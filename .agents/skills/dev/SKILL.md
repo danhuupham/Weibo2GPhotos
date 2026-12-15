@@ -19,7 +19,7 @@ Review `git diff --cached` before committing. In the maintainer checkout, fetch 
 
 ## Checks and Git hooks
 
-Run [`cargo check-versions`](../../../docs/design/architecture.md#check-versions-in-ci) online before pushing and when upgrading Rust or dependencies. For outdated crates, review `cargo update --dry-run -v`, adjust workspace requirements for breaking releases, run `cargo update` and review the lockfile diff. Rerun the version check and full `cargo gate` after the upgrade.
+Run [`cargo check-versions`](../../../docs/design/architecture.md#local-version-check) online before pushing and when upgrading Rust or dependencies. For outdated crates, review `cargo update --dry-run -v`, adjust workspace requirements for breaking releases, run `cargo update` and review the lockfile diff. Rerun the version check and full `cargo gate` after the upgrade.
 
 Scope checks to the crate you edited before running the workspace gate:
 
