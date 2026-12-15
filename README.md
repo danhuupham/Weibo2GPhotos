@@ -240,7 +240,7 @@ before changing local state.
 
 ## Development
 
-Start a short-lived branch from `main` and [submit a pull request](CONTRIBUTING.md#publish-a-pull-request).
+Follow [GitHub flow](CONTRIBUTING.md) with a short-lived branch from `main` and a pull request.
 Use synthetic data for development and keep live accounts out of CI.
 
 ### Rust-first architecture

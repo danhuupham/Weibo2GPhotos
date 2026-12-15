@@ -4,7 +4,7 @@ Personal Windows (MSVC) Rust-first desktop app and sync pipeline (edition 2024, 
 
 **Preserve `state.sqlite3`.** Never delete or mutate `state.sqlite3` externally, expose live credentials, or force-push git. Read [the state database](docs/design/storage-and-run-safety.md#the-state-database) before any reset.
 
-**Work from the public repository.** Base new changes on the latest `main` in [Weibo2GPhotos](https://github.com/danhuupham/Weibo2GPhotos). Keep archived history separate. Use a short-lived branch named for the task and a pull request for every change to `main`.
+**Follow [GitHub flow](CONTRIBUTING.md).** Branch from the latest public `main` and name the branch for the task. Keep archived history separate. Submit changes through pull requests.
 
 **Use test data during development.** Use synthetic fixtures, mock services and temporary databases. Keep live operations separate from development and CI. Follow the [security policy](SECURITY.md) before running code or hooks from a fork.
 
@@ -40,4 +40,4 @@ Read the relevant design section when changing cross-crate contracts or invarian
 
 1. Enable [Git hooks](README.md#run-checks) in a trusted checkout. Review the staged diff and use Conventional Commits.
 2. Follow the [publication checklist](CONTRIBUTING.md#publish-a-pull-request) before pushing. Inspect every outgoing commit for private data, including account IDs, album names, media links and local paths.
-3. Push only the topic branch. Open a draft PR by default and report the checks and any impact on user data. When asked to merge, follow [review and merge](CONTRIBUTING.md#review-and-merge) and verify the resulting `main` build.
+3. Push only the topic branch. Report checks and any impact on user data in the PR. When asked to merge, follow [review and merge](CONTRIBUTING.md#review-and-merge) and verify the resulting `main` build.
