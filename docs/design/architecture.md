@@ -143,7 +143,9 @@ The developer crates sit outside `default-members`.
 
 Run the full quality gate with `cargo gate` (or `cargo gate --fast` while iterating). [`.cargo/config.toml`](../../.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` across all shells, and [`.config/nextest.toml`](../../.config/nextest.toml) configures parallel `cargo nextest` timeouts. `.githooks/pre-commit` calls `cargo xtask pre-commit` and `.githooks/commit-msg` calls `cargo xtask commit-msg`.
 
-[Windows MSVC CI](../../.github/workflows/ci.yml) splits the full gate across parallel `windows-latest` runners with separate Cargo caches. The release job runs alongside the gate. It checks the release profile on pull requests and builds the binaries on pushes to `main` and manual runs.
+[CI](../../.github/workflows/ci.yml) scans Git history with Betterleaks independently of the Windows version check. Once the version check passes, parallel `windows-latest` runners with separate Cargo caches run the full gate and release job. The release job checks the release profile on pull requests and builds the binaries on pushes to `main` and manual runs.
+
+The [merge workflow](../../CONTRIBUTING.md#review-and-merge) relies on the GitHub ruleset for `main`. Keep required check names in sync with the workflow when renaming jobs. Every required job must run on pull requests, including documentation changes.
 
 To reproduce a single gate job locally, run the matching command.
 

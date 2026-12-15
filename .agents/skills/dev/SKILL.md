@@ -11,6 +11,12 @@ description: >-
 
 All cross-shell developer commands run through std-first pure-Rust `crates/xtask` aliases (only workspace-inherited dependencies; see the crate table in [`architecture.md`](../../../docs/design/architecture.md)) configured in [`.cargo/config.toml`](../../../.cargo/config.toml) (`RUSTDOCFLAGS = "-D warnings"` is set automatically).
 
+## Work on a public change
+
+Follow the [branch and publication rules](../../../AGENTS.md#commit-and-publish) and [contribution workflow](../../../CONTRIBUTING.md). Start from the public `main` on a topic branch. For a fork, review the [isolation precautions](../../../SECURITY.md#protect-your-account-and-library) before running tools.
+
+Review `git diff --cached` before committing. In the maintainer checkout, fetch `origin/main` and inspect `git log -p origin/main..HEAD` before publishing. Check attachments separately. Use the [PR template](../../../.github/pull_request_template.md) and squash only the revision that passed CI.
+
 ## Checks and Git hooks
 
 Run [`cargo check-versions`](../../../docs/design/architecture.md#check-versions-in-ci) online before pushing and when upgrading Rust or dependencies. For outdated crates, review `cargo update --dry-run -v`, adjust workspace requirements for breaking releases, run `cargo update` and review the lockfile diff. Rerun the version check and full `cargo gate` after the upgrade.

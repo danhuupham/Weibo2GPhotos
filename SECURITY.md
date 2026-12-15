@@ -16,7 +16,9 @@ media links and file paths with examples. Check screenshots for identifying deta
 - Treat `GP_AUTH_DATA` and `WEIBO_COOKIE` like passwords. Keep them in a private
   `.env` file on a trusted machine. If exposed, revoke the affected sessions
   at the provider and replace the credentials.
-- Review changes before running code from a fork. Use a separate checkout
-  without account data when testing contributions.
+- Review changes from forks before approving CI or running local tools.
+  Check workflows, build scripts, dependencies and agent or Git hooks.
+  Test untrusted changes in an isolated environment without access to
+  credentials, browser sessions or your library. Keep live checks separate.
 - Keep independent backups of your photos and [local state](README.md#state-database).
   A live sync can move older copies to Google Photos Trash.
