@@ -948,6 +948,27 @@ fn visitor_search_users_degrades_single_gated_leg_and_concurrent_cache_saves_suc
 }
 
 #[test]
+fn weibo_jar_keeps_imported_and_response_cookies_off_plain_http() {
+    use reqwest::cookie::CookieStore as _;
+    use reqwest::header::HeaderValue;
+    use url::Url;
+    use w2g_weibo::WeiboCookieJar;
+
+    let jar = WeiboCookieJar::new();
+    let https = Url::parse("https://weibo.com/").expect("HTTPS URL");
+    let http = Url::parse("http://weibo.com/").expect("HTTP URL");
+    jar.set_cookie(cookie("imported", "example", ".weibo.com", None));
+    let headers = [HeaderValue::from_static("received=example; Path=/")];
+    jar.set_cookies(&mut headers.iter(), &https);
+
+    assert!(jar.cookies(&http).is_none());
+    let sent = jar.cookies(&https).expect("HTTPS cookies");
+    let sent = sent.to_str().expect("ASCII header");
+    assert!(sent.contains("imported=example"));
+    assert!(sent.contains("received=example"));
+}
+
+#[test]
 fn weibo_cookie_jar_handles_rfc6265_set_cookie_expiry_and_deterministic_xsrf_precedence() {
     use reqwest::cookie::CookieStore as _;
     use reqwest::header::HeaderValue;
