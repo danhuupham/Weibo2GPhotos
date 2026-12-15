@@ -60,6 +60,7 @@ use crate::desktop::ipc::{
 use crate::error::AppError;
 use crate::platform::SINGLETON_LOG_THREADS;
 use crate::platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path};
+use crate::platform::session::install_session_end_handler;
 use crate::platform::signal::install_signal_handler;
 
 const BACKGROUND_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -304,6 +305,10 @@ fn with_job_logging_and_signals(
     with_job_logging(app_home, job_name, || {
         let shutdown = Arc::new(GracefulShutdown::new());
         let _signal_guard = install_signal_handler(&shutdown);
+        let _session_guard = install_session_end_handler({
+            let shutdown = Arc::clone(&shutdown);
+            Arc::new(move || shutdown.request_stop_quiet())
+        });
         action(shutdown)
     })
 }

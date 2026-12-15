@@ -1,9 +1,10 @@
-//! Windows/OS platform integration: embedded assets, process locks, signals, startup registry, and desktop settings persistence.
+//! Windows/OS platform integration: embedded assets, process locks, session-end handling, signals, startup registry, and desktop settings persistence.
 
 pub mod assets;
 pub mod cpu;
 pub mod desktop_config;
 pub mod lock;
+pub mod session;
 pub mod signal;
 pub mod startup;
 
@@ -16,4 +17,5 @@ pub const SINGLETON_LOG_THREADS: &[&str] = &[
     "w2g-prefetch",
     "w2g-stage",
     "w2g-desktop-watcher",
+    "w2g-session-end",
 ];

@@ -145,6 +145,8 @@ the `sync_stop` loopback command or tray menu.
 
 A second foreground `SIGINT` terminates immediately via `std::process::exit(130)`.
 
+**Windows shutdown/logoff.** Console handlers never see `CTRL_LOGOFF_EVENT`/`CTRL_SHUTDOWN_EVENT` in this binary (it loads `user32`/`gdi32` via winit/tray, so Windows treats it as a GUI process). [`session.rs`](../../crates/weibo2gphotos/src/platform/session.rs) therefore owns a hidden top-level window on a dedicated pump thread (`w2g-session-end`): `WM_QUERYENDSESSION` is answered `TRUE` immediately (the handler never waits for the drain itself), and only `WM_ENDSESSION` with `wParam != 0` fires once — Studio routes it to `request_quit`, foreground jobs to a quiet graceful-stop request (`request_stop_quiet`, no synchronous logging on the pump thread). A canceled shutdown (`wParam == 0`) is a no-op. This is best-effort by construction: the session can end immediately after applications return from `WM_ENDSESSION`, with no guaranteed drain interval, so a slow drain may be cut off by hard termination (`TerminateProcess`, rolling back to `pending`) and never reach the app's own force-stop path. Database safety does not depend on it (see [run safety](storage-and-run-safety.md#run-safety)); the handler only gives the in-flight batch its chance to commit before the session ends — if the session ends first, the batch rolls back to `pending` like any forced stop.
+
 ### In-flight work on stop
 
 - **Discovery and prefetch.** Stop fetching wall pages and starting candidates. Unstarted or interrupted batches return their photos to `pending`.
@@ -168,6 +170,7 @@ disabled. A lookup failure leaves the hash available for another attempt.
 
 - [`shutdown.rs`](../../crates/w2g-core/src/shutdown.rs) owns pure `GracefulShutdown`, `SignalStage`, `stop_event`, and `force_event`.
 - [`signal.rs`](../../crates/weibo2gphotos/src/platform/signal.rs) owns `ctrlc` registration, `SignalGuard`, and SIGINT exit code 130.
+- [`session.rs`](../../crates/weibo2gphotos/src/platform/session.rs) owns the hidden Windows session-end window and pump thread; Studio and foreground jobs install it next to their existing stop paths.
 - [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) owns `upload_batch_to_album`.
 - [`batch.rs`](../../crates/w2g-sync/src/commit/batch.rs) owns `commit_batch`.
 
