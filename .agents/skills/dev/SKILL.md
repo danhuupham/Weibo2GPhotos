@@ -70,13 +70,15 @@ Follow the Rust-first architecture and four-layer crate rules in [`architecture.
 2. Never full-scan `photos` for routine queries: add any needed index in [`schema.rs`](../../../crates/w2g-db/src/schema.rs) (SQLite maintains it transactionally); bump `PRAGMA user_version` handling only via `SCHEMA_VERSION`.
 3. Re-export public types and methods from [`crates/w2g-db/src/lib.rs`](../../../crates/w2g-db/src/lib.rs) and add offline `TempDir` tests in [`db_tests.rs`](../../../crates/w2g-db/tests/db_tests.rs).
 
-### 4. Add a native `egui` Desktop Studio feature and IPC route
+### 4. Change the native `egui` Desktop Studio UI or IPC
+
+For layout or interaction fixes, use [w2g-test-quality](../w2g-test-quality/SKILL.md#test-studio-layout-and-interactions) to reproduce the bug with Studio's style before changing the UI. Follow the backend steps below only when the feature needs them.
 
 1. Define DTOs in [`desktop/types.rs`](../../../crates/weibo2gphotos/src/desktop/types.rs) and add any CLI-facing `AppBackend` trait method + pure-`std` loopback IPC command in [`desktop/ipc_server.rs`](../../../crates/weibo2gphotos/src/desktop/ipc_server.rs) (or a version-cached `*_blocking` helper on `DashboardState` in [`desktop/dashboard_cache.rs`](../../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs) for read-only telemetry). Every loopback IPC command requires the per-launch `session_token`.
 2. Implement synchronous `*_sync` methods (and `impl AppBackend` delegation) on `DesktopRuntime` in [`desktop/runtime.rs`](../../../crates/weibo2gphotos/src/desktop/runtime.rs) (plus [`desktop/jobs.rs`](../../../crates/weibo2gphotos/src/desktop/jobs.rs) / [`desktop/jobs_maintenance.rs`](../../../crates/weibo2gphotos/src/desktop/jobs_maintenance.rs) for background jobs).
 3. Run blocking DB, network, or config operations on background worker threads in [`desktop/ui/worker.rs`](../../../crates/weibo2gphotos/src/desktop/ui/worker.rs) communicating back to `egui` via `mpsc` channels and `egui::Context::request_repaint()` so the 60 fps GUI thread never stalls.
 4. Render the UI in the owning native `egui` workspace (`Dashboard`, `Issues`, `Photos`, `Albums`, `Settings`, or `Ctrl+K` Quick Launcher) under [`desktop/ui/mod.rs`](../../../crates/weibo2gphotos/src/desktop/ui/mod.rs) and [`desktop/ui/state.rs`](../../../crates/weibo2gphotos/src/desktop/ui/state.rs), respecting `is_dirty` confirmation guards, `<= 120` lines per function, and zero `println!`/`eprintln!`.
-5. Add offline tests in [`dashboard_cache_tests.rs`](../../../crates/weibo2gphotos/tests/dashboard_cache_tests.rs), [`cover_picker_tests.rs`](../../../crates/w2g-sync/tests/cover_picker_tests.rs), and [`desktop_tests.rs`](../../../crates/weibo2gphotos/tests/desktop_tests.rs) without spawning live OS windows.
+5. Test UI interactions in the owning module without opening live OS windows. For backend changes, extend the relevant offline suite, such as [`dashboard_cache_tests.rs`](../../../crates/weibo2gphotos/tests/dashboard_cache_tests.rs), [`cover_picker_tests.rs`](../../../crates/w2g-sync/tests/cover_picker_tests.rs) or [`desktop_tests.rs`](../../../crates/weibo2gphotos/tests/desktop_tests.rs).
 
 ### 5. Add a Google Photos first-party RPC
 

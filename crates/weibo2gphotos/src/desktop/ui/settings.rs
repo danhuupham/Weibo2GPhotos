@@ -110,6 +110,8 @@ impl SettingsViewState {
     }
 }
 
+const SETTINGS_SPACING_X: f32 = 14.0;
+
 /// Render Workspace 5 (`Settings`).
 pub(crate) fn render_settings_workspace(
     ui: &mut Ui,
@@ -118,7 +120,7 @@ pub(crate) fn render_settings_workspace(
     worker: &StudioWorker,
 ) {
     let pal = Palette::for_ui(ui);
-    ui.spacing_mut().item_spacing.x = 14.0;
+    ui.spacing_mut().item_spacing.x = SETTINGS_SPACING_X;
 
     ui.horizontal(|ui| {
         ui.set_min_height(CONTROL_H);
@@ -196,6 +198,9 @@ fn source_badge_tone(source: CredentialSource) -> Tone {
     }
 }
 
+// Leave room for the wider "Show" label and Studio's button padding.
+const CRED_TOGGLE_W: f32 = 64.0;
+
 fn render_credential_editor_box(
     ui: &mut Ui,
     pal: &Palette,
@@ -229,19 +234,17 @@ fn render_credential_editor_box(
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let toggle_w = 54.0;
-            let input_w = (ui.available_width() - toggle_w - 8.0).max(120.0);
+            let input_w =
+                (ui.available_width() - CRED_TOGGLE_W - ui.spacing().item_spacing.x).max(120.0);
             let edit = TextEdit::singleline(cfg.input)
                 .id_salt(cfg.id_salt)
                 .password(!*cfg.reveal)
                 .hint_text(cfg.hint)
                 .desired_width(input_w);
             ui.add_enabled(!cfg.saving, edit);
-            let toggle_label = if *cfg.reveal { "Hide" } else { "Show" };
-            if ui
-                .add_enabled(!cfg.saving, std_button(toggle_label))
-                .clicked()
-            {
+            let toggle = std_button(if *cfg.reveal { "Hide" } else { "Show" })
+                .min_size(egui::vec2(CRED_TOGGLE_W, CONTROL_H));
+            if ui.add_enabled(!cfg.saving, toggle).clicked() {
                 *cfg.reveal = !*cfg.reveal;
             }
         });
@@ -733,5 +736,109 @@ mod tests {
         harness.state_mut().weibo_status = ConnectionStatus::Visitor;
         harness.run();
         assert!(harness.query_by_label("Visitor").is_some());
+    }
+
+    #[test]
+    fn credential_rows_stay_aligned_when_toggled_independently() {
+        use crate::desktop::ui::{fonts, tests::test_studio_app, theme};
+        use egui::accesskit::Role;
+
+        let (_tmp, mut app, runtime) = test_studio_app();
+        let snapshot = AppStateDto {
+            auth: AuthStatusDto {
+                weibo_ok: true,
+                weibo_personal: true,
+                weibo_source: CredentialSource::Keyring,
+                weibo_detail: "A long local status that wraps across several lines. ".repeat(3),
+                gp_auth_ok: true,
+                gp_auth_source: CredentialSource::Keyring,
+                gp_auth_detail: "Token configured".into(),
+                ..Default::default()
+            },
+            active_job: None,
+            maintenance_job: None,
+            last_outcome: None,
+            external_lock_holder: None,
+            db_exists: true,
+            db_path: "state.sqlite3".into(),
+            config_path: "config.toml".into(),
+            config_error: None,
+            schedule: ScheduleDto::default(),
+            live_watch: LiveWatchStatusDto::default(),
+            album_count: 0,
+            rev: 0,
+            db_version: String::new(),
+        };
+        for (width, scale) in [(430.0, 1.0), (674.0, 1.25), (430.0, 1.5)] {
+            let mut state = SettingsViewState::default();
+            state.credentials.gp_input = "synthetic draft ".repeat(12);
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(width, 860.0))
+                .with_pixels_per_point(scale)
+                .with_context_setup(|ctx| {
+                    fonts::install_windows_fonts(ctx);
+                    theme::configure_studio_style(ctx);
+                })
+                .build_ui_state(
+                    |ui, state| {
+                        ui.spacing_mut().item_spacing.x = SETTINGS_SPACING_X;
+                        let pal = Palette::for_ui(ui);
+                        render_credentials_card(
+                            ui,
+                            &pal,
+                            state,
+                            Some(&snapshot),
+                            600.0,
+                            &app.worker,
+                        );
+                    },
+                    state,
+                );
+            let inputs: Vec<_> = harness
+                .get_all_by_role(Role::PasswordInput)
+                .map(|n| n.rect())
+                .collect();
+            let toggles: Vec<_> = harness.get_all_by_label("Show").map(|n| n.rect()).collect();
+            assert_eq!(inputs.len(), 2);
+            assert_eq!(toggles.len(), 2);
+            assert_eq!(inputs[0].x_range(), inputs[1].x_range());
+            assert_eq!(toggles[0].x_range(), toggles[1].x_range());
+            assert!((toggles[0].width() - CRED_TOGGLE_W).abs() < 0.01);
+            assert!((toggles[0].left() - inputs[0].right() - SETTINGS_SPACING_X).abs() < 0.01);
+            // The outer margins can round to different pixels at fractional display scales.
+            let right_margin = width - toggles[0].right();
+            assert!((right_margin - inputs[0].left()).abs() <= 1.0);
+
+            for (label, shown) in [
+                ("Show", [true, false]),
+                ("Show", [true, true]),
+                ("Hide", [false, true]),
+                ("Hide", [false, false]),
+            ] {
+                harness.get_all_by_label(label).next().unwrap().click();
+                harness.run();
+                let creds = &harness.state().credentials;
+                assert_eq!([creds.show_weibo, creds.show_gp], shown);
+                for (i, revealed) in shown.into_iter().enumerate() {
+                    let (label, role) = if revealed {
+                        ("Hide", Role::TextInput)
+                    } else {
+                        ("Show", Role::PasswordInput)
+                    };
+                    assert!(
+                        harness
+                            .query_all_by_label(label)
+                            .any(|n| n.rect() == toggles[i])
+                    );
+                    assert!(
+                        harness
+                            .query_all_by_role(role)
+                            .any(|n| n.rect() == inputs[i])
+                    );
+                }
+            }
+        }
+        app.shutdown();
+        runtime.shutdown_blocking();
     }
 }

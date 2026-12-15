@@ -1,6 +1,6 @@
 ---
 name: w2g-test-quality
-description: Assess offline test gaps or add regression tests for Weibo2GPhotos. Use for targeted coverage, mutation analysis, pHash properties, egui interactions or CLI JSON snapshots.
+description: Reproduce and verify Desktop Studio UI bugs in Weibo2GPhotos, including misaligned controls, clipping and layout shifts during egui interactions. Also use for offline regression tests, coverage gaps, mutation analysis, pHash properties and CLI JSON snapshots.
 ---
 
 # Offline regression testing
@@ -10,9 +10,16 @@ Identify what would be visible to the user if the change were wrong. Select the 
 ## Choose the check
 
 - For the pHash index, compare results with exhaustive Hamming-distance search. Generate nearby hashes by flipping a few bits. Independent uniform hashes rarely exercise the cutoff. Check same-owner and cross-owner limits, shared hashes, uniqueness and ordering. See `index_matches_exhaustive_search`.
-- For Studio interactions, use `egui_kittest` with the Studio font setup and accessible labels. Run the harness after the action. Check the resulting application state and the visible control. See `dismiss_button_clears_a_persistent_error`. Retain explicit layout checks for clipping and overlap.
 - For CLI JSON contracts, use the existing mock CLI helpers. Keep explicit status and error assertions. Snapshot a stable, synthetic payload inline with Insta when reviewing its full shape matters. See `assert_reset_preview_contract`. Inspect each diff before accepting any update. Never auto-accept snapshots during review.
 - For retries or RPC changes, assert the exact transport sequence, the committed state after failure, and the behavior on retry. Use existing wire fixtures and temporary stores.
+
+## Test Studio layout and interactions
+
+1. Reproduce the reported behavior in `egui_kittest` before applying the fix. In `with_context_setup`, call `fonts::install_windows_fonts` and `theme::configure_studio_style` as [Studio does at launch](../../../crates/weibo2gphotos/src/desktop/shell/window.rs). The default egui button padding can hide overflow.
+2. Render the affected workspace or card with its actual spacing and scroll constraints. Use synthetic content that exercises the reported width, wrapping or display scale.
+3. Click controls by accessible label and run the harness after each action. Check the application state and visible result. For independent controls, include mixed states. Compare widget rectangles before and after each click for unexpected movement, clipping or overlap.
+
+See [`credential_rows_stay_aligned_when_toggled_independently`](../../../crates/weibo2gphotos/src/desktop/ui/settings.rs) for layout checks and [`dismiss_button_clears_a_persistent_error`](../../../crates/weibo2gphotos/src/desktop/ui/command_bar.rs) for a simple interaction.
 
 ## Measure the gap
 
