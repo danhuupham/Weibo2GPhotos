@@ -13,6 +13,7 @@ use w2g_weibo::session::normalize_weibo_cookie;
 
 use crate::cli::{AuthClearTargetArg, AuthTargetArg};
 use crate::desktop::auth_probe::AuthProbe;
+use crate::desktop::types::ConnectionStatus;
 use crate::error::AppError;
 
 /// Cap stdin reads for `auth set` so accidentally piping a large file fails safely.
@@ -21,6 +22,7 @@ const MAX_AUTH_STDIN_BYTES: u64 = 64 * 1024;
 #[derive(Serialize)]
 struct AuthServiceStatusJson<'a> {
     ok: bool,
+    status: ConnectionStatus,
     source: CredentialSource,
     keyring_configured: bool,
     detail: &'a str,
@@ -75,12 +77,14 @@ pub(crate) fn cmd_auth_status(
             backend: &auth.keyring_backend,
             weibo: AuthServiceStatusJson {
                 ok: auth.weibo_ok,
+                status: auth.weibo_status,
                 source: auth.weibo_source,
                 keyring_configured: auth.weibo_keyring_configured,
                 detail: &auth.weibo_detail,
             },
             google_photos: AuthServiceStatusJson {
                 ok: auth.gp_auth_ok,
+                status: auth.gp_auth_status,
                 source: auth.gp_auth_source,
                 keyring_configured: auth.gp_auth_keyring_configured,
                 detail: &auth.gp_auth_detail,
@@ -88,12 +92,8 @@ pub(crate) fn cmd_auth_status(
         };
         write_pretty_json(out, &payload)?;
     } else {
-        let weibo_state = auth.weibo_label();
-        let gp_state = if auth.gp_auth_ok {
-            "Configured"
-        } else {
-            "Missing"
-        };
+        let weibo_state = auth.weibo_status.label();
+        let gp_state = auth.gp_auth_status.label();
         writeln!(out, "Keyring backend : {}", auth.keyring_backend)?;
         writeln!(
             out,
@@ -362,6 +362,33 @@ mod tests {
         );
         assert_eq!(store.get(CredentialKey::GpAuthData).unwrap(), None);
         assert_eq!(store.get(CredentialKey::WeiboCookie).unwrap(), None);
+    }
+
+    #[test]
+    fn auth_status_uses_the_same_states_in_text_and_json() {
+        if std::env::var_os("WEIBO_COOKIE").is_some() || std::env::var_os("GP_AUTH_DATA").is_some()
+        {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+        store
+            .set(CredentialKey::WeiboCookie, "SUB=example_cli")
+            .unwrap();
+        store
+            .set(CredentialKey::GpAuthData, "Token=partial")
+            .unwrap();
+        let mut out = Vec::new();
+        cmd_auth_status(dir.path(), Arc::clone(&store), true, &mut out).unwrap();
+        let status: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(status["weibo"]["status"], "configured");
+        assert_eq!(status["google_photos"]["status"], "invalid");
+        out.clear();
+        cmd_auth_status(dir.path(), store, false, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Configured [Keyring]"));
+        assert!(text.contains("Invalid [Keyring]"));
+        assert!(!text.contains("example_cli"));
     }
 
     #[test]

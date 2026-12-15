@@ -1,6 +1,6 @@
 //! Pure-Rust formatting, status metadata, and chart axis helpers for Desktop Studio UI.
 
-use crate::desktop::types::{JobKind, JobPhase};
+use crate::desktop::types::{ConnectionStatus, JobKind, JobPhase};
 use chrono::Local;
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 
@@ -13,6 +13,22 @@ pub enum Tone {
     Warn,
     Danger,
     Info,
+}
+
+impl ConnectionStatus {
+    pub(super) const fn tone(self) -> Tone {
+        match self {
+            Self::Checking => Tone::Neutral,
+            Self::Configured => Tone::Ok,
+            Self::Visitor => Tone::Info,
+            Self::Missing => Tone::Warn,
+            Self::Invalid
+            | Self::InvalidCookie
+            | Self::Expired
+            | Self::LoginRequired
+            | Self::ReadError => Tone::Danger,
+        }
+    }
 }
 
 /// Human-readable label and visual tone for a photo row status token.

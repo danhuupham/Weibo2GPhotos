@@ -29,7 +29,7 @@ pub enum WeiboError {
     },
     /// Weibo rejected the configured `WEIBO_COOKIE` or requires a personal account session.
     #[error("{message}")]
-    LoginRequired { message: String },
+    LoginRequired { message: String, expired: bool },
     /// Specific post or account requires a logged-in Weibo session even after refreshing Visitor cookies.
     #[error("{message}")]
     VisitorRestricted { message: String },
@@ -124,6 +124,7 @@ impl WeiboError {
     pub fn login_required(message: impl Into<String>) -> Self {
         Self::LoginRequired {
             message: message.into(),
+            expired: false,
         }
     }
 

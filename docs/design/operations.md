@@ -45,9 +45,23 @@ Callers check this error with `WeiboError::is_login_required`.
 
 [Issue #10](https://github.com/danhuupham/Weibo2GPhotos/issues/10) reports that a personal
 `WEIBO_COOKIE` stopped working after about 7 days. A fixed lifetime is unconfirmed.
-Studio and `auth status` show **Unverified** for a personal cookie that passes
-local checks. If Weibo challenges the session, the client reports possible expiry
-and directs the user to [replace the cookie](../user-guide.md#weibo-asks-me-to-sign-in-again).
+Studio and `auth status` show **Configured** for a personal cookie that passes
+local checks and **Expired** when the stored login has a known past expiry.
+If Weibo challenges the session, Studio shows **Login Required** and directs
+the user to [replace the cookie](../user-guide.md#weibo-asks-me-to-sign-in-again).
+
+The [credential module](../../crates/w2g-core/src/credentials.rs) tracks rejected
+logins in memory by service and a process-local fingerprint of the effective
+credential. For Weibo, the fingerprint uses only the personal `SUB` value so
+companion cookie updates cannot dismiss a login failure.
+A late result for an older value cannot change a new login's status.
+Reading the personal feed confirms a Weibo login. A public page cannot confirm it.
+For Google Photos, the token exchange and final authenticated RPC responses
+update the status. Transient failures leave it unchanged. The
+[status probe](../../crates/weibo2gphotos/src/desktop/auth_probe.rs) refreshes
+on these changes without starting a network request or restarting the watcher.
+`auth status --json` includes a `status` field for each service, using the
+[connection status names](../../crates/weibo2gphotos/src/desktop/types.rs) in `snake_case`.
 
 For keyring sessions, [personal cookie handling](../../crates/w2g-weibo/src/personal_session.rs)
 saves persistent, root-path updates to essential cookies from successful

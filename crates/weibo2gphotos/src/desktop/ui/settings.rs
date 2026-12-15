@@ -3,8 +3,8 @@
 use std::fmt;
 
 use crate::desktop::types::{
-    AppStateDto, AuthStatusDto, CredentialSource, CredentialsUpdateReq, LiveWatchState,
-    LiveWatchStatusDto, ScheduleDto,
+    AppStateDto, AuthStatusDto, ConnectionStatus, CredentialSource, CredentialsUpdateReq,
+    LiveWatchState, LiveWatchStatusDto, ScheduleDto,
 };
 use egui::{
     CornerRadius, DragValue, FontId, Frame, Grid, Margin, RichText, ScrollArea, Stroke, TextEdit,
@@ -174,7 +174,7 @@ enum CredentialBoxAction {
 struct CredentialEditorBox<'a> {
     id_salt: &'a str,
     title: &'a str,
-    status: (&'a str, Tone),
+    status: ConnectionStatus,
     detail: &'a str,
     source: CredentialSource,
     env_var_name: &'a str,
@@ -205,10 +205,10 @@ fn render_credential_editor_box(
     subtle_frame(pal).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            paint_status_dot(ui, pal.tone_colors(cfg.status.1).0, 4.0);
+            paint_status_dot(ui, pal.tone_colors(cfg.status.tone()).0, 4.0);
             ui.label(RichText::new(cfg.title).strong().color(pal.ink));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                tone_badge(ui, pal, cfg.status.1, cfg.status.0);
+                tone_badge(ui, pal, cfg.status.tone(), cfg.status.label());
                 if cfg.source != CredentialSource::Unset {
                     tone_badge(ui, pal, source_badge_tone(cfg.source), cfg.source.label());
                 }
@@ -285,16 +285,6 @@ fn render_weibo_credential_box(
     creds: &mut CredentialsFormState,
     auth: Option<&AuthStatusDto>,
 ) -> Option<CredentialsUpdateReq> {
-    let status = auth.map_or(("Checking", Tone::Neutral), |s| {
-        let tone = if !s.weibo_ok {
-            Tone::Danger
-        } else if s.weibo_personal {
-            Tone::Info
-        } else {
-            Tone::Ok
-        };
-        (s.weibo_label(), tone)
-    });
     let saving = creds.saving;
     match render_credential_editor_box(
         ui,
@@ -302,7 +292,7 @@ fn render_weibo_credential_box(
         &mut CredentialEditorBox {
             id_salt: "settings_weibo_cookie_input",
             title: "Weibo",
-            status,
+            status: auth.map_or(ConnectionStatus::Checking, |s| s.weibo_status),
             detail: auth.map_or("Checking local settings", |s| &s.weibo_detail),
             source: auth.map_or(CredentialSource::Unset, |s| s.weibo_source),
             env_var_name: "WEIBO_COOKIE",
@@ -310,7 +300,7 @@ fn render_weibo_credential_box(
             hint: "Paste Cookie header or bare SUB token",
             helper_note: "Required for Live Feed Watch and weibo-follow. The keyring saves persistent updates from Weibo automatically.",
             save_label: if saving { "Saving..." } else { "Save Cookie" },
-            clear_hover: "Remove WEIBO_COOKIE from OS keyring and return to Visitor mode",
+            clear_hover: "Remove WEIBO_COOKIE from the OS keyring. Environment overrides stay active.",
             saving,
             input: &mut creds.weibo_input,
             reveal: &mut creds.show_weibo,
@@ -332,15 +322,8 @@ fn render_gp_credential_box(
     ui: &mut Ui,
     pal: &Palette,
     creds: &mut CredentialsFormState,
-    app_state: Option<&AppStateDto>,
+    auth: Option<&AuthStatusDto>,
 ) -> Option<CredentialsUpdateReq> {
-    let gp_ok = app_state.is_some_and(|s| s.auth.gp_auth_ok);
-    let gp_source = app_state.map_or(CredentialSource::Unset, |s| s.auth.gp_auth_source);
-    let gp_keyring_configured = app_state.is_some_and(|s| s.auth.gp_auth_keyring_configured);
-    let gp_detail = app_state
-        .map(|s| s.auth.gp_auth_detail.as_str())
-        .filter(|d| !d.is_empty())
-        .unwrap_or("GP_AUTH_DATA not configured in OS keyring or environment");
     let saving = creds.saving;
     match render_credential_editor_box(
         ui,
@@ -348,19 +331,15 @@ fn render_gp_credential_box(
         &mut CredentialEditorBox {
             id_salt: "settings_gp_auth_input",
             title: "Google Photos",
-            status: if gp_ok {
-                ("Configured", Tone::Ok)
-            } else {
-                ("Missing", Tone::Danger)
-            },
-            detail: gp_detail,
-            source: gp_source,
+            status: auth.map_or(ConnectionStatus::Checking, |s| s.gp_auth_status),
+            detail: auth.map_or("Checking local settings", |s| &s.gp_auth_detail),
+            source: auth.map_or(CredentialSource::Unset, |s| s.gp_auth_source),
             env_var_name: "GP_AUTH_DATA",
-            keyring_configured: gp_keyring_configured,
+            keyring_configured: auth.is_some_and(|s| s.gp_auth_keyring_configured),
             hint: "Paste GP_AUTH_DATA query string (androidId=...&Token=...)",
             helper_note: "Required for live uploads and maintenance. Retains only the 11 required auth fields.",
             save_label: if saving { "Saving..." } else { "Save Token" },
-            clear_hover: "Remove GP_AUTH_DATA from OS keyring",
+            clear_hover: "Remove GP_AUTH_DATA from the OS keyring. Environment overrides stay active.",
             saving,
             input: &mut creds.gp_input,
             reveal: &mut creds.show_gp,
@@ -395,7 +374,7 @@ fn render_credentials_card(
             .map(|s| s.auth.keyring_backend.as_str())
             .filter(|b| !b.is_empty())
             .unwrap_or("OS keyring");
-        let subtitle = format!("Stored in {backend} · local storage");
+        let subtitle = format!("{backend} · Local checks");
         card_header(ui, pal, "Connections", Some(&subtitle));
         subtle_divider(ui, pal);
 
@@ -416,9 +395,12 @@ fn render_credentials_card(
                 }
 
                 ui.add_space(8.0);
-                if let Some(req) =
-                    render_gp_credential_box(ui, pal, &mut state.credentials, app_state)
-                    && pending_req.is_none()
+                if let Some(req) = render_gp_credential_box(
+                    ui,
+                    pal,
+                    &mut state.credentials,
+                    app_state.map(|s| &s.auth),
+                ) && pending_req.is_none()
                 {
                     pending_req = Some(req);
                 }
@@ -716,32 +698,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn connections_reserves_ready_for_visitor_mode() {
+    fn connections_distinguish_configuration_visitor_and_loading() {
         let auth = AuthStatusDto {
+            weibo_status: ConnectionStatus::Configured,
             weibo_ok: true,
             weibo_personal: true,
             weibo_source: CredentialSource::Keyring,
             ..Default::default()
         };
         let mut harness = Harness::builder()
-            .with_context_setup(crate::desktop::ui::fonts::install_windows_fonts)
+            .with_size(egui::vec2(430.0, 800.0))
+            .with_context_setup(|ctx| {
+                crate::desktop::ui::fonts::install_windows_fonts(ctx);
+                crate::desktop::ui::theme::configure_studio_style(ctx);
+            })
             .build_ui_state(
                 |ui, auth| {
                     let pal = Palette::for_ui(ui);
+                    ui.spacing_mut().item_spacing.x = 14.0;
                     render_weibo_credential_box(
                         ui,
                         &pal,
                         &mut CredentialsFormState::default(),
                         Some(auth),
                     );
+                    render_gp_credential_box(ui, &pal, &mut CredentialsFormState::default(), None);
                 },
                 auth,
             );
         harness.run();
-        assert!(harness.query_by_label("Unverified").is_some());
-        assert!(harness.query_by_label("Ready").is_none());
-        harness.state_mut().weibo_personal = false;
+        assert!(harness.query_by_label("Configured").is_some());
+        assert!(harness.query_by_label("Checking").is_some());
+        assert!(harness.query_by_label("Missing").is_none());
+        harness.state_mut().weibo_status = ConnectionStatus::Visitor;
         harness.run();
-        assert!(harness.query_by_label("Ready").is_some());
+        assert!(harness.query_by_label("Visitor").is_some());
     }
 }

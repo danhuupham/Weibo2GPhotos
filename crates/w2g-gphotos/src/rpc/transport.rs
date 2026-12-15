@@ -12,9 +12,10 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, Header
 use reqwest::redirect::Policy;
 use url::form_urlencoded;
 use w2g_core::constants::GOOGLE_AUTH_STATUSES;
+use w2g_core::credentials::CredentialKey;
 use w2g_core::pacing::{MAX_RETRY_AFTER_SECONDS, parse_retry_after};
 
-use crate::error::{RpcError, has_definitive_auth_marker, redact_error_urls};
+use crate::error::{RpcError, has_definitive_auth_marker, is_auth_failure, redact_error_urls};
 pub use crate::rpc::gate::{
     BackgroundGuard, PRIORITY_DRAIN_WAIT_SECS, PRIORITY_MUTATION_WAIT_SECS, PriorityGate,
     PriorityGuard, UploadConcurrencyGate, UploadPermit, UploadRetryGuard,
@@ -685,9 +686,11 @@ impl RpcApi {
             }
         }
 
+        let login = CredentialKey::GpAuthData.login_id(&self.auth_data);
         let auth_resp = match self.fetch_auth_token() {
             Ok(resp) => resp,
             Err(err @ RpcError::GoogleAuthExpired { .. }) => {
+                login.set_rejected(true);
                 w2g_core::lock_mutex(&self.auth_cache).auth_error = Some(err.clone());
                 return Err(err);
             }
@@ -697,6 +700,7 @@ impl RpcApi {
         if auth_val.is_empty() {
             if let Some(err_str) = auth_resp.get("Error").filter(|s| !s.is_empty()) {
                 if has_definitive_auth_marker(err_str) {
+                    login.set_rejected(true);
                     let exc = RpcError::GoogleAuthExpired {
                         message: format!("Google auth response rejected credentials: {err_str}"),
                         status_code: None,
@@ -712,6 +716,7 @@ impl RpcApi {
                 "Auth response does not contain bearer token".to_owned(),
             ));
         }
+        login.set_rejected(false);
         let expiry = auth_resp
             .get("Expiry")
             .and_then(|s| s.parse::<i64>().ok())
@@ -845,6 +850,17 @@ impl RpcApi {
         }
     }
 
+    // Inspect the final response only, after any permitted bearer refresh.
+    fn check_authenticated_response(&self, resp: &HttpResponse) -> Result<(), RpcError> {
+        let result = resp.raise_for_status();
+        if result.is_ok() || result.as_ref().is_err_and(is_auth_failure) {
+            CredentialKey::GpAuthData
+                .login_id(&self.auth_data)
+                .set_rejected(result.is_err());
+        }
+        result
+    }
+
     fn post_rpc(
         &self,
         url: &str,
@@ -856,7 +872,7 @@ impl RpcApi {
         let resp = self.send_with_fresh_token(|token| {
             self.post_rpc_with_token(url, content_type, body, ext_headers, allow_retry, token)
         })?;
-        resp.raise_for_status()?;
+        self.check_authenticated_response(&resp)?;
         Ok(resp)
     }
 
@@ -875,7 +891,7 @@ impl RpcApi {
         let token = self.bearer_token()?;
         let resp =
             self.post_rpc_with_token(url, PROTO_CONTENT_TYPE, serialized, true, false, &token)?;
-        resp.raise_for_status()?;
+        self.check_authenticated_response(&resp)?;
         Ok(resp)
     }
 
@@ -962,7 +978,7 @@ impl RpcApi {
         let resp = self.send_with_fresh_token(|token| {
             self.send_upload_file(make_payload(), sha_hash_b64, file_size, token)
         })?;
-        if let Err(mut err) = resp.raise_for_status() {
+        if let Err(mut err) = self.check_authenticated_response(&resp) {
             redact_error_urls(&mut err);
             return Err(err);
         }

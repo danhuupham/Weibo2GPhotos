@@ -439,6 +439,9 @@ fn personal_weibo_cookie_sends_sub_and_propagates_fatal_login_required() {
             "data": {"user": {"idstr": "77", "screen_name": "LoggedUser", "following": true}}
         })),
         MockResponse::json(json!({"ok": -100, "url": "https://weibo.com/login.php"})),
+        MockResponse::status(503, "Service Unavailable"),
+        MockResponse::json(json!({"ok": 1, "data": {"list": []}})),
+        MockResponse::json(json!({"ok": 1, "groups": []})),
     ]);
 
     let client = WeiboClient::builder()
@@ -472,7 +475,17 @@ fn personal_weibo_cookie_sends_sub_and_propagates_fatal_login_required() {
     assert!(message.contains("WEIBO_COOKIE may have expired"));
     assert!(message.contains("copy a fresh cookie"));
     assert!(!message.contains("_2A25PersonalSub"));
-    assert_eq!(api_server.requests().len(), 2);
+    let login = CredentialKey::WeiboCookie.login_id("_2A25PersonalSub");
+    assert!(login.is_rejected());
+    assert!(client.get_feed_groups().is_err());
+    client.get_image_wall("77", None).unwrap();
+    assert!(
+        login.is_rejected(),
+        "A public wall cannot confirm a personal login"
+    );
+    client.get_feed_groups().unwrap();
+    assert!(!login.is_rejected());
+    assert_eq!(api_server.requests().len(), 5);
     assert_eq!(unused_gen.requests().len(), 0);
 }
 
@@ -495,6 +508,11 @@ fn loss_of_a_keyring_sub_stops_the_active_client_before_the_next_request() {
         .set_cookie(cookie("SUB", "old", ".weibo.com", Some(1.0)));
     let err = client.get_feed_groups().unwrap_err();
     assert!(err.is_login_required());
+    assert!(
+        CredentialKey::WeiboCookie
+            .login_id("synthetic")
+            .is_rejected()
+    );
     assert!(err.to_string().contains("copy a fresh cookie"));
     assert!(api.requests().is_empty());
 }

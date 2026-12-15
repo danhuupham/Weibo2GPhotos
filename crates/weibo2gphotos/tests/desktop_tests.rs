@@ -148,7 +148,7 @@ fn assert_runtime_config_and_check_db(runtime: &DesktopRuntime) {
             saved
                 .auth
                 .weibo_detail
-                .contains("Personal session (SUB, SUBP)")
+                .contains("Personal cookie configured (SUB, SUBP)")
         );
         assert!(saved.summary.contains("stripped 2 non-essential"));
 

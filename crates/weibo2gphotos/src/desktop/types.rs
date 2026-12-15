@@ -146,9 +146,40 @@ pub struct LastJobOutcomeDto {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionStatus {
+    #[default]
+    Checking,
+    Visitor,
+    Configured,
+    Missing,
+    InvalidCookie,
+    Invalid,
+    Expired,
+    LoginRequired,
+    ReadError,
+}
+
+impl ConnectionStatus {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Checking => "Checking",
+            Self::Visitor => "Visitor",
+            Self::Configured => "Configured",
+            Self::Missing => "Missing",
+            Self::InvalidCookie => "Invalid Cookie",
+            Self::Invalid => "Invalid",
+            Self::Expired => "Expired",
+            Self::LoginRequired => "Login Required",
+            Self::ReadError => "Read Error",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AuthStatusDto {
-    /// Local format check only. Weibo can still reject a personal session.
+    pub weibo_status: ConnectionStatus,
     pub weibo_ok: bool,
     pub weibo_personal: bool,
     #[serde(default)]
@@ -157,6 +188,7 @@ pub struct AuthStatusDto {
     pub weibo_source: CredentialSource,
     #[serde(default)]
     pub weibo_keyring_configured: bool,
+    pub gp_auth_status: ConnectionStatus,
     pub gp_auth_ok: bool,
     #[serde(default)]
     pub gp_auth_detail: String,
@@ -166,18 +198,6 @@ pub struct AuthStatusDto {
     pub gp_auth_keyring_configured: bool,
     #[serde(default)]
     pub keyring_backend: String,
-}
-
-impl AuthStatusDto {
-    pub(crate) const fn weibo_label(&self) -> &'static str {
-        if !self.weibo_ok {
-            "Invalid Cookie"
-        } else if self.weibo_personal {
-            "Unverified"
-        } else {
-            "Ready"
-        }
-    }
 }
 
 /// In-process request to save or clear OS keyring credentials from Desktop Studio Settings.
@@ -253,7 +273,7 @@ impl LiveWatchState {
             Self::Syncing => "Syncing",
             Self::Backoff => "Backoff",
             Self::NeedsCookie => "Needs Cookie",
-            Self::AuthExpired => "Cookie Expired",
+            Self::AuthExpired => ConnectionStatus::LoginRequired.label(),
             Self::WaitingForLibrary => "No Library",
         }
     }

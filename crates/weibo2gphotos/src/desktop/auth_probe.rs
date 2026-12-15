@@ -6,22 +6,25 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use w2g_core::credentials::{
-    CredentialError, CredentialKey, CredentialSource, CredentialStore, ResolvedCredential,
-    credential_generation,
+    CredentialError, CredentialKey, CredentialSource, CredentialStore, LoginId, ResolvedCredential,
+    credential_generation, login_revision,
 };
 use w2g_gphotos::auth::validate_gp_auth_locally;
+use w2g_weibo::models::WeiboError;
 use w2g_weibo::session::{
-    ESSENTIAL_WEIBO_COOKIE_NAMES, load_visitor_cache, personal_cookies, resolve_visitor_cache_path,
+    ESSENTIAL_WEIBO_COOKIE_NAMES, load_visitor_cache, personal_cookies, personal_login_id,
+    resolve_visitor_cache_path,
 };
 
 use crate::desktop::config_service::FileStamp;
-use crate::desktop::types::AuthStatusDto;
+use crate::desktop::types::{AuthStatusDto, ConnectionStatus};
 
 const AUTH_CACHE_TTL: Duration = Duration::from_secs(60);
 
 struct CachedAuthMeta {
     checked_at: Instant,
     cred_gen: u64,
+    login_rev: u64,
     visitor_stamp: FileStamp,
     auth: AuthStatusDto,
 }
@@ -66,6 +69,7 @@ impl AuthProbe {
     pub(crate) fn check_cached(&self) -> AuthStatusDto {
         let visitor_path = resolve_visitor_cache_path(&self.app_home);
         let cred_gen = credential_generation();
+        let login_rev = login_revision();
         let visitor_stamp = FileStamp::of(&visitor_path);
         let now = Instant::now();
 
@@ -73,6 +77,7 @@ impl AuthProbe {
         if let Some(ref cached) = *guard
             && now.saturating_duration_since(cached.checked_at) < AUTH_CACHE_TTL
             && cached.cred_gen == cred_gen
+            && cached.login_rev == login_rev
             && cached.visitor_stamp == visitor_stamp
         {
             return cached.auth.clone();
@@ -84,6 +89,7 @@ impl AuthProbe {
         *guard = Some(CachedAuthMeta {
             checked_at: now,
             cred_gen,
+            login_rev,
             visitor_stamp,
             auth: auth.clone(),
         });
@@ -97,30 +103,46 @@ impl AuthProbe {
         let (gp_res, gp_auth_keyring_configured) =
             probe_single_credential(CredentialKey::GpAuthData, store);
 
-        let (weibo_ok, weibo_personal, weibo_detail, weibo_source) = match weibo_res {
+        let (weibo_status, weibo_detail, weibo_source) = match weibo_res {
             Ok(resolved) => {
-                let (ok, personal, detail) = format_weibo_status(&resolved, visitor_path);
-                (ok, personal, detail, resolved.source)
+                let (status, detail) = format_weibo_status(&resolved, visitor_path);
+                (status, detail, resolved.source)
             }
-            Err(err) => (false, false, err.to_string(), CredentialSource::Unset),
+            Err(err) => (
+                ConnectionStatus::ReadError,
+                err.to_string(),
+                CredentialSource::Unset,
+            ),
         };
 
-        let (gp_auth_ok, gp_auth_detail, gp_auth_source) = match gp_res {
+        let (gp_auth_status, gp_auth_detail, gp_auth_source) = match gp_res {
             Ok(resolved) => {
                 let raw = resolved.value.as_deref().unwrap_or("");
-                let (ok, detail) = validate_gp_auth_locally(raw);
-                (ok, detail, resolved.source)
+                let (status, detail) = format_gp_status(raw);
+                (status, detail, resolved.source)
             }
-            Err(err) => (false, err.to_string(), CredentialSource::Unset),
+            Err(err) => (
+                ConnectionStatus::ReadError,
+                err.to_string(),
+                CredentialSource::Unset,
+            ),
         };
 
         AuthStatusDto {
-            weibo_ok,
-            weibo_personal,
+            weibo_status,
+            weibo_ok: matches!(
+                weibo_status,
+                ConnectionStatus::Configured | ConnectionStatus::Visitor
+            ),
+            weibo_personal: matches!(
+                weibo_status,
+                ConnectionStatus::Configured | ConnectionStatus::LoginRequired
+            ),
             weibo_detail,
             weibo_source,
             weibo_keyring_configured,
-            gp_auth_ok,
+            gp_auth_status,
+            gp_auth_ok: gp_auth_status == ConnectionStatus::Configured,
             gp_auth_detail,
             gp_auth_source,
             gp_auth_keyring_configured,
@@ -173,19 +195,46 @@ fn probe_single_credential(
     }
 }
 
-fn format_weibo_status(resolved: &ResolvedCredential, visitor_path: &Path) -> (bool, bool, String) {
+fn format_gp_status(raw: &str) -> (ConnectionStatus, String) {
+    let (ok, detail) = validate_gp_auth_locally(raw);
+    if raw.trim().is_empty() {
+        (ConnectionStatus::Missing, detail)
+    } else if !ok {
+        (ConnectionStatus::Invalid, detail)
+    } else if CredentialKey::GpAuthData.login_id(raw).is_rejected() {
+        (
+            ConnectionStatus::LoginRequired,
+            "Google Photos rejected these credentials. Update GP_AUTH_DATA.".to_owned(),
+        )
+    } else {
+        (
+            ConnectionStatus::Configured,
+            format!("{detail}. Checked locally."),
+        )
+    }
+}
+
+fn format_weibo_status(
+    resolved: &ResolvedCredential,
+    visitor_path: &Path,
+) -> (ConnectionStatus, String) {
     match personal_cookies(resolved) {
         Ok(cookies) if !cookies.is_empty() => {
+            if personal_login_id(&cookies).is_some_and(LoginId::is_rejected) {
+                return (
+                    ConnectionStatus::LoginRequired,
+                    "Weibo requested sign-in. Please update your cookie.".to_owned(),
+                );
+            }
             let names: Vec<&str> = cookies
                 .iter()
                 .map(|c| c.name.as_str())
                 .filter(|name| ESSENTIAL_WEIBO_COOKIE_NAMES.contains(name))
                 .collect();
             (
-                true,
-                true,
+                ConnectionStatus::Configured,
                 format!(
-                    "Personal session ({}). Local checks only. Expiry has been reported after about 7 days. If prompted to log in, copy a fresh cookie from your browser.",
+                    "Personal cookie configured ({}). Checked locally.",
                     names.join(", ")
                 ),
             )
@@ -193,20 +242,20 @@ fn format_weibo_status(resolved: &ResolvedCredential, visitor_path: &Path) -> (b
         Ok(_) => {
             if load_visitor_cache(visitor_path).is_some() {
                 (
-                    true,
-                    false,
-                    "Visitor mode active (cached SUB/SUBP — optional personal cookie)".to_owned(),
+                    ConnectionStatus::Visitor,
+                    "Visitor cookies cached for public posts.".to_owned(),
                 )
             } else {
                 (
-                    true,
-                    false,
-                    "Visitor mode ready (auto-minted on demand — optional personal cookie)"
-                        .to_owned(),
+                    ConnectionStatus::Visitor,
+                    "Visitor cookies will be requested on demand for public posts.".to_owned(),
                 )
             }
         }
-        Err(err) => (false, false, err.to_string()),
+        Err(err @ WeiboError::LoginRequired { expired: true, .. }) => {
+            (ConnectionStatus::Expired, err.to_string())
+        }
+        Err(err) => (ConnectionStatus::InvalidCookie, err.to_string()),
     }
 }
 
@@ -217,15 +266,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn personal_cookie_status_warns_without_showing_secrets() {
+    fn personal_cookie_status_reports_local_checks_without_showing_secrets() {
         let dir = tempfile::TempDir::new().unwrap();
         let credential = ResolvedCredential {
             source: CredentialSource::ProcessEnv,
             value: Some("SUB=synthetic; unrelated=tracking".to_owned()),
         };
-        let (ok, personal, detail) = format_weibo_status(&credential, dir.path());
-        assert!(ok && personal);
-        assert!(detail.contains("copy a fresh cookie"));
+        let (status, detail) = format_weibo_status(&credential, dir.path());
+        assert_eq!(status, ConnectionStatus::Configured);
+        assert!(detail.contains("Checked locally"));
+        assert!(!detail.contains("7 days"));
         assert!(!detail.contains("synthetic"));
         assert!(!detail.contains("unrelated"));
     }
@@ -272,9 +322,88 @@ mod tests {
         assert!(auth.gp_auth_keyring_configured);
         if std::env::var_os("WEIBO_COOKIE").is_none() {
             assert!(!auth.weibo_ok);
+            assert_eq!(auth.weibo_status, ConnectionStatus::ReadError);
         }
         if std::env::var_os("GP_AUTH_DATA").is_none() {
             assert!(!auth.gp_auth_ok);
+            assert_eq!(auth.gp_auth_status, ConnectionStatus::ReadError);
         }
+    }
+
+    #[test]
+    fn local_status_distinguishes_absent_invalid_and_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = |raw: &str| {
+            let resolved = ResolvedCredential {
+                value: Some(raw.to_owned()),
+                source: CredentialSource::Keyring,
+            };
+            format_weibo_status(&resolved, dir.path()).0
+        };
+        assert_eq!(status(""), ConnectionStatus::Visitor);
+        assert_eq!(status("SUBP=only"), ConnectionStatus::InvalidCookie);
+        assert_eq!(status("[]"), ConnectionStatus::InvalidCookie);
+        assert_eq!(
+            status(r#"[{"name":"SUB","value":"old","domain":"weibo.com","expires":1}]"#),
+            ConnectionStatus::Expired
+        );
+        assert_eq!(format_gp_status("").0, ConnectionStatus::Missing);
+        assert_eq!(
+            format_gp_status("Token=partial").0,
+            ConnectionStatus::Invalid
+        );
+    }
+
+    #[test]
+    fn cached_probe_tracks_only_rejections_of_the_current_login() {
+        use ConnectionStatus::{Configured, LoginRequired};
+
+        if std::env::var_os("WEIBO_COOKIE").is_some() || std::env::var_os("GP_AUTH_DATA").is_some()
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let probe = AuthProbe::new(dir.path().to_path_buf());
+        let store = probe.credential_store();
+        let key = CredentialKey::WeiboCookie;
+        let gp = CredentialKey::GpAuthData;
+        let first = "first_probe";
+        let second = "second_probe";
+        let token = w2g_gphotos::auth::REQUIRED_AUTH_KEYS
+            .iter()
+            .map(|k| format!("{k}=probe"))
+            .collect::<Vec<_>>()
+            .join("&");
+        store.set(key, first).unwrap();
+        store.set(gp, &token).unwrap();
+        assert_eq!(probe.check_cached().weibo_status, Configured);
+        key.login_id(first).set_rejected(true);
+        assert_eq!(probe.check_cached().weibo_status, LoginRequired);
+        let rotated = r#"[{"name":"SUB","value":"first_probe","domain":"weibo.com"},{"name":"SUBP","value":"updated","domain":"weibo.com"}]"#;
+        assert!(
+            w2g_core::credentials::rotate_credential_if_current(
+                store.as_ref(),
+                key,
+                first,
+                rotated
+            )
+            .unwrap()
+        );
+        assert_eq!(probe.check_cached().weibo_status, LoginRequired);
+        w2g_core::credentials::save_credential_to(store.as_ref(), key, second).unwrap();
+        assert_eq!(probe.check_cached().weibo_status, Configured);
+        key.login_id(second).set_rejected(true);
+        key.login_id(first).set_rejected(false);
+        gp.login_id(&token).set_rejected(true);
+        let rejected = probe.check_cached();
+        assert_eq!(rejected.weibo_status, LoginRequired);
+        assert_eq!(rejected.gp_auth_status, LoginRequired);
+        assert!(!rejected.weibo_ok && !rejected.gp_auth_ok);
+        key.login_id(first).set_rejected(true);
+        key.login_id(second).set_rejected(false);
+        assert_eq!(probe.check_cached().weibo_status, Configured);
+        assert_eq!(probe.check_cached().gp_auth_status, LoginRequired);
+        gp.login_id(&token).set_rejected(false);
+        assert_eq!(probe.check_cached().gp_auth_status, Configured);
     }
 }

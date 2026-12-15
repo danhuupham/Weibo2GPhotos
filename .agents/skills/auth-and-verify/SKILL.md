@@ -78,8 +78,9 @@ Never request or print cookie values in chat.
 
 Open **Settings** → **Connections** in Desktop Studio or run `weibo2gphotos auth status --json`. These [local checks](../../../crates/weibo2gphotos/src/desktop/auth_probe.rs) do not contact either service or confirm that credentials are still valid.
 
-- **Google Photos** shows **Configured** when every required field has a nonempty value.
-- **Weibo** shows **Ready** for Visitor mode and **Unverified** for a personal cookie that passes local checks. **Invalid Cookie** includes a malformed value or a known expired login.
+- **Google Photos** shows **Configured** for complete credentials, **Missing** for an empty value and **Invalid** for incomplete fields.
+- **Weibo** shows **Visitor** for public access, **Configured** for a personal cookie that passes local checks, **Invalid Cookie** for malformed input and **Expired** for a known expired login.
+- **Login Required** reflects a rejection observed in the running Studio process. **Read Error** means the credential could not be read. See [connection statuses](../../../docs/user-guide.md#check-your-settings).
 - **Source** shows `Keyring` or `Env`. Only keyring sessions can save updates across runs.
 
 ## Verify credentials

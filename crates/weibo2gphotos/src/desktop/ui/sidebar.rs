@@ -10,6 +10,7 @@ use super::formatters::{Tone, format_bytes, format_int};
 use super::state::{PendingNavAction, WorkspaceTab};
 use super::theme::{Palette, display_font, focus_ring, interactive_row_rect};
 use crate::desktop::shell::tray::render_window_rgba;
+use crate::desktop::types::ConnectionStatus;
 
 pub(super) fn render_sidebar(ui: &mut Ui, props: &CommandBarProps<'_>) -> Option<PendingNavAction> {
     let pal = Palette::for_ui(ui);
@@ -210,20 +211,9 @@ fn navigation_item(
 
 fn readiness(ui: &mut Ui, pal: &Palette, props: &CommandBarProps<'_>, compact: bool) -> bool {
     let state = props.app_state;
-    let service = |ok: bool| {
-        if state.is_none() {
-            ("Checking", pal.ink_3)
-        } else if ok {
-            ("Ready", pal.ok)
-        } else {
-            ("Check", pal.danger)
-        }
-    };
-    let weibo = match state {
-        Some(s) if s.auth.weibo_personal && s.auth.weibo_ok => (s.auth.weibo_label(), pal.info),
-        _ => service(state.is_some_and(|s| s.auth.weibo_ok)),
-    };
-    let photos = service(state.is_some_and(|s| s.auth.gp_auth_ok));
+    let service = |status: ConnectionStatus| (status.label(), pal.tone_colors(status.tone()).0);
+    let weibo = service(state.map_or(ConnectionStatus::Checking, |s| s.auth.weibo_status));
+    let photos = service(state.map_or(ConnectionStatus::Checking, |s| s.auth.gp_auth_status));
     let size = if state.is_some_and(|s| !s.db_exists) {
         "New".to_owned()
     } else {
@@ -258,6 +248,8 @@ fn readiness(ui: &mut Ui, pal: &Palette, props: &CommandBarProps<'_>, compact: b
             3.5,
             if weibo.1 == pal.danger || photos.1 == pal.danger {
                 pal.danger
+            } else if photos.1 == pal.warn {
+                pal.warn
             } else {
                 weibo.1
             },
@@ -272,19 +264,31 @@ fn readiness(ui: &mut Ui, pal: &Palette, props: &CommandBarProps<'_>, compact: b
         .enumerate()
         {
             let y = rect.top() + 17.0 + i as f32 * 34.0;
-            p.text(
-                pos2(rect.left() + 12.0, y),
-                Align2::LEFT_CENTER,
-                name,
-                FontId::proportional(13.0),
-                pal.ink_2,
-            );
             let status_rect = p.text(
                 pos2(rect.right() - 12.0, y),
                 Align2::RIGHT_CENTER,
                 value,
                 FontId::proportional(12.5),
                 color,
+            );
+            let font = FontId::proportional(13.0);
+            let available = status_rect.left() - rect.left() - 28.0;
+            let label = if name == "Google Photos"
+                && p.layout_no_wrap(name.to_owned(), font.clone(), pal.ink_2)
+                    .size()
+                    .x
+                    > available
+            {
+                "Photos"
+            } else {
+                name
+            };
+            p.text(
+                pos2(rect.left() + 12.0, y),
+                Align2::LEFT_CENTER,
+                label,
+                font,
+                pal.ink_2,
             );
             if i < 2 && state.is_some() {
                 p.circle_filled(pos2(status_rect.left() - 9.0, y), 3.0, color);

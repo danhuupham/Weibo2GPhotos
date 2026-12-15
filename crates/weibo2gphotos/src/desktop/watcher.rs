@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::desktop::types::{
-    ActionRespDto, BackendError, LiveWatchState, LiveWatchStatusDto, SyncStartReq,
+    ActionRespDto, BackendError, ConnectionStatus, LiveWatchState, LiveWatchStatusDto, SyncStartReq,
 };
 use chrono::{Duration as ChronoDuration, Local};
 use rand::RngExt;
@@ -18,8 +18,7 @@ use w2g_core::config_profiles::{
     MIN_WATCH_INTERVAL_MINUTES,
 };
 use w2g_core::credentials::{
-    CredentialKey, CredentialStore, ResolvedCredential, credential_generation,
-    resolve_credential_with,
+    CredentialKey, ResolvedCredential, credential_generation, resolve_credential_with,
 };
 use w2g_core::logging::{LogFieldValue, log_debug, log_info, log_warn};
 use w2g_core::shutdown::StopEvent;
@@ -210,9 +209,10 @@ impl WatcherSession {
     fn ensure_client(
         &mut self,
         app_home: &Path,
-        credentials: Arc<dyn CredentialStore>,
+        auth: &AuthProbe,
         stop_event: StopEvent,
     ) -> Result<(), SyncError> {
+        let credentials = auth.credential_store();
         // A different client can rotate the keyring entry without restarting the watch timer.
         let current =
             resolve_credential_with(CredentialKey::WeiboCookie, None, credentials.as_ref())
@@ -222,6 +222,12 @@ impl WatcherSession {
             self.reset_client();
             self.auth_expired = false;
             self.credential = current;
+            auth.invalidate();
+        } else if self.auth_expired
+            && auth.check_cached().weibo_status == ConnectionStatus::Configured
+        {
+            // Another Studio client successfully read the personal feed with this login.
+            self.auth_expired = false;
         }
         if self.auth_expired || self.credential.value.is_none() {
             return Ok(());
@@ -622,11 +628,7 @@ impl LiveWatchLoop {
         session: &mut WatcherSession,
         interval_minutes: u32,
     ) -> Result<(), Duration> {
-        match session.ensure_client(
-            deps.app_home,
-            deps.auth.credential_store(),
-            self.stop_event.clone(),
-        ) {
+        match session.ensure_client(deps.app_home, deps.auth, self.stop_event.clone()) {
             Ok(()) if session.auth_expired => {
                 self.update_status(deps.notify_ui, |st| {
                     st.state = LiveWatchState::AuthExpired;
@@ -1143,6 +1145,7 @@ mod tests {
     use super::*;
     use crate::platform::desktop_config::{DesktopSettings, save_desktop_settings};
     use tempfile::TempDir;
+    use w2g_core::credentials::CredentialStore;
 
     #[test]
     fn select_watch_watermarks_protects_db_watermark_against_seeding_and_mismatches() {
@@ -1485,11 +1488,25 @@ mod tests {
         assert_eq!(session.credential.value.as_deref(), Some("SUB=replacement"));
 
         // 4) Even if the pre-poll snapshot is stale, the rejected session stays paused.
+        let login = CredentialKey::WeiboCookie.login_id("replacement");
+        login.set_rejected(true);
         session.credential.value = Some("SUB=before_rotation".to_owned());
         watcher.handle_auth_expired(&deps, &mut session, "expired".to_owned());
         watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
         assert_eq!(watcher.snapshot().state, LiveWatchState::AuthExpired);
+        assert_eq!(watcher.snapshot().state.display_label(), "Login Required");
+        assert_eq!(
+            auth.check_cached().weibo_status,
+            ConnectionStatus::LoginRequired
+        );
         assert!(session.client.is_none());
+        login.set_rejected(false);
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        assert_eq!(watcher.snapshot().state, LiveWatchState::WaitingForLibrary);
+        assert_eq!(
+            auth.check_cached().weibo_status,
+            ConnectionStatus::Configured
+        );
         creds
             .set(
                 CredentialKey::WeiboCookie,
@@ -1498,6 +1515,7 @@ mod tests {
             .unwrap();
         watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
         assert_eq!(watcher.snapshot().state, LiveWatchState::AuthExpired);
+        assert_eq!(auth.check_cached().weibo_status, ConnectionStatus::Expired);
         assert!(
             watcher
                 .snapshot()
@@ -1507,6 +1525,10 @@ mod tests {
         );
         creds.set(CredentialKey::WeiboCookie, "SUB=fresh").unwrap();
         watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        assert_eq!(
+            auth.check_cached().weibo_status,
+            ConnectionStatus::Configured
+        );
         assert_eq!(watcher.snapshot().state, LiveWatchState::WaitingForLibrary);
     }
 }

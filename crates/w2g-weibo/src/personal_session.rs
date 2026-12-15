@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use reqwest::header::{HeaderMap, SET_COOKIE};
 use url::Url;
 use w2g_core::credentials::{
-    CredentialKey, CredentialSource, CredentialStore, ResolvedCredential,
+    CredentialKey, CredentialSource, CredentialStore, LoginId, ResolvedCredential,
     rotate_credential_if_current,
 };
 use w2g_core::logging::log_warn;
@@ -37,10 +37,17 @@ pub fn personal_cookies(resolved: &ResolvedCredential) -> Result<Vec<StorageCook
         }) {
             return Err(invalid());
         }
+        if !cookies.iter().any(|c| c.name == "SUB") {
+            return Err(invalid());
+        }
         let now = current_epoch_seconds();
         cookies.retain(|c| c.expires.is_none_or(|exp| exp > now));
         if !cookies.iter().any(|c| c.name == "SUB") {
-            return Err(WeiboError::login_required(EXPIRED_HINT));
+            return Err(WeiboError::LoginRequired {
+                message: "WEIBO_COOKIE expired. Sign in to Weibo and copy a fresh cookie."
+                    .to_owned(),
+                expired: true,
+            });
         }
         return Ok(cookies);
     }
@@ -59,21 +66,38 @@ pub fn personal_cookies(resolved: &ResolvedCredential) -> Result<Vec<StorageCook
         .collect())
 }
 
+/// Only SUB identifies the personal login. Companion cookies can rotate on public pages.
+#[must_use]
+pub fn personal_login_id(cookies: &[StorageCookie]) -> Option<LoginId> {
+    cookies
+        .iter()
+        .find(|c| c.name == "SUB")
+        .map(|c| CredentialKey::WeiboCookie.login_id(&c.value))
+}
+
 #[derive(Debug)]
 pub(crate) struct KeyringSession {
     store: Arc<dyn CredentialStore>,
-    saved: Mutex<ResolvedCredential>,
+    saved: Mutex<(ResolvedCredential, Option<LoginId>)>,
 }
 
 impl KeyringSession {
     pub(crate) fn saved_credential(&self) -> ResolvedCredential {
-        w2g_core::lock_mutex(&self.saved).clone()
+        w2g_core::lock_mutex(&self.saved).0.clone()
     }
 
-    pub(crate) fn new(store: Arc<dyn CredentialStore>, saved: ResolvedCredential) -> Self {
+    pub(crate) fn login_id(&self) -> Option<LoginId> {
+        w2g_core::lock_mutex(&self.saved).1
+    }
+
+    pub(crate) fn new(
+        store: Arc<dyn CredentialStore>,
+        saved: ResolvedCredential,
+        cookies: &[StorageCookie],
+    ) -> Self {
         Self {
             store,
-            saved: Mutex::new(saved),
+            saved: Mutex::new((saved, personal_login_id(cookies))),
         }
     }
 
@@ -92,12 +116,12 @@ impl KeyringSession {
         {
             return;
         }
-        let mut saved = w2g_core::lock_mutex(&self.saved);
+        let (saved, login) = &mut *w2g_core::lock_mutex(&self.saved);
         let updates = persistent_updates(jar, url, headers);
         if updates.is_empty() {
             return;
         }
-        let Ok(mut cookies) = personal_cookies(&saved) else {
+        let Ok(mut cookies) = personal_cookies(saved) else {
             return;
         };
         cookies.retain(|c| ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&c.name.as_str()));
@@ -132,7 +156,10 @@ impl KeyringSession {
             previous,
             &next,
         ) {
-            Ok(true) => saved.value = Some(next),
+            Ok(true) => {
+                saved.value = Some(next);
+                *login = personal_login_id(&cookies);
+            }
             Ok(false) => {}
             Err(_) => log_warn(
                 "weibo.session",
@@ -196,6 +223,12 @@ mod tests {
         }
     }
 
+    fn test_session(store: &Arc<dyn CredentialStore>) -> KeyringSession {
+        let saved = credential(store.as_ref());
+        let cookies = personal_cookies(&saved).unwrap();
+        KeyringSession::new(Arc::clone(store), saved, &cookies)
+    }
+
     fn respond(
         session: &KeyringSession,
         jar: &WeiboCookieJar,
@@ -216,7 +249,8 @@ mod tests {
     fn server_rotation_survives_restart_with_its_scope_and_expiry() {
         let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
         store.set(KEY, ORIGINAL).unwrap();
-        let session = KeyringSession::new(Arc::clone(&store), credential(store.as_ref()));
+        let session = test_session(&store);
+        let initial_login = session.login_id();
         let jar = WeiboCookieJar::new();
         respond(
             &session,
@@ -238,6 +272,8 @@ mod tests {
         );
         let saved = credential(store.as_ref());
         assert_eq!(session.saved_credential(), saved);
+        assert_ne!(session.login_id(), initial_login);
+        assert_eq!(session.login_id(), Some(KEY.login_id("rotated")));
         let client = WeiboClient::builder()
             .credential_store(store)
             .resolved_weibo_cookie(saved)
@@ -263,7 +299,7 @@ mod tests {
     fn rotating_login_does_not_restore_a_removed_companion_cookie() {
         let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
         store.set(KEY, ORIGINAL).unwrap();
-        let session = KeyringSession::new(Arc::clone(&store), credential(store.as_ref()));
+        let session = test_session(&store);
         let jar = WeiboCookieJar::new();
         respond(
             &session,
@@ -293,7 +329,7 @@ mod tests {
     fn failed_or_untrusted_responses_and_stale_clients_cannot_replace_the_entry() {
         let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
         store.set(KEY, ORIGINAL).unwrap();
-        let session = KeyringSession::new(Arc::clone(&store), credential(store.as_ref()));
+        let session = test_session(&store);
         let jar = WeiboCookieJar::new();
         let home = "https://weibo.com/";
         let valid = "SUB=updated; Path=/; Max-Age=60";
@@ -332,6 +368,10 @@ mod tests {
         };
         let err = personal_cookies(&saved).unwrap_err();
         assert!(err.is_login_required());
-        assert_eq!(err.to_string(), EXPIRED_HINT);
+        assert!(matches!(
+            err,
+            WeiboError::LoginRequired { expired: true, .. }
+        ));
+        assert!(!err.to_string().contains("old_secret"));
     }
 }

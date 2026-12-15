@@ -364,7 +364,7 @@ impl DesktopRuntime {
             } else {
                 delete_credential_from(store, CredentialKey::GpAuthData)
                     .map_err(|e| BackendError::internal(e.to_string()))?;
-                parts.push("Cleared Google Photos credentials".to_owned());
+                parts.push("Cleared Google Photos credentials from the keyring".to_owned());
             }
         }
 
@@ -400,7 +400,7 @@ impl DesktopRuntime {
                         .to_owned(),
                 );
             } else {
-                parts.push("Cleared Weibo cookie (Visitor mode active)".to_owned());
+                parts.push("Cleared Weibo cookie from the keyring".to_owned());
             }
         }
         let summary = if parts.is_empty() {

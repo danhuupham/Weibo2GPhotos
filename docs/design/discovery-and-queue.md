@@ -85,7 +85,7 @@ while `full_sync_completed` remains false. Full completion requires all of the f
 
 ### Two-Phase Live Feed Watch
 
-- Before polling, the watcher checks for [personal cookie updates](operations.md#personal-cookie-updates) from other clients. A login challenge pauses polling until the credential changes or the user forces a check.
+- Before polling, the watcher checks for [personal cookie updates](operations.md#personal-cookie-updates) from other clients. A login challenge pauses polling until the credential changes, another Studio client successfully reads the personal feed with that login, or the user forces a check.
 - When `[desktop].live_watch_enabled` is enabled, `LiveWatchLoop` polls on `[desktop].live_watch_interval_minutes` with ±10% jitter and exponential backoff on transient errors (bounds and default live in [Built-in scheduler and Windows startup](./operations.md#built-in-scheduler-and-windows-startup) and [`config.example.toml`](../../config.example.toml)).
 - `poll_watch_feed` calls `friendstimeline` / `groupstimeline` using a cached `resolved_group_id`, skipping `followContent` and `getImageWall`, and checks `configured_uids` plus `ReadOnlyDb::is_post_known` lock-free. Extra followed accounts outside configured `state.sqlite3` albums are ignored in O(1).
 - Unseen original photo posts are hydrated directly via `fetch_watch_posts_details` (`get_post_detail`) and committed with `commit_watch_posts` without altering `discovery_cursor` or `discovery_completed`.
