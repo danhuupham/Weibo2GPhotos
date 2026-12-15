@@ -57,7 +57,7 @@ and `commit-msg`). It runs independently of the application crates.
 
 ### Check versions in CI
 
-The [Windows job](../../.github/workflows/ci.yml) runs [`cargo check-versions`](../../crates/xtask/src/check_versions.rs) before the quality gate and release build. It fails if rustup cannot confirm the active stable toolchain, Cargo would change the lockfile, or Cargo reports a newer direct dependency. The direct check covers normal, build and test dependencies on the Windows target with all features enabled.
+The [Windows version check](../../.github/workflows/ci.yml) runs [`cargo check-versions`](../../crates/xtask/src/check_versions.rs) before the quality gate and release jobs. It fails if rustup cannot confirm the active stable toolchain, Cargo would change the lockfile, or Cargo reports a newer direct dependency. The direct check covers normal, build and test dependencies on the Windows target with all features enabled.
 
 The check needs network access and leaves the lockfile untouched. Keep it separate from local offline tests and Git hooks. A new release can make an unchanged branch fail CI. [Dependabot](../../.github/dependabot.yml) groups Cargo updates so they can pass together.
 
@@ -141,7 +141,16 @@ The developer crates sit outside `default-members`.
 
 ### Quality gate
 
-Run the full quality gate with `cargo gate` (or `cargo gate --fast` while iterating). [`.cargo/config.toml`](../../.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` across all shells, and [`.config/nextest.toml`](../../.config/nextest.toml) configures parallel `cargo nextest` timeouts. `.githooks/pre-commit` calls `cargo xtask pre-commit` and `.githooks/commit-msg` calls `cargo xtask commit-msg`, while Windows MSVC CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) runs `cargo gate` on `windows-latest`.
+Run the full quality gate with `cargo gate` (or `cargo gate --fast` while iterating). [`.cargo/config.toml`](../../.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` across all shells, and [`.config/nextest.toml`](../../.config/nextest.toml) configures parallel `cargo nextest` timeouts. `.githooks/pre-commit` calls `cargo xtask pre-commit` and `.githooks/commit-msg` calls `cargo xtask commit-msg`.
+
+[Windows MSVC CI](../../.github/workflows/ci.yml) splits the full gate across parallel `windows-latest` runners with separate Cargo caches. The release job runs alongside the gate. It checks the release profile on pull requests and builds the binaries on pushes to `main` and manual runs.
+
+To reproduce a single gate job locally, run the matching command.
+
+```powershell
+cargo gate --checks-only   # All gate steps except tests and doctests
+cargo gate --tests-only    # Workspace tests and doctests
+```
 
 | Command | Checks |
 | :--- | :--- |

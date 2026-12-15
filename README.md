@@ -272,8 +272,9 @@ The full `cargo gate` requires `cargo-machete` and `cargo-deny` for its dependen
 cargo binstall -y cargo-machete cargo-deny
 ```
 
-[Windows MSVC CI](.github/workflows/ci.yml) runs both checks on pushes to `main` and `dev`,
-pull requests, and manual runs. A failed version check stops the job before the release build.
+[Windows MSVC CI](.github/workflows/ci.yml) runs `cargo check-versions` on pushes to `main` and `dev`,
+pull requests, and manual runs. Once it passes, separate runners handle the
+[full quality gate](docs/design/architecture.md#quality-gate) and any release build or check in parallel.
 
 <details>
 <summary>Optional development tools</summary>

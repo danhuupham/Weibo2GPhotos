@@ -21,6 +21,8 @@ Scope checks to the crate you edited before running the workspace gate:
 cargo clippy -p w2g-sync --all-targets -- -D warnings
 cargo nextest run -p w2g-sync
 cargo gate --fast          # fmt + clippy + nextest/test + check-docs + check-fixtures
+cargo gate --checks-only   # reproduce the CI job for all non-test gate steps
+cargo gate --tests-only    # reproduce the CI job for workspace tests and doctests
 cargo gate                 # fmt, clippy, clippy-core-no-default, rustdoc, machete, nextest/test (+ doctests when cargo-nextest is installed), check-docs, check-fixtures, deny (honors CARGO_NET_OFFLINE=true)
 cargo gate --json          # structured per-step timing and pass/fail JSON summary
 cargo check-docs           # verify links, anchors, source paths, crate table, and page index

@@ -15,42 +15,66 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Cached build scripts and proc macros must run across different runner CPUs.
+  RUSTFLAGS: "-C target-cpu=x86-64-v2"
 
 jobs:
-  windows:
-    name: Windows (MSVC)
+  versions:
+    name: Rust and dependency versions (Windows MSVC)
     runs-on: windows-latest
-    env:
-      # Override .cargo/config.toml's target-cpu=native: rust-cache restores
-      # build-script/proc-macro binaries across heterogeneous runners, and
-      # native codegen crashes (STATUS_ILLEGAL_INSTRUCTION) on weaker CPUs.
-      RUSTFLAGS: "-C target-cpu=x86-64-v2"
-      YUNET_MODEL: face_detection_yunet_2026may.onnx
-      YUNET_SHA256: ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0
-    defaults:
-      run:
-        shell: pwsh
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - name: Install Rust stable toolchain
+      - &rust
+        name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      # rust-cache includes the job ID in the key, so parallel jobs save separate targets.
+      - &cargo-cache
+        name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-bin: false
+          cache-on-failure: true
 
       - name: Require current stable Rust and Cargo dependencies
         run: cargo check-versions
 
-      - name: Install Rust dev tools
+  checks:
+    name: Lints, docs and dependencies (Windows MSVC)
+    needs: versions
+    runs-on: windows-latest
+    steps:
+      - *checkout
+      - *rust
+      - *cargo-cache
+      - name: Install dependency check tools
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
-          tool: nextest, cargo-machete, cargo-deny
+          tool: cargo-machete, cargo-deny
 
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Workspace checks
+        run: cargo gate --checks-only
+
+  tests:
+    name: Tests (Windows MSVC)
+    needs: versions
+    runs-on: windows-latest
+    env:
+      YUNET_MODEL: face_detection_yunet_2026may.onnx
+      YUNET_SHA256: ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0
+    steps:
+      - *checkout
+      - *rust
+      - *cargo-cache
+      - name: Install nextest
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
-          cache-on-failure: true
+          tool: nextest
 
       - name: Cache YuNet ONNX model
         id: yunet-cache
@@ -75,16 +99,25 @@ jobs:
             throw "YuNet SHA-256 mismatch: expected $expected, got $actual"
           }
 
-      - name: Workspace quality gate
-        run: cargo gate
+      - name: Workspace tests and doctests
+        run: cargo gate --tests-only
 
+  release:
+    name: Release (Windows MSVC)
+    needs: versions
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - *checkout
+      - *rust
+      - *cargo-cache
       - name: Check release profile
         if: github.event_name == 'pull_request'
-        run: cargo check --release --all-targets
+        run: cargo check --locked --release --all-targets
 
       - name: Build release binaries
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-        run: cargo build --release -p weibo2gphotos
+        if: github.event_name != 'pull_request'
+        run: cargo build --locked --release -p weibo2gphotos
 
   secret-scan:
     name: Betterleaks (git history)

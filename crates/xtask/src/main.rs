@@ -34,7 +34,8 @@ const HELP_TEXT: &str = "\
 Usage: cargo xtask <command> [options]
 
 Commands:
-  gate [--fast] [--json]  Run workspace quality gate (fmt, clippy, doc, machete, deny, tests, docs, fixtures)
+  gate [--fast | --checks-only | --tests-only] [--json]
+                          Run the workspace quality gate or one CI job
   pre-commit              Guard staged paths, normalize LF, and run fast staged checks
   commit-msg <file>       Validate Conventional Commits subject in a git commit-msg file
   check-docs [--json]     Validate links, anchors, source paths, crate table, and index
@@ -240,28 +241,43 @@ fn cargo_net_offline() -> bool {
     env::var("CARGO_NET_OFFLINE").is_ok_and(|v| v.eq_ignore_ascii_case("true") || v.trim() == "1")
 }
 
-fn build_gate_steps(fast: bool) -> Vec<GateStep> {
-    build_gate_steps_with(fast, command_exists("cargo-nextest"), cargo_net_offline())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateMode {
+    Full,
+    Fast,
+    ChecksOnly,
+    TestsOnly,
 }
 
-fn build_gate_steps_with(fast: bool, has_nextest: bool, offline: bool) -> Vec<GateStep> {
-    let mut steps = vec![GateStep::fmt(), GateStep::clippy()];
+fn build_gate_steps(mode: GateMode) -> Vec<GateStep> {
+    build_gate_steps_with(mode, command_exists("cargo-nextest"), cargo_net_offline())
+}
 
-    if !fast {
-        steps.push(GateStep::clippy_core_no_default());
-        steps.push(GateStep::doc());
-        steps.push(GateStep::machete());
+fn build_gate_steps_with(mode: GateMode, has_nextest: bool, offline: bool) -> Vec<GateStep> {
+    let mut steps = Vec::new();
+    if mode != GateMode::TestsOnly {
+        steps.extend([GateStep::fmt(), GateStep::clippy()]);
+        if mode != GateMode::Fast {
+            steps.extend([
+                GateStep::clippy_core_no_default(),
+                GateStep::doc(),
+                GateStep::machete(),
+            ]);
+        }
     }
 
-    steps.push(GateStep::rust_test(has_nextest));
-    if has_nextest && !fast {
-        steps.push(GateStep::rust_doctest());
+    if mode != GateMode::ChecksOnly {
+        steps.push(GateStep::rust_test(has_nextest));
+        if has_nextest && mode != GateMode::Fast {
+            steps.push(GateStep::rust_doctest());
+        }
     }
 
-    steps.push(GateStep::check_docs());
-    steps.push(GateStep::check_fixtures());
-    if !fast {
-        steps.push(GateStep::deny(offline));
+    if mode != GateMode::TestsOnly {
+        steps.extend([GateStep::check_docs(), GateStep::check_fixtures()]);
+        if mode != GateMode::Fast {
+            steps.push(GateStep::deny(offline));
+        }
     }
     steps
 }
@@ -442,25 +458,39 @@ fn run_check_fixtures_cmd(root: &Path, args: &[String]) -> ExitCode {
 }
 
 fn run_gate(root: &Path, args: &[String]) -> ExitCode {
-    let mut fast = false;
+    let mut mode = GateMode::Full;
     let mut json_mode = false;
     for arg in args {
-        match arg.as_str() {
-            "--fast" => fast = true,
-            "--json" => json_mode = true,
+        let selected = match arg.as_str() {
+            "--fast" => GateMode::Fast,
+            "--checks-only" => GateMode::ChecksOnly,
+            "--tests-only" => GateMode::TestsOnly,
+            "--json" => {
+                json_mode = true;
+                continue;
+            }
             "-h" | "--help" => {
-                write_stdout_line("Usage: cargo gate [--fast] [--json]");
+                write_stdout_line(
+                    "Usage: cargo gate [--fast | --checks-only | --tests-only] [--json]",
+                );
                 return ExitCode::SUCCESS;
             }
             other => {
                 write_stderr_line(&format!("xtask gate: unknown flag `{other}`"));
                 return ExitCode::FAILURE;
             }
+        };
+        if mode != GateMode::Full && mode != selected {
+            write_stderr_line(
+                "xtask gate: choose only one of --fast, --checks-only or --tests-only",
+            );
+            return ExitCode::FAILURE;
         }
+        mode = selected;
     }
 
     let started = Instant::now();
-    let steps = build_gate_steps(fast);
+    let steps = build_gate_steps(mode);
     let mut records = Vec::with_capacity(steps.len());
     let mut failed = false;
 
@@ -500,7 +530,12 @@ fn run_gate(root: &Path, args: &[String]) -> ExitCode {
 
     let total_ms = started.elapsed().as_millis();
     if json_mode {
-        write_stdout_line(&format_gate_json(!failed, fast, total_ms, &records));
+        write_stdout_line(&format_gate_json(
+            !failed,
+            mode == GateMode::Fast,
+            total_ms,
+            &records,
+        ));
     } else if failed {
         write_stderr_line(&format!("gate FAILED in {}", format_elapsed(total_ms)));
     } else {
@@ -644,13 +679,15 @@ fn run_check_docs_cmd(root: &Path, args: &[String]) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{GateStepKind, build_gate_steps, build_gate_steps_with, build_pre_commit_steps};
+    use super::{
+        GateMode, GateStepKind, build_gate_steps, build_gate_steps_with, build_pre_commit_steps,
+    };
     use crate::staged::classify_staged_files;
 
     #[test]
     fn gate_steps_exclude_removed_bun_ui_steps() {
-        for fast in [false, true] {
-            let names: Vec<&str> = build_gate_steps(fast).iter().map(|s| s.name).collect();
+        for mode in [GateMode::Full, GateMode::Fast] {
+            let names: Vec<&str> = build_gate_steps(mode).iter().map(|s| s.name).collect();
             assert!(!names.contains(&"ui-typecheck"), "{names:?}");
             assert!(!names.contains(&"ui-test"), "{names:?}");
             assert!(names.contains(&"fmt"), "{names:?}");
@@ -697,10 +734,36 @@ mod tests {
     }
 
     #[test]
+    fn ci_jobs_cover_the_full_gate_exactly_once() {
+        for has_nextest in [false, true] {
+            let names = |mode| {
+                build_gate_steps_with(mode, has_nextest, false)
+                    .into_iter()
+                    .map(|step| step.name)
+                    .collect::<Vec<_>>()
+            };
+            let mut full = names(GateMode::Full);
+            let mut jobs = names(GateMode::TestsOnly);
+            assert_eq!(
+                jobs,
+                if has_nextest {
+                    vec!["rust-test", "rust-doctest"]
+                } else {
+                    vec!["rust-test"]
+                }
+            );
+            jobs.extend(names(GateMode::ChecksOnly));
+            full.sort_unstable();
+            jobs.sort_unstable();
+            assert_eq!(jobs, full);
+        }
+    }
+
+    #[test]
     fn gate_steps_exact_composition() {
         let names = |steps: &[super::GateStep]| steps.iter().map(|s| s.name).collect::<Vec<_>>();
         assert_eq!(
-            names(&build_gate_steps_with(false, true, false)),
+            names(&build_gate_steps_with(GateMode::Full, true, false)),
             vec![
                 "fmt",
                 "clippy",
@@ -715,7 +778,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            names(&build_gate_steps_with(false, false, false)),
+            names(&build_gate_steps_with(GateMode::Full, false, false)),
             vec![
                 "fmt",
                 "clippy",
@@ -729,25 +792,25 @@ mod tests {
             ]
         );
         assert_eq!(
-            names(&build_gate_steps_with(true, true, false)),
+            names(&build_gate_steps_with(GateMode::Fast, true, false)),
             vec!["fmt", "clippy", "rust-test", "check-docs", "check-fixtures"]
         );
         assert_eq!(
-            names(&build_gate_steps_with(true, false, false)),
+            names(&build_gate_steps_with(GateMode::Fast, false, false)),
             vec!["fmt", "clippy", "rust-test", "check-docs", "check-fixtures"]
         );
 
-        let with_nextest = build_gate_steps_with(false, true, false);
+        let with_nextest = build_gate_steps_with(GateMode::Full, true, false);
         let step = with_nextest.iter().find(|s| s.name == "rust-test").unwrap();
         assert!(
             matches!(&step.kind, GateStepKind::Cargo { args, .. } if args.first().is_some_and(|a| *a == "nextest"))
         );
-        let without = build_gate_steps_with(false, false, false);
+        let without = build_gate_steps_with(GateMode::Full, false, false);
         let step = without.iter().find(|s| s.name == "rust-test").unwrap();
         assert!(
             matches!(&step.kind, GateStepKind::Cargo { args, .. } if args.first().is_some_and(|a| *a == "test"))
         );
-        let offline_steps = build_gate_steps_with(false, true, true);
+        let offline_steps = build_gate_steps_with(GateMode::Full, true, true);
         let deny = offline_steps.iter().find(|s| s.name == "deny").unwrap();
         assert!(
             matches!(&deny.kind, GateStepKind::Program { args, .. } if args.contains(&"--offline"))

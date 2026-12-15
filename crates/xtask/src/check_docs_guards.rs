@@ -842,6 +842,7 @@ fn is_developer_command_flag(line: &str, flag: &str) -> bool {
     let command = line.trim_start();
     match flag {
         "output" => command.starts_with("git diff "),
+        "checks-only" | "tests-only" => command.starts_with("cargo gate "),
         "list" => command.starts_with("cargo mutants "),
         "summary-only" | "output-path" => command.starts_with("cargo llvm-cov "),
         _ => false,

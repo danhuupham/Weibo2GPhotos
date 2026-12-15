@@ -1171,10 +1171,13 @@ mod tests {
                 "# Page\n\n[Run](#run)\n\n## Run\n\n",
                 "```powershell\n",
                 "cargo run --release -p weibo2gphotos -- sync --wall-pages 1\n",
+                "cargo gate --checks-only\n",
+                "cargo gate --tests-only\n",
                 "cargo llvm-cov --summary-only --json --output-path target/test.json\n",
                 "git diff --output=changes.diff HEAD\n",
                 "cargo mutants --list --json\n",
                 "weibo2gphotos sync --summary-only\n",
+                "weibo2gphotos sync --tests-only\n",
                 "weibo2gphotos sync --bogus-flag\n",
                 "```\n",
             ),
@@ -1183,7 +1186,11 @@ mod tests {
 
         let report = run(&root).unwrap();
         let msgs: Vec<&str> = report.issues.iter().map(|i| i.message.as_str()).collect();
-        assert_eq!(msgs.len(), 2, "unexpected flag issues: {msgs:?}");
+        assert_eq!(msgs.len(), 3, "unexpected flag issues: {msgs:?}");
+        assert!(
+            msgs.iter()
+                .any(|m| m.contains("unknown CLI flag `--tests-only`"))
+        );
         assert!(
             msgs.iter()
                 .any(|m| m.contains("unknown CLI flag `--summary-only`")),
