@@ -1,0 +1,60 @@
+# Sina CDN image sizes
+
+[Documentation](../README.md#reference) · [URL format](#request-shape) · [Image sizes](#size-prefixes) · [Source files](#where-the-sizes-are-set)
+
+Use the size prefix to tell a grid thumbnail from a screening preview or the original download. See [Sina CDN ingestion](../design/operations.md#sina-cdn-ingestion) for referer, shard, GIF and clip pacing rules.
+
+## Request shape
+
+Image rows in `photos` store `(pid, ext)`. [`sina_url(pid, ext, size)`](../../crates/w2g-core/src/sina_cdn.rs)
+rebuilds each URL using this pattern.
+
+```text
+https://wx1.sinaimg.cn/<size>/<pid><ext>
+```
+
+- **Extension.** Add a leading dot if missing and use `.jpg` when `ext` is empty.
+- **Clips.** Companion clips keep their full `live_video_url`.
+- **Hosts.** `is_weibo_media_url` accepts HTTP and HTTPS on `video.weibo.com`, `sinaimg.cn` and `*.sinaimg.cn` without regard to case.
+- **Shards.** Hosts outside `(wx|tvax|ww)[1-4].sinaimg.cn`, including `tva*` and `us.*`, pass the guard without shard folding.
+- **Local checks.** `is_sina_gif_pid` handles 32/34-character `g2`, `g3` and `g6` GIF PIDs. `parse_sina_pid_dimensions` reads `j2`, `j3` and `j6` dimensions.
+
+## Size prefixes
+
+### Sizes requested by the app
+
+| Prefix | Shape | Use |
+| :--- | :--- | :--- |
+| `thumb300` | 300 × 300 square | **Photos** grid and **Albums** cover tiles, selected by `ThumbSize::Small` in the UI. |
+| `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`) and **Photo Loupe** preview |
+| `large` | Untouched original | Download, fallback screening (`large_url`) and `pic_ids` expansion fallback |
+
+### Other incoming prefixes
+
+`WEIBO_SIZE_RE` recognizes the following forms. The pipeline rewrites incoming
+size segments before requesting a thumbnail, preview or original.
+
+| Prefix | Shape | Notes |
+| :--- | :--- | :--- |
+| `square` | 80 × 80 | Center crop |
+| `thumb<N>` | N × N square | Square thumbnail. Matches `/thumb\d+/`, so any `thumb<N>` (for example `thumb150`, `thumb180`) is rewritten. |
+| `thumbnail` | Up to 120 px | Special crop with no guarantee of a square |
+| `small` | About 200 px on the long edge | Proportional. The app never requests `/small/`. |
+| `bmiddle` | About 440 px wide | Proportional with no height cap |
+| `mw<N>` | Up to N px wide | Proportional. Matches `/mw\d+/`. |
+| `orj<N>` | Up to N px wide | Re-encoded JPEG. Matches `/orj\d+/`. |
+| `oslarge` | About 690 px wide | Proportional. Matches `/oslarge/`. |
+
+When `largest` is absent, [`parser.rs`](../../crates/w2g-weibo/src/parser.rs) selects
+`mw2000` from `pic_infos` before [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs)
+rewrites the first slash-delimited size segment.
+
+`render_square_jpeg_cover` in [`decode.rs`](../../crates/w2g-media/src/decode.rs) applies EXIF orientation, center-crops, and resizes any decoded image to a square JPEG.
+
+## Where the sizes are set
+
+| Setting | Value | Defined in | What it sets |
+| :--- | :--- | :--- | :--- |
+| `ThumbSize::dir` | `small` → `thumb300`, `preview` → `mw1024` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Photos and Loupe thumbnail resolver in [`thumb_loader.rs`](../../crates/weibo2gphotos/src/desktop/ui/thumb_loader.rs) and [`dashboard_cache.rs`](../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs). |
+| `preview_url` | `mw1024` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | In-memory preview URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)). |
+| `large_url` | `large` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | Downloaded original URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)), with `pic_ids` fallback in [`parser.rs`](../../crates/w2g-weibo/src/parser.rs). |

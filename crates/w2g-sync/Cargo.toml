@@ -1,0 +1,27 @@
+[package]
+name = "w2g-sync"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Headless Weibo-to-Google-Photos sync engine, screening/dedup pipeline, scheduler, progress tracking, and maintenance services"
+
+[dependencies]
+w2g-core = { path = "../w2g-core" }
+w2g-db = { path = "../w2g-db" }
+w2g-gphotos = { path = "../w2g-gphotos" }
+w2g-media = { path = "../w2g-media" }
+w2g-weibo = { path = "../w2g-weibo" }
+chrono = { workspace = true, features = ["serde"] }
+crossbeam-channel.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+image = { workspace = true, features = ["jpeg", "png"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

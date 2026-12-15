@@ -1,0 +1,19 @@
+[package]
+name = "w2g-guard-hook"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "PreToolUse safety guard hook for Weibo2GPhotos agent harnesses"
+
+[dependencies]
+w2g-core = { path = "../w2g-core" }
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

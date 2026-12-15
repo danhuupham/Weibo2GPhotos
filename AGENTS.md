@@ -1,0 +1,37 @@
+# Weibo2GPhotos agent guide
+
+Personal Windows (MSVC) Rust-first desktop app and sync pipeline (edition 2024, `rusqlite` bundled in `w2g-db`, YuNet ONNX via `ort` + DirectML in `w2g-media`, `prost` Google Photos RPCs, native `egui`/`eframe` Studio). Do not add backward-compatibility config/DB migration guards, shims, or deprecation paths for other machines.
+
+**Preserve `state.sqlite3`.** Never delete or mutate `state.sqlite3` externally, expose live credentials, or force-push git. Read [the state database](docs/design/storage-and-run-safety.md#the-state-database) before any reset.
+
+Antigravity [hooks](.agents/hooks.json) and Codex [hooks](.codex/hooks.json) call the [PowerShell guard](.agents/hooks/guard_command.ps1). OpenCode uses [permissions](opencode.json) and the [guard plugin](.opencode/plugins/w2g-guard/guard-logic.js). Build the guard separately with `cargo build --release -p w2g-guard-hook`. The fallback is limited. See [agent setup](docs/README.md#workspace-rust-mcp-servers) for hook trust and Rust tools.
+
+## Routing
+
+Read the relevant design section when changing cross-crate contracts or invariants.
+
+- **Workspace topology & lints**: [docs/design/architecture.md](docs/design/architecture.md) (Layer 0 `w2g-core` -> Layer 1 `w2g-db`, `w2g-media`, `w2g-weibo`, `w2g-gphotos` -> Layer 2 `w2g-sync` -> Layer 3 `weibo2gphotos`; dev crates `xtask`, `w2g-guard-hook`).
+- **Task map & docs index**: [docs/CODEBASE_MAP.md](docs/CODEBASE_MAP.md) and [docs/README.md](docs/README.md).
+- **Code authorities**: CLI in [`cli/mod.rs`](crates/weibo2gphotos/src/cli/mod.rs), global `config.toml` in [`config.rs`](crates/w2g-core/src/config.rs), [`config_profiles.rs`](crates/w2g-core/src/config_profiles.rs) & [`desktop_config.rs`](crates/weibo2gphotos/src/platform/desktop_config.rs), `state.sqlite3` schema (`SCHEMA_VERSION` in [`constants.rs`](crates/w2g-core/src/constants.rs)) in [`schema.rs`](crates/w2g-db/src/schema.rs) & [`readonly.rs`](crates/w2g-db/src/readonly.rs).
+- **Skills**: [Shared workflows](docs/README.md#shared-agent-skills) in [`.agents/skills/`](.agents/skills/) include development, impact review, test quality and operations.
+
+## Edit and verify
+
+- **Technology and versions.** Follow the [upgrade policy](docs/design/architecture.md#technology-and-version-policy). Use current stable Rust and dependencies, handle breaking changes and document blockers. Run `cargo check-versions` online before the full `cargo gate` for upgrades and before pushing.
+- **Language & style**: Use English everywhere; prefer flat modules and LF line endings (except Windows scripts in [`.gitattributes`](.gitattributes)).
+- **Strict workspace lints** ([`Cargo.toml`](Cargo.toml), [`clippy.toml`](clippy.toml), [`rustfmt.toml`](rustfmt.toml)):
+  - Never use `#[allow(...)]`; narrow suppressions must use `#[expect(lint_name, reason = "...")]`.
+  - Ban `.unwrap()`, `.expect()`, `panic!()`, `unreachable!()`, raw `&s[..]` string slicing, and `map_err(|_| ...)` error discarding in production code.
+  - Use `w2g_core::{lock_mutex, wait_condvar, wait_condvar_timeout, wait_condvar_while, compile_regex, compile_regex_set}` for fatal invariants (`clippy.toml` bans `PoisonError::into_inner`, `Regex::new`, and `RegexSet::new`).
+  - Keep `#![forbid(unsafe_code)]` on every non-host crate and one op with `// SAFETY:` per `unsafe` block in `weibo2gphotos`.
+  - Keep functions `<= 120` lines and cognitive complexity `<= 25`.
+  - Keep lossy integer cast warnings enabled on data/protocol crates (`w2g-core`, `w2g-db`, `w2g-gphotos`, `w2g-weibo`).
+  - Keep library crates plus `weibo2gphotos/src/desktop/` free of `println!`/`eprintln!` (exceptions: the guard hook's JSON stdout and the studio launcher's stderr, each under a narrow `#[expect(..., reason = "...")]`).
+- **Albums & CLI**: Albums live in `state.sqlite3` (`1 UID = 1 Album`; `config.toml` holds global settings only). All operational subcommands support `--json` except `app`, which launches Desktop Studio and takes no `--json` flag. On success, `reset-account --json` emits a pretty-printed payload with `ok: true` and `accounts: [...]`; after argument parsing, handler failures emit the shared `{"ok": false, "error": …}` envelope. See the `library-ops` skill and [uploading-and-albums.md](docs/design/uploading-and-albums.md) for album/shard workflows.
+- **Tests & logging**: Test CLI wiring via `run_with_args` / `run_with_args_io` with mocks (CLI-wire tests use mocks and no live calls; other offline suites may use short sleeps for thread/timing coordination). Log milestones and committed batches at `INFO`; per-account/per-photo detail at `DEBUG`.
+- **Verification**: Iterate with `-p <crate>`, `cargo gate --fast`, or `cargo check-docs`. Run full `cargo gate` before pushing (steps: [quality gate](docs/design/architecture.md#quality-gate)). For deep test-quality audits after major refactors, run scoped `cargo mutants -p <crate>`. Verify `GP_AUTH_DATA` (and `WEIBO_COOKIE` for `weibo-follow` and live feed watch) before live checks; never treat mock IDs as live evidence.
+- **Docs (same commit)**: For additions, removals, renames, default changes, or behavior changes, search old/new names and related concepts across `README.md`, `AGENTS.md`, `docs/`, and `.agents/skills/`; update affected documentation in the same commit per [`docs/README.md#writing-rules`](docs/README.md#writing-rules). Link to authoritative code/config instead of duplicating counts, defaults, or module inventories.
+
+## Commit and push
+
+Use Conventional Commits with `git config core.hooksPath .githooks`. `.githooks/pre-commit` runs `cargo xtask pre-commit` (blocks forbidden files including `state.sqlite3*`, normalizes LF, and runs fast staged checks conditionally: `fmt`+`clippy` when Rust files are staged, `check-docs`+`check-fixtures` when docs or Rust files are staged; see [quality gate](docs/design/architecture.md#quality-gate)) and `.githooks/commit-msg` validates the subject. Run `cargo gate` before pushing to `origin` (Windows MSVC CI in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).

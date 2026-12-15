@@ -1,0 +1,596 @@
+//! Runtime settings, `config.toml` loading/CRUD, and per-album profile resolution.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::config_profiles::{
+    AlbumConfig, AlbumEntry, ConfigDocument, ConfigError, DiscoveryConfig, FavoritesConfig,
+    PhashConfig, RuntimeConfig, SafetyConfig, ScreeningConfig, SearchTrashConfig, parse_csv_values,
+    parse_uid_list_str, validate_album_entry, validate_config_doc,
+};
+use crate::constants::{DEFAULT_PHOTOS_PER_BATCH, DEFAULT_PIPELINE_DEPTH};
+use crate::paths::{
+    DEFAULT_CONFIG_FILENAME, DEFAULT_DB_FILENAME, YUNET_DEFAULT_REL_PATH, load_dotenv_into,
+    resolve_path_from_root, write_bytes_atomic,
+};
+
+/// Header comment written at the top of generated `config.toml` files.
+pub const CONFIG_TOML_HEADER: &str = "\
+# ------------------------------------------------------------------
+# Weibo2GPhotos settings -- config.toml
+#
+# Structured TOML configuration:
+#   [runtime]      download, upload, and CPU worker pools
+#   [discovery]    wall pacing and fast-feed trigger discovery
+#   [screening]    YuNet face thresholds and aspect-ratio filter
+#   [phash]        perceptual deduplication thresholds and UID overrides
+#   [favorites]    aesthetic scoring thresholds
+#   [safety]       remote duplicate guard
+#   [desktop]      tray behavior, built-in schedules, and Live Feed Watch
+#   [search_trash] Google Photos utility collections and keyword trash rules
+#
+# Albums live in state.sqlite3 — manage them via `weibo2gphotos album`.
+# Secrets (GP_AUTH_DATA, optional WEIBO_COOKIE) belong in .env or the environment, never here.
+# ------------------------------------------------------------------
+
+";
+
+/// CLI arguments subset consumed by [`load_settings_with_albums`].
+#[derive(Debug, Clone)]
+pub struct LoadSettingsArgs {
+    pub config: PathBuf,
+    pub db: PathBuf,
+    pub album: Option<String>,
+    pub uids: Option<String>,
+    pub wall_pages: Option<i64>,
+    pub dry_run: bool,
+    pub maintenance: bool,
+}
+
+impl Default for LoadSettingsArgs {
+    fn default() -> Self {
+        Self {
+            config: PathBuf::from(DEFAULT_CONFIG_FILENAME),
+            db: PathBuf::from(DEFAULT_DB_FILENAME),
+            album: None,
+            uids: None,
+            wall_pages: None,
+            dry_run: false,
+            maintenance: false,
+        }
+    }
+}
+
+/// Return true when the CLI arguments represent a maintenance command or script.
+#[must_use]
+pub const fn is_maintenance_mode(args: &LoadSettingsArgs) -> bool {
+    args.maintenance
+}
+
+/// Immutable runtime configuration settings composed from typed TOML sections.
+#[derive(Clone, PartialEq)]
+pub struct Settings {
+    /// Ordered list of `(album_name, uids)` preserving `config.toml` tie-breaker order.
+    pub albums: Vec<(String, Vec<String>)>,
+    pub app_home: PathBuf,
+    pub yunet_model_path: PathBuf,
+    pub db_path: PathBuf,
+    pub dry_run: bool,
+    pub scoped: bool,
+    pub gp_auth_data: String,
+    pub weibo_cookie: String,
+    pub max_wall_pages: u32,
+    pub pipeline_depth: usize,
+    pub photos_per_batch: usize,
+    pub runtime: RuntimeConfig,
+    pub discovery: DiscoveryConfig,
+    pub screening: ScreeningConfig,
+    pub phash: PhashConfig,
+    pub favorites: FavoritesConfig,
+    pub safety: SafetyConfig,
+    pub search_trash: SearchTrashConfig,
+    pub album_configs: HashMap<String, AlbumConfig>,
+}
+
+impl fmt::Debug for Settings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn secret(value: &str) -> &str {
+            if value.is_empty() { "" } else { "<redacted>" }
+        }
+        f.debug_struct("Settings")
+            .field("albums", &self.albums)
+            .field("app_home", &self.app_home)
+            .field("yunet_model_path", &self.yunet_model_path)
+            .field("db_path", &self.db_path)
+            .field("dry_run", &self.dry_run)
+            .field("scoped", &self.scoped)
+            .field("gp_auth_data", &secret(&self.gp_auth_data))
+            .field("weibo_cookie", &secret(&self.weibo_cookie))
+            .field("max_wall_pages", &self.max_wall_pages)
+            .field("pipeline_depth", &self.pipeline_depth)
+            .field("photos_per_batch", &self.photos_per_batch)
+            .field("runtime", &self.runtime)
+            .field("discovery", &self.discovery)
+            .field("screening", &self.screening)
+            .field("phash", &self.phash)
+            .field("favorites", &self.favorites)
+            .field("safety", &self.safety)
+            .field("search_trash", &self.search_trash)
+            .field("album_configs", &self.album_configs)
+            .finish()
+    }
+}
+
+impl Settings {
+    /// Construct a `Settings` instance with all shipped defaults for the given albums and DB path.
+    #[must_use]
+    pub fn with_defaults(albums: Vec<(String, Vec<String>)>, db_path: PathBuf) -> Self {
+        let doc = ConfigDocument::default();
+        Self {
+            albums,
+            app_home: PathBuf::from("."),
+            yunet_model_path: PathBuf::from(YUNET_DEFAULT_REL_PATH),
+            db_path,
+            dry_run: false,
+            scoped: false,
+            gp_auth_data: String::new(),
+            weibo_cookie: String::new(),
+            max_wall_pages: 0,
+            pipeline_depth: DEFAULT_PIPELINE_DEPTH,
+            photos_per_batch: DEFAULT_PHOTOS_PER_BATCH,
+            runtime: doc.runtime,
+            discovery: doc.discovery,
+            screening: doc.screening,
+            phash: PhashConfig::default(),
+            favorites: doc.favorites,
+            safety: doc.safety,
+            search_trash: doc.search_trash,
+            album_configs: HashMap::new(),
+        }
+    }
+
+    /// Resolve one album's profile onto the run-wide settings.
+    #[must_use]
+    pub fn settings_for_album(&self, album_name: Option<&str>) -> Cow<'_, Self> {
+        let Some(name) = album_name else {
+            return Cow::Borrowed(self);
+        };
+        let Some(cfg) = self.album_configs.get(name) else {
+            return Cow::Borrowed(self);
+        };
+        if !cfg.has_overrides() {
+            return Cow::Borrowed(self);
+        }
+        let mut view = self.clone();
+        cfg.overrides
+            .apply_to(&mut view.screening, &mut view.favorites);
+        Cow::Owned(view)
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self::with_defaults(Vec::new(), PathBuf::from(DEFAULT_DB_FILENAME))
+    }
+}
+
+/// Parse a TOML [`ConfigDocument`] from text (stripping UTF-8 BOM; empty text yields defaults).
+pub fn parse_config_doc_str(raw: &str) -> Result<ConfigDocument, ConfigError> {
+    parse_config_doc_with_context(raw, "config.toml")
+}
+
+fn parse_config_doc_with_context(raw: &str, context: &str) -> Result<ConfigDocument, ConfigError> {
+    let text = raw.strip_prefix('\u{FEFF}').unwrap_or(raw).trim();
+    if text.is_empty() {
+        return Ok(ConfigDocument::default());
+    }
+    toml::from_str::<ConfigDocument>(text).map_err(|source| ConfigError::TomlParse {
+        context: context.to_owned(),
+        source,
+    })
+}
+
+/// Load a [`ConfigDocument`] from `path`, returning `Default` when missing or blank.
+pub fn load_config_doc(path: &Path) -> Result<ConfigDocument, ConfigError> {
+    if !path.exists() {
+        return Ok(ConfigDocument::default());
+    }
+    let raw = fs::read_to_string(path).map_err(|source| ConfigError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    parse_config_doc_with_context(&raw, &path.display().to_string())
+}
+
+/// Serialize a [`ConfigDocument`] to a formatted TOML string with header documentation.
+pub fn render_config_toml(doc: &ConfigDocument) -> Result<String, ConfigError> {
+    let body = toml::to_string(doc)?;
+    Ok(format!("{CONFIG_TOML_HEADER}{body}"))
+}
+
+/// Validate and atomically write a [`ConfigDocument`] to `path` via a sibling temp file and rename.
+pub fn save_config_doc(path: &Path, doc: &ConfigDocument) -> Result<(), ConfigError> {
+    validate_config_doc(doc)?;
+    let rendered = render_config_toml(doc)?;
+    // Re-parse rendered TOML as an additional round-trip guard before replacing the file.
+    parse_config_doc_str(&rendered)?;
+
+    write_bytes_atomic(path, rendered.as_bytes()).map_err(|source| ConfigError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn rename_album_in_list(list: &mut Vec<String>, old_name: &str, new_name: &str) {
+    let mut seen = HashSet::new();
+    for item in list.iter_mut() {
+        if item == old_name {
+            item.clone_from(&new_name.to_owned());
+        }
+    }
+    list.retain(|a| seen.insert(a.clone()));
+}
+
+fn rename_album_in_search_trash(st: &mut SearchTrashConfig, old_name: &str, new_name: &str) {
+    rename_album_in_list(&mut st.include_albums, old_name, new_name);
+    rename_album_in_list(&mut st.exclude_albums, old_name, new_name);
+    for albums in st.keyword_includes.values_mut() {
+        rename_album_in_list(albums, old_name, new_name);
+    }
+    for albums in st.keyword_excludes.values_mut() {
+        rename_album_in_list(albums, old_name, new_name);
+    }
+}
+
+fn remove_album_from_search_trash(st: &mut SearchTrashConfig, target: &str) {
+    st.include_albums.retain(|a| a != target);
+    st.exclude_albums.retain(|a| a != target);
+    st.keyword_includes.retain(|_, albums| {
+        albums.retain(|a| a != target);
+        !albums.is_empty()
+    });
+    st.keyword_excludes.retain(|_, albums| {
+        albums.retain(|a| a != target);
+        !albums.is_empty()
+    });
+}
+
+/// Update `[search_trash]` album references in `config_path` after an album rename.
+pub fn sync_search_trash_album_rename(
+    config_path: &Path,
+    old_name: &str,
+    new_name: &str,
+) -> Result<(), ConfigError> {
+    if !config_path.exists() {
+        return Ok(());
+    }
+    let old_trimmed = old_name.trim();
+    let new_trimmed = new_name.trim();
+    if old_trimmed.is_empty() || new_trimmed.is_empty() || old_trimmed == new_trimmed {
+        return Ok(());
+    }
+    let mut doc = load_config_doc(config_path)?;
+    let before = doc.search_trash.clone();
+    rename_album_in_search_trash(&mut doc.search_trash, old_trimmed, new_trimmed);
+    if doc.search_trash != before {
+        save_config_doc(config_path, &doc)?;
+    }
+    Ok(())
+}
+
+/// Remove `[search_trash]` album references in `config_path` after an album removal.
+pub fn sync_search_trash_album_remove(config_path: &Path, target: &str) -> Result<(), ConfigError> {
+    if !config_path.exists() {
+        return Ok(());
+    }
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let mut doc = load_config_doc(config_path)?;
+    let before = doc.search_trash.clone();
+    remove_album_from_search_trash(&mut doc.search_trash, trimmed);
+    if doc.search_trash != before {
+        save_config_doc(config_path, &doc)?;
+    }
+    Ok(())
+}
+
+/// Deterministic `uid -> album_name` mapping used by album-aware helpers and Weibo reports.
+pub type AlbumUidMap = BTreeMap<String, String>;
+
+/// Resolve the effective ordered mapping of album names to UID lists based on CLI overrides.
+pub fn resolve_albums(
+    all_albums: &[(String, Vec<String>)],
+    album: Option<&str>,
+    uids: Option<&str>,
+) -> Result<Vec<(String, Vec<String>)>, ConfigError> {
+    let requested_albums = match album {
+        Some(raw) if !raw.is_empty() => {
+            let names = parse_csv_values(&[raw.to_owned()]);
+            if names.is_empty() {
+                return Err(ConfigError::Validation(format!(
+                    "'--album' was given but contains no album name after parsing: {raw:?}."
+                )));
+            }
+            Some(names)
+        }
+        _ => None,
+    };
+
+    if let Some(raw_uids) = uids
+        && !raw_uids.is_empty()
+    {
+        let parsed_uids = parse_uid_list_str(raw_uids)?;
+        if parsed_uids.is_empty() {
+            return Err(ConfigError::Validation(format!(
+                "'--uids' was given but contains no UID after parsing: {raw_uids:?}."
+            )));
+        }
+        let target_album = album.unwrap_or("Weibo Photos").to_owned();
+        return Ok(vec![(target_album, parsed_uids)]);
+    }
+    if let Some(requested) = requested_albums {
+        let mut unknown = Vec::new();
+        for name in &requested {
+            if !all_albums.iter().any(|(k, _)| k == name) {
+                unknown.push(format!("'{name}'"));
+            }
+        }
+        if !unknown.is_empty() {
+            let available = all_albums
+                .iter()
+                .map(|(k, _)| format!("'{k}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(ConfigError::Validation(format!(
+                "Album {} not found in configured albums. Available albums: {available}",
+                unknown.join(", ")
+            )));
+        }
+        let selected: HashSet<&str> = requested.iter().map(String::as_str).collect();
+        return Ok(all_albums
+            .iter()
+            .filter(|(name, _)| selected.contains(name.as_str()))
+            .cloned()
+            .collect());
+    }
+    Ok(all_albums.to_vec())
+}
+
+/// Apply CLI `--album` (include) and `--exclude-album` (exclude) overrides onto `[search_trash]`.
+pub fn apply_search_trash_cli_albums(
+    search_trash: &mut SearchTrashConfig,
+    all_albums: &[(String, Vec<String>)],
+    include_raw: &[String],
+    exclude_raw: &[String],
+) -> Result<(), ConfigError> {
+    let known: HashSet<&str> = all_albums.iter().map(|(n, _)| n.as_str()).collect();
+    let validate_list = |items: &[String]| -> Result<(), ConfigError> {
+        let unknown: Vec<String> = items
+            .iter()
+            .filter(|name| !known.contains(name.as_str()))
+            .map(|name| format!("'{name}'"))
+            .collect();
+        if !unknown.is_empty() {
+            let available = all_albums
+                .iter()
+                .map(|(k, _)| format!("'{k}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(ConfigError::Validation(format!(
+                "Album {} not found in configured albums. Available albums: {available}",
+                unknown.join(", ")
+            )));
+        }
+        Ok(())
+    };
+
+    let include = parse_csv_values(include_raw);
+    validate_list(&include)?;
+    let exclude = parse_csv_values(exclude_raw);
+    validate_list(&exclude)?;
+
+    if !include.is_empty() {
+        search_trash.include_albums = include;
+    }
+    if !exclude.is_empty() {
+        let mut seen: HashSet<String> = search_trash.exclude_albums.iter().cloned().collect();
+        for album in exclude {
+            if seen.insert(album.clone()) {
+                search_trash.exclude_albums.push(album);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve the single-instance run lock path next to `db_path` under `project_root`.
+#[must_use]
+pub fn resolve_lock_path_with_root(db_path: &Path, project_root: &Path) -> PathBuf {
+    let resolved_db = resolve_path_from_root(project_root, db_path);
+    resolved_db.parent().map_or_else(
+        || PathBuf::from(".weibo2gphotos.lock"),
+        |p| p.join(".weibo2gphotos.lock"),
+    )
+}
+
+fn resolve_max_wall_pages(args: &LoadSettingsArgs) -> Result<u32, ConfigError> {
+    let Some(wall_pages) = args.wall_pages else {
+        return Ok(0);
+    };
+    if wall_pages < 0 {
+        return Err(ConfigError::Validation(format!(
+            "'--wall-pages' must be >= 0 (0 = unlimited), got {wall_pages}."
+        )));
+    }
+    Ok(u32::try_from(wall_pages).unwrap_or(u32::MAX))
+}
+
+/// Build and validate [`Settings`] from `config.toml` and database-configured albums.
+pub fn load_settings_with_albums(
+    args: &LoadSettingsArgs,
+    project_root: &Path,
+    configured_albums: &[AlbumEntry],
+    env_override: Option<&HashMap<String, String>>,
+) -> Result<Settings, ConfigError> {
+    let mut env_map: HashMap<String, String> = match env_override {
+        Some(override_map) => override_map.clone(),
+        None => std::env::vars().collect(),
+    };
+    load_dotenv_into(&project_root.join(".env"), &mut env_map)?;
+
+    let doc = load_config_doc(&resolve_path_from_root(project_root, &args.config))?;
+    let validated = validate_config_doc(&doc)?;
+    let db_path = resolve_path_from_root(project_root, &args.db);
+
+    let default_ratios: &[String] = if doc.screening.enable_aspect_ratio_filter {
+        &validated.aspect_ratios
+    } else {
+        &[]
+    };
+    let mut all_albums = Vec::with_capacity(configured_albums.len());
+    let mut all_album_configs = HashMap::with_capacity(configured_albums.len());
+    let mut seen_names = HashSet::with_capacity(configured_albums.len());
+    let mut seen_uids: HashMap<String, String> = HashMap::new();
+
+    for raw_entry in configured_albums {
+        let (entry, cfg) = validate_album_entry(raw_entry, default_ratios)?;
+        if !seen_names.insert(entry.name.clone()) {
+            return Err(ConfigError::Validation(format!(
+                "Duplicate album name '{}' in configured albums.",
+                entry.name
+            )));
+        }
+        for uid in &entry.uids {
+            if let Some(first) = seen_uids.get(uid) {
+                return Err(ConfigError::Validation(format!(
+                    "Duplicate Weibo UID '{uid}' in album '{}' (already configured in album '{first}').",
+                    entry.name
+                )));
+            }
+            seen_uids.insert(uid.clone(), entry.name.clone());
+        }
+        all_albums.push((entry.name.clone(), entry.uids));
+        all_album_configs.insert(entry.name, cfg);
+    }
+
+    let albums_map = resolve_albums(&all_albums, args.album.as_deref(), args.uids.as_deref())?;
+    let selected_names: HashSet<&str> = albums_map.iter().map(|(n, _)| n.as_str()).collect();
+    let album_configs: HashMap<String, AlbumConfig> = all_album_configs
+        .into_iter()
+        .filter(|(name, cfg)| selected_names.contains(name.as_str()) && cfg.has_overrides())
+        .collect();
+
+    if albums_map.is_empty() && !is_maintenance_mode(args) {
+        return Err(ConfigError::Validation(
+            "No albums/UIDs configured. Add them via `weibo2gphotos album set` or pass --album and --uids."
+                .to_owned(),
+        ));
+    }
+
+    let max_wall_pages = resolve_max_wall_pages(args)?;
+    let yunet_model_path = resolve_path_from_root(project_root, Path::new(YUNET_DEFAULT_REL_PATH));
+
+    let runtime = RuntimeConfig {
+        download_ceiling: doc.runtime.download_ceiling,
+        upload_ceiling: doc.runtime.upload_ceiling,
+        cpu_threads: doc.runtime.cpu_threads,
+        ready_pool_mb: doc.runtime.ready_pool_mb,
+    };
+    let discovery = DiscoveryConfig {
+        feed_group_id: doc.discovery.feed_group_id.trim().to_owned(),
+        ..doc.discovery
+    };
+    let screening = ScreeningConfig {
+        aspect_ratios: validated.aspect_ratios,
+        ..doc.screening
+    };
+    let phash = PhashConfig {
+        same_uid_threshold: doc.phash.same_uid_threshold,
+        cross_uid_threshold: doc.phash.cross_uid_threshold,
+        same_uid_overrides: validated.phash_same_uid_overrides,
+    };
+    let search_trash = SearchTrashConfig {
+        collections: validated.search_collections,
+        keywords: validated.search_keywords,
+        include_albums: validated.search_include_albums,
+        exclude_albums: validated.search_exclude_albums,
+        keyword_includes: validated.search_keyword_includes,
+        keyword_excludes: validated.search_keyword_excludes,
+    };
+
+    Ok(Settings {
+        albums: albums_map,
+        app_home: project_root.to_path_buf(),
+        yunet_model_path,
+        db_path,
+        dry_run: args.dry_run,
+        scoped: args.album.is_some() || args.uids.is_some(),
+        gp_auth_data: env_map.get("GP_AUTH_DATA").cloned().unwrap_or_default(),
+        weibo_cookie: env_map.get("WEIBO_COOKIE").cloned().unwrap_or_default(),
+        max_wall_pages,
+        pipeline_depth: DEFAULT_PIPELINE_DEPTH,
+        photos_per_batch: DEFAULT_PHOTOS_PER_BATCH,
+        runtime,
+        discovery,
+        screening,
+        phash,
+        favorites: doc.favorites,
+        safety: doc.safety,
+        search_trash,
+        album_configs,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_debug_redacts_secrets() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            format!("{settings:?}")
+                .matches("gp_auth_data: \"\"")
+                .count(),
+            1
+        );
+        settings.gp_auth_data = "oauth-token-secret".to_owned();
+        settings.weibo_cookie = "SUB=secret-cookie".to_owned();
+        let debug = format!("{settings:?}");
+        assert!(!debug.contains("oauth-token-secret"), "{debug}");
+        assert!(!debug.contains("secret-cookie"), "{debug}");
+        assert_eq!(debug.matches("<redacted>").count(), 2);
+    }
+
+    #[test]
+    fn resolve_albums_rejects_empty_parsed_cli_lists() {
+        let all = vec![("Album A".to_owned(), vec!["111".to_owned()])];
+        assert!(matches!(
+            resolve_albums(&all, None, Some(" , ")),
+            Err(ConfigError::Validation(_))
+        ));
+        assert!(matches!(
+            resolve_albums(&all, Some(" , "), None),
+            Err(ConfigError::Validation(_))
+        ));
+        // `--album` is validated even when `--uids` takes the other branch.
+        assert!(matches!(
+            resolve_albums(&all, Some(" , "), Some("111")),
+            Err(ConfigError::Validation(_))
+        ));
+        // An explicitly empty `--album` stays allowed.
+        assert!(resolve_albums(&all, Some(""), Some("111")).is_ok());
+        assert_eq!(
+            resolve_albums(&all, None, Some("111,111,222")).unwrap(),
+            vec![(
+                "Weibo Photos".to_owned(),
+                vec!["111".to_owned(), "222".to_owned()]
+            )]
+        );
+    }
+}

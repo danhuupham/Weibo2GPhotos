@@ -1,0 +1,30 @@
+//! Top-level application error type wrapping [`w2g_sync::SyncError`] and host-crate errors.
+
+/// Unified CLI and host application error type.
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error("{0}")]
+    Sync(#[from] w2g_sync::SyncError),
+    #[error("{0}")]
+    Maint(#[from] w2g_sync::maint::MaintError),
+    #[error("Configuration error: {0}")]
+    Config(#[from] w2g_core::config_profiles::ConfigError),
+    #[error("Lock error: {0}")]
+    Lock(#[from] crate::platform::lock::LockError),
+    #[error("Desktop IPC error: {0}")]
+    Ipc(#[from] crate::desktop::ipc::IpcError),
+    #[error("Cover error: {0}")]
+    Cover(#[from] w2g_sync::maint::cover_picker::CoverError),
+    #[error("Sino-Vietnamese lookup error: {0}")]
+    SinoVietnamese(#[from] crate::services::sino_vietnamese::SinoVietnameseError),
+    #[error("Database error: {0}")]
+    Db(#[from] w2g_db::error::DbError),
+    #[error("Weibo API error: {0}")]
+    Weibo(#[from] w2g_weibo::models::WeiboError),
+    #[error("Media error: {0}")]
+    Media(#[from] w2g_weibo::cdn::MediaFetchError),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}

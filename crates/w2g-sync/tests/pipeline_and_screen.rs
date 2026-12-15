@@ -1,0 +1,2242 @@
+//! Offline unit and integration tests for `w2g_sync::discovery` and `w2g_sync::screen`.
+
+#[cfg(test)]
+mod support;
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    use chrono::{DateTime, FixedOffset};
+    use tempfile::TempDir;
+    use w2g_core::models::{CaptionStatus, PhotoStatus, PostStatus};
+    use w2g_core::shutdown::StopEvent;
+    use w2g_media::face_filter::FaceVerdict;
+    use w2g_media::phash::compute_phash_from_bytes;
+    use w2g_media::phash_index::AlbumHashIndex;
+    use w2g_sync::SyncError;
+    use w2g_sync::discovery::candidates::{
+        candidate_from_pending, collect_candidates, pending_from_candidates, post_record_from_post,
+    };
+    use w2g_sync::discovery::{
+        DiscoveryEnv, WALL_KNOWN_STREAK_LIMIT, discover_pages, discover_uid, open_discovery_state,
+        retry_discovery_failures,
+    };
+    use w2g_sync::models::{Candidate, ScreenOutcome, SyncStats};
+    use w2g_sync::ports::{FaceAnalyzer, MediaDownloader};
+    use w2g_sync::screen::candidate::process_candidate;
+    use w2g_sync::screen::live::mux_live_photo;
+    use w2g_weibo::cdn::MediaFetchError;
+    use w2g_weibo::models::{ImageWallItem, Post, WeiboError};
+
+    use crate::support::{
+        MockFaceAnalyzer, MockMedia, MockWeibo, default_screen_filters, make_test_jpeg,
+        screening_ctx, temp_settings_and_db,
+    };
+
+    fn dt(iso: &str) -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339(iso).expect("valid rfc3339")
+    }
+
+    #[test]
+    fn collect_candidates_reverses_timestamps_and_merges_live_urls() {
+        let p_valid_a = Post {
+            id: "post_a".to_owned(),
+            is_original: true,
+            created_at: Some(dt("2026-01-01T12:00:00+08:00")),
+            pic_urls: vec![
+                "https://wx1.sinaimg.cn/orj360/pid1.jpg".to_owned(),
+                "https://wx1.sinaimg.cn/orj360/pid2.jpg".to_owned(),
+            ],
+            ..Post::default()
+        };
+        let mut p_valid_b = Post {
+            id: "post_b".to_owned(),
+            is_original: true,
+            created_at: Some(dt("2026-01-01T12:05:00+08:00")),
+            pic_urls: vec!["https://wx1.sinaimg.cn/orj360/pid2.jpg".to_owned()],
+            ..Post::default()
+        };
+        p_valid_b.live_photo_urls.insert(
+            "pid2".to_owned(),
+            "https://video.weibo.com/live/pid2.mov".to_owned(),
+        );
+
+        let rec = post_record_from_post(&p_valid_b, PostStatus::Pending);
+        assert_eq!(rec.post_id, "post_b");
+        assert_eq!(rec.pic_count, 1);
+        assert_eq!(rec.live_count, 1);
+
+        let cands = collect_candidates(&[p_valid_a, p_valid_b], &HashSet::new());
+        assert_eq!(cands.len(), 2);
+        assert_eq!(cands[0].pid, "pid1");
+        assert_eq!(cands[1].pid, "pid2");
+        assert!(cands[0].post_ts.unwrap() > cands[1].post_ts.unwrap());
+        assert_eq!(
+            cands[1].live_video_url.as_deref(),
+            Some("https://video.weibo.com/live/pid2.mov")
+        );
+    }
+
+    #[test]
+    fn pending_candidates_roundtrip_preserves_order_and_live_url() {
+        let cand = Candidate::new("9001", "abc123", "https://wx1.sinaimg.cn/large/abc123.jpg")
+            .with_preview_url("https://wx1.sinaimg.cn/mw1024/abc123.jpg")
+            .with_position(2, 4)
+            .with_created_at(Some(dt("2026-03-10T09:00:05+08:00")))
+            .with_live_video_url(Some("https://live.sinaimg.cn/abc123.mov".to_owned()))
+            .with_attempts(1);
+        let pending = pending_from_candidates(std::slice::from_ref(&cand));
+        let back = candidate_from_pending(&pending[0], Some("Hello caption"));
+        assert_eq!(back.post_id, cand.post_id);
+        assert_eq!(back.pid, cand.pid);
+        assert_eq!(back.large_url, "https://wx1.sinaimg.cn/large/abc123.jpg");
+        assert_eq!(back.preview_url, "https://wx1.sinaimg.cn/mw1024/abc123.jpg");
+        assert_eq!(back.pic_idx, cand.pic_idx);
+        assert_eq!(back.total_pics, cand.total_pics);
+        assert_eq!(back.live_video_url, cand.live_video_url);
+        assert_eq!(back.attempts, 1);
+        assert_eq!(back.caption.as_deref(), Some("Hello caption"));
+
+        let mut no_dot = pending[0].clone();
+        no_dot.ext = "webp".to_owned();
+        let back_no_dot = candidate_from_pending(&no_dot, None);
+        assert_eq!(
+            back_no_dot.large_url,
+            "https://wx1.sinaimg.cn/large/abc123.webp"
+        );
+        assert_eq!(
+            back_no_dot.preview_url,
+            "https://wx1.sinaimg.cn/mw1024/abc123.webp"
+        );
+
+        let mut blank_ext = pending[0].clone();
+        blank_ext.ext = " ".to_owned();
+        let back_blank = candidate_from_pending(&blank_ext, None);
+        assert_eq!(
+            back_blank.large_url,
+            "https://wx1.sinaimg.cn/large/abc123.jpg"
+        );
+        assert_eq!(
+            back_blank.preview_url,
+            "https://wx1.sinaimg.cn/mw1024/abc123.jpg"
+        );
+    }
+
+    #[test]
+    fn two_stage_preview_rejection_skips_original_download() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+
+        let media = MockMedia::default();
+        let preview_url = "https://wx1.sinaimg.cn/mw1024/reject1.jpg";
+        let large_url = "https://wx1.sinaimg.cn/large/reject1.jpg";
+        media
+            .previews
+            .lock()
+            .unwrap()
+            .insert(preview_url.to_owned(), make_test_jpeg(120, 120, 10, 20, 30));
+
+        let face = MockFaceAnalyzer::default();
+        face.verdict_by_width
+            .lock()
+            .unwrap()
+            .insert(120, FaceVerdict::NoFace);
+
+        let (ratio, gif) = default_screen_filters();
+        let ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+
+        let cand = Candidate::new("p1", "reject1", large_url).with_preview_url(preview_url);
+        let out = process_candidate(cand, &ctx);
+        assert_eq!(out.result.status, ScreenOutcome::NoFace);
+        let urls = media.fetched_urls.lock().unwrap().clone();
+        assert_eq!(urls, vec![preview_url.to_owned()]);
+    }
+
+    #[test]
+    fn higher_quality_candidate_displaces_committed_copy_in_album_index() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+
+        let big_img = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(320, 320, |x, y| {
+            let bx = x / 64;
+            let by = y / 64;
+            let luma = (((bx * 3 + by * 5 + (bx ^ by)) % 5) * 55 + 20) as u8;
+            image::Rgb([luma, luma.wrapping_add(30), 255 - luma])
+        }));
+        let mut big_jpg = Vec::new();
+        big_img
+            .write_to(
+                &mut std::io::Cursor::new(&mut big_jpg),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        let small_img = big_img.resize_exact(160, 160, image::imageops::FilterType::Triangle);
+        let mut small_jpg = Vec::new();
+        small_img
+            .write_to(
+                &mut std::io::Cursor::new(&mut small_jpg),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        let small_hash = compute_phash_from_bytes(&small_jpg).unwrap();
+        let big_hash = compute_phash_from_bytes(&big_jpg).unwrap();
+        assert!(w2g_media::phash_index::hamming_distance(small_hash, big_hash) <= 8);
+
+        let small_rec = w2g_db::records::PhotoRecord {
+            pid: "old_pid".to_owned(),
+            post_id: "old_post".to_owned(),
+            status: PhotoStatus::Uploaded,
+            media_key: Some("mk_old".to_owned()),
+            dedup_key: Some("dk_old".to_owned()),
+            taken_at: Some("2026-01-01T10:00:00+07:00".to_owned()),
+            photo_score: 70.0,
+            filename: Some("u200-pold_post-i01.jpg".to_owned()),
+            ext: ".jpg".to_owned(),
+            pic_idx: 1,
+            total_pics: 1,
+            taken_ts: Some(1_767_236_400.0),
+            live_video_url: None,
+            phash: Some(small_hash),
+            width: Some(160),
+            height: Some(160),
+            face_count: Some(1),
+            face_confidence: Some(0.95),
+            live_embedded: false,
+            live_bytes: None,
+            final_bytes: Some(small_jpg.len() as i64),
+            screen_version: Some(1),
+            mux_version: None,
+            caption_status: CaptionStatus::Pending,
+            last_error: None,
+        };
+        db.photos
+            .record_batch_sync(
+                "200",
+                1,
+                &["old_post".to_owned()],
+                &[small_rec],
+                Some("Album A"),
+                &[w2g_db::records::PostRecord::new("old_post")],
+            )
+            .unwrap();
+
+        let index = AlbumHashIndex::new(
+            "Album A",
+            std::sync::Arc::new(w2g_core::config_profiles::PhashConfig {
+                same_uid_threshold: 2,
+                cross_uid_threshold: 8,
+                same_uid_overrides: std::collections::BTreeMap::default(),
+            }),
+            true,
+            Some(&[(small_hash, "old_pid", Some("200"))]),
+        )
+        .unwrap();
+
+        let media = MockMedia::default();
+        let large_url = "https://wx1.sinaimg.cn/large/new_pid.jpg";
+        media
+            .originals
+            .lock()
+            .unwrap()
+            .insert(large_url.to_owned(), Ok(Some(big_jpg)));
+
+        let face = MockFaceAnalyzer::default();
+        let (ratio, gif) = default_screen_filters();
+        let ctx = screening_ctx(&db, &media, &face, &ratio, &gif, Some(&index));
+
+        let cand = Candidate::new("new_post", "new_pid", large_url);
+        let mut out = process_candidate(cand, &ctx);
+        assert_eq!(out.result.status, ScreenOutcome::Matched);
+        assert_eq!(out.result.displaced.len(), 1);
+        assert_eq!(out.result.displaced[0].pid, "old_pid");
+        assert!(out.reservation.is_some());
+        out.reservation.as_mut().unwrap().commit();
+    }
+
+    #[test]
+    fn process_candidate_does_not_embed_iptc_caption() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+
+        let media = MockMedia::default();
+        let jpg = make_test_jpeg(200, 240, 20, 40, 60);
+        let url_ok = "https://wx1.sinaimg.cn/large/stage2_ok.jpg";
+        let url_big = "https://wx1.sinaimg.cn/large/stage2_big.jpg";
+        media
+            .originals
+            .lock()
+            .unwrap()
+            .insert(url_ok.to_owned(), Ok(Some(jpg.clone())));
+        media
+            .originals
+            .lock()
+            .unwrap()
+            .insert(url_big.to_owned(), Ok(Some(jpg)));
+
+        let face = MockFaceAnalyzer::default();
+        let (ratio, gif) = default_screen_filters();
+        let ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+
+        let cand_ok = Candidate::new("p_ok", "stage2_ok", url_ok)
+            .with_caption(Some("Hello Stage 2 🌸".to_owned()));
+        let out_ok = process_candidate(cand_ok, &ctx);
+        assert_eq!(out_ok.result.status, ScreenOutcome::Matched);
+        assert_eq!(
+            out_ok.result.cand.caption.as_deref(),
+            Some("Hello Stage 2 🌸")
+        );
+        let data_ok = out_ok.result.data.as_ref().unwrap();
+        assert!(!data_ok.windows(14).any(|w| w == b"Photoshop 3.0\x00"));
+
+        let big_cap = "x".repeat(2001);
+        let cand_big =
+            Candidate::new("p_big", "stage2_big", url_big).with_caption(Some(big_cap.clone()));
+        let out_big = process_candidate(cand_big, &ctx);
+        assert_eq!(out_big.result.status, ScreenOutcome::Matched);
+        assert_eq!(
+            out_big.result.cand.caption.as_deref(),
+            Some(big_cap.as_str())
+        );
+        let data_big = out_big.result.data.as_ref().unwrap();
+        assert!(!data_big.windows(14).any(|w| w == b"Photoshop 3.0\x00"));
+    }
+
+    #[test]
+    fn build_captions_by_post_keeps_empty_posts() {
+        let mut raw = std::collections::HashMap::new();
+        raw.insert(
+            "p_empty".to_owned(),
+            w2g_db::records::PostMetadataRow {
+                post_id: "p_empty".to_owned(),
+                content: None,
+                posted_at: None,
+                source: None,
+                bid: None,
+            },
+        );
+        raw.insert(
+            "p_full".to_owned(),
+            w2g_db::records::PostMetadataRow {
+                post_id: "p_full".to_owned(),
+                content: Some("Weibo text".to_owned()),
+                posted_at: None,
+                source: None,
+                bid: Some("BID1".to_owned()),
+            },
+        );
+        let out = w2g_sync::scheduler::queue::build_captions_by_post("100", &raw);
+        assert_eq!(out.get("p_empty").map(String::as_str), Some(""));
+        assert!(
+            out.get("p_full").is_some_and(
+                |c| c.contains("Weibo text") && c.contains("https://weibo.com/100/BID1")
+            )
+        );
+    }
+
+    #[test]
+    fn discovery_resumes_cursor_handles_failures_and_aborts_on_login_required() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let weibo = MockWeibo::default();
+
+        let wall_item = |post_id: &str| ImageWallItem {
+            post_id: post_id.to_owned(),
+            pid_hint: None,
+        };
+
+        weibo.wall_pages.lock().unwrap().insert(
+            "100".to_owned(),
+            vec![
+                (
+                    None,
+                    vec![wall_item("p_new"), wall_item("p_perm")],
+                    Some("cur_2".to_owned()),
+                ),
+                (
+                    Some("cur_2".to_owned()),
+                    vec![wall_item("p_trans"), wall_item("p_old")],
+                    None,
+                ),
+            ],
+        );
+        weibo.posts.lock().unwrap().insert(
+            "p_new".to_owned(),
+            Ok(Post {
+                id: "p_new".to_owned(),
+                created_at: Some(dt("2026-02-01T10:00:00+08:00")),
+                pic_urls: vec!["https://wx1.sinaimg.cn/large/n1.jpg".to_owned()],
+                ..Post::default()
+            }),
+        );
+        weibo
+            .posts
+            .lock()
+            .unwrap()
+            .insert("p_perm".to_owned(), Err(WeiboError::parse("deleted post")));
+        weibo.posts.lock().unwrap().insert(
+            "p_trans".to_owned(),
+            Err(WeiboError::network_with("502 bad gateway", None, Some(502))),
+        );
+        weibo.posts.lock().unwrap().insert(
+            "p_old".to_owned(),
+            Ok(Post {
+                id: "p_old".to_owned(),
+                created_at: Some(dt("2026-01-15T10:00:00+08:00")),
+                pic_urls: vec!["https://wx1.sinaimg.cn/large/o1.jpg".to_owned()],
+                ..Post::default()
+            }),
+        );
+
+        let env = DiscoveryEnv {
+            db: &db,
+            weibo: &weibo,
+            stop_event: None,
+            on_page_committed: None,
+            sleep_enabled: false,
+        };
+
+        let mut stats = SyncStats::default();
+        let st1 = discover_uid(&env, "100", "User100", &mut stats, None, Some(1)).unwrap();
+        assert_eq!(st1.next_cursor.as_deref(), Some("cur_2"));
+        assert!(!st1.is_exhausted());
+        assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 1);
+        assert_eq!(
+            db.discovery.get_discovery_failure_ids("100").unwrap(),
+            Vec::<String>::new()
+        );
+
+        let st2 = discover_uid(&env, "100", "User100", &mut stats, None, None).unwrap();
+        assert!(st2.is_exhausted());
+        assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 2);
+        assert_eq!(
+            db.discovery.get_discovery_failure_ids("100").unwrap(),
+            vec!["p_trans".to_owned()]
+        );
+
+        weibo.posts.lock().unwrap().insert(
+            "p_trans".to_owned(),
+            Ok(Post {
+                id: "p_trans".to_owned(),
+                created_at: Some(dt("2026-01-20T10:00:00+08:00")),
+                pic_urls: vec!["https://wx1.sinaimg.cn/large/t1.jpg".to_owned()],
+                ..Post::default()
+            }),
+        );
+        let mut disc_state = open_discovery_state(&db, "100", "User100").unwrap();
+        retry_discovery_failures(&env, &mut disc_state).unwrap();
+        assert_eq!(
+            db.discovery.get_discovery_failure_ids("100").unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 3);
+
+        weibo
+            .wall_pages
+            .lock()
+            .unwrap()
+            .insert("999".to_owned(), vec![(None, vec![wall_item("x1")], None)]);
+        weibo.posts.lock().unwrap().insert(
+            "x1".to_owned(),
+            Err(WeiboError::login_required("expired cookies")),
+        );
+        let mut login_state = open_discovery_state(&db, "999", "U999").unwrap();
+        let stop = StopEvent::new();
+        let stop_env = DiscoveryEnv {
+            db: &db,
+            weibo: &weibo,
+            stop_event: Some(&stop),
+            on_page_committed: None,
+            sleep_enabled: false,
+        };
+        let err = discover_pages(&stop_env, &mut login_state, &mut stats, None, None).unwrap_err();
+        assert!(matches!(err, SyncError::LoginRequired(_)));
+    }
+
+    #[test]
+    fn discovery_defers_visitor_restricted_posts_to_failures_and_recovers_after_login() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let weibo = MockWeibo::default();
+
+        let wall_item = |post_id: &str| ImageWallItem {
+            post_id: post_id.to_owned(),
+            pid_hint: None,
+        };
+        weibo.wall_pages.lock().unwrap().insert(
+            "777".to_owned(),
+            vec![(
+                None,
+                vec![wall_item("v_restricted"), wall_item("v_public")],
+                None,
+            )],
+        );
+        weibo.posts.lock().unwrap().insert(
+            "v_restricted".to_owned(),
+            Err(WeiboError::visitor_restricted("VIP post requires login")),
+        );
+        weibo.posts.lock().unwrap().insert(
+            "v_public".to_owned(),
+            Ok(Post {
+                id: "v_public".to_owned(),
+                created_at: Some(dt("2026-03-01T10:00:00+08:00")),
+                pic_urls: vec!["https://wx1.sinaimg.cn/large/vp1.jpg".to_owned()],
+                ..Post::default()
+            }),
+        );
+
+        let env = DiscoveryEnv {
+            db: &db,
+            weibo: &weibo,
+            stop_event: None,
+            on_page_committed: None,
+            sleep_enabled: false,
+        };
+        let mut stats = SyncStats::default();
+        let outcome = discover_uid(&env, "777", "U777", &mut stats, None, None).unwrap();
+        assert!(outcome.is_exhausted());
+        assert_eq!(db.discovery.count_pending_photos(Some("777")).unwrap(), 1);
+        assert_eq!(
+            db.discovery.get_discovery_failure_ids("777").unwrap(),
+            vec!["v_restricted".to_owned()]
+        );
+        assert!(!outcome.seen_post_ids.contains("v_restricted"));
+
+        // Once WEIBO_COOKIE is configured, retry_discovery_failures recovers v_restricted without wiping the account.
+        weibo.wall_pages.lock().unwrap().insert(
+            "777".to_owned(),
+            vec![(None, vec![wall_item("v_public")], None)],
+        );
+        weibo.posts.lock().unwrap().insert(
+            "v_restricted".to_owned(),
+            Ok(Post {
+                id: "v_restricted".to_owned(),
+                created_at: Some(dt("2026-03-02T10:00:00+08:00")),
+                pic_urls: vec!["https://wx1.sinaimg.cn/large/v_vip.jpg".to_owned()],
+                ..Post::default()
+            }),
+        );
+        let outcome2 = discover_uid(&env, "777", "U777", &mut stats, None, None).unwrap();
+        assert!(outcome2.is_exhausted());
+        assert_eq!(db.discovery.count_pending_photos(Some("777")).unwrap(), 2);
+        assert_eq!(
+            db.discovery.get_discovery_failure_ids("777").unwrap(),
+            Vec::<String>::new()
+        );
+    }
+
+    struct ScriptedLiveDownloader {
+        outcome: Mutex<Option<Result<Option<Vec<u8>>, MediaFetchError>>>,
+    }
+
+    impl ScriptedLiveDownloader {
+        fn new(outcome: Result<Option<Vec<u8>>, MediaFetchError>) -> Self {
+            Self {
+                outcome: Mutex::new(Some(outcome)),
+            }
+        }
+    }
+
+    impl MediaDownloader for ScriptedLiveDownloader {
+        fn fetch_preview_bytes(
+            &self,
+            _url: &str,
+            _stop_event: Option<&StopEvent>,
+        ) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn fetch_image_bytes(
+            &self,
+            _url: &str,
+            _stop_event: Option<&StopEvent>,
+        ) -> Result<Option<Vec<u8>>, MediaFetchError> {
+            Ok(None)
+        }
+
+        fn fetch_live_video_bytes(
+            &self,
+            _url: &str,
+            _stop_event: Option<&StopEvent>,
+        ) -> Result<Option<Vec<u8>>, MediaFetchError> {
+            self.outcome
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take())
+                .unwrap_or(Ok(None))
+        }
+    }
+
+    #[test]
+    fn mux_live_photo_propagates_418_and_abort_while_keeping_gone_and_oversized_fallback() {
+        let still = make_test_jpeg(160, 160, 15, 30, 45);
+        let cand = Candidate::new(
+            "p_live",
+            "live_pid",
+            "https://wx1.sinaimg.cn/large/live_pid.jpg",
+        )
+        .with_live_video_url(Some(
+            "https://video.weibo.com/media/play?livephoto=live_pid".to_owned(),
+        ));
+
+        let dl_418 = ScriptedLiveDownloader::new(Err(MediaFetchError::Network {
+            message: "Invalid live video response (HTTP 418) for https://video.weibo.com/media/play?livephoto=live_pid".to_owned(),
+            status_code: Some(418),
+            retry_after_secs: None,
+            source: None,
+        }));
+        let res_418 = mux_live_photo(still.clone(), "u100-pp_live-i01.jpg", &cand, &dl_418, None);
+        assert!(res_418.fetch_failed);
+        assert!(!res_418.embedded);
+        assert_eq!(
+            res_418.fetch_error.as_deref(),
+            Some("live photo video unavailable")
+        );
+
+        let dl_missing = ScriptedLiveDownloader::new(Ok(None));
+        let res_missing = mux_live_photo(
+            still.clone(),
+            "u100-pp_live-i01.jpg",
+            &cand,
+            &dl_missing,
+            None,
+        );
+        assert!(res_missing.fetch_failed);
+        assert!(!res_missing.embedded);
+        assert_eq!(
+            res_missing.fetch_error.as_deref(),
+            Some("live photo video unavailable")
+        );
+
+        let dl_abort = ScriptedLiveDownloader::new(Err(MediaFetchError::Aborted));
+        let res_abort = mux_live_photo(
+            still.clone(),
+            "u100-pp_live-i01.jpg",
+            &cand,
+            &dl_abort,
+            None,
+        );
+        assert!(res_abort.fetch_failed);
+        assert!(!res_abort.embedded);
+        assert_eq!(
+            res_abort.fetch_error.as_deref(),
+            Some("Download aborted by shutdown")
+        );
+
+        let dl_gone =
+            ScriptedLiveDownloader::new(Err(MediaFetchError::LiveClipGone("HTTP 404".to_owned())));
+        let res_gone = mux_live_photo(still.clone(), "u100-pp_live-i01.jpg", &cand, &dl_gone, None);
+        assert!(!res_gone.fetch_failed);
+        assert!(!res_gone.embedded);
+        assert_eq!(res_gone.fetch_error, None);
+        assert_eq!(res_gone.data, still);
+
+        let dl_big = ScriptedLiveDownloader::new(Err(MediaFetchError::LiveClipTooLarge(
+            "exceeds cap".to_owned(),
+        )));
+        let res_big = mux_live_photo(still.clone(), "u100-pp_live-i01.jpg", &cand, &dl_big, None);
+        assert!(!res_big.fetch_failed);
+        assert!(!res_big.embedded);
+        assert_eq!(res_big.fetch_error, None);
+        assert_eq!(res_big.data, still);
+    }
+
+    #[test]
+    fn process_candidate_skips_second_face_inference_when_preview_passes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use w2g_media::face_filter::{FaceAnalysis, FacePolicy, FaceVerdict};
+
+        struct CountingFaceAnalyzer {
+            calls: AtomicUsize,
+        }
+        impl FaceAnalyzer for CountingFaceAnalyzer {
+            fn analyze_rgb(
+                &self,
+                _rgb: &[u8],
+                _orig_w: u32,
+                _orig_h: u32,
+                _policy: FacePolicy,
+            ) -> FaceAnalysis {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                FaceAnalysis {
+                    verdict: FaceVerdict::Ok,
+                    photo_score: 82.0,
+                    face_count: 1,
+                    face_confidence: 0.96,
+                    best_box_norm: None,
+                    is_monochrome: false,
+                }
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let media = MockMedia::default();
+        let preview_url = "https://wx1.sinaimg.cn/mw1024/single_pass.jpg";
+        let large_url = "https://wx1.sinaimg.cn/large/single_pass.jpg";
+        let corrupt_url = "https://wx1.sinaimg.cn/large/corrupt_pass.jpg";
+        media
+            .previews
+            .lock()
+            .unwrap()
+            .insert(preview_url.to_owned(), make_test_jpeg(160, 200, 10, 40, 80));
+        media.originals.lock().unwrap().insert(
+            large_url.to_owned(),
+            Ok(Some(make_test_jpeg(320, 400, 12, 44, 88))),
+        );
+        media
+            .originals
+            .lock()
+            .unwrap()
+            .insert(corrupt_url.to_owned(), Ok(Some(b"not-a-jpeg".to_vec())));
+
+        let face = CountingFaceAnalyzer {
+            calls: AtomicUsize::new(0),
+        };
+        let (ratio, gif) = default_screen_filters();
+        let ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+
+        let cand = Candidate::new("p_ok", "single_pass", large_url).with_preview_url(preview_url);
+        let out = process_candidate(cand, &ctx);
+        assert_eq!(out.result.status, ScreenOutcome::Matched);
+        assert_eq!(out.result.width, Some(320));
+        assert_eq!(out.result.height, Some(400));
+        assert!(out.result.phash.is_some());
+        assert_eq!(face.calls.load(Ordering::SeqCst), 1);
+
+        let corrupt_cand =
+            Candidate::new("p_bad", "corrupt_pass", corrupt_url).with_preview_url(preview_url);
+        let bad_out = process_candidate(corrupt_cand, &ctx);
+        assert_eq!(bad_out.result.status, ScreenOutcome::Failed);
+        assert_eq!(
+            bad_out.result.error.as_deref(),
+            Some("Image decode failed during original")
+        );
+    }
+
+    #[test]
+    fn discover_pages_invokes_on_page_committed_when_hitting_known_post() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+
+        let known_ids: Vec<String> = (1..=WALL_KNOWN_STREAK_LIMIT)
+            .map(|i| format!("p_known_{i}"))
+            .collect();
+        let known_posts: Vec<w2g_db::records::PostRecord> = known_ids
+            .iter()
+            .map(w2g_db::records::PostRecord::new)
+            .collect();
+        db.discovery
+            .record_discovery_page("100", &known_ids, &[], None, true, &known_posts)
+            .unwrap();
+
+        let mut wall_items = vec![ImageWallItem {
+            post_id: "p_fresh".to_owned(),
+            pid_hint: None,
+        }];
+        wall_items.extend(known_ids.iter().map(|id| ImageWallItem {
+            post_id: id.clone(),
+            pid_hint: None,
+        }));
+        let weibo = MockWeibo::default();
+        weibo.wall_pages.lock().unwrap().insert(
+            "100".to_owned(),
+            vec![(None, wall_items, Some("cur_next".to_owned()))],
+        );
+        weibo.posts.lock().unwrap().insert(
+            "p_fresh".to_owned(),
+            Ok(Post {
+                id: "p_fresh".to_owned(),
+                created_at: Some(dt("2026-04-01T10:00:00+08:00")),
+                pic_urls: vec!["https://wx1.sinaimg.cn/large/fresh1.jpg".to_owned()],
+                ..Post::default()
+            }),
+        );
+
+        let committed: Mutex<Vec<(String, usize)>> = Mutex::new(Vec::new());
+        let on_committed = |uid: &str, count: usize| {
+            committed.lock().unwrap().push((uid.to_owned(), count));
+        };
+        let env = DiscoveryEnv {
+            db: &db,
+            weibo: &weibo,
+            stop_event: None,
+            on_page_committed: Some(&on_committed),
+            sleep_enabled: false,
+        };
+        let mut stats = SyncStats::default();
+        let disc_state = discover_uid(&env, "100", "User100", &mut stats, None, None).unwrap();
+        assert!(disc_state.hit_known_post());
+        assert!(disc_state.is_exhausted());
+        assert_eq!(*committed.lock().unwrap(), vec![("100".to_owned(), 1usize)]);
+    }
+
+    #[test]
+    fn single_known_post_mid_page_does_not_hide_newer_unseen_posts() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        db.discovery
+            .record_discovery_page(
+                "100",
+                &["p_known".to_owned()],
+                &[],
+                None,
+                true,
+                &[w2g_db::records::PostRecord::new("p_known")],
+            )
+            .unwrap();
+
+        let post = |id: &str| {
+            Ok(Post {
+                id: id.to_owned(),
+                created_at: Some(dt("2026-04-01T10:00:00+08:00")),
+                pic_urls: vec![format!("https://wx1.sinaimg.cn/large/{id}.jpg")],
+                ..Post::default()
+            })
+        };
+        let weibo = MockWeibo::default();
+        weibo.wall_pages.lock().unwrap().insert(
+            "100".to_owned(),
+            vec![
+                (
+                    None,
+                    vec![
+                        ImageWallItem {
+                            post_id: "p_known".to_owned(),
+                            pid_hint: None,
+                        },
+                        ImageWallItem {
+                            post_id: "p_fresh_1".to_owned(),
+                            pid_hint: None,
+                        },
+                    ],
+                    Some("cur_2".to_owned()),
+                ),
+                (
+                    Some("cur_2".to_owned()),
+                    vec![ImageWallItem {
+                        post_id: "p_fresh_2".to_owned(),
+                        pid_hint: None,
+                    }],
+                    None,
+                ),
+            ],
+        );
+        weibo
+            .posts
+            .lock()
+            .unwrap()
+            .insert("p_fresh_1".to_owned(), post("p_fresh_1"));
+        weibo
+            .posts
+            .lock()
+            .unwrap()
+            .insert("p_fresh_2".to_owned(), post("p_fresh_2"));
+
+        let env = DiscoveryEnv {
+            db: &db,
+            weibo: &weibo,
+            stop_event: None,
+            on_page_committed: None,
+            sleep_enabled: false,
+        };
+        let mut stats = SyncStats::default();
+        let out = discover_uid(&env, "100", "User100", &mut stats, None, None).unwrap();
+        assert!(out.is_exhausted());
+        assert!(!out.hit_known_post());
+        assert_eq!(out.known_post_streak, 0);
+        assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 2);
+        assert_eq!(
+            weibo.wall_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
+    }
+
+    #[test]
+    fn same_album_pid_short_circuit_skips_network_fetch_for_sibling_uid() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![(
+                "Album A".to_owned(),
+                vec!["100".to_owned(), "200".to_owned()],
+            )],
+        );
+        let album_num = db
+            .albums
+            .ensure_runtime_album_for_uids("Album A", &["100".to_owned(), "200".to_owned()])
+            .unwrap();
+
+        let seeded = [
+            ("pid_up", "p1", PhotoStatus::Uploaded),
+            ("pid_gif", "p2", PhotoStatus::Gif),
+            ("pid_nf", "p3", PhotoStatus::NoFace),
+            ("pid_mf", "p4", PhotoStatus::MultiFace),
+            ("pid_ir", "p5", PhotoStatus::InvalidRatio),
+        ];
+        let mut records = Vec::new();
+        let mut post_ids = Vec::new();
+        let mut posts = Vec::new();
+        for (pid, post_id, status) in seeded {
+            let mut rec = w2g_db::records::PhotoRecord::new(pid, post_id, status);
+            rec.screen_version = Some(w2g_core::constants::SCREEN_VERSION);
+            if status == PhotoStatus::Uploaded {
+                rec.media_key = Some("mk_1".to_owned());
+                rec.dedup_key = Some("dk_1".to_owned());
+            }
+            records.push(rec);
+            post_ids.push(post_id.to_owned());
+            posts.push(w2g_db::records::PostRecord::new(post_id));
+        }
+        db.photos
+            .record_batch_sync("100", 1, &post_ids, &records, Some("Album A"), &posts)
+            .unwrap();
+
+        let media = MockMedia::default();
+        let face = MockFaceAnalyzer::default();
+        let (ratio, gif) = default_screen_filters();
+        let mut ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+        ctx.uid = "200";
+        ctx.uid_rank = 1;
+        ctx.album_num = Some(album_num);
+
+        for (pid, expected) in [
+            ("pid_up", ScreenOutcome::Duplicate),
+            ("pid_gif", ScreenOutcome::Gif),
+            ("pid_nf", ScreenOutcome::NoFace),
+            ("pid_mf", ScreenOutcome::MultiFace),
+            ("pid_ir", ScreenOutcome::InvalidRatio),
+        ] {
+            let cand = Candidate::new(
+                "sib_post",
+                pid,
+                format!("https://wx1.sinaimg.cn/large/{pid}.jpg"),
+            )
+            .with_preview_url(format!("https://wx1.sinaimg.cn/mw1024/{pid}.jpg"))
+            .with_uid("200", 1);
+            let out = process_candidate(cand, &ctx);
+            assert_eq!(out.result.status, expected);
+            assert_eq!(out.bytes_downloaded, 0);
+        }
+        assert!(media.fetched_urls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn open_discovery_state_completed_uid_uses_o_log_n_db_checks_without_loading_hashsets() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+
+        let known_ids: Vec<String> = (1..=WALL_KNOWN_STREAK_LIMIT)
+            .map(|i| format!("p_known_{i}"))
+            .collect();
+        let known_pending: Vec<w2g_db::records::PendingPhoto> = known_ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let pid = if i == 0 {
+                    "pid_known".to_owned()
+                } else {
+                    format!("old_pid_{i}")
+                };
+                w2g_db::records::PendingPhoto::new(pid, id, None, 1, 1)
+            })
+            .collect();
+        let known_posts: Vec<w2g_db::records::PostRecord> = known_ids
+            .iter()
+            .map(w2g_db::records::PostRecord::new)
+            .collect();
+        db.discovery
+            .record_discovery_page("100", &known_ids, &known_pending, None, true, &known_posts)
+            .unwrap();
+
+        let opened = open_discovery_state(&db, "100", "U100").unwrap();
+        assert!(opened.initial_discovery_completed);
+        assert!(opened.seen_post_ids.is_empty());
+        assert!(opened.seen_pids.is_empty());
+
+        let weibo = MockWeibo::default();
+        let mut wall_items = vec![ImageWallItem {
+            post_id: "p_new".to_owned(),
+            pid_hint: None,
+        }];
+        wall_items.extend(known_ids.iter().map(|id| ImageWallItem {
+            post_id: id.clone(),
+            pid_hint: None,
+        }));
+        weibo
+            .wall_pages
+            .lock()
+            .unwrap()
+            .insert("100".to_owned(), vec![(None, wall_items, None)]);
+        weibo.posts.lock().unwrap().insert(
+            "p_new".to_owned(),
+            Ok(Post {
+                id: "p_new".to_owned(),
+                created_at: Some(dt("2026-04-02T10:00:00+08:00")),
+                pic_urls: vec![
+                    "https://wx1.sinaimg.cn/large/pid_known.jpg".to_owned(),
+                    "https://wx1.sinaimg.cn/large/pid_brand_new.jpg".to_owned(),
+                ],
+                ..Post::default()
+            }),
+        );
+        let env = DiscoveryEnv {
+            db: &db,
+            weibo: &weibo,
+            stop_event: None,
+            on_page_committed: None,
+            sleep_enabled: false,
+        };
+        let mut stats = SyncStats::default();
+        let out = discover_uid(&env, "100", "U100", &mut stats, None, None).unwrap();
+        assert!(out.hit_known_post());
+        assert!(out.seen_post_ids.is_empty());
+        assert!(out.seen_pids.is_empty());
+        assert_eq!(out.total_new_photos, 1);
+        assert!(
+            db.discovery
+                .get_user_state("100")
+                .unwrap()
+                .last_checked_ts
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn pid_prefilter_rejects_invalid_ratio_zero_bytes_and_skips_preview_when_small() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let face = MockFaceAnalyzer::default();
+        let (_unused_ratio, gif) = default_screen_filters();
+        let ratio_auto = w2g_media::aspect_ratio::AspectRatioFilter::new::<&str>(None, true, true);
+
+        // 1. 400x100 (4:1) j3 PID rejected without any CDN fetches when auto_orient = true.
+        let pid_wide = "001SyntheticPidExamplj30b402sq00";
+        let media = MockMedia::default();
+        let ctx_auto = screening_ctx(&db, &media, &face, &ratio_auto, &gif, None);
+        let cand_wide = Candidate::new(
+            "p_wide",
+            pid_wide,
+            format!("https://wx1.sinaimg.cn/large/{pid_wide}.jpg"),
+        )
+        .with_preview_url(format!("https://wx1.sinaimg.cn/mw1024/{pid_wide}.jpg"));
+        let res_wide = process_candidate(cand_wide, &ctx_auto);
+        assert_eq!(res_wide.result.status, ScreenOutcome::InvalidRatio);
+        assert_eq!(res_wide.bytes_downloaded, 0);
+        assert_eq!(res_wide.result.width, Some(400));
+        assert_eq!(res_wide.result.height, Some(100));
+        assert!(media.fetched_urls.lock().unwrap().is_empty());
+
+        // With auto_orient = false, PID pre-filter does not short-circuit before reading actual headers.
+        let ratio_no_auto =
+            w2g_media::aspect_ratio::AspectRatioFilter::new::<&str>(None, true, false);
+        let large_sq_url = format!("https://wx1.sinaimg.cn/large/{pid_wide}.jpg");
+        media.originals.lock().unwrap().insert(
+            large_sq_url.clone(),
+            Ok(Some(make_test_jpeg(400, 100, 1, 2, 3))),
+        );
+        let ctx_no_auto = screening_ctx(&db, &media, &face, &ratio_no_auto, &gif, None);
+        let cand_no_auto = Candidate::new("p_wide2", pid_wide, &large_sq_url);
+        let res_no_auto = process_candidate(cand_no_auto, &ctx_no_auto);
+        assert_eq!(res_no_auto.result.status, ScreenOutcome::InvalidRatio);
+        assert!(!media.fetched_urls.lock().unwrap().is_empty());
+
+        // 2. 1280x1280 j2 PID skips mw1024 preview and goes straight to /large (1 fetch total).
+        let pid_small = "001SyntheticPidExamplj20zk0zkq00";
+        let prev_small_url = format!("https://wx1.sinaimg.cn/mw1024/{pid_small}.jpg");
+        let large_small_url = format!("https://wx1.sinaimg.cn/large/{pid_small}.jpg");
+        let media_small = MockMedia::default();
+        media_small
+            .previews
+            .lock()
+            .unwrap()
+            .insert(prev_small_url.clone(), make_test_jpeg(180, 180, 5, 10, 15));
+        media_small.originals.lock().unwrap().insert(
+            large_small_url.clone(),
+            Ok(Some(make_test_jpeg(180, 180, 5, 10, 15))),
+        );
+        let ctx_small = screening_ctx(&db, &media_small, &face, &ratio_auto, &gif, None);
+        let cand_small = Candidate::new("p_small", pid_small, &large_small_url)
+            .with_preview_url(&prev_small_url);
+        let res_small = process_candidate(cand_small, &ctx_small);
+        assert_eq!(res_small.result.status, ScreenOutcome::Matched);
+        let fetched = media_small.fetched_urls.lock().unwrap().clone();
+        assert_eq!(fetched, vec![large_small_url]);
+    }
+
+    #[test]
+    fn concurrent_original_and_live_clip_fetch_runs_after_preview_passes() {
+        use std::sync::{Arc, Barrier};
+
+        struct BarrierLiveMedia {
+            preview: Vec<u8>,
+            large: Vec<u8>,
+            live: Vec<u8>,
+            barrier: Arc<Barrier>,
+            calls: Mutex<Vec<String>>,
+        }
+
+        impl MediaDownloader for BarrierLiveMedia {
+            fn fetch_preview_bytes(
+                &self,
+                url: &str,
+                _stop_event: Option<&StopEvent>,
+            ) -> Option<Vec<u8>> {
+                self.calls.lock().unwrap().push(url.to_owned());
+                Some(self.preview.clone())
+            }
+
+            fn fetch_image_bytes(
+                &self,
+                url: &str,
+                _stop_event: Option<&StopEvent>,
+            ) -> Result<Option<Vec<u8>>, MediaFetchError> {
+                self.calls.lock().unwrap().push(url.to_owned());
+                self.barrier.wait();
+                Ok(Some(self.large.clone()))
+            }
+
+            fn fetch_live_video_bytes(
+                &self,
+                url: &str,
+                _stop_event: Option<&StopEvent>,
+            ) -> Result<Option<Vec<u8>>, MediaFetchError> {
+                self.calls.lock().unwrap().push(url.to_owned());
+                self.barrier.wait();
+                Ok(Some(self.live.clone()))
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let face = MockFaceAnalyzer::default();
+        let (ratio, gif) = default_screen_filters();
+        let media = BarrierLiveMedia {
+            preview: make_test_jpeg(160, 200, 10, 30, 60),
+            large: make_test_jpeg(320, 400, 10, 30, 60),
+            live: [
+                b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  ".to_vec(),
+                vec![7u8; 640],
+            ]
+            .concat(),
+            barrier: Arc::new(Barrier::new(2)),
+            calls: Mutex::new(Vec::new()),
+        };
+
+        let ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+        let cand = Candidate::new(
+            "p_live",
+            "live_pid",
+            "https://wx1.sinaimg.cn/large/live.jpg",
+        )
+        .with_preview_url("https://wx1.sinaimg.cn/mw1024/live.jpg")
+        .with_live_video_url(Some(
+            "https://video.weibo.com/media/play?live.mov".to_owned(),
+        ));
+
+        let out = process_candidate(cand, &ctx);
+        assert_eq!(out.result.status, ScreenOutcome::Matched);
+        assert!(out.result.live_embedded);
+        assert_eq!(media.calls.lock().unwrap().len(), 3);
+    }
+
+    struct WatchMockWeibo {
+        wall_calls: std::sync::atomic::AtomicUsize,
+        follow_calls: std::sync::atomic::AtomicUsize,
+        posts: Mutex<std::collections::HashMap<String, Result<Post, WeiboError>>>,
+        feed_pages:
+            Mutex<std::collections::HashMap<Option<String>, w2g_weibo::models::FeedTimelinePage>>,
+    }
+
+    impl w2g_sync::ports::WeiboClientOps for WatchMockWeibo {
+        fn get_image_wall(
+            &self,
+            _uid: &str,
+            _since_id: Option<&str>,
+        ) -> Result<w2g_weibo::models::ImageWallPage, WeiboError> {
+            self.wall_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(w2g_weibo::models::ImageWallPage::default())
+        }
+
+        fn get_post_detail(&self, post_id: &str) -> Result<Post, WeiboError> {
+            self.posts
+                .lock()
+                .unwrap()
+                .get(post_id)
+                .cloned()
+                .unwrap_or_else(|| Err(WeiboError::network("transient timeout")))
+        }
+
+        fn get_user_by_uid(&self, uid: &str) -> Result<w2g_weibo::models::User, WeiboError> {
+            Ok(w2g_weibo::models::User {
+                id: uid.to_owned(),
+                screen_name: format!("U-{uid}"),
+                ..w2g_weibo::models::User::default()
+            })
+        }
+
+        fn supports_feed_discovery(&self) -> bool {
+            true
+        }
+
+        fn get_feed_groups(&self) -> Result<Vec<w2g_weibo::models::FeedGroup>, WeiboError> {
+            Ok(vec![w2g_weibo::models::FeedGroup {
+                gid: "110001234567890".to_owned(),
+                list_id: "110001234567890".to_owned(),
+                title: "最新微博".to_owned(),
+                uid: None,
+            }])
+        }
+
+        fn get_group_timeline(
+            &self,
+            _list_id: &str,
+            max_id: Option<&str>,
+            _count: usize,
+        ) -> Result<w2g_weibo::models::FeedTimelinePage, WeiboError> {
+            Ok(self
+                .feed_pages
+                .lock()
+                .unwrap()
+                .get(&max_id.map(str::to_owned))
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        fn fetch_followed_uids(
+            &self,
+            _wanted: &HashSet<String>,
+            _stop_event: Option<&StopEvent>,
+        ) -> Result<HashSet<String>, WeiboError> {
+            self.follow_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(HashSet::new())
+        }
+    }
+
+    fn build_watch_mock_weibo() -> std::sync::Arc<WatchMockWeibo> {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+        use w2g_weibo::models::{FeedPostSummary, FeedTimelinePage};
+
+        Arc::new(WatchMockWeibo {
+            wall_calls: AtomicUsize::new(0),
+            follow_calls: AtomicUsize::new(0),
+            posts: Mutex::new(HashMap::from([(
+                "500010".to_owned(),
+                Ok(Post {
+                    id: "500010".to_owned(),
+                    bid: "BidNew".to_owned(),
+                    user_id: "u_cfg".to_owned(),
+                    text: "Fresh post".to_owned(),
+                    created_at: Some(dt("2026-12-02T18:10:00+08:00")),
+                    is_original: true,
+                    pic_urls: vec!["https://wx1.sinaimg.cn/large/pic_watch_1.jpg".to_owned()],
+                    ..Post::default()
+                }),
+            )])),
+            feed_pages: Mutex::new(HashMap::from([(
+                None,
+                FeedTimelinePage {
+                    items: vec![
+                        FeedPostSummary {
+                            post_id: "500012".to_owned(),
+                            numeric_id: Some(500_012),
+                            uid: "u_extra_followed".to_owned(),
+                            created_ts: Some(1_796_206_300),
+                            is_original: true,
+                            has_photos: true,
+                            is_pinned_or_promoted: false,
+                        },
+                        FeedPostSummary {
+                            post_id: "500011".to_owned(),
+                            numeric_id: Some(500_011),
+                            uid: "u_cfg".to_owned(),
+                            created_ts: Some(1_796_206_250),
+                            is_original: false,
+                            has_photos: true,
+                            is_pinned_or_promoted: false,
+                        },
+                        FeedPostSummary {
+                            post_id: "500010".to_owned(),
+                            numeric_id: Some(500_010),
+                            uid: "u_cfg".to_owned(),
+                            created_ts: Some(1_796_206_200),
+                            is_original: true,
+                            has_photos: true,
+                            is_pinned_or_promoted: false,
+                        },
+                        FeedPostSummary {
+                            post_id: "499990".to_owned(),
+                            numeric_id: Some(499_990),
+                            uid: "u_other".to_owned(),
+                            created_ts: Some(1_796_200_000),
+                            is_original: true,
+                            has_photos: true,
+                            is_pinned_or_promoted: false,
+                        },
+                        FeedPostSummary {
+                            post_id: "499980".to_owned(),
+                            numeric_id: Some(499_980),
+                            uid: "u_other".to_owned(),
+                            created_ts: Some(1_796_199_000),
+                            is_original: true,
+                            has_photos: true,
+                            is_pinned_or_promoted: false,
+                        },
+                    ],
+                    next_max_id: None,
+                },
+            )])),
+        })
+    }
+
+    fn run_watch_drain_check(
+        settings: &w2g_core::config::Settings,
+        db: &std::sync::Arc<w2g_db::SyncDatabase>,
+        weibo: &std::sync::Arc<WatchMockWeibo>,
+    ) {
+        use crate::support::{MockRpcBackend, make_patterned_jpeg};
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+        use w2g_core::shutdown::GracefulShutdown;
+        use w2g_sync::ports::WeiboClientOps;
+        use w2g_sync::sync_run::{SyncDeps, SyncRunOptions, run_sync_with_deps_options};
+
+        let media = Arc::new(MockMedia::default());
+        let jpg = make_patterned_jpeg(200, 200, 11);
+        media.previews.lock().unwrap().insert(
+            "https://wx1.sinaimg.cn/mw1024/pic_watch_1.jpg".to_owned(),
+            jpg.clone(),
+        );
+        media.originals.lock().unwrap().insert(
+            "https://wx1.sinaimg.cn/large/pic_watch_1.jpg".to_owned(),
+            Ok(Some(jpg)),
+        );
+        let backend = Arc::new(MockRpcBackend::default());
+        let gp_client = MockRpcBackend::client(Arc::clone(&backend));
+        let face_filter = Arc::new(MockFaceAnalyzer::default());
+        let shutdown = Arc::new(GracefulShutdown::new());
+
+        let weibo_ops: Arc<dyn WeiboClientOps> = Arc::<WatchMockWeibo>::clone(weibo);
+        let stats = run_sync_with_deps_options(
+            settings,
+            SyncDeps {
+                db: Arc::clone(db),
+                weibo: weibo_ops,
+                gp_client,
+                media,
+                face_filter,
+                shutdown,
+                report_interval_secs: None,
+                batch_progress: None,
+                activity: None,
+            },
+            None,
+            true,
+            SyncRunOptions {
+                trigger_name: Some("watch"),
+                skip_discovery: true,
+                skip_startup_metadata: true,
+                pending_attempts_by_uid: Some(w2g_db::PendingAttemptsByUid::from([(
+                    "u_cfg".to_owned(),
+                    w2g_db::PendingAttempts {
+                        max_attempts: 3,
+                        fresh_posts: ["500010".to_owned()].into(),
+                    },
+                )])),
+                on_bridge_ready: None,
+                face_filter_override: None,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(stats.uploaded, 1);
+        assert_eq!(weibo.wall_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(weibo.follow_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn watch_poll_hydrates_commits_and_drains_without_wall_or_follow_calls() {
+        use std::sync::atomic::Ordering;
+
+        use w2g_db::FeedWatermark;
+        use w2g_sync::discovery::feed::FeedDiscoveryConfig;
+        use w2g_sync::discovery::watch::{
+            WatchPollRequest, build_uid_to_album_map, commit_watch_posts,
+            fetch_watch_posts_details, poll_watch_feed,
+        };
+
+        let dir = TempDir::new().unwrap();
+        let albums = vec![("Album A".to_owned(), vec!["u_cfg".to_owned()])];
+        let (settings, db) = temp_settings_and_db(dir.path(), albums);
+        db.albums
+            .ensure_runtime_album_for_uids("Album A", &[String::from("u_cfg")])
+            .unwrap();
+        // Set an existing partial discovery cursor to verify watch never overwrites it.
+        db.discovery
+            .record_discovery_page("u_cfg", &["known_post"], &[], Some("cur_keep"), false, &[])
+            .unwrap();
+
+        let weibo = build_watch_mock_weibo();
+        let configured_uids = HashSet::from(["u_cfg".to_owned()]);
+        let mut resolved_gid = None;
+        let poll_out = poll_watch_feed(
+            &WatchPollRequest {
+                weibo: weibo.as_ref(),
+                cfg: &FeedDiscoveryConfig::default(),
+                configured_uids: &configured_uids,
+                watermark: Some(FeedWatermark {
+                    group_id: 110_001_234_567_890,
+                    post_id: 500_000,
+                    posted_ts: 1_796_205_000,
+                }),
+                stop_event: None,
+                sleep_enabled: false,
+                wall_page_delay: 0.0,
+            },
+            &mut resolved_gid,
+            |uid, post_id| db.discovery.is_post_known(uid, post_id),
+        )
+        .unwrap()
+        .expect("poll outcome");
+
+        assert!(poll_out.reached_watermark);
+        assert_eq!(poll_out.new_posts.len(), 1);
+        assert_eq!(poll_out.new_posts[0].post_id, "500010");
+        assert_eq!(weibo.follow_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(weibo.wall_calls.load(Ordering::SeqCst), 0);
+
+        // Transient detail error sets had_transient_failure = true.
+        let transient_fetch = fetch_watch_posts_details(
+            weibo.as_ref(),
+            &[w2g_sync::discovery::watch::WatchPollPost {
+                uid: "u_cfg".to_owned(),
+                post_id: "missing_transient".to_owned(),
+            }],
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(transient_fetch.had_transient_failure);
+        assert!(transient_fetch.posts.is_empty());
+
+        let fetch =
+            fetch_watch_posts_details(weibo.as_ref(), &poll_out.new_posts, None, false).unwrap();
+        assert!(!fetch.had_transient_failure);
+        assert_eq!(fetch.posts.len(), 1);
+
+        let uid_to_album = build_uid_to_album_map(&settings.albums);
+        let commit = commit_watch_posts(
+            &db,
+            &fetch.posts,
+            &uid_to_album,
+            Some((110_001_234_567_890, 500_012, 1_796_206_300)),
+        )
+        .unwrap();
+        assert_eq!(commit.posts_committed, 1);
+        assert_eq!(commit.photos_inserted, 1);
+
+        // Discovery cursor and completion flag stayed untouched!
+        let user_state = db.discovery.get_user_state("u_cfg").unwrap();
+        assert!(!user_state.discovery_completed);
+        assert_eq!(user_state.discovery_cursor.as_deref(), Some("cur_keep"));
+        assert_eq!(
+            db.discovery.get_feed_watermark().unwrap(),
+            Some(FeedWatermark {
+                group_id: 110_001_234_567_890,
+                post_id: 500_012,
+                posted_ts: 1_796_206_300,
+            })
+        );
+
+        run_watch_drain_check(&settings, &db, &weibo);
+    }
+
+    fn seed_live_bridge_fixture() -> (std::sync::Arc<MockWeibo>, std::sync::Arc<MockMedia>) {
+        use crate::support::make_patterned_jpeg;
+        use std::sync::Arc;
+
+        let weibo = Arc::new(MockWeibo::default());
+        weibo.wall_pages.lock().unwrap().insert(
+            "u_live".to_owned(),
+            vec![(
+                None,
+                vec![ImageWallItem {
+                    post_id: "p_seed".to_owned(),
+                    pid_hint: Some("pic_seed".to_owned()),
+                }],
+                None,
+            )],
+        );
+        weibo.posts.lock().unwrap().insert(
+            "p_seed".to_owned(),
+            Ok(Post {
+                id: "p_seed".to_owned(),
+                user_id: "u_live".to_owned(),
+                created_at: Some(dt("2026-12-01T10:00:00+08:00")),
+                is_original: true,
+                pic_urls: vec!["https://wx1.sinaimg.cn/large/pic_seed.jpg".to_owned()],
+                ..Post::default()
+            }),
+        );
+
+        let media = Arc::new(MockMedia::default());
+        let jpg_a = make_patterned_jpeg(200, 200, 21);
+        let jpg_b = make_patterned_jpeg(200, 200, 99);
+        media.previews.lock().unwrap().insert(
+            "https://wx1.sinaimg.cn/mw1024/pic_seed.jpg".to_owned(),
+            jpg_a.clone(),
+        );
+        media.originals.lock().unwrap().insert(
+            "https://wx1.sinaimg.cn/large/pic_seed.jpg".to_owned(),
+            Ok(Some(jpg_a)),
+        );
+        media.previews.lock().unwrap().insert(
+            "https://wx1.sinaimg.cn/mw1024/pic_inj.jpg".to_owned(),
+            jpg_b.clone(),
+        );
+        media.originals.lock().unwrap().insert(
+            "https://wx1.sinaimg.cn/large/pic_inj.jpg".to_owned(),
+            Ok(Some(jpg_b)),
+        );
+        (weibo, media)
+    }
+
+    #[test]
+    fn active_sync_bridge_injects_while_open_and_rejects_after_close() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use w2g_core::shutdown::GracefulShutdown;
+        use w2g_sync::discovery::candidates::post_record_from_post;
+        use w2g_sync::discovery::watch::HydratedWatchPost;
+        use w2g_sync::ports::WeiboClientOps;
+        use w2g_sync::sync_run::{
+            ActiveSyncBridge, SyncDeps, SyncRunOptions, run_sync_with_deps_options,
+        };
+
+        use crate::support::MockRpcBackend;
+
+        let dir = TempDir::new().unwrap();
+        let albums = vec![("Album B".to_owned(), vec!["u_live".to_owned()])];
+        let (settings, db) = temp_settings_and_db(dir.path(), albums);
+        db.albums
+            .ensure_runtime_album_for_uids("Album B", &[String::from("u_live")])
+            .unwrap();
+
+        let (weibo, media) = seed_live_bridge_fixture();
+
+        let injected = Arc::new(AtomicBool::new(false));
+        let captured_bridge: Arc<Mutex<Option<ActiveSyncBridge>>> = Arc::new(Mutex::new(None));
+        let inj_flag = Arc::clone(&injected);
+        let cap_ref = Arc::clone(&captured_bridge);
+
+        let post_inj = Post {
+            id: "p_inj".to_owned(),
+            user_id: "u_live".to_owned(),
+            created_at: Some(dt("2026-12-02T18:15:00+08:00")),
+            is_original: true,
+            pic_urls: vec!["https://wx1.sinaimg.cn/large/pic_inj.jpg".to_owned()],
+            ..Post::default()
+        };
+        let hydrated = HydratedWatchPost {
+            uid: "u_live".to_owned(),
+            post_id: "p_inj".to_owned(),
+            record: post_record_from_post(&post_inj, PostStatus::Pending),
+            photos: w2g_sync::discovery::pending_from_post(&post_inj),
+        };
+        let hydrated_clone = hydrated.clone();
+
+        let on_bridge_ready: Arc<dyn Fn(ActiveSyncBridge) + Send + Sync> =
+            Arc::new(move |bridge: ActiveSyncBridge| {
+                *cap_ref.lock().unwrap() = Some(bridge.clone());
+                // Unowned UID must be refused cleanly.
+                let unowned = HydratedWatchPost {
+                    uid: "u_unknown".to_owned(),
+                    post_id: "p_unk".to_owned(),
+                    record: hydrated_clone.record.clone(),
+                    photos: Vec::new(),
+                };
+                assert!(bridge.try_inject(&[unowned]).unwrap().is_none());
+                let res = bridge
+                    .try_inject(std::slice::from_ref(&hydrated_clone))
+                    .unwrap()
+                    .expect("injected while open");
+                assert_eq!(res.photos_inserted, 1);
+                inj_flag.store(true, Ordering::SeqCst);
+            });
+
+        let backend = Arc::new(MockRpcBackend::default());
+        let gp_client = MockRpcBackend::client(Arc::clone(&backend));
+        let face_filter = Arc::new(MockFaceAnalyzer::default());
+        let shutdown = Arc::new(GracefulShutdown::new());
+
+        let weibo_ops: Arc<dyn WeiboClientOps> = weibo;
+        let stats = run_sync_with_deps_options(
+            &settings,
+            SyncDeps {
+                db: Arc::clone(&db),
+                weibo: weibo_ops,
+                gp_client,
+                media,
+                face_filter,
+                shutdown,
+                report_interval_secs: None,
+                batch_progress: None,
+                activity: None,
+            },
+            None,
+            true,
+            SyncRunOptions {
+                trigger_name: None,
+                skip_discovery: false,
+                skip_startup_metadata: true,
+                pending_attempts_by_uid: None,
+                on_bridge_ready: Some(on_bridge_ready),
+                face_filter_override: None,
+            },
+        )
+        .unwrap();
+
+        assert!(injected.load(Ordering::SeqCst));
+        assert_eq!(stats.uploaded, 2);
+        assert!(db.discovery.get_feed_watermark().unwrap().is_none());
+
+        // Once the run finished, the bridge is closed and rejects further injections.
+        let bridge = captured_bridge.lock().unwrap().clone().expect("bridge");
+        assert!(bridge.try_inject(&[hydrated]).unwrap().is_none());
+    }
+
+    #[test]
+    fn active_sync_bridge_rejects_after_shutdown_stop_without_committing() {
+        use std::sync::Arc;
+
+        use w2g_core::shutdown::GracefulShutdown;
+        use w2g_sync::discovery::candidates::post_record_from_post;
+        use w2g_sync::discovery::watch::HydratedWatchPost;
+        use w2g_sync::ports::WeiboClientOps;
+        use w2g_sync::sync_run::{
+            ActiveSyncBridge, SyncDeps, SyncRunOptions, run_sync_with_deps_options,
+        };
+
+        use crate::support::MockRpcBackend;
+
+        let dir = TempDir::new().unwrap();
+        let albums = vec![("Album B".to_owned(), vec!["u_live".to_owned()])];
+        let (settings, db) = temp_settings_and_db(dir.path(), albums);
+        db.albums
+            .ensure_runtime_album_for_uids("Album B", &[String::from("u_live")])
+            .unwrap();
+
+        let (weibo, media) = seed_live_bridge_fixture();
+        let shutdown = Arc::new(GracefulShutdown::new());
+        let shutdown_cb = Arc::clone(&shutdown);
+        let db_cb = Arc::clone(&db);
+
+        let post_inj = Post {
+            id: "p_stop_reject".to_owned(),
+            user_id: "u_live".to_owned(),
+            created_at: Some(dt("2026-12-02T18:20:00+08:00")),
+            is_original: true,
+            pic_urls: vec!["https://wx1.sinaimg.cn/large/pic_inj.jpg".to_owned()],
+            ..Post::default()
+        };
+        let hydrated = HydratedWatchPost {
+            uid: "u_live".to_owned(),
+            post_id: "p_stop_reject".to_owned(),
+            record: post_record_from_post(&post_inj, PostStatus::Pending),
+            photos: w2g_sync::discovery::pending_from_post(&post_inj),
+        };
+        let on_bridge_ready: Arc<dyn Fn(ActiveSyncBridge) + Send + Sync> =
+            Arc::new(move |bridge: ActiveSyncBridge| {
+                shutdown_cb.request_stop("test stop");
+                let res = bridge.try_inject(std::slice::from_ref(&hydrated)).unwrap();
+                assert!(res.is_none());
+                assert!(
+                    !db_cb
+                        .discovery
+                        .is_post_known("u_live", "p_stop_reject")
+                        .unwrap()
+                );
+                assert!(db_cb.discovery.get_feed_watermark().unwrap().is_none());
+            });
+
+        let backend = Arc::new(MockRpcBackend::default());
+        let gp_client = MockRpcBackend::client(Arc::clone(&backend));
+        let face_filter = Arc::new(MockFaceAnalyzer::default());
+        let weibo_ops: Arc<dyn WeiboClientOps> = weibo;
+        run_sync_with_deps_options(
+            &settings,
+            SyncDeps {
+                db,
+                weibo: weibo_ops,
+                gp_client,
+                media,
+                face_filter,
+                shutdown,
+                report_interval_secs: None,
+                batch_progress: None,
+                activity: None,
+            },
+            None,
+            true,
+            SyncRunOptions {
+                trigger_name: None,
+                skip_discovery: false,
+                skip_startup_metadata: true,
+                pending_attempts_by_uid: None,
+                on_bridge_ready: Some(on_bridge_ready),
+                face_filter_override: None,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn permanent_image_errors_commit_as_failed_while_transient_stay_pending() {
+        use std::sync::Arc;
+
+        use w2g_core::models::PhotoStatus;
+        use w2g_core::shutdown::GracefulShutdown;
+        use w2g_db::records::{PendingPhoto, PostRecord};
+        use w2g_sync::ports::{MediaDownloader, WeiboClientOps};
+        use w2g_sync::sync_run::{SyncDeps, SyncRunOptions, run_sync_with_deps_options};
+        use w2g_weibo::cdn::MediaFetchError;
+
+        use crate::support::{MockRpcBackend, MockWeibo, make_patterned_jpeg};
+
+        let dir = TempDir::new().unwrap();
+        let albums = vec![("AlbFail".to_owned(), vec!["u_fail".to_owned()])];
+        let (settings, db) = temp_settings_and_db(dir.path(), albums);
+        db.albums
+            .ensure_runtime_album_for_uids("AlbFail", &[String::from("u_fail")])
+            .unwrap();
+
+        let mut post = PostRecord::new("p_mix");
+        post.posted_ts = Some(1_796_200_000.0);
+        db.discovery
+            .add_pending(
+                "u_fail",
+                &["p_mix"],
+                &[
+                    PendingPhoto::new("pid_404", "p_mix", None, 1, 4),
+                    PendingPhoto::new("pid_big", "p_mix", None, 2, 4),
+                    PendingPhoto::new("pid_bad_bytes", "p_mix", None, 3, 4),
+                    PendingPhoto::new("pid_500", "p_mix", None, 4, 4),
+                ],
+                &[post],
+            )
+            .unwrap();
+
+        let media: Arc<MockMedia> = Arc::new(MockMedia::default());
+        for pid in ["pid_404", "pid_big", "pid_bad_bytes", "pid_500"] {
+            media.previews.lock().unwrap().insert(
+                format!("https://wx1.sinaimg.cn/mw1024/{pid}.jpg"),
+                make_patterned_jpeg(160, 160, 7),
+            );
+        }
+        let mut orig = media.originals.lock().unwrap();
+        orig.insert(
+            "https://wx1.sinaimg.cn/large/pid_404.jpg".to_owned(),
+            Err(MediaFetchError::Network {
+                message: "HTTP 404".to_owned(),
+                status_code: Some(404),
+                retry_after_secs: None,
+                source: None,
+            }),
+        );
+        orig.insert(
+            "https://wx1.sinaimg.cn/large/pid_big.jpg".to_owned(),
+            Ok(None),
+        );
+        orig.insert(
+            "https://wx1.sinaimg.cn/large/pid_bad_bytes.jpg".to_owned(),
+            Ok(Some(b"not-an-image".to_vec())),
+        );
+        orig.insert(
+            "https://wx1.sinaimg.cn/large/pid_500.jpg".to_owned(),
+            Err(MediaFetchError::Network {
+                message: "HTTP 500".to_owned(),
+                status_code: Some(500),
+                retry_after_secs: None,
+                source: None,
+            }),
+        );
+        drop(orig);
+
+        let weibo: Arc<dyn WeiboClientOps> = Arc::new(MockWeibo::default());
+        let backend = Arc::new(MockRpcBackend::default());
+        let gp_client = MockRpcBackend::client(Arc::clone(&backend));
+        let face_filter = Arc::new(MockFaceAnalyzer::default());
+        let shutdown = Arc::new(GracefulShutdown::new());
+        let media_dl: Arc<dyn MediaDownloader> = media;
+
+        let stats = run_sync_with_deps_options(
+            &settings,
+            SyncDeps {
+                db: Arc::clone(&db),
+                weibo,
+                gp_client,
+                media: media_dl,
+                face_filter,
+                shutdown,
+                report_interval_secs: None,
+                batch_progress: None,
+                activity: None,
+            },
+            None,
+            true,
+            SyncRunOptions {
+                trigger_name: None,
+                skip_discovery: true,
+                skip_startup_metadata: true,
+                pending_attempts_by_uid: None,
+                on_bridge_ready: None,
+                face_filter_override: None,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(stats.uploaded, 0);
+        assert!(stats.failed >= 4);
+        assert_eq!(
+            db.discovery.count_pending_photos(Some("u_fail")).unwrap(),
+            1
+        );
+
+        for pid in ["pid_404", "pid_big", "pid_bad_bytes"] {
+            let detail = db.query_photo_detail("u_fail", pid).unwrap().unwrap().item;
+            assert_eq!(detail.status, PhotoStatus::Failed.as_str(), "pid={pid}");
+            assert_eq!(detail.attempts, 1, "pid={pid}");
+        }
+        let transient = db
+            .query_photo_detail("u_fail", "pid_500")
+            .unwrap()
+            .unwrap()
+            .item;
+        assert_eq!(transient.status, PhotoStatus::Pending.as_str());
+        assert_eq!(transient.attempts, 1);
+    }
+
+    #[test]
+    fn watch_retries_transient_failure_once_per_poll_and_leaves_other_work_alone() {
+        use std::sync::Arc;
+
+        use crate::support::{MockRpcBackend, make_patterned_jpeg};
+        use w2g_core::shutdown::GracefulShutdown;
+        use w2g_db::{PendingAttemptsByUid, PendingPhoto, PostRecord};
+        use w2g_sync::sync_run::{SyncDeps, SyncRunOptions, run_sync_with_deps_options};
+
+        let dir = TempDir::new().unwrap();
+        let albums = vec![("AlbWatch".to_owned(), vec!["u_watch".to_owned()])];
+        let (settings, db) = temp_settings_and_db(dir.path(), albums);
+        db.albums
+            .ensure_runtime_album_for_uids("AlbWatch", &["u_watch".to_owned()])
+            .unwrap();
+        db.discovery
+            .add_pending(
+                "u_watch",
+                &["p_mix"],
+                &[
+                    PendingPhoto::new("retry", "p_mix", None, 1, 2),
+                    PendingPhoto::new("gone", "p_mix", None, 2, 2),
+                ],
+                &[PostRecord::new("p_mix")],
+            )
+            .unwrap();
+
+        let media = Arc::new(MockMedia::default());
+        let jpg = make_patterned_jpeg(200, 200, 15);
+        for (pid, status) in [("retry", 503), ("gone", 404)] {
+            media.previews.lock().unwrap().insert(
+                format!("https://wx1.sinaimg.cn/mw1024/{pid}.jpg"),
+                jpg.clone(),
+            );
+            media.originals.lock().unwrap().insert(
+                format!("https://wx1.sinaimg.cn/large/{pid}.jpg"),
+                Err(MediaFetchError::Network {
+                    message: format!("HTTP {status}"),
+                    status_code: Some(status),
+                    retry_after_secs: None,
+                    source: None,
+                }),
+            );
+        }
+
+        let drain = |fresh_posts| {
+            run_sync_with_deps_options(
+                &settings,
+                SyncDeps {
+                    db: Arc::clone(&db),
+                    weibo: Arc::new(MockWeibo::default()),
+                    gp_client: MockRpcBackend::client(Arc::new(MockRpcBackend::default())),
+                    media: Arc::<MockMedia>::clone(&media),
+                    face_filter: Arc::new(MockFaceAnalyzer::default()),
+                    shutdown: Arc::new(GracefulShutdown::new()),
+                    report_interval_secs: None,
+                    batch_progress: None,
+                    activity: None,
+                },
+                None,
+                true,
+                SyncRunOptions {
+                    trigger_name: Some("watch"),
+                    skip_discovery: true,
+                    skip_startup_metadata: true,
+                    pending_attempts_by_uid: Some(PendingAttemptsByUid::from([(
+                        "u_watch".to_owned(),
+                        w2g_db::PendingAttempts {
+                            max_attempts: 3,
+                            fresh_posts,
+                        },
+                    )])),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let photo = |pid| db.query_photo_detail("u_watch", pid).unwrap().unwrap().item;
+
+        assert_eq!(drain(["p_mix".to_owned()].into()).uploaded, 0);
+        assert_eq!(photo("retry").attempts, 1);
+        assert_eq!(photo("gone").status, PhotoStatus::Failed.as_str());
+        assert_eq!(db.read_view().pending_retry_uids(3).unwrap().len(), 1);
+
+        db.discovery
+            .add_pending(
+                "u_watch",
+                &["backlog"],
+                &[PendingPhoto::new("other", "backlog", None, 1, 1)],
+                &[PostRecord::new("backlog")],
+            )
+            .unwrap();
+        media.fetched_urls.lock().unwrap().clear();
+        media.originals.lock().unwrap().insert(
+            "https://wx1.sinaimg.cn/large/retry.jpg".to_owned(),
+            Ok(Some(jpg)),
+        );
+        assert_eq!(drain([].into()).uploaded, 1);
+        assert_eq!(photo("retry").status, PhotoStatus::Uploaded.as_str());
+        assert_eq!(photo("other").attempts, 0);
+        assert!(db.read_view().pending_retry_uids(3).unwrap().is_empty());
+        assert!(
+            media
+                .fetched_urls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|u| u.contains("retry"))
+        );
+    }
+
+    #[test]
+    fn gif_pid_prefilter_and_j6_ratio_filter_skip_network_when_enabled() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let face = MockFaceAnalyzer::default();
+        let ratio_auto = w2g_media::aspect_ratio::AspectRatioFilter::new::<&str>(None, true, true);
+        let gif_on = w2g_media::gif_filter::GifFilter::new(true);
+        let gif_off = w2g_media::gif_filter::GifFilter::new(false);
+
+        // g2 (32), g3 (32), and g6 (34) GIF PIDs disguised with `.jpg` skip network when gif filter is enabled.
+        for (idx, gif_pid) in [
+            "001SyntheticPidExamplg20u01hcq00",
+            "001SyntheticPidExamplg30k00k0q00",
+            "001SyntheticPidExamplg641861uq00xx",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let media = MockMedia::default();
+            let ctx = screening_ctx(&db, &media, &face, &ratio_auto, &gif_on, None);
+            let cand = Candidate::new(
+                format!("p_gif_{idx}"),
+                *gif_pid,
+                format!("https://wx1.sinaimg.cn/large/{gif_pid}.jpg"),
+            )
+            .with_preview_url(format!("https://wx1.sinaimg.cn/mw1024/{gif_pid}.jpg"));
+            let out = process_candidate(cand, &ctx);
+            assert_eq!(out.result.status, ScreenOutcome::Gif);
+            assert_eq!(out.bytes_downloaded, 0);
+            assert!(media.fetched_urls.lock().unwrap().is_empty());
+        }
+
+        // With gif filter disabled, a g3 PID still proceeds to download.
+        let pid_g3 = "001SyntheticPidExamplg30k00k0q00";
+        let large_url = format!("https://wx1.sinaimg.cn/large/{pid_g3}.jpg");
+        let media_off = MockMedia::default();
+        media_off.previews.lock().unwrap().insert(
+            format!("https://wx1.sinaimg.cn/mw1024/{pid_g3}.jpg"),
+            make_test_jpeg(720, 720, 5, 10, 15),
+        );
+        media_off.originals.lock().unwrap().insert(
+            large_url.clone(),
+            Ok(Some(make_test_jpeg(720, 720, 5, 10, 15))),
+        );
+        let ctx_off = screening_ctx(&db, &media_off, &face, &ratio_auto, &gif_off, None);
+        let cand_off = Candidate::new("p_gif_allow", pid_g3, &large_url)
+            .with_preview_url(format!("https://wx1.sinaimg.cn/mw1024/{pid_g3}.jpg"));
+        let out_off = process_candidate(cand_off, &ctx_off);
+        assert_eq!(out_off.result.status, ScreenOutcome::Matched);
+        assert!(!media_off.fetched_urls.lock().unwrap().is_empty());
+
+        // 34-char j6 PID encoding 400x100 rejects InvalidRatio with zero CDN requests.
+        let pid_j6_wide = "001SyntheticPidExamplj60b402sq00xx";
+        assert_eq!(
+            w2g_core::sina_cdn::parse_sina_pid_dimensions(pid_j6_wide),
+            Some((400, 100))
+        );
+        let media_j6 = MockMedia::default();
+        let ctx_j6 = screening_ctx(&db, &media_j6, &face, &ratio_auto, &gif_on, None);
+        let cand_j6 = Candidate::new(
+            "p_j6_wide",
+            pid_j6_wide,
+            format!("https://wx1.sinaimg.cn/large/{pid_j6_wide}.jpg"),
+        )
+        .with_preview_url(format!("https://wx1.sinaimg.cn/mw1024/{pid_j6_wide}.jpg"));
+        let out_j6 = process_candidate(cand_j6, &ctx_j6);
+        assert_eq!(out_j6.result.status, ScreenOutcome::InvalidRatio);
+        assert_eq!(out_j6.result.width, Some(400));
+        assert_eq!(out_j6.result.height, Some(100));
+        assert!(media_j6.fetched_urls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn early_gif_preview_abort_rejects_without_large_fallback() {
+        use w2g_weibo::cdn::PreviewFetch;
+
+        struct EarlyGifMedia {
+            calls: Mutex<Vec<String>>,
+        }
+
+        impl MediaDownloader for EarlyGifMedia {
+            fn fetch_preview_bytes(
+                &self,
+                _url: &str,
+                _stop_event: Option<&StopEvent>,
+            ) -> Option<Vec<u8>> {
+                panic!("screen_preview_stage should call fetch_preview_checked")
+            }
+
+            fn fetch_preview_checked(
+                &self,
+                url: &str,
+                reject_gif: bool,
+                _stop_event: Option<&StopEvent>,
+            ) -> PreviewFetch {
+                assert!(reject_gif);
+                self.calls.lock().unwrap().push(url.to_owned());
+                PreviewFetch::Gif
+            }
+
+            fn fetch_image_bytes(
+                &self,
+                url: &str,
+                _stop_event: Option<&StopEvent>,
+            ) -> Result<Option<Vec<u8>>, MediaFetchError> {
+                self.calls.lock().unwrap().push(url.to_owned());
+                Ok(None)
+            }
+
+            fn fetch_live_video_bytes(
+                &self,
+                _url: &str,
+                _stop_event: Option<&StopEvent>,
+            ) -> Result<Option<Vec<u8>>, MediaFetchError> {
+                Ok(None)
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let face = MockFaceAnalyzer::default();
+        let (ratio, gif) = default_screen_filters();
+        let media = EarlyGifMedia {
+            calls: Mutex::new(Vec::new()),
+        };
+        let ctx = screening_ctx(&db, &media, &face, &ratio, &gif, None);
+        let cand = Candidate::new(
+            "p_early_gif",
+            "legacy_pid_001",
+            "https://wx1.sinaimg.cn/large/legacy_pid_001.jpg",
+        )
+        .with_preview_url("https://wx1.sinaimg.cn/mw1024/legacy_pid_001.jpg");
+        let out = process_candidate(cand, &ctx);
+        assert_eq!(out.result.status, ScreenOutcome::Gif);
+        assert_eq!(out.bytes_downloaded, 0);
+        assert_eq!(
+            media.calls.lock().unwrap().as_slice(),
+            ["https://wx1.sinaimg.cn/mw1024/legacy_pid_001.jpg"]
+        );
+    }
+
+    fn seed_uploaded_phash_row(
+        db: &w2g_db::SyncDatabase,
+        pid: &str,
+        post_id: &str,
+        batch_num: i64,
+        phash: u64,
+        live_embedded: bool,
+        dims: (i64, i64),
+    ) -> AlbumHashIndex {
+        let mut rec = w2g_db::records::PhotoRecord::new(pid, post_id, PhotoStatus::Uploaded);
+        rec.live_embedded = live_embedded;
+        rec.width = Some(dims.0);
+        rec.height = Some(dims.1);
+        rec.final_bytes = Some(5_000_000);
+        rec.phash = Some(phash);
+        rec.media_key = Some(format!("mk_{pid}"));
+        rec.dedup_key = Some(format!("dk_{pid}"));
+        db.photos
+            .record_batch_sync(
+                "100",
+                batch_num,
+                &[post_id.to_owned()],
+                &[rec],
+                Some("AlbDedup"),
+                &[w2g_db::records::PostRecord::new(post_id)],
+            )
+            .unwrap();
+        AlbumHashIndex::new(
+            "AlbDedup",
+            std::sync::Arc::new(w2g_core::config_profiles::PhashConfig {
+                same_uid_threshold: 2,
+                cross_uid_threshold: 4,
+                same_uid_overrides: std::collections::BTreeMap::default(),
+            }),
+            true,
+            Some(&[(phash, pid, Some("100"))]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn pre_large_phash_short_circuit_skips_guaranteed_losers_and_keeps_close_or_better() {
+        let dir = TempDir::new().unwrap();
+        let uids = ["100".to_owned(), "200".to_owned()];
+        let (_settings, db) =
+            temp_settings_and_db(dir.path(), vec![("AlbDedup".to_owned(), uids.to_vec())]);
+        let album_num = db
+            .albums
+            .ensure_runtime_album_for_uids("AlbDedup", &uids)
+            .unwrap();
+
+        let shared_jpg = crate::support::make_patterned_jpeg(240, 320, 77);
+        let shared_phash = compute_phash_from_bytes(&shared_jpg).expect("valid phash");
+        let small_idx = seed_uploaded_phash_row(
+            &db,
+            "existing_still_pid",
+            "post_ex_still",
+            1,
+            shared_phash,
+            false,
+            (1080, 1440),
+        );
+        let big_jpg = crate::support::make_patterned_jpeg(240, 320, 55);
+        let big_phash = compute_phash_from_bytes(&big_jpg).expect("valid big phash");
+        let big_idx = seed_uploaded_phash_row(
+            &db,
+            "existing_big_pid",
+            "post_ex_big",
+            2,
+            big_phash,
+            false,
+            (2000, 3000),
+        );
+
+        let run_case = |post_id: &str,
+                        pid: &str,
+                        preview: Vec<u8>,
+                        orig: Option<Vec<u8>>,
+                        index: &AlbumHashIndex| {
+            let face = MockFaceAnalyzer::default();
+            let (ratio, gif) = default_screen_filters();
+            let media = MockMedia::default();
+            media
+                .previews
+                .lock()
+                .unwrap()
+                .insert(format!("https://wx1.sinaimg.cn/mw1024/{pid}.jpg"), preview);
+            if let Some(large_bytes) = orig {
+                media.originals.lock().unwrap().insert(
+                    format!("https://wx1.sinaimg.cn/large/{pid}.jpg"),
+                    Ok(Some(large_bytes)),
+                );
+            }
+            let mut ctx = screening_ctx(&db, &media, &face, &ratio, &gif, Some(index));
+            ctx.uid = "200";
+            ctx.uid_rank = 1;
+            ctx.album_num = Some(album_num);
+            ctx.album_name = "AlbDedup";
+            ctx.album_uids = &uids;
+            let out = process_candidate(
+                Candidate::new(
+                    post_id,
+                    pid,
+                    format!("https://wx1.sinaimg.cn/large/{pid}.jpg"),
+                )
+                .with_preview_url(format!("https://wx1.sinaimg.cn/mw1024/{pid}.jpg"))
+                .with_uid("200", 1),
+                &ctx,
+            );
+            let fetched = media.fetched_urls.lock().unwrap().clone();
+            (out.result.status, fetched)
+        };
+
+        // 1. Lower-res (1080x1440 = 0u0140, max=1440>1280) vs existing 2000x3000 still -> Duplicate without /large fetch.
+        let pid_lose = "001SyntheticPidExamplj30u0140q00";
+        let (st1, urls1) = run_case("p_lose", pid_lose, big_jpg, None, &big_idx);
+        assert_eq!(st1, ScreenOutcome::Duplicate);
+        assert_eq!(
+            urls1,
+            [format!("https://wx1.sinaimg.cn/mw1024/{pid_lose}.jpg")]
+        );
+
+        // 2. Within 5% pixel margin (1080x1460 = 0u014k) vs 1080x1440 must NOT short-circuit; /large is fetched.
+        let pid_within_margin = "001SyntheticPidExamplj30u014kq00";
+        let (st2, urls2) = run_case(
+            "p_within",
+            pid_within_margin,
+            shared_jpg.clone(),
+            Some(crate::support::make_patterned_jpeg(1080, 1460, 77)),
+            &small_idx,
+        );
+        assert_eq!(st2, ScreenOutcome::Duplicate);
+        assert_eq!(urls2.len(), 2);
+
+        // 3. Higher-res (2000x3000 = 1jk2bc) vs 1080x1440 must NOT short-circuit; /large is fetched and displaces.
+        let pid_better = "001SyntheticPidExamplj31jk2bcq00";
+        let (st3, urls3) = run_case(
+            "p_better",
+            pid_better,
+            shared_jpg,
+            Some(crate::support::make_patterned_jpeg(2000, 3000, 77)),
+            &small_idx,
+        );
+        assert_eq!(st3, ScreenOutcome::Matched);
+        assert_eq!(urls3.len(), 2);
+
+        // 4. Existing Live Photo beats non-live higher-res candidate (2000x3000) without /large fetch.
+        let live_jpg = crate::support::make_patterned_jpeg(240, 320, 99);
+        let live_phash = compute_phash_from_bytes(&live_jpg).expect("valid live phash");
+        let live_index = seed_uploaded_phash_row(
+            &db,
+            "existing_live_pid",
+            "post_ex_live",
+            3,
+            live_phash,
+            true,
+            (1080, 1440),
+        );
+        let (st4, urls4) = run_case("p_still_vs_live", pid_better, live_jpg, None, &live_index);
+        assert_eq!(st4, ScreenOutcome::Duplicate);
+        assert_eq!(
+            urls4,
+            [format!("https://wx1.sinaimg.cn/mw1024/{pid_better}.jpg")]
+        );
+    }
+}

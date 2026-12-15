@@ -1,0 +1,16 @@
+{
+  "state-and-secret-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|read_file|shell|bash|Bash|PowerShell|powershell|pwsh|Write|Edit|MultiEdit|multiedit|multi_edit|Read|write|edit|read|write_to_file|replace_file_content|multi_replace_file_content|view_file|execute|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -ExecutionPolicy Bypass -File \"hooks/guard_command.ps1\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,73 @@
+# ------------------------------------------------------------------
+# Weibo2GPhotos example settings -- copy to config.toml
+#
+# Structured TOML configuration:
+#   [runtime]      download, upload, and CPU worker pools
+#   [discovery]    wall pacing and fast-feed trigger discovery
+#   [screening]    YuNet face thresholds and aspect-ratio filter
+#   [phash]        perceptual deduplication thresholds and UID overrides
+#   [favorites]    aesthetic scoring thresholds
+#   [safety]       remote duplicate guard
+#   [desktop]      tray behavior, built-in schedules, and Live Feed Watch
+#   [search_trash] Google Photos utility collections and keyword trash rules
+#
+# Albums live in state.sqlite3 — manage them with `weibo2gphotos album set`.
+# Secrets (GP_AUTH_DATA, optional WEIBO_COOKIE) belong in .env or the environment, never here.
+# ------------------------------------------------------------------
+
+[runtime]
+download_ceiling = 0 # 0 = auto ceiling (12); > 0 = max download concurrency ceiling for auto-balancer
+upload_ceiling = 0 # 0 = auto ceiling (8); > 0 = max upload concurrency ceiling for auto-balancer
+cpu_threads = 0 # 0 = auto (available_parallelism / 8, clamped 2..=3); YuNet runs on DirectML GPU
+ready_pool_mb = 1024 # In-memory byte cap (MiB) for upload-ready screened photos (0 = default 1024)
+
+[discovery]
+wall_page_delay = 3.0
+feed_discovery = true
+feed_group_id = ""
+
+[screening]
+face_confidence_threshold = 0.80
+min_face_ratio = 0.05
+solo_only = true
+multi_face_confidence_threshold = 0.85
+enable_aspect_ratio_filter = true
+aspect_ratios = ["1:1", "2:3", "3:4", "4:5", "5:7", "9:16"]
+
+[phash]
+same_uid_threshold = 2
+cross_uid_threshold = 6
+
+[phash.same_uid_overrides]
+# Group UIDs by the same-UID threshold they use instead of same_uid_threshold, e.g. 6 = ["1234567890"]
+
+[favorites]
+best_photos = true
+min_score = 75.0
+
+[safety]
+check_remote_duplicates = false
+
+[desktop]
+close_to_tray = true
+auto_sync_enabled = false
+auto_sync_times = []
+auto_sync_interval_hours = 0
+auto_trash_enabled = false
+auto_trash_times = []
+auto_trash_interval_hours = 0
+live_watch_enabled = false
+live_watch_interval_minutes = 10
+
+[search_trash]
+collections = []
+keywords = [] # e.g. ["poster", "meme", "cartoon"]
+include_albums = []
+exclude_albums = []
+
+[search_trash.keyword_includes]
+
+[search_trash.keyword_excludes]
+
+# Albums live in state.sqlite3 — add or update an album via:
+#   weibo2gphotos album set --name "Example Album" --uids 1234567890

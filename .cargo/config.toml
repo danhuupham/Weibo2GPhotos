@@ -1,0 +1,12 @@
+[env]
+RUSTDOCFLAGS = "-D warnings"
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-cpu=native"]
+
+[alias]
+xtask = "run --quiet --package xtask --"
+gate = "run --quiet --package xtask -- gate"
+check-versions = "run --quiet --locked --package xtask -- check-versions"
+check-docs = "run --quiet --package xtask -- check-docs"
+nt = "nextest run --workspace"

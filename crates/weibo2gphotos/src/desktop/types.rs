@@ -1,0 +1,568 @@
+//! Typed DTOs and backend error definitions for Desktop Studio UI and loopback IPC.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+pub use w2g_core::config_profiles::{
+    AlbumOverrides, DEFAULT_WATCH_INTERVAL_MINUTES, DiscoveryConfig, FavoritesConfig,
+    RuntimeConfig, ScreeningConfig, SearchTrashConfig,
+};
+use w2g_weibo::find_uid::DEFAULT_FIND_UID_LIMIT;
+
+pub use crate::services::sino_vietnamese::{
+    HanMode, HanTokenEntry, HanTranscriptResult, ParseHanModeError, ReverseHanResult,
+    ReverseTokenEntry, SinoLookupReq, SinoLookupRespDto,
+};
+
+const fn default_find_uid_limit() -> usize {
+    DEFAULT_FIND_UID_LIMIT
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    Sync,
+    SetCovers,
+    SetSortOrder,
+    SearchAndTrash,
+    SearchAndArchive,
+    ArchiveToTrash,
+    RestoreTrash,
+    CheckDb,
+    Vacuum,
+    ResetAccount,
+    AlbumRepair,
+}
+
+impl JobKind {
+    /// Return a human-readable display label suitable for UI status messages and toasts.
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Sync => "Sync",
+            Self::SetCovers => "Apply Covers",
+            Self::SetSortOrder => "Sort Order",
+            Self::SearchAndTrash => "Search & Trash",
+            Self::SearchAndArchive => "Search & Archive",
+            Self::ArchiveToTrash => "Archive to Trash",
+            Self::RestoreTrash => "Restore Trash",
+            Self::CheckDb => "Check DB",
+            Self::Vacuum => "Vacuum",
+            Self::ResetAccount => "Reset Account",
+            Self::AlbumRepair => "Album Repair",
+        }
+    }
+}
+
+/// Typed execution phase serialized into [`JobProgressDto::phase`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobPhase {
+    #[default]
+    Starting,
+    Discovering,
+    Uploading,
+    SetCovers,
+    SetSortOrder,
+    SearchAndTrash,
+    SearchAndArchive,
+    ArchiveToTrash,
+    RestoreTrash,
+    CheckDb,
+    Vacuum,
+    ResetAccount,
+    AlbumRepair,
+    Stopping,
+}
+
+impl JobPhase {
+    /// Return the canonical `snake_case` phase identifier for Studio UI polling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Discovering => "discovering",
+            Self::Uploading => "uploading",
+            Self::SetCovers => "set_covers",
+            Self::SetSortOrder => "set_sort_order",
+            Self::SearchAndTrash => "search_and_trash",
+            Self::SearchAndArchive => "search_and_archive",
+            Self::ArchiveToTrash => "archive_to_trash",
+            Self::RestoreTrash => "restore_trash",
+            Self::CheckDb => "check_db",
+            Self::Vacuum => "vacuum",
+            Self::ResetAccount => "reset_account",
+            Self::AlbumRepair => "album_repair",
+            Self::Stopping => "stopping",
+        }
+    }
+}
+
+impl fmt::Display for JobPhase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct JobProgressDto {
+    #[serde(default)]
+    pub phase: JobPhase,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub uid: Option<String>,
+    #[serde(default)]
+    pub photos_rejected: u64,
+    #[serde(default)]
+    pub photos_failed: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveJobDto {
+    pub id: u64,
+    pub kind: JobKind,
+    pub started_at: String,
+    #[serde(default)]
+    pub stop_requested: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub progress: JobProgressDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastJobOutcomeDto {
+    pub id: u64,
+    pub kind: JobKind,
+    pub ok: bool,
+    pub started_at: String,
+    pub finished_at: String,
+    pub summary: String,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AuthStatusDto {
+    pub weibo_ok: bool,
+    #[serde(default)]
+    pub weibo_detail: String,
+    pub gp_auth_ok: bool,
+    #[serde(default)]
+    pub gp_auth_detail: String,
+}
+
+const fn default_watch_interval_minutes() -> u32 {
+    DEFAULT_WATCH_INTERVAL_MINUTES
+}
+
+/// Lifecycle state reported by the Desktop Studio Live Feed Watcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveWatchState {
+    #[default]
+    Disabled,
+    Watching,
+    Polling,
+    Syncing,
+    Backoff,
+    NeedsCookie,
+    AuthExpired,
+    WaitingForLibrary,
+}
+
+impl LiveWatchState {
+    /// Return the canonical `snake_case` state string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Watching => "watching",
+            Self::Polling => "polling",
+            Self::Syncing => "syncing",
+            Self::Backoff => "backoff",
+            Self::NeedsCookie => "needs_cookie",
+            Self::AuthExpired => "auth_expired",
+            Self::WaitingForLibrary => "waiting_for_library",
+        }
+    }
+
+    /// Return a concise human-readable status label for Desktop Studio badges.
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Disabled => "Off",
+            Self::Watching => "Watching",
+            Self::Polling => "Checking",
+            Self::Syncing => "Syncing",
+            Self::Backoff => "Backoff",
+            Self::NeedsCookie => "Needs Cookie",
+            Self::AuthExpired => "Cookie Expired",
+            Self::WaitingForLibrary => "No Library",
+        }
+    }
+}
+
+/// Live Feed Watcher status snapshot included in [`AppStateDto`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveWatchStatusDto {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_watch_interval_minutes")]
+    pub interval_minutes: u32,
+    #[serde(default)]
+    pub state: LiveWatchState,
+    #[serde(default)]
+    pub last_check_at: Option<String>,
+    #[serde(default)]
+    pub next_check_at: Option<String>,
+    #[serde(default)]
+    pub last_new_posts: u64,
+    #[serde(default)]
+    pub total_new_posts: u64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+impl Default for LiveWatchStatusDto {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_minutes: DEFAULT_WATCH_INTERVAL_MINUTES,
+            state: LiveWatchState::default(),
+            last_check_at: None,
+            next_check_at: None,
+            last_new_posts: 0,
+            total_new_posts: 0,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleDto {
+    pub auto_sync_enabled: bool,
+    #[serde(default)]
+    pub auto_sync_times: Vec<String>,
+    #[serde(default)]
+    pub auto_sync_interval_hours: u32,
+    pub auto_trash_enabled: bool,
+    #[serde(default)]
+    pub auto_trash_times: Vec<String>,
+    #[serde(default)]
+    pub auto_trash_interval_hours: u32,
+    #[serde(default)]
+    pub live_watch_enabled: bool,
+    #[serde(default = "default_watch_interval_minutes")]
+    pub live_watch_interval_minutes: u32,
+    pub run_at_login: bool,
+    pub close_to_tray: bool,
+    #[serde(default)]
+    pub next_sync_at: Option<String>,
+    #[serde(default)]
+    pub next_trash_at: Option<String>,
+}
+
+impl Default for ScheduleDto {
+    fn default() -> Self {
+        Self {
+            auto_sync_enabled: false,
+            auto_sync_times: Vec::new(),
+            auto_sync_interval_hours: 0,
+            auto_trash_enabled: false,
+            auto_trash_times: Vec::new(),
+            auto_trash_interval_hours: 0,
+            live_watch_enabled: false,
+            live_watch_interval_minutes: DEFAULT_WATCH_INTERVAL_MINUTES,
+            run_at_login: false,
+            close_to_tray: false,
+            next_sync_at: None,
+            next_trash_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduleUpdateReq {
+    pub auto_sync_enabled: bool,
+    pub auto_sync_times: Vec<String>,
+    #[serde(default)]
+    pub auto_sync_interval_hours: u32,
+    pub auto_trash_enabled: bool,
+    pub auto_trash_times: Vec<String>,
+    #[serde(default)]
+    pub auto_trash_interval_hours: u32,
+    #[serde(default)]
+    pub live_watch_enabled: bool,
+    #[serde(default = "default_watch_interval_minutes")]
+    pub live_watch_interval_minutes: u32,
+    pub run_at_login: bool,
+    pub close_to_tray: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppStateDto {
+    pub active_job: Option<ActiveJobDto>,
+    #[serde(default)]
+    pub maintenance_job: Option<ActiveJobDto>,
+    pub last_outcome: Option<LastJobOutcomeDto>,
+    pub external_lock_holder: Option<String>,
+    pub db_exists: bool,
+    pub db_path: String,
+    pub config_path: String,
+    pub config_error: Option<String>,
+    pub auth: AuthStatusDto,
+    pub schedule: ScheduleDto,
+    #[serde(default)]
+    pub live_watch: LiveWatchStatusDto,
+    pub album_count: usize,
+    #[serde(default)]
+    pub rev: u64,
+    #[serde(default)]
+    pub db_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SyncStartReq {
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub uids: Option<String>,
+    #[serde(default)]
+    pub wall_pages: Option<u32>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SyncStopReq {
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default)]
+    pub job_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AlbumConfigDto {
+    pub name: String,
+    #[serde(default)]
+    pub han: Option<String>,
+    pub uids: Vec<String>,
+    #[serde(default)]
+    pub overrides: AlbumOverrides,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigViewDto {
+    pub config_path: String,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub albums: Vec<AlbumConfigDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AlbumUpsertReq {
+    #[serde(default)]
+    pub original_name: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub han: Option<String>,
+    pub uids: Vec<String>,
+    #[serde(default)]
+    pub overrides: AlbumOverrides,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlbumDeleteReq {
+    pub name: String,
+}
+
+/// Internally-tagged (`"kind"`) maintenance/background job command for Desktop Studio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JobStartReq {
+    Sync {
+        #[serde(default)]
+        album: Option<String>,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    SetCovers {
+        #[serde(default)]
+        album: Option<String>,
+        #[serde(default)]
+        dry_run: bool,
+        #[serde(default)]
+        force: bool,
+    },
+    SetSortOrder {
+        #[serde(default)]
+        album: Option<String>,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    SearchAndTrash {
+        #[serde(default)]
+        dry_run: bool,
+    },
+    SearchAndArchive {
+        #[serde(default)]
+        dry_run: bool,
+    },
+    ArchiveToTrash {
+        #[serde(default)]
+        dry_run: bool,
+    },
+    RestoreTrash {
+        keyword: String,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    CheckDb,
+    Vacuum,
+    ResetAccount {
+        uid: String,
+        #[serde(default)]
+        wipe: bool,
+        #[serde(default)]
+        dry_run: bool,
+    },
+}
+
+impl JobStartReq {
+    /// Return the corresponding [`JobKind`] discriminant for this request.
+    #[must_use]
+    pub const fn kind(&self) -> JobKind {
+        match self {
+            Self::Sync { .. } => JobKind::Sync,
+            Self::SetCovers { .. } => JobKind::SetCovers,
+            Self::SetSortOrder { .. } => JobKind::SetSortOrder,
+            Self::SearchAndTrash { .. } => JobKind::SearchAndTrash,
+            Self::SearchAndArchive { .. } => JobKind::SearchAndArchive,
+            Self::ArchiveToTrash { .. } => JobKind::ArchiveToTrash,
+            Self::RestoreTrash { .. } => JobKind::RestoreTrash,
+            Self::CheckDb => JobKind::CheckDb,
+            Self::Vacuum => JobKind::Vacuum,
+            Self::ResetAccount { .. } => JobKind::ResetAccount,
+        }
+    }
+
+    /// Return whether this request runs in dry-run mode.
+    #[must_use]
+    pub const fn is_dry_run(&self) -> bool {
+        match self {
+            Self::Sync { dry_run, .. }
+            | Self::SetCovers { dry_run, .. }
+            | Self::SetSortOrder { dry_run, .. }
+            | Self::SearchAndTrash { dry_run }
+            | Self::SearchAndArchive { dry_run }
+            | Self::ArchiveToTrash { dry_run }
+            | Self::RestoreTrash { dry_run, .. }
+            | Self::ResetAccount { dry_run, .. } => *dry_run,
+            Self::CheckDb | Self::Vacuum => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindUidReq {
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub uid: Option<String>,
+    #[serde(default)]
+    pub org_only: bool,
+    #[serde(default = "default_find_uid_limit")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindUidUserDto {
+    pub uid: String,
+    pub screen_name: String,
+    pub followers_count: u64,
+    pub following: bool,
+    pub verification: String,
+    pub verified_reason: String,
+    pub description: String,
+    #[serde(default)]
+    pub album: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindUidErrorDto {
+    pub target: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FindUidRespDto {
+    #[serde(default)]
+    pub users: Vec<FindUidUserDto>,
+    #[serde(default)]
+    pub errors: Vec<FindUidErrorDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionRespDto {
+    pub ok: bool,
+    pub message: String,
+}
+
+/// Transport-agnostic category for [`BackendError`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendErrorKind {
+    BadRequest,
+    Conflict,
+    NotFound,
+    Internal,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct BackendError {
+    pub kind: BackendErrorKind,
+    pub message: String,
+}
+
+impl BackendError {
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self {
+            kind: BackendErrorKind::BadRequest,
+            message: message.into(),
+        }
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            kind: BackendErrorKind::Conflict,
+            message: message.into(),
+        }
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            kind: BackendErrorKind::NotFound,
+            message: message.into(),
+        }
+    }
+
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self {
+            kind: BackendErrorKind::Internal,
+            message: message.into(),
+        }
+    }
+
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            kind: BackendErrorKind::Unavailable,
+            message: message.into(),
+        }
+    }
+}

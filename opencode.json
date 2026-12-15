@@ -1,0 +1,34 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+    { "action": "read", "resource": "*.env.*", "effect": "deny" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
+    { "action": "read", "resource": "*weibo_storage_state*", "effect": "deny" },
+    { "action": "read", "resource": "*.weibo_visitor_cache.json", "effect": "deny" },
+    { "action": "read", "resource": "*.weibo2gphotos.app.lock", "effect": "deny" },
+    { "action": "read", "resource": ".gphotos_session/*", "effect": "deny" },
+    { "action": "read", "resource": "*/.gphotos_session/*", "effect": "deny" },
+    { "action": "read", "resource": ".weibo_browser_profile/*", "effect": "deny" },
+    { "action": "read", "resource": "*/.weibo_browser_profile/*", "effect": "deny" },
+    { "action": "edit", "resource": "state.sqlite3", "effect": "deny" },
+    { "action": "edit", "resource": "*/state.sqlite3", "effect": "deny" },
+    { "action": "edit", "resource": "state.sqlite3-*", "effect": "deny" },
+    { "action": "edit", "resource": "*/state.sqlite3-*", "effect": "deny" }
+  ],
+  "mcp": {
+    "servers": {
+      "rust-dev_analyzer": {
+        "type": "local",
+        "command": ["rust-analyzer-mcp", "--config", "check.command=clippy", "."],
+        "cwd": ".",
+        "protocol": "legacy"
+      },
+      "rust-dev_docsrs": {
+        "type": "local",
+        "command": ["docsrs-mcp"],
+        "protocol": "legacy"
+      }
+    }
+  }
+}

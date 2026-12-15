@@ -1,0 +1,22 @@
+# Security policy
+
+## Report a vulnerability privately
+
+Use [GitHub private vulnerability reporting](https://github.com/danhuupham/Weibo2GPhotos/security/advisories/new).
+Include the commit, Windows version, affected command or Studio screen, impact,
+and the smallest steps that reproduce the problem with synthetic data.
+Keep vulnerability details out of public issues and pull requests.
+
+Never attach credentials, cookies, full logs, local configuration, lock files,
+a database, or exports from your library. Replace private names, account IDs,
+media links and file paths with examples. Check screenshots for identifying details.
+
+## Protect your account and library
+
+- Treat `GP_AUTH_DATA` and `WEIBO_COOKIE` like passwords. Keep them in a private
+  `.env` file on a trusted machine. If exposed, revoke the affected sessions
+  at the provider and replace the credentials.
+- Review changes before running code from a fork. Use a separate checkout
+  without account data when testing contributions.
+- Keep independent backups of your photos and [local state](README.md#state-database).
+  A live sync can move older copies to Google Photos Trash.

@@ -1,0 +1,11 @@
+root = true
+
+# Keep the working tree in LF so Git never has to renormalize edited files.
+# Matches .gitattributes (`* text=auto eol=lf`).
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+
+[*.{bat,cmd,ps1}]
+end_of_line = crlf

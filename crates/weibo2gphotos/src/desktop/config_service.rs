@@ -1,0 +1,456 @@
+//! Cached configuration service, atomic TOML CRUD, and DTO projection for Desktop Studio.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::UNIX_EPOCH;
+
+use crate::desktop::types::{
+    AlbumConfigDto, AlbumUpsertReq, BackendError, ConfigViewDto, ScheduleUpdateReq,
+};
+use w2g_core::config::{
+    LoadSettingsArgs, Settings, load_config_doc, load_settings_with_albums,
+    resolve_lock_path_with_root,
+};
+use w2g_core::config_profiles::{AlbumEntry, ConfigDocument, validate_config_doc};
+use w2g_db::{DbError, ReadOnlyDb, SyncDatabase};
+
+use crate::app_ops::{
+    sync_search_trash_after_album_remove, sync_search_trash_after_album_rename,
+    warn_config_sync_failed,
+};
+use crate::platform::desktop_config::{
+    DesktopSettings, save_desktop_settings, validate_hhmm, validate_interval_hours,
+    validate_watch_interval_minutes,
+};
+use crate::platform::lock::{ProcessLock, acquire_config_lock, acquire_run_lock_for_db};
+
+fn db_err_to_backend(err: DbError) -> BackendError {
+    match err {
+        DbError::InvalidInput(msg) => BackendError::bad_request(msg),
+        other => BackendError::internal(other.to_string()),
+    }
+}
+
+/// Cheap filesystem fingerprint for invalidating cached config and credential reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    exists: bool,
+    len: u64,
+    modified_ns: u128,
+}
+
+impl FileStamp {
+    pub(crate) fn of(path: &Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(meta) => Self {
+                exists: true,
+                len: meta.len(),
+                modified_ns: meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos()),
+            },
+            Err(_) => Self {
+                exists: false,
+                len: 0,
+                modified_ns: 0,
+            },
+        }
+    }
+}
+
+struct CachedConfigMeta {
+    config_stamp: FileStamp,
+    doc: ConfigDocument,
+    config_error: Option<String>,
+}
+
+/// Thread-safe configuration reader/writer with file-stamp caching for Desktop Studio.
+pub(crate) struct ConfigService {
+    app_home: PathBuf,
+    config_path: PathBuf,
+    db_path: PathBuf,
+    write_lock: Mutex<()>,
+    cache: Mutex<Option<CachedConfigMeta>>,
+    album_count_cache: Mutex<Option<(String, usize)>>,
+    close_to_tray: AtomicBool,
+}
+
+impl ConfigService {
+    pub(crate) fn new(app_home: PathBuf, config_path: PathBuf, db_path: PathBuf) -> Self {
+        let initial_close_to_tray = load_config_doc(&config_path).map_or_else(
+            |_| ConfigDocument::default().desktop.close_to_tray,
+            |doc| doc.desktop.close_to_tray,
+        );
+        Self {
+            app_home,
+            config_path,
+            db_path,
+            write_lock: Mutex::new(()),
+            cache: Mutex::new(None),
+            album_count_cache: Mutex::new(None),
+            close_to_tray: AtomicBool::new(initial_close_to_tray),
+        }
+    }
+
+    pub(crate) fn invalidate_cache(&self) {
+        *w2g_core::lock_mutex(&self.cache) = None;
+    }
+
+    pub(crate) fn load_cached(&self) -> (ConfigDocument, Option<String>) {
+        let stamp = FileStamp::of(&self.config_path);
+        let guard = w2g_core::lock_mutex(&self.cache);
+        if let Some(ref cached) = *guard
+            && cached.config_stamp == stamp
+        {
+            return (cached.doc.clone(), cached.config_error.clone());
+        }
+        drop(guard);
+        let parsed = load_config_doc(&self.config_path);
+        let stamp = FileStamp::of(&self.config_path);
+        let (doc, config_error) = match parsed {
+            Ok(doc) => match validate_config_doc(&doc) {
+                Ok(_) => (doc, None),
+                Err(err) => (doc, Some(err.to_string())),
+            },
+            Err(err) => (ConfigDocument::default(), Some(err.to_string())),
+        };
+        self.close_to_tray
+            .store(doc.desktop.close_to_tray, Ordering::Relaxed);
+        let mut guard = w2g_core::lock_mutex(&self.cache);
+        *guard = Some(CachedConfigMeta {
+            config_stamp: stamp,
+            doc: doc.clone(),
+            config_error: config_error.clone(),
+        });
+        (doc, config_error)
+    }
+
+    pub(crate) fn lock_path_default(&self) -> PathBuf {
+        resolve_lock_path_with_root(&self.db_path, &self.app_home)
+    }
+
+    fn config_os_lock(&self) -> Result<ProcessLock, BackendError> {
+        acquire_config_lock(&self.config_path)
+            .map_err(|e| BackendError::conflict(format!("config.toml update is locked: {e}")))
+    }
+
+    /// Fail-fast run lock. Album-write callers hold the config mutex and
+    /// config OS lock first; sync/watch callers take it alone.
+    pub(super) fn acquire_run_lock(&self) -> Result<ProcessLock, BackendError> {
+        acquire_run_lock_for_db(&self.db_path, &self.app_home)
+            .map_err(|e| BackendError::conflict(e.to_string()))
+    }
+
+    /// Refuse a DB write when an existing config.toml cannot be read or validated.
+    fn preload_config(&self) -> Result<(), BackendError> {
+        if !self.config_path.exists() {
+            return Ok(());
+        }
+        let doc = load_config_doc(&self.config_path)
+            .map_err(|e| BackendError::bad_request(format!("Invalid config.toml: {e}")))?;
+        validate_config_doc(&doc)
+            .map_err(|e| BackendError::bad_request(format!("Invalid config.toml: {e}")))?;
+        Ok(())
+    }
+
+    fn read_albums(&self) -> (Vec<AlbumEntry>, Option<String>) {
+        if !self.db_path.is_file() {
+            return (Vec::new(), None);
+        }
+        match ReadOnlyDb::open(&self.db_path) {
+            Ok(ro) => match ro.list_configured_albums() {
+                Ok(albums) => (albums, None),
+                Err(err) => (Vec::new(), Some(err.to_string())),
+            },
+            Err(err) => (Vec::new(), Some(err.to_string())),
+        }
+    }
+
+    /// Count configured albums, reusing the cached count while `db_version` is unchanged.
+    ///
+    /// Avoids reopening `ReadOnlyDb` (schema verification plus a full album scan) on every
+    /// 450 ms Desktop Studio state tick.
+    pub(crate) fn album_count_for_version(&self, db_version: &str) -> usize {
+        if !self.db_path.is_file() || db_version.is_empty() {
+            *w2g_core::lock_mutex(&self.album_count_cache) = None;
+            return 0;
+        }
+        {
+            let cache = w2g_core::lock_mutex(&self.album_count_cache);
+            if let Some((cached_version, count)) = cache.as_ref()
+                && cached_version == db_version
+            {
+                return *count;
+            }
+        }
+        let count = self.read_albums().0.len();
+        *w2g_core::lock_mutex(&self.album_count_cache) = Some((db_version.to_owned(), count));
+        count
+    }
+
+    pub(crate) fn load_runtime_settings(
+        &self,
+        album: Option<String>,
+        uids: Option<String>,
+        wall_pages: Option<u32>,
+        dry_run: bool,
+        maintenance: bool,
+    ) -> Result<Settings, BackendError> {
+        let configured_albums = if self.db_path.is_file() {
+            ReadOnlyDb::open(&self.db_path)
+                .and_then(|ro| ro.list_configured_albums())
+                .map_err(db_err_to_backend)?
+        } else {
+            Vec::new()
+        };
+        let args = LoadSettingsArgs {
+            config: self.config_path.clone(),
+            db: self.db_path.clone(),
+            album,
+            uids,
+            wall_pages: wall_pages.map(i64::from),
+            dry_run,
+            maintenance,
+        };
+        load_settings_with_albums(&args, &self.app_home, &configured_albums, None)
+            .map_err(|e| BackendError::bad_request(e.to_string()))
+    }
+
+    pub(crate) fn should_close_to_tray(&self) -> bool {
+        self.close_to_tray.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn has_trash_targets(&self, doc: &ConfigDocument) -> bool {
+        self.db_path.is_file()
+            && (doc
+                .search_trash
+                .keywords
+                .iter()
+                .any(|k| !k.trim().is_empty())
+                || doc
+                    .search_trash
+                    .collections
+                    .iter()
+                    .any(|c| !c.trim().is_empty()))
+    }
+
+    pub(crate) fn build_config_view(&self) -> ConfigViewDto {
+        let config_path_str = self.config_path.display().to_string();
+        let (_doc, cfg_err) = self.load_cached();
+        let (albums, db_err) = self.read_albums();
+        config_doc_to_view(config_path_str, cfg_err.or(db_err), &albums)
+    }
+
+    pub(crate) fn upsert_album(&self, req: AlbumUpsertReq) -> Result<ConfigViewDto, BackendError> {
+        let entry = AlbumEntry {
+            name: req.name,
+            han: req.han,
+            uids: req.uids,
+            overrides: req.overrides,
+        };
+        let _cfg_guard = w2g_core::lock_mutex(&self.write_lock);
+        let _os_guard = self.config_os_lock()?;
+        let _run_lock = self.acquire_run_lock()?;
+        self.preload_config()?;
+        let db = SyncDatabase::open(&self.db_path).map_err(db_err_to_backend)?;
+        let saved = db
+            .albums
+            .upsert_album_entry(req.original_name.as_deref(), entry)
+            .map_err(db_err_to_backend)?;
+        if let Err(err) = sync_search_trash_after_album_rename(
+            &self.config_path,
+            req.original_name.as_deref(),
+            &saved.name,
+        ) {
+            warn_config_sync_failed("desktop.config", "album rename", err);
+        }
+        self.invalidate_cache();
+        drop(db);
+        Ok(self.build_config_view())
+    }
+
+    pub(crate) fn delete_album(&self, name: &str) -> Result<ConfigViewDto, BackendError> {
+        let _cfg_guard = w2g_core::lock_mutex(&self.write_lock);
+        let _os_guard = self.config_os_lock()?;
+        let _run_lock = self.acquire_run_lock()?;
+        self.preload_config()?;
+        let db = SyncDatabase::open(&self.db_path).map_err(db_err_to_backend)?;
+        let removed = db
+            .albums
+            .remove_configured_album(name)
+            .map_err(db_err_to_backend)?;
+        if !removed {
+            return Err(BackendError::not_found(format!(
+                "Album '{name}' not found in state.sqlite3."
+            )));
+        }
+        if let Err(err) = sync_search_trash_after_album_remove(&self.config_path, name, removed) {
+            warn_config_sync_failed("desktop.config", "album remove", err);
+        }
+        self.invalidate_cache();
+        drop(db);
+        Ok(self.build_config_view())
+    }
+
+    pub(crate) fn save_desktop_settings(
+        &self,
+        desktop: &DesktopSettings,
+    ) -> Result<(), BackendError> {
+        let _cfg_guard = w2g_core::lock_mutex(&self.write_lock);
+        let _os_guard = self.config_os_lock()?;
+        save_desktop_settings(&self.config_path, desktop)
+            .map_err(|e| BackendError::bad_request(e.to_string()))?;
+        self.close_to_tray
+            .store(desktop.close_to_tray, Ordering::Relaxed);
+        self.invalidate_cache();
+        Ok(())
+    }
+
+    pub(crate) fn uid_to_album_map(&self) -> BTreeMap<String, String> {
+        if !self.db_path.is_file() {
+            return BTreeMap::new();
+        }
+        ReadOnlyDb::open(&self.db_path)
+            .and_then(|ro| ro.uid_to_album_map())
+            .unwrap_or_default()
+    }
+}
+
+/// Project an error and DB-configured [`AlbumEntry`] slice into [`ConfigViewDto`].
+#[must_use]
+pub(crate) fn config_doc_to_view(
+    config_path: String,
+    error: Option<String>,
+    album_entries: &[AlbumEntry],
+) -> ConfigViewDto {
+    let albums = album_entries
+        .iter()
+        .map(|a| AlbumConfigDto {
+            name: a.name.clone(),
+            han: a.han.clone(),
+            uids: a.uids.clone(),
+            overrides: a.overrides.clone(),
+        })
+        .collect();
+    ConfigViewDto {
+        config_path,
+        error,
+        albums,
+    }
+}
+
+fn normalize_schedule_times(raw_times: &[String]) -> Result<Vec<String>, String> {
+    let mut valid_times = Vec::with_capacity(raw_times.len());
+    let mut seen = HashSet::new();
+    for raw in raw_times {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let validated = validate_hhmm(trimmed).map_err(|e| e.to_string())?;
+        if seen.insert(validated.clone()) {
+            valid_times.push(validated);
+        }
+    }
+    Ok(valid_times)
+}
+
+/// Validate and normalize schedule times and intervals into [`DesktopSettings`] and [`ScheduleUpdateReq`].
+pub(crate) fn validate_schedule_req(
+    req: &ScheduleUpdateReq,
+) -> Result<(DesktopSettings, ScheduleUpdateReq), String> {
+    let auto_sync_times = normalize_schedule_times(&req.auto_sync_times)?;
+    let auto_trash_times = normalize_schedule_times(&req.auto_trash_times)?;
+    let auto_sync_interval_hours =
+        validate_interval_hours(req.auto_sync_interval_hours).map_err(|e| e.to_string())?;
+    let auto_trash_interval_hours =
+        validate_interval_hours(req.auto_trash_interval_hours).map_err(|e| e.to_string())?;
+    let live_watch_interval_minutes =
+        validate_watch_interval_minutes(req.live_watch_interval_minutes)
+            .map_err(|e| e.to_string())?;
+
+    let desktop = DesktopSettings {
+        close_to_tray: req.close_to_tray,
+        auto_sync_enabled: req.auto_sync_enabled,
+        auto_sync_times: auto_sync_times.clone(),
+        auto_sync_interval_hours,
+        auto_trash_enabled: req.auto_trash_enabled,
+        auto_trash_times: auto_trash_times.clone(),
+        auto_trash_interval_hours,
+        live_watch_enabled: req.live_watch_enabled,
+        live_watch_interval_minutes,
+    };
+    let normalized = ScheduleUpdateReq {
+        auto_sync_enabled: req.auto_sync_enabled,
+        auto_sync_times,
+        auto_sync_interval_hours,
+        auto_trash_enabled: req.auto_trash_enabled,
+        auto_trash_times,
+        auto_trash_interval_hours,
+        live_watch_enabled: req.live_watch_enabled,
+        live_watch_interval_minutes,
+        run_at_login: req.run_at_login,
+        close_to_tray: req.close_to_tray,
+    };
+    Ok((desktop, normalized))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn album_count_for_version_caches_until_version_changes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("state.sqlite3");
+        let svc = ConfigService::new(
+            dir.path().to_path_buf(),
+            dir.path().join("config.toml"),
+            db_path.clone(),
+        );
+
+        assert_eq!(svc.album_count_for_version("missing"), 0);
+
+        let db = SyncDatabase::open(&db_path).unwrap();
+        db.albums
+            .upsert_album_entry(None, AlbumEntry::new("A", vec!["100".to_owned()]))
+            .unwrap();
+        drop(db);
+
+        assert_eq!(svc.album_count_for_version("v1"), 1);
+
+        let db = SyncDatabase::open(&db_path).unwrap();
+        db.albums
+            .upsert_album_entry(None, AlbumEntry::new("B", vec!["200".to_owned()]))
+            .unwrap();
+        drop(db);
+
+        // Same token: the cached count is returned without reopening the database.
+        assert_eq!(svc.album_count_for_version("v1"), 1);
+        // New token: cache miss recomputes from the database.
+        assert_eq!(svc.album_count_for_version("v2"), 2);
+        // Empty token: cache is cleared and zero is returned.
+        assert_eq!(svc.album_count_for_version(""), 0);
+        assert_eq!(svc.album_count_for_version("v2"), 2);
+    }
+
+    #[test]
+    fn test_config_view_projects_albums_and_errors() {
+        let entry = AlbumEntry::new("Alb", vec!["10001".to_owned()]);
+        let view = config_doc_to_view("config.toml".to_owned(), None, &[entry]);
+        assert_eq!(view.config_path, "config.toml");
+        assert!(view.error.is_none());
+        assert_eq!(view.albums.len(), 1);
+        assert_eq!(view.albums[0].name, "Alb");
+        assert_eq!(view.albums[0].uids, vec!["10001".to_owned()]);
+
+        let empty =
+            config_doc_to_view("config.toml".to_owned(), Some("bad config".to_owned()), &[]);
+        assert_eq!(empty.error.as_deref(), Some("bad config"));
+        assert_eq!(empty.albums.len(), 0);
+    }
+}

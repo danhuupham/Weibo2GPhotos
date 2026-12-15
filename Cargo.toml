@@ -1,0 +1,181 @@
+[workspace]
+members = ["crates/*"]
+default-members = [
+    "crates/w2g-core",
+    "crates/w2g-db",
+    "crates/w2g-media",
+    "crates/w2g-weibo",
+    "crates/w2g-gphotos",
+    "crates/w2g-sync",
+    "crates/weibo2gphotos",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
+
+[profile.dev.build-override]
+opt-level = 0
+debug = 0
+
+[profile.release]
+lto = "thin"
+
+[workspace.dependencies]
+base64 = "0.23"
+blake2 = "0.11"
+chrono = "0.4"
+clap = { version = "4.6", features = ["derive"] }
+cookie = "0.18"
+cookie_store = "0.22"
+crc32fast = "1.5"
+crossbeam-channel = "0.5"
+ctrlc = { version = "3.5", features = ["termination"] }
+dotenvy = "0.15"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow"] }
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+egui-phosphor = { version = "0.15", features = ["subset"] }
+egui_kittest = { version = "0.38", default-features = false }
+flate2 = "1"
+httpdate = "1"
+image = { version = "0.25", default-features = false }
+insta = { version = "1", default-features = false, features = ["json"] }
+muda = { version = "0.22", default-features = false }
+# DirectML uses the ort 2 API. Move off the release candidate when 2.0 stabilizes.
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "directml", "download-binaries", "tls-native", "copy-dylibs", "api-31"] }
+percent-encoding = "2"
+proptest = { version = "1", default-features = false, features = ["std"] }
+prost = "0.14"
+rand = "0.10"
+read-fonts = "0.47"
+regex = "1"
+reqwest = { version = "0.13", default-features = false }
+rusqlite = { version = "0.44", features = ["bundled"] }
+scraper = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.11"
+sha2 = "0.11"
+tempfile = "3"
+thiserror = "2"
+tokio = "1"
+toml = "1.2"
+tray-icon = { version = "0.28", default-features = false }
+unicode-width = "0.2"
+url = "2"
+webbrowser = "1"
+windows-sys = "0.101"
+winreg = "0.56"
+winresource = "0.1"
+
+[workspace.lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+explicit_outlives_requirements = "warn"
+macro_use_extern_crate = "warn"
+meta_variable_misuse = "warn"
+missing_debug_implementations = "warn"
+non_ascii_idents = "warn"
+redundant_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unit_bindings = "warn"
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_macro_rules = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+# Allowed noisy internal-app lints.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+implicit_hasher = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+struct_excessive_bools = "allow"
+too_many_arguments = "allow"
+
+# Nursery lints.
+branches_sharing_code = "warn"
+cognitive_complexity = "warn"
+fallible_impl_from = "warn"
+imprecise_flops = "warn"
+iter_on_single_items = "warn"
+literal_string_with_formatting_args = "warn"
+redundant_clone = "warn"
+significant_drop_in_scrutinee = "warn"
+single_option_map = "warn"
+use_self = "warn"
+useless_let_if_seq = "warn"
+
+# Strict restriction lints.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+await_holding_lock = "warn"
+clone_on_ref_ptr = "warn"
+create_dir = "warn"
+dbg_macro = "warn"
+empty_drop = "warn"
+empty_enum_variants_with_brackets = "warn"
+empty_structs_with_brackets = "warn"
+error_impl_error = "warn"
+exit = "warn"
+expect_used = "warn"
+float_cmp_const = "warn"
+fn_to_numeric_cast_any = "warn"
+get_unwrap = "warn"
+if_then_some_else_none = "warn"
+infinite_loop = "warn"
+large_futures = "warn"
+let_underscore_future = "warn"
+lossy_float_literal = "warn"
+map_err_ignore = "warn"
+mem_forget = "warn"
+mixed_read_write_in_expression = "warn"
+multiple_unsafe_ops_per_block = "warn"
+mutex_atomic = "warn"
+needless_raw_strings = "warn"
+panic = "warn"
+panic_in_result_fn = "warn"
+pathbuf_init_then_push = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+pub_without_shorthand = "warn"
+rc_buffer = "warn"
+rc_mutex = "warn"
+redundant_type_annotations = "warn"
+renamed_function_params = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+self_named_module_files = "warn"
+semicolon_outside_block = "warn"
+str_to_string = "warn"
+string_add = "warn"
+string_lit_chars_any = "warn"
+string_slice = "warn"
+suspicious_xor_used_as_pow = "warn"
+todo = "warn"
+try_err = "warn"
+undocumented_unsafe_blocks = "warn"
+unimplemented = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+unnecessary_self_imports = "warn"
+unneeded_field_pattern = "warn"
+unreachable = "warn"
+unused_async = "warn"
+unwrap_used = "warn"
+verbose_file_reads = "warn"
+wildcard_imports = "warn"

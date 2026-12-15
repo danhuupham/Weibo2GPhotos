@@ -1,0 +1,881 @@
+//! Built-in wall-clock and repeating-interval scheduler for Desktop Studio automatic sync and search-and-trash runs.
+
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crate::desktop::types::{BackendErrorKind, SyncStartReq};
+use chrono::{Duration as ChronoDuration, Local, NaiveDateTime, NaiveTime};
+use w2g_core::logging::log_warn;
+use w2g_core::shutdown::StopEvent;
+
+use crate::desktop::config_service::ConfigService;
+use crate::desktop::jobs::JobRunner;
+use crate::platform::desktop_config::{DesktopSettings, MAX_INTERVAL_HOURS, validate_hhmm};
+
+const SCHEDULER_POLL_INTERVAL: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum LaneOccupancy {
+    #[default]
+    Idle,
+    RunningSame,
+    BlockedOther,
+}
+
+impl LaneOccupancy {
+    #[must_use]
+    pub(crate) const fn is_running_same(self) -> bool {
+        matches!(self, Self::RunningSame)
+    }
+
+    #[must_use]
+    pub(crate) const fn is_busy(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ActiveSlots {
+    pub(crate) sync: LaneOccupancy,
+    pub(crate) trash: LaneOccupancy,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DueActions {
+    pub(crate) sync: bool,
+    pub(crate) search_and_trash: bool,
+}
+
+/// Return the next repeating interval `NaiveDateTime` for `interval_hours`, or `None` when disabled.
+#[must_use]
+pub fn next_interval_run(
+    interval_hours: u32,
+    anchor: Option<NaiveDateTime>,
+    now: NaiveDateTime,
+) -> Option<NaiveDateTime> {
+    if interval_hours == 0 || interval_hours > MAX_INTERVAL_HOURS {
+        return None;
+    }
+    let candidate = anchor.unwrap_or(now) + ChronoDuration::hours(i64::from(interval_hours));
+    Some(candidate.max(now))
+}
+
+/// Return the earliest scheduled local `NaiveDateTime` from either fixed `HH:MM` times or an hour interval.
+#[must_use]
+pub fn next_combined_run(
+    times: &[String],
+    interval_hours: u32,
+    anchor: Option<NaiveDateTime>,
+    now: NaiveDateTime,
+) -> Option<NaiveDateTime> {
+    match (
+        next_scheduled_run(times, now),
+        next_interval_run(interval_hours, anchor, now),
+    ) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+/// Return the earliest scheduled local `NaiveDateTime` strictly after `now` for `times`.
+#[must_use]
+pub fn next_scheduled_run(times: &[String], now: NaiveDateTime) -> Option<NaiveDateTime> {
+    times
+        .iter()
+        .filter_map(|raw| validate_hhmm(raw).ok())
+        .filter_map(|valid| NaiveTime::parse_from_str(&valid, "%H:%M").ok())
+        .map(|parsed| {
+            let mut candidate = now.date().and_time(parsed);
+            if candidate <= now {
+                candidate += ChronoDuration::days(1);
+            }
+            candidate
+        })
+        .min()
+}
+
+/// Return `"YYYY-MM-DD HH:MM"` when `now.format("%H:%M")` matches `times` and wasn't already fired.
+#[must_use]
+pub fn due_schedule_slot(
+    times: &[String],
+    now: NaiveDateTime,
+    last_fired_slot: Option<&str>,
+) -> Option<String> {
+    let hhmm = now.format("%H:%M").to_string();
+    let matched = times
+        .iter()
+        .filter_map(|raw| validate_hhmm(raw).ok())
+        .any(|valid| valid == hhmm);
+    if !matched {
+        return None;
+    }
+    let slot = now.format("%Y-%m-%d %H:%M").to_string();
+    if last_fired_slot == Some(slot.as_str()) {
+        return None;
+    }
+    Some(slot)
+}
+
+#[derive(Debug, Default)]
+struct ScheduleTrack {
+    last_slot: Option<String>,
+    interval_hours: u32,
+    interval_anchor: Option<NaiveDateTime>,
+    pending: bool,
+}
+
+impl ScheduleTrack {
+    fn sync_anchor(&mut self, enabled: bool, interval_hours: u32, now: NaiveDateTime) {
+        if !enabled || interval_hours == 0 || interval_hours > MAX_INTERVAL_HOURS {
+            self.interval_hours = 0;
+            self.interval_anchor = None;
+            return;
+        }
+        if self.interval_anchor.is_none() || self.interval_hours != interval_hours {
+            self.interval_hours = interval_hours;
+            self.interval_anchor = Some(now);
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        enabled: bool,
+        can_run: bool,
+        times: &[String],
+        interval_hours: u32,
+        now: NaiveDateTime,
+        is_same_job_active: bool,
+    ) {
+        if !enabled {
+            self.pending = false;
+            self.interval_hours = 0;
+            self.interval_anchor = None;
+            return;
+        }
+        let interval_hours = if interval_hours <= MAX_INTERVAL_HOURS {
+            interval_hours
+        } else {
+            0
+        };
+        self.sync_anchor(true, interval_hours, now);
+
+        if !can_run {
+            self.pending = false;
+            if interval_hours > 0
+                && let Some(anchor) = self.interval_anchor
+                && now >= anchor + ChronoDuration::hours(i64::from(interval_hours))
+            {
+                self.interval_anchor = Some(now);
+            }
+            return;
+        }
+
+        if let Some(slot) = due_schedule_slot(times, now, self.last_slot.as_deref()) {
+            self.last_slot = Some(slot);
+            if !is_same_job_active {
+                self.pending = true;
+            }
+        }
+
+        if interval_hours > 0
+            && let Some(anchor) = self.interval_anchor
+            && now >= anchor + ChronoDuration::hours(i64::from(interval_hours))
+        {
+            self.interval_anchor = Some(now);
+            if !is_same_job_active {
+                self.pending = true;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SchedulerTracker {
+    sync: ScheduleTrack,
+    trash: ScheduleTrack,
+}
+
+impl SchedulerTracker {
+    /// Synchronize interval anchors with updated schedule settings without firing jobs.
+    pub(crate) fn sync_anchors(&mut self, desktop: &DesktopSettings, now: NaiveDateTime) {
+        self.sync.sync_anchor(
+            desktop.auto_sync_enabled,
+            desktop.auto_sync_interval_hours,
+            now,
+        );
+        self.trash.sync_anchor(
+            desktop.auto_trash_enabled,
+            desktop.auto_trash_interval_hours,
+            now,
+        );
+    }
+
+    /// Re-mark a due sync pending after its start lost a lock race, so the
+    /// next tick retries it instead of waiting for the next slot/interval.
+    pub(crate) fn requeue_sync(&mut self) {
+        self.sync.pending = true;
+    }
+
+    /// Re-mark a due search-and-trash pending after a lost start race.
+    pub(crate) fn requeue_trash(&mut self) {
+        self.trash.pending = true;
+    }
+
+    /// Return the active interval anchors `(sync_anchor, trash_anchor)` for next-run previews.
+    #[must_use]
+    pub(crate) fn anchors(&self) -> (Option<NaiveDateTime>, Option<NaiveDateTime>) {
+        (self.sync.interval_anchor, self.trash.interval_anchor)
+    }
+
+    /// Evaluate independent sync and search-and-trash schedules for the current poll tick.
+    pub(crate) fn poll(
+        &mut self,
+        desktop: &DesktopSettings,
+        has_trash_targets: bool,
+        now: NaiveDateTime,
+        slots: ActiveSlots,
+    ) -> DueActions {
+        self.sync.evaluate(
+            desktop.auto_sync_enabled,
+            true,
+            &desktop.auto_sync_times,
+            desktop.auto_sync_interval_hours,
+            now,
+            slots.sync.is_running_same(),
+        );
+        self.trash.evaluate(
+            desktop.auto_trash_enabled,
+            has_trash_targets,
+            &desktop.auto_trash_times,
+            desktop.auto_trash_interval_hours,
+            now,
+            slots.trash.is_running_same(),
+        );
+
+        let sync = if !slots.sync.is_busy() && self.sync.pending {
+            self.sync.pending = false;
+            true
+        } else {
+            false
+        };
+        let search_and_trash = if !slots.trash.is_busy() && self.trash.pending {
+            self.trash.pending = false;
+            true
+        } else {
+            false
+        };
+        DueActions {
+            sync,
+            search_and_trash,
+        }
+    }
+}
+
+/// Owns the background wall-clock scheduler thread and anchor tracker.
+pub(crate) struct ScheduleLoop {
+    tracker: Mutex<SchedulerTracker>,
+    stop: StopEvent,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ScheduleLoop {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            tracker: Mutex::new(SchedulerTracker::default()),
+            stop: StopEvent::new(),
+            thread: Mutex::new(None),
+        })
+    }
+
+    pub(crate) fn sync_and_anchors(
+        &self,
+        desktop: &DesktopSettings,
+        now: NaiveDateTime,
+    ) -> (Option<NaiveDateTime>, Option<NaiveDateTime>) {
+        let mut tracker = w2g_core::lock_mutex(&self.tracker);
+        tracker.sync_anchors(desktop, now);
+        tracker.anchors()
+    }
+
+    pub(crate) fn requeue_sync(&self) {
+        w2g_core::lock_mutex(&self.tracker).requeue_sync();
+    }
+
+    pub(crate) fn requeue_trash(&self) {
+        w2g_core::lock_mutex(&self.tracker).requeue_trash();
+    }
+
+    /// Start the built-in background clock scheduler thread (idempotent).
+    pub(crate) fn start(self: &Arc<Self>, config: Arc<ConfigService>, jobs: Arc<JobRunner>) {
+        let mut guard = w2g_core::lock_mutex(&self.thread);
+        if guard.is_some() {
+            return;
+        }
+        self.stop.clear();
+        let this = Arc::clone(self);
+        match thread::Builder::new()
+            .name("w2g-desktop-scheduler".to_owned())
+            .spawn(move || this.run_loop(&config, &jobs))
+        {
+            Ok(handle) => {
+                *guard = Some(handle);
+            }
+            Err(err) => {
+                log_warn(
+                    "desktop.scheduler",
+                    Some("scheduler_start_failed"),
+                    &[],
+                    &format!("Failed to spawn scheduler thread: {err}"),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn stop_and_join(&self) {
+        self.stop.set();
+        let handle = w2g_core::lock_mutex(&self.thread).take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+
+    fn run_loop(&self, config: &ConfigService, jobs: &Arc<JobRunner>) {
+        let mut last_repair_check: Option<std::time::Instant> = None;
+        loop {
+            if self.stop.wait_timeout(SCHEDULER_POLL_INTERVAL) {
+                break;
+            }
+            let (doc, _) = config.load_cached();
+            let has_trash_targets = config.has_trash_targets(&doc);
+            let now = Local::now().naive_local();
+            let slots = jobs.scheduler_slots();
+            let due = w2g_core::lock_mutex(&self.tracker).poll(
+                &doc.desktop,
+                has_trash_targets,
+                now,
+                slots,
+            );
+
+            if due.sync
+                && let Err(err) = jobs.start_sync(&SyncStartReq::default())
+            {
+                log_warn(
+                    "desktop.scheduler",
+                    Some("scheduler_sync_failed"),
+                    &[],
+                    &format!("Scheduled sync could not start: {}", err.message),
+                );
+                if err.kind == BackendErrorKind::Conflict {
+                    self.requeue_sync();
+                }
+            }
+            if due.search_and_trash
+                && let Err(err) = jobs.start_auto_trash()
+            {
+                log_warn(
+                    "desktop.scheduler",
+                    Some("scheduler_trash_failed"),
+                    &[],
+                    &format!("Scheduled Search & Trash could not start: {}", err.message),
+                );
+                if err.kind == BackendErrorKind::Conflict {
+                    self.requeue_trash();
+                }
+            }
+
+            // Drain queued album shard repairs (same lane as search jobs, so the
+            // two never mutate Google Photos concurrently). Checked at most once
+            // a minute and only when the lane is idle.
+            let repair_check_due =
+                last_repair_check.is_none_or(|last| last.elapsed() >= Duration::from_secs(60));
+            if slots.trash == LaneOccupancy::Idle && repair_check_due {
+                last_repair_check = Some(std::time::Instant::now());
+                if jobs.has_due_repairs()
+                    && let Err(err) = jobs.start_repair_job()
+                {
+                    log_warn(
+                        "desktop.scheduler",
+                        Some("scheduler_repair_failed"),
+                        &[],
+                        &format!("Album repair job could not start: {}", err.message),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::NaiveDate;
+
+    use super::*;
+
+    fn dt(y: i32, m: u32, d: u32, hh: u32, mm: u32, ss: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(y, m, d)
+            .unwrap()
+            .and_hms_opt(hh, mm, ss)
+            .unwrap()
+    }
+
+    fn settings(
+        sync_on: bool,
+        sync_times: &[&str],
+        sync_hours: u32,
+        trash_on: bool,
+        trash_times: &[&str],
+        trash_hours: u32,
+    ) -> DesktopSettings {
+        DesktopSettings {
+            close_to_tray: true,
+            auto_sync_enabled: sync_on,
+            auto_sync_times: sync_times.iter().map(|s| (*s).to_owned()).collect(),
+            auto_sync_interval_hours: sync_hours,
+            auto_trash_enabled: trash_on,
+            auto_trash_times: trash_times.iter().map(|s| (*s).to_owned()).collect(),
+            auto_trash_interval_hours: trash_hours,
+            ..DesktopSettings::default()
+        }
+    }
+
+    const IDLE: ActiveSlots = ActiveSlots {
+        sync: LaneOccupancy::Idle,
+        trash: LaneOccupancy::Idle,
+    };
+    const SYNC_RUNNING: ActiveSlots = ActiveSlots {
+        sync: LaneOccupancy::RunningSame,
+        trash: LaneOccupancy::Idle,
+    };
+    const TRASH_RUNNING: ActiveSlots = ActiveSlots {
+        sync: LaneOccupancy::Idle,
+        trash: LaneOccupancy::RunningSame,
+    };
+    const GPHOTOS_BUSY: ActiveSlots = ActiveSlots {
+        sync: LaneOccupancy::Idle,
+        trash: LaneOccupancy::BlockedOther,
+    };
+    const SYNC_BLOCKED: ActiveSlots = ActiveSlots {
+        sync: LaneOccupancy::BlockedOther,
+        trash: LaneOccupancy::Idle,
+    };
+    const NONE_DUE: DueActions = DueActions {
+        sync: false,
+        search_and_trash: false,
+    };
+    const SYNC_DUE: DueActions = DueActions {
+        sync: true,
+        search_and_trash: false,
+    };
+    const TRASH_DUE: DueActions = DueActions {
+        sync: false,
+        search_and_trash: true,
+    };
+    const BOTH_DUE: DueActions = DueActions {
+        sync: true,
+        search_and_trash: true,
+    };
+
+    #[test]
+    fn test_sync_only_enabled_fires_sync_and_never_trash() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(true, &["16:35"], 0, false, &["16:35"], 0);
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 35, 10), IDLE),
+            SYNC_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 35, 30), IDLE),
+            NONE_DUE
+        );
+    }
+
+    #[test]
+    fn requeued_sync_fires_again_on_next_tick() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(true, &["16:35"], 0, false, &["16:35"], 0);
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 35, 10), IDLE),
+            SYNC_DUE
+        );
+        // Start lost a lock race: requeue fires again next tick, then settles.
+        tracker.requeue_sync();
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 35, 30), IDLE),
+            SYNC_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 35, 50), IDLE),
+            NONE_DUE
+        );
+    }
+
+    #[test]
+    fn test_trash_only_enabled_fires_independently() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(false, &["16:35"], 0, true, &["20:00"], 0);
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 35, 0), IDLE),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 5), IDLE),
+            TRASH_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 25), IDLE),
+            NONE_DUE
+        );
+    }
+
+    #[test]
+    fn test_trash_skipped_without_targets() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(false, &[], 0, true, &["20:00"], 0);
+        assert_eq!(
+            tracker.poll(&cfg, false, dt(2026, 5, 1, 20, 0, 10), IDLE),
+            NONE_DUE
+        );
+        // Enabling targets later in the same minute triggers once.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 30), IDLE),
+            TRASH_DUE
+        );
+    }
+
+    #[test]
+    fn test_distinct_times_fire_independently() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(true, &["16:35"], 0, true, &["20:00"], 0);
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 35, 0), IDLE),
+            SYNC_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 0), IDLE),
+            TRASH_DUE
+        );
+    }
+
+    #[test]
+    fn test_sync_and_trash_run_concurrently_without_blocking_each_other() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(true, &["16:35"], 0, true, &["20:00"], 0);
+
+        // Trash due while Sync is running -> fires immediately on maintenance lane!
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 15), SYNC_RUNNING),
+            TRASH_DUE
+        );
+
+        // Sync due while SearchAndTrash is running -> fires immediately on sync lane!
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 2, 16, 35, 10), TRASH_RUNNING),
+            SYNC_DUE
+        );
+
+        // Trash due while another Google Photos maintenance job/CLI holds the lock -> defers until idle.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 2, 20, 0, 15), GPHOTOS_BUSY),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 2, 20, 1, 15), SYNC_RUNNING),
+            TRASH_DUE
+        );
+
+        // Sync due while Vacuum blocks sync -> defers until clear.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 3, 16, 35, 10), SYNC_BLOCKED),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 3, 16, 36, 0), IDLE),
+            SYNC_DUE
+        );
+    }
+
+    #[test]
+    fn test_same_minute_for_both_dispatches_both_concurrently() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(true, &["20:00"], 0, true, &["20:00"], 0);
+
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 5), IDLE),
+            BOTH_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 20), IDLE),
+            NONE_DUE
+        );
+    }
+
+    #[test]
+    fn test_due_slot_for_already_running_job_kind_does_not_queue_duplicate() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(true, &["16:35"], 0, true, &["20:00"], 0);
+
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 35, 10), SYNC_RUNNING),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 36, 0), IDLE),
+            NONE_DUE
+        );
+
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 10), TRASH_RUNNING),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 1, 0), IDLE),
+            NONE_DUE
+        );
+    }
+
+    #[test]
+    fn test_disabling_schedule_clears_pending_trigger() {
+        let mut tracker = SchedulerTracker::default();
+        let enabled = settings(true, &["16:35"], 0, true, &["20:00"], 0);
+
+        assert_eq!(
+            tracker.poll(
+                &enabled,
+                true,
+                dt(2026, 5, 1, 16, 35, 5),
+                ActiveSlots {
+                    sync: LaneOccupancy::BlockedOther,
+                    trash: LaneOccupancy::BlockedOther,
+                }
+            ),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(
+                &enabled,
+                true,
+                dt(2026, 5, 1, 20, 0, 5),
+                ActiveSlots {
+                    sync: LaneOccupancy::BlockedOther,
+                    trash: LaneOccupancy::BlockedOther,
+                }
+            ),
+            NONE_DUE
+        );
+
+        let disabled = settings(false, &["16:35"], 0, false, &["20:00"], 0);
+        assert_eq!(
+            tracker.poll(&disabled, true, dt(2026, 5, 1, 20, 1, 0), IDLE),
+            NONE_DUE
+        );
+    }
+
+    #[test]
+    fn test_same_minute_deduplicates_and_next_day_fires_again() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(true, &["16:35"], 0, true, &["20:00"], 0);
+
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 35, 10), IDLE),
+            SYNC_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 35, 40), IDLE),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 2, 16, 35, 10), IDLE),
+            SYNC_DUE
+        );
+
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 10), IDLE),
+            TRASH_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 45), IDLE),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 2, 20, 0, 10), IDLE),
+            TRASH_DUE
+        );
+    }
+
+    #[test]
+    fn test_interval_only_sync_fires_and_resets_after_sleep_jump() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(true, &[], 6, false, &[], 0);
+
+        // Enabling sets anchor without firing immediately.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 10, 0, 0), IDLE),
+            NONE_DUE
+        );
+        assert_eq!(tracker.anchors().0, Some(dt(2026, 5, 1, 10, 0, 0)));
+
+        // Just before +6h does not fire.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 15, 59, 45), IDLE),
+            NONE_DUE
+        );
+
+        // At +6h fires and resets anchor to 16:00.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 0, 0), IDLE),
+            SYNC_DUE
+        );
+        assert_eq!(tracker.anchors().0, Some(dt(2026, 5, 1, 16, 0, 0)));
+
+        // At +12h fires again.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 22, 0, 5), IDLE),
+            SYNC_DUE
+        );
+        assert_eq!(tracker.anchors().0, Some(dt(2026, 5, 1, 22, 0, 5)));
+
+        // Sleep jump (+15h) fires once and resets anchor to wake time.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 2, 13, 0, 0), IDLE),
+            SYNC_DUE
+        );
+        assert_eq!(tracker.anchors().0, Some(dt(2026, 5, 2, 13, 0, 0)));
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 2, 13, 0, 15), IDLE),
+            NONE_DUE
+        );
+    }
+
+    #[test]
+    fn test_interval_only_trash_fires_independently() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(false, &[], 0, true, &[], 12);
+
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 8, 0, 0), IDLE),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 19, 59, 0), IDLE),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 0), IDLE),
+            TRASH_DUE
+        );
+        assert_eq!(tracker.anchors().1, Some(dt(2026, 5, 1, 20, 0, 0)));
+    }
+
+    #[test]
+    fn test_changing_trash_preserves_sync_anchor_and_changing_sync_resets_it() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg1 = settings(true, &[], 6, false, &[], 0);
+        tracker.sync_anchors(&cfg1, dt(2026, 5, 1, 10, 0, 0));
+        assert_eq!(tracker.anchors(), (Some(dt(2026, 5, 1, 10, 0, 0)), None));
+
+        // Enabling trash preserves sync's anchor.
+        let cfg2 = settings(true, &[], 6, true, &[], 12);
+        tracker.sync_anchors(&cfg2, dt(2026, 5, 1, 13, 0, 0));
+        assert_eq!(
+            tracker.anchors(),
+            (
+                Some(dt(2026, 5, 1, 10, 0, 0)),
+                Some(dt(2026, 5, 1, 13, 0, 0))
+            )
+        );
+
+        // Changing sync interval_hours resets sync's anchor while preserving trash's anchor.
+        let cfg3 = settings(true, &[], 4, true, &[], 12);
+        tracker.sync_anchors(&cfg3, dt(2026, 5, 1, 14, 0, 0));
+        assert_eq!(
+            tracker.anchors(),
+            (
+                Some(dt(2026, 5, 1, 14, 0, 0)),
+                Some(dt(2026, 5, 1, 13, 0, 0))
+            )
+        );
+    }
+
+    #[test]
+    fn test_interval_due_while_busy_defers_for_locking_job_and_skips_same_job() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(true, &[], 6, true, &[], 11);
+        tracker.sync_anchors(&cfg, dt(2026, 5, 1, 10, 0, 0));
+
+        // Sync interval due while Vacuum holds lock -> deferred until idle.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 0, 0), SYNC_BLOCKED),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 16, 1, 0), IDLE),
+            SYNC_DUE
+        );
+
+        // Trash interval due at +11h (21:00, before sync's next 22:00 slot) while SearchAndTrash runs
+        // -> advances anchor without queueing a duplicate run.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 21, 0, 0), TRASH_RUNNING),
+            NONE_DUE
+        );
+        assert_eq!(tracker.anchors().1, Some(dt(2026, 5, 1, 21, 0, 0)));
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 21, 1, 0), IDLE),
+            NONE_DUE
+        );
+    }
+
+    #[test]
+    fn test_combined_clock_times_and_interval_both_trigger() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(true, &["09:00"], 6, false, &[], 0);
+        tracker.sync_anchors(&cfg, dt(2026, 5, 1, 8, 0, 0));
+
+        // Clock time 09:00 triggers first.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 9, 0, 5), IDLE),
+            SYNC_DUE
+        );
+        // Repeating 6h interval from 08:00 triggers at 14:00.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 14, 0, 0), IDLE),
+            SYNC_DUE
+        );
+    }
+
+    #[test]
+    fn test_overdue_trash_interval_without_targets_advances_anchor() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(false, &[], 0, true, &[], 12);
+        tracker.sync_anchors(&cfg, dt(2026, 5, 1, 8, 0, 0));
+
+        // Overdue at 20:00 with no targets -> skips and advances anchor to 20:00.
+        assert_eq!(
+            tracker.poll(&cfg, false, dt(2026, 5, 1, 20, 0, 0), IDLE),
+            NONE_DUE
+        );
+        assert_eq!(tracker.anchors().1, Some(dt(2026, 5, 1, 20, 0, 0)));
+
+        // Adding targets shortly after does not fire immediately.
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 5, 0), IDLE),
+            NONE_DUE
+        );
+    }
+
+    #[test]
+    fn test_out_of_range_interval_hours_ignored_without_panic() {
+        let mut tracker = SchedulerTracker::default();
+        let cfg = settings(true, &[], u32::MAX, true, &[], MAX_INTERVAL_HOURS + 1);
+        tracker.sync_anchors(&cfg, dt(2026, 5, 1, 10, 0, 0));
+        assert_eq!(tracker.anchors(), (None, None));
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 10, 0, 15), IDLE),
+            NONE_DUE
+        );
+        assert_eq!(tracker.anchors(), (None, None));
+    }
+}

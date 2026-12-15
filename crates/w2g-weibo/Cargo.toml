@@ -1,0 +1,29 @@
+[package]
+name = "w2g-weibo"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Weibo visitor/cookie session manager, desktop HTTP client, post/search parsers, and UID/follow services for Weibo2GPhotos"
+
+[dependencies]
+chrono = { workspace = true, features = ["serde"] }
+cookie.workspace = true
+cookie_store.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest = { workspace = true, features = ["blocking", "cookies", "form", "gzip", "json", "native-tls", "query", "charset", "http2", "system-proxy"] }
+scraper.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "sync"] }
+url.workspace = true
+w2g-core = { path = "../w2g-core", features = ["net"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

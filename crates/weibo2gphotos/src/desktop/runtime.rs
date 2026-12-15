@@ -1,0 +1,553 @@
+//! Thin [`DesktopRuntime`] facade implementing [`AppBackend`] over focused headless collaborators.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use chrono::{Local, NaiveDateTime};
+use w2g_core::logging::{LoggerInitOptions, setup_logging, shutdown_logging};
+use w2g_core::pacing::sleep_with_stop;
+use w2g_core::paths::load_dotenv_into;
+use w2g_core::shutdown::StopEvent;
+use w2g_db::db_version_token;
+use w2g_sync::maint::MaintError;
+use w2g_sync::maint::cover_picker::PickerState;
+use w2g_sync::maint::photo_actions::{
+    PhotoActionKind, PhotoActionSummary, PhotoTargetSpec, apply_photo_action_pass,
+};
+use w2g_weibo::client::WeiboClient;
+use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
+
+use crate::desktop::auth_probe::AuthProbe;
+use crate::desktop::config_service::{ConfigService, validate_schedule_req};
+use crate::desktop::ipc_server::AppBackend;
+use crate::desktop::jobs::JobRunner;
+pub use crate::desktop::jobs::{DesktopJobError, TrayStatusSnapshot, TrayVisualState};
+use crate::desktop::scheduler::{ScheduleLoop, next_combined_run};
+use crate::desktop::types::{
+    ActionRespDto, AlbumDeleteReq, AlbumUpsertReq, AppStateDto, BackendError, ConfigViewDto,
+    FindUidErrorDto, FindUidReq, FindUidRespDto, FindUidUserDto, JobStartReq, LiveWatchState,
+    LiveWatchStatusDto, ScheduleDto, ScheduleUpdateReq, SinoLookupReq, SinoLookupRespDto,
+    SyncStartReq, SyncStopReq,
+};
+use crate::desktop::watcher::LiveWatchLoop;
+use crate::platform::SINGLETON_LOG_THREADS;
+use crate::platform::desktop_config::DesktopSettings;
+use crate::platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path};
+use crate::platform::startup::set_run_at_login_with_home;
+use crate::services::sino_vietnamese::{HanMode, han_to_sino_vietnamese, sino_vietnamese_to_han};
+
+/// Maximum number of search results returned by desktop find-uid.
+const MAX_FIND_UID_LIMIT: usize = 50;
+
+struct RuntimeInner {
+    app_home: PathBuf,
+    config_path: PathBuf,
+    db_path: PathBuf,
+    picker: PickerState,
+    config: Arc<ConfigService>,
+    auth: Arc<AuthProbe>,
+    jobs: Arc<JobRunner>,
+    scheduler: Arc<ScheduleLoop>,
+    watcher: Arc<LiveWatchLoop>,
+    state_rev: Arc<AtomicU64>,
+    lookup_stop: StopEvent,
+    notify_ui: Arc<dyn Fn() + Send + Sync>,
+    on_show_window: Arc<dyn Fn() + Send + Sync>,
+    quit_flag: Arc<AtomicBool>,
+}
+
+/// Unified Desktop Studio backend driving sync, maintenance jobs, config CRUD, and scheduling.
+#[derive(Clone)]
+pub struct DesktopRuntime {
+    inner: Arc<RuntimeInner>,
+}
+
+impl std::fmt::Debug for DesktopRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopRuntime")
+            .field("app_home", &self.inner.app_home)
+            .field("config_path", &self.inner.config_path)
+            .field("db_path", &self.inner.db_path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DesktopRuntime {
+    /// Construct a new runtime rooted at `app_home` and initialize file logging without starting threads.
+    #[must_use]
+    pub fn new(
+        app_home: PathBuf,
+        config_path: PathBuf,
+        db_path: PathBuf,
+        on_state_change: Arc<dyn Fn() + Send + Sync>,
+        on_show_window: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let log_dir = app_home.join("logs");
+        let dotenv_path = app_home.join(".env");
+        let _ = setup_logging(&LoggerInitOptions {
+            log_dir: Some(&log_dir),
+            job: Some("desktop"),
+            enable_stderr: false,
+            dotenv_path: Some(&dotenv_path),
+            singleton_threads: Some(SINGLETON_LOG_THREADS),
+        });
+        let state_rev = Arc::new(AtomicU64::new(1));
+        let rev_for_notify = Arc::clone(&state_rev);
+        let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            rev_for_notify.fetch_add(1, Ordering::Relaxed);
+            (on_state_change)();
+        });
+        let rev_for_progress = Arc::clone(&state_rev);
+        let notify_progress: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            rev_for_progress.fetch_add(1, Ordering::Relaxed);
+        });
+
+        let config = Arc::new(ConfigService::new(
+            app_home.clone(),
+            config_path.clone(),
+            db_path.clone(),
+        ));
+        let auth = Arc::new(AuthProbe::new(app_home.clone()));
+        let jobs = JobRunner::new(
+            app_home.clone(),
+            db_path.clone(),
+            Arc::clone(&config),
+            Arc::clone(&auth),
+            Arc::clone(&notify_ui),
+            notify_progress,
+        );
+        let picker = PickerState::new(db_path.clone());
+        let scheduler = ScheduleLoop::new();
+        let watcher = LiveWatchLoop::new(app_home.clone(), db_path.clone());
+
+        Self {
+            inner: Arc::new(RuntimeInner {
+                app_home,
+                config_path,
+                db_path,
+                picker,
+                config,
+                auth,
+                jobs,
+                scheduler,
+                watcher,
+                state_rev,
+                lookup_stop: StopEvent::new(),
+                notify_ui,
+                on_show_window,
+                quit_flag: Arc::new(AtomicBool::new(false)),
+            }),
+        }
+    }
+
+    /// Return a cloned handle to the shared cover [`PickerState`] database path.
+    #[must_use]
+    pub fn picker(&self) -> PickerState {
+        self.inner.picker.clone()
+    }
+
+    /// Return the resolved `state.sqlite3` path.
+    #[must_use]
+    pub fn db_path(&self) -> &Path {
+        &self.inner.db_path
+    }
+
+    /// Snapshot current state for tray icon & menu updates.
+    #[must_use]
+    pub fn tray_snapshot(&self) -> TrayStatusSnapshot {
+        let watch_status = self.effective_watch_status();
+        self.inner.jobs.tray_snapshot(&watch_status)
+    }
+
+    fn effective_watch_status(&self) -> LiveWatchStatusDto {
+        let mut status = self.inner.watcher.snapshot();
+        if status.state == LiveWatchState::Syncing && !self.inner.jobs.is_sync_active() {
+            status.state = LiveWatchState::Watching;
+        }
+        status
+    }
+
+    /// Ask the native shell to shut down on its next UI frame.
+    pub fn request_quit(&self) {
+        self.inner.quit_flag.store(true, Ordering::SeqCst);
+        (self.inner.notify_ui)();
+    }
+
+    /// Consume a pending quit request from the native shell.
+    #[must_use]
+    pub fn quit_requested(&self) -> bool {
+        self.inner.quit_flag.swap(false, Ordering::SeqCst)
+    }
+
+    /// Toggle the Windows Run-at-Login registry entry from the tray menu.
+    pub fn toggle_run_at_login(&self) -> Result<bool, DesktopJobError> {
+        self.inner.jobs.toggle_run_at_login()
+    }
+
+    /// Toggle `[desktop].live_watch_enabled` from the tray menu and notify the live watcher.
+    pub fn toggle_live_watch(&self) -> Result<bool, DesktopJobError> {
+        let (mut doc, _) = self.inner.config.load_cached();
+        doc.desktop.live_watch_enabled = !doc.desktop.live_watch_enabled;
+        let next = doc.desktop.live_watch_enabled;
+        self.inner
+            .config
+            .save_desktop_settings(&doc.desktop)
+            .map_err(|e| DesktopJobError::Settings(e.message))?;
+        self.inner
+            .watcher
+            .sync_config_snapshot(next, doc.desktop.live_watch_interval_minutes);
+        (self.inner.notify_ui)();
+        Ok(next)
+    }
+
+    /// Trigger an immediate Live Feed Watch check on the background watcher thread.
+    pub fn trigger_watch_check_sync(&self) -> Result<ActionRespDto, BackendError> {
+        self.inner.watcher.trigger_check_now(&self.inner.config)
+    }
+
+    /// Return `true` when closing the window should hide to the tray rather than quitting.
+    #[must_use]
+    pub fn should_close_to_tray(&self) -> bool {
+        self.inner.config.should_close_to_tray()
+    }
+
+    /// Start the built-in background clock scheduler and live feed watcher threads (idempotent).
+    pub fn start_scheduler(&self) {
+        self.inner
+            .scheduler
+            .start(Arc::clone(&self.inner.config), Arc::clone(&self.inner.jobs));
+        self.inner.watcher.start(
+            Arc::clone(&self.inner.config),
+            Arc::clone(&self.inner.auth),
+            Arc::clone(&self.inner.jobs),
+            Arc::clone(&self.inner.notify_ui),
+        );
+    }
+
+    /// Gracefully stop scheduler + any active worker, escalating to force-stop after 20s, and close logging.
+    pub fn shutdown_blocking(&self) {
+        self.inner.lookup_stop.set();
+        self.inner.jobs.begin_shutdown();
+        self.inner.scheduler.stop_and_join();
+        self.inner.watcher.stop_and_join();
+        self.inner.jobs.drain_worker_blocking();
+        shutdown_logging();
+    }
+
+    /// Snapshot live [`AppStateDto`] synchronously without spawning a Tokio blocking task.
+    #[must_use]
+    pub fn app_state_sync(&self) -> AppStateDto {
+        self.build_app_state()
+    }
+
+    /// Read the cached [`ConfigViewDto`] synchronously.
+    #[must_use]
+    pub fn get_config_sync(&self) -> ConfigViewDto {
+        self.inner.config.build_config_view()
+    }
+
+    /// Create or update one configured album entry in `state.sqlite3` and notify UI subscribers.
+    pub fn upsert_album_sync(&self, req: AlbumUpsertReq) -> Result<ConfigViewDto, BackendError> {
+        let view = self.inner.config.upsert_album(req)?;
+        self.inner.watcher.notify_config_changed();
+        (self.inner.notify_ui)();
+        Ok(view)
+    }
+
+    /// Remove one configured album entry from `state.sqlite3` and notify UI subscribers.
+    pub fn delete_album_sync(&self, req: &AlbumDeleteReq) -> Result<ConfigViewDto, BackendError> {
+        let view = self.inner.config.delete_album(&req.name)?;
+        self.inner.watcher.notify_config_changed();
+        (self.inner.notify_ui)();
+        Ok(view)
+    }
+
+    /// Validate and persist `[desktop]` schedule preferences and Windows Run-at-Login registration.
+    pub fn update_schedule_sync(
+        &self,
+        req: &ScheduleUpdateReq,
+    ) -> Result<ScheduleDto, BackendError> {
+        let (desktop, _) = validate_schedule_req(req).map_err(BackendError::bad_request)?;
+        self.inner.config.save_desktop_settings(&desktop)?;
+        let exe = std::env::current_exe()
+            .map_err(|e| BackendError::internal(format!("current_exe failed: {e}")))?;
+        set_run_at_login_with_home(req.run_at_login, &exe, &self.inner.app_home).map_err(|e| {
+            BackendError::internal(format!("Failed to update startup registration: {e}"))
+        })?;
+        let now = Local::now().naive_local();
+        self.inner.jobs.set_run_at_login_flag(req.run_at_login);
+        let (sync_anchor, trash_anchor) = self.inner.scheduler.sync_and_anchors(&desktop, now);
+        self.inner.watcher.sync_config_snapshot(
+            desktop.live_watch_enabled,
+            desktop.live_watch_interval_minutes,
+        );
+        (self.inner.notify_ui)();
+        Ok(build_schedule_dto(
+            &desktop,
+            req.run_at_login,
+            sync_anchor,
+            trash_anchor,
+            now,
+        ))
+    }
+
+    /// Start a background sync job synchronously.
+    pub fn start_sync_sync(&self, req: &SyncStartReq) -> Result<ActionRespDto, BackendError> {
+        self.inner.jobs.start_sync(req)
+    }
+
+    /// Request graceful or force stop on an active sync or maintenance job synchronously.
+    pub fn stop_sync_sync(&self, req: &SyncStopReq) -> Result<ActionRespDto, BackendError> {
+        self.inner.jobs.stop_sync(req)
+    }
+
+    /// Start a background maintenance (or scoped sync) job synchronously.
+    pub fn start_job_sync(&self, req: JobStartReq) -> Result<ActionRespDto, BackendError> {
+        self.inner.jobs.start_job(req)
+    }
+
+    /// Execute a manual Google Photos action (`Trash`, `Archive`, `Unarchive`, `Restore`) on selected `(uid, pid)` rows.
+    pub fn apply_photo_action_sync(
+        &self,
+        action: PhotoActionKind,
+        targets: Vec<(String, String)>,
+        stop_event: Option<&StopEvent>,
+    ) -> Result<PhotoActionSummary, BackendError> {
+        // Serialize with sync (DB run lock) and other Google Photos
+        // maintenance jobs (maint lock), acquired in db->maint order.
+        let mut db_lock = ProcessLock::new(self.inner.config.lock_path_default());
+        db_lock
+            .acquire()
+            .map_err(|e| BackendError::conflict(e.to_string()))?;
+        let mut maint_lock = ProcessLock::for_resource(
+            resolve_gphotos_maint_lock_path(&self.inner.app_home),
+            GPHOTOS_MAINT_RESOURCE,
+        );
+        maint_lock
+            .acquire()
+            .map_err(|e| BackendError::conflict(e.to_string()))?;
+        let env_path = self.inner.app_home.join(".env");
+        let mut env_map: HashMap<String, String> = std::env::vars().collect();
+        load_dotenv_into(&env_path, &mut env_map).map_err(|e| {
+            BackendError::internal(format!("Failed to load {}: {e}", env_path.display()))
+        })?;
+        let gp_auth_data = env_map.get("GP_AUTH_DATA").cloned().unwrap_or_default();
+        let spec = PhotoTargetSpec {
+            targets,
+            ..Default::default()
+        };
+        let summary = apply_photo_action_pass(
+            &gp_auth_data,
+            &self.inner.db_path,
+            None,
+            action,
+            &spec,
+            None,
+            false,
+            stop_event,
+        )
+        .map_err(|err| match err {
+            MaintError::InvalidInput(msg) => BackendError::bad_request(msg),
+            other => BackendError::unavailable(other.to_string()),
+        })?;
+        (self.inner.notify_ui)();
+        Ok(summary)
+    }
+
+    /// Execute a forward or reverse Sino-Vietnamese dictionary lookup synchronously.
+    pub fn lookup_sino_sync(&self, req: &SinoLookupReq) -> Result<SinoLookupRespDto, BackendError> {
+        if req.reverse {
+            let mode = req.hanmode.unwrap_or(HanMode::Trad);
+            let res = sino_vietnamese_to_han(&req.text, mode)
+                .map_err(|e| BackendError::unavailable(e.to_string()))?;
+            Ok(SinoLookupRespDto::Reverse(res))
+        } else {
+            let res = han_to_sino_vietnamese(&req.text)
+                .map_err(|e| BackendError::unavailable(e.to_string()))?;
+            Ok(SinoLookupRespDto::Forward(res))
+        }
+    }
+
+    /// Search Weibo accounts or inspect UIDs synchronously via [`WeiboClient`].
+    pub fn lookup_find_uid_sync(&self, req: &FindUidReq) -> Result<FindUidRespDto, BackendError> {
+        let album_map = self.inner.config.uid_to_album_map();
+        let client = WeiboClient::builder()
+            .app_home(&self.inner.app_home)
+            .stop_event(self.inner.lookup_stop.clone())
+            .build()
+            .map_err(|e| BackendError::unavailable(e.to_string()))?;
+
+        let find_req = FindUidRequest {
+            queries: req.query.clone().into_iter().collect(),
+            uids: req.uid.clone().into_iter().collect(),
+            limit: req.limit.clamp(1, MAX_FIND_UID_LIMIT),
+            org_only: req.org_only,
+            post_keywords: Vec::new(),
+            post_limit: w2g_weibo::find_uid::DEFAULT_POST_SEARCH_LIMIT,
+        };
+        let stop = &self.inner.lookup_stop;
+        let outcome = lookup_find_uid(&client, &find_req, &mut |d| {
+            let _ = sleep_with_stop(d.as_secs_f64(), Some(stop));
+        });
+        let (found_users, found_errors) = outcome.flat_unique_users(&album_map);
+
+        let users = found_users
+            .into_iter()
+            .map(|rec| FindUidUserDto {
+                uid: rec.uid,
+                screen_name: rec.screen_name,
+                followers_count: rec.followers_count,
+                following: rec.following,
+                verification: rec.verification.as_str().to_owned(),
+                verified_reason: rec.verified_reason,
+                description: rec.description,
+                album: rec.album,
+            })
+            .collect();
+        let errors = found_errors
+            .into_iter()
+            .map(|err| FindUidErrorDto {
+                target: err.target,
+                error: err.error,
+            })
+            .collect();
+
+        Ok(FindUidRespDto { users, errors })
+    }
+
+    fn build_app_state(&self) -> AppStateDto {
+        let rev = self.inner.state_rev.load(Ordering::Relaxed);
+        let (doc, config_error) = self.inner.config.load_cached();
+        let lock_path = self.inner.config.lock_path_default();
+        let auth = self.inner.auth.check_cached();
+        let now = Local::now().naive_local();
+        let (sync_anchor, trash_anchor) = self.inner.scheduler.sync_and_anchors(&doc.desktop, now);
+        let job_snap = self.inner.jobs.snapshot_for_app_state();
+
+        let schedule = build_schedule_dto(
+            &doc.desktop,
+            job_snap.run_at_login,
+            sync_anchor,
+            trash_anchor,
+            now,
+        );
+
+        let external_lock_holder = if job_snap.holds_process_lock {
+            None
+        } else {
+            let lock = ProcessLock::new(&lock_path);
+            if lock.probe() {
+                let holder = lock.read_holder();
+                if holder.is_empty() {
+                    Some("external process".to_owned())
+                } else {
+                    Some(holder)
+                }
+            } else {
+                None
+            }
+        };
+
+        let db_exists = self.inner.db_path.is_file();
+        let db_version = if db_exists {
+            db_version_token(&self.inner.db_path)
+        } else {
+            "missing".to_owned()
+        };
+
+        let live_watch = self.effective_watch_status();
+        AppStateDto {
+            active_job: job_snap.active_job,
+            maintenance_job: job_snap.maintenance_job,
+            last_outcome: job_snap.last_outcome,
+            external_lock_holder,
+            db_exists,
+            db_path: self.inner.db_path.display().to_string(),
+            config_path: self.inner.config_path.display().to_string(),
+            config_error,
+            auth,
+            schedule,
+            live_watch,
+            album_count: self.inner.config.album_count_for_version(&db_version),
+            rev,
+            db_version,
+        }
+    }
+}
+
+fn build_schedule_dto(
+    desktop: &DesktopSettings,
+    run_at_login: bool,
+    sync_anchor: Option<NaiveDateTime>,
+    trash_anchor: Option<NaiveDateTime>,
+    now: NaiveDateTime,
+) -> ScheduleDto {
+    let next_sync_at = if desktop.auto_sync_enabled {
+        next_combined_run(
+            &desktop.auto_sync_times,
+            desktop.auto_sync_interval_hours,
+            sync_anchor,
+            now,
+        )
+        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+    } else {
+        None
+    };
+    let next_trash_at = if desktop.auto_trash_enabled {
+        next_combined_run(
+            &desktop.auto_trash_times,
+            desktop.auto_trash_interval_hours,
+            trash_anchor,
+            now,
+        )
+        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+    } else {
+        None
+    };
+    ScheduleDto {
+        auto_sync_enabled: desktop.auto_sync_enabled,
+        auto_sync_times: desktop.auto_sync_times.clone(),
+        auto_sync_interval_hours: desktop.auto_sync_interval_hours,
+        auto_trash_enabled: desktop.auto_trash_enabled,
+        auto_trash_times: desktop.auto_trash_times.clone(),
+        auto_trash_interval_hours: desktop.auto_trash_interval_hours,
+        live_watch_enabled: desktop.live_watch_enabled,
+        live_watch_interval_minutes: desktop.live_watch_interval_minutes,
+        run_at_login,
+        close_to_tray: desktop.close_to_tray,
+        next_sync_at,
+        next_trash_at,
+    }
+}
+
+impl AppBackend for DesktopRuntime {
+    fn app_state(&self) -> Result<AppStateDto, BackendError> {
+        Ok(self.app_state_sync())
+    }
+
+    fn start_sync(&self, req: SyncStartReq) -> Result<ActionRespDto, BackendError> {
+        self.start_sync_sync(&req)
+    }
+
+    fn stop_sync(&self, req: SyncStopReq) -> Result<ActionRespDto, BackendError> {
+        self.stop_sync_sync(&req)
+    }
+
+    fn show_window(&self) -> Result<ActionRespDto, BackendError> {
+        (self.inner.on_show_window)();
+        Ok(ActionRespDto {
+            ok: true,
+            message: "Window shown".to_owned(),
+        })
+    }
+
+    fn quit(&self) -> Result<ActionRespDto, BackendError> {
+        self.request_quit();
+        Ok(ActionRespDto {
+            ok: true,
+            message: "Quit requested".to_owned(),
+        })
+    }
+}

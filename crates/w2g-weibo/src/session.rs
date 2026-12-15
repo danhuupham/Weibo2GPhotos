@@ -1,0 +1,786 @@
+//! Weibo cookie jar, optional `WEIBO_COOKIE` parsing, Sina Visitor (`genvisitor2`) JSONP parsing,
+//! and atomic `.weibo_visitor_cache.json` persistence.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use cookie_store::{CookieDomain, CookieExpiration};
+use reqwest::cookie::CookieStore as ReqwestCookieStore;
+use reqwest::header::HeaderValue;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use url::Url;
+
+use crate::models::WeiboError;
+
+/// Weibo desktop home URL used for CSRF cookie warm-up.
+pub const DESKTOP_HOME_URL: &str = "https://weibo.com/";
+
+/// Default filename inside `app_home` storing auto-minted Sina Visitor cookies.
+pub const VISITOR_CACHE_FILENAME: &str = ".weibo_visitor_cache.json";
+
+/// Lifetime (365 days in seconds) applied to cached Sina Visitor cookies.
+pub const VISITOR_CACHE_TTL_SECS: f64 = 365.0 * 86_400.0;
+
+/// Success `retcode` returned by Sina Visitor `genvisitor2` JSONP payloads.
+pub const VISITOR_RETCODE_OK: i64 = 20_000_000;
+
+/// Primary and fallback Sina Visitor `genvisitor2` endpoints.
+pub const DEFAULT_VISITOR_GEN_URLS: [&str; 2] = [
+    "https://visitor.passport.weibo.cn/visitor/genvisitor2",
+    "https://passport.weibo.com/visitor/genvisitor2",
+];
+
+/// Referer header sent when minting Sina Visitor cookies.
+pub const VISITOR_REFERER: &str = "https://visitor.passport.weibo.cn/visitor/visitor";
+
+const JSONP_CALLBACK_PREFIX: &str = "visitor_gray_callback(";
+
+/// Authentication strategy active on a [`crate::client::WeiboClient`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeiboSessionMode {
+    /// Automatic anonymous session backed by Sina Visitor `SUB`/`SUBP` cookies.
+    Visitor,
+    /// Authenticated personal session backed by `WEIBO_COOKIE` from `.env` or environment.
+    PersonalCookie,
+    /// Unauthenticated raw cookie jar without `.env` or visitor minting (used in offline tests).
+    Disabled,
+}
+
+/// Tokens extracted from a Sina Visitor `genvisitor2` JSONP response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisitorTokens {
+    pub sub: String,
+    pub subp: String,
+    pub tid: String,
+}
+
+/// On-disk JSON payload persisted in `.weibo_visitor_cache.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VisitorCookieCache {
+    pub sub: String,
+    #[serde(default)]
+    pub subp: String,
+    #[serde(default)]
+    pub tid: String,
+    pub minted_at: f64,
+    pub expires_at: f64,
+}
+
+/// Single cookie entry tracked in [`WeiboCookieJar`] or parsed from an HTTP `Set-Cookie` header.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StorageCookie {
+    pub name: String,
+    pub value: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(
+        default = "default_cookie_path",
+        deserialize_with = "deserialize_cookie_path"
+    )]
+    pub path: String,
+    #[serde(default, deserialize_with = "deserialize_positive_expires")]
+    pub expires: Option<f64>,
+    #[serde(default)]
+    pub secure: bool,
+    #[serde(default, rename = "httpOnly")]
+    pub http_only: bool,
+}
+
+fn default_cookie_path() -> String {
+    "/".to_owned()
+}
+
+fn deserialize_cookie_path<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let opt = Option::<String>::deserialize(deserializer)?;
+    Ok(opt
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(default_cookie_path))
+}
+
+fn deserialize_positive_expires<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let opt = Option::<f64>::deserialize(deserializer)?;
+    Ok(opt.filter(|&exp| exp > 0.0))
+}
+
+pub(crate) fn current_epoch_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// Return the `.weibo_visitor_cache.json` path inside `app_home`.
+#[must_use]
+pub fn resolve_visitor_cache_path(app_home: &Path) -> PathBuf {
+    app_home.join(VISITOR_CACHE_FILENAME)
+}
+
+/// Read optional `WEIBO_COOKIE` from the process environment or `{app_home}/.env`.
+///
+/// Returns `Ok(None)` when `WEIBO_COOKIE` is unset or whitespace-only.
+pub fn resolve_weibo_cookie_with_root(app_home: &Path) -> Result<Option<String>, WeiboError> {
+    let mut env_map: HashMap<String, String> = std::env::vars().collect();
+    w2g_core::paths::load_dotenv_into(&app_home.join(".env"), &mut env_map)
+        .map_err(|e| WeiboError::network(format!("Failed reading .env: {e}")))?;
+    Ok(env_map
+        .get("WEIBO_COOKIE")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty()))
+}
+
+fn is_valid_cookie_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|c| {
+            c.is_ascii()
+                && !c.is_ascii_control()
+                && !c.is_ascii_whitespace()
+                && !matches!(
+                    c,
+                    '(' | ')'
+                        | '<'
+                        | '>'
+                        | '@'
+                        | ','
+                        | ';'
+                        | ':'
+                        | '\\'
+                        | '"'
+                        | '/'
+                        | '['
+                        | ']'
+                        | '?'
+                        | '='
+                        | '{'
+                        | '}'
+                )
+        })
+}
+
+fn is_set_cookie_attribute_name(lower: &str) -> bool {
+    matches!(
+        lower,
+        "path" | "domain" | "expires" | "max-age" | "samesite" | "priority"
+    )
+}
+
+fn is_set_cookie_flag(lower: &str) -> bool {
+    matches!(lower, "secure" | "httponly" | "partitioned")
+}
+
+fn canonical_weibo_cookie_name(name: &str) -> String {
+    if name.eq_ignore_ascii_case("SUB") {
+        "SUB".to_owned()
+    } else if name.eq_ignore_ascii_case("SUBP") {
+        "SUBP".to_owned()
+    } else if name.eq_ignore_ascii_case("XSRF-TOKEN") {
+        "XSRF-TOKEN".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+fn is_valid_auth_cookie_value(val: &str) -> bool {
+    !val.is_empty()
+        && val.chars().all(|c| {
+            c.is_ascii()
+                && !c.is_ascii_control()
+                && !c.is_ascii_whitespace()
+                && !matches!(
+                    c,
+                    ';' | '"' | '\'' | '\\' | ',' | '<' | '>' | '(' | ')' | '{' | '}' | '[' | ']'
+                )
+        })
+}
+
+fn is_valid_header_cookie_value(val: &str) -> bool {
+    !val.is_empty()
+        && val
+            .bytes()
+            .all(|b| (0x21..=0x7E).contains(&b) && !matches!(b, b';' | b'"' | b'\\'))
+}
+
+fn strip_matching_outer_quotes(s: &str) -> std::borrow::Cow<'_, str> {
+    for q in ['"', '\''] {
+        if let Some(inner) = s.strip_prefix(q).and_then(|rest| rest.strip_suffix(q)) {
+            let inner = inner.trim();
+            let esc = if q == '"' { "\\\"" } else { "\\'" };
+            if inner.contains(esc) {
+                return std::borrow::Cow::Owned(inner.replace(esc, &q.to_string()));
+            }
+            return std::borrow::Cow::Borrowed(inner);
+        }
+    }
+    std::borrow::Cow::Borrowed(s)
+}
+
+/// Parse an optional `WEIBO_COOKIE` string into `(name, value)` cookie pairs.
+///
+/// Accepts:
+/// - Empty or whitespace-only text -> `Ok(None)` (Visitor mode)
+/// - Bare `SUB` value (`_2A25...`, with optional trailing `;`) -> `Ok(Some([("SUB", "_2A25...")]))`
+/// - Full `Cookie` header (`SUB=_2A25...; SUBP=0033...;` with optional `Cookie:` prefix)
+///
+/// Rejects non-empty strings that lack a valid ASCII `SUB` cookie or contain control characters,
+/// without echoing raw secret tokens into error messages.
+pub fn parse_weibo_cookie_str(raw: &str) -> Result<Option<Vec<(String, String)>>, WeiboError> {
+    let trimmed = raw.trim_start_matches('\u{FEFF}').trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().any(|c| c.is_ascii_control()) {
+        return Err(WeiboError::login_required(
+            "Invalid WEIBO_COOKIE: cookie cannot contain control characters or newlines.",
+        ));
+    }
+
+    let unquoted = strip_matching_outer_quotes(trimmed);
+    if unquoted.is_empty() {
+        return Ok(None);
+    }
+    let body = if unquoted
+        .get(.."cookie:".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("cookie:"))
+    {
+        let rest = unquoted.get("cookie:".len()..).unwrap_or("").trim();
+        if rest.is_empty() {
+            return Err(WeiboError::login_required(
+                "Invalid WEIBO_COOKIE: empty Cookie header.",
+            ));
+        }
+        rest
+    } else {
+        unquoted.as_ref()
+    };
+
+    let body_trimmed = body.trim_end_matches(|c: char| c == ';' || c.is_whitespace());
+    if body_trimmed.is_empty() {
+        return Err(WeiboError::login_required(
+            "Invalid WEIBO_COOKIE: expected a non-empty SUB value or 'SUB=...; SUBP=...' cookie string.",
+        ));
+    }
+
+    let is_bare_sub = !body_trimmed.contains(';')
+        && (!body_trimmed.contains('=')
+            || (body_trimmed.starts_with("_2")
+                && body_trimmed.trim_end_matches('=').find('=').is_none()));
+    if is_bare_sub {
+        if !is_valid_auth_cookie_value(body_trimmed) {
+            return Err(WeiboError::login_required(
+                "Invalid WEIBO_COOKIE: bare SUB value contains whitespace or invalid characters.",
+            ));
+        }
+        return Ok(Some(vec![("SUB".to_owned(), body_trimmed.to_owned())]));
+    }
+
+    parse_semicolon_cookie_pairs(body_trimmed).map(Some)
+}
+
+fn parse_semicolon_cookie_pairs(body: &str) -> Result<Vec<(String, String)>, WeiboError> {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut saw_empty_sub = false;
+
+    for raw_seg in body.split(';') {
+        let seg = raw_seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let Some((raw_name, raw_val)) = seg.split_once('=') else {
+            if is_set_cookie_flag(&seg.to_ascii_lowercase()) {
+                continue;
+            }
+            return Err(WeiboError::login_required(
+                "Invalid WEIBO_COOKIE: malformed cookie segment; expected 'SUB=...' cookie pair.",
+            ));
+        };
+        let name = raw_name.trim();
+        if !is_valid_cookie_name(name) {
+            return Err(WeiboError::login_required(
+                "Invalid WEIBO_COOKIE: malformed cookie name; expected 'SUB=...; SUBP=...'.",
+            ));
+        }
+        if is_set_cookie_attribute_name(&name.to_ascii_lowercase()) {
+            continue;
+        }
+
+        let norm_name = canonical_weibo_cookie_name(name);
+        let val = raw_val
+            .trim()
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or_else(|| raw_val.trim());
+        if norm_name == "SUB" && val.trim().is_empty() {
+            saw_empty_sub = true;
+            continue;
+        }
+        if matches!(norm_name.as_str(), "SUB" | "SUBP" | "XSRF-TOKEN") {
+            if !val.is_empty() && !is_valid_auth_cookie_value(val) {
+                return Err(WeiboError::login_required(format!(
+                    "Invalid WEIBO_COOKIE: {norm_name} cookie value contains invalid characters."
+                )));
+            }
+        } else if !is_valid_header_cookie_value(val) {
+            continue;
+        }
+
+        if let Some(existing) = pairs.iter_mut().find(|(k, _)| *k == norm_name) {
+            val.clone_into(&mut existing.1);
+        } else {
+            pairs.push((norm_name, val.to_owned()));
+        }
+    }
+
+    let has_sub = pairs
+        .iter()
+        .any(|(k, v)| k == "SUB" && !v.trim().is_empty());
+    if !has_sub {
+        let msg = if saw_empty_sub {
+            "Invalid WEIBO_COOKIE: SUB cookie value cannot be empty."
+        } else {
+            "Invalid WEIBO_COOKIE: expected a non-empty SUB value or 'SUB=...; SUBP=...' cookie string."
+        };
+        return Err(WeiboError::login_required(msg));
+    }
+
+    pairs.retain(|(_, v)| !v.is_empty());
+    Ok(pairs)
+}
+
+/// Parse a `visitor_gray_callback({...})` JSONP or plain JSON payload from `genvisitor2`.
+pub fn parse_visitor_jsonp(raw: &str) -> Result<VisitorTokens, WeiboError> {
+    let trimmed = raw.trim_start_matches('\u{FEFF}').trim();
+    let json_slice = if trimmed.starts_with('{') {
+        trimmed
+    } else if let Some((_, after)) = trimmed.split_once(JSONP_CALLBACK_PREFIX) {
+        let without_semi = after.trim_end().trim_end_matches(';').trim_end();
+        without_semi
+            .strip_suffix(')')
+            .ok_or_else(|| WeiboError::network("Malformed genvisitor2 JSONP wrapper"))?
+            .trim()
+    } else {
+        return Err(WeiboError::network(
+            "Unexpected non-JSONP response from genvisitor2",
+        ));
+    };
+
+    let payload: Value = serde_json::from_str(json_slice)
+        .map_err(|e| WeiboError::network(format!("Invalid genvisitor2 JSON payload: {e}")))?;
+
+    if let Some(retcode) = payload.get("retcode").and_then(Value::as_i64)
+        && retcode != VISITOR_RETCODE_OK
+    {
+        let msg = payload
+            .get("msg")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown error");
+        return Err(WeiboError::login_required(format!(
+            "Sina Visitor System rejected token minting (retcode={retcode}, msg={msg})"
+        )));
+    }
+
+    let data = payload
+        .get("data")
+        .and_then(Value::as_object)
+        .ok_or_else(|| WeiboError::network("genvisitor2 response missing data object"))?;
+
+    let sub = data
+        .get("sub")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            WeiboError::login_required("genvisitor2 returned an empty visitor SUB cookie")
+        })?;
+    let subp = data
+        .get("subp")
+        .and_then(Value::as_str)
+        .map_or("", str::trim);
+    let tid = data
+        .get("tid")
+        .and_then(Value::as_str)
+        .map_or("", str::trim);
+
+    if [sub, subp, tid]
+        .iter()
+        .any(|val| val.chars().any(|c| c.is_ascii_control() || c == ';'))
+    {
+        return Err(WeiboError::network(
+            "genvisitor2 returned invalid control characters in visitor cookies",
+        ));
+    }
+
+    Ok(VisitorTokens {
+        sub: sub.to_owned(),
+        subp: subp.to_owned(),
+        tid: tid.to_owned(),
+    })
+}
+
+/// Load a valid, unexpired [`VisitorCookieCache`] from `cache_path` using the current clock.
+#[must_use]
+pub fn load_visitor_cache(cache_path: &Path) -> Option<VisitorCookieCache> {
+    load_visitor_cache_at(cache_path, current_epoch_seconds())
+}
+
+/// Deterministic variant of [`load_visitor_cache`] accepting an explicit Unix timestamp.
+#[must_use]
+pub fn load_visitor_cache_at(cache_path: &Path, now_epoch: f64) -> Option<VisitorCookieCache> {
+    let raw = fs::read_to_string(cache_path).ok()?;
+    let text = raw.trim_start_matches('\u{FEFF}');
+    let mut cache: VisitorCookieCache = serde_json::from_str(text).ok()?;
+    cache.sub = cache.sub.trim().to_owned();
+    cache.subp = cache.subp.trim().to_owned();
+    cache.tid = cache.tid.trim().to_owned();
+    if cache.sub.is_empty()
+        || !cache.expires_at.is_finite()
+        || cache.expires_at <= now_epoch
+        || cache.sub.chars().any(|c| c.is_ascii_control() || c == ';')
+        || cache.subp.chars().any(|c| c.is_ascii_control() || c == ';')
+    {
+        return None;
+    }
+    Some(cache)
+}
+
+/// Atomically persist [`VisitorCookieCache`] to `cache_path` via a sibling temporary file.
+pub fn save_visitor_cache(cache_path: &Path, cache: &VisitorCookieCache) -> Result<(), WeiboError> {
+    w2g_core::paths::write_json_atomic(cache_path, cache)?;
+    Ok(())
+}
+
+/// Compute `(domain, secure)` cookie targets for `weibo_base_url` and `search_base_url`.
+///
+/// Maps `*.weibo.com` / `weibo.com` to `(".weibo.com", secure)` and preserves host-only
+/// loopback targets (`"127.0.0.1"`, `"localhost"`) for offline HTTP mock servers.
+#[must_use]
+pub fn target_cookie_domains(weibo_base_url: &str, search_base_url: &str) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for raw_url in [weibo_base_url, search_base_url] {
+        let Ok(parsed) = Url::parse(raw_url) else {
+            continue;
+        };
+        let Some(raw_host) = parsed.host_str() else {
+            continue;
+        };
+        let secure = parsed.scheme().eq_ignore_ascii_case("https");
+        let host = raw_host.to_ascii_lowercase();
+        let domain = if host == "weibo.com" || host.ends_with(".weibo.com") {
+            ".weibo.com".to_owned()
+        } else {
+            host
+        };
+        if !out.iter().any(|(d, _)| *d == domain) {
+            out.push((domain, secure));
+        }
+    }
+    if out.is_empty() {
+        out.push((".weibo.com".to_owned(), true));
+    }
+    out
+}
+
+/// Populate `jar` with `(name, value)` cookies across every `(domain, secure)` target.
+pub fn apply_cookie_pairs_to_jar(
+    jar: &WeiboCookieJar,
+    pairs: &[(String, String)],
+    domains: &[(String, bool)],
+    expires: Option<f64>,
+) {
+    for (domain, secure) in domains {
+        for (name, value) in pairs {
+            if value.is_empty() {
+                continue;
+            }
+            jar.set_cookie(StorageCookie {
+                name: name.clone(),
+                value: value.clone(),
+                domain: domain.clone(),
+                path: "/".to_owned(),
+                expires,
+                secure: *secure,
+                http_only: false,
+            });
+        }
+    }
+}
+
+/// Return `true` when `domain` belongs to `weibo.com` or `weibo.cn`.
+#[must_use]
+pub fn is_weibo_domain(domain: &str) -> bool {
+    let host = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    host == "weibo.com"
+        || host == "weibo.cn"
+        || host.ends_with(".weibo.com")
+        || host.ends_with(".weibo.cn")
+}
+
+fn is_cookie_expired(cookie: &StorageCookie, now_epoch: f64) -> bool {
+    matches!(cookie.expires, Some(exp) if exp > 0.0 && exp <= now_epoch)
+}
+
+/// Return `true` when `cookies` carry a valid, unexpired `SUB` cookie on a Weibo domain at `now_epoch`.
+#[must_use]
+pub fn has_weibo_sub_cookie_at(cookies: &[StorageCookie], now_epoch: f64) -> bool {
+    cookies.iter().any(|c| {
+        c.name == "SUB"
+            && !c.value.is_empty()
+            && !is_cookie_expired(c, now_epoch)
+            && is_weibo_domain(&c.domain)
+    })
+}
+
+/// Return `true` when `cookies` carry a valid, unexpired `SUB` cookie on `weibo.com` at `now_epoch`.
+#[must_use]
+pub fn has_desktop_auth_cookie_at(cookies: &[StorageCookie], now_epoch: f64) -> bool {
+    cookies.iter().any(|c| {
+        let host = c.domain.trim().trim_start_matches('.').to_ascii_lowercase();
+        c.name == "SUB"
+            && !c.value.is_empty()
+            && !is_cookie_expired(c, now_epoch)
+            && (host == "weibo.com" || host.ends_with(".weibo.com"))
+    })
+}
+
+fn epoch_secs_to_offset_datetime(secs: f64) -> Option<cookie::time::OffsetDateTime> {
+    // Clamp to RFC 3339 / `time::OffsetDateTime` representable bounds (years 0000..=9999).
+    const MIN_UNIX_SECS: f64 = -62_167_219_200.0;
+    const MAX_UNIX_SECS: f64 = 253_402_300_799.0;
+    if !secs.is_finite() {
+        return None;
+    }
+    let clamped = secs.clamp(MIN_UNIX_SECS, MAX_UNIX_SECS);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "clamped to finite RFC 3339 seconds bounds well inside i64"
+    )]
+    let whole_secs = clamped.floor() as i64;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "fractional second nanoseconds are in 0..=1_000_000_000"
+    )]
+    let frac_nanos = ((clamped - clamped.floor()) * 1_000_000_000.0).round() as i128;
+    let total_nanos = i128::from(whole_secs) * 1_000_000_000 + frac_nanos;
+    cookie::time::OffsetDateTime::from_unix_timestamp_nanos(total_nanos).ok()
+}
+
+fn is_store_cookie_expired_at(
+    cookie: &cookie_store::Cookie<'_>,
+    now_dt: Option<cookie::time::OffsetDateTime>,
+) -> bool {
+    now_dt.is_some_and(|dt| cookie.expires_by(&dt))
+}
+
+fn storage_cookie_from_store(cookie: &cookie_store::Cookie<'_>) -> StorageCookie {
+    let domain = match &cookie.domain {
+        CookieDomain::HostOnly(host) => host.clone(),
+        CookieDomain::Suffix(suffix) => format!(".{suffix}"),
+        CookieDomain::NotPresent | CookieDomain::Empty => String::new(),
+    };
+    let expires = match cookie.expires {
+        CookieExpiration::AtUtc(dt) => {
+            let secs =
+                (dt.unix_timestamp() as f64) + (f64::from(dt.nanosecond()) / 1_000_000_000.0);
+            Some(secs.max(1.0))
+        }
+        CookieExpiration::SessionEnd => None,
+    };
+    StorageCookie {
+        name: cookie.name().to_owned(),
+        value: cookie.value().to_owned(),
+        domain,
+        path: cookie.path.as_ref().to_owned(),
+        expires,
+        secure: cookie.secure().unwrap_or(false),
+        http_only: cookie.http_only().unwrap_or(false),
+    }
+}
+
+fn build_store_cookie(cookie: StorageCookie) -> Option<(cookie_store::Cookie<'static>, Url)> {
+    let domain_trimmed = cookie.domain.trim();
+    let host_for_url = domain_trimmed.trim_start_matches('.');
+    let scheme = if cookie.secure || is_weibo_domain(domain_trimmed) {
+        "https"
+    } else {
+        "http"
+    };
+    let url_str = if host_for_url.is_empty() {
+        DESKTOP_HOME_URL.to_owned()
+    } else {
+        format!("{scheme}://{host_for_url}/")
+    };
+    let request_url = Url::parse(&url_str).ok()?;
+
+    let path = if cookie.path.is_empty() {
+        "/".to_owned()
+    } else {
+        cookie.path
+    };
+    let mut builder = cookie::Cookie::build((cookie.name, cookie.value)).path(path);
+    if domain_trimmed.starts_with('.') && !host_for_url.is_empty() {
+        builder = builder.domain(domain_trimmed.to_ascii_lowercase());
+    }
+    if cookie.secure {
+        builder = builder.secure(true);
+    }
+    if cookie.http_only {
+        builder = builder.http_only(true);
+    }
+    if let Some(exp) = cookie.expires
+        && exp.is_finite()
+        && exp > 0.0
+        && let Some(dt) = epoch_secs_to_offset_datetime(exp)
+    {
+        builder = builder.expires(dt);
+    }
+    let raw = builder.build();
+    let store_cookie = cookie_store::Cookie::try_from_raw_cookie(&raw, &request_url)
+        .ok()?
+        .into_owned();
+    Some((store_cookie, request_url))
+}
+
+/// Cookie store backed by [`cookie_store::CookieStore`] implementing
+/// [`reqwest::cookie::CookieStore`] directly with cookie inspection and CSRF token reads.
+#[derive(Default)]
+pub struct WeiboCookieJar {
+    store: Mutex<cookie_store::CookieStore>,
+}
+
+impl std::fmt::Debug for WeiboCookieJar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self.store.lock().ok().map(|s| s.iter_any().count());
+        f.debug_struct("WeiboCookieJar")
+            .field("cookie_count", &count)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WeiboCookieJar {
+    /// Create an empty cookie jar.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn store_guard(&self) -> MutexGuard<'_, cookie_store::CookieStore> {
+        w2g_core::lock_mutex(&self.store)
+    }
+
+    /// Snapshot all tracked cookie records.
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<StorageCookie> {
+        self.store_guard()
+            .iter_any()
+            .map(storage_cookie_from_store)
+            .collect()
+    }
+
+    /// Insert or replace a [`StorageCookie`] in the cookie store.
+    pub fn set_cookie(&self, cookie: StorageCookie) {
+        if !is_valid_cookie_name(&cookie.name)
+            || !cookie
+                .value
+                .bytes()
+                .all(|b| (0x20..=0x7E).contains(&b) && b != b';')
+        {
+            return;
+        }
+        let Some((store_cookie, request_url)) = build_store_cookie(cookie) else {
+            return;
+        };
+        let mut store = self.store_guard();
+        if store_cookie.is_expired() {
+            // `CookieStore::insert` drops wall-clock-expired cookies; preserve synthetic
+            // timestamps so deterministic `*_at(now_epoch)` tests can check expiry.
+            let domain_key = String::from(&store_cookie.domain);
+            let path_key = String::from(&store_cookie.path);
+            let name_key = store_cookie.name().to_owned();
+            store.remove(&domain_key, &path_key, &name_key);
+            let Ok(next_store) = cookie_store::CookieStore::from_cookies(
+                store
+                    .iter_any()
+                    .cloned()
+                    .chain(std::iter::once(store_cookie))
+                    .map(Ok::<_, std::convert::Infallible>),
+                true,
+            );
+            *store = next_store;
+        } else {
+            let _ = store.insert(store_cookie, &request_url);
+        }
+    }
+
+    /// Read the unexpired `XSRF-TOKEN` cookie for `weibo_base_url` (preferring host-only `weibo.com`).
+    #[must_use]
+    pub fn desktop_xsrf_token(&self, weibo_base_url: &str) -> Option<String> {
+        self.desktop_xsrf_token_at(weibo_base_url, current_epoch_seconds())
+    }
+
+    /// Deterministic variant of [`Self::desktop_xsrf_token`] accepting an explicit Unix timestamp.
+    #[must_use]
+    pub fn desktop_xsrf_token_at(&self, weibo_base_url: &str, now_epoch: f64) -> Option<String> {
+        let base_host = Url::parse(weibo_base_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+            .unwrap_or_else(|| "weibo.com".to_owned());
+        let custom_test_host = (base_host != "weibo.com").then_some(base_host.as_str());
+        let now_dt = epoch_secs_to_offset_datetime(now_epoch);
+
+        let mut best: Option<((u8, bool, String), String)> = None;
+        let store = self.store_guard();
+        for cookie in store.iter_any() {
+            let value = cookie.value().trim();
+            if cookie.name() != "XSRF-TOKEN"
+                || value.is_empty()
+                || is_store_cookie_expired_at(cookie, now_dt)
+            {
+                continue;
+            }
+            let tier = match &cookie.domain {
+                CookieDomain::HostOnly(host) if custom_test_host == Some(host.as_str()) => 0_u8,
+                CookieDomain::HostOnly(host) if host == "weibo.com" => 1_u8,
+                CookieDomain::Suffix(suffix) if suffix == "weibo.com" => 2_u8,
+                _ => continue,
+            };
+            let path: &str = cookie.path.as_ref();
+            let rank = (tier, path != "/", path.to_owned());
+            if best.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
+                best = Some((rank, value.to_owned()));
+            }
+        }
+        best.map(|(_, val)| val)
+    }
+}
+
+impl ReqwestCookieStore for WeiboCookieJar {
+    fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+        let iter = cookie_headers.filter_map(|val| {
+            std::str::from_utf8(val.as_bytes())
+                .ok()
+                .and_then(|raw| cookie::Cookie::parse(raw).ok())
+                .map(cookie::Cookie::into_owned)
+        });
+        self.store_guard().store_response_cookies(iter, url);
+    }
+
+    fn cookies(&self, url: &Url) -> Option<HeaderValue> {
+        let header = self
+            .store_guard()
+            .get_request_values(url)
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        if header.is_empty() {
+            return None;
+        }
+        HeaderValue::from_str(&header).ok()
+    }
+}

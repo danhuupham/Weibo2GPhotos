@@ -1,0 +1,245 @@
+//! Layer-boundary checks over `cargo metadata` output (tests only).
+//!
+//! Encodes the layer rules from `docs/design/architecture.md`: direct
+//! (non-dev, non-build) dependencies flow strictly downward
+//! (Layer 0 `w2g-core` -> Layer 1 adapters -> Layer 2 `w2g-sync` ->
+//! Layer 3 `weibo2gphotos`), `rusqlite` is confined to `w2g-db`, and the
+//! dev crates (`xtask`, `w2g-guard-hook`) are checked separately.
+
+use serde_json::Value;
+
+/// Architecture layer of an application crate, or `None` if not one.
+fn layer_of(name: &str) -> Option<u8> {
+    match name {
+        "w2g-core" => Some(0),
+        "w2g-db" | "w2g-media" | "w2g-weibo" | "w2g-gphotos" => Some(1),
+        "w2g-sync" => Some(2),
+        "weibo2gphotos" => Some(3),
+        _ => None,
+    }
+}
+
+fn is_dev_crate(name: &str) -> bool {
+    matches!(name, "xtask" | "w2g-guard-hook")
+}
+
+fn is_internal(name: &str) -> bool {
+    layer_of(name).is_some() || is_dev_crate(name)
+}
+
+/// Return sorted `outer -> inner` violation strings for direct dependencies.
+fn layer_violations(metadata: &Value) -> Vec<String> {
+    let mut violations = Vec::new();
+    let packages = metadata
+        .get("packages")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    for package in packages {
+        let Some(src) = package.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if layer_of(src).is_none() && !is_dev_crate(src) {
+            violations.push(format!(
+                "{src} (unclassified workspace crate: assign a layer or dev-crate classification)"
+            ));
+        }
+        let deps = package
+            .get("dependencies")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        for dep in deps {
+            // Only direct production dependencies are layer-checked;
+            // dev/build dependencies are treated separately.
+            if !dep.get("kind").is_none_or(Value::is_null) {
+                continue;
+            }
+            let Some(dep_name) = dep.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            if dep_name == "rusqlite" && src != "w2g-db" {
+                violations.push(format!(
+                    "{src} -> rusqlite (rusqlite is confined to w2g-db)"
+                ));
+                continue;
+            }
+            if !is_internal(dep_name) {
+                continue;
+            }
+            if src == "xtask" {
+                violations.push(format!(
+                    "{src} -> {dep_name} (xtask has no internal dependencies)"
+                ));
+            } else if src == "w2g-guard-hook" {
+                if dep_name != "w2g-core" {
+                    violations.push(format!(
+                        "{src} -> {dep_name} (w2g-guard-hook depends only on w2g-core)"
+                    ));
+                }
+            } else if is_dev_crate(dep_name) {
+                violations.push(format!(
+                    "{src} -> {dep_name} (dev crate is not a layer dependency)"
+                ));
+            } else if let (Some(src_layer), Some(dep_layer)) = (layer_of(src), layer_of(dep_name))
+                && dep_layer >= src_layer
+            {
+                violations.push(format!(
+                    "{src} -> {dep_name} (layer {src_layer} -> layer {dep_layer} is not strictly downward)"
+                ));
+            }
+        }
+    }
+    violations.sort_unstable();
+    violations.dedup();
+    violations
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use serde_json::{Value, json};
+
+    use super::layer_violations;
+    use crate::runner::{cargo_bin, workspace_root};
+
+    fn pkg(name: &str, deps: &[(&str, Option<&str>)]) -> Value {
+        let dependencies: Vec<Value> = deps
+            .iter()
+            .map(|(dep, kind)| json!({ "name": dep, "kind": kind }))
+            .collect();
+        json!({ "name": name, "dependencies": dependencies })
+    }
+
+    fn metadata(packages: &[Value]) -> Value {
+        json!({ "packages": packages })
+    }
+
+    #[test]
+    fn legal_downward_edges_pass() {
+        let meta = metadata(&[
+            pkg("w2g-core", &[("serde", None), ("rusqlite", Some("dev"))]),
+            pkg("w2g-db", &[("w2g-core", None), ("rusqlite", None)]),
+            pkg("w2g-media", &[("w2g-core", None)]),
+            pkg(
+                "w2g-sync",
+                &[("w2g-core", None), ("w2g-db", None), ("w2g-media", None)],
+            ),
+            pkg("weibo2gphotos", &[("w2g-sync", None), ("w2g-db", None)]),
+            pkg("w2g-guard-hook", &[("w2g-core", None)]),
+            pkg("xtask", &[("serde_json", None)]),
+        ]);
+        assert_eq!(layer_violations(&meta), Vec::<String>::new());
+    }
+
+    #[test]
+    fn peer_adapter_dependency_is_reported() {
+        let meta = metadata(&[pkg("w2g-db", &[("w2g-media", None)])]);
+        let violations = layer_violations(&meta);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0].contains("w2g-db -> w2g-media"),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn upward_dependencies_are_reported() {
+        let meta = metadata(&[
+            pkg("w2g-core", &[("w2g-db", None)]),
+            pkg("w2g-sync", &[("weibo2gphotos", None)]),
+        ]);
+        let violations = layer_violations(&meta);
+        assert_eq!(violations.len(), 2, "{violations:?}");
+        assert!(
+            violations.iter().any(|v| v.contains("w2g-core -> w2g-db")),
+            "{violations:?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("w2g-sync -> weibo2gphotos")),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn rusqlite_outside_db_crate_is_reported() {
+        let meta = metadata(&[
+            pkg("w2g-media", &[("rusqlite", None)]),
+            pkg("w2g-db", &[("rusqlite", None)]),
+        ]);
+        let violations = layer_violations(&meta);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(
+            violations[0].contains("w2g-media -> rusqlite"),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn dev_crates_are_checked_separately() {
+        let meta = metadata(&[
+            pkg("xtask", &[("w2g-core", None)]),
+            pkg("w2g-guard-hook", &[("w2g-db", None)]),
+            pkg("w2g-sync", &[("xtask", None)]),
+        ]);
+        let violations = layer_violations(&meta);
+        assert_eq!(violations.len(), 3, "{violations:?}");
+        assert!(
+            violations.iter().any(|v| v.contains("xtask -> w2g-core")),
+            "{violations:?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("w2g-guard-hook -> w2g-db")),
+            "{violations:?}"
+        );
+        assert!(
+            violations.iter().any(|v| v.contains("w2g-sync -> xtask")),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn unclassified_workspace_crate_is_reported() {
+        let meta = metadata(&[
+            pkg("w2g-core", &[("w2g-new-adapter", None)]),
+            pkg("w2g-new-adapter", &[("w2g-core", None)]),
+        ]);
+        let violations = layer_violations(&meta);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("w2g-new-adapter") && v.contains("unclassified")),
+            "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn real_workspace_has_no_layer_violations() {
+        let root = workspace_root().unwrap();
+        let output = Command::new(cargo_bin())
+            .current_dir(&root)
+            .args(["metadata", "--locked", "--no-deps", "--format-version", "1"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "cargo metadata failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let meta: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let names: Vec<&str> = meta["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.get("name").and_then(Value::as_str))
+            .collect();
+        for expected in ["w2g-core", "w2g-db", "w2g-sync", "weibo2gphotos", "xtask"] {
+            assert!(names.contains(&expected), "missing {expected} in {names:?}");
+        }
+        let violations = layer_violations(&meta);
+        assert!(violations.is_empty(), "layer violations: {violations:?}");
+    }
+}

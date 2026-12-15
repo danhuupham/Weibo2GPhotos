@@ -1,0 +1,198 @@
+# Metadata, covers, and album order
+
+[Documentation](../README.md#design-decisions) · [Scoring](#the-photo-score) · [Cover list](#the-cover-list) · [Review](#the-cover-review) · [Sort order](#album-sort-order) · [Captions and favorites](#captions-and-favorites)
+
+Follow a photo from its score to the cover shortlist, then see how Studio applies the selection and how Google Photos receives captions, favorites and album order.
+
+## The photo score
+
+**Decision.** Score every photo for how well it works as an album cover.
+
+**Context.** The score ranks photos by face size and crop retention only, so it ignores blur, lighting, pose, and background.
+
+### Score components
+
+`photo_scorer::compute_photo_score` evaluates the 1:1 center crop for both portrait
+and landscape albums. The components contribute equally to a score from `0.0` to `100.0`.
+
+| Component | What it measures | Scoring examples |
+| :--- | :--- | :--- |
+| Face size | Visible face area as a share of the frame | Below `0.2%` earns `0`. From `30%` through `75%` earns `50`. |
+| Square crop retention | Share of the face inside the crop | An unclipped face earns `50`. A face cut in half earns about `12`. |
+
+- **Close-ups.** Above `75%` of the frame, face size points decrease linearly to `44.0` at `95%` and `42.5` at `100%`.
+- **Crop edges.** Up to `15%` of the face box height can extend past the top edge for hair and forehead. Only clipped area reduces retention.
+- **Other features.** Position, hair across the eyes, head pose and YuNet confidence carry no penalty.
+
+### Scoring and storage
+
+- `face_filter` usually scores the `mw1024` preview. For a match, Stage 2 rescores the normalized box at `/large` dimensions.
+- If the preview is skipped, unavailable or undecodable, Stage 2 runs YuNet on `/large`.
+- A long edge under `960` px or a non-flat monochrome frame gives `photo_score = 0.0`. Monochrome frames meet both thresholds of pixel standard deviation above `10.0` and mean HSV saturation below `20.0`.
+- Zero-score photos can still pass screening and sort behind scored photos.
+- Each uploaded photo keeps its score in `photos.photo_score`. Favorites use the same value with `favorite_min_score`.
+
+**Where it lives.**
+
+- [`photo_scorer.rs`](../../crates/w2g-media/src/photo_scorer.rs) — computes `photo_score`.
+- [`face_filter.rs`](../../crates/w2g-media/src/face_filter.rs) — enforces the resolution and monochrome gates and calls `compute_photo_score`.
+- [`metadata.rs`](../../crates/w2g-db/src/metadata.rs) — ranks album favorites by `photo_score`.
+
+## The cover list
+
+**Decision.** Store the chosen cover of every Google Photos album target in the `album_covers` table of `state.sqlite3`, and apply it explicitly.
+
+**Context.** A chosen cover has to be applied explicitly. The web interface offers "Use as album cover" only for a photo inside its album, and only for the web photo id of that photo.
+
+### Cover picks and remapping
+
+- `album_covers` is keyed by `(album_num, start_year)`: `i32::MIN` names the primary Google Photos album and any other value names the start year of a year shard. Each row records `uid`, `pid`, `media_key`, `dedup_key`, `picked_at`, `updated_at`, the applied cover/album ids and time, and `last_error`.
+- The media key is the upload identifier stored in the state database. While file names also identify photos, the media key resolves the database row directly.
+- Picking a cover writes the row atomically through `AlbumsStore::set_cover_pick`, which resolves the photo's target (primary or shard), removes a pick of the same photo at another target of the album, and clears the applied state.
+- Splitting or rebalancing an album remaps its rows onto the new shards in the same write transaction: stale picks are deleted, moved picks are relocated, and two picks landing on one target keep the newest.
+- Inserting a brand-new shard does not remap existing picks, because the photos physically remain in the primary Google Photos album until the split pass moves them. `check_consistency` may report the year mismatch until a rebalance, which is accepted.
+- `weibo2gphotos set-covers` reads the picks from `state.sqlite3` at run time and never writes a cover list back.
+
+### The two ids of a photo
+
+- The **media key** comes from upload for the mobile API and lives in `state.sqlite3`. The **web photo id** identifies photo URLs, library state, and album covers.
+- Both ids open the same photo in the web interface, and neither can be derived from the other, so a database media key never matches a library cover id.
+- The web endpoint to set an album cover requires the web photo id, so a cover run resolves every target photo to that id first.
+- A third identifier tracks the file bytes: the **deduplication key**, derived from the SHA-1 digest computed after final image processing. Both the library state and album items carry it to match a database row to a library item.
+
+### Applying a cover
+
+- `w2g_gphotos::collections::find_album_item` queries `PhotosGetCollection` with `GP_AUTH_DATA`, returning each photo's item id, thumbnail URL, and deduplication key across paginated responses (capped at 200 pages by `collections::DEFAULT_MAX_PAGES`), stopping once the target photo appears.
+- The target photo is matched by its `dedup_key` from `state.sqlite3`, avoiding guesses about capture time or display time zone.
+- The same response reports the album's current cover id (`arr[3][40]`), avoiding a separate library-state sync before checking.
+- `w2g_gphotos::collections::set_album_cover` applies the cover via `PhotosSetCollectionCover` (`[album_id, null, thumb_url, [[photo_id], dedup_key]]`).
+- When that endpoint returns an empty or busy failure (`RpcError::CoverNotAccepted`), the call retries with 15 s and 30 s cool-downs (three attempts total) before failing the album.
+- Because the backend takes a moment to persist a new cover, a cover-only first-page read polls `PhotosGetCollection` (2 attempts, 2 s apart) until the applied cover matches or retries run out.
+- Albums whose current cover already matches the target photo id are skipped without an update call.
+- A pick already marked applied for the target album (and carrying no `last_error`) is skipped with no RPC at all; `set-covers --force` or the Desktop **Force re-apply** toggle overrides the skip. Manual cover changes made inside Google Photos are invisible to this skip until a force run or a re-pick.
+- Any cover entry whose album has no matching uploaded photo in `state.sqlite3`, lacks `dedup_key`, or cannot be resolved via `PhotosGetCollection` counts as a failure so the exit code reflects unapplied entries. A pick without a usable `dedup_key` fails at plan time without scanning the album, because a database media key can never match an album item id.
+- Pending covers apply on up to 4 workers; outcomes are buffered and the CAS marker writes flush on the caller thread after the pool, so already-completed stamps survive a stop or auth abort. Scan and set-cover backoff honour the stop event between pages and retries; a sibling worker's auth/abort halt is observed between covers, not mid-RPC.
+- Per-album RPC errors are logged and skipped so remaining albums finish while failing the overall pass exit status.
+
+### Applied markers
+
+- A successful apply records `applied_cover_id`, `applied_album_id`, and `applied_at` on the pick row and clears `last_error`; a failure stores `last_error`.
+- Both outcomes are compare-and-set against the snapshot the run planned from. A row that changed or was remapped meanwhile is left alone and the target is reported as failed instead of stamping the new row.
+- An apply therefore re-fails safe on a stale row, and `check_consistency` reports the stale pick; no extra revalidation runs beyond that CAS.
+
+**Where it lives.**
+
+- [`collections.rs`](../../crates/w2g-gphotos/src/collections.rs) — `find_album_item`, `read_album_page`, and `set_album_cover` over `PhotosGetCollection` and `PhotosSetCollectionCover`.
+- [`set_covers.rs`](../../crates/w2g-sync/src/maint/set_covers.rs) and [`covers.rs`](../../crates/weibo2gphotos/src/cli/covers.rs) — headless cover-apply pass and CLI wrapper (`cmd_set_covers`).
+- [`album_covers.rs`](../../crates/w2g-db/src/album_covers.rs) and [`albums.rs`](../../crates/w2g-db/src/albums.rs) — own the `album_covers` table, target resolution, remapping, and the applied markers.
+
+## The cover review
+
+**Decision.** Choose a cover for each Google Photos album target from its highest-ranked photos in Desktop Studio (`Albums` -> `Cover Sheet`) and apply the pick from `state.sqlite3`.
+
+**Context.** The photo score measures face size and how much of the face survives the square crop. It cannot judge a pose, a blur, a background, or a sticker, so the owner picks the cover visually in Desktop Studio.
+
+### The roster and shortlist
+
+- `PickerState::albums_blocking(focus)` reads `state.sqlite3` read-only. It returns one `PickerAlbum` per Google Photos target of every configured album: the primary entry plus one per year shard.
+- `ReadOnlyDb::query_cover_targets` reads the configured targets and picks together. In the same snapshot it scans only the focused album's uploaded photos once, keeping a separate ranked shortlist for the primary album and each year shard. [The picker](../../crates/w2g-sync/src/maint/cover_picker.rs) sets the per-target limit.
+- The candidates of a target are its uploaded photos, ordered by highest photo score, then newest capture time, then `pid`. The main album shortlist leaves out photos archived into shards; each shard shortlist holds only its own year range.
+- A photo without a media key is left out, because a pick names its photo by that key.
+- `total` counts targets and `picked` counts targets with a cover row, so an album with a pick but no shortlist still leaves `Needs Cover` and counts in the progress meter.
+- Candidate tiles use square, center-cropped Sina CDN thumbnails keyed `cover:{pid}`. The [cover sheet](../../crates/weibo2gphotos/src/desktop/ui/albums_covers.rs) keeps each preview square as the window resizes and scrolls when needed. Studio reuses decoded and in-flight thumbnails across album changes. The bounded texture cache stays in memory and a manual refresh clears cover textures.
+
+### Cover Sheet page
+
+- [`cover_picker.rs`](../../crates/w2g-sync/src/maint/cover_picker.rs) exposes in-process helpers (`PickerState::albums_blocking`, `PickerState::pick_cover_blocking`) for the native `egui` Studio and the CLI.
+- A split album shows one chip per Google Photos album (`Main`, then each year range) above the grid.
+- Selecting a tile writes the pick to `state.sqlite3`; on success the sheet advances to the next unpicked chip of the group, then to the next unpicked album below the current one in the roster, and stops at the end. A failed pick stays put.
+- The Cover Sheet requests fresh cells when the workspace opens, the selection changes or the user refreshes. It skips superseded requests. Visible tiles take priority over a small batch of thumbnails for the next chip or album in the filtered roster. A failed speculative fetch can retry when the tile becomes visible.
+
+### Making a pick
+
+- The owner inspects candidate thumbnails in `Albums` -> `Cover Sheet` and clicks the chosen cover.
+- Any uploaded photo can be the cover from the `Photo Loupe` of `Photos` (**Set as cover**): the worker resolves `(uid, pid)` in `state.sqlite3`, routes the pick to the main album or the year shard holding the photo's `+07:00` year, and writes it through `PickerState::pick_cover_blocking`. It need not be in the shortlist; the loupe keeps the result on screen.
+- A successful loupe pick is one explicit photo action, so it also starts a `SetCovers` job scoped to the picked title and applies that album's cover to Google Photos immediately. A `Cover Sheet` pick only updates the database and waits for **Apply Covers**.
+- `weibo2gphotos photo set-cover --pid <PID> [--uid <UID>] [--dry-run] [--json]` is the CLI form of the same pick: it resolves the photo in `state.sqlite3` (the UID is required only when the PID exists under several accounts), prints the album title and media key, and writes the pick; `--dry-run` only resolves. Apply it with `set-covers --album <TITLE>`.
+- A pick returns the resolved title and updated roster without re-ranking the source album. Studio keeps cells for unchanged targets and requests the next album directly, without refreshing library-wide statistics on each pick.
+
+**Consequences.**
+
+- A cover review runs over listed albums after discovery and uploads settle.
+
+**Where it lives.**
+
+- [`cover_picker.rs`](../../crates/w2g-sync/src/maint/cover_picker.rs) — DB-backed roster and pick.
+- [`album_shards.rs`](../../crates/w2g-db/src/album_shards.rs) — resolves one uploaded photo to its cover album title (main album or year shard) and media key.
+- [`desktop/ui/albums.rs`](../../crates/weibo2gphotos/src/desktop/ui/albums.rs), [`desktop/ui/albums_covers.rs`](../../crates/weibo2gphotos/src/desktop/ui/albums_covers.rs), and [`desktop/ui/thumb_loader.rs`](../../crates/weibo2gphotos/src/desktop/ui/thumb_loader.rs) — render the native `egui` Desktop Studio `Albums` -> `Cover Sheet` view and fetch Sina CDN thumbnails.
+- [`queries/covers.rs`](../../crates/w2g-db/src/queries/covers.rs) — reads the roster and ranks photos for the picker and the individual queries in [`photos.rs`](../../crates/w2g-db/src/photos.rs).
+- [`library-ops`](../../.agents/skills/library-ops/SKILL.md) — covers the review and picker workflow.
+
+## Album sort order
+
+**Decision.** Set every album to newest-first once through the first-party `PhotosReorderCollection` RPC using `GP_AUTH_DATA`.
+
+**Context.** Google Photos creates albums in `"Recently added"` order by default. Because catch-up runs upload older posts later, albums must be explicitly ordered newest-first (`SortItemBy::TIMESTAMP`, descending) so recent photos stay at the top.
+
+**Rules.**
+
+- `attach_batch_to_album` (`uploader.rs`) automatically sends `PhotosReorderCollection` (`AlbumSortOrder::NewestFirst`) and marks `albums.sort_synced` via `AlbumStore::mark_sorted` (`AlbumsStore::mark_sorted` in `w2g-db`) whenever a new album is created or an album ID is first adopted or replaced. Any failure logs a warning and leaves `sort_synced` at `0` without failing the already-committed upload batch.
+- `weibo2gphotos set-sort-order` reads any remaining albums the database still marks as unsorted, sends `PhotosReorderCollection` (`[album_id, null, 4, null, null, null, null, [2, true]]`) with `GP_AUTH_DATA`, and records `albums.sort_synced` for every album updated.
+- A failed album keeps the marker at `0`, so the next `set-sort-order` pass tries it again. A named album (`--album`) is sorted whatever the marker says, so a lost order can be repaired without a new album.
+- Adopting a different remote album id resets the marker before reapplying `NewestFirst`, because the order of a replaced album is unknown.
+- Missing or expired `GP_AUTH_DATA` fails the standalone `set-sort-order` pass without touching the database.
+
+**Where it lives.**
+
+- [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) — applies `NewestFirst` once when creating or adopting an album (`attach_batch_to_album`).
+- [`set_sort_order.rs`](../../crates/w2g-sync/src/maint/set_sort_order.rs) and [`covers.rs`](../../crates/weibo2gphotos/src/cli/covers.rs) — headless sort-order pass and CLI wrapper (`cmd_set_sort_order`).
+- [`collections.rs`](../../crates/w2g-gphotos/src/collections.rs) — `set_album_sort_orders` via `PhotosReorderCollection`.
+- [`albums.rs`](../../crates/w2g-db/src/albums.rs) — owns the `sort_synced` marker.
+
+## Captions and favorites
+
+**Decision.** Set native Google Photos descriptions directly in the Stage 2 commit RPC (`COMMIT_UPLOAD` field `20`, sent for single and batch commits) for every fresh commit with a non-empty caption, and run fallback captions and favorites asynchronously after each batch commit. Only the `caption_applied` bookkeeping is gated by `force_upload` (`!check_remote_duplicates`).
+
+**Context.** The crawler knows more about a photo than its pixels. The post text, the device, and the timestamp are indexed in `posts`, but without a caption an album photo is searchable by nothing but its file name.
+
+### Addressing an item and the caption
+
+- Google Photos addresses single items by dedup key rather than media key. `dedup::sha1_bytes_to_dedup_key` derives it as the unpadded URL-safe Base64 encoding of the raw 20-byte SHA-1 digest.
+- Screening computes `CandidateResult.sha1` after EXIF normalization and Live Photo muxing. `UploadItem.hash_value` carries this digest; a byte-identical replacement recomputes it after mutation. `UploadItem::dedup_key` supplies the same key for the upload checkpoint and the final photo record.
+- `caption_format::build_caption` puts post text first, followed by a footer containing only populated post fields, source device, timestamp, and `https://weibo.com/{uid}/{bid}`.
+- Post text is truncated before appending the footer so long posts never drop the link. `build_captions_by_post` populates `""` only for posts with neither text nor footer fields, but the pending queue filters empty captions to `None`; they remain caption-pending until metadata preparation marks empty captions applied without an RPC.
+
+### Applying the metadata
+
+- Stage 2 `encode_batch_commit_upload_request` ([`rpc/protocol.rs`](../../crates/w2g-gphotos/src/rpc/protocol.rs)) encodes every non-empty `CommitItem.caption` as field `20` across normal uploads and `replace_identical_items` re-uploads, unconditionally.
+- When `Candidate.caption` is populated (`Some(...)`) and `force_upload` is enabled (`!check_remote_duplicates`), `commit_batch` records `photos.caption_status = 'applied'` and sets `caption_applied = true` on `MetadataEntry`, skipping `get_post_metadata`, `set_caption`, and `count_pending_captions` completely.
+- When `check_remote_duplicates` is enabled (`force_upload = false`) or `Candidate.caption` is `None` (`caption_applied = false`), `PostBatchWorker` (`w2g-metadata`) or inline `apply_metadata_entries` falls back to `set_caption` RPCs alongside qualifying favorites (`favorite_min_score`).
+- `sync_run::run_sync` runs startup metadata repair (`sync_missing_metadata` with deferred backlog), performing bounded `backfill_dedup_keys` repair synchronously and handing pending captions and favorites (`StartupMetadataBacklog`) to `PostBatchWorker` to drain in `STARTUP_CAPTION_SLICE` slices between live batches (slice size: [Post-batch background work](./uploading-and-albums.md#post-batch-background-work)).
+
+### Durability, repair, and favorites
+
+- Caption RPCs use concurrent single-item `Client::set_caption` calls (`SET_CAPTION_URL`, serialized with active commits via `PriorityGate` in [`rpc/gate.rs`](../../crates/w2g-gphotos/src/rpc/gate.rs)) across up to `CAPTION_WORKERS` (`6`) workers in `CAPTION_SYNC_CHUNK` (`100`) chunks.
+- Each call follows `RETRY_MUTATION`, where HTTP 400, 401, and 403 are fatal (`is_fatal_google_error`). An auth expiry failure sets a chunk-local abort flag, cancels queued work, settles in-flight sibling calls, flushes completed database outcomes, and returns immediately, while transient exhaustion marks only that photo failed for retry on the next run.
+- Caption chunks in both live batch `apply_metadata_task` and `sync_missing_captions` flush `photos.caption_status` and `photos.caption_attempts` in one `state.sqlite3` write transaction per chunk via `mark_captions_applied` and `mark_captions_failed` while keeping caption text sourced from `posts`. Failed captions stay eligible for retry.
+- `metadata.rs` defines caption eligibility uniformly: `uploaded`, non-null `dedup_key`, and `caption_status` other than `applied`.
+- `apply_favorites` honors per-album `favorite_best_photos` and `favorite_min_score` overrides.
+- `backfill_dedup_keys` reads library state via initial-sync cursor pagination. When no metadata work is pending, the check finishes locally without any API calls.
+- Photos reaching `favorite_min_score` are only marked favorite, never unmarked, with `photos.is_favorite` recording completion. Batch paths (`PostBatchWorker` and `apply_metadata_entries`) and `apply_favorites` bundle qualifying photos into `Client::set_favorites` RPCs, chunked by `FAVORITE_BATCH_SIZE` and then re-chunked by `ALBUM_BATCH_SIZE` inside the client (both `500` today, so the effective RPC size is the smaller cap; see [Where limits and pacing are set](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set)).
+- Before sending `set_favorites`, `favorite_photos` filters queued `(uid, pid)` pairs through `MetadataStore::filter_favoritable_photos` (`status == Uploaded && !is_favorite`) so photos concurrently trashed by `search-and-trash` or displaced by pHash dedup do not trigger HTTP 400 batch rejections. When an in-flight race still returns HTTP 400, `favorite_photos` re-filters and retries the clean batch once before falling back to single-item calls, suppressing warnings for photos already retired in `state.sqlite3`.
+- Secondary `state.sqlite3` indexes in `w2g-db` serve the favorite, caption, and missing-dedup-key passes so startup repair avoids scanning every uploaded photo row.
+
+**Tuning.**
+
+| Key | Default | Effect |
+| :--- | :--- | :--- |
+| `[favorites].best_photos` (`AlbumOverrides.favorite_best_photos`) | `true` | Marks qualifying high-scoring photos as favorite during `sync` (overridable per album in `state.sqlite3`). |
+| `[favorites].min_score` (`AlbumOverrides.favorite_min_score`) | `75.0` | Minimum `photo_score` required to favorite a photo (overridable per album in `state.sqlite3`). |
+
+**Where it lives.**
+
+- [`sync_run.rs`](../../crates/w2g-sync/src/sync_run.rs) — runs startup `sync_missing_metadata` and passes `StartupMetadataBacklog` to `PostBatchWorker`.
+- [`commit/metadata.rs`](../../crates/w2g-sync/src/commit/metadata.rs) and [`caption_format.rs`](../../crates/w2g-sync/src/commit/caption_format.rs) — builds caption text and batch metadata payloads (`MetadataEntry`, skipping DB post lookups and `report_missing_captions` checks when all captions are Stage-2-applied) plus the inline path.
+- [`tasks.rs`](../../crates/w2g-gphotos/src/metadata/tasks.rs) — filters `caption_applied` entries and executes bundled batch caption/favorite tasks.
+- [`captions.rs`](../../crates/w2g-gphotos/src/metadata/captions.rs) — applies captions concurrently and backfills dedup keys.
+- [`favorites.rs`](../../crates/w2g-gphotos/src/metadata/favorites.rs) — applies favorites.
+- [`metadata.rs`](../../crates/w2g-db/src/metadata.rs) — owns caption and favorite queries and state updates.

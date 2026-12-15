@@ -1,0 +1,1139 @@
+//! Background sync job orchestration, state slots, and tray snapshots for Desktop Studio.
+
+use std::collections::{BTreeMap, HashSet};
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crate::desktop::types::{
+    ActiveJobDto, BackendError, JobKind, JobPhase, JobProgressDto, LastJobOutcomeDto,
+    LiveWatchState, LiveWatchStatusDto,
+};
+use chrono::Local;
+use w2g_core::config::Settings;
+use w2g_core::logging::{LogFieldValue, log_warn};
+use w2g_core::shutdown::GracefulShutdown;
+use w2g_db::DbError;
+use w2g_sync::SyncError;
+use w2g_sync::discovery::watch::WatchCommitOutcome;
+use w2g_sync::maint::MaintError;
+use w2g_sync::ports::FaceAnalyzer;
+use w2g_sync::progress::counters::{BatchProgress, RunActivity};
+use w2g_sync::sync_run::ActiveSyncBridge;
+use w2g_weibo::cdn::MediaFetchError;
+
+use crate::desktop::auth_probe::AuthProbe;
+use crate::desktop::config_service::ConfigService;
+use crate::desktop::jobs_maintenance::JobFinishGuard;
+use crate::desktop::jobs_sync::sync_progress_from_trackers;
+use crate::desktop::scheduler::{ActiveSlots, LaneOccupancy};
+use crate::platform::cpu::lower_current_thread_priority;
+use crate::platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path};
+use crate::platform::startup::{is_run_at_login_enabled, set_run_at_login_with_home};
+
+const FORCE_STOP_ESCALATION_TIMEOUT: Duration = Duration::from_secs(20);
+const FORCE_STOP_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// Inclusive failure count before a watch attempt. Full syncs have no such limit.
+pub(super) const WATCH_MAX_PENDING_ATTEMPTS: i32 = 3;
+
+/// Join a draining worker up to a shared deadline, detaching it if still stuck.
+fn join_worker_bounded(handle: JoinHandle<()>, deadline: Instant, kind: &str) {
+    while !handle.is_finished() && Instant::now() < deadline {
+        thread::sleep(SHUTDOWN_POLL_INTERVAL);
+    }
+    if handle.is_finished() {
+        let _ = handle.join();
+    } else {
+        log_warn(
+            "desktop.jobs",
+            Some("shutdown_worker_detached"),
+            &[("kind", LogFieldValue::from(kind))],
+            &format!("{kind} worker did not stop within 5s after force stop; detaching it."),
+        );
+        drop(handle);
+    }
+}
+
+/// Outcome of a synchronous watch-commit attempt before reserving a Desktop sync job slot.
+pub(crate) enum WatchSyncStart {
+    Started(WatchCommitOutcome),
+    NoNewPhotos(WatchCommitOutcome),
+}
+
+/// High-level visual state reported to the tray icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayVisualState {
+    Idle,
+    Watching,
+    Running,
+    Stopping,
+    Error,
+}
+
+/// Snapshot consumed by the tray menu and icon updater.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayStatusSnapshot {
+    pub visual: TrayVisualState,
+    pub sync_active: bool,
+    pub any_job_active: bool,
+    pub gphotos_busy: bool,
+    pub stop_requested: bool,
+    pub run_at_login: bool,
+    pub live_watch_enabled: bool,
+}
+
+/// Typed errors produced by Desktop Studio background jobs and startup toggling.
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopJobError {
+    #[error("{0}")]
+    Settings(String),
+    #[error("{0}")]
+    Message(String),
+    #[error("Database error: {0}")]
+    Db(#[from] DbError),
+    #[error("Database not found at {}", .0.display())]
+    DbNotFound(PathBuf),
+    #[error("{0}")]
+    Sync(#[from] SyncError),
+    #[error("{0}")]
+    Maint(#[from] MaintError),
+    #[error("Media error: {0}")]
+    Media(#[from] MediaFetchError),
+    #[error("{0}")]
+    MissingArg(&'static str),
+    #[error("Some album covers failed or were unresolved")]
+    SetCoversFailed,
+    #[error("Some album sort order updates failed")]
+    SetSortOrderFailed,
+    #[error("{0}")]
+    DbIntegrityFailed(String),
+    #[error("Failed to spawn {kind} thread: {source}")]
+    ThreadSpawn {
+        kind: &'static str,
+        #[source]
+        source: io::Error,
+    },
+    #[error("current_exe failed: {0}")]
+    CurrentExe(#[source] io::Error),
+    #[error("Failed to update startup setting: {0}")]
+    StartupUpdate(#[source] io::Error),
+}
+
+pub(crate) struct JobAppStateSnapshot {
+    pub(crate) active_job: Option<ActiveJobDto>,
+    pub(crate) maintenance_job: Option<ActiveJobDto>,
+    pub(crate) last_outcome: Option<LastJobOutcomeDto>,
+    pub(crate) holds_process_lock: bool,
+    pub(crate) run_at_login: bool,
+}
+
+pub(super) struct SpawnReservation {
+    runner: Option<Arc<JobRunner>>,
+}
+
+impl SpawnReservation {
+    fn new(runner: Arc<JobRunner>) -> Self {
+        Self {
+            runner: Some(runner),
+        }
+    }
+
+    fn finish(mut self) {
+        if let Some(runner) = self.runner.take() {
+            let mut state = w2g_core::lock_mutex(&runner.state);
+            state.spawning_jobs = state.spawning_jobs.saturating_sub(1);
+            if state.spawning_jobs == 0 {
+                runner.spawn_cv.notify_all();
+            }
+        }
+    }
+}
+
+impl Drop for SpawnReservation {
+    fn drop(&mut self) {
+        if let Some(runner) = self.runner.take()
+            && let Ok(mut state) = runner.state.lock()
+        {
+            state.spawning_jobs = state.spawning_jobs.saturating_sub(1);
+            if state.spawning_jobs == 0 {
+                runner.spawn_cv.notify_all();
+            }
+        }
+    }
+}
+
+pub(super) struct ReservedJobSlot {
+    pub(super) id: u64,
+    pub(super) started_at: String,
+    pub(super) shutdown: Arc<GracefulShutdown>,
+    pub(super) progress: Arc<Mutex<JobProgressDto>>,
+    pub(super) spawn_guard: SpawnReservation,
+}
+
+pub(super) enum JobSlotTarget {
+    Sync {
+        batch_progress: BatchProgress,
+        activity: RunActivity,
+    },
+    Maint {
+        lane: MaintLane,
+        kind: JobKind,
+    },
+}
+
+pub(super) struct SpawnJobMeta {
+    pub(super) thread_name: &'static str,
+    pub(super) err_kind: &'static str,
+    pub(super) job_id: u64,
+    pub(super) job_kind: JobKind,
+    pub(super) started_at: String,
+    pub(super) spawn_guard: SpawnReservation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum MaintLane {
+    ExclusiveDb,
+    GphotosSearch,
+    ArchiveTrash,
+    RestoreTrash,
+    SetCovers,
+    SetSortOrder,
+    SearchDryRun,
+    ResetDiscovery,
+    CheckDb,
+}
+
+pub(super) struct ActiveJobState {
+    pub(super) id: u64,
+    pub(super) kind: JobKind,
+    pub(super) started_at: String,
+    pub(super) stop_requested: bool,
+    pub(super) dry_run: bool,
+    pub(super) shutdown: Arc<GracefulShutdown>,
+    pub(super) progress: Arc<Mutex<JobProgressDto>>,
+    pub(super) batch_progress: Option<BatchProgress>,
+    pub(super) activity: Option<RunActivity>,
+}
+
+impl ActiveJobState {
+    fn to_dto(&self) -> ActiveJobDto {
+        let mut progress = w2g_core::lock_mutex(&self.progress).clone();
+        if self.kind == JobKind::Sync {
+            sync_progress_from_trackers(
+                &mut progress,
+                self.batch_progress.as_ref(),
+                self.activity.as_ref(),
+                self.stop_requested,
+            );
+        }
+        ActiveJobDto {
+            id: self.id,
+            kind: self.kind,
+            started_at: self.started_at.clone(),
+            stop_requested: self.stop_requested,
+            dry_run: self.dry_run,
+            progress,
+        }
+    }
+}
+
+pub(super) struct JobState {
+    pub(super) sync_job: Option<ActiveJobState>,
+    pub(super) maint_jobs: BTreeMap<MaintLane, ActiveJobState>,
+    pub(super) last_outcome: Option<LastJobOutcomeDto>,
+    pub(super) next_job_id: u64,
+    pub(super) spawning_jobs: usize,
+    pub(super) shutting_down: bool,
+    pub(super) run_at_login: bool,
+}
+
+/// One shared detector per model path; face thresholds travel per analysis as a policy.
+pub(super) struct CachedFaceFilter {
+    pub(super) model_path: PathBuf,
+    pub(super) filter: Arc<dyn FaceAnalyzer>,
+}
+
+impl CachedFaceFilter {
+    pub(super) fn matches(&self, settings: &Settings) -> bool {
+        self.model_path == settings.yunet_model_path
+    }
+}
+
+/// Manages independent sync and resource-scoped maintenance job lanes for Desktop Studio.
+pub(crate) struct JobRunner {
+    pub(super) app_home: PathBuf,
+    pub(super) db_path: PathBuf,
+    pub(super) config: Arc<ConfigService>,
+    pub(super) auth: Arc<AuthProbe>,
+    pub(super) notify_ui: Arc<dyn Fn() + Send + Sync>,
+    pub(super) notify_progress: Arc<dyn Fn() + Send + Sync>,
+    pub(super) state: Mutex<JobState>,
+    spawn_cv: Condvar,
+    pub(super) sync_workers: Mutex<Vec<JoinHandle<()>>>,
+    pub(super) maint_workers: Mutex<Vec<JoinHandle<()>>>,
+    pub(super) active_sync_bridge: Mutex<Option<ActiveSyncBridge>>,
+    pub(super) cached_face_filter: Mutex<Option<CachedFaceFilter>>,
+    pub(super) watch_fresh_posts: Mutex<HashSet<(String, String)>>,
+}
+
+impl JobRunner {
+    pub(crate) fn new(
+        app_home: PathBuf,
+        db_path: PathBuf,
+        config: Arc<ConfigService>,
+        auth: Arc<AuthProbe>,
+        notify_ui: Arc<dyn Fn() + Send + Sync>,
+        notify_progress: Arc<dyn Fn() + Send + Sync>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            app_home,
+            db_path,
+            config,
+            auth,
+            notify_ui,
+            notify_progress,
+            state: Mutex::new(JobState {
+                sync_job: None,
+                maint_jobs: BTreeMap::new(),
+                last_outcome: None,
+                next_job_id: 1,
+                spawning_jobs: 0,
+                shutting_down: false,
+                run_at_login: is_run_at_login_enabled(),
+            }),
+            spawn_cv: Condvar::new(),
+            sync_workers: Mutex::new(Vec::new()),
+            maint_workers: Mutex::new(Vec::new()),
+            active_sync_bridge: Mutex::new(None),
+            cached_face_filter: Mutex::new(None),
+            watch_fresh_posts: Mutex::new(HashSet::new()),
+        })
+    }
+
+    pub(crate) fn snapshot_for_app_state(&self) -> JobAppStateSnapshot {
+        let state = w2g_core::lock_mutex(&self.state);
+        let run_at_login = state.run_at_login;
+        let sync_dto = state.sync_job.as_ref().map(ActiveJobState::to_dto);
+        let maintenance_job = state
+            .maint_jobs
+            .values()
+            .max_by_key(|j| j.id)
+            .map(ActiveJobState::to_dto);
+        let active_job = sync_dto.or_else(|| maintenance_job.clone());
+        let last_outcome = state.last_outcome.clone();
+        let holds_process_lock =
+            state.sync_job.is_some() || state.maint_jobs.contains_key(&MaintLane::ExclusiveDb);
+        drop(state);
+        JobAppStateSnapshot {
+            active_job,
+            maintenance_job,
+            last_outcome,
+            holds_process_lock,
+            run_at_login,
+        }
+    }
+
+    pub(crate) fn scheduler_slots(&self) -> ActiveSlots {
+        let state = w2g_core::lock_mutex(&self.state);
+        let sync_active = state.sync_job.is_some();
+        let in_app_sync_blocked = state.maint_jobs.contains_key(&MaintLane::ExclusiveDb);
+        let trash_running = state
+            .maint_jobs
+            .get(&MaintLane::GphotosSearch)
+            .is_some_and(|j| j.kind == JobKind::SearchAndTrash);
+        let in_app_gphotos_busy = state.maint_jobs.contains_key(&MaintLane::GphotosSearch);
+        drop(state);
+
+        let sync = if sync_active {
+            LaneOccupancy::RunningSame
+        } else if in_app_sync_blocked || ProcessLock::new(self.config.lock_path_default()).probe() {
+            LaneOccupancy::BlockedOther
+        } else {
+            LaneOccupancy::Idle
+        };
+
+        let trash = if trash_running {
+            LaneOccupancy::RunningSame
+        } else if in_app_gphotos_busy
+            || ProcessLock::for_resource(
+                resolve_gphotos_maint_lock_path(&self.app_home),
+                GPHOTOS_MAINT_RESOURCE,
+            )
+            .probe()
+        {
+            LaneOccupancy::BlockedOther
+        } else {
+            LaneOccupancy::Idle
+        };
+
+        ActiveSlots { sync, trash }
+    }
+
+    pub(crate) fn is_sync_active(&self) -> bool {
+        w2g_core::lock_mutex(&self.state).sync_job.is_some()
+    }
+
+    pub(crate) fn tray_snapshot(&self, watch_status: &LiveWatchStatusDto) -> TrayStatusSnapshot {
+        let state = w2g_core::lock_mutex(&self.state);
+        let sync_active = state.sync_job.is_some();
+        let any_job_active = sync_active || !state.maint_jobs.is_empty();
+        let gphotos_busy = state.maint_jobs.contains_key(&MaintLane::GphotosSearch);
+        let stop_requested = state
+            .sync_job
+            .as_ref()
+            .or_else(|| state.maint_jobs.values().max_by_key(|j| j.id))
+            .is_some_and(|j| j.stop_requested);
+        let visual = if any_job_active {
+            if stop_requested {
+                TrayVisualState::Stopping
+            } else {
+                TrayVisualState::Running
+            }
+        } else if watch_status.state == LiveWatchState::AuthExpired
+            || state.last_outcome.as_ref().is_some_and(|o| !o.ok)
+        {
+            TrayVisualState::Error
+        } else if watch_status.enabled
+            && matches!(
+                watch_status.state,
+                LiveWatchState::Watching
+                    | LiveWatchState::Polling
+                    | LiveWatchState::Syncing
+                    | LiveWatchState::Backoff
+            )
+        {
+            TrayVisualState::Watching
+        } else {
+            TrayVisualState::Idle
+        };
+        let run_at_login = state.run_at_login;
+        drop(state);
+        TrayStatusSnapshot {
+            visual,
+            sync_active,
+            any_job_active,
+            gphotos_busy,
+            stop_requested,
+            run_at_login,
+            live_watch_enabled: watch_status.enabled,
+        }
+    }
+
+    pub(crate) fn set_run_at_login_flag(&self, enabled: bool) {
+        w2g_core::lock_mutex(&self.state).run_at_login = enabled;
+    }
+
+    pub(crate) fn toggle_run_at_login(&self) -> Result<bool, DesktopJobError> {
+        let next = !w2g_core::lock_mutex(&self.state).run_at_login;
+        let exe = std::env::current_exe().map_err(DesktopJobError::CurrentExe)?;
+        set_run_at_login_with_home(next, &exe, &self.app_home)
+            .map_err(DesktopJobError::StartupUpdate)?;
+        self.set_run_at_login_flag(next);
+        (self.notify_ui)();
+        Ok(next)
+    }
+
+    pub(crate) fn begin_shutdown(&self) {
+        let mut state = w2g_core::lock_mutex(&self.state);
+        state.shutting_down = true;
+        if let Some(ref mut job) = state.sync_job {
+            job.stop_requested = true;
+            job.shutdown.request_stop("Desktop Studio exit");
+        }
+        for job in state.maint_jobs.values_mut() {
+            job.stop_requested = true;
+            job.shutdown.request_stop("Desktop Studio exit");
+        }
+        drop(state);
+        (self.notify_ui)();
+    }
+
+    pub(crate) fn drain_worker_blocking(&self) {
+        let state = w2g_core::lock_mutex(&self.state);
+        drop(w2g_core::wait_condvar_while(&self.spawn_cv, state, |s| {
+            s.spawning_jobs > 0
+        }));
+        let sync_handles = std::mem::take(&mut *w2g_core::lock_mutex(&self.sync_workers));
+        let maint_handles = std::mem::take(&mut *w2g_core::lock_mutex(&self.maint_workers));
+        if sync_handles.is_empty() && maint_handles.is_empty() {
+            return;
+        }
+        let all_finished = || {
+            sync_handles.iter().all(JoinHandle::is_finished)
+                && maint_handles.iter().all(JoinHandle::is_finished)
+        };
+        let deadline = Instant::now() + FORCE_STOP_ESCALATION_TIMEOUT;
+        while !all_finished() && Instant::now() < deadline {
+            thread::sleep(SHUTDOWN_POLL_INTERVAL);
+        }
+        if !all_finished() {
+            log_warn(
+                "desktop.jobs",
+                Some("shutdown_escalated"),
+                &[],
+                "Active job did not drain within 20s; escalating to force stop.",
+            );
+            let state = w2g_core::lock_mutex(&self.state);
+            if let Some(ref job) = state.sync_job {
+                job.shutdown
+                    .request_force_stop("Desktop Studio exit timeout");
+            }
+            for job in state.maint_jobs.values() {
+                job.shutdown
+                    .request_force_stop("Desktop Studio exit timeout");
+            }
+        }
+        let join_deadline = Instant::now() + FORCE_STOP_JOIN_TIMEOUT;
+        for handle in sync_handles {
+            join_worker_bounded(handle, join_deadline, "sync");
+        }
+        for handle in maint_handles {
+            join_worker_bounded(handle, join_deadline, "maintenance");
+        }
+    }
+
+    pub(super) fn reap_finished_workers(&self) {
+        let finished_sync: Vec<_> = {
+            let mut sync_guard = w2g_core::lock_mutex(&self.sync_workers);
+            sync_guard.extract_if(.., |h| h.is_finished()).collect()
+        };
+        for handle in finished_sync {
+            let _ = handle.join();
+        }
+
+        let finished: Vec<_> = {
+            let mut maint_guard = w2g_core::lock_mutex(&self.maint_workers);
+            maint_guard.extract_if(.., |h| h.is_finished()).collect()
+        };
+        for handle in finished {
+            let _ = handle.join();
+        }
+    }
+
+    pub(super) fn reserve_slot(
+        self: &Arc<Self>,
+        target: JobSlotTarget,
+        dry_run: bool,
+    ) -> Result<ReservedJobSlot, BackendError> {
+        self.reap_finished_workers();
+        let mut state = w2g_core::lock_mutex(&self.state);
+        if state.shutting_down {
+            return Err(BackendError::unavailable("Application is shutting down."));
+        }
+        let (kind, initial_message, sync_trackers, maint_lane) = match target {
+            JobSlotTarget::Sync {
+                batch_progress,
+                activity,
+            } => {
+                if state.sync_job.is_some() {
+                    return Err(BackendError::conflict("Sync is already running."));
+                }
+                (
+                    JobKind::Sync,
+                    "Initializing discovery and upload pipeline...".to_owned(),
+                    Some((batch_progress, activity)),
+                    None,
+                )
+            }
+            JobSlotTarget::Maint { lane, kind } => {
+                if let Some(active) = state.maint_jobs.get(&lane) {
+                    return Err(BackendError::conflict(format!(
+                        "Another job ({}) is already using this resource.",
+                        active.kind.display_label()
+                    )));
+                }
+                (
+                    kind,
+                    format!("Running {}...", kind.display_label()),
+                    None,
+                    Some(lane),
+                )
+            }
+        };
+        let id = state.next_job_id;
+        state.next_job_id += 1;
+        let started_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let shutdown = Arc::new(GracefulShutdown::new());
+        let progress = Arc::new(Mutex::new(JobProgressDto {
+            phase: JobPhase::Starting,
+            message: initial_message,
+            ..Default::default()
+        }));
+        let (batch_progress, activity) =
+            sync_trackers.map_or((None, None), |(b, a)| (Some(b), Some(a)));
+        let active_job = ActiveJobState {
+            id,
+            kind,
+            started_at: started_at.clone(),
+            stop_requested: false,
+            dry_run,
+            shutdown: Arc::clone(&shutdown),
+            progress: Arc::clone(&progress),
+            batch_progress,
+            activity,
+        };
+        if let Some(lane) = maint_lane {
+            state.maint_jobs.insert(lane, active_job);
+        } else {
+            state.sync_job = Some(active_job);
+        }
+        state.spawning_jobs += 1;
+        drop(state);
+        (self.notify_ui)();
+        Ok(ReservedJobSlot {
+            id,
+            started_at,
+            shutdown,
+            progress,
+            spawn_guard: SpawnReservation::new(Arc::clone(self)),
+        })
+    }
+
+    pub(super) fn spawn_job(
+        self: &Arc<Self>,
+        meta: SpawnJobMeta,
+        lock: Option<ProcessLock>,
+        work: impl FnOnce(&Self) -> Result<String, DesktopJobError> + Send + 'static,
+    ) -> Result<(), BackendError> {
+        let SpawnJobMeta {
+            thread_name,
+            err_kind,
+            job_id,
+            job_kind,
+            started_at,
+            spawn_guard,
+        } = meta;
+        let runner = Arc::clone(self);
+        let handle = match thread::Builder::new()
+            .name(thread_name.to_owned())
+            .spawn(move || {
+                lower_current_thread_priority();
+                let mut finish_guard = JobFinishGuard {
+                    runner: Arc::clone(&runner),
+                    job_id,
+                    job_kind,
+                    started_at,
+                    lock,
+                    result: None,
+                };
+                finish_guard.result = Some(work(&runner));
+            }) {
+            Ok(handle) => handle,
+            Err(source) => {
+                let spawn_err = DesktopJobError::ThreadSpawn {
+                    kind: err_kind,
+                    source,
+                };
+                let msg = spawn_err.to_string();
+                spawn_guard.finish();
+                self.finish_job_slot(
+                    job_id,
+                    job_kind,
+                    Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                    Err(spawn_err),
+                );
+                return Err(BackendError::internal(msg));
+            }
+        };
+
+        if job_kind == JobKind::Sync {
+            w2g_core::lock_mutex(&self.sync_workers).push(handle);
+        } else {
+            w2g_core::lock_mutex(&self.maint_workers).push(handle);
+        }
+        spawn_guard.finish();
+        Ok(())
+    }
+
+    pub(super) fn finish_job_slot(
+        &self,
+        id: u64,
+        kind: JobKind,
+        started_at: String,
+        res: Result<String, DesktopJobError>,
+    ) {
+        let finished_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let outcome = match res {
+            Ok(summary) => LastJobOutcomeDto {
+                id,
+                kind,
+                ok: true,
+                started_at,
+                finished_at,
+                summary,
+                error: None,
+            },
+            Err(err) => {
+                let err_msg = err.to_string();
+                LastJobOutcomeDto {
+                    id,
+                    kind,
+                    ok: false,
+                    started_at,
+                    finished_at,
+                    summary: err_msg.clone(),
+                    error: Some(err_msg),
+                }
+            }
+        };
+        if kind == JobKind::Sync || !outcome.ok {
+            self.auth.invalidate();
+        }
+        if let Ok(mut state) = self.state.lock() {
+            if state.sync_job.as_ref().is_some_and(|j| j.id == id) {
+                state.sync_job = None;
+            }
+            state.maint_jobs.retain(|_, j| j.id != id);
+            state.last_outcome = Some(outcome);
+        }
+        (self.notify_ui)();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::desktop::types::{AlbumUpsertReq, BackendErrorKind, SyncStartReq};
+    use crate::platform::lock::acquire_config_lock;
+    use chrono::DateTime;
+    use tempfile::TempDir;
+    use w2g_core::models::PostStatus;
+    use w2g_db::SyncDatabase;
+    use w2g_sync::discovery::watch::HydratedWatchPost;
+    use w2g_sync::discovery::{pending_from_post, post_record_from_post};
+    use w2g_weibo::models::Post;
+
+    fn sample_watch_post(uid: &str, post_id: &str, pid: &str) -> HydratedWatchPost {
+        let post = Post {
+            id: post_id.to_owned(),
+            user_id: uid.to_owned(),
+            created_at: Some(DateTime::parse_from_rfc3339("2026-12-02T18:30:00+08:00").unwrap()),
+            is_original: true,
+            pic_urls: vec![format!("https://wx1.sinaimg.cn/large/{pid}.jpg")],
+            ..Post::default()
+        };
+        HydratedWatchPost {
+            uid: uid.to_owned(),
+            post_id: post_id.to_owned(),
+            record: post_record_from_post(&post, PostStatus::Pending),
+            photos: pending_from_post(&post),
+        }
+    }
+
+    #[test]
+    fn watch_commit_scopes_albums_and_keeps_unattempted_work_until_drained() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let mut settings = Settings::with_defaults(
+            vec![
+                ("Album A".to_owned(), vec!["u_a".to_owned()]),
+                ("Album B".to_owned(), vec!["u_b".to_owned()]),
+            ],
+            runner.db_path.clone(),
+        );
+        let mut scoped = settings.clone();
+        let post = sample_watch_post("u_a", "500100", "pid_new_1");
+        let (db, commit, attempts) = runner
+            .prepare_watch_sync_commit(&mut scoped, &[post], None)
+            .unwrap();
+        assert_eq!(commit.photos_inserted, 1);
+        assert_eq!(
+            commit.fresh_posts,
+            [("u_a".to_owned(), "500100".to_owned())]
+        );
+        assert_eq!(scoped.albums, settings.albums[..1]);
+        assert_eq!(
+            attempts["u_a"].for_post("500100"),
+            0..=WATCH_MAX_PENDING_ATTEMPTS
+        );
+        assert_eq!(
+            attempts["u_a"].for_post("other"),
+            1..=WATCH_MAX_PENDING_ATTEMPTS
+        );
+        assert!(db.discovery.get_feed_watermark().unwrap().is_none());
+
+        // A failed worker start leaves the fresh photo available on an idle check.
+        let (_, idle, pending) = runner
+            .prepare_watch_sync_commit(&mut settings, &[], None)
+            .unwrap();
+        assert_eq!(idle.photos_inserted, 0);
+        assert_eq!(pending, attempts);
+
+        // Neither known PIDs nor unconfigured UIDs start new work on their own.
+        let restarted = make_test_runner(dir.path());
+        let duplicate = sample_watch_post("u_a", "500101", "pid_new_1");
+        let unowned = sample_watch_post("u_unconfigured", "500102", "pid_ghost_1");
+        let (db, commit, attempts) = restarted
+            .prepare_watch_sync_commit(
+                &mut scoped,
+                &[duplicate, unowned],
+                Some((110_001_234_567_890, 500_101, 1_796_207_400)),
+            )
+            .unwrap();
+        assert_eq!(commit.photos_inserted, 0);
+        assert!(attempts.is_empty());
+        assert_eq!(scoped.albums, []);
+        assert_eq!(
+            db.discovery.get_feed_watermark().unwrap().unwrap().post_id,
+            500_101
+        );
+    }
+
+    #[test]
+    fn watch_retries_survive_restart_join_new_posts_and_stop_at_the_limit() {
+        use w2g_db::PhotoFailureParams;
+
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let settings = Settings::with_defaults(
+            vec![
+                ("Album A".to_owned(), vec!["u_retry".to_owned()]),
+                ("Album B".to_owned(), vec!["u_fresh".to_owned()]),
+                ("Album C".to_owned(), vec!["u_other".to_owned()]),
+            ],
+            runner.db_path.clone(),
+        );
+        let post = sample_watch_post("u_retry", "500100", "pid_retry");
+        let (db, _, _) = runner
+            .prepare_watch_sync_commit(&mut settings.clone(), &[post], None)
+            .unwrap();
+        let failure = PhotoFailureParams {
+            uid: "u_retry",
+            pid: "pid_retry",
+            post_id: "500100",
+            pic_idx: 1,
+            total_pics: 1,
+            ext: ".jpg",
+            taken_at: None,
+            taken_ts: None,
+            error: "transient 503",
+            live_video_url: None,
+        };
+        db.photos.record_photo_failure(&failure).unwrap();
+        let before = runner
+            .watch_pending_attempts(&db.read_view(), |_| true)
+            .unwrap();
+        assert_eq!(
+            before["u_retry"].for_post("500100"),
+            1..=WATCH_MAX_PENDING_ATTEMPTS
+        );
+        assert!(w2g_core::lock_mutex(&runner.watch_fresh_posts).is_empty());
+        drop(db);
+        drop(runner);
+
+        let restarted = make_test_runner(dir.path());
+        let mut scoped = settings.clone();
+        let (db, _, idle) = restarted
+            .prepare_watch_sync_commit(&mut scoped, &[], None)
+            .unwrap();
+        assert_eq!(idle, before);
+        assert_eq!(scoped.albums, settings.albums[..1]);
+        assert!(
+            restarted
+                .watch_pending_attempts(&db.read_view(), |_| false)
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut scoped = settings.clone();
+        let new = sample_watch_post("u_fresh", "500101", "pid_new");
+        let (_, commit, mixed) = restarted
+            .prepare_watch_sync_commit(&mut scoped, &[new], None)
+            .unwrap();
+        assert_eq!(commit.photos_inserted, 1);
+        assert_eq!(scoped.albums, settings.albums[..2]);
+        assert_eq!(mixed["u_retry"], before["u_retry"]);
+        assert_eq!(
+            mixed["u_fresh"].for_post("500101"),
+            0..=WATCH_MAX_PENDING_ATTEMPTS
+        );
+
+        for _ in 1..WATCH_MAX_PENDING_ATTEMPTS {
+            db.photos.record_photo_failure(&failure).unwrap();
+        }
+        let retries = || {
+            restarted
+                .watch_pending_attempts(&db.read_view(), |_| true)
+                .unwrap()
+        };
+        assert!(retries().contains_key("u_retry"));
+        db.photos.record_photo_failure(&failure).unwrap();
+        assert!(!retries().contains_key("u_retry"));
+        assert_eq!(
+            db.discovery.count_pending_photos(Some("u_retry")).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn completed_watch_post_does_not_select_later_backlog_for_the_same_uid() {
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::{PendingPhoto, PhotoRecord, PostRecord};
+
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let mut settings = Settings::with_defaults(
+            vec![("Album".to_owned(), vec!["100".to_owned()])],
+            runner.db_path.clone(),
+        );
+        let post = sample_watch_post("100", "500100", "picwatch");
+        let (db, _, _) = runner
+            .prepare_watch_sync_commit(&mut settings, &[post], None)
+            .unwrap();
+        let record = PhotoRecord::new("picwatch", "500100", PhotoStatus::Uploaded);
+        db.photos
+            .record_batch_sync("100", 1, &["500100"], &[record], Some("Album"), &[])
+            .unwrap();
+        // A regular sync adds untouched photos before the next idle watch poll.
+        db.discovery
+            .add_pending(
+                "100",
+                &["500001"],
+                &[PendingPhoto::new("other", "500001", None, 1, 1)],
+                &[PostRecord::new("500001")],
+            )
+            .unwrap();
+        let (_, _, attempts) = runner
+            .prepare_watch_sync_commit(&mut settings, &[], None)
+            .unwrap();
+        assert!(attempts.is_empty());
+        assert_eq!(settings.albums, []);
+        assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 1);
+    }
+
+    fn make_test_runner(dir: &Path) -> Arc<JobRunner> {
+        let cfg_path = dir.join("config.toml");
+        let db_path = dir.join("state.sqlite3");
+        let config = Arc::new(ConfigService::new(
+            dir.to_path_buf(),
+            cfg_path,
+            db_path.clone(),
+        ));
+        let auth = Arc::new(AuthProbe::new(dir.to_path_buf()));
+        let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        JobRunner::new(
+            dir.to_path_buf(),
+            db_path,
+            config,
+            auth,
+            Arc::clone(&noop),
+            noop,
+        )
+    }
+
+    #[test]
+    fn run_lock_blocks_studio_album_edits_and_precedes_all_sync_snapshots() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let mut held = ProcessLock::new(dir.path().join(".weibo2gphotos.lock"));
+        held.acquire().unwrap();
+
+        // With no configured albums, loading settings first would return BadRequest.
+        let edit = AlbumUpsertReq {
+            original_name: None,
+            name: "Album".to_owned(),
+            han: None,
+            uids: vec!["100".to_owned()],
+            overrides: w2g_core::config_profiles::AlbumOverrides::default(),
+        };
+        for err in [
+            runner.config.upsert_album(edit).unwrap_err(),
+            runner.config.delete_album("Album").unwrap_err(),
+            runner.start_sync(&SyncStartReq::default()).unwrap_err(),
+            runner.start_watch_sync(&[], None).err().unwrap(),
+        ] {
+            assert_eq!(err.kind, BackendErrorKind::Conflict, "{err}");
+            assert!(err.message.contains(".weibo2gphotos.lock"), "{err}");
+        }
+        assert!(!runner.is_sync_active());
+        assert!(!runner.db_path.exists());
+        assert!(acquire_config_lock(&dir.path().join("config.toml")).is_ok());
+    }
+
+    #[test]
+    fn watch_commit_uses_current_album_after_a_rename_during_polling() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let album = AlbumUpsertReq {
+            original_name: None,
+            name: "Before".to_owned(),
+            han: None,
+            uids: vec!["100".to_owned()],
+            overrides: w2g_core::config_profiles::AlbumOverrides::default(),
+        };
+        runner.config.upsert_album(album.clone()).unwrap();
+        // Simulate polling/hydration before the rename: the cheap configured
+        // UID set and the hydrated post are captured under the old name.
+        let polled_uids: HashSet<String> = album.uids.iter().cloned().collect();
+        let mut post = sample_watch_post("100", "500100", "pid1");
+        assert!(polled_uids.contains(&post.uid));
+        post.photos.clear(); // Commit without spawning a network worker.
+        runner
+            .config
+            .upsert_album(AlbumUpsertReq {
+                original_name: Some(album.name),
+                name: "After".to_owned(),
+                ..album
+            })
+            .unwrap();
+
+        let _config = acquire_config_lock(&dir.path().join("config.toml")).unwrap();
+        let WatchSyncStart::NoNewPhotos(commit) = runner.start_watch_sync(&[post], None).unwrap()
+        else {
+            panic!("empty post should not start a drain");
+        };
+        assert_eq!(commit.posts_committed, 1);
+        assert_eq!(commit.fresh_posts, []);
+        let db = SyncDatabase::open(&runner.db_path).unwrap();
+        assert!(db.discovery.is_post_known("100", "500100").unwrap());
+        assert_eq!(db.albums.album_num_for_name("Before").unwrap(), None);
+        assert_eq!(db.albums.uid_to_album_map().unwrap()["100"], "After");
+        assert!(!ProcessLock::new(runner.config.lock_path_default()).probe());
+    }
+
+    #[test]
+    fn drain_worker_blocking_waits_for_in_flight_spawn_reservation() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let slot = runner
+            .reserve_slot(
+                JobSlotTarget::Maint {
+                    lane: MaintLane::CheckDb,
+                    kind: JobKind::CheckDb,
+                },
+                false,
+            )
+            .unwrap();
+
+        let worker_ran = Arc::new(AtomicBool::new(false));
+        let worker_ran_bg = Arc::clone(&worker_ran);
+        let (drain_done_tx, drain_done_rx) = mpsc::channel();
+        let drain_runner = Arc::clone(&runner);
+        let drainer = thread::spawn(move || {
+            drain_runner.begin_shutdown();
+            drain_runner.drain_worker_blocking();
+            let _ = drain_done_tx.send(());
+        });
+
+        // Wait briefly to verify drain_worker_blocking does not return while spawning_jobs > 0.
+        assert!(
+            drain_done_rx
+                .recv_timeout(Duration::from_millis(80))
+                .is_err()
+        );
+
+        runner
+            .spawn_job(
+                SpawnJobMeta {
+                    thread_name: "w2g-test-spawn-race",
+                    err_kind: "test",
+                    job_id: slot.id,
+                    job_kind: JobKind::CheckDb,
+                    started_at: slot.started_at,
+                    spawn_guard: slot.spawn_guard,
+                },
+                None,
+                move |_| {
+                    thread::sleep(Duration::from_millis(40));
+                    worker_ran_bg.store(true, Ordering::SeqCst);
+                    Ok("ok".to_owned())
+                },
+            )
+            .unwrap();
+
+        assert!(drain_done_rx.recv_timeout(Duration::from_secs(3)).is_ok());
+        drainer.join().unwrap();
+        assert!(worker_ran.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn drain_worker_blocking_joins_multiple_sequential_sync_handles() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let (hold_tx, hold_rx) = mpsc::channel::<()>();
+        let finished_count = Arc::new(AtomicUsize::new(0));
+
+        let slot1 = runner
+            .reserve_slot(
+                JobSlotTarget::Sync {
+                    batch_progress: BatchProgress::default(),
+                    activity: RunActivity::default(),
+                },
+                false,
+            )
+            .unwrap();
+        let fc1 = Arc::clone(&finished_count);
+        runner
+            .spawn_job(
+                SpawnJobMeta {
+                    thread_name: "w2g-test-sync-1",
+                    err_kind: "sync",
+                    job_id: slot1.id,
+                    job_kind: JobKind::Sync,
+                    started_at: slot1.started_at,
+                    spawn_guard: slot1.spawn_guard,
+                },
+                None,
+                move |_| {
+                    let _ = hold_rx.recv();
+                    fc1.fetch_add(1, Ordering::SeqCst);
+                    Ok("ok1".to_owned())
+                },
+            )
+            .unwrap();
+
+        // Simulate slot1 finishing its JobState slot while its thread is still running, then
+        // spawning a second sync worker before the first handle is reaped.
+        runner.finish_job_slot(
+            slot1.id,
+            JobKind::Sync,
+            "t1".to_owned(),
+            Ok("ok1".to_owned()),
+        );
+
+        let slot2 = runner
+            .reserve_slot(
+                JobSlotTarget::Sync {
+                    batch_progress: BatchProgress::default(),
+                    activity: RunActivity::default(),
+                },
+                false,
+            )
+            .unwrap();
+        let fc2 = Arc::clone(&finished_count);
+        runner
+            .spawn_job(
+                SpawnJobMeta {
+                    thread_name: "w2g-test-sync-2",
+                    err_kind: "sync",
+                    job_id: slot2.id,
+                    job_kind: JobKind::Sync,
+                    started_at: slot2.started_at,
+                    spawn_guard: slot2.spawn_guard,
+                },
+                None,
+                move |_| {
+                    thread::sleep(Duration::from_millis(30));
+                    fc2.fetch_add(1, Ordering::SeqCst);
+                    Ok("ok2".to_owned())
+                },
+            )
+            .unwrap();
+
+        let _ = hold_tx.send(());
+        runner.begin_shutdown();
+        runner.drain_worker_blocking();
+        assert_eq!(finished_count.load(Ordering::SeqCst), 2);
+    }
+}

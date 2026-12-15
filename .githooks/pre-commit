@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+command -v cargo >/dev/null 2>&1 || { printf 'pre-commit: cargo missing (install Rust toolchain)\n' >&2; exit 1; }
+exec cargo xtask pre-commit

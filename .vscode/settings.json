@@ -1,0 +1,20 @@
+{
+  "files.eol": "\n",
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer",
+    "editor.formatOnSave": true
+  },
+  "rust-analyzer.check.command": "clippy",
+  "rust-analyzer.check.allTargets": true,
+  "rust-analyzer.check.extraArgs": ["--", "-D", "warnings"],
+  "search.exclude": {
+    "**/target": true,
+    "**/.worktrees": true,
+    "logs": true
+  },
+  "files.watcherExclude": {
+    "**/target/**": true,
+    "**/.worktrees/**": true,
+    "**/logs/**": true
+  }
+}

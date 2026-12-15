@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "rust-dev_analyzer": {
+      "command": "rust-analyzer-mcp",
+      "args": ["--config", "check.command=clippy", "."],
+      "enabledTools": [
+        "rust_analyzer_hover",
+        "rust_analyzer_definition",
+        "rust_analyzer_references",
+        "rust_analyzer_symbols",
+        "rust_analyzer_diagnostics"
+      ]
+    },
+    "rust-dev_docsrs": {
+      "command": "pwsh",
+      "args": ["-NoProfile", "-NonInteractive", "-File", ".agents/docsrs.ps1"]
+    }
+  }
+}

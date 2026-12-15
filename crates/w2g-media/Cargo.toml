@@ -1,0 +1,22 @@
+[package]
+name = "w2g-media"
+version = "0.1.0"
+edition.workspace = true
+description = "Media screening, EXIF/XMP mutation, perceptual hashing, YuNet face detection, and Live Photo matching for Weibo2GPhotos"
+license.workspace = true
+publish = false
+
+[dependencies]
+crc32fast.workspace = true
+image = { workspace = true, features = ["jpeg", "png", "gif", "webp"] }
+ort.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+w2g-core = { path = "../w2g-core" }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

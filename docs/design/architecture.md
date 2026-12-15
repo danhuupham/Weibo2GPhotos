@@ -1,0 +1,170 @@
+# Workspace architecture and lint governance
+
+[Documentation](../README.md#design-decisions) · [Rust](#rust-first-architecture) · [Upgrades](#technology-and-version-policy) · [Layers](#four-layer-crate-topology) · [Crate ownership](#crate-ownership-and-boundaries) · [Lints](#strict-lint-governance) · [Quality gate](#quality-gate)
+
+Use this guide to choose a crate, check which dependencies it can take and find the checks that enforce the workspace rules.
+
+## Rust-first architecture
+
+**Decision.** Implement the application, CLI and developer tooling in Rust. Keep SQLite
+behind the database API and run YuNet through ONNX Runtime.
+
+**Context.** CPU-only face detection can saturate several cores during a background
+sync. Windows DirectML handles inference on the GPU when available.
+
+### Runtime boundaries
+
+| Subsystem | Boundary |
+| :--- | :--- |
+| Storage | Only `w2g-db` uses bundled `rusqlite`. Other crates use its Rust API for the current `state.sqlite3` schema in WAL mode. |
+| Google Photos | `w2g-gphotos` handles the first-party RPCs. It uses `prost` derives and encoding helpers for Protobuf and encodes JSPB directly in Rust. |
+| Inference | `w2g-media` runs YuNet through `ort` with DirectML acceleration and CPU fallback. |
+| Desktop Studio | `eframe` and `egui` work with in-process Rust types. The UI prioritizes feature completeness, responsive input, fast startup and bounded memory. |
+
+### Developer tooling
+
+`crates/xtask` owns the quality gate, Markdown checker and Git hooks (`pre-commit`
+and `commit-msg`). It runs independently of the application crates.
+
+- Prefer the standard library. Inherit external dependencies from the workspace and justify them with a correctness benefit or substantial maintenance savings.
+- Document the architectural reason for any new workspace dependency introduced solely for `xtask`.
+
+**Consequences.**
+
+- `cargo build --release` builds the CLI and Desktop Studio in one invocation.
+- On the first build, `ort-sys` downloads and statically links a SHA-256-verified `onnxruntime` archive. The `copy-dylibs` feature copies `DirectML.dll` beside the executable, with the Windows system DLL as fallback.
+
+**Where it lives.**
+
+- [`Cargo.toml`](../../Cargo.toml) — workspace dependency graph and `[workspace.lints]`.
+- [`crates/xtask/src/main.rs`](../../crates/xtask/src/main.rs) — `std`-first quality gate, docs validator, and Git hooks (only workspace-inherited dependencies).
+
+## Technology and version policy
+
+**Decision.** Use current stable Rust and the latest stable releases of direct dependencies, including major releases. Adopt a new technology when it clearly improves correctness, performance or maintainability.
+
+**Context.** The app targets one Windows MSVC environment. We can adapt callers to new APIs while keeping builds reproducible and protecting [local state](storage-and-run-safety.md#the-state-database).
+
+**Rules.**
+
+- Prefer the standard library when it meets the need. Explain what a new dependency improves and keep its feature set small.
+- Track the stable channel in [`rust-toolchain.toml`](../../rust-toolchain.toml). Use workspace version ranges in [`Cargo.toml`](../../Cargo.toml) and commit the resolved versions in [`Cargo.lock`](../../Cargo.lock).
+- Check direct dependencies for newer releases outside those ranges. Keep transitive dependencies at the latest versions Cargo can resolve together. Different parent requirements can legitimately select multiple versions of one crate.
+- Handle breaking changes in the same upgrade. Update callers and tests, replace deprecated APIs and remove obsolete compatibility code.
+- Use a prerelease only when a required capability lacks a stable release. Document the reason and exit condition beside the requirement. The only current exception is the `ort` release candidate for DirectML. It must still track updates and move to stable when available.
+- If an upgrade is blocked, document the blocker and retry condition beside the constraint. A comment cannot waive the version check.
+- Accept an upgrade only after both `cargo check-versions` and the full [`cargo gate`](#quality-gate) pass.
+
+### Check versions in CI
+
+The [Windows job](../../.github/workflows/ci.yml) runs [`cargo check-versions`](../../crates/xtask/src/check_versions.rs) before the quality gate and release build. It fails if rustup cannot confirm the active stable toolchain, Cargo would change the lockfile, or Cargo reports a newer direct dependency. The direct check covers normal, build and test dependencies on the Windows target with all features enabled.
+
+The check needs network access and leaves the lockfile untouched. Keep it separate from local offline tests and Git hooks. A new release can make an unchanged branch fail CI. [Dependabot](../../.github/dependabot.yml) groups Cargo updates so they can pass together.
+
+To fix a failure, run `rustup update stable` if the toolchain is behind. For dependencies, inspect `cargo update --dry-run -v`, adjust workspace requirements where needed, then run `cargo update` and both checks. If the registry or rustup is unavailable, retry the check when connectivity returns.
+
+## Four-layer crate topology
+
+**Decision.** Organize the workspace into four acyclic application layers (`default-members` in [`Cargo.toml`](../../Cargo.toml)) plus standalone dev crates (`xtask` and `w2g-guard-hook`) under [`crates/`](../../crates/), isolating leaf primitives, single-purpose adapters, headless orchestration, and the Windows desktop host.
+
+**Context.** Clear dependency direction keeps compile times small, allows offline unit tests without network stacks, and prevents GUI, database, HTTP, and Windows API concerns from leaking into shared core code.
+
+### Layer rules
+
+Arrows point from each layer to the layers it can depend on. Application dependencies always flow downward.
+
+```mermaid
+flowchart TD
+    host["3 · CLI and Desktop Studio"] --> sync["2 · Sync and maintenance"]
+    sync --> adapters["1 · Data, media and network"]
+    adapters --> core["0 · Shared types and utilities"]
+    host --> adapters
+    host --> core
+    sync --> core
+```
+
+- **Layer 3** is the sole composition root. It combines the CLI, native Studio, Windows tray shell and platform hooks such as Win32 EcoQoS thread priority.
+- **Layer 2** coordinates headless sync, maintenance, cover curation and album sharding.
+- **Layer 1** isolates adapters from one another. The network clients enable the core `net` feature for DNS and CDN primitives.
+- **Layer 0** has no internal workspace dependencies.
+
+### Crate ownership and boundaries
+
+Each crate name links to its manifest. The responsibility links open the module inventories.
+
+| Layer | Crate | Depends on | Responsibility |
+| :--- | :--- | :--- | :--- |
+| 0 | [`w2g-core`](../../crates/w2g-core/Cargo.toml) | None | [Domain types and shared primitives](../../crates/w2g-core/src/lib.rs), constants, atomic configuration, `media_magic`, `sina_cdn`, network helpers, pacing, paths, shutdown, logging and fatal invariants |
+| 1 | [`w2g-db`](../../crates/w2g-db/Cargo.toml) | 0 | [SQLite stores](../../crates/w2g-db/src/lib.rs), schema, indexes, `rows`, `tx_mutations`, `DbAccess`, read pools, `db_version_token` and dashboard queries |
+| 1 | [`w2g-media`](../../crates/w2g-media/Cargo.toml) | 0 | [Image processing](../../crates/w2g-media/src/lib.rs), cover crops, YuNet, scoring, screening, EXIF, Motion Photos and perceptual hashes |
+| 1 | [`w2g-weibo`](../../crates/w2g-weibo/Cargo.toml) | 0 with `net` | [Weibo client](../../crates/w2g-weibo/src/lib.rs), `cookie_store` Visitor cache, `WEIBO_COOKIE` parser, Sina CDN downloads, `LiveClipGate` and page or follow parsing |
+| 1 | [`w2g-gphotos`](../../crates/w2g-gphotos/Cargo.toml) | 0 with `net` | [Google Photos RPCs](../../crates/w2g-gphotos/src/lib.rs), authentication, SHA-1 deduplication, two-stage uploads, metadata, search, archive, trash and collections |
+| 2 | [`w2g-sync`](../../crates/w2g-sync/Cargo.toml) | 0–1 | [Headless pipeline](../../crates/w2g-sync/src/lib.rs), discovery, screening, deduplication, batch commit, scheduling, post-batch work, progress and `maint/` |
+| 3 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–2 with `net` | [Application host](../../crates/weibo2gphotos/src/lib.rs), Clap CLI (`weibo2gphotos.exe`), shared operations, Windows adapters, windowless launcher, Studio, loopback IPC and tray shell |
+
+The developer crates sit outside `default-members`.
+
+| Crate | Depends on | Responsibility |
+| :--- | :--- | :--- |
+| [`xtask`](../../crates/xtask/Cargo.toml) | None | [Quality gate and hooks](#quality-gate) |
+| [`w2g-guard-hook`](../../crates/w2g-guard-hook/Cargo.toml) | Layer 0 | The [`guard_hook` module](../../crates/w2g-guard-hook/src/lib.rs) implements `w2g-guard-hook.exe`. The [client integrations](../README.md#workspace-rust-mcp-servers) use it to guard commands, file edits and patch targets. [guard_command.ps1](../../.agents/hooks/guard_command.ps1) supplies a minimal fallback when the binary is unavailable. |
+
+### Cross-cutting invariants
+
+- Every crate builds on Rust edition 2024 with `cargo`; the bundled components are the prebuilt `ort` runtime in `w2g-media` and SQLite (`rusqlite`) in `w2g-db`.
+- All `state.sqlite3` schema checks, SQL queries, and transactions stay inside `w2g-db`. Read-only consumers use `ReadOnlyDb` or `ReadOnlyPool`, while writers use `SyncDatabase`.
+- `w2g-core` exposes `media_magic` so `w2g-media` and `w2g-weibo` share magic-byte sniffers and filename parsers without cross-layer dependencies.
+
+**Where it lives.**
+
+- [`Cargo.toml`](../../Cargo.toml) — workspace membership (`members = ["crates/*"]`), shared dependency versions, and `[workspace.lints]`.
+- [`crates/`](../../crates/) — the application crates (`default-members`) plus dev crates (`xtask`, `w2g-guard-hook`) listed above.
+
+## Strict lint governance
+
+**Decision.** Inherit one strict `[workspace.lints]` policy across all workspace crates, enforce formatting with [`rustfmt.toml`](../../rustfmt.toml), and forbid silent panic/poisoning workarounds or unreasoned lint suppressions.
+
+**Context.** Centralized lint rules catch lock poisoning misuse, accidental stdout/stderr prints in library crates, undocumented `unsafe` blocks, oversized functions, broken rustdoc links, and unused dependencies before code lands.
+
+### Configuration and rules
+
+- Every `crates/*/Cargo.toml` sets `[lints] workspace = true` to inherit `[workspace.lints.rust]` and `[workspace.lints.clippy]` from [`Cargo.toml`](../../Cargo.toml) (enforced by [`workspace_guards.rs`](../../crates/xtask/src/workspace_guards.rs)).
+- [`rustfmt.toml`](../../rustfmt.toml) pins `edition = "2024"`, `newline_style = "Unix"`, `use_field_init_shorthand = true`, and `use_try_shorthand = true`.
+- [`clippy.toml`](../../clippy.toml) caps functions at `too-many-lines-threshold = 120` and `cognitive-complexity-threshold = 25`, enables `allow-{dbg,expect,panic,print,unwrap}-in-tests = true` inside `#[test]` functions only, and enforces `disallowed-methods` for `std::sync::PoisonError::into_inner`, `regex::Regex::new`, and `regex::RegexSet::new`.
+- `clippy::allow_attributes` and `clippy::allow_attributes_without_reason` forbid `#[allow(...)]`. Any rare narrow suppression must use `#[expect(lint_name, reason = "...")]` so stale suppressions fail the build.
+- `clippy::expect_used`, `clippy::unwrap_used`, `clippy::panic`, `clippy::unreachable`, `clippy::string_slice`, and `clippy::map_err_ignore` apply across production code; fallible operations return typed `Result` errors via `thiserror`, string boundaries use checked `.get(..)` / splitting helpers, and error chains preserve root causes.
+- Fatal mutex locks, condvar waits, and compile-time static regexes go through [`invariants.rs`](../../crates/w2g-core/src/invariants.rs) re-exported at the `w2g_core` root. `clippy.toml` forbids `PoisonError::into_inner` and direct `Regex::new` / `RegexSet::new` calls outside `invariants.rs`.
+- `clippy::print_stdout` and `clippy::print_stderr` keep all library crates (Layers 0–2) and `weibo2gphotos/src/desktop/` print-free. The only production print sites are the guard hook binary's JSON stdout and the studio launcher's stderr, each under a narrow `#[expect(..., reason = "...")]`.
+- Every non-host crate declares `#![forbid(unsafe_code)]`; only Layer 3 (`weibo2gphotos`) permits Win32/IPC `unsafe` under `clippy::undocumented_unsafe_blocks` and `clippy::multiple_unsafe_ops_per_block` (one op per block with a `// SAFETY:` comment).
+- Data and protocol crates (`w2g-core`, `w2g-db`, `w2g-gphotos`, `w2g-weibo`) re-enable `clippy::cast_possible_truncation`, `clippy::cast_sign_loss`, and `clippy::cast_possible_wrap` at the crate root, while pixel-processing (`w2g-media`) and UI layout (`weibo2gphotos`) keep the workspace allows.
+- [`workspace_guards.rs`](../../crates/xtask/src/workspace_guards.rs) verifies `[lints] workspace = true`, `#![forbid(unsafe_code)]` on non-host crates, data/protocol cast lints, and an explicit allowlist of reasoned `#[ignore = "..."]` tests during every test run.
+
+### Quality gate
+
+Run the full quality gate with `cargo gate` (or `cargo gate --fast` while iterating). [`.cargo/config.toml`](../../.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` across all shells, and [`.config/nextest.toml`](../../.config/nextest.toml) configures parallel `cargo nextest` timeouts. `.githooks/pre-commit` calls `cargo xtask pre-commit` and `.githooks/commit-msg` calls `cargo xtask commit-msg`, while Windows MSVC CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) runs `cargo gate` on `windows-latest`.
+
+| Command | Checks |
+| :--- | :--- |
+| `cargo fmt --all -- --check` | Uniform edition 2024 formatting and Unix LF newlines. |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Zero Rust/Clippy pedantic, nursery, and restriction warnings across all crates and tests. |
+| `cargo clippy -p w2g-core --no-default-features --all-targets -- -D warnings` | Verifies `w2g-core` builds and lints cleanly without the unified `net` feature. |
+| `cargo doc --workspace --no-deps` | Zero broken intra-doc links or rustdoc warnings (`RUSTDOCFLAGS = "-D warnings"` via `.cargo/config.toml`). |
+| `cargo machete` | Zero unused dependencies across all workspace `Cargo.toml` manifests. |
+| `cargo deny check --hide-inclusion-graph` | Supply-chain policy in [`deny.toml`](../../deny.toml): RustSec advisories, license allowlist, external wildcard bans, and sources. Runs last in full `cargo gate` (passes `--offline` when `CARGO_NET_OFFLINE=true`). |
+| `cargo nextest run --workspace` (plus `--doc` / `cargo test --workspace`) | Full parallel offline unit, integration, and doc test suite (including [`layer_deps.rs`](../../crates/xtask/src/layer_deps.rs) and [`workspace_guards.rs`](../../crates/xtask/src/workspace_guards.rs)). |
+| `cargo mutants -p <crate>` (optional, manual) | Periodic mutation testing to verify test suites catch injected logic defects after major refactors. |
+| `cargo check-docs` | Local Markdown links, heading anchors, source paths, workspace crate sync, and `docs/README.md` page-index completeness. |
+| `cargo xtask check-fixtures` | Private album labels, non-synthetic UIDs, and media-ID shapes in tests, docs, and skills (denylist plus synthetic allowlist); runs in `cargo gate` and `cargo xtask pre-commit`; scans the working tree like check-docs, not staged blobs. |
+| `cargo xtask pre-commit` | Blocks forbidden staged files (`state.sqlite3*`, `.env*`), normalizes CRLF to LF, and runs fast staged checks (fmt+clippy when Rust files are staged; check-docs + check-fixtures when docs or Rust files are staged). |
+| `cargo xtask commit-msg <file>` | Validates Conventional Commits subject format in pure `std` Rust. |
+
+**Where it lives.**
+
+- [`Cargo.toml`](../../Cargo.toml) — `members = ["crates/*"]`, `default-members`, `[workspace.lints.rust]`, and `[workspace.lints.clippy]`.
+- [`.cargo/config.toml`](../../.cargo/config.toml) and [`.config/nextest.toml`](../../.config/nextest.toml) — `RUSTDOCFLAGS`, Cargo aliases and `nextest` settings.
+- [`crates/xtask/src/main.rs`](../../crates/xtask/src/main.rs) and [`crates/xtask/src/hooks.rs`](../../crates/xtask/src/hooks.rs) — cross-shell quality gate, pure-Rust `pre-commit` and `commit-msg` hooks, `check-docs` verifier, and [`check_fixtures.rs`](../../crates/xtask/src/check_fixtures.rs) de-identification guard.
+- [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) — Windows MSVC GitHub Actions workflow running `cargo gate` and release builds.
+- [`clippy.toml`](../../clippy.toml) — function-line/complexity thresholds, `disallowed-methods`, and test-only allowances.
+- [`workspace_guards.rs`](../../crates/xtask/src/workspace_guards.rs) — workspace manifest, `#![forbid(unsafe_code)]`, numeric-cast, and `#[ignore]` allowlist guards.
+- [`rustfmt.toml`](../../rustfmt.toml) — formatter edition, LF line endings, and shorthand settings.
+- [`invariants.rs`](../../crates/w2g-core/src/invariants.rs) — fatal-invariant helpers re-exported at the `w2g_core` root.

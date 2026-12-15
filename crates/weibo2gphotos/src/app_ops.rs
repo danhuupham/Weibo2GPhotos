@@ -1,0 +1,164 @@
+//! Shared application operations used by both CLI dispatch and Desktop Studio jobs.
+
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::path::Path;
+use std::time::Duration;
+
+use w2g_core::config::{sync_search_trash_album_remove, sync_search_trash_album_rename};
+use w2g_core::config_profiles::ConfigError;
+use w2g_core::logging::{LogFieldValue, log_error};
+use w2g_core::paths::load_dotenv_into;
+use w2g_sync::sync_run::FaceFilterError;
+
+/// Load `GP_AUTH_DATA` from the process environment overlaid with `app_home/.env`.
+pub(crate) fn load_gp_auth_data(app_home: &Path) -> Result<String, io::Error> {
+    let mut env_map: HashMap<String, String> = std::env::vars().collect();
+    load_dotenv_into(&app_home.join(".env"), &mut env_map).map_err(io::Error::other)?;
+    Ok(env_map.get("GP_AUTH_DATA").cloned().unwrap_or_default())
+}
+
+/// Download the `YuNet` ONNX model over blocking HTTP when missing on disk.
+pub(crate) fn download_yunet_model(url: &str, out: &mut dyn Write) -> Result<(), FaceFilterError> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| FaceFilterError::DownloadFailed(e.to_string()))?;
+    let mut resp = client
+        .get(url)
+        .send()
+        .map_err(|e| FaceFilterError::DownloadFailed(e.to_string()))?;
+    if !resp.status().is_success() {
+        return Err(FaceFilterError::DownloadFailed(format!(
+            "HTTP {} for {url}",
+            resp.status()
+        )));
+    }
+    io::copy(&mut resp, out)?;
+    Ok(())
+}
+
+/// Log that `state.sqlite3` was updated but `[search_trash]` in `config.toml` needs a manual sync.
+pub(crate) fn warn_config_sync_failed(
+    log_target: &str,
+    operation: &str,
+    err: impl std::fmt::Display,
+) {
+    log_error(
+        log_target,
+        Some("config_sync_after_db_commit_failed"),
+        &[("operation", LogFieldValue::from(operation))],
+        &format!(
+            "state.sqlite3 was updated but config.toml [search_trash] needs a manual sync ({operation}): {err}"
+        ),
+    );
+}
+
+/// Sync `[search_trash]` album references after `rename_from` was saved as `saved_name`.
+///
+/// No-op when nothing was renamed or the name did not actually change.
+pub(crate) fn sync_search_trash_after_album_rename(
+    config_path: &Path,
+    rename_from: Option<&str>,
+    saved_name: &str,
+) -> Result<(), ConfigError> {
+    let Some(old_name) = rename_from
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != saved_name)
+    else {
+        return Ok(());
+    };
+    sync_search_trash_album_rename(config_path, old_name, saved_name)
+}
+
+/// Sync `[search_trash]` album references after `name` was removed from `state.sqlite3`.
+///
+/// No-op when nothing was removed.
+pub(crate) fn sync_search_trash_after_album_remove(
+    config_path: &Path,
+    name: &str,
+    removed: bool,
+) -> Result<(), ConfigError> {
+    if !removed {
+        return Ok(());
+    }
+    sync_search_trash_album_remove(config_path, name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use w2g_core::config::{load_config_doc, save_config_doc};
+    use w2g_core::config_profiles::ConfigDocument;
+
+    #[test]
+    fn load_gp_auth_data_reads_dotenv_when_process_env_absent() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join(".env"), "GP_AUTH_DATA=from-dotenv\n").unwrap();
+        // The process environment wins over .env when already set.
+        let expected = std::env::var("GP_AUTH_DATA").unwrap_or_else(|_| "from-dotenv".to_owned());
+        assert_eq!(load_gp_auth_data(dir.path()).unwrap(), expected);
+    }
+
+    #[test]
+    fn load_gp_auth_data_defaults_to_empty_without_dotenv_or_env() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let expected = std::env::var("GP_AUTH_DATA").unwrap_or_default();
+        assert_eq!(load_gp_auth_data(dir.path()).unwrap(), expected);
+    }
+
+    #[test]
+    fn search_trash_sync_tracks_album_renames_and_removals() {
+        use std::collections::BTreeMap;
+        use w2g_core::config_profiles::SearchTrashConfig;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let doc = ConfigDocument {
+            search_trash: SearchTrashConfig {
+                include_albums: vec!["Old".to_owned(), "Keep".to_owned()],
+                keywords: vec!["kw".to_owned()],
+                keyword_includes: BTreeMap::from([("kw".to_owned(), vec!["Old".to_owned()])]),
+                ..SearchTrashConfig::default()
+            },
+            ..ConfigDocument::default()
+        };
+        save_config_doc(&config_path, &doc).unwrap();
+
+        // Unchanged names are a no-op.
+        sync_search_trash_after_album_rename(&config_path, Some("Old"), "Old").unwrap();
+        assert_eq!(
+            load_config_doc(&config_path)
+                .unwrap()
+                .search_trash
+                .include_albums,
+            vec!["Old".to_owned(), "Keep".to_owned()]
+        );
+
+        sync_search_trash_after_album_rename(&config_path, Some(" Old "), "New").unwrap();
+        let synced = load_config_doc(&config_path).unwrap();
+        assert_eq!(
+            synced.search_trash.include_albums,
+            vec!["New".to_owned(), "Keep".to_owned()]
+        );
+        assert_eq!(
+            synced.search_trash.keyword_includes["kw"],
+            vec!["New".to_owned()]
+        );
+
+        // A failed removal leaves the config untouched.
+        sync_search_trash_after_album_remove(&config_path, "New", false).unwrap();
+        assert_eq!(
+            load_config_doc(&config_path)
+                .unwrap()
+                .search_trash
+                .include_albums,
+            vec!["New".to_owned(), "Keep".to_owned()]
+        );
+
+        sync_search_trash_after_album_remove(&config_path, "New", true).unwrap();
+        let synced = load_config_doc(&config_path).unwrap();
+        assert_eq!(synced.search_trash.include_albums, vec!["Keep".to_owned()]);
+        assert!(synced.search_trash.keyword_includes.is_empty());
+    }
+}

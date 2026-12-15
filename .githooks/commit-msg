@@ -1,0 +1,4 @@
+#!/bin/sh
+set -e
+command -v cargo >/dev/null 2>&1 || { printf 'commit-msg: cargo missing (install Rust toolchain)\n' >&2; exit 1; }
+exec cargo xtask commit-msg "$1"

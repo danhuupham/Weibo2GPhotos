@@ -1,0 +1,427 @@
+//! SQLite schema (WAL, STRICT tables), connection pragmas, and derived-column helpers.
+//!
+//! Tables are STRICT; secondary indexes are native SQLite indexes, and
+//! counters are `COUNT`/`SUM` aggregates over the tables.
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
+use w2g_core::text::vietnamese_fold;
+
+use crate::error::DbError;
+use crate::rows::StoredPhoto;
+use crate::values::iso_to_epoch_ms;
+use w2g_core::constants::SCHEMA_VERSION;
+
+/// `PRAGMA user_version` stamped into SQLite state databases.
+pub(crate) const SQLITE_USER_VERSION: i32 = SCHEMA_VERSION;
+
+/// Meta keys stored in the `meta` table.
+pub(crate) const META_NEXT_RUN_ID: &str = "next_run_id";
+pub(crate) const META_NEXT_ALBUM_NUM: &str = "next_album_num";
+pub(crate) const META_FEED_WATERMARK_GID: &str = "feed_watermark_gid";
+pub(crate) const META_FEED_WATERMARK_ID: &str = "feed_watermark_id";
+pub(crate) const META_FEED_WATERMARK_TS: &str = "feed_watermark_ts";
+
+/// Tables every valid state database must contain.
+pub(crate) const REQUIRED_TABLES: [&str; 9] = [
+    "meta",
+    "albums",
+    "album_shards",
+    "album_covers",
+    "users",
+    "posts",
+    "photos",
+    "sync_runs",
+    "album_repair_jobs",
+];
+
+/// Busy timeout applied to every connection (sync writer, readers, short writers).
+/// Generous on purpose: short-lived writers run alongside sync and must wait
+/// out the current batch transaction instead of failing with `SQLITE_BUSY`.
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(crate) fn sql_err(err: rusqlite::Error) -> DbError {
+    err.into()
+}
+
+fn exec_batch(conn: &Connection, sql: &str) -> Result<(), DbError> {
+    conn.execute_batch(sql).map_err(sql_err)
+}
+
+/// Apply the shared connection pragmas. WAL is a persistent file property and
+/// is (re)asserted on writer connections; read-only opens must not try to
+/// change it, only to tolerate it.
+pub(crate) fn apply_pragmas(conn: &Connection, writer: bool) -> Result<(), DbError> {
+    if writer {
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(sql_err)?;
+    }
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(sql_err)?;
+    // Writer commits must be durable across power loss; NORMAL would
+    // silently weaken that, so FULL is deliberate here.
+    let synchronous = if writer { "FULL" } else { "NORMAL" };
+    conn.pragma_update(None, "synchronous", synchronous)
+        .map_err(sql_err)?;
+    let cache_kib = if writer { -1_048_576 } else { -262_144 };
+    conn.pragma_update(None, "cache_size", cache_kib)
+        .map_err(sql_err)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")
+        .map_err(sql_err)?;
+    conn.pragma_update(None, "wal_autocheckpoint", 1000)
+        .map_err(sql_err)?;
+    Ok(())
+}
+
+/// Open a read-write connection (creating the file if needed).
+pub(crate) fn open_writer(db_path: &Path) -> Result<Connection, DbError> {
+    let conn = Connection::open(db_path).map_err(sql_err)?;
+    apply_pragmas(&conn, true)?;
+    Ok(conn)
+}
+
+/// Open a strictly read-only connection. Missing files are never created.
+pub(crate) fn open_reader(db_path: &Path) -> Result<Connection, DbError> {
+    if !db_path.is_file() {
+        return Err(DbError::NotFound(db_path.display().to_string()));
+    }
+    let conn =
+        Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(sql_err)?;
+    apply_pragmas(&conn, false)?;
+    Ok(conn)
+}
+
+/// Return `PRAGMA user_version` for an existing SQLite file, or `None`.
+#[must_use]
+pub fn read_user_version(db_path: &Path) -> Option<i32> {
+    let meta = std::fs::metadata(db_path).ok()?;
+    if meta.len() == 0 {
+        return None;
+    }
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    conn.query_row("PRAGMA user_version;", [], |row| row.get::<_, i32>(0))
+        .ok()
+}
+
+/// Explain why `db_path` at `version` cannot be opened by this `actor`.
+#[must_use]
+pub fn schema_version_message(db_path: &Path, version: i32, actor: &str) -> String {
+    let hint = if version > SCHEMA_VERSION {
+        "Use a newer build of Weibo2GPhotos to read it.".to_owned()
+    } else {
+        format!(
+            "This {actor} opens schema v{SCHEMA_VERSION} only. Archive or delete this one, then run again."
+        )
+    };
+    format!(
+        "{} uses schema v{version}; this {actor} requires v{SCHEMA_VERSION}. {hint}",
+        db_path.display()
+    )
+}
+
+/// Verify `PRAGMA user_version` and required tables on an open connection.
+pub(crate) fn verify_sqlite_schema(
+    conn: &Connection,
+    db_path: &Path,
+    actor: &str,
+) -> Result<(), DbError> {
+    let version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    if version != SCHEMA_VERSION {
+        return Err(DbError::SchemaVersion(schema_version_message(
+            db_path, version, actor,
+        )));
+    }
+    let present = {
+        let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
+        stmt.query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<std::collections::HashSet<_>, _>>()?
+    };
+    let mut missing: Vec<&str> = REQUIRED_TABLES
+        .iter()
+        .copied()
+        .filter(|t| !present.contains(*t))
+        .collect();
+    missing.sort_unstable();
+    if !missing.is_empty() {
+        return Err(DbError::SchemaVersion(format!(
+            "{} claims schema v{SCHEMA_VERSION} but is missing table(s): {}. \
+             The file is corrupt or belongs to an incompatible build.",
+            db_path.display(),
+            missing.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+/// Create all primary tables (no secondary indexes) and stamp the schema version.
+pub(crate) fn create_tables(conn: &Connection) -> Result<(), DbError> {
+    exec_batch(conn, TABLE_SQL)?;
+    conn.pragma_update(None, "user_version", SQLITE_USER_VERSION)
+        .map_err(sql_err)?;
+    Ok(())
+}
+
+/// Create all secondary indexes and refresh planner statistics.
+pub(crate) fn create_indexes(conn: &Connection) -> Result<(), DbError> {
+    exec_batch(conn, INDEX_SQL)?;
+    exec_batch(conn, "ANALYZE;")?;
+    Ok(())
+}
+
+/// Create a fresh database file with tables, indexes, and the version stamp.
+pub(crate) fn create_fresh(conn: &Connection) -> Result<(), DbError> {
+    create_tables(conn)?;
+    create_indexes(conn)
+}
+
+fn index_count(conn: &Connection) -> Result<i64, DbError> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' \
+         AND name NOT LIKE 'sqlite_autoindex_%'",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(sql_err)
+}
+
+/// Create any missing secondary indexes (heals a database whose first
+/// creation was interrupted before indexes existed); refresh planner
+/// statistics only when an index was actually created.
+pub(crate) fn ensure_indexes(conn: &Connection) -> Result<(), DbError> {
+    let before = index_count(conn)?;
+    exec_batch(conn, INDEX_SQL)?;
+    if index_count(conn)? != before {
+        exec_batch(conn, "ANALYZE;")?;
+    }
+    Ok(())
+}
+
+/// `score_sort` derived column: only positive finite scores participate in Score order.
+#[must_use]
+pub(crate) fn score_sort_of(score: f64) -> Option<f64> {
+    (score > 0.0 && score.is_finite()).then_some(score)
+}
+
+/// `note_fold` derived column: Vietnamese-folded `last_error`, `None` when empty.
+#[must_use]
+pub(crate) fn note_fold_of(last_error: Option<&str>) -> Option<String> {
+    last_error.filter(|s| !s.is_empty()).map(vietnamese_fold)
+}
+
+/// `uploaded_ms` derived column (epoch ms of `uploaded_at`).
+#[must_use]
+pub(crate) fn uploaded_ms_of(photo: &StoredPhoto) -> Option<i64> {
+    iso_to_epoch_ms(photo.uploaded_at.as_deref())
+}
+
+/// `processed_ms` derived column (epoch ms of `processed_at`).
+#[must_use]
+pub(crate) fn processed_ms_of(photo: &StoredPhoto) -> Option<i64> {
+    iso_to_epoch_ms(photo.processed_at.as_deref())
+}
+
+/// Decode a stored pHash text back to `u64`.
+pub(crate) fn text_to_phash(text: Option<String>) -> Result<Option<u64>, DbError> {
+    match text {
+        None => Ok(None),
+        Some(s) => u64::from_str_radix(s.trim(), 16)
+            .map(Some)
+            .map_err(|e| DbError::Corrupt(format!("invalid phash text {s:?}: {e}"))),
+    }
+}
+
+const TABLE_SQL: &str = "
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE albums (
+    album_num INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    han TEXT,
+    uids TEXT NOT NULL DEFAULT '[]',
+    overrides TEXT NOT NULL DEFAULT '{}',
+    configured INTEGER NOT NULL DEFAULT 0 CHECK (configured IN (0, 1)),
+    album_id TEXT NOT NULL DEFAULT '',
+    cover_pid TEXT,
+    cover_score REAL NOT NULL DEFAULT 0.0,
+    cover_synced INTEGER NOT NULL DEFAULT 0 CHECK (cover_synced IN (0, 1)),
+    sort_synced INTEGER NOT NULL DEFAULT 0 CHECK (sort_synced IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE album_shards (
+    album_num INTEGER NOT NULL,
+    start_year INTEGER NOT NULL,
+    end_year INTEGER NOT NULL,
+    album_id TEXT NOT NULL DEFAULT '',
+    sort_synced INTEGER NOT NULL DEFAULT 0 CHECK (sort_synced IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (album_num, start_year)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE album_covers (
+    album_num INTEGER NOT NULL,
+    start_year INTEGER NOT NULL,
+    uid TEXT NOT NULL,
+    pid TEXT NOT NULL,
+    media_key TEXT NOT NULL,
+    dedup_key TEXT,
+    picked_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    applied_cover_id TEXT,
+    applied_album_id TEXT,
+    applied_at TEXT,
+    last_error TEXT,
+    PRIMARY KEY (album_num, start_year)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE users (
+    uid TEXT PRIMARY KEY,
+    album_num INTEGER,
+    uid_rank INTEGER NOT NULL DEFAULT 65535,
+    screen_name TEXT,
+    full_sync_completed INTEGER NOT NULL DEFAULT 0 CHECK (full_sync_completed IN (0, 1)),
+    discovery_completed INTEGER NOT NULL DEFAULT 0 CHECK (discovery_completed IN (0, 1)),
+    discovery_cursor TEXT,
+    batches_synced INTEGER NOT NULL DEFAULT 0,
+    last_checked_ts INTEGER,
+    empty_streak INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    full_synced_at TEXT
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE posts (
+    uid TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    bid TEXT,
+    posted_at TEXT,
+    posted_ts REAL,
+    content TEXT,
+    source TEXT,
+    is_original INTEGER NOT NULL DEFAULT 1 CHECK (is_original IN (0, 1)),
+    is_long_text INTEGER NOT NULL DEFAULT 0 CHECK (is_long_text IN (0, 1)),
+    pic_count INTEGER NOT NULL DEFAULT 0,
+    live_count INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    discovered_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (uid, post_id)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE photos (
+    uid TEXT NOT NULL,
+    pid TEXT NOT NULL,
+    post_id TEXT NOT NULL,
+    pic_idx INTEGER NOT NULL DEFAULT 1,
+    total_pics INTEGER NOT NULL DEFAULT 1,
+    ext TEXT NOT NULL DEFAULT '.jpg',
+    status TEXT NOT NULL DEFAULT 'pending',
+    taken_at TEXT,
+    taken_ts REAL,
+    discovered_at TEXT NOT NULL DEFAULT '',
+    processed_at TEXT,
+    uploaded_at TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    phash TEXT,
+    width INTEGER,
+    height INTEGER,
+    face_count INTEGER,
+    face_confidence REAL,
+    photo_score REAL NOT NULL DEFAULT 0.0,
+    live_video_url TEXT,
+    live_embedded INTEGER NOT NULL DEFAULT 0 CHECK (live_embedded IN (0, 1)),
+    live_bytes INTEGER,
+    final_bytes INTEGER,
+    screen_version INTEGER,
+    mux_version INTEGER,
+    media_key TEXT,
+    filename TEXT,
+    dedup_key TEXT,
+    caption_status TEXT NOT NULL DEFAULT '',
+    caption_attempts INTEGER NOT NULL DEFAULT 0,
+    is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
+    updated_at TEXT NOT NULL DEFAULT '',
+    uploaded_ms INTEGER,
+    processed_ms INTEGER,
+    score_sort REAL,
+    note_fold TEXT,
+    PRIMARY KEY (uid, pid)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE sync_runs (
+    run_id INTEGER PRIMARY KEY,
+    started_at TEXT NOT NULL DEFAULT '',
+    completed_at TEXT,
+    duration_sec REAL,
+    mode TEXT,
+    status TEXT,
+    batches_synced INTEGER NOT NULL DEFAULT 0,
+    wall_pages INTEGER NOT NULL DEFAULT 0,
+    photos_discovered INTEGER NOT NULL DEFAULT 0,
+    photos_matched INTEGER NOT NULL DEFAULT 0,
+    photos_uploaded INTEGER NOT NULL DEFAULT 0,
+    photos_rejected INTEGER NOT NULL DEFAULT 0,
+    photos_failed INTEGER NOT NULL DEFAULT 0,
+    bytes_downloaded INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT
+) STRICT;
+
+CREATE TABLE album_repair_jobs (
+    job_id INTEGER PRIMARY KEY,
+    album_num INTEGER NOT NULL,
+    album_name TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    generation INTEGER NOT NULL DEFAULT 1,
+    handled_generation INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','running','done','failed')),
+    lease_owner TEXT NOT NULL DEFAULT '',
+    lease_expires_at TEXT NOT NULL DEFAULT '',
+    journal TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+CREATE VIEW pending_photos AS SELECT * FROM photos WHERE status = 'pending';
+CREATE VIEW uploaded_photos AS SELECT * FROM photos WHERE status = 'uploaded';
+CREATE VIEW pending_posts AS SELECT * FROM posts WHERE status = 'pending';
+";
+
+pub(crate) const INDEX_SQL: &str = "
+CREATE INDEX IF NOT EXISTS idx_users_album ON users (album_num, uid_rank, uid);
+CREATE INDEX IF NOT EXISTS idx_posts_uid_status_posted ON posts (uid, status, posted_ts DESC, post_id);
+CREATE INDEX IF NOT EXISTS idx_posts_status ON posts (status, uid, post_id);
+CREATE INDEX IF NOT EXISTS idx_photos_status_taken ON photos (status, taken_ts DESC, uid, pid);
+CREATE INDEX IF NOT EXISTS idx_photos_taken ON photos (taken_ts DESC, uid, pid);
+CREATE INDEX IF NOT EXISTS idx_photos_uid_status_taken ON photos (uid, status, taken_ts DESC, pid);
+CREATE INDEX IF NOT EXISTS idx_photos_uid_taken ON photos (uid, taken_ts DESC, pid);
+CREATE INDEX IF NOT EXISTS idx_photos_uid_status_post ON photos (uid, status, post_id, pid);
+CREATE INDEX IF NOT EXISTS idx_photos_post_id ON photos (post_id, uid, pid);
+CREATE INDEX IF NOT EXISTS idx_photos_pid_ext ON photos (pid, uid, ext);
+CREATE INDEX IF NOT EXISTS idx_photos_uploaded_sort ON photos (uploaded_ms DESC, taken_ts DESC, uid, pid) WHERE uploaded_ms IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_uid_uploaded ON photos (uid, uploaded_ms DESC, taken_ts DESC, pid) WHERE uploaded_ms IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_score_sort ON photos (score_sort DESC, taken_ts DESC, uid, pid) WHERE score_sort IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_uid_score ON photos (uid, score_sort DESC, taken_ts DESC, pid) WHERE score_sort IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_dedup ON photos (dedup_key, status, uid, pid) WHERE dedup_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_phash ON photos (phash, uid, pid) WHERE phash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_caption_pending ON photos ((COALESCE(taken_ts, 0.0)) DESC, uid, pid) WHERE status = 'uploaded' AND dedup_key IS NOT NULL AND caption_status <> 'applied';
+CREATE INDEX IF NOT EXISTS idx_photos_favorite_cand ON photos (photo_score DESC, (COALESCE(taken_ts, 0.0)) DESC, uid, pid) WHERE status = 'uploaded' AND dedup_key IS NOT NULL AND is_favorite = 0;
+CREATE INDEX IF NOT EXISTS idx_photos_missing_dedup ON photos (taken_ts DESC, uid, pid) WHERE status = 'uploaded' AND dedup_key IS NULL AND filename IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_failures ON photos (attempts DESC, updated_at DESC, uid, pid) WHERE (status = 'pending' AND attempts > 0) OR status = 'failed';
+CREATE INDEX IF NOT EXISTS idx_photos_note ON photos (note_fold, status, uid, pid) WHERE note_fold IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_note_taken ON photos (taken_ts DESC, uid, pid, note_fold) WHERE note_fold IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_uploaded_series ON photos (uploaded_ms, status) WHERE uploaded_ms IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_processed_series ON photos (processed_ms) WHERE processed_ms IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_photos_uploaded_cover ON photos (final_bytes, caption_status, live_embedded, is_favorite) WHERE status = 'uploaded';
+CREATE INDEX IF NOT EXISTS idx_photos_live_url ON photos (uid) WHERE live_video_url IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_repair_jobs_album ON album_repair_jobs (album_num);
+";

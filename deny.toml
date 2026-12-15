@@ -1,0 +1,43 @@
+# cargo-deny configuration. Runs in full `cargo gate` (locally and in CI).
+# Defaults apply unless overridden: advisories fail on vulnerabilities,
+# notices, and unmaintained direct (workspace) dependencies; yanked warns.
+
+[graph]
+# This workspace only builds for Windows MSVC; prune other platforms'
+# dependency branches (e.g. OpenSSL/Security.framework via native-tls).
+targets = ["x86_64-pc-windows-msvc"]
+
+[advisories]
+ignore = [
+    # chrono was declared unmaintained (2026-12); it has no known
+    # vulnerability. Migrating to jiff is a separate refactor.
+    { id = "RUSTSEC-2026-0543", reason = "chrono maintenance-mode notice, not a vulnerability; migration to jiff tracked separately" },
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    # Transitive-only families already in the tree:
+    "BSL-1.0",            # clipboard-win (via arboard/egui)
+    "MPL-2.0",            # cssparser/selectors (via scraper)
+    "CDLA-Permissive-2.0", # webpki-root-certs (build dep of ort-sys)
+    "OFL-1.1",            # epaint default fonts
+    "Ubuntu-font-1.0",    # epaint default fonts
+]
+
+[bans]
+# Allow internal path-only workspace crates while hard-denying external `*` wildcards.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

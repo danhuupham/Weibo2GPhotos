@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|apply_patch)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh -NoProfile -NonInteractive -Command \"& (Join-Path (git rev-parse --show-toplevel) '.agents/hooks/guard_command.ps1') -Codex\"",
+            "timeout": 10,
+            "statusMessage": "Checking Weibo2GPhotos file and command safety"
+          }
+        ]
+      }
+    ]
+  }
+}

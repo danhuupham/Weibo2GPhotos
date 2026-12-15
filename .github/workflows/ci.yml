@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows (MSVC)
+    runs-on: windows-latest
+    env:
+      # Override .cargo/config.toml's target-cpu=native: rust-cache restores
+      # build-script/proc-macro binaries across heterogeneous runners, and
+      # native codegen crashes (STATUS_ILLEGAL_INSTRUCTION) on weaker CPUs.
+      RUSTFLAGS: "-C target-cpu=x86-64-v2"
+      YUNET_MODEL: face_detection_yunet_2026may.onnx
+      YUNET_SHA256: ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Require current stable Rust and Cargo dependencies
+        run: cargo check-versions
+
+      - name: Install Rust dev tools
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
+        with:
+          tool: nextest, cargo-machete, cargo-deny
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: true
+
+      - name: Cache YuNet ONNX model
+        id: yunet-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: models/${{ env.YUNET_MODEL }}
+          key: yunet-${{ env.YUNET_SHA256 }}
+
+      - name: Download pinned YuNet ONNX model
+        if: steps.yunet-cache.outputs.cache-hit != 'true'
+        run: |
+          New-Item -ItemType Directory -Force -Path models | Out-Null
+          $dest = "models/$env:YUNET_MODEL"
+          Invoke-WebRequest -Uri "https://github.com/opencv/opencv_zoo/raw/47534e27c9851bb1128ccc0102f1145e27f23f98/models/face_detection_yunet/$env:YUNET_MODEL" -OutFile $dest
+
+      - name: Verify YuNet ONNX model hash
+        run: |
+          $dest = "models/$env:YUNET_MODEL"
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $dest).Hash.ToLowerInvariant()
+          $expected = $env:YUNET_SHA256
+          if ($actual -ne $expected) {
+            throw "YuNet SHA-256 mismatch: expected $expected, got $actual"
+          }
+
+      - name: Workspace quality gate
+        run: cargo gate
+
+      - name: Check release profile
+        if: github.event_name == 'pull_request'
+        run: cargo check --release --all-targets
+
+      - name: Build release binaries
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        run: cargo build --release -p weibo2gphotos
+
+  secret-scan:
+    name: Betterleaks (git history)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan git history for secrets
+        # --redact keeps matched secret values out of CI logs.
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" ghcr.io/betterleaks/betterleaks:v1.10.1 git /repo --redact --ignore-gitleaks-allow -i /tmp
