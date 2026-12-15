@@ -36,6 +36,7 @@ reqwest = { workspace = true, features = ["blocking", "form", "json", "native-tl
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+toon-format.workspace = true
 tray-icon.workspace = true
 unicode-width.workspace = true
 webbrowser.workspace = true

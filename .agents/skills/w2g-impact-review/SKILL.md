@@ -21,7 +21,7 @@ ast-grep run -l rust -p 'impl AppBackend for $TYPE { $$$BODY }' --json=compact c
 ```
 
 - For a dependency claim, check the version in `Cargo.lock` and features in the owning manifest. Use public crate names and versions only for remote docs. Resolve ambiguity with the local dependency source.
-- For a CLI change, trace dispatch, locking, stdout JSON and error handling through mocked argument tests. For storage, review the owning crate and temporary database tests only. For Studio, check worker dispatch and pending edits. For sync retries, trace what persists across a restart and what prevents a repeated side effect.
+- For a CLI change, trace dispatch, locking, text, JSON and TOON output, conflicting flags and error handling through mocked argument tests. For storage, review the owning crate and temporary database tests only. For Studio, check worker dispatch and pending edits. For sync retries, trace what persists across a restart and what prevents a repeated side effect.
 - Compare old and new terms across `README.md`, `AGENTS.md`, `docs/` and `.agents/skills/`. Verify semantic claims against the implementation even if documentation checks pass.
 
 ## Report evidence

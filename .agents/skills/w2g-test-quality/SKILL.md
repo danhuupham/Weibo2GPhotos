@@ -1,6 +1,6 @@
 ---
 name: w2g-test-quality
-description: Reproduce and verify Desktop Studio UI bugs in Weibo2GPhotos, including misaligned controls, clipping and layout shifts during egui interactions. Also use for offline regression tests, coverage gaps, mutation analysis, pHash properties and CLI JSON snapshots.
+description: Reproduce and verify Desktop Studio UI bugs in Weibo2GPhotos, including misaligned controls, clipping and layout shifts during egui interactions. Also use for offline regression tests, coverage gaps, mutation analysis, pHash properties, CLI JSON snapshots and TOON reports.
 ---
 
 # Offline regression testing
@@ -10,7 +10,7 @@ Identify what would be visible to the user if the change were wrong. Select the 
 ## Choose the check
 
 - For the pHash index, compare results with exhaustive Hamming-distance search. Generate nearby hashes by flipping a few bits. Independent uniform hashes rarely exercise the cutoff. Check same-owner and cross-owner limits, shared hashes, uniqueness and ordering. See `index_matches_exhaustive_search`.
-- For CLI JSON contracts, use the existing mock CLI helpers. Keep explicit status and error assertions. Snapshot a stable, synthetic payload inline with Insta when reviewing its full shape matters. See `assert_reset_preview_contract`. Inspect each diff before accepting any update. Never auto-accept snapshots during review.
+- For structured CLI reports, use the existing mock CLI helpers. Decode `--toon` with `toon_format::decode_strict` and compare with `--json` for the same offline input. Check numeric-looking IDs stay strings. Keep explicit status and error assertions. Snapshot a stable, synthetic payload inline with Insta when reviewing its full shape matters. See `assert_reset_preview_contract`. Inspect each diff before accepting any update. Never auto-accept snapshots during review.
 - For retries or RPC changes, assert the exact transport sequence, the committed state after failure, and the behavior on retry. Use existing wire fixtures and temporary stores.
 
 ## Test Studio layout and interactions

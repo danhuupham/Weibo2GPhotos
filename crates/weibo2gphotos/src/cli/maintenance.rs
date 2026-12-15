@@ -16,7 +16,7 @@ use w2g_db::{
     TopFailure,
 };
 
-use crate::cli::dispatch::write_pretty_json;
+use crate::cli::OutputFormat;
 use crate::desktop::ipc::{app_lock_path_for_db, fetch_app_state, probe_running_app};
 use crate::error::AppError;
 use crate::platform::lock::{ProcessLock, parse_holder_pid};
@@ -30,7 +30,7 @@ const STATUS_LOG_TAIL_LINES: usize = 20;
 /// Byte window scanned for the log tail.
 const STATUS_LOG_TAIL_BYTES: usize = 65_536;
 
-/// Full status payload rendered by `weibo2gphotos status [--json]`.
+/// Full status payload rendered by `weibo2gphotos status [--json | --toon]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatusReport {
     pub running: bool,
@@ -216,12 +216,16 @@ struct ResetAccountsJson<'a> {
     accounts: &'a [ResetAccountOutcome],
 }
 
-/// Write database summary statistics in plain text or JSON (strictly read-only).
-pub fn cmd_stats(db_path: &Path, as_json: bool, out: &mut dyn Write) -> Result<i32, AppError> {
+/// Write database summary statistics in plain text, JSON or TOON (strictly read-only).
+pub fn cmd_stats(
+    db_path: &Path,
+    format: Option<OutputFormat>,
+    out: &mut dyn Write,
+) -> Result<i32, AppError> {
     let db = ReadOnlyDb::open(db_path)?;
     let stats = db.get_stats()?;
-    if as_json {
-        write_pretty_json(out, &stats)?;
+    if let Some(format) = format {
+        format.write(out, &stats)?;
     } else {
         writeln!(out, "{}", format_stats_text(&stats))?;
     }
@@ -232,7 +236,7 @@ pub fn cmd_stats(db_path: &Path, as_json: bool, out: &mut dyn Write) -> Result<i
 pub fn cmd_status(
     db_path: &Path,
     app_home: &Path,
-    as_json: bool,
+    format: Option<OutputFormat>,
     out: &mut dyn Write,
 ) -> Result<i32, AppError> {
     let db = ReadOnlyDb::open(db_path)?;
@@ -251,12 +255,12 @@ pub fn cmd_status(
         report.stop_requested = true;
     }
 
-    if as_json {
+    if let Some(format) = format {
         let payload = StatusCliJson {
             report: &report,
             desktop_app: desktop_app.as_ref(),
         };
-        write_pretty_json(out, &payload)?;
+        format.write(out, &payload)?;
     } else {
         writeln!(out, "{}", format_status_summary(&report))?;
         if let Some(ref app) = desktop_app {
@@ -292,7 +296,7 @@ pub fn cmd_status(
 /// Run `state.sqlite3` integrity and cross-table invariant checks (read-only).
 pub fn cmd_check_db(
     db_path: &Path,
-    as_json: bool,
+    format: Option<OutputFormat>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32, AppError> {
@@ -300,14 +304,14 @@ pub fn cmd_check_db(
     let integrity_ok = db.check_integrity()?;
     let issues = db.check_consistency()?;
     let ok = integrity_ok && issues.is_empty();
-    if as_json {
+    if let Some(format) = format {
         let payload = CheckDbJson {
             ok,
             db_path: db_path.display().to_string(),
             integrity_ok,
             issues: &issues,
         };
-        write_pretty_json(out, &payload)?;
+        format.write(out, &payload)?;
         return Ok(i32::from(!ok));
     }
     if ok {
@@ -332,7 +336,11 @@ pub fn cmd_check_db(
 }
 
 /// Compact `state.sqlite3` and reclaim trailing free space on disk.
-pub fn cmd_vacuum(db_path: &Path, as_json: bool, out: &mut dyn Write) -> Result<i32, AppError> {
+pub fn cmd_vacuum(
+    db_path: &Path,
+    format: Option<OutputFormat>,
+    out: &mut dyn Write,
+) -> Result<i32, AppError> {
     if !db_path.is_file() {
         return Err(AppError::Db(DbError::NotFound(
             db_path.display().to_string(),
@@ -340,12 +348,12 @@ pub fn cmd_vacuum(db_path: &Path, as_json: bool, out: &mut dyn Write) -> Result<
     }
     let db = SyncDatabase::open(db_path)?;
     db.vacuum()?;
-    if as_json {
+    if let Some(format) = format {
         let payload = VacuumJson {
             ok: true,
             db_path: db_path.display().to_string(),
         };
-        write_pretty_json(out, &payload)?;
+        format.write(out, &payload)?;
     } else {
         writeln!(out, "Vacuumed and optimized {}.", db_path.display())?;
     }
@@ -355,7 +363,7 @@ pub fn cmd_vacuum(db_path: &Path, as_json: bool, out: &mut dyn Write) -> Result<
 /// Rebuild all Photos-tab secondary indexes in place from existing records.
 pub fn cmd_rebuild_indexes(
     db_path: &Path,
-    as_json: bool,
+    format: Option<OutputFormat>,
     out: &mut dyn Write,
 ) -> Result<i32, AppError> {
     if !db_path.is_file() {
@@ -364,13 +372,13 @@ pub fn cmd_rebuild_indexes(
         )));
     }
     let photos_indexed = SyncDatabase::rebuild_photos_indexes_at(db_path)?;
-    if as_json {
+    if let Some(format) = format {
         let payload = RebuildIndexesJson {
             ok: true,
             db_path: db_path.display().to_string(),
             photos_indexed,
         };
-        write_pretty_json(out, &payload)?;
+        format.write(out, &payload)?;
     } else {
         writeln!(
             out,
@@ -388,7 +396,7 @@ pub fn cmd_reset_account(
     raw_uids: &[String],
     mode: ResetMode,
     dry_run: bool,
-    as_json: bool,
+    format: Option<OutputFormat>,
     out: &mut dyn Write,
 ) -> Result<i32, AppError> {
     let uids = parse_csv_values(raw_uids);
@@ -415,12 +423,12 @@ pub fn cmd_reset_account(
         // Validates every UID up front and commits all resets in one transaction.
         db.reset_accounts(&uids, mode, false)?
     };
-    if as_json {
+    if let Some(format) = format {
         let payload = ResetAccountsJson {
             ok: true,
             accounts: &outcomes,
         };
-        write_pretty_json(out, &payload)?;
+        format.write(out, &payload)?;
     } else {
         for o in &outcomes {
             let action = if o.dry_run { "Would reset" } else { "Reset" };

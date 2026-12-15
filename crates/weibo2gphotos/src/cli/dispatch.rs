@@ -49,7 +49,7 @@ use crate::cli::photo::{
 use crate::cli::weibo::{FindUidCliOptions, WeiboFollowCliOptions};
 use crate::cli::{
     AlbumPruneShellsArgs, AlbumRemoveItemsArgs, AlbumSubcommand, AuthSubcommand, Cli, Commands,
-    DryRunArgs, FindUidArgs, JsonFlagArgs, PhotoSubcommand, ResetAccountArgs, RestoreTrashArgs,
+    DryRunArgs, FindUidArgs, OutputFormat, PhotoSubcommand, ResetAccountArgs, RestoreTrashArgs,
     SearchTrashArgs, SetCoversArgs, SetSortOrderArgs, SinoVietnameseArgs, SyncArgs,
     WeiboFollowArgs,
 };
@@ -73,6 +73,7 @@ const QUIT_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Injectable stdout/stderr streams passed through CLI handlers.
 pub(crate) struct CliIo<'a> {
+    pub(crate) format: Option<OutputFormat>,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
 }
@@ -147,37 +148,24 @@ struct RestoreTrashJson<'a> {
     restored: usize,
 }
 
-/// Serialize `value` as pretty-printed JSON followed by a trailing newline.
-pub(crate) fn write_pretty_json<T: Serialize>(
-    out: &mut dyn Write,
-    value: &T,
-) -> Result<(), AppError> {
-    writeln!(out, "{}", serde_json::to_string_pretty(value)?)?;
-    Ok(())
-}
-
 impl CliIo<'_> {
-    pub(crate) fn write_json<T: Serialize>(&mut self, value: &T) -> Result<(), AppError> {
-        write_pretty_json(self.out, value)
-    }
-
-    pub(crate) fn emit_error(&mut self, as_json: bool, msg: &str) {
-        if as_json {
-            let envelope = JsonErrorEnvelope {
-                ok: false,
-                error: msg,
-            };
-            if let Ok(json_str) = serde_json::to_string_pretty(&envelope) {
-                let _ = writeln!(self.out, "{json_str}");
-            }
+    fn emit_error(&mut self, msg: &str) {
+        if self.format.is_some() {
+            self.emit_failure(msg);
         } else {
             let _ = writeln!(self.err, "Error: {msg}");
         }
     }
 
-    pub(crate) fn emit_lock_error(&mut self, as_json: bool, msg: &str) {
-        if as_json {
-            self.emit_error(true, msg);
+    pub(crate) fn emit_failure(&mut self, msg: &str) {
+        if let Some(format) = self.format {
+            let _ = format.write(
+                self.out,
+                &JsonErrorEnvelope {
+                    ok: false,
+                    error: msg,
+                },
+            );
         } else {
             let _ = writeln!(self.err, "{msg}");
         }
@@ -241,12 +229,11 @@ fn apply_no_window(cmd: &mut Command) {
 
 fn with_lock(
     mut lock: ProcessLock,
-    as_json: bool,
     io: &mut CliIo<'_>,
     action: impl FnOnce(&mut CliIo<'_>) -> Result<i32, AppError>,
 ) -> Result<i32, AppError> {
     if let Err(err) = lock.acquire() {
-        io.emit_lock_error(as_json, &err.to_string());
+        io.emit_failure(&err.to_string());
         return Ok(2);
     }
     let result = action(io);
@@ -259,7 +246,6 @@ fn with_lock(
 fn with_db_and_maint_locks(
     db_path: &Path,
     app_home: &Path,
-    as_json: bool,
     io: &mut CliIo<'_>,
     dry_run: bool,
     action: impl FnOnce(&mut CliIo<'_>) -> Result<i32, AppError>,
@@ -268,11 +254,10 @@ fn with_db_and_maint_locks(
         return action(io);
     }
     let db_lock_path = resolve_lock_path_with_root(db_path, app_home);
-    with_lock(ProcessLock::new(&db_lock_path), as_json, io, |io| {
+    with_lock(ProcessLock::new(&db_lock_path), io, |io| {
         let maint_lock_path = resolve_gphotos_maint_lock_path(app_home);
         with_lock(
             ProcessLock::for_resource(&maint_lock_path, GPHOTOS_MAINT_RESOURCE),
-            as_json,
             io,
             action,
         )
@@ -312,12 +297,8 @@ fn with_job_logging_and_signals(
     })
 }
 
-fn emit_ipc_failure(io: &mut CliIo<'_>, as_json: bool, msg: &str) -> i32 {
-    if as_json {
-        io.emit_error(true, msg);
-    } else {
-        let _ = writeln!(io.err, "{msg}");
-    }
+fn emit_ipc_failure(io: &mut CliIo<'_>, msg: &str) -> i32 {
+    io.emit_failure(msg);
     1
 }
 
@@ -325,7 +306,6 @@ fn poll_ipc_until_deadline(
     timeout: Duration,
     poll_interval: Duration,
     timeout_msg: &str,
-    as_json: bool,
     io: &mut CliIo<'_>,
     mut is_done: impl FnMut() -> bool,
     on_done: impl FnOnce(&mut CliIo<'_>),
@@ -337,7 +317,7 @@ fn poll_ipc_until_deadline(
             return 0;
         }
         if Instant::now() >= deadline {
-            return emit_ipc_failure(io, as_json, timeout_msg);
+            return emit_ipc_failure(io, timeout_msg);
         }
         std::thread::sleep(poll_interval);
     }
@@ -365,13 +345,13 @@ fn is_desktop_job_stopped(app_lock_path: &Path) -> bool {
     }
 }
 
-fn handle_stop(db_path: &Path, force: bool, as_json: bool, io: &mut CliIo<'_>) -> i32 {
+fn handle_stop(db_path: &Path, force: bool, io: &mut CliIo<'_>) -> i32 {
     let app_lock_path = app_lock_path_for_db(db_path);
     let resp = match send_app_stop(&app_lock_path, force) {
         Ok(resp) => resp,
-        Err(err) => return emit_ipc_failure(io, as_json, &err.to_string()),
+        Err(err) => return emit_ipc_failure(io, &err.to_string()),
     };
-    if !as_json {
+    if io.format.is_none() {
         let _ = writeln!(io.out, "{}", resp.message);
     }
 
@@ -379,43 +359,47 @@ fn handle_stop(db_path: &Path, force: bool, as_json: bool, io: &mut CliIo<'_>) -
         STOP_WAIT_TIMEOUT,
         STOP_POLL_INTERVAL,
         "Timed out waiting for Desktop Studio job to stop.",
-        as_json,
         io,
         || is_desktop_job_stopped(&app_lock_path),
         |io| {
-            if as_json {
-                let _ = io.write_json(&StopJson {
-                    ok: true,
-                    force,
-                    message: &resp.message,
-                    stopped: true,
-                });
+            if let Some(format) = io.format {
+                let _ = format.write(
+                    io.out,
+                    &StopJson {
+                        ok: true,
+                        force,
+                        message: &resp.message,
+                        stopped: true,
+                    },
+                );
             }
         },
     )
 }
 
-fn handle_quit(db_path: &Path, as_json: bool, io: &mut CliIo<'_>) -> i32 {
+fn handle_quit(db_path: &Path, io: &mut CliIo<'_>) -> i32 {
     let app_lock_path = app_lock_path_for_db(db_path);
     let resp = match send_app_quit(&app_lock_path) {
         Ok(resp) => resp,
-        Err(err) => return emit_ipc_failure(io, as_json, &err.to_string()),
+        Err(err) => return emit_ipc_failure(io, &err.to_string()),
     };
 
     poll_ipc_until_deadline(
         QUIT_WAIT_TIMEOUT,
         QUIT_POLL_INTERVAL,
         "Timed out waiting for Desktop Studio to exit.",
-        as_json,
         io,
         || probe_running_app(&app_lock_path).is_none(),
         |io| {
-            if as_json {
-                let _ = io.write_json(&QuitJson {
-                    ok: true,
-                    message: &resp.message,
-                    exited: true,
-                });
+            if let Some(format) = io.format {
+                let _ = format.write(
+                    io.out,
+                    &QuitJson {
+                        ok: true,
+                        message: &resp.message,
+                        exited: true,
+                    },
+                );
             } else {
                 let _ = writeln!(io.out, "{}", resp.message);
             }
@@ -500,14 +484,17 @@ fn handle_sync_background(
         ensure_desktop_app_running(&paths.app_home, &paths.config_path, &paths.db_path, true)?;
     match send_app_sync_start(&endpoint, &sync_req) {
         Ok(resp) => {
-            if sync.json {
-                io.write_json(&SyncBackgroundJson {
-                    ok: true,
-                    mode: "background",
-                    dry_run: sync.dry_run,
-                    pid: endpoint.pid,
-                    message: &resp.message,
-                })?;
+            if let Some(format) = io.format {
+                format.write(
+                    io.out,
+                    &SyncBackgroundJson {
+                        ok: true,
+                        mode: "background",
+                        dry_run: sync.dry_run,
+                        pid: endpoint.pid,
+                        message: &resp.message,
+                    },
+                )?;
             } else {
                 writeln!(
                     io.out,
@@ -518,7 +505,7 @@ fn handle_sync_background(
             Ok(0)
         }
         Err(err) => {
-            io.emit_error(sync.json, &err.to_string());
+            io.emit_error(&err.to_string());
             Ok(1)
         }
     }
@@ -540,7 +527,7 @@ fn handle_sync(
 
     with_job_logging_and_signals(&paths.app_home, "sync", |shutdown| {
         let lock_path = resolve_lock_path_with_root(&paths.db_path, &paths.app_home);
-        with_lock(ProcessLock::new(&lock_path), sync.json, io, |io| {
+        with_lock(ProcessLock::new(&lock_path), io, |io| {
             let configured_albums = load_configured_albums_for_settings(&paths.db_path)?;
             let settings =
                 load_settings_with_albums(&load_args, &paths.app_home, &configured_albums)?;
@@ -552,22 +539,21 @@ fn handle_sync(
 
             match res {
                 Ok(stats) => {
-                    if sync.json {
-                        io.write_json(&SyncForegroundJson {
-                            ok: true,
-                            mode: "foreground",
-                            dry_run: sync.dry_run,
-                            stats: &stats,
-                        })?;
+                    if let Some(format) = io.format {
+                        format.write(
+                            io.out,
+                            &SyncForegroundJson {
+                                ok: true,
+                                mode: "foreground",
+                                dry_run: sync.dry_run,
+                                stats: &stats,
+                            },
+                        )?;
                     }
                     Ok(0)
                 }
                 Err(err) => {
-                    if sync.json {
-                        io.emit_error(true, &format!("Sync failed: {err}"));
-                    } else {
-                        let _ = writeln!(io.err, "Sync failed: {err}");
-                    }
+                    io.emit_failure(&format!("Sync failed: {err}"));
                     Ok(1)
                 }
             }
@@ -620,33 +606,25 @@ impl SearchArchiveOp {
     }
 }
 
-fn handle_vacuum(
-    paths: &CliPaths,
-    args: &JsonFlagArgs,
-    io: &mut CliIo<'_>,
-) -> Result<i32, AppError> {
+fn handle_vacuum(paths: &CliPaths, io: &mut CliIo<'_>) -> Result<i32, AppError> {
     if paths.db_path.is_file() {
         let lock_path = resolve_lock_path_with_root(&paths.db_path, &paths.app_home);
-        with_lock(ProcessLock::new(&lock_path), args.json, io, |io| {
-            cmd_vacuum(&paths.db_path, args.json, io.out)
+        with_lock(ProcessLock::new(&lock_path), io, |io| {
+            cmd_vacuum(&paths.db_path, io.format, io.out)
         })
     } else {
-        cmd_vacuum(&paths.db_path, args.json, io.out)
+        cmd_vacuum(&paths.db_path, io.format, io.out)
     }
 }
 
-fn handle_rebuild_indexes(
-    paths: &CliPaths,
-    args: &JsonFlagArgs,
-    io: &mut CliIo<'_>,
-) -> Result<i32, AppError> {
+fn handle_rebuild_indexes(paths: &CliPaths, io: &mut CliIo<'_>) -> Result<i32, AppError> {
     if paths.db_path.is_file() {
         let lock_path = resolve_lock_path_with_root(&paths.db_path, &paths.app_home);
-        with_lock(ProcessLock::new(&lock_path), args.json, io, |io| {
-            cmd_rebuild_indexes(&paths.db_path, args.json, io.out)
+        with_lock(ProcessLock::new(&lock_path), io, |io| {
+            cmd_rebuild_indexes(&paths.db_path, io.format, io.out)
         })
     } else {
-        cmd_rebuild_indexes(&paths.db_path, args.json, io.out)
+        cmd_rebuild_indexes(&paths.db_path, io.format, io.out)
     }
 }
 
@@ -662,18 +640,18 @@ fn handle_reset_account(
             &args.uid,
             mode,
             args.dry_run,
-            args.json,
+            io.format,
             io.out,
         )
     } else {
         let lock_path = resolve_lock_path_with_root(&paths.db_path, &paths.app_home);
-        with_lock(ProcessLock::new(&lock_path), args.json, io, |io| {
+        with_lock(ProcessLock::new(&lock_path), io, |io| {
             cmd_reset_account(
                 &paths.db_path,
                 &args.uid,
                 mode,
                 args.dry_run,
-                args.json,
+                io.format,
                 io.out,
             )
         })
@@ -691,7 +669,7 @@ fn handle_find_uid(paths: &CliPaths, args: &FindUidArgs, io: &mut CliIo<'_>) -> 
             org_only: args.org,
             post_keywords: args.search_posts.clone(),
             post_limit: crate::cli::weibo::resolve_post_limit(args.post_limit),
-            as_json: args.json,
+            format: io.format,
         },
         io,
     )
@@ -707,7 +685,7 @@ fn handle_weibo_follow(
         albums: args.album.clone(),
         follow: args.follow,
         limit: args.limit,
-        as_json: args.json,
+        format: io.format,
     };
     cmd_weibo_follow(&paths.app_home, &paths.db_path, &opts, io)
 }
@@ -717,7 +695,7 @@ fn handle_sino_vietnamese(args: &SinoVietnameseArgs, io: &mut CliIo<'_>) -> Resu
         &args.text,
         args.reverse,
         args.han_mode.into(),
-        args.json,
+        io.format,
         io.out,
     )
 }
@@ -737,13 +715,12 @@ fn handle_set_covers(
                 album_filters: args.album.as_slice(),
                 dry_run: true,
                 force: args.force,
-                as_json: args.json,
                 stop_event: None,
             },
             io,
         )
     } else {
-        with_db_and_maint_locks(db_path, app_home, args.json, io, false, |io| {
+        with_db_and_maint_locks(db_path, app_home, io, false, |io| {
             let gp_auth_data = load_gp_auth_data()?;
             with_job_logging_and_signals(app_home, "set-covers", |shutdown| {
                 cmd_set_covers(
@@ -753,7 +730,6 @@ fn handle_set_covers(
                         album_filters: args.album.as_slice(),
                         dry_run: false,
                         force: args.force,
-                        as_json: args.json,
                         stop_event: Some(&shutdown.stop_event),
                     },
                     io,
@@ -771,9 +747,9 @@ fn handle_set_sort_order(
     let app_home = &paths.app_home;
     let db_path = &paths.db_path;
     if args.dry_run {
-        cmd_set_sort_order("", db_path, &args.album, true, args.json, io, None)
+        cmd_set_sort_order("", db_path, &args.album, true, io, None)
     } else {
-        with_db_and_maint_locks(db_path, app_home, args.json, io, false, |io| {
+        with_db_and_maint_locks(db_path, app_home, io, false, |io| {
             let gp_auth_data = load_gp_auth_data()?;
             with_job_logging_and_signals(app_home, "set-sort-order", |shutdown| {
                 cmd_set_sort_order(
@@ -781,7 +757,6 @@ fn handle_set_sort_order(
                     db_path,
                     &args.album,
                     false,
-                    args.json,
                     io,
                     Some(&shutdown.stop_event),
                 )
@@ -806,7 +781,7 @@ fn dispatch_album_command(
     match &album_cmd.action {
         AlbumSubcommand::List(flags) => cmd_album_list(
             db_path,
-            flags.json,
+            io.format,
             flags.filter.as_deref(),
             flags.limit,
             io.out,
@@ -824,14 +799,13 @@ fn dispatch_album_command(
                     name: &set.name,
                     han: set.han.as_deref(),
                     uids: set.uids.as_slice(),
-                    as_json: set.json,
                     gp_auth_data: gp_auth_data.as_deref(),
                 },
                 io,
             )
         }
         AlbumSubcommand::Remove(rem) => {
-            cmd_album_remove(app_home, config_path, db_path, &rem.name, rem.json, io)
+            cmd_album_remove(app_home, config_path, db_path, &rem.name, io)
         }
         AlbumSubcommand::Shards(shards_args) => cmd_album_shards(db_path, shards_args, io.out),
         AlbumSubcommand::Split(split_args) => {
@@ -839,7 +813,7 @@ fn dispatch_album_command(
                 cmd_album_split("", db_path, split_args, None, io.out)
             } else {
                 let lock_path = resolve_lock_path_with_root(db_path, app_home);
-                with_lock(ProcessLock::new(&lock_path), split_args.json, io, |io| {
+                with_lock(ProcessLock::new(&lock_path), io, |io| {
                     let gp_auth_data = load_gp_auth_data()?;
                     with_job_logging_and_signals(app_home, "album-split", |shutdown| {
                         cmd_album_split(
@@ -874,7 +848,7 @@ fn dispatch_remove_items(
     }
     // Hold the database run lock: a concurrent sync/split may rewrite album membership
     // while pages are read and items are removed.
-    with_db_and_maint_locks(db_path, app_home, args.json, io, false, |io| {
+    with_db_and_maint_locks(db_path, app_home, io, false, |io| {
         let gp_auth_data = load_gp_auth_data()?;
         with_job_logging_and_signals(app_home, "album-remove-items", |shutdown| {
             cmd_album_remove_items(
@@ -900,7 +874,7 @@ fn dispatch_prune_shells(
     }
     // Hold the database run lock too: a concurrent sync or split may rewrite album ids while
     // this pass lists and deletes, and a stale id snapshot would then mark the live albums stale.
-    with_db_and_maint_locks(db_path, app_home, args.json, io, false, |io| {
+    with_db_and_maint_locks(db_path, app_home, io, false, |io| {
         let gp_auth_data = load_gp_auth_data()?;
         with_job_logging_and_signals(app_home, "album-prune-shells", |shutdown| {
             cmd_album_prune_shells(
@@ -1002,7 +976,7 @@ fn dispatch_photo_action(
     } else {
         // Live Google Photos mutations serialize with sync (DB run lock) and
         // other maintenance jobs (maint lock), acquired in db->maint order.
-        with_db_and_maint_locks(db_path, app_home, args.json, io, false, |io| {
+        with_db_and_maint_locks(db_path, app_home, io, false, |io| {
             let gp_auth_data = load_gp_auth_data()?;
             let job_name = format!("photo-{}", action.as_str());
             with_job_logging_and_signals(app_home, &job_name, |shutdown| {
@@ -1025,7 +999,6 @@ fn dispatch_search_archive_command(
         db_path,
     } = paths;
     let dry_run = args.dry_run;
-    let as_json = args.json;
     let load_args = build_load_args(cli, config_path, db_path, true);
     let configured_albums = load_configured_albums_for_settings(db_path)?;
     let mut settings = load_settings_with_albums(&load_args, app_home, &configured_albums)?;
@@ -1047,12 +1020,15 @@ fn dispatch_search_archive_command(
                         dry_run,
                         Some(&shutdown.stop_event),
                     )?;
-                    if as_json {
-                        io.write_json(&SearchTrashJson {
-                            ok: !sum.has_failures(),
-                            dry_run,
-                            summary: &sum,
-                        })?;
+                    if let Some(format) = io.format {
+                        format.write(
+                            io.out,
+                            &SearchTrashJson {
+                                ok: !sum.has_failures(),
+                                dry_run,
+                                summary: &sum,
+                            },
+                        )?;
                     }
                     sum.has_failures()
                 }
@@ -1064,12 +1040,15 @@ fn dispatch_search_archive_command(
                         dry_run,
                         Some(&shutdown.stop_event),
                     )?;
-                    if as_json {
-                        io.write_json(&SearchArchiveJson {
-                            ok: !sum.has_failures(),
-                            dry_run,
-                            summary: &sum,
-                        })?;
+                    if let Some(format) = io.format {
+                        format.write(
+                            io.out,
+                            &SearchArchiveJson {
+                                ok: !sum.has_failures(),
+                                dry_run,
+                                summary: &sum,
+                            },
+                        )?;
                     }
                     sum.has_failures()
                 }
@@ -1083,7 +1062,6 @@ fn dispatch_search_archive_command(
         let lock_path = resolve_gphotos_maint_lock_path(app_home);
         with_lock(
             ProcessLock::for_resource(&lock_path, GPHOTOS_MAINT_RESOURCE),
-            as_json,
             io,
             run_pass,
         )
@@ -1096,7 +1074,7 @@ fn dispatch_archive_to_trash(
     dry: &DryRunArgs,
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
-    with_db_and_maint_locks(db_path, app_home, dry.json, io, dry.dry_run, |io| {
+    with_db_and_maint_locks(db_path, app_home, io, dry.dry_run, |io| {
         let gp_auth_data = load_gp_auth_data()?;
         with_job_logging_and_signals(app_home, "archive-to-trash", |shutdown| {
             let sum = archive_to_trash_pass(
@@ -1106,12 +1084,15 @@ fn dispatch_archive_to_trash(
                 dry.dry_run,
                 Some(&shutdown.stop_event),
             )?;
-            if dry.json {
-                io.write_json(&ArchiveTrashJson {
-                    ok: !sum.has_failures(),
-                    dry_run: dry.dry_run,
-                    summary: &sum,
-                })?;
+            if let Some(format) = io.format {
+                format.write(
+                    io.out,
+                    &ArchiveTrashJson {
+                        ok: !sum.has_failures(),
+                        dry_run: dry.dry_run,
+                        summary: &sum,
+                    },
+                )?;
             }
             Ok(i32::from(sum.has_failures()))
         })
@@ -1129,7 +1110,7 @@ fn dispatch_restore_trash(
             "At least one non-empty --keyword is required for restore-trash.".to_owned(),
         )));
     }
-    with_db_and_maint_locks(db_path, app_home, args.json, io, args.dry_run, |io| {
+    with_db_and_maint_locks(db_path, app_home, io, args.dry_run, |io| {
         let gp_auth_data = if args.dry_run {
             String::new()
         } else {
@@ -1144,13 +1125,16 @@ fn dispatch_restore_trash(
                 args.dry_run,
                 Some(&shutdown.stop_event),
             )?;
-            if args.json {
-                io.write_json(&RestoreTrashJson {
-                    ok: true,
-                    dry_run: args.dry_run,
-                    keywords: &args.keyword,
-                    restored,
-                })?;
+            if let Some(format) = io.format {
+                format.write(
+                    io.out,
+                    &RestoreTrashJson {
+                        ok: true,
+                        dry_run: args.dry_run,
+                        keywords: &args.keyword,
+                        restored,
+                    },
+                )?;
             }
             Ok(0)
         })
@@ -1164,14 +1148,14 @@ fn dispatch_auth_command(
 ) -> Result<i32, AppError> {
     let store = w2g_core::credentials::default_credential_store();
     match &auth_cmd.action {
-        AuthSubcommand::Status(args) => cmd_auth_status(app_home, store, args.json, io.out),
+        AuthSubcommand::Status(_) => cmd_auth_status(app_home, store, io.format, io.out),
         AuthSubcommand::Set(args) => {
             let stdin = std::io::stdin();
             let mut locked = stdin.lock();
-            cmd_auth_set_with_reader(store.as_ref(), args.target, &mut locked, args.json, io.out)
+            cmd_auth_set_with_reader(store.as_ref(), args.target, &mut locked, io.format, io.out)
         }
         AuthSubcommand::Clear(args) => {
-            cmd_auth_clear(store.as_ref(), args.target, args.json, io.out)
+            cmd_auth_clear(store.as_ref(), args.target, io.format, io.out)
         }
     }
 }
@@ -1189,8 +1173,11 @@ pub(crate) fn dispatch_with_io(cli: &Cli, out: &mut dyn Write, err: &mut dyn Wri
         return launch_desktop_studio(&paths, cli.minimized, false, err);
     };
 
-    let wants_json = command.wants_json();
-    let mut io = CliIo { out, err };
+    let mut io = CliIo {
+        out,
+        err,
+        format: command.output_format(),
+    };
 
     let res: Result<i32, AppError> = match command {
         Commands::App(args) => {
@@ -1201,13 +1188,13 @@ pub(crate) fn dispatch_with_io(cli: &Cli, out: &mut dyn Write, err: &mut dyn Wri
                 io.err,
             );
         }
-        Commands::Stop(stop) => return handle_stop(&paths.db_path, stop.force, stop.json, &mut io),
-        Commands::Quit(args) => return handle_quit(&paths.db_path, args.json, &mut io),
-        Commands::Status(args) => cmd_status(&paths.db_path, &paths.app_home, args.json, io.out),
-        Commands::Stats(args) => cmd_stats(&paths.db_path, args.json, io.out),
-        Commands::CheckDb(args) => cmd_check_db(&paths.db_path, args.json, io.out, io.err),
-        Commands::Vacuum(args) => handle_vacuum(&paths, args, &mut io),
-        Commands::RebuildIndexes(args) => handle_rebuild_indexes(&paths, args, &mut io),
+        Commands::Stop(stop) => return handle_stop(&paths.db_path, stop.force, &mut io),
+        Commands::Quit(_) => return handle_quit(&paths.db_path, &mut io),
+        Commands::Status(_) => cmd_status(&paths.db_path, &paths.app_home, io.format, io.out),
+        Commands::Stats(_) => cmd_stats(&paths.db_path, io.format, io.out),
+        Commands::CheckDb(_) => cmd_check_db(&paths.db_path, io.format, io.out, io.err),
+        Commands::Vacuum(_) => handle_vacuum(&paths, &mut io),
+        Commands::RebuildIndexes(_) => handle_rebuild_indexes(&paths, &mut io),
         Commands::ResetAccount(args) => handle_reset_account(&paths, args, &mut io),
         Commands::Sync(sync) => handle_sync(cli, &paths, sync, &mut io),
         Commands::FindUid(args) => Ok(handle_find_uid(&paths, args, &mut io)),
@@ -1243,7 +1230,7 @@ pub(crate) fn dispatch_with_io(cli: &Cli, out: &mut dyn Write, err: &mut dyn Wri
     match res {
         Ok(code) => code,
         Err(app_err) => {
-            io.emit_error(wants_json, &app_err.to_string());
+            io.emit_error(&app_err.to_string());
             1
         }
     }
@@ -1254,6 +1241,28 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    #[test]
+    fn sync_toon_preserves_summary_fields_and_large_counters() {
+        let cli = Cli::parse_from(["weibo2gphotos", "sync", "--dry-run", "--toon"]);
+        let format = cli.command.unwrap().output_format().unwrap();
+        let stats = SyncStats {
+            uploaded: 3,
+            bytes_downloaded: 9_007_199_254_740_993,
+            ..Default::default()
+        };
+        let report = SyncForegroundJson {
+            ok: true,
+            mode: "foreground",
+            dry_run: true,
+            stats: &stats,
+        };
+        let mut out = Vec::new();
+        format.write(&mut out, &report).unwrap();
+        let decoded: serde_json::Value =
+            toon_format::decode_strict(std::str::from_utf8(&out).unwrap()).unwrap();
+        assert_eq!(decoded, serde_json::to_value(report).unwrap());
+    }
 
     #[test]
     fn resolve_cli_paths_absolutizes_relative_home() {
