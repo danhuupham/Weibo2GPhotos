@@ -4,6 +4,10 @@ Personal Windows (MSVC) Rust-first desktop app and sync pipeline (edition 2024, 
 
 **Preserve `state.sqlite3`.** Never delete or mutate `state.sqlite3` externally, expose live credentials, or force-push git. Read [the state database](docs/design/storage-and-run-safety.md#the-state-database) before any reset.
 
+**Follow [GitHub flow](CONTRIBUTING.md).** Branch from the latest public `main` and name the branch for the task. Keep archived history separate. Submit changes through pull requests.
+
+**Use test data during development.** Use synthetic fixtures, mock services and temporary databases. Keep live operations separate from development and CI. Follow the [security policy](SECURITY.md) before running code or hooks from a fork.
+
 Antigravity [hooks](.agents/hooks.json) and Codex [hooks](.codex/hooks.json) call the [PowerShell guard](.agents/hooks/guard_command.ps1). OpenCode uses [permissions](opencode.json) and the [guard plugin](.opencode/plugins/w2g-guard/guard-logic.js). Build the guard separately with `cargo build --release -p w2g-guard-hook`. The fallback is limited. See [agent setup](docs/README.md#workspace-rust-mcp-servers) for hook trust and Rust tools.
 
 ## Routing
@@ -32,6 +36,8 @@ Read the relevant design section when changing cross-crate contracts or invarian
 - **Verification**: Iterate with `-p <crate>`, `cargo gate --fast`, or `cargo check-docs`. Run full `cargo gate` before pushing (steps: [quality gate](docs/design/architecture.md#quality-gate)). For deep test-quality audits after major refactors, run scoped `cargo mutants -p <crate>`. Verify `GP_AUTH_DATA` (and `WEIBO_COOKIE` for `weibo-follow` and live feed watch) before live checks; never treat mock IDs as live evidence.
 - **Docs (same commit)**: For additions, removals, renames, default changes, or behavior changes, search old/new names and related concepts across `README.md`, `AGENTS.md`, `docs/`, and `.agents/skills/`; update affected documentation in the same commit per [`docs/README.md#writing-rules`](docs/README.md#writing-rules). Link to authoritative code/config instead of duplicating counts, defaults, or module inventories.
 
-## Commit and push
+## Commit and publish
 
-Use Conventional Commits with `git config core.hooksPath .githooks`. `.githooks/pre-commit` runs `cargo xtask pre-commit` (blocks forbidden files including `state.sqlite3*`, normalizes LF, and runs fast staged checks conditionally: `fmt`+`clippy` when Rust files are staged, `check-docs`+`check-fixtures` when docs or Rust files are staged; see [quality gate](docs/design/architecture.md#quality-gate)) and `.githooks/commit-msg` validates the subject. Run `cargo gate` before pushing to `origin` (Windows MSVC CI in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
+1. Enable [Git hooks](README.md#run-checks) in a trusted checkout. Review the staged diff and use Conventional Commits.
+2. Follow the [publication checklist](CONTRIBUTING.md#publish-a-pull-request) before pushing. Inspect every outgoing commit for private data, including account IDs, album names, media links and local paths.
+3. Push only the topic branch. Report checks and any impact on user data in the PR. When asked to merge, follow [review and merge](CONTRIBUTING.md#review-and-merge) and verify the resulting `main` build.

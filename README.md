@@ -240,6 +240,9 @@ before changing local state.
 
 ## Development
 
+Follow [GitHub flow](CONTRIBUTING.md) with a short-lived branch from `main` and a pull request.
+Use synthetic data for development and keep live accounts out of CI.
+
 ### Rust-first architecture
 
 The Rust workspace combines a native `egui`/`eframe` interface, bundled SQLite,
@@ -272,9 +275,9 @@ The full `cargo gate` requires `cargo-machete` and `cargo-deny` for its dependen
 cargo binstall -y cargo-machete cargo-deny
 ```
 
-[Windows MSVC CI](.github/workflows/ci.yml) runs `cargo check-versions` on pushes to `main` and `dev`,
-pull requests, and manual runs. Once it passes, separate runners handle the
-[full quality gate](docs/design/architecture.md#quality-gate) and any release build or check in parallel.
+[CI](.github/workflows/ci.yml) runs on pull requests, pushes to `main` and manual runs.
+It scans Git history for secrets and runs the [Windows quality gate](docs/design/architecture.md#quality-gate).
+The maintainer [squash merges](CONTRIBUTING.md#review-and-merge) after the required checks pass.
 
 <details>
 <summary>Optional development tools</summary>
