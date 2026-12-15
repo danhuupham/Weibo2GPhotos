@@ -31,7 +31,7 @@ and [commit-msg](.githooks/commit-msg) hooks run on each commit. [`crates/xtask`
 | :--- | :--- | :--- |
 | Editing Markdown | `cargo check-docs` | Links, anchors, paths, crate table and page index |
 | Iterating locally | `cargo gate --fast` | Formatting, Clippy, tests, docs and fixture checks |
-| Before pushing | `cargo check-versions` | [Online version check](docs/design/architecture.md#check-versions-in-ci) for stable Rust, direct dependencies and the committed lockfile |
+| Before pushing | `cargo check-versions` | [Online version check](docs/design/architecture.md#local-version-check) for stable Rust, direct dependencies and the committed lockfile |
 | After the version check | `cargo gate` | Full [quality gate](docs/design/architecture.md#quality-gate), including Rustdoc and dependency checks |
 
 [`.cargo/config.toml`](.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` automatically.
