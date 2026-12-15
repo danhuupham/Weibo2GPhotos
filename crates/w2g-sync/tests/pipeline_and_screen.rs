@@ -2114,6 +2114,18 @@ mod tests {
         .unwrap()
     }
 
+    // The preview supplies the pHash. Only the original's dimensions and byte size matter.
+    fn blank_jpeg(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        image::DynamicImage::new_luma8(width, height)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        bytes
+    }
+
     #[test]
     fn pre_large_phash_short_circuit_skips_guaranteed_losers_and_keeps_close_or_better() {
         let dir = TempDir::new().unwrap();
@@ -2202,7 +2214,7 @@ mod tests {
             "p_within",
             pid_within_margin,
             shared_jpg.clone(),
-            Some(crate::support::make_patterned_jpeg(1080, 1460, 77)),
+            Some(blank_jpeg(1080, 1460)),
             &small_idx,
         );
         assert_eq!(st2, ScreenOutcome::Duplicate);
@@ -2214,7 +2226,7 @@ mod tests {
             "p_better",
             pid_better,
             shared_jpg,
-            Some(crate::support::make_patterned_jpeg(2000, 3000, 77)),
+            Some(blank_jpeg(2000, 3000)),
             &small_idx,
         );
         assert_eq!(st3, ScreenOutcome::Matched);

@@ -1,10 +1,10 @@
-use serde_json::json;
+use serde_json::{Value, json};
 use w2g_guard_hook::guard_hook::{
-    Decision, HookPayload, HookToolArgs, HookToolCall, evaluate_hook_json_str,
+    Decision, HookPayload, HookToolArgs, HookToolCall, Verdict, evaluate_hook_json_str,
     evaluate_hook_payload,
 };
 
-fn run_cmd(command_line: &str) -> w2g_guard_hook::guard_hook::Verdict {
+fn run_cmd(command_line: &str) -> Verdict {
     evaluate_hook_payload(&HookPayload {
         tool_call: Some(HookToolCall {
             name: Some("run_command".to_owned()),
@@ -18,7 +18,7 @@ fn run_cmd(command_line: &str) -> w2g_guard_hook::guard_hook::Verdict {
     })
 }
 
-fn file_tool(tool_name: &str, path: &str) -> w2g_guard_hook::guard_hook::Verdict {
+fn file_tool(tool_name: &str, path: &str) -> Verdict {
     evaluate_hook_payload(&HookPayload {
         tool_call: Some(HookToolCall {
             name: Some(tool_name.to_owned()),
@@ -32,7 +32,7 @@ fn file_tool(tool_name: &str, path: &str) -> w2g_guard_hook::guard_hook::Verdict
     })
 }
 
-fn json_verdict(payload: &serde_json::Value) -> w2g_guard_hook::guard_hook::Verdict {
+fn json_verdict(payload: &Value) -> Verdict {
     evaluate_hook_json_str(&payload.to_string())
 }
 
@@ -293,61 +293,52 @@ fn repo_root() -> std::path::PathBuf {
     std::path::PathBuf::from(REPO_ROOT_FROM_MANIFEST)
 }
 
-fn pwsh_available() -> bool {
-    use std::process::{Command, Stdio};
-    Command::new("pwsh")
-        .args(["-NoProfile", "-Command", "exit 0"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-fn run_ps1_shim(
+#[cfg(test)]
+fn run_hooks<T: serde::de::DeserializeOwned>(
     script: &std::path::Path,
-    payload: &serde_json::Value,
-) -> Result<w2g_guard_hook::guard_hook::Verdict, String> {
-    serde_json::from_value(run_hook(script, payload, &[])?)
-        .map_err(|e| format!("invalid guard verdict: {e}"))
-}
-
-fn run_hook(
-    script: &std::path::Path,
-    payload: &serde_json::Value,
+    payloads: &[&Value],
     flags: &[&str],
-) -> Result<serde_json::Value, String> {
+) -> Option<Vec<T>> {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
-    let mut child = Command::new("pwsh")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+    let mut pwsh = Command::new("pwsh");
+    pwsh.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
+    if payloads.len() > 1 {
+        pwsh.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/run_shims.ps1"));
+    }
+    let mut child = match pwsh
         .arg(script)
         .args(flags)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("spawn pwsh shim: {e}"))?;
-    child
-        .stdin
-        .as_mut()
-        .ok_or_else(|| "shim stdin unavailable".to_owned())?
-        .write_all(payload.to_string().as_bytes())
-        .map_err(|e| format!("write shim payload: {e}"))?;
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("wait pwsh shim: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "pwsh shim failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
+    {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("SKIP: pwsh is not available for the guard shim test");
+            return None;
+        }
+        Err(e) => panic!("spawn pwsh shim: {e}"),
+    };
+    let stdin = child.stdin.as_mut().expect("shim stdin");
+    for payload in payloads {
+        writeln!(stdin, "{payload}").expect("write shim payload");
     }
+    let output = child.wait_with_output().expect("wait for pwsh shim");
+    assert!(
+        output.status.success(),
+        "pwsh shim failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let line = stdout
+    let decisions: Vec<T> = stdout
         .lines()
-        .find(|l| !l.trim().is_empty())
-        .ok_or_else(|| format!("shim produced no decision JSON: {stdout:?}"))?;
-    serde_json::from_str(line).map_err(|e| format!("invalid shim JSON {line:?}: {e}"))
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("valid shim decision JSON"))
+        .collect();
+    assert_eq!(decisions.len(), payloads.len(), "shim output: {stdout:?}");
+    Some(decisions)
 }
 
 fn shim_script() -> std::path::PathBuf {
@@ -418,17 +409,19 @@ fn patch_checks_each_target_including_renames() {
 
 #[test]
 fn codex_accepts_safe_commands_and_blocks_denied_or_ambiguous_edits() {
-    if !pwsh_available() {
-        return;
-    }
     let (_sandbox, script) = make_shim_sandbox(true).expect("create shim sandbox");
-    let codex = |tool, command| {
-        let payload = json!({"tool_name":tool, "tool_input":{"command":command}});
-        run_hook(&script, &payload, &["-Codex"]).expect("Codex hook response")
+    let payload = |tool, command| json!({"tool_name":tool, "tool_input":{"command":command}});
+    let cases = [
+        &payload("Bash", "cargo check"),
+        &payload("apply_patch", "*** Delete File: state.sqlite3"),
+        &payload("apply_patch", "*** Begin Patch"),
+    ];
+    let Some(decisions) = run_hooks::<Value>(&script, &cases, &["-Codex"]) else {
+        return;
     };
-    assert_eq!(codex("Bash", "cargo check"), json!({}));
-    for patch in ["*** Delete File: state.sqlite3", "*** Begin Patch"] {
-        let output = &codex("apply_patch", patch)["hookSpecificOutput"];
+    assert_eq!(decisions[0], json!({}));
+    for decision in &decisions[1..] {
+        let output = &decision["hookSpecificOutput"];
         assert_eq!(output["hookEventName"], "PreToolUse");
         assert_eq!(output["permissionDecision"], "deny");
         assert!(
@@ -441,30 +434,24 @@ fn codex_accepts_safe_commands_and_blocks_denied_or_ambiguous_edits() {
 
 #[test]
 fn test_guard_command_ps1_shim_delegates_to_new_binary() {
-    if !pwsh_available() {
-        eprintln!("SKIP: pwsh is not available for the guard shim delegation test");
-        return;
-    }
     let script = shim_script();
     assert!(script.is_file(), "missing {}", script.display());
     let (_sandbox, sandbox_script) = make_shim_sandbox(true).expect("create shim sandbox");
-    // `cmd /k del state.sqlite3` is only understood by the freshly built binary;
-    // an old release exe would fall back to force_ask instead of deny.
     let payload = json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "cmd /k del state.sqlite3"}}});
-    let verdict = run_ps1_shim(&sandbox_script, &payload).expect("delegated shim verdict");
+    let Some(decisions) = run_hooks::<Verdict>(&sandbox_script, &[&payload], &[]) else {
+        return;
+    };
+    // The fallback also denies this payload, but gives a different reason.
+    assert_eq!(decisions[0].decision, Decision::Deny);
     assert_eq!(
-        verdict.decision,
-        Decision::Deny,
-        "shim must delegate to CARGO_BIN_EXE_w2g-guard-hook: {verdict:?}"
+        decisions[0],
+        json_verdict(&payload),
+        "shim must delegate to CARGO_BIN_EXE_w2g-guard-hook"
     );
 }
 
 #[test]
 fn test_guard_command_ps1_shim_fallback_policy() {
-    if !pwsh_available() {
-        eprintln!("SKIP: pwsh is not available for the guard shim fallback test");
-        return;
-    }
     let (_sandbox, sandbox_script) = make_shim_sandbox(false).expect("create shim sandbox");
     let cmd = |command: &str| json!({"toolCall": {"name": "run_command", "args": {"CommandLine": command}}});
     let cases = [
@@ -495,8 +482,11 @@ fn test_guard_command_ps1_shim_fallback_policy() {
         (cmd("cargo test -p w2g-core"), Decision::Allow),
         (cmd("Get-Content .env.example"), Decision::Allow),
     ];
-    for (payload, expected) in cases {
-        let verdict = run_ps1_shim(&sandbox_script, &payload).expect("fallback shim verdict");
+    let payloads = cases.each_ref().map(|(payload, _)| payload);
+    let Some(decisions) = run_hooks::<Verdict>(&sandbox_script, &payloads, &[]) else {
+        return;
+    };
+    for ((payload, expected), verdict) in cases.into_iter().zip(decisions) {
         assert_eq!(
             verdict.decision, expected,
             "fallback shim mismatch for {payload}: {verdict:?}"
@@ -508,7 +498,7 @@ fn test_guard_command_ps1_shim_fallback_policy() {
 fn test_hooks_json_matches_cross_harness_tools_and_runs_shim() {
     let raw = std::fs::read_to_string(repo_root().join(".agents").join("hooks.json"))
         .expect("read .agents/hooks.json");
-    let parsed: serde_json::Value = serde_json::from_str(&raw).expect("parse .agents/hooks.json");
+    let parsed: Value = serde_json::from_str(&raw).expect("parse .agents/hooks.json");
     let hook = &parsed["state-and-secret-guard"]["PreToolUse"][0];
     let matcher = hook["matcher"].as_str().expect("matcher string");
     for tool in [

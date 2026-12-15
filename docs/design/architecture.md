@@ -141,7 +141,7 @@ The developer crates sit outside `default-members`.
 
 ### Quality gate
 
-Run the full quality gate with `cargo gate` (or `cargo gate --fast` while iterating). [`.cargo/config.toml`](../../.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` across all shells, and [`.config/nextest.toml`](../../.config/nextest.toml) configures parallel `cargo nextest` timeouts. `.githooks/pre-commit` calls `cargo xtask pre-commit` and `.githooks/commit-msg` calls `cargo xtask commit-msg`.
+Run the full quality gate with `cargo gate` (or `cargo gate --fast` while iterating). [`.cargo/config.toml`](../../.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` across all shells. [`.config/nextest.toml`](../../.config/nextest.toml) sets test timeouts and starts `xtask` tests early so Git subprocesses run alongside the rest of the suite. `.githooks/pre-commit` calls `cargo xtask pre-commit` and `.githooks/commit-msg` calls `cargo xtask commit-msg`.
 
 [CI](../../.github/workflows/ci.yml) scans Git history with Betterleaks on every run, including the new squash commit on `main`. On pull requests and manual runs, the full gate and release job run in parallel after the version check passes. The release job checks the release profile on pull requests and builds the binaries on manual runs.
 

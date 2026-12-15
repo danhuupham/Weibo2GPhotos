@@ -83,7 +83,7 @@ For numeric paths, `...` stands for `https://photosdata-pa.googleapis.com`.
 - **`SET_FAVORITE_URL`** · `POST .../6439526531001121323/5144645502632292153`
   - **Caller.** Favorites ([`favorites.rs`](../../crates/w2g-gphotos/src/metadata/favorites.rs)).
   - **Wire format.** Protobuf (`ext`).
-  - **Batch and retry.** Up to `500` (chunked by `FAVORITE_BATCH_SIZE`, re-chunked by `ALBUM_BATCH_SIZE` in `Client::set_favorites`), `PriorityGate` background.
+  - **Batch and retry.** Up to `500` (chunked by `FAVORITE_BATCH_SIZE`, re-chunked by `ALBUM_BATCH_SIZE` in `Client::set_favorites`), `PriorityGate` background. Single and batched favorites use [`RETRY_MUTATION`](../../crates/w2g-core/src/pacing.rs). Offline tests can disable backoff sleeps with [`Client::with_retry_sleeps(false)`](../../crates/w2g-gphotos/src/rpc/client.rs) while exercising the same retry policy.
 - **`MOVE_TO_TRASH_URL`** · `POST .../6439526531001121323/17490284929287180316`
   - **Caller.** Displaced/search trash and `restore-trash` ([`trash.rs`](../../crates/w2g-gphotos/src/trash.rs)).
   - **Wire format.** Protobuf (no `ext`).

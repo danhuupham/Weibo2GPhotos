@@ -9,6 +9,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use w2g_core::pacing::RETRY_MUTATION;
     use w2g_gphotos::error::{RpcError, google_auth_status, is_auth_failure};
     use w2g_gphotos::metadata::captions::{
         CAPTION_WORKERS, PreparedCaption, apply_prepared_captions, backfill_dedup_keys,
@@ -682,18 +683,19 @@ mod tests {
     #[test]
     fn favorite_batch_500_aborts_chunk_without_per_item_fallback() {
         let backend = MockRpcBackend::new();
-        for _ in 0..5 {
-            backend
-                .set_favorites_results
-                .lock()
-                .unwrap()
-                .push(Err(RpcError::HttpStatus {
-                    status: 500,
-                    url: "https://photosdata-pa.googleapis.com/fav".to_owned(),
-                    body: String::new(),
-                    retry_after: None,
-                }));
-        }
+        let server_error = || {
+            Err(RpcError::HttpStatus {
+                status: 500,
+                url: "https://photosdata-pa.googleapis.com/fav".to_owned(),
+                body: String::new(),
+                retry_after: None,
+            })
+        };
+        backend
+            .set_favorites_results
+            .lock()
+            .unwrap()
+            .resize_with(RETRY_MUTATION.attempts, server_error);
         let client =
             Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false);
         let db = MemoryMetadataStore::default();
@@ -704,7 +706,28 @@ mod tests {
         ];
         assert_eq!(favorite_photos(&client, &db, &items, None).unwrap(), 0);
         assert!(backend.set_favorite_calls.lock().unwrap().is_empty());
-        assert!(!backend.set_favorites_calls.lock().unwrap().is_empty());
+        let keys = vec!["DK1".to_owned(), "DK2".to_owned(), "DK3".to_owned()];
+        assert_eq!(
+            *backend.set_favorites_calls.lock().unwrap(),
+            vec![(keys, true); RETRY_MUTATION.attempts]
+        );
+        assert!(db.favorited.lock().unwrap().is_empty());
+
+        // A later single-photo request can still retry and persist its own success.
+        backend
+            .set_favorite_results
+            .lock()
+            .unwrap()
+            .push(server_error());
+        assert_eq!(favorite_photos(&client, &db, &items[..1], None).unwrap(), 1);
+        assert_eq!(
+            *backend.set_favorite_calls.lock().unwrap(),
+            vec![("DK1".to_owned(), true); 2]
+        );
+        assert_eq!(
+            *db.favorited.lock().unwrap(),
+            vec![("u1".to_owned(), "p1".to_owned(), true)]
+        );
     }
 
     #[test]
