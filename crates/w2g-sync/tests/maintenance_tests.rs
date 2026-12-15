@@ -1748,6 +1748,7 @@ mod tests {
         pub(super) struct SplitMockBackend {
             collections: Mutex<HashMap<String, Vec<(String, String)>>>,
             page_size: usize,
+            page_override: Option<(&'static str, &'static str, Value)>,
             late_inject: Mutex<Option<LateInject>>,
             hash_to_mk: Mutex<HashMap<Vec<u8>, String>>,
             covers: Mutex<HashMap<String, String>>,
@@ -1767,6 +1768,7 @@ mod tests {
                 Self {
                     collections: Mutex::new(HashMap::new()),
                     page_size: usize::MAX,
+                    page_override: None,
                     late_inject: Mutex::new(None),
                     hash_to_mk: Mutex::new(HashMap::new()),
                     covers: Mutex::new(HashMap::new()),
@@ -1910,6 +1912,11 @@ mod tests {
                 Ok(())
             }
             fn get_collection_page(&self, album_id: &str, token: &str) -> Result<Value, RpcError> {
+                if let Some((id, page, response)) = &self.page_override
+                    && (album_id, token) == (*id, *page)
+                {
+                    return Ok(response.clone());
+                }
                 let guard = self.collections.lock().unwrap();
                 let Some(items) = guard.get(album_id) else {
                     return Err(RpcError::HttpStatus {
@@ -2741,9 +2748,7 @@ mod tests {
             let collections = backend.collections.lock().unwrap().clone();
             let shard_items = &collections[&shard_2018.album_id];
             assert!(
-                shard_items
-                    .iter()
-                    .any(|(photo_id, _)| photo_id.contains("mk-late-2019")),
+                shard_items.contains(&mock_collection_entry(&shard_2018.album_id, "mk-late-2019")),
                 "late item not copied to final shard: {shard_items:?}"
             );
             let primary_items = &collections["old-primary"];
@@ -2753,6 +2758,146 @@ mod tests {
                     .all(|(photo_id, _)| photo_id != "web-pid-mk-late-2019"),
                 "late item still in primary: {primary_items:?}"
             );
+        }
+
+        fn seed_album_with_missing_dedup(dir: &Path, media_key: &str) -> Arc<SyncDatabase> {
+            let (_, db) = temp_settings_and_db(dir, vec![("Album".into(), vec!["u1".into()])]);
+            db.albums.set_album_id("Album", "primary").unwrap();
+            let mut photos = [
+                ("old", "2021-06-01T00:00:00Z"),
+                ("b", "2021-12-31T16:15:00Z"),
+                ("a", "2021-12-31T16:30:00Z"),
+            ]
+            .map(|(pid, time)| {
+                let mut photo = make_uploaded_dedup_photo(pid, "post", &format!("dk-{pid}"));
+                photo.taken_ts = Some(
+                    w2g_core::datetime::parse_offset_datetime(time)
+                        .unwrap()
+                        .timestamp() as f64,
+                );
+                photo
+            });
+            photos[2].media_key = Some(media_key.to_owned());
+            photos[2].dedup_key = None;
+            db.photos
+                .record_batch_sync(
+                    "u1",
+                    1,
+                    &["post"],
+                    &photos,
+                    Some("Album"),
+                    &[PostRecord::new("post")],
+                )
+                .unwrap();
+            db
+        }
+
+        #[test]
+        fn album_repair_retains_shared_primary_media_when_newest_row_lacks_dedup() {
+            let dir = TempDir::new().unwrap();
+            let db = seed_album_with_missing_dedup(dir.path(), "mk-b");
+            let backend = Arc::new(SplitMockBackend::new());
+            let shared = mock_collection_entry("primary", "mk-b");
+            backend.collections.lock().unwrap().insert(
+                "primary".into(),
+                vec![mock_collection_entry("primary", "mk-old"), shared.clone()],
+            );
+            let dyn_backend: Arc<dyn RpcBackend> = Arc::<SplitMockBackend>::clone(&backend);
+            let gp = GPhotosClient::with_backend("auth=mock", dyn_backend).with_retry_sleeps(false);
+            let ctx = RepairRunCtx {
+                gp_client: &gp,
+                db: &db,
+                owner: "test",
+                stop_event: None,
+                threshold: 3,
+                force_rebalance: false,
+                force_rebuild: false,
+            };
+            repair_album_now(&ctx, "Album", "test").unwrap().unwrap();
+            assert_eq!(
+                backend.collections.lock().unwrap()["primary"].as_slice(),
+                std::slice::from_ref(&shared)
+            );
+            assert_eq!(
+                db.repair_jobs.physical_state("primary").unwrap(),
+                (Some(1), false)
+            );
+            let rebuild = RepairRunCtx {
+                force_rebalance: true,
+                force_rebuild: true,
+                ..ctx
+            };
+            repair_album_now(&rebuild, "Album", "test")
+                .unwrap()
+                .unwrap();
+            assert!(backend.add_media_calls.lock().unwrap().is_empty());
+            assert_eq!(backend.collections.lock().unwrap()["primary"], [shared]);
+            assert_eq!(
+                db.repair_jobs.physical_state("primary").unwrap(),
+                (Some(1), false)
+            );
+        }
+
+        #[test]
+        fn album_repair_rejects_incomplete_primary_recount_before_swap() {
+            for (bad_page, expected) in [
+                (Value::Null, "Incomplete album listing"),
+                (json!([null, [], "1"]), "Repeated album page token"),
+                (json!([null, [], 42]), "Incomplete album listing"),
+                (
+                    json!([null, [["id", [], "100", null]], null]),
+                    "Incomplete album listing",
+                ),
+            ] {
+                let dir = TempDir::new().unwrap();
+                let db = seed_album_with_missing_dedup(dir.path(), "mk-a");
+                db.albums
+                    .upsert_album_shard("Album", 2021, 2021, "archive", false)
+                    .unwrap();
+                // Only the recount after adding mk-a needs a second page of the primary.
+                let backend = Arc::new(SplitMockBackend {
+                    page_size: 1,
+                    page_override: Some(("primary", "1", bad_page)),
+                    ..SplitMockBackend::new()
+                });
+                backend.collections.lock().unwrap().extend([
+                    (
+                        "archive".into(),
+                        vec![
+                            mock_collection_entry("archive", "mk-old"),
+                            mock_collection_entry("archive", "mk-a"),
+                        ],
+                    ),
+                    (
+                        "primary".into(),
+                        vec![mock_collection_entry("primary", "mk-b")],
+                    ),
+                ]);
+                let dyn_backend: Arc<dyn RpcBackend> = Arc::<SplitMockBackend>::clone(&backend);
+                let gp =
+                    GPhotosClient::with_backend("auth=mock", dyn_backend).with_retry_sleeps(false);
+                let ctx = RepairRunCtx {
+                    gp_client: &gp,
+                    db: &db,
+                    owner: "test",
+                    stop_event: None,
+                    threshold: 3,
+                    force_rebalance: true,
+                    force_rebuild: true,
+                };
+                let err = repair_album_now(&ctx, "Album", "test").unwrap_err();
+                assert!(err.to_string().contains(expected), "{err}");
+                assert_eq!(
+                    *backend.add_media_calls.lock().unwrap(),
+                    [("primary".into(), 1)]
+                );
+                assert_eq!(
+                    db.albums.get_album_shards("Album").unwrap()[0].album_id,
+                    "archive"
+                );
+                assert!(db.repair_jobs.physical_state("primary").unwrap().1);
+                assert!(backend.removed.lock().unwrap().is_empty());
+            }
         }
 
         #[test]

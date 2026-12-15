@@ -8,7 +8,7 @@ use w2g_core::logging::{LogFieldValue, log_debug, log_info, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::repair_jobs::{CreatedShardShell, RepairJournal};
 use w2g_db::{AlbumShardRecord, ReadOnlyDb, SyncDatabase};
-use w2g_gphotos::collections::{AlbumPage, AlbumSortOrder, read_album_page};
+use w2g_gphotos::collections::{AlbumPage, AlbumSortOrder, read_album_page_for_repair};
 use w2g_gphotos::error::{google_http_status, is_auth_failure};
 use w2g_gphotos::rpc::client::{ALBUM_BATCH_SIZE, ALBUM_ITEM_LIMIT, GPhotosClient};
 use w2g_gphotos::{retry_mutation_rpc, retry_mutation_rpc_finalizing};
@@ -61,7 +61,7 @@ struct ResolvedSplitPayloads {
     primary_keys: Vec<String>,
     /// Media keys to add to the existing primary (in-place reconcile).
     primary_add_keys: Vec<String>,
-    /// Size after additions, unless a missing dedup key makes the count uncertain.
+    /// Size after additions, unless shared or missing keys require a recount.
     primary_before_removals: Option<usize>,
     /// Dedup keys to remove from the primary after the DB swap.
     primary_remove_dedups: Vec<String>,
@@ -80,22 +80,26 @@ struct RemoteCollectionProbe {
     first_pages: HashMap<String, AlbumPage>,
 }
 
-/// A calendar-year change can exchange photos between ranges without changing their counts.
+/// Map stable photo keys to album-scoped item IDs only after every page has been read.
 fn collection_members(
     gp_client: &GPhotosClient,
     album_id: &str,
-    first_page: AlbumPage,
+    first_page: Option<AlbumPage>,
     stop_event: Option<&StopEvent>,
-) -> Result<HashSet<String>, MaintError> {
-    let mut keys = HashSet::new();
+) -> Result<HashMap<String, String>, MaintError> {
+    let mut keys = HashMap::new();
     let mut seen_tokens = HashSet::new();
-    let mut page = first_page;
+    check_stop(stop_event)?;
+    let mut page = match first_page {
+        Some(page) => page,
+        None => read_album_page_for_repair(gp_client, album_id, "")?,
+    };
     loop {
         let (items, _, next) = page;
         for item in items {
-            if item.dedup_key.is_empty() || !keys.insert(item.dedup_key) {
+            if keys.insert(item.dedup_key, item.photo_id).is_some() {
                 return Err(MaintError::Validation(
-                    "Missing or duplicate photo key in album listing during repair".to_owned(),
+                    "Found duplicate photo key in album listing during repair".to_owned(),
                 ));
             }
         }
@@ -108,9 +112,7 @@ fn collection_members(
                 "Repeated album page token during repair".to_owned(),
             ));
         }
-        page = read_album_page(gp_client, album_id, &next)?.ok_or_else(|| {
-            MaintError::Validation("Incomplete album listing during repair".to_owned())
-        })?;
+        page = read_album_page_for_repair(gp_client, album_id, &next)?;
     }
 }
 
@@ -137,15 +139,10 @@ fn probe_existing_collections(
     };
     for col_id in ids_to_probe {
         check_stop(stop_event)?;
-        match read_album_page(gp_client, &col_id, "") {
-            Ok(Some(page)) => {
+        match read_album_page_for_repair(gp_client, &col_id, "") {
+            Ok(page) => {
                 out.first_pages.insert(col_id.clone(), page);
                 out.superseded_existing_ids.push(col_id);
-            }
-            Ok(None) => {
-                return Err(MaintError::Validation(
-                    "Missing album listing during repair".to_owned(),
-                ));
             }
             Err(err) => {
                 let err = split_non_auth_rpc(err)?;
@@ -224,9 +221,15 @@ fn verified_kept_shards(
         if dirty || tracked != Some(i64::try_from(snapshot_count).unwrap_or(i64::MAX)) {
             continue;
         }
-        let mut keys = collection_members(ctx.gp_client, &prev.album_id, page, ctx.stop_event)?;
+        let mut keys =
+            collection_members(ctx.gp_client, &prev.album_id, Some(page), ctx.stop_event)?;
         if keys.len() == snapshot_count
-            && expected.all(|item| item.dedup_key.as_ref().is_some_and(|dk| keys.remove(dk)))
+            && expected.all(|item| {
+                item.dedup_key
+                    .as_ref()
+                    .and_then(|dk| keys.remove(dk))
+                    .is_some()
+            })
         {
             verified.push(prev.clone());
         }
@@ -280,6 +283,24 @@ fn rebuild_ranges_for_plan(
     ranges
 }
 
+/// Two posts can share a library photo even when one row lacks its dedup key.
+fn dedup_keys_by_media(items: &[w2g_db::AlbumUploadedItem]) -> HashMap<&str, &str> {
+    if items
+        .iter()
+        .all(|item| item.dedup_key.as_deref().is_some_and(|key| !key.is_empty()))
+    {
+        return HashMap::new();
+    }
+    items
+        .iter()
+        .filter_map(|item| {
+            let mk = item.media_key.as_deref().filter(|s| !s.is_empty())?;
+            let dk = item.dedup_key.as_deref().filter(|s| !s.is_empty())?;
+            Some((mk, dk))
+        })
+        .collect()
+}
+
 fn resolve_media_keys_for_plan(
     ctx: &SplitExecCtx<'_>,
     plan: &AlbumSplitPlan,
@@ -291,7 +312,12 @@ fn resolve_media_keys_for_plan(
         && let Some(id) = &plan.previous_primary_album_id
         && let Some(page) = probe.first_pages.remove(id)
     {
-        Some(collection_members(ctx.gp_client, id, page, ctx.stop_event)?)
+        Some(collection_members(
+            ctx.gp_client,
+            id,
+            Some(page),
+            ctx.stop_event,
+        )?)
     } else {
         None
     };
@@ -307,7 +333,7 @@ fn resolve_media_keys_for_plan(
     let mut primary_before_removals = Some(
         primary_members
             .as_ref()
-            .map_or(all_items.len(), HashSet::len),
+            .map_or(all_items.len(), HashMap::len),
     );
     let mut old_physical_dedups: HashSet<String> = HashSet::new();
     let mut new_primary_dedups: HashSet<String> = HashSet::new();
@@ -315,11 +341,16 @@ fn resolve_media_keys_for_plan(
     let mut unresolved: Vec<(String, String)> = Vec::new();
     let mut dedup_lookup_cache: HashMap<String, Option<String>> = HashMap::new();
 
+    let dedup_by_media = dedup_keys_by_media(&all_items);
     for item in &all_items {
-        let dk = item.dedup_key.as_deref().filter(|s| !s.is_empty());
+        let dk = item
+            .dedup_key
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| dedup_by_media.get(item.media_key.as_deref()?).copied());
         let in_primary = primary_members
             .as_ref()
-            .is_none_or(|keys| dk.is_some_and(|key| keys.contains(key)));
+            .is_none_or(|keys| dk.is_some_and(|key| keys.contains_key(key)));
         if in_primary && let Some(key) = dk {
             old_physical_dedups.insert(key.to_owned());
         }
@@ -350,9 +381,12 @@ fn resolve_media_keys_for_plan(
             if shard_seen[idx].insert(mk.clone()) {
                 shard_keys[idx].push(mk);
             }
-        } else if primary_seen.insert(mk.clone()) {
+        } else {
             if let Some(key) = dk {
                 new_primary_dedups.insert(key.to_owned());
+            }
+            if !primary_seen.insert(mk.clone()) {
+                continue;
             }
             if !in_primary {
                 primary_add_keys.push(mk.clone());
@@ -374,6 +408,9 @@ fn resolve_media_keys_for_plan(
         )));
     }
     validate_resolved_payloads(plan, &rebuild_ranges, &shard_keys, &primary_keys)?;
+    if primary_members.is_none() && old_physical_dedups.len() != all_items.len() {
+        primary_before_removals = None;
+    }
 
     let primary_remove_dedups: Vec<String> = old_physical_dedups
         .difference(&new_primary_dedups)
@@ -832,116 +869,75 @@ fn relist_late_items(
             ..LateItemRelist::default()
         });
     }
-    let mut year_by_dedup: HashMap<&str, i32> = HashMap::new();
-    let mut year_by_media: HashMap<&str, i32> = HashMap::new();
-    let mut dedup_by_media: HashMap<&str, &str> = HashMap::new();
+    let mut by_dedup = HashMap::new();
     for item in &fresh {
         if let Some(dk) = item.dedup_key.as_deref().filter(|s| !s.is_empty()) {
-            year_by_dedup.insert(dk, item.year);
-        }
-        if let Some(mk) = item.media_key.as_deref().filter(|s| !s.is_empty()) {
-            year_by_media.insert(mk, item.year);
-            if let Some(dk) = item.dedup_key.as_deref().filter(|s| !s.is_empty()) {
-                dedup_by_media.insert(mk, dk);
-            }
+            by_dedup.entry(dk).or_insert(item);
         }
     }
-    let primary_media: HashSet<&str> = payloads.primary_keys.iter().map(String::as_str).collect();
-    let primary_dedups: HashSet<&str> = primary_media
+    let mut primary_media: HashSet<String> = payloads.primary_keys.iter().cloned().collect();
+    let mut shard_media: Vec<HashSet<String>> = final_shards
         .iter()
-        .filter_map(|mk| dedup_by_media.get(mk).copied())
+        .map(|shard| {
+            payloads
+                .rebuild_ranges
+                .iter()
+                .position(|r| r.start_year == shard.start_year && r.end_year == shard.end_year)
+                .map_or_else(HashSet::new, |idx| {
+                    payloads.shard_keys[idx].iter().cloned().collect()
+                })
+        })
         .collect();
-    // Payload-provided membership per final shard (empty for verified-kept
-    // shards, whose contents are not relisted: late copies there are
-    // unconditional and idempotent).
-    let mut shard_sets: Vec<(HashSet<String>, HashSet<String>)> =
-        Vec::with_capacity(final_shards.len());
-    for shard in final_shards {
-        let mut dedups = HashSet::new();
-        let mut media = HashSet::new();
-        if let Some(idx) = payloads
-            .rebuild_ranges
-            .iter()
-            .position(|r| r.start_year == shard.start_year && r.end_year == shard.end_year)
-        {
-            for mk in &payloads.shard_keys[idx] {
-                media.insert(mk.clone());
-                if let Some(dk) = dedup_by_media.get(mk.as_str()) {
-                    dedups.insert((*dk).to_owned());
-                }
-            }
-        }
-        shard_sets.push((dedups, media));
-    }
     let mut copies: HashMap<String, Vec<String>> = HashMap::new();
-    let mut strays: Vec<String> = Vec::new();
-    let mut primary_listed = 0usize;
+    let mut strays = Vec::new();
+    let mut primary_listed = 0;
     for col_id in relist_ids {
         let listed_primary = primary_target == Some(col_id.as_str());
-        let mut token = String::new();
-        let mut seen_tokens: HashSet<String> = HashSet::new();
-        loop {
-            check_stop(ctx.stop_event)?;
-            let Some((items, _, next)) = read_album_page(ctx.gp_client, col_id, &token)? else {
-                break;
+        let members = collection_members(ctx.gp_client, col_id, None, ctx.stop_event)?;
+        if listed_primary {
+            primary_listed = members.len();
+        }
+        for dk in members.into_keys() {
+            let item = by_dedup.get(dk.as_str());
+            let shard_idx = item.and_then(|item| {
+                final_shards
+                    .iter()
+                    .position(|s| (s.start_year..=s.end_year).contains(&item.year))
+            });
+            if listed_primary && shard_idx.is_none() {
+                continue;
+            }
+            // Album item IDs are only valid for removal. Adding a photo requires its library key.
+            let media_key = if let Some(mk) = item
+                .and_then(|item| item.media_key.as_deref())
+                .filter(|s| !s.is_empty())
+            {
+                mk.to_owned()
+            } else {
+                check_stop(ctx.stop_event)?;
+                ctx.gp_client
+                    .find_remote_media_by_dedup_key(&dk)?
+                    .ok_or_else(|| {
+                        MaintError::Validation(
+                            "Cannot resolve a late album photo before repair".to_owned(),
+                        )
+                    })?
             };
-            if listed_primary {
-                primary_listed += items.len();
-            }
-            for item in &items {
-                let year = year_by_dedup
-                    .get(item.dedup_key.as_str())
-                    .copied()
-                    .or_else(|| year_by_media.get(item.photo_id.as_str()).copied());
-                let payload_member = primary_dedups.contains(item.dedup_key.as_str())
-                    || primary_media.contains(item.photo_id.as_str());
-                let shard_idx = year.and_then(|y| {
-                    final_shards
-                        .iter()
-                        .position(|s| y >= s.start_year && y <= s.end_year)
-                });
-                match shard_idx {
-                    Some(idx) => {
-                        let already = shard_sets[idx].0.contains(&item.dedup_key)
-                            || shard_sets[idx].1.contains(&item.photo_id);
-                        if listed_primary && !item.dedup_key.is_empty() {
-                            strays.push(item.dedup_key.clone());
-                        }
-                        if !already {
-                            copies
-                                .entry(final_shards[idx].album_id.clone())
-                                .or_default()
-                                .push(item.photo_id.clone());
-                        }
-                    }
-                    None => {
-                        // Primary-routed or unknown: superseded shells are
-                        // deleted after the swap, so copy to the primary first.
-                        if !listed_primary {
-                            match primary_target {
-                                Some(target) => {
-                                    if !payload_member {
-                                        copies
-                                            .entry(target.to_owned())
-                                            .or_default()
-                                            .push(item.photo_id.clone());
-                                    }
-                                }
-                                None => {
-                                    return Err(MaintError::Other(format!(
-                                        "Cannot split album '{}': item {} in superseded collection {col_id} has no primary target to copy to.",
-                                        plan.album_name, item.photo_id
-                                    )));
-                                }
-                            }
-                        }
-                    }
+            let (target, known) = if let Some(idx) = shard_idx {
+                if listed_primary && !primary_media.contains(&media_key) {
+                    strays.push(dk);
                 }
+                (final_shards[idx].album_id.as_str(), &mut shard_media[idx])
+            } else {
+                let target = primary_target.ok_or_else(|| MaintError::Other(format!(
+                    "Cannot split album '{}': a photo in a superseded collection has no primary target.",
+                    plan.album_name
+                )))?;
+                (target, &mut primary_media)
+            };
+            if known.insert(media_key.clone()) {
+                copies.entry(target.to_owned()).or_default().push(media_key);
             }
-            if next.is_empty() || !seen_tokens.insert(next.clone()) {
-                break;
-            }
-            token = next;
         }
     }
     Ok(LateItemRelist {
@@ -1234,26 +1230,7 @@ fn remove_primary_dedups(
     if dedup_keys.is_empty() {
         return Ok(0);
     }
-    let targets: HashSet<&str> = dedup_keys.iter().map(String::as_str).collect();
-    let mut key_by_dedup: HashMap<String, String> = HashMap::new();
-    let mut token = String::new();
-    let mut seen_tokens: HashSet<String> = HashSet::new();
-    loop {
-        check_stop(ctx.stop_event)?;
-        let Some((items, _cover, next)) = read_album_page(ctx.gp_client, ctx.primary_id, &token)?
-        else {
-            break;
-        };
-        for item in items {
-            if targets.contains(item.dedup_key.as_str()) {
-                key_by_dedup.insert(item.dedup_key, item.photo_id);
-            }
-        }
-        if next.is_empty() || !seen_tokens.insert(next.clone()) {
-            break;
-        }
-        token = next;
-    }
+    let key_by_dedup = collection_members(ctx.gp_client, ctx.primary_id, None, ctx.stop_event)?;
     let mut removed = 0usize;
     for chunk in dedup_keys.chunks(ALBUM_BATCH_SIZE) {
         check_fence(ctx.fence)?;
@@ -1417,21 +1394,8 @@ fn count_collection_items(
     album_id: &str,
     stop_event: Option<&StopEvent>,
 ) -> Result<i64, MaintError> {
-    let mut total: i64 = 0;
-    let mut token = String::new();
-    let mut seen_tokens: HashSet<String> = HashSet::new();
-    loop {
-        check_stop(stop_event)?;
-        let Some((items, _cover, next)) = read_album_page(gp_client, album_id, &token)? else {
-            break;
-        };
-        total += i64::try_from(items.len()).unwrap_or(i64::MAX);
-        if next.is_empty() || !seen_tokens.insert(next.clone()) {
-            break;
-        }
-        token = next;
-    }
-    Ok(total)
+    let members = collection_members(gp_client, album_id, None, stop_event)?;
+    Ok(i64::try_from(members.len()).unwrap_or(i64::MAX))
 }
 
 /// Collection ids (primary first, then shards) whose physical counts this album tracks.
