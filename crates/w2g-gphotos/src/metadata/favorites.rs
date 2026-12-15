@@ -4,11 +4,11 @@ use std::collections::{HashMap, HashSet};
 
 pub use w2g_core::constants::DEFAULT_FAVORITE_MIN_SCORE;
 use w2g_core::logging::{LogFieldValue, log_debug, log_info, log_warn};
-use w2g_core::pacing::{RETRY_MUTATION, retry};
 use w2g_core::shutdown::StopEvent;
 
-use crate::error::{RpcError, google_http_status, is_fatal_google_error, normalize_auth_error};
+use crate::error::{RpcError, google_http_status, normalize_auth_error};
 use crate::metadata::{FavoritePhotoRow, MetadataStore};
+use crate::pagination::retry_mutation_rpc_finalizing;
 use crate::rpc::client::Client;
 
 /// Maximum number of photos sent in a single `SET_FAVORITE` RPC batch.
@@ -62,16 +62,12 @@ fn favorite_photo(
         return Ok(false);
     }
     let label = format!("Marking photo {pid} as favorite");
-    match retry(
-        || gp_client.set_favorite(dedup_key, true),
-        RETRY_MUTATION,
-        is_fatal_google_error,
+    match retry_mutation_rpc_finalizing(
         &label,
+        gp_client.retry_sleeps_enabled(),
         stop_event,
-        true,
-    )
-    .map_err(RpcError::from)
-    {
+        || gp_client.set_favorite(dedup_key, true),
+    ) {
         Ok(()) => {
             db.set_photo_favorite(uid, pid, true)?;
             Ok(true)
@@ -126,16 +122,12 @@ fn send_batched_favorites(
 ) -> Result<BatchFavoriteOutcome, RpcError> {
     let dedup_keys = unique_dedup_keys(items);
     let label = format!("Marking {} photos as favorite", items.len());
-    match retry(
-        || gp_client.set_favorites(&dedup_keys, true),
-        RETRY_MUTATION,
-        is_fatal_google_error,
+    match retry_mutation_rpc_finalizing(
         &label,
+        gp_client.retry_sleeps_enabled(),
         stop_event,
-        true,
-    )
-    .map_err(RpcError::from)
-    {
+        || gp_client.set_favorites(&dedup_keys, true),
+    ) {
         Ok(()) => {
             let pairs: Vec<(String, String)> = items
                 .iter()

@@ -31,7 +31,8 @@ pub(crate) fn temp_dir(label: &str) -> TempDir {
 
 pub(crate) fn git_cmd(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
-    cmd.current_dir(dir);
+    cmd.current_dir(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"]);
     crate::runner::strip_git_hook_env(&mut cmd);
     cmd
 }
@@ -44,7 +45,5 @@ pub(crate) fn run_git(dir: &Path, args: &[&str]) {
 pub(crate) fn init_git_repo(label: &str) -> TempDir {
     let dir = temp_dir(label);
     run_git(&dir, &["init", "-q"]);
-    run_git(&dir, &["config", "user.email", "test@example.com"]);
-    run_git(&dir, &["config", "user.name", "Test"]);
     dir
 }
