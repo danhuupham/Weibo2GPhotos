@@ -19,6 +19,50 @@ Use sample data and redact personal details.
 4. Run `cargo gate --fast` while iterating. For behavior changes, add an offline
    regression test and update the [documentation](docs/README.md#writing-rules) in the same commit.
 
+## Development tools
+
+Follow the [technology and version policy](docs/design/architecture.md#technology-and-version-policy) when choosing a library or upgrading Rust and dependencies.
+
+[Enable Git hooks](README.md#run-checks) in a trusted checkout. The [pre-commit](.githooks/pre-commit)
+and [commit-msg](.githooks/commit-msg) hooks run on each commit. [`crates/xtask`](crates/xtask/src/main.rs) handles both via
+`cargo xtask pre-commit` and `cargo xtask commit-msg`.
+
+| When | Command | Coverage |
+| :--- | :--- | :--- |
+| Editing Markdown | `cargo check-docs` | Links, anchors, paths, crate table and page index |
+| Iterating locally | `cargo gate --fast` | Formatting, Clippy, tests, docs and fixture checks |
+| Before pushing | `cargo check-versions` | [Online version check](docs/design/architecture.md#check-versions-in-ci) for stable Rust, direct dependencies and the committed lockfile |
+| After the version check | `cargo gate` | Full [quality gate](docs/design/architecture.md#quality-gate), including Rustdoc and dependency checks |
+
+[`.cargo/config.toml`](.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` automatically.
+The full `cargo gate` requires `cargo-machete` and `cargo-deny` for its dependency and supply-chain checks. With `cargo-binstall` installed, run the following command.
+
+```powershell
+cargo binstall -y cargo-machete cargo-deny
+```
+
+[CI](.github/workflows/ci.yml) runs the full [Windows quality gate](docs/design/architecture.md#quality-gate)
+on pull requests and manual runs. After a [squash merge](#review-and-merge),
+CI on `main` builds the release binaries and scans Git history for secrets.
+
+<details>
+<summary>Optional development tools</summary>
+
+```powershell
+rustup component add llvm-tools-preview
+cargo binstall -y cargo-nextest cargo-mutants cargo-llvm-cov cargo-insta
+scoop install llvm
+```
+
+`cargo-nextest` speeds up test runs (`cargo gate` falls back to `cargo test` when it is absent), and
+`cargo-mutants` supports scoped mutation testing (`cargo mutants -p <crate>`) after major refactors.
+For faster linking, set `linker = "lld-link"` under `[target.x86_64-pc-windows-msvc]`
+in `~/.cargo/config.toml`. See [workspace Rust MCP servers](docs/README.md#workspace-rust-mcp-servers)
+for Antigravity, Codex and OpenCode setup. Use the [test quality skill](.agents/skills/w2g-test-quality/SKILL.md)
+for coverage reports, property tests, Studio interactions and JSON snapshots.
+
+</details>
+
 ## Publish a pull request
 
 1. Review `git diff --cached` before each commit. Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/),

@@ -15,9 +15,9 @@
 </p>
 
 <p align="center">
-  <a href="#build"><strong>Get started</strong></a> &nbsp;·&nbsp;
+  <a href="#get-started"><strong>Get started</strong></a> &nbsp;·&nbsp;
   <a href="#run">Studio</a> &nbsp;·&nbsp;
-  <a href="#start-a-sync">CLI</a> &nbsp;·&nbsp;
+  <a href="#command-line">CLI</a> &nbsp;·&nbsp;
   <a href="#manage-albums">Albums</a> &nbsp;·&nbsp;
   <a href="docs/README.md">Docs</a>
 </p>
@@ -46,16 +46,20 @@ favoring Live Photos and higher resolutions.
 | Task | How it works |
 | :--- | :--- |
 | Filter portraits | [YuNet](docs/design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection) checks for clear faces on your PC. Adjust the filters [per album](docs/design/configuration-and-profiles.md#per-album-profiles). |
-| Find the source | Photos, captions and album years use [Weibo time (UTC+8)](docs/design/media-formats.md#exif-timestamps-and-the-display-time-zone). Studio shows app activity in your system time zone. [Descriptions](docs/design/metadata-and-covers.md#captions-and-favorites) can include the post text and a link back to Weibo. |
-| Play Live Photos | Weibo2GPhotos [combines the still and its clip](docs/design/media-formats.md#live-photo-muxing) into one playable item. |
+| Find the source | [Captions](docs/design/metadata-and-covers.md#captions-and-favorites) can include the post text and a link back to Weibo. |
+| Play Live Photos | The [still and its clip](docs/design/media-formats.md#live-photo-muxing) play as one item. |
 | Resume a sync | A [local queue](docs/design/discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue) tracks pending photos across runs. Review retries in **Issues**. |
 | Organize albums | Choose a [cover](docs/design/metadata-and-covers.md#the-cover-review), mark favorites by score, or split [large albums by year](docs/design/uploading-and-albums.md#year-sharded-overflow-albums). |
 
-## Build
+## Get started
 
-Use Windows x64 with the Rust MSVC toolchain (`x86_64-pc-windows-msvc`), Visual Studio
-Build Tools for C++, and the Windows SDK. Clone the repository once.
-Run subsequent PowerShell commands from its root.
+Build the app on Windows, add one album in Studio or PowerShell, then
+[preview the sync](#preview-one-album) before uploading.
+
+### Build
+
+You'll need Windows x64, Git, the Rust MSVC toolchain (`x86_64-pc-windows-msvc`),
+Visual Studio Build Tools for C++ and the Windows SDK.
 
 ```powershell
 git clone https://github.com/danhuupham/Weibo2GPhotos.git
@@ -63,99 +67,132 @@ Set-Location Weibo2GPhotos
 cargo build --release --locked
 ```
 
-The build puts `weibo2gphotos-studio.exe` (Desktop Studio) and `weibo2gphotos.exe` (CLI)
-in `target\release`. Next, [configure your first album](#configure).
+The build puts `weibo2gphotos-studio.exe` and `weibo2gphotos.exe` in `target\release`.
+Run the remaining PowerShell commands from the repository root.
 
-## Configure
+### Configure
 
-Create the local files once and keep them private. These commands leave existing settings intact.
-
-```powershell
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-if (-not (Test-Path config.toml)) { Copy-Item config.example.toml config.toml }
-```
-
-1. Set `GP_AUTH_DATA` in `.env` for Google Photos. The [authentication guide](.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format) describes the format and required fields.
-2. Leave `WEIBO_COOKIE` empty to sync public posts and run `find-uid` in Visitor mode. You need a personal session for `weibo-follow`, [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch) and posts that require login.
-3. Review [global settings](config.example.toml) in `config.toml`.
-4. Add an album in [Desktop Studio](#run) or use PowerShell below. Each Weibo account ID (UID) belongs to one album. The [state database](#state-database) stores those assignments.
-
-In Desktop Studio, [check both connections](.agents/skills/auth-and-verify/SKILL.md#check-local-configuration) under **Settings** > **Connections**.
-
-Replace the example name and UIDs with your own. The Chinese name (`--han`) is optional.
+Create the local files once. These commands preserve existing settings.
 
 ```powershell
-.\target\release\weibo2gphotos.exe album set --name "Album Name" --han "中文名" `
-    --uids "123456,789012" --json
-.\target\release\weibo2gphotos.exe album list --limit 30 --json
+if (-not (Test-Path .env)) {
+  Copy-Item .env.example .env
+}
+if (-not (Test-Path config.toml)) {
+  Copy-Item config.example.toml config.toml
+}
 ```
+
+- **Weibo** — Leave `WEIBO_COOKIE` empty for public posts and account search. [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch), `weibo-follow` and restricted posts require a personal session.
+- **Google Photos** — You can preview a sync without `GP_AUTH_DATA`. Before uploading, [configure Google Photos](docs/user-guide.md#check-your-settings) in your private `.env` file.
+- **Global settings** — Review [the defaults](config.example.toml) in `config.toml`. Album assignments live in the [state database](#state-database).
+
+### Create your first album
+
+Choose a new album name. A live sync can [reuse a Google Photos album](docs/design/uploading-and-albums.md#album-membership-and-creation)
+with the same title. You can group several Weibo accounts in one album,
+but each account ID (UID) can belong to only one album.
+
+#### Open Desktop Studio
+
+```powershell
+.\target\release\weibo2gphotos-studio.exe
+```
+
+1. Open **Albums** → **+ New** and enter an album name.
+2. In **Weibo UID Finder**, search by name or numeric UID. Check the account and select **+ Add UID**.
+3. Add any other accounts for the same album, put the primary UID first and select **Create Album**.
+
+<details>
+<summary>PowerShell alternative</summary>
+
+Search by Weibo name or pinyin. The first column shows the UID.
+
+```powershell
+$w2g = '.\target\release\weibo2gphotos.exe'
+& $w2g find-uid "Account Name"
+```
+
+Replace the sample name and UIDs with your own. The Chinese name (`--han`) is optional.
+Using an existing local name with `album set` replaces its UID list.
+
+```powershell
+& $w2g album set --name "Album Name" `
+    --uids "123456,789012" --han "中文名"
+& $w2g album list --limit 30
+```
+
+</details>
+
+### Preview one album
+
+In PowerShell, replace `Album Name` with the name you saved in Studio or the CLI.
+
+```powershell
+$w2g = '.\target\release\weibo2gphotos.exe'
+& $w2g sync --dry-run --wall-pages 1 `
+    --album "Album Name"
+```
+
+The preview contacts Weibo. `--wall-pages 1` limits discovery to one image-wall page per account.
+**Keep `--dry-run` to leave Google Photos unchanged.** In the run summary,
+`uploaded` counts photos that would be uploaded.
 
 ## Run
 
 > [!IMPORTANT]
-> After uploading a better copy, a live sync can move the older one to Google Photos Trash.
-> You can [try one album without uploading](#start-a-sync) first.
+> A live sync can move an older copy to Google Photos Trash after uploading
+> a [better copy](docs/design/screening-and-deduplication.md#quality-first-replacement).
+> [Preview one album](#preview-one-album) first.
 
-### Open Desktop Studio
+### Desktop Studio
 
-```powershell
-Start-Process -FilePath .\target\release\weibo2gphotos-studio.exe
-```
+1. [Open Studio](#open-desktop-studio) and check **Settings** → **Connections**. **Ready** for Weibo and **Configured** for Google Photos reflect [local settings](docs/user-guide.md#check-your-settings) and don't verify online access.
+2. Select **Sync Now** to sync **all configured albums**. To upload just one, use the [command line](#command-line).
+3. Follow progress in **Dashboard**, inspect photos in **Photos** and review retries in **Issues**.
 
-1. In **Albums**, select **+ New** if you haven't added an album yet. Enter its name and UIDs, then select **Create Album**.
-2. Select **Sync Now** to sync all configured albums. Follow the run in **Dashboard** and inspect individual photos in **Photos**.
-3. In **Settings**, [schedule recurring syncs](docs/design/operations.md#built-in-scheduler-and-windows-startup) by time of day or interval. Leave Studio running in the tray for scheduled jobs.
+In **Settings**, enable [Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
+choose a time or interval and select **Save Schedule**. Leave Studio running in the tray.
 
 Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to find an album or command. See [keyboard shortcuts](docs/design/desktop-studio-ui.md#shell-layout-and-shortcuts) for more.
-
-[Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch) also retries temporary photo failures on later checks, even when there are no new posts.
 
 <details>
 <summary>Launch in the system tray</summary>
 
 The launcher opens Studio or focuses the existing window. You can close PowerShell
-after launch. To start minimized, use the following command.
+after launch. To start minimized, run the following command.
 
 ```powershell
-Start-Process -FilePath .\target\release\weibo2gphotos-studio.exe -ArgumentList '--minimized'
+.\target\release\weibo2gphotos-studio.exe `
+    --minimized
 ```
 
 Use the launcher for shortcuts and [Windows startup](docs/design/operations.md#windows-startup).
-It supplies the internal `--gui-host` flag automatically when forwarding to `weibo2gphotos.exe app`.
 
 </details>
 
-### Start a sync
+### Command line
 
-For a first check, replace `Album Name` with a saved album. This command contacts
-Weibo and limits discovery to one image-wall page per account. It leaves Google Photos unchanged.
-
-```powershell
-.\target\release\weibo2gphotos.exe sync --album "Album Name" --wall-pages 1 --dry-run
-```
-
-To upload that album, review [how sync handles duplicates](#run), then run without the page limit or preview flag.
+To upload **one album**, [preview it](#preview-one-album) and review the
+[Trash warning](#run) first. Use the same saved album name for the full upload.
 
 ```powershell
-.\target\release\weibo2gphotos.exe sync --album "Album Name"
+$w2g = '.\target\release\weibo2gphotos.exe'
+& $w2g sync --album "Album Name"
 ```
 
-### Run and control a full sync
+Use the same PowerShell session for the commands below. Background sync
+[starts Studio minimized](docs/design/operations.md#cli-ipc-control) if needed.
 
-For full syncs, choose either the terminal or Studio. Background sync starts Studio minimized if needed.
-Studio receives control commands over [loopback IPC](docs/design/operations.md#cli-ipc-control).
-
-| Action | PowerShell command |
+| Action | PowerShell |
 | :--- | :--- |
-| Sync all albums in this terminal | `.\target\release\weibo2gphotos.exe sync` |
-| Sync all albums in Studio | `.\target\release\weibo2gphotos.exe sync --background` |
-| Inspect Studio, locks, counters and runs | `.\target\release\weibo2gphotos.exe status --json` |
-| Request a graceful stop in Studio | `.\target\release\weibo2gphotos.exe stop` |
-| Shut down Studio gracefully | `.\target\release\weibo2gphotos.exe quit` |
+| Sync all albums in this terminal | `& $w2g sync` |
+| Sync all albums in Studio | `& $w2g sync --background` |
+| Inspect Studio, locks and runs | `& $w2g status --json` |
+| Request a graceful stop in Studio | `& $w2g stop` |
+| Shut down Studio gracefully | `& $w2g quit` |
 
 If no sync is running, `stop` targets the most recent active maintenance job.
-
-### CLI commands and JSON output
 
 Operational commands support `--json`. The `app` launcher is the exception.
 See [CLI definitions](crates/weibo2gphotos/src/cli/mod.rs) for flags or run a command with `--help`.
@@ -173,58 +210,11 @@ Use `--post-limit` to cap the number of posts scanned.
 ## Manage albums
 
 In Studio, use **Albums** to edit accounts and choose covers. Use **Photos** to
-filter by status, inspect the source post, or set an uploaded photo as the cover.
-See the [library guide](.agents/skills/library-ops/SKILL.md) for naming, covers, and year shards.
+filter by status, inspect the source post or set an uploaded photo as the cover.
 
-<details>
-<summary>Inspect albums, preview changes, or update a library in PowerShell</summary>
-
-### Inspect albums, year counts and uploaded photos
-
-```powershell
-.\target\release\weibo2gphotos.exe album list --filter "Album" --json
-.\target\release\weibo2gphotos.exe album shards --min-uploaded 10000 --by-year --json
-.\target\release\weibo2gphotos.exe photo list --status uploaded --json
-```
-
-### Preview album and photo changes
-
-Replace the sample album name, deduplication keys and photo PID with your own values.
-`album split --dry-run` and `photo trash --dry-run` read only local state.
-Without `--apply`, `album remove-items` previews changes using `GP_AUTH_DATA` to look up keys in Google Photos.
-
-```powershell
-.\target\release\weibo2gphotos.exe album split --dry-run --json
-.\target\release\weibo2gphotos.exe photo trash --pid "PHOTO_PID" --dry-run --json
-.\target\release\weibo2gphotos.exe album remove-items --album "Album Name" `
-    --dedup-key "dk1,dk2" --json
-```
-
-### Apply album changes
-
-**Remove items from an album.** After [reviewing the preview](#preview-album-and-photo-changes) above, run the same album name and
-deduplication keys with `--apply`. The photos stay in the Google Photos library.
-
-```powershell
-.\target\release\weibo2gphotos.exe album remove-items --album "Album Name" `
-    --dedup-key "dk1,dk2" --apply --json
-```
-
-**Rename an album.** Supply the complete UID list when renaming `"Album Name"` to `"New Name"`.
-
-```powershell
-.\target\release\weibo2gphotos.exe album set --name "New Name" --rename-from "Album Name" `
-    --uids "123456,789012" --json
-```
-
-> **Warning** — `album remove` deletes the local album entry from `state.sqlite3`. Check the exact
-> name before running this command (`"New Name"` after the rename above).
-
-```powershell
-.\target\release\weibo2gphotos.exe album remove --name "New Name" --json
-```
-
-</details>
+- [Inspect albums and preview changes](docs/user-guide.md#inspect-albums-and-photos)
+- [Rename an album or remove items](docs/user-guide.md#apply-album-changes)
+- [Troubleshoot your first sync](docs/user-guide.md#troubleshooting)
 
 ## State database
 
@@ -233,73 +223,29 @@ deduplication keys with `--apply`. The photos stay in the Google Photos library.
 > history and album IDs. The photos remain in Google Photos, so a fresh sync can upload duplicates.
 
 Studio and the CLI share `state.sqlite3`. It holds album assignments, upload history,
-pending work, and cover choices. See the [SQLite schema](crates/w2g-db/src/schema.rs)
-and [schema version](crates/w2g-core/src/constants.rs) for details.
-Read [storage and run safety](docs/design/storage-and-run-safety.md#the-state-database)
+pending work and cover choices. Read [storage and run safety](docs/design/storage-and-run-safety.md#the-state-database)
 before changing local state.
 
 ## Development
 
-Follow [GitHub flow](CONTRIBUTING.md) with a short-lived branch from `main` and a pull request.
 Use synthetic data for development and keep live accounts out of CI.
-
-### Rust-first architecture
-
-The Rust workspace combines a native `egui`/`eframe` interface, bundled SQLite,
-`prost` RPC codecs and YuNet inference through `ort` with DirectML and CPU fallback.
-See [workspace architecture](docs/design/architecture.md), [crate boundaries](docs/design/architecture.md#four-layer-crate-topology)
-and the [codebase map](docs/CODEBASE_MAP.md) to find the relevant source and tests.
-Follow the [technology and version policy](docs/design/architecture.md#technology-and-version-policy) when choosing a library or upgrading Rust and dependencies.
+See the [Rust workspace architecture](docs/design/architecture.md) and [codebase map](docs/CODEBASE_MAP.md) to find the relevant source and tests.
 
 ### Run checks
 
-Enable the [pre-commit](.githooks/pre-commit) and [commit-msg](.githooks/commit-msg)
-hooks once per checkout. [`crates/xtask`](crates/xtask/src/main.rs) handles both via
-`cargo xtask pre-commit` and `cargo xtask commit-msg`.
+Enable [Git hooks](CONTRIBUTING.md#development-tools) once per trusted checkout.
 
 ```powershell
 git config core.hooksPath .githooks
 ```
 
-| When | Command | Coverage |
-| :--- | :--- | :--- |
-| Editing Markdown | `cargo check-docs` | Links, anchors, paths, crate table and page index |
-| Iterating locally | `cargo gate --fast` | Formatting, Clippy, tests, docs and fixture checks |
-| Before pushing | `cargo check-versions` | [Online version check](docs/design/architecture.md#check-versions-in-ci) for stable Rust, direct dependencies and the committed lockfile |
-| After the version check | `cargo gate` | Full [quality gate](docs/design/architecture.md#quality-gate), including Rustdoc and dependency checks |
-
-[`.cargo/config.toml`](.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` automatically.
-The full `cargo gate` requires `cargo-machete` and `cargo-deny` for its dependency and supply-chain checks. With `cargo-binstall` installed, run the following command.
-
-```powershell
-cargo binstall -y cargo-machete cargo-deny
-```
-
-[CI](.github/workflows/ci.yml) runs the full [Windows quality gate](docs/design/architecture.md#quality-gate)
-on pull requests and manual runs. After a [squash merge](CONTRIBUTING.md#review-and-merge),
-CI on `main` builds the release binaries and scans Git history for secrets.
-
-<details>
-<summary>Optional development tools</summary>
-
-```powershell
-rustup component add llvm-tools-preview
-cargo binstall -y cargo-nextest cargo-mutants cargo-llvm-cov cargo-insta
-scoop install llvm
-```
-
-`cargo-nextest` speeds up test runs (`cargo gate` falls back to `cargo test` when it is absent), and
-`cargo-mutants` supports scoped mutation testing (`cargo mutants -p <crate>`) after major refactors.
-For faster linking, set `linker = "lld-link"` under `[target.x86_64-pc-windows-msvc]`
-in `~/.cargo/config.toml`. See [workspace Rust MCP servers](docs/README.md#workspace-rust-mcp-servers)
-for Antigravity, Codex and OpenCode setup. Use the [test quality skill](.agents/skills/w2g-test-quality/SKILL.md)
-for coverage reports, property tests, Studio interactions and JSON snapshots.
-
-</details>
+Run `cargo check-docs` for Markdown or `cargo gate --fast` while developing.
+Before pushing, run `cargo check-versions` and then `cargo gate`.
+See [development tools](CONTRIBUTING.md#development-tools) and the [quality gate](docs/design/architecture.md#quality-gate).
 
 ## Documentation
 
-[Setup and operations](docs/README.md#where-to-look) · [Design decisions](docs/README.md#design-decisions) · [Reference](docs/README.md#reference) · [For agents](docs/README.md#for-agents)
+[User guide](docs/user-guide.md) · [Troubleshooting](docs/user-guide.md#troubleshooting) · [Design decisions](docs/README.md#design-decisions) · [Reference](docs/README.md#reference) · [For agents](docs/README.md#for-agents)
 
 ## Contributing and security
 

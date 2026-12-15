@@ -1,23 +1,17 @@
 # Documentation
 
-[Project home](../README.md) · [Where to look](#where-to-look) · [Codebase map](CODEBASE_MAP.md) · [For agents](#for-agents) · [Design decisions](#design-decisions) · [Reference](#reference) · [Shared agent skills](#shared-agent-skills) · [How a decision is written](#how-a-decision-is-written) · [Writing rules](#writing-rules)
+[Project home](../README.md) · [User guide](user-guide.md) · [Codebase map](CODEBASE_MAP.md) · [Design decisions](#design-decisions) · [Reference](#reference) · [For agents](#for-agents) · [Writing rules](#writing-rules)
 
 ## Where to look
 
 | I want to… | Start here |
 | :--- | :--- |
-| Set up the app | [Build on Windows](../README.md#build) · [Configure an album](../README.md#configure) |
-| Run a sync | [Studio and PowerShell](../README.md#run) · [Schedules](design/operations.md#built-in-scheduler-and-windows-startup) |
-| Manage a library | [Album commands](../README.md#manage-albums) · [State database](design/storage-and-run-safety.md#the-state-database) |
+| Set up the app | [Build on Windows](../README.md#build) · [Configure the app](../README.md#configure) · [Create an album](../README.md#create-your-first-album) |
+| Run a sync | [Preview one album](../README.md#preview-one-album) · [Upload photos](../README.md#run) · [Schedules](design/operations.md#built-in-scheduler-and-windows-startup) |
+| Fix a problem | [Check settings](user-guide.md#check-your-settings) · [Troubleshooting](user-guide.md#troubleshooting) |
+| Manage a library | [Album commands](user-guide.md#inspect-albums-and-photos) · [Preview changes](user-guide.md#preview-album-and-photo-changes) · [State database](design/storage-and-run-safety.md#the-state-database) |
 | Change the code | [Find the owning module](CODEBASE_MAP.md#task-map) · [Choose offline tests](CODEBASE_MAP.md#offline-tests) · [Run checks](../README.md#run-checks) |
 | Work with an agent | [Agent workflow](#for-agents) · [Shared skills](#shared-agent-skills) |
-
-## For agents
-
-1. Start with [`AGENTS.md`](../AGENTS.md) for project rules, state protection and verification. Select the [skill](#shared-agent-skills) that matches the task.
-2. Find the task in [`docs/CODEBASE_MAP.md`](CODEBASE_MAP.md#task-map). Read the linked decision and its **Where it lives** section for implementation details.
-3. Check exact names against the [source files](#reference). Use the [focused test commands](CODEBASE_MAP.md#focused-routes) or [offline suites](CODEBASE_MAP.md#offline-tests) for the affected crate.
-4. For documentation changes, follow the [writing rules](#writing-rules) and run `cargo check-docs`.
 
 ## Design decisions
 
@@ -57,6 +51,13 @@ Use the guides for protocol details and the source files for exact flags, keys a
 | CLI | [Commands and flags](../crates/weibo2gphotos/src/cli/mod.rs) |
 | Global settings (`config.toml`) | [Example TOML](../config.example.toml) · [Loader](../crates/w2g-core/src/config.rs) · [Profiles](../crates/w2g-core/src/config_profiles.rs) · [Desktop preferences](../crates/weibo2gphotos/src/platform/desktop_config.rs) |
 | SQLite (`state.sqlite3`) | [Schema and indexes](../crates/w2g-db/src/schema.rs) · [`SCHEMA_VERSION`](../crates/w2g-core/src/constants.rs) · [`require_current_schema`](../crates/w2g-db/src/readonly.rs) |
+
+## For agents
+
+1. Start with [`AGENTS.md`](../AGENTS.md) for project rules, state protection and verification. Select the [skill](#shared-agent-skills) that matches the task.
+2. Find the task in [`docs/CODEBASE_MAP.md`](CODEBASE_MAP.md#task-map). Read the linked decision and its **Where it lives** section for implementation details.
+3. Check exact names against the [source files](#reference). Use the [focused test commands](CODEBASE_MAP.md#focused-routes) or [offline suites](CODEBASE_MAP.md#offline-tests) for the affected crate.
+4. For documentation changes, follow the [writing rules](#writing-rules) and run `cargo check-docs`.
 
 ## Shared agent skills
 
