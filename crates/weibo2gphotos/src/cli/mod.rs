@@ -1,6 +1,7 @@
 //! Unified Clap CLI parser and process entrypoints.
 
 pub(crate) mod album_shards;
+pub(crate) mod auth;
 pub(crate) mod commands;
 pub(crate) mod covers;
 pub(crate) mod dispatch;
@@ -120,6 +121,8 @@ pub enum Commands {
     RestoreTrash(RestoreTrashArgs),
     /// Manage configured albums in `state.sqlite3` atomically.
     Album(AlbumCmdArgs),
+    /// Manage Google Photos and Weibo credentials in the OS keyring.
+    Auth(AuthCmdArgs),
     /// List, inspect, trash, archive, unarchive, or restore individual photos (AI-Agent friendly).
     Photo(PhotoCmdArgs),
 }
@@ -155,6 +158,11 @@ impl Commands {
                 AlbumSubcommand::Split(args) => args.json,
                 AlbumSubcommand::PruneShells(args) => args.json,
                 AlbumSubcommand::RemoveItems(args) => args.json,
+            },
+            Self::Auth(cmd) => match &cmd.action {
+                AuthSubcommand::Status(args) => args.json,
+                AuthSubcommand::Set(args) => args.json,
+                AuthSubcommand::Clear(args) => args.json,
             },
             Self::Photo(cmd) => match &cmd.action {
                 PhotoSubcommand::List(args) => args.json,
@@ -652,6 +660,59 @@ pub struct PhotoRequeueArgs {
         help = "Preview matched photo/account counts without mutating state.sqlite3"
     )]
     pub dry_run: bool,
+    #[arg(long, help = "Emit machine-readable JSON output")]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum AuthTargetArg {
+    /// Google Photos mobile auth payload (`GP_AUTH_DATA`).
+    GpAuth,
+    /// Optional personal Weibo session cookies (`WEIBO_COOKIE`).
+    WeiboCookie,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum AuthClearTargetArg {
+    /// Google Photos mobile auth payload (`GP_AUTH_DATA`).
+    GpAuth,
+    /// Optional personal Weibo session cookies (`WEIBO_COOKIE`).
+    WeiboCookie,
+    /// Both `GP_AUTH_DATA` and `WEIBO_COOKIE`.
+    All,
+}
+
+#[derive(Debug, Args)]
+pub struct AuthCmdArgs {
+    #[command(subcommand)]
+    pub action: AuthSubcommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuthSubcommand {
+    /// Show local credential readiness and source (OS keyring vs process environment).
+    Status(JsonFlagArgs),
+    /// Read a credential from stdin, normalize essential fields/cookies, and save to the OS keyring.
+    Set(AuthSetArgs),
+    /// Remove stored credentials from the OS keyring.
+    Clear(AuthClearArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AuthSetArgs {
+    #[arg(value_enum, help = "Credential to store (gp-auth or weibo-cookie)")]
+    pub target: AuthTargetArg,
+    #[arg(long, help = "Emit machine-readable JSON output")]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct AuthClearArgs {
+    #[arg(
+        value_enum,
+        help = "Credential to remove (gp-auth, weibo-cookie, or all)"
+    )]
+    pub target: AuthClearTargetArg,
     #[arg(long, help = "Emit machine-readable JSON output")]
     pub json: bool,
 }

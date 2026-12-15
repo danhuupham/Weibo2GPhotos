@@ -72,19 +72,17 @@ Run the remaining PowerShell commands from the repository root.
 
 ### Configure
 
-Create the local files once. These commands preserve existing settings.
+Create `config.toml` once if you want to customize global defaults. This command preserves existing settings.
 
 ```powershell
-if (-not (Test-Path .env)) {
-  Copy-Item .env.example .env
-}
 if (-not (Test-Path config.toml)) {
   Copy-Item config.example.toml config.toml
 }
 ```
 
-- **Weibo** — Leave `WEIBO_COOKIE` empty for public posts and account search. [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch), `weibo-follow` and restricted posts require a personal session.
-- **Google Photos** — You can preview a sync without `GP_AUTH_DATA`. Before uploading, [configure Google Photos](docs/user-guide.md#check-your-settings) in your private `.env` file.
+- **Credentials (OS keyring)** — Store credentials in **Settings** → **Connections** inside Desktop Studio (or via `weibo2gphotos auth set`), backed by Windows Credential Manager rather than a plaintext `.env` file. Process environment variables (`GP_AUTH_DATA`, `WEIBO_COOKIE`) still take precedence when set.
+- **Weibo** — Leave `WEIBO_COOKIE` unset for public posts and account search (automatic Visitor mode). [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch), `weibo-follow` and restricted posts require a personal session; saving a full browser cookie keeps only the essential auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`).
+- **Google Photos** — You can preview a sync without `GP_AUTH_DATA`. Before uploading, [configure Google Photos](docs/user-guide.md#check-your-settings) in **Settings** → **Connections** or via `weibo2gphotos auth set gp-auth`.
 - **Global settings** — Review [the defaults](config.example.toml) in `config.toml`. Album assignments live in the [state database](#state-database).
 
 ### Create your first album
@@ -200,7 +198,7 @@ See [CLI definitions](crates/weibo2gphotos/src/cli/mod.rs) for flags or run a co
 <details>
 <summary>All commands and profile search</summary>
 
-The executable `target\release\weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `photo`, `sync`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
+The executable `target\release\weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `photo`, `sync`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
 
 To search a profile's own posts in Visitor mode, use `find-uid --uid <uid> --search-posts <kw,...>`.
 Use `--post-limit` to cap the number of posts scanned.

@@ -72,7 +72,7 @@ Find each section's keys and defaults in [`config.example.toml`](../../config.ex
 
 **Where it lives.**
 
-- [`config.rs`](../../crates/w2g-core/src/config.rs) — loads `.env` and global `config.toml`, owns atomic `save_config_doc`, `load_settings_with_albums`, `[search_trash]` sync helpers, and `Settings`.
+- [`config.rs`](../../crates/w2g-core/src/config.rs) — loads global `config.toml`, resolves credentials via [`credentials.rs`](../../crates/w2g-core/src/credentials.rs), and owns atomic `save_config_doc`, `load_settings_with_albums`, `[search_trash]` sync helpers, and `Settings`.
 - [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) — defines `ConfigDocument`, global section structs, `DesktopSettings`, `AlbumEntry`, `AlbumOverrides`, `AlbumConfig`, `validate_album_entry`, and `validate_config_doc`.
 - [`albums.rs`](../../crates/w2g-db/src/albums.rs) — `AlbumsStore` CRUD (`list_configured_albums`, `upsert_album_entry`, `remove_configured_album`, `ensure_runtime_album_for_uids`), `1 UID = 1 Album` enforcement, and O(1) rename.
 - [`desktop_config.rs`](../../crates/weibo2gphotos/src/platform/desktop_config.rs) — persists `[desktop]` settings. Pure schedule math (`next_scheduled_run`, `next_interval_run`, `next_combined_run`, `due_schedule_slot`) lives in [`desktop/scheduler.rs`](../../crates/weibo2gphotos/src/desktop/scheduler.rs).

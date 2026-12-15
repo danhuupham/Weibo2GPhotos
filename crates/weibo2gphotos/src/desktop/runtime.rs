@@ -1,16 +1,19 @@
 //! Thin [`DesktopRuntime`] facade implementing [`AppBackend`] over focused headless collaborators.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use chrono::{Local, NaiveDateTime};
+use w2g_core::credentials::{
+    CredentialKey, CredentialStore, default_credential_store, delete_credential_from,
+    save_credential_to,
+};
 use w2g_core::logging::{LoggerInitOptions, setup_logging, shutdown_logging};
 use w2g_core::pacing::sleep_with_stop;
-use w2g_core::paths::load_dotenv_into;
 use w2g_core::shutdown::StopEvent;
 use w2g_db::db_version_token;
+use w2g_gphotos::auth::normalize_gp_auth_data;
 use w2g_sync::maint::MaintError;
 use w2g_sync::maint::cover_picker::PickerState;
 use w2g_sync::maint::photo_actions::{
@@ -18,6 +21,7 @@ use w2g_sync::maint::photo_actions::{
 };
 use w2g_weibo::client::WeiboClient;
 use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
+use w2g_weibo::session::normalize_weibo_cookie;
 
 use crate::desktop::auth_probe::AuthProbe;
 use crate::desktop::config_service::{ConfigService, validate_schedule_req};
@@ -27,9 +31,9 @@ pub use crate::desktop::jobs::{DesktopJobError, TrayStatusSnapshot, TrayVisualSt
 use crate::desktop::scheduler::{ScheduleLoop, next_combined_run};
 use crate::desktop::types::{
     ActionRespDto, AlbumDeleteReq, AlbumUpsertReq, AppStateDto, BackendError, ConfigViewDto,
-    FindUidErrorDto, FindUidReq, FindUidRespDto, FindUidUserDto, JobStartReq, LiveWatchState,
-    LiveWatchStatusDto, ScheduleDto, ScheduleUpdateReq, SinoLookupReq, SinoLookupRespDto,
-    SyncStartReq, SyncStopReq,
+    CredentialsUpdateReq, CredentialsUpdateResp, FindUidErrorDto, FindUidReq, FindUidRespDto,
+    FindUidUserDto, JobStartReq, LiveWatchState, LiveWatchStatusDto, ScheduleDto,
+    ScheduleUpdateReq, SinoLookupReq, SinoLookupRespDto, SyncStartReq, SyncStopReq,
 };
 use crate::desktop::watcher::LiveWatchLoop;
 use crate::platform::SINGLETON_LOG_THREADS;
@@ -45,6 +49,7 @@ struct RuntimeInner {
     app_home: PathBuf,
     config_path: PathBuf,
     db_path: PathBuf,
+    credentials: Arc<dyn CredentialStore>,
     picker: PickerState,
     config: Arc<ConfigService>,
     auth: Arc<AuthProbe>,
@@ -75,7 +80,7 @@ impl std::fmt::Debug for DesktopRuntime {
 }
 
 impl DesktopRuntime {
-    /// Construct a new runtime rooted at `app_home` and initialize file logging without starting threads.
+    /// Construct a new runtime rooted at `app_home` using the default OS keyring backend.
     #[must_use]
     pub fn new(
         app_home: PathBuf,
@@ -84,13 +89,31 @@ impl DesktopRuntime {
         on_state_change: Arc<dyn Fn() + Send + Sync>,
         on_show_window: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
+        Self::with_credential_store(
+            app_home,
+            config_path,
+            db_path,
+            default_credential_store(),
+            on_state_change,
+            on_show_window,
+        )
+    }
+
+    /// Construct a new runtime with an explicit [`CredentialStore`] (primarily for isolated tests).
+    #[must_use]
+    pub fn with_credential_store(
+        app_home: PathBuf,
+        config_path: PathBuf,
+        db_path: PathBuf,
+        credentials: Arc<dyn CredentialStore>,
+        on_state_change: Arc<dyn Fn() + Send + Sync>,
+        on_show_window: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
         let log_dir = app_home.join("logs");
-        let dotenv_path = app_home.join(".env");
         let _ = setup_logging(&LoggerInitOptions {
             log_dir: Some(&log_dir),
             job: Some("desktop"),
             enable_stderr: false,
-            dotenv_path: Some(&dotenv_path),
             singleton_threads: Some(SINGLETON_LOG_THREADS),
         });
         let state_rev = Arc::new(AtomicU64::new(1));
@@ -104,12 +127,16 @@ impl DesktopRuntime {
             rev_for_progress.fetch_add(1, Ordering::Relaxed);
         });
 
-        let config = Arc::new(ConfigService::new(
+        let config = Arc::new(ConfigService::with_credential_store(
             app_home.clone(),
             config_path.clone(),
             db_path.clone(),
+            Arc::clone(&credentials),
         ));
-        let auth = Arc::new(AuthProbe::new(app_home.clone()));
+        let auth = Arc::new(AuthProbe::with_credential_store(
+            app_home.clone(),
+            Arc::clone(&credentials),
+        ));
         let jobs = JobRunner::new(
             app_home.clone(),
             db_path.clone(),
@@ -127,6 +154,7 @@ impl DesktopRuntime {
                 app_home,
                 config_path,
                 db_path,
+                credentials,
                 picker,
                 config,
                 auth,
@@ -242,6 +270,11 @@ impl DesktopRuntime {
         self.build_app_state()
     }
 
+    /// Force the next [`Self::app_state_sync`] call to re-read OS keyring credentials.
+    pub fn invalidate_auth_cache(&self) {
+        self.inner.auth.invalidate();
+    }
+
     /// Read the cached [`ConfigViewDto`] synchronously.
     #[must_use]
     pub fn get_config_sync(&self) -> ConfigViewDto {
@@ -293,6 +326,96 @@ impl DesktopRuntime {
         ))
     }
 
+    /// Validate, normalize, and persist or clear OS keyring credentials synchronously.
+    pub fn update_credentials_sync(
+        &self,
+        req: &CredentialsUpdateReq,
+    ) -> Result<CredentialsUpdateResp, BackendError> {
+        let gp_plan = match req.gp_auth_data.as_deref() {
+            Some(raw) => Some(normalize_gp_auth_data(raw).map_err(BackendError::bad_request)?),
+            None => None,
+        };
+        let weibo_plan = match req.weibo_cookie.as_deref() {
+            Some(raw) => Some(
+                normalize_weibo_cookie(raw)
+                    .map_err(|e| BackendError::bad_request(e.to_string()))?,
+            ),
+            None => None,
+        };
+
+        let store = self.inner.credentials.as_ref();
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(gp_opt) = gp_plan {
+            if let Some(norm) = gp_opt {
+                save_credential_to(store, CredentialKey::GpAuthData, &norm.serialized)
+                    .map_err(|e| BackendError::internal(e.to_string()))?;
+                let target = norm.email.as_deref().map_or_else(
+                    || "Google Photos".to_owned(),
+                    |e| format!("Google Photos ({e})"),
+                );
+                if norm.dropped_count > 0 {
+                    parts.push(format!(
+                        "Saved {target} (stripped {} extra field(s))",
+                        norm.dropped_count
+                    ));
+                } else {
+                    parts.push(format!("Saved {target}"));
+                }
+            } else {
+                delete_credential_from(store, CredentialKey::GpAuthData)
+                    .map_err(|e| BackendError::internal(e.to_string()))?;
+                parts.push("Cleared Google Photos credentials".to_owned());
+            }
+        }
+
+        let mut cleared_weibo = false;
+        if let Some(weibo_opt) = weibo_plan {
+            if let Some(norm) = weibo_opt {
+                save_credential_to(store, CredentialKey::WeiboCookie, &norm.serialized)
+                    .map_err(|e| BackendError::internal(e.to_string()))?;
+                let kept = norm.kept_names.join(", ");
+                if norm.dropped_count > 0 {
+                    parts.push(format!(
+                        "Saved Weibo cookie ({kept}; stripped {} non-essential cookie(s))",
+                        norm.dropped_count
+                    ));
+                } else {
+                    parts.push(format!("Saved Weibo cookie ({kept})"));
+                }
+            } else {
+                delete_credential_from(store, CredentialKey::WeiboCookie)
+                    .map_err(|e| BackendError::internal(e.to_string()))?;
+                cleared_weibo = true;
+            }
+        }
+
+        self.inner.auth.invalidate();
+        self.inner.watcher.notify_credentials_changed();
+        (self.inner.notify_ui)();
+        let auth = self.inner.auth.check_cached();
+        if cleared_weibo {
+            if auth.weibo_source == crate::desktop::types::CredentialSource::ProcessEnv {
+                parts.push(
+                    "Cleared Weibo cookie from keyring (WEIBO_COOKIE env var still active)"
+                        .to_owned(),
+                );
+            } else {
+                parts.push("Cleared Weibo cookie (Visitor mode active)".to_owned());
+            }
+        }
+        let summary = if parts.is_empty() {
+            "No credential changes".to_owned()
+        } else {
+            parts.join(" · ")
+        };
+        Ok(CredentialsUpdateResp {
+            auth,
+            summary,
+            updated_gp_auth: req.gp_auth_data.is_some(),
+            updated_weibo_cookie: req.weibo_cookie.is_some(),
+        })
+    }
+
     /// Start a background sync job synchronously.
     pub fn start_sync_sync(&self, req: &SyncStartReq) -> Result<ActionRespDto, BackendError> {
         self.inner.jobs.start_sync(req)
@@ -328,12 +451,10 @@ impl DesktopRuntime {
         maint_lock
             .acquire()
             .map_err(|e| BackendError::conflict(e.to_string()))?;
-        let env_path = self.inner.app_home.join(".env");
-        let mut env_map: HashMap<String, String> = std::env::vars().collect();
-        load_dotenv_into(&env_path, &mut env_map).map_err(|e| {
-            BackendError::internal(format!("Failed to load {}: {e}", env_path.display()))
-        })?;
-        let gp_auth_data = env_map.get("GP_AUTH_DATA").cloned().unwrap_or_default();
+        let gp_auth_data =
+            crate::app_ops::load_gp_auth_data_with_store(self.inner.credentials.as_ref()).map_err(
+                |e| BackendError::internal(format!("Failed to load GP_AUTH_DATA credential: {e}")),
+            )?;
         let spec = PhotoTargetSpec {
             targets,
             ..Default::default()
@@ -375,6 +496,7 @@ impl DesktopRuntime {
         let album_map = self.inner.config.uid_to_album_map();
         let client = WeiboClient::builder()
             .app_home(&self.inner.app_home)
+            .credential_store(Arc::clone(&self.inner.credentials))
             .stop_event(self.inner.lookup_stop.clone())
             .build()
             .map_err(|e| BackendError::unavailable(e.to_string()))?;

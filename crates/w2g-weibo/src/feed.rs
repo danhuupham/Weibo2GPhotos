@@ -14,8 +14,7 @@ use crate::parser::{
 
 const LATEST_WEIBO_TITLE: &str = "最新微博";
 const LATEST_GROUP_PREFIX: &str = "11000";
-const FEED_LOGIN_REQUIRED_MSG: &str =
-    "Feed timeline discovery requires a logged-in Weibo session; set WEIBO_COOKIE in .env.";
+const FEED_LOGIN_REQUIRED_MSG: &str = "Feed timeline discovery requires a logged-in Weibo session; configure WEIBO_COOKIE in Settings -> Connections, `weibo2gphotos auth set`, or the WEIBO_COOKIE environment variable.";
 
 fn first_non_empty_str(obj: &Map<String, Value>, keys: &[&str]) -> String {
     keys.iter()

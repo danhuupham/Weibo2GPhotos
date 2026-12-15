@@ -325,7 +325,7 @@ fn test_logging_format_redaction_context_and_parser() {
 }
 
 #[test]
-fn test_logging_rotation_tail_and_dotenv() {
+fn test_logging_rotation_tail_and_setup() {
     let _log_guard = LoggingTestGuard::acquire();
     let dir = TempDir::new().unwrap();
     let mut logger = FileLogger::open(dir.path(), LogLevel::Info, false).unwrap();
@@ -374,22 +374,18 @@ fn test_logging_rotation_tail_and_dotenv() {
     assert_eq!(parsed_tail.entries[0].target, "pacing");
 
     let env_dir = TempDir::new().unwrap();
-    let dotenv_path = env_dir.path().join(".env");
     let log_dir = env_dir.path().join("logs");
-    fs::write(&dotenv_path, "W2G_LOG_LEVEL=DEBUG\n").unwrap();
     let log_file = setup_logging(&LoggerInitOptions {
         log_dir: Some(&log_dir),
-        job: Some("dotenv_job"),
+        job: Some("setup_job"),
         enable_stderr: false,
-        dotenv_path: Some(&dotenv_path),
         singleton_threads: Some(&["main"]),
     })
     .unwrap();
     let _ = setup_logging(&LoggerInitOptions {
         log_dir: Some(&log_dir),
-        job: Some("dotenv_job"),
+        job: Some("setup_job"),
         enable_stderr: false,
-        dotenv_path: Some(&dotenv_path),
         singleton_threads: None,
     })
     .unwrap();
@@ -398,37 +394,27 @@ fn test_logging_rotation_tail_and_dotenv() {
     set_log_listener(Some(Arc::new(move |entry| {
         captured_cb.lock().unwrap().push(entry);
     })));
-    log_debug("test.dotenv", Some("dbg"), &[], "debug-from-dotenv");
-    log_info("test.dotenv", Some("inf"), &[], "info-from-dotenv");
-    log_error("test.dotenv", Some("err"), &[], "error-from-dotenv");
+    log_debug("test.setup", Some("dbg"), &[], "debug-from-setup");
+    log_info("test.setup", Some("inf"), &[], "info-from-setup");
+    log_error("test.setup", Some("err"), &[], "error-from-setup");
     shutdown_logging();
-    log_info("test.dotenv", Some("after"), &[], "after-shutdown");
+    log_info("test.setup", Some("after"), &[], "after-shutdown");
 
     let live_entries = captured.lock().unwrap().clone();
     assert!(
         live_entries
             .iter()
-            .any(|e| e.level == LogSeverity::Info && e.message == "info-from-dotenv")
+            .any(|e| e.level == LogSeverity::Info && e.message == "info-from-setup")
     );
     assert!(
         live_entries
             .iter()
-            .any(|e| e.level == LogSeverity::Error && e.message == "error-from-dotenv")
+            .any(|e| e.level == LogSeverity::Error && e.message == "error-from-setup")
     );
     assert!(!live_entries.iter().any(|e| e.message == "after-shutdown"));
 
     let contents = fs::read_to_string(&log_file).unwrap();
-    assert!(contents.contains("info-from-dotenv"), "contents={contents}");
-    if std::env::var("W2G_LOG_LEVEL")
-        .unwrap_or_default()
-        .trim()
-        .is_empty()
-    {
-        assert!(
-            contents.contains("debug-from-dotenv"),
-            "contents={contents}"
-        );
-    }
+    assert!(contents.contains("info-from-setup"), "contents={contents}");
 }
 
 #[test]
@@ -657,7 +643,6 @@ fn test_log_record_stderr_does_not_deadlock_with_held_stderr_lock() {
         log_dir: Some(tmp.path()),
         job: Some("deadlock-test"),
         enable_stderr: true,
-        dotenv_path: None,
         singleton_threads: None,
     })
     .unwrap();

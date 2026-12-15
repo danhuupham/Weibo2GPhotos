@@ -1,7 +1,7 @@
-//! Weibo cookie jar, optional `WEIBO_COOKIE` parsing, Sina Visitor (`genvisitor2`) JSONP parsing,
-//! and atomic `.weibo_visitor_cache.json` persistence.
+//! Weibo cookie jar, optional `WEIBO_COOKIE` parsing & essential-cookie normalization,
+//! Sina Visitor (`genvisitor2`) JSONP parsing, and atomic `.weibo_visitor_cache.json` persistence.
 
-use std::collections::HashMap;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -13,8 +13,15 @@ use reqwest::header::HeaderValue;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use url::Url;
+use w2g_core::credentials::{
+    CredentialKey, CredentialStore, MAX_KEYRING_SECRET_BYTES, default_credential_store,
+    resolve_credential_with,
+};
 
 use crate::models::WeiboError;
+
+/// Essential Weibo session cookies retained when persisting personal cookies to the OS keyring.
+pub const ESSENTIAL_WEIBO_COOKIE_NAMES: [&str; 4] = ["SUB", "SUBP", "XSRF-TOKEN", "WBPSESS"];
 
 /// Weibo desktop home URL used for CSRF cookie warm-up.
 pub const DESKTOP_HOME_URL: &str = "https://weibo.com/";
@@ -44,9 +51,9 @@ const JSONP_CALLBACK_PREFIX: &str = "visitor_gray_callback(";
 pub enum WeiboSessionMode {
     /// Automatic anonymous session backed by Sina Visitor `SUB`/`SUBP` cookies.
     Visitor,
-    /// Authenticated personal session backed by `WEIBO_COOKIE` from `.env` or environment.
+    /// Authenticated personal session backed by `WEIBO_COOKIE` from OS keyring or environment.
     PersonalCookie,
-    /// Unauthenticated raw cookie jar without `.env` or visitor minting (used in offline tests).
+    /// Unauthenticated raw cookie jar without keyring or visitor minting (used in offline tests).
     Disabled,
 }
 
@@ -124,17 +131,26 @@ pub fn resolve_visitor_cache_path(app_home: &Path) -> PathBuf {
     app_home.join(VISITOR_CACHE_FILENAME)
 }
 
-/// Read optional `WEIBO_COOKIE` from the process environment or `{app_home}/.env`.
+/// Read optional `WEIBO_COOKIE` from the process environment or an explicit [`CredentialStore`].
 ///
 /// Returns `Ok(None)` when `WEIBO_COOKIE` is unset or whitespace-only.
-pub fn resolve_weibo_cookie_with_root(app_home: &Path) -> Result<Option<String>, WeiboError> {
-    let mut env_map: HashMap<String, String> = std::env::vars().collect();
-    w2g_core::paths::load_dotenv_into(&app_home.join(".env"), &mut env_map)
-        .map_err(|e| WeiboError::network(format!("Failed reading .env: {e}")))?;
-    Ok(env_map
-        .get("WEIBO_COOKIE")
+pub fn resolve_weibo_cookie_with_store(
+    store: &dyn CredentialStore,
+) -> Result<Option<String>, WeiboError> {
+    let resolved = resolve_credential_with(CredentialKey::WeiboCookie, None, store)
+        .map_err(|e| WeiboError::network(format!("Failed reading WEIBO_COOKIE: {e}")))?;
+    Ok(resolved
+        .value
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty()))
+}
+
+/// Read optional `WEIBO_COOKIE` from the process environment or the default OS keyring store.
+///
+/// Returns `Ok(None)` when `WEIBO_COOKIE` is unset or whitespace-only.
+pub fn resolve_weibo_cookie() -> Result<Option<String>, WeiboError> {
+    let store = default_credential_store();
+    resolve_weibo_cookie_with_store(store.as_ref())
 }
 
 fn is_valid_cookie_name(name: &str) -> bool {
@@ -183,6 +199,8 @@ fn canonical_weibo_cookie_name(name: &str) -> String {
         "SUBP".to_owned()
     } else if name.eq_ignore_ascii_case("XSRF-TOKEN") {
         "XSRF-TOKEN".to_owned()
+    } else if name.eq_ignore_ascii_case("WBPSESS") {
+        "WBPSESS".to_owned()
     } else {
         name.to_owned()
     }
@@ -321,7 +339,10 @@ fn parse_semicolon_cookie_pairs(body: &str) -> Result<Vec<(String, String)>, Wei
             saw_empty_sub = true;
             continue;
         }
-        if matches!(norm_name.as_str(), "SUB" | "SUBP" | "XSRF-TOKEN") {
+        if matches!(
+            norm_name.as_str(),
+            "SUB" | "SUBP" | "XSRF-TOKEN" | "WBPSESS"
+        ) {
             if !val.is_empty() && !is_valid_auth_cookie_value(val) {
                 return Err(WeiboError::login_required(format!(
                     "Invalid WEIBO_COOKIE: {norm_name} cookie value contains invalid characters."
@@ -352,6 +373,89 @@ fn parse_semicolon_cookie_pairs(body: &str) -> Result<Vec<(String, String)>, Wei
 
     pairs.retain(|(_, v)| !v.is_empty());
     Ok(pairs)
+}
+
+/// Essential Weibo session cookies normalized for compact OS keyring storage.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NormalizedWeiboCookie {
+    /// Compact `Cookie` string containing only [`ESSENTIAL_WEIBO_COOKIE_NAMES`].
+    pub serialized: String,
+    /// Canonical cookie names retained in [`Self::serialized`].
+    pub kept_names: Vec<String>,
+    /// Number of non-essential cookies stripped during normalization.
+    pub dropped_count: usize,
+}
+
+impl fmt::Debug for NormalizedWeiboCookie {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NormalizedWeiboCookie")
+            .field("kept_names", &self.kept_names)
+            .field("dropped_count", &self.dropped_count)
+            .field("bytes", &self.serialized.len())
+            .finish()
+    }
+}
+
+/// Strip an optional leading `WEIBO_COOKIE=` assignment prefix (for migrating old `.env` lines).
+fn strip_weibo_cookie_assignment_prefix(input: &str) -> &str {
+    const PREFIX: &str = "weibo_cookie=";
+    let trimmed = input.trim_start_matches('\u{FEFF}').trim();
+    if trimmed
+        .get(..PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
+    {
+        trimmed.get(PREFIX.len()..).unwrap_or("").trim()
+    } else {
+        trimmed
+    }
+}
+
+/// Parse and compact `raw` to only [`ESSENTIAL_WEIBO_COOKIE_NAMES`] for OS keyring storage.
+///
+/// Accepts empty text (`Ok(None)`), a bare `SUB` token, a full browser `Cookie:` header,
+/// or a pasted `WEIBO_COOKIE=...` line. Rejects invalid or oversized inputs without echoing
+/// secret token material.
+pub fn normalize_weibo_cookie(raw: &str) -> Result<Option<NormalizedWeiboCookie>, WeiboError> {
+    let trimmed = raw.trim_start_matches('\u{FEFF}').trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().any(|c| c.is_ascii_control()) {
+        return Err(WeiboError::login_required(
+            "Invalid WEIBO_COOKIE: cookie cannot contain control characters or newlines.",
+        ));
+    }
+    let body = strip_weibo_cookie_assignment_prefix(trimmed);
+    let Some(all_pairs) = parse_weibo_cookie_str(body)? else {
+        return Ok(None);
+    };
+
+    let mut essential: Vec<(String, String)> = Vec::new();
+    for canonical in ESSENTIAL_WEIBO_COOKIE_NAMES {
+        if let Some((_, val)) = all_pairs.iter().find(|(k, _)| k == canonical) {
+            essential.push((canonical.to_owned(), val.clone()));
+        }
+    }
+    let dropped_count = all_pairs.len().saturating_sub(essential.len());
+    let kept_names: Vec<String> = essential.iter().map(|(k, _)| k.clone()).collect();
+    let serialized = essential
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+
+    if serialized.len() > MAX_KEYRING_SECRET_BYTES {
+        return Err(WeiboError::login_required(format!(
+            "Invalid WEIBO_COOKIE: essential cookies are {} bytes, exceeding the {MAX_KEYRING_SECRET_BYTES}-byte OS keyring limit.",
+            serialized.len()
+        )));
+    }
+
+    Ok(Some(NormalizedWeiboCookie {
+        serialized,
+        kept_names,
+        dropped_count,
+    }))
 }
 
 /// Parse a `visitor_gray_callback({...})` JSONP or plain JSON payload from `genvisitor2`.
@@ -653,8 +757,8 @@ pub struct WeiboCookieJar {
     store: Mutex<cookie_store::CookieStore>,
 }
 
-impl std::fmt::Debug for WeiboCookieJar {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Debug for WeiboCookieJar {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let count = self.store.lock().ok().map(|s| s.iter_any().count());
         f.debug_struct("WeiboCookieJar")
             .field("cookie_count", &count)

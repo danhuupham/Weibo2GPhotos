@@ -22,9 +22,9 @@ use w2g_sync::maint::photo_actions::{PhotoActionKind, PhotoActionSummary};
 use crate::desktop::dashboard_cache::{CdnFetcher, DashboardState};
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{
-    AlbumDeleteReq, AlbumUpsertReq, AppStateDto, ConfigViewDto, FindUidReq, FindUidRespDto,
-    JobStartReq, ScheduleDto, ScheduleUpdateReq, SinoLookupReq, SinoLookupRespDto, SyncStartReq,
-    SyncStopReq,
+    AlbumDeleteReq, AlbumUpsertReq, AppStateDto, ConfigViewDto, CredentialsUpdateReq,
+    CredentialsUpdateResp, FindUidReq, FindUidRespDto, JobStartReq, ScheduleDto, ScheduleUpdateReq,
+    SinoLookupReq, SinoLookupRespDto, SyncStartReq, SyncStopReq,
 };
 use crate::desktop::ui::thumb_loader::{ThumbLoaderPool, ThumbRequest};
 
@@ -101,6 +101,7 @@ pub(crate) enum DataCommand {
     UpsertAlbum(AlbumUpsertReq),
     DeleteAlbum(String),
     SaveSchedule(ScheduleUpdateReq),
+    SaveCredentials(CredentialsUpdateReq),
     StartSync(SyncStartReq),
     StopJob(SyncStopReq),
     StartJob(JobStartReq),
@@ -175,6 +176,7 @@ pub(crate) enum WorkerEvent {
         result: Result<ConfigViewDto, String>,
     },
     ScheduleSaved(Result<ScheduleDto, String>),
+    CredentialsSaved(Result<CredentialsUpdateResp, String>),
     JobAction(Result<String, String>),
     Covers(Result<PickerAlbumsPayload, String>),
     CoverPreviews {
@@ -484,6 +486,7 @@ impl StudioWorker {
             | DataCommand::UpsertAlbum(_)
             | DataCommand::DeleteAlbum(_)
             | DataCommand::SaveSchedule(_)
+            | DataCommand::SaveCredentials(_)
             | DataCommand::StartSync(_)
             | DataCommand::StopJob(_)
             | DataCommand::StartJob(_)
@@ -647,6 +650,7 @@ fn data_error_events(cmd: &DataCommand) -> Vec<WorkerEvent> {
             result: Err(err()),
         }],
         DataCommand::SaveSchedule(_) => vec![WorkerEvent::ScheduleSaved(Err(err()))],
+        DataCommand::SaveCredentials(_) => vec![WorkerEvent::CredentialsSaved(Err(err()))],
         DataCommand::StartSync(_)
         | DataCommand::StopJob(_)
         | DataCommand::StartJob(_)
@@ -927,6 +931,7 @@ fn handle_data_command(
         | DataCommand::UpsertAlbum(_)
         | DataCommand::DeleteAlbum(_)
         | DataCommand::SaveSchedule(_)
+        | DataCommand::SaveCredentials(_)
         | DataCommand::StartSync(_)
         | DataCommand::StopJob(_)
         | DataCommand::StartJob(_)
@@ -955,6 +960,7 @@ fn handle_force_refresh(
     tx: &mpsc::Sender<WorkerEvent>,
 ) {
     let mut first_err: Option<String> = None;
+    runtime.invalidate_auth_cache();
     let _ = tx.send(WorkerEvent::AppState(runtime.app_state_sync()));
     let _ = tx.send(WorkerEvent::Config(runtime.get_config_sync()));
     match backing.dashboard.overview_blocking(days, hours, true) {
@@ -1032,6 +1038,11 @@ fn handle_mutation_command(
         DataCommand::SaveSchedule(req) => {
             let res = runtime.update_schedule_sync(&req).map_err(|e| e.message);
             let _ = tx.send(WorkerEvent::ScheduleSaved(res));
+            let _ = tx.send(WorkerEvent::AppState(runtime.app_state_sync()));
+        }
+        DataCommand::SaveCredentials(req) => {
+            let res = runtime.update_credentials_sync(&req).map_err(|e| e.message);
+            let _ = tx.send(WorkerEvent::CredentialsSaved(res));
             let _ = tx.send(WorkerEvent::AppState(runtime.app_state_sync()));
         }
         DataCommand::StartSync(req) => {
@@ -1153,8 +1164,8 @@ mod tests {
     use w2g_db::queries::PhotoSortOrder;
 
     use super::{
-        CoverPickOrigin, DataCommand, DataSeqTrackers, OwnedPhotoQuery, SinoSeqTrackers,
-        SinoTarget, WorkerEvent, data_error_events,
+        CoverPickOrigin, CredentialsUpdateReq, DataCommand, DataSeqTrackers, OwnedPhotoQuery,
+        SinoSeqTrackers, SinoTarget, WorkerEvent, data_error_events,
     };
 
     fn event_name(ev: &WorkerEvent) -> &'static str {
@@ -1168,6 +1179,7 @@ mod tests {
             WorkerEvent::AlbumUpserted { .. } => "AlbumUpserted",
             WorkerEvent::AlbumDeleted { .. } => "AlbumDeleted",
             WorkerEvent::ScheduleSaved(_) => "ScheduleSaved",
+            WorkerEvent::CredentialsSaved(_) => "CredentialsSaved",
             WorkerEvent::JobAction(_) => "JobAction",
             WorkerEvent::Covers(_) => "Covers",
             WorkerEvent::CoverPreviews { .. } => "CoverPreviews",
@@ -1266,6 +1278,10 @@ mod tests {
             (DataCommand::UpsertAlbum(album), &["AlbumUpserted"]),
             (DataCommand::DeleteAlbum("a".to_owned()), &["AlbumDeleted"]),
             (DataCommand::SaveSchedule(schedule), &["ScheduleSaved"]),
+            (
+                DataCommand::SaveCredentials(CredentialsUpdateReq::default()),
+                &["CredentialsSaved"],
+            ),
             (
                 DataCommand::StartSync(SyncStartReq::default()),
                 &["JobAction"],

@@ -1,15 +1,18 @@
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::{MockHttpServer, MockResponse};
 use serde_json::json;
 use tempfile::tempdir;
+use w2g_core::credentials::{CredentialKey, MemoryCredentialStore, save_credential_to};
 use w2g_core::pacing::RetryErrorInfo;
 use w2g_weibo::session::{
     StorageCookie, VisitorCookieCache, WeiboSessionMode, has_desktop_auth_cookie_at,
-    has_weibo_sub_cookie_at, load_visitor_cache_at, parse_visitor_jsonp, parse_weibo_cookie_str,
-    resolve_visitor_cache_path, resolve_weibo_cookie_with_root, save_visitor_cache,
+    has_weibo_sub_cookie_at, load_visitor_cache_at, normalize_weibo_cookie, parse_visitor_jsonp,
+    parse_weibo_cookie_str, resolve_visitor_cache_path, resolve_weibo_cookie_with_store,
+    save_visitor_cache,
 };
 use w2g_weibo::{
     DESKTOP_USER_AGENT, ImageWallItem, User, VerificationKind, WeiboClient, WeiboError,
@@ -209,15 +212,70 @@ fn parse_visitor_jsonp_and_visitor_cache_roundtrip() {
     assert_eq!(load_visitor_cache_at(&cache_path, now + 60.0), Some(cache));
     assert_eq!(load_visitor_cache_at(&cache_path, now + 86_400.0), None);
 
-    std::fs::write(dir.path().join(".env"), "WEIBO_COOKIE=  _2A25dotenv  \n").expect("write .env");
+    let store: Arc<dyn w2g_core::credentials::CredentialStore> =
+        Arc::new(MemoryCredentialStore::new());
+    save_credential_to(
+        store.as_ref(),
+        CredentialKey::WeiboCookie,
+        "  _2A25keyring  ",
+    )
+    .expect("save keyring cookie");
     if std::env::var("WEIBO_COOKIE").is_err() {
         assert_eq!(
-            resolve_weibo_cookie_with_root(dir.path())
+            resolve_weibo_cookie_with_store(store.as_ref())
                 .unwrap()
                 .as_deref(),
-            Some("_2A25dotenv")
+            Some("_2A25keyring")
         );
+        let client = WeiboClient::builder()
+            .app_home(dir.path())
+            .credential_store(Arc::clone(&store))
+            .build()
+            .expect("build WeiboClient from credential store");
+        assert!(client.has_personal_cookie());
     }
+}
+
+#[test]
+fn normalize_weibo_cookie_retains_only_essential_cookies() {
+    assert_eq!(normalize_weibo_cookie("").unwrap(), None);
+    assert_eq!(normalize_weibo_cookie("   ").unwrap(), None);
+    assert_eq!(normalize_weibo_cookie("WEIBO_COOKIE=\"\"").unwrap(), None);
+
+    let full = "Cookie: SINAGLOBAL=1.2.3; wbpsess=sess_tok; subp=0033xyz; UOR=google; SUB=_2A25main==; ALF=1700000; xsrf-token=csrf99; _s_tentry=direct; wb_view_log=1920x1080;";
+    let normalized = normalize_weibo_cookie(full).unwrap().unwrap();
+    assert_eq!(
+        normalized.serialized,
+        "SUB=_2A25main==; SUBP=0033xyz; XSRF-TOKEN=csrf99; WBPSESS=sess_tok"
+    );
+    assert_eq!(
+        normalized.kept_names,
+        vec![
+            "SUB".to_owned(),
+            "SUBP".to_owned(),
+            "XSRF-TOKEN".to_owned(),
+            "WBPSESS".to_owned()
+        ]
+    );
+    assert_eq!(normalized.dropped_count, 5);
+    assert!(
+        !format!("{normalized:?}").contains("_2A25main"),
+        "Debug output must not leak raw cookies"
+    );
+
+    // Migrating a pasted WEIBO_COOKIE=... assignment line works too.
+    let from_assignment = normalize_weibo_cookie("WEIBO_COOKIE=_2A25bare_only")
+        .unwrap()
+        .unwrap();
+    assert_eq!(from_assignment.serialized, "SUB=_2A25bare_only");
+    assert_eq!(from_assignment.kept_names, vec!["SUB".to_owned()]);
+    assert_eq!(from_assignment.dropped_count, 0);
+
+    // Oversized essential cookies are rejected without leaking raw secret bytes.
+    let huge = format!("SUB=_2A25SecretMarker{}", "a".repeat(3000));
+    let err = normalize_weibo_cookie(&huge).expect_err("oversized cookie must fail");
+    assert!(err.is_login_required());
+    assert!(!err.to_string().contains("SecretMarker"));
 }
 
 #[test]

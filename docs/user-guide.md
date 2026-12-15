@@ -4,12 +4,13 @@
 
 ## Check your settings
 
-Start with the [local files](../README.md#configure) in the repository root.
-Keep credentials in your private `.env` file. Process environment variables
-[take precedence](../crates/w2g-core/src/paths.rs), even when they're empty.
+Credentials are stored in the OS keyring (Windows Credential Manager) and edited
+directly in **Settings** → **Connections** or via `weibo2gphotos auth set` / `clear`.
+Process environment variables [take precedence](../crates/w2g-core/src/credentials.rs),
+even when they're empty.
 
-- **Weibo** — For public posts, leave `WEIBO_COOKIE` empty. In **Settings** → **Connections**, the detail under **Ready** tells you whether Studio is using Visitor mode or a personal session.
-- **Google Photos** — For uploads, set `GP_AUTH_DATA` in `.env` using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
+- **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). When you paste a full browser `Cookie` header in **Settings** → **Connections**, Studio keeps only the essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
+- **Google Photos** — For uploads, paste `GP_AUTH_DATA` in **Settings** → **Connections** using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
 
 Studio [checks the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
 A session can expire while these labels still say **Ready** or **Configured**.

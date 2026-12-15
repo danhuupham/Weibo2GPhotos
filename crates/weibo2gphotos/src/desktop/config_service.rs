@@ -2,18 +2,19 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 use crate::desktop::types::{
     AlbumConfigDto, AlbumUpsertReq, BackendError, ConfigViewDto, ScheduleUpdateReq,
 };
 use w2g_core::config::{
-    LoadSettingsArgs, Settings, load_config_doc, load_settings_with_albums,
+    LoadSettingsArgs, Settings, load_config_doc, load_settings_with_albums_and_store,
     resolve_lock_path_with_root,
 };
 use w2g_core::config_profiles::{AlbumEntry, ConfigDocument, validate_config_doc};
+use w2g_core::credentials::CredentialStore;
 use w2g_db::{DbError, ReadOnlyDb, SyncDatabase};
 
 use crate::app_ops::{
@@ -73,6 +74,7 @@ pub(crate) struct ConfigService {
     app_home: PathBuf,
     config_path: PathBuf,
     db_path: PathBuf,
+    credentials: Arc<dyn CredentialStore>,
     write_lock: Mutex<()>,
     cache: Mutex<Option<CachedConfigMeta>>,
     album_count_cache: Mutex<Option<(String, usize)>>,
@@ -80,7 +82,22 @@ pub(crate) struct ConfigService {
 }
 
 impl ConfigService {
+    #[cfg(test)]
     pub(crate) fn new(app_home: PathBuf, config_path: PathBuf, db_path: PathBuf) -> Self {
+        Self::with_credential_store(
+            app_home,
+            config_path,
+            db_path,
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::new()),
+        )
+    }
+
+    pub(crate) fn with_credential_store(
+        app_home: PathBuf,
+        config_path: PathBuf,
+        db_path: PathBuf,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Self {
         let initial_close_to_tray = load_config_doc(&config_path).map_or_else(
             |_| ConfigDocument::default().desktop.close_to_tray,
             |doc| doc.desktop.close_to_tray,
@@ -89,6 +106,7 @@ impl ConfigService {
             app_home,
             config_path,
             db_path,
+            credentials,
             write_lock: Mutex::new(()),
             cache: Mutex::new(None),
             album_count_cache: Mutex::new(None),
@@ -216,8 +234,14 @@ impl ConfigService {
             dry_run,
             maintenance,
         };
-        load_settings_with_albums(&args, &self.app_home, &configured_albums, None)
-            .map_err(|e| BackendError::bad_request(e.to_string()))
+        load_settings_with_albums_and_store(
+            &args,
+            &self.app_home,
+            &configured_albums,
+            None,
+            self.credentials.as_ref(),
+        )
+        .map_err(|e| BackendError::bad_request(e.to_string()))
     }
 
     pub(crate) fn should_close_to_tray(&self) -> bool {

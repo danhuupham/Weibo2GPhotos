@@ -31,10 +31,11 @@ pub use models::{
 };
 pub use parser::{clean_html_text, normalize_live_video_url, parse_post_str, parse_weibo_datetime};
 pub use session::{
-    DESKTOP_HOME_URL, StorageCookie, VISITOR_CACHE_FILENAME, VisitorCookieCache, VisitorTokens,
-    WeiboCookieJar, WeiboSessionMode, is_weibo_domain, load_visitor_cache, parse_visitor_jsonp,
-    parse_weibo_cookie_str, resolve_visitor_cache_path, resolve_weibo_cookie_with_root,
-    save_visitor_cache,
+    DESKTOP_HOME_URL, ESSENTIAL_WEIBO_COOKIE_NAMES, NormalizedWeiboCookie, StorageCookie,
+    VISITOR_CACHE_FILENAME, VisitorCookieCache, VisitorTokens, WeiboCookieJar, WeiboSessionMode,
+    is_weibo_domain, load_visitor_cache, normalize_weibo_cookie, parse_visitor_jsonp,
+    parse_weibo_cookie_str, resolve_visitor_cache_path, resolve_weibo_cookie,
+    resolve_weibo_cookie_with_store, save_visitor_cache,
 };
 pub use shard_selector::{ShardFailureKind, SinaShardSelector};
 pub use user_parser::{

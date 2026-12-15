@@ -6,7 +6,7 @@ Use this page to trace a running sync, interpret its logs or understand how Stud
 
 ## Pacing and session verification
 
-**Decision.** Pace every Weibo request through a named retry policy, mint Sina Visitor cookies automatically by default, and accept an optional personal `WEIBO_COOKIE` in `.env`.
+**Decision.** Pace every Weibo request through a named retry policy, mint Sina Visitor cookies automatically by default, and store optional personal `WEIBO_COOKIE` (normalized to essential auth cookies) and `GP_AUTH_DATA` credentials in the OS keyring with process-environment overrides.
 
 **Context.** Weibo throttles aggressive callers and gates desktop AJAX endpoints behind `SUB` cookies. Minting Visitor cookies automatically removes interactive browser setup for public crawls, while an expired personal `WEIBO_COOKIE` must still abort the run instead of silently skipping accounts.
 
@@ -21,7 +21,7 @@ Use this page to trace a running sync, interpret its logs or understand how Stud
 
 ### Session modes
 
-`WeiboClient` selects the session from `WEIBO_COOKIE` in `.env`.
+`WeiboClient` selects the session from `WEIBO_COOKIE` in the process environment or OS keyring (Windows Credential Manager via [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), installed once by the host binary so offline tests never touch live credentials). Saving via Studio or `weibo2gphotos auth set` retains only the essential Weibo auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) as raw UTF-8 secret blobs within the 2,560-byte OS keyring limit.
 [`WeiboCookieJar`](../../crates/w2g-weibo/src/session.rs) marks imported and server-issued
 cookies as `Secure`. Use HTTPS for remote endpoints. The cookie store also accepts
 loopback HTTP for offline tests.
@@ -51,14 +51,14 @@ Callers check this error with `WeiboError::is_login_required`.
 #### Retry exceptions and follows
 
 - Post details stop retrying missing or visitor-restricted posts (`WeiboError::Parse`, `WeiboError::VisitorRestricted`, HTTP 404/410), while statuses 418, 429, and 5xx still back off.
-- `weibo-follow` requires `WEIBO_COOKIE` in `.env` (`require_personal_cookie`) and warms up `XSRF-TOKEN` via `followContent` (falling back to desktop `GET /`) before `friendships/create`. It caps `friendships/create` at `MAX_FOLLOWS_PER_RUN` per invocation, spaces profile checks by `FOLLOW_PROFILE_PACE`, and follow POSTs by jittered delays, and reports deferred UIDs so a later run can continue.
+- `weibo-follow` requires a personal `WEIBO_COOKIE` in the OS keyring or environment (`require_personal_cookie`) and warms up `XSRF-TOKEN` via `followContent` (falling back to desktop `GET /`) before `friendships/create`. It caps `friendships/create` at `MAX_FOLLOWS_PER_RUN` per invocation, spaces profile checks by `FOLLOW_PROFILE_PACE`, and follow POSTs by jittered delays, and reports deferred UIDs so a later run can continue.
 - The uploader's album creation and attachment, its newest-first sort application, caption retries, favorite retries, displaced-photo trash, and bounded shell deletion in album repair pass `first_attempt_always_runs = true`, so work already inside the retry still starts its first attempt after a stop. Caption and single-favorite entry points check the stop event before invoking their retry. Standalone `set-sort-order` and the split shard-sort use the non-finalizing retry helper and do not set the flag.
 
 **Tuning.**
 
 | Key | Default | Effect |
 | :--- | :--- | :--- |
-| `WEIBO_COOKIE` in `.env` | `""` (Visitor mode) | Optional personal `SUB` value or full `Cookie` header for `weibo-follow` and logged-in crawling |
+| `WEIBO_COOKIE` (OS keyring / env) | `""` (Visitor mode) | Optional personal `SUB` value or full `Cookie` header (stored as essential `SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) for `weibo-follow`, Live Feed Watch and logged-in crawling |
 | `VISITOR_CACHE_TTL_SECS` | `31536000` (`365` d) | Lifetime of cached Visitor `SUB`/`SUBP` tokens in `.weibo_visitor_cache.json` |
 | `DEFAULT_VISITOR_REMINT_COOLDOWN` | `300` s | Minimum interval between automatic `genvisitor2` refreshes |
 | `wall_page_delay` | `3.0` s | Base delay for `AdaptivePacer` wall page fetches (±10% jitter) |
@@ -78,7 +78,8 @@ Callers check this error with `WeiboError::is_login_required`.
 - [`client.rs`](../../crates/w2g-weibo/src/client.rs) owns `WeiboClient`, `genvisitor2` minting and refresh, and `DESKTOP_USER_AGENT` desktop endpoints.
 - [`cdn.rs`](../../crates/w2g-weibo/src/cdn.rs) owns `ReqwestTransport` and media retry policies.
 - [`models.rs`](../../crates/w2g-weibo/src/models.rs) owns `WeiboError::VisitorRestricted`, `WeiboError::is_login_required`, `WeiboError::is_permanent_post_error`, and `WeiboError::is_permanent_wall_error`.
-- [`session.rs`](../../crates/w2g-weibo/src/session.rs) owns `WeiboSessionMode`, `cookie_store::CookieStore`-backed `WeiboCookieJar`, `parse_weibo_cookie_str`, `parse_visitor_jsonp`, and `.weibo_visitor_cache.json` persistence.
+- [`session.rs`](../../crates/w2g-weibo/src/session.rs) owns `WeiboSessionMode`, `cookie_store::CookieStore`-backed `WeiboCookieJar`, `parse_weibo_cookie_str`, `normalize_weibo_cookie`, `parse_visitor_jsonp`, and `.weibo_visitor_cache.json` persistence.
+- [`credentials.rs`](../../crates/w2g-core/src/credentials.rs) and [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs) own the platform-agnostic `CredentialStore` abstraction, process-env precedence, and `keyring-core` Windows Credential Manager adapter.
 
 ## Logging and encoding
 
@@ -112,7 +113,7 @@ The `log_tail` in `status --json` excludes `DEBUG` and continuation lines.
 - Record fields put `run=<id>` or `job=<name>`, `src=<module>`, optional `thread=<name>` (omitted for configured singleton threads via `LoggerInitOptions::singleton_threads`), and `event=<name>` ahead of bound context and extras. Values with whitespace or quotes are quoted to remain one token.
 - `redact_url_query` and Scotty path redaction strip `?upload_id=...` and session path segments before errors reach logs. Setting `W2G_LOG_LEVEL=DEBUG` enables debug records.
 - The logger rotates at local midnight, compresses the rolled file atomically via a random temp file (`tempfile` + `persist_noclobber`) into gzip, and keeps backups up to `LOG_BACKUP_COUNT`. When another live Windows process holds `logs/weibo2gphotos.log` open and `unlink` hits a sharing violation, the rotator truncates the active file instead of losing the rollover.
-- `load_settings_with_albums`, `parse_config_doc_str`, and `parse_dotenv` strip UTF-8 BOMs (`\u{feff}`) before parsing TOML or `.env` pairs.
+- `load_settings_with_albums` and `parse_config_doc_str` strip UTF-8 BOMs (`\u{feff}`) before parsing `config.toml`.
 
 **Tuning.**
 
@@ -124,7 +125,7 @@ The `log_tail` in `status --json` excludes `DEBUG` and continuation lines.
 
 - [`logging.rs`](../../crates/w2g-core/src/logging.rs) owns `setup_logging`, `LoggerInitOptions`, `DEFAULT_LOG_FILE`, midnight gzip rotation, redaction, `tail_log`, `parse_log_line`, `read_parsed_log_entries`, and `with_log_context`.
 - [`cli/mod.rs`](../../crates/weibo2gphotos/src/cli/mod.rs) and [`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) skip logger setup for read-only commands.
-- [`config.rs`](../../crates/w2g-core/src/config.rs) owns BOM-safe `.env` and `config.toml` loading.
+- [`config.rs`](../../crates/w2g-core/src/config.rs) owns BOM-safe `config.toml` loading and credential resolution via [`credentials.rs`](../../crates/w2g-core/src/credentials.rs).
 
 ## Graceful shutdown
 
@@ -241,7 +242,7 @@ disabled. A lookup failure leaves the hash available for another attempt.
 - When `state.sqlite3` is missing on day-one launch, Desktop Studio state sets `db_version` to `"missing"` and read helpers return empty payloads without creating `state.sqlite3`.
 - `overview_blocking` caches responses keyed by window minutes and `db_version_token`; `albums_blocking`, `users_blocking`, and `failures_blocking` cache by `db_version_token`, and `force = true` bypasses caches immediately.
 - `resolve_thumb_url_with_ext_blocking` builds `wx1` Sina CDN URLs from stored `pid` and `ext`, restricting sizes to `ThumbSize::Small` (`thumb300`) and `ThumbSize::Preview` (`mw1024`); `CdnClient::fetch_bytes` sends `Referer: https://weibo.com/` and rotates `wx1`–`wx4`.
-- `DesktopRuntime` caches `config.toml` and auth checks by file stamp, emits monotonic `rev` and `db_version` in `AppStateDto`, and serves sync, config/album CRUD, schedules, `trigger_watch_check_sync`, maintenance jobs, `sino-vietnamese`, `find-uid`, log tailing, and window focus.
+- `DesktopRuntime` caches `config.toml` by file stamp and `AuthProbe` by `credential_generation()`, visitor-cache stamp, and TTL (invalidated on Refresh), emits monotonic `rev` and `db_version` in `AppStateDto`, and serves sync, config/album CRUD, `update_credentials_sync`, schedules, `trigger_watch_check_sync`, maintenance jobs, `sino-vietnamese`, `find-uid`, log tailing, and window focus.
 - Native Studio pauses active-job polling and DB refreshes while hidden or minimized (deferring `--minimized` startup hydration until first show), throttles visible active-job DB refreshes, and coalesces superseded `LoadAppState`/`LoadSlices` worker commands.
 
 ### Window, tray, and job lanes

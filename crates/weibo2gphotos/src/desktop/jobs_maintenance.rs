@@ -434,11 +434,9 @@ impl JobRunner {
     }
 
     fn load_gp_auth_data(&self) -> Result<String, DesktopJobError> {
-        crate::app_ops::load_gp_auth_data(&self.app_home).map_err(|e| {
-            DesktopJobError::Message(format!(
-                "Failed to load {}: {e}",
-                self.app_home.join(".env").display()
-            ))
+        let store = self.auth.credential_store();
+        crate::app_ops::load_gp_auth_data_with_store(store.as_ref()).map_err(|e| {
+            DesktopJobError::Message(format!("Failed to load GP_AUTH_DATA credential: {e}"))
         })
     }
 

@@ -12,6 +12,7 @@ mod invariants;
 pub mod config;
 pub mod config_profiles;
 pub mod constants;
+pub mod credentials;
 pub mod datetime;
 pub mod logging;
 pub mod media_magic;

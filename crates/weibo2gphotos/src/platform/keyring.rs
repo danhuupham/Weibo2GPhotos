@@ -1,0 +1,222 @@
+//! Cross-platform OS keyring adapter backed by `keyring-core` (Windows Credential Manager on Windows).
+//!
+//! Credentials are stored as raw UTF-8 secret blobs (`set_secret`/`get_secret`) rather than
+//! UTF-16LE passwords so Windows Credential Manager provides its full 2,560-byte capacity.
+//! To expand to macOS or Linux later, wire `apple-native-keyring-store` or a Linux Secret
+//! Service backend in [`OsKeyringStore::new_native`].
+
+use std::fmt;
+use std::sync::{Arc, Mutex};
+
+use keyring_core::{CredentialStore as KeyringCoreStore, Entry, Error as KeyringError};
+use w2g_core::credentials::{
+    CredentialError, CredentialKey, CredentialStore, KEYRING_SERVICE,
+    install_default_credential_store, validate_secret_size,
+};
+use w2g_core::lock_mutex;
+
+/// Thread-serialized [`CredentialStore`] backed by a `keyring-core` store.
+pub struct OsKeyringStore {
+    store: Arc<KeyringCoreStore>,
+    io_lock: Mutex<()>,
+    backend_label: &'static str,
+}
+
+impl fmt::Debug for OsKeyringStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OsKeyringStore")
+            .field("backend_label", &self.backend_label)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(windows)]
+fn build_native_store() -> Result<(Arc<KeyringCoreStore>, &'static str), CredentialError> {
+    let store = windows_native_keyring_store::Store::new()
+        .map_err(|e| CredentialError::StoreUnavailable(format_keyring_error(&e)))?;
+    Ok((store, "Windows Credential Manager"))
+}
+
+#[cfg(not(windows))]
+fn build_native_store() -> Result<(Arc<KeyringCoreStore>, &'static str), CredentialError> {
+    Err(CredentialError::StoreUnavailable(
+        "no native OS keyring backend configured for this platform".to_owned(),
+    ))
+}
+
+fn format_keyring_error(err: &KeyringError) -> String {
+    match err {
+        KeyringError::NoEntry => "credential entry not found".to_owned(),
+        KeyringError::TooLong(attr, max) => {
+            format!("{attr} exceeds the OS keyring limit of {max} bytes")
+        }
+        KeyringError::BadEncoding(_) => "stored credential bytes are not valid UTF-8".to_owned(),
+        KeyringError::Ambiguous(_) => "multiple matching keyring entries found".to_owned(),
+        KeyringError::Invalid(attr, reason) => format!("invalid keyring {attr}: {reason}"),
+        KeyringError::NoStorageAccess(src) => format!("OS keyring storage inaccessible: {src}"),
+        KeyringError::PlatformFailure(src) => format!("OS keyring platform error: {src}"),
+        KeyringError::NoDefaultStore => "no OS keyring store installed".to_owned(),
+        other => format!("OS keyring error: {other}"),
+    }
+}
+
+impl OsKeyringStore {
+    /// Construct an adapter backed by the host OS native credential manager.
+    pub fn new_native() -> Result<Self, CredentialError> {
+        let (store, backend_label) = build_native_store()?;
+        Ok(Self::from_store(store, backend_label))
+    }
+
+    /// Wrap any `keyring-core` store (used with `keyring_core::mock::Store` in offline tests).
+    #[must_use]
+    pub fn from_store(store: Arc<KeyringCoreStore>, backend_label: &'static str) -> Self {
+        Self {
+            store,
+            io_lock: Mutex::new(()),
+            backend_label,
+        }
+    }
+
+    fn entry_for(&self, key: CredentialKey) -> Result<Entry, CredentialError> {
+        Entry::new_in_store(&self.store, KEYRING_SERVICE, key.account_name()).map_err(|e| {
+            CredentialError::Backend {
+                key: key.env_var(),
+                detail: format_keyring_error(&e),
+            }
+        })
+    }
+}
+
+impl CredentialStore for OsKeyringStore {
+    fn get(&self, key: CredentialKey) -> Result<Option<String>, CredentialError> {
+        let _guard = lock_mutex(&self.io_lock);
+        let entry = self.entry_for(key)?;
+        match entry.get_secret() {
+            Ok(bytes) => {
+                let text = String::from_utf8(bytes).map_err(|err| CredentialError::Backend {
+                    key: key.env_var(),
+                    detail: format!(
+                        "stored keyring secret is not valid UTF-8: {}",
+                        err.utf8_error()
+                    ),
+                })?;
+                Ok((!text.is_empty()).then_some(text))
+            }
+            Err(KeyringError::NoEntry) => Ok(None),
+            Err(err) => Err(CredentialError::Backend {
+                key: key.env_var(),
+                detail: format_keyring_error(&err),
+            }),
+        }
+    }
+
+    fn set(&self, key: CredentialKey, value: &str) -> Result<(), CredentialError> {
+        validate_secret_size(key, value)?;
+        let _guard = lock_mutex(&self.io_lock);
+        let entry = self.entry_for(key)?;
+        entry
+            .set_secret(value.as_bytes())
+            .map_err(|e| CredentialError::Backend {
+                key: key.env_var(),
+                detail: format_keyring_error(&e),
+            })
+    }
+
+    fn delete(&self, key: CredentialKey) -> Result<(), CredentialError> {
+        let _guard = lock_mutex(&self.io_lock);
+        let entry = self.entry_for(key)?;
+        match entry.delete_credential() {
+            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
+            Err(err) => Err(CredentialError::Backend {
+                key: key.env_var(),
+                detail: format_keyring_error(&err),
+            }),
+        }
+    }
+
+    fn backend_label(&self) -> &'static str {
+        self.backend_label
+    }
+}
+
+/// Fallback store installed if initializing the native OS keyring fails at startup.
+#[derive(Debug)]
+struct UnavailableKeyringStore {
+    reason: String,
+}
+
+impl CredentialStore for UnavailableKeyringStore {
+    fn get(&self, _key: CredentialKey) -> Result<Option<String>, CredentialError> {
+        Ok(None)
+    }
+
+    fn set(&self, _key: CredentialKey, _value: &str) -> Result<(), CredentialError> {
+        Err(CredentialError::StoreUnavailable(self.reason.clone()))
+    }
+
+    fn delete(&self, _key: CredentialKey) -> Result<(), CredentialError> {
+        Err(CredentialError::StoreUnavailable(self.reason.clone()))
+    }
+
+    fn backend_label(&self) -> &'static str {
+        "Unavailable"
+    }
+}
+
+/// Register the native OS keyring backend as the process-wide credential store in `w2g-core`.
+///
+/// Called once from the real host binary entrypoint (`main.rs`), leaving offline unit and
+/// integration tests completely isolated from the machine's live Credential Manager.
+pub fn install_os_keyring_store() {
+    match OsKeyringStore::new_native() {
+        Ok(store) => install_default_credential_store(Arc::new(store)),
+        Err(err) => install_default_credential_store(Arc::new(UnavailableKeyringStore {
+            reason: err.to_string(),
+        })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use w2g_core::credentials::MAX_KEYRING_SECRET_BYTES;
+
+    #[test]
+    fn os_keyring_adapter_roundtrips_utf8_secrets_against_keyring_core_mock_store() {
+        let mock_store = keyring_core::mock::Store::new().unwrap();
+        let adapter = OsKeyringStore::from_store(mock_store, "Mock Keyring");
+
+        assert_eq!(adapter.backend_label(), "Mock Keyring");
+        assert_eq!(adapter.get(CredentialKey::GpAuthData).unwrap(), None);
+        assert_eq!(adapter.get(CredentialKey::WeiboCookie).unwrap(), None);
+
+        // Idempotent delete when entry does not exist.
+        adapter.delete(CredentialKey::WeiboCookie).unwrap();
+
+        adapter
+            .set(CredentialKey::WeiboCookie, "SUB=_2A25tok; SUBP=0033xyz")
+            .unwrap();
+        assert_eq!(
+            adapter.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+            Some("SUB=_2A25tok; SUBP=0033xyz")
+        );
+
+        // Full 2560-byte UTF-8 payload fits cleanly under set_secret.
+        let exact_max = "a".repeat(MAX_KEYRING_SECRET_BYTES);
+        adapter.set(CredentialKey::GpAuthData, &exact_max).unwrap();
+        assert_eq!(
+            adapter.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(exact_max.as_str())
+        );
+
+        // Exceeding the limit fails without echoing secret bytes.
+        let oversized = format!("SecretToken_{}", "b".repeat(MAX_KEYRING_SECRET_BYTES));
+        let err = adapter
+            .set(CredentialKey::GpAuthData, &oversized)
+            .expect_err("oversized secret must fail");
+        assert!(!err.to_string().contains("SecretToken"));
+
+        adapter.delete(CredentialKey::WeiboCookie).unwrap();
+        assert_eq!(adapter.get(CredentialKey::WeiboCookie).unwrap(), None);
+    }
+}

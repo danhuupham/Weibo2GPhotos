@@ -28,6 +28,7 @@ eframe.workspace = true
 egui.workspace = true
 egui-phosphor.workspace = true
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
+keyring-core.workspace = true
 muda.workspace = true
 rand.workspace = true
 read-fonts.workspace = true
@@ -48,6 +49,9 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 winreg.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store.workspace = true
 
 [build-dependencies]
 winresource.workspace = true

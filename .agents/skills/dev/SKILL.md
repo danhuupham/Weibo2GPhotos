@@ -38,7 +38,7 @@ cargo xtask pre-commit     # block forbidden staged files, normalize CRLF -> LF,
 cargo xtask commit-msg <f> # validate Conventional Commits message subject
 ```
 
-`.githooks/pre-commit` and `.githooks/commit-msg` are minimal POSIX trampolines delegating to `cargo xtask pre-commit` (which rejects `state.sqlite3*`, `.env*` except `.env.example`, `config.toml`, locks, and runtime caches, normalizes LF line endings, and runs fast staged checks (fmt+clippy when Rust files are staged; check-docs + check-fixtures when docs or Rust files are staged)) and `cargo xtask commit-msg`.
+`.githooks/pre-commit` and `.githooks/commit-msg` are minimal POSIX trampolines delegating to `cargo xtask pre-commit` (which rejects `state.sqlite3*`, `.env*`, `config.toml`, locks, and runtime caches, normalizes LF line endings, and runs fast staged checks (fmt+clippy when Rust files are staged; check-docs + check-fixtures when docs or Rust files are staged)) and `cargo xtask commit-msg`.
 
 Optional fast Windows linking: install LLVM via Scoop (`scoop install llvm`) and configure `[target.x86_64-pc-windows-msvc]` `linker = "lld-link"` in `%USERPROFILE%\.cargo\config.toml`.
 

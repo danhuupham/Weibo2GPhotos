@@ -1,21 +1,30 @@
 //! Shared application operations used by both CLI dispatch and Desktop Studio jobs.
 
-use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
 use w2g_core::config::{sync_search_trash_album_remove, sync_search_trash_album_rename};
 use w2g_core::config_profiles::ConfigError;
+use w2g_core::credentials::{
+    CredentialKey, CredentialStore, default_credential_store, resolve_credential_with,
+};
 use w2g_core::logging::{LogFieldValue, log_error};
-use w2g_core::paths::load_dotenv_into;
 use w2g_sync::sync_run::FaceFilterError;
 
-/// Load `GP_AUTH_DATA` from the process environment overlaid with `app_home/.env`.
-pub(crate) fn load_gp_auth_data(app_home: &Path) -> Result<String, io::Error> {
-    let mut env_map: HashMap<String, String> = std::env::vars().collect();
-    load_dotenv_into(&app_home.join(".env"), &mut env_map).map_err(io::Error::other)?;
-    Ok(env_map.get("GP_AUTH_DATA").cloned().unwrap_or_default())
+/// Load `GP_AUTH_DATA` from the process environment or an explicit [`CredentialStore`].
+pub(crate) fn load_gp_auth_data_with_store(
+    store: &dyn CredentialStore,
+) -> Result<String, io::Error> {
+    let resolved = resolve_credential_with(CredentialKey::GpAuthData, None, store)
+        .map_err(io::Error::other)?;
+    Ok(resolved.value.unwrap_or_default())
+}
+
+/// Load `GP_AUTH_DATA` from the process environment or the default OS keyring store.
+pub(crate) fn load_gp_auth_data() -> Result<String, io::Error> {
+    let store = default_credential_store();
+    load_gp_auth_data_with_store(store.as_ref())
 }
 
 /// Download the `YuNet` ONNX model over blocking HTTP when missing on disk.
@@ -92,19 +101,23 @@ mod tests {
     use w2g_core::config_profiles::ConfigDocument;
 
     #[test]
-    fn load_gp_auth_data_reads_dotenv_when_process_env_absent() {
-        let dir = tempfile::TempDir::new().unwrap();
-        std::fs::write(dir.path().join(".env"), "GP_AUTH_DATA=from-dotenv\n").unwrap();
-        // The process environment wins over .env when already set.
-        let expected = std::env::var("GP_AUTH_DATA").unwrap_or_else(|_| "from-dotenv".to_owned());
-        assert_eq!(load_gp_auth_data(dir.path()).unwrap(), expected);
+    fn load_gp_auth_data_reads_keyring_when_process_env_absent() {
+        use w2g_core::credentials::{MemoryCredentialStore, save_credential_to};
+
+        let store = MemoryCredentialStore::new();
+        save_credential_to(&store, CredentialKey::GpAuthData, "from-keyring").unwrap();
+        // The process environment wins over OS keyring when already set.
+        let expected = std::env::var("GP_AUTH_DATA").unwrap_or_else(|_| "from-keyring".to_owned());
+        assert_eq!(load_gp_auth_data_with_store(&store).unwrap(), expected);
     }
 
     #[test]
-    fn load_gp_auth_data_defaults_to_empty_without_dotenv_or_env() {
-        let dir = tempfile::TempDir::new().unwrap();
+    fn load_gp_auth_data_defaults_to_empty_without_keyring_or_env() {
+        use w2g_core::credentials::MemoryCredentialStore;
+
+        let store = MemoryCredentialStore::new();
         let expected = std::env::var("GP_AUTH_DATA").unwrap_or_default();
-        assert_eq!(load_gp_auth_data(dir.path()).unwrap(), expected);
+        assert_eq!(load_gp_auth_data_with_store(&store).unwrap(), expected);
     }
 
     #[test]

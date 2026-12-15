@@ -7,6 +7,7 @@ pub use w2g_core::config_profiles::{
     AlbumOverrides, DEFAULT_WATCH_INTERVAL_MINUTES, DiscoveryConfig, FavoritesConfig,
     RuntimeConfig, ScreeningConfig, SearchTrashConfig,
 };
+pub use w2g_core::credentials::CredentialSource;
 use w2g_weibo::find_uid::DEFAULT_FIND_UID_LIMIT;
 
 pub use crate::services::sino_vietnamese::{
@@ -150,9 +151,47 @@ pub struct AuthStatusDto {
     pub weibo_ok: bool,
     #[serde(default)]
     pub weibo_detail: String,
+    #[serde(default)]
+    pub weibo_source: CredentialSource,
+    #[serde(default)]
+    pub weibo_keyring_configured: bool,
     pub gp_auth_ok: bool,
     #[serde(default)]
     pub gp_auth_detail: String,
+    #[serde(default)]
+    pub gp_auth_source: CredentialSource,
+    #[serde(default)]
+    pub gp_auth_keyring_configured: bool,
+    #[serde(default)]
+    pub keyring_backend: String,
+}
+
+/// In-process request to save or clear OS keyring credentials from Desktop Studio Settings.
+///
+/// Never serialized over loopback IPC; `None` leaves the corresponding keyring entry unchanged,
+/// `Some("")` clears it, and `Some(non_empty)` validates, normalizes, and saves it.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct CredentialsUpdateReq {
+    pub gp_auth_data: Option<String>,
+    pub weibo_cookie: Option<String>,
+}
+
+impl fmt::Debug for CredentialsUpdateReq {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialsUpdateReq")
+            .field("update_gp_auth", &self.gp_auth_data.is_some())
+            .field("update_weibo_cookie", &self.weibo_cookie.is_some())
+            .finish()
+    }
+}
+
+/// Result returned to the UI after saving or clearing OS keyring credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialsUpdateResp {
+    pub auth: AuthStatusDto,
+    pub summary: String,
+    pub updated_gp_auth: bool,
+    pub updated_weibo_cookie: bool,
 }
 
 const fn default_watch_interval_minutes() -> u32 {

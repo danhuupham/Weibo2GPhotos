@@ -1230,7 +1230,7 @@ fn resolve_auth_data_with_env(
         return Ok(env_val);
     }
     Err(RpcError::InvalidAuthData(
-        "`GP_AUTH_DATA` environment variable not set. Create it or provide `auth_data` as an argument."
+        "`GP_AUTH_DATA` is not configured. Save it in Settings -> Connections, run `weibo2gphotos auth set gp-auth`, or set the `GP_AUTH_DATA` environment variable."
             .to_owned(),
     ))
 }

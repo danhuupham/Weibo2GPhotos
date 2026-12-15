@@ -120,9 +120,12 @@ The searchable roster uses Vietnamese collation and offers **All**, **Needs Cove
 
 #### Settings
 
-The `config.toml` path sits above two equal-height cards. One shows Weibo and
-`GP_AUTH_DATA` details with the `state.sqlite3` path. The other guards edits to
-schedules, close-to-tray behavior and Windows startup with `is_dirty`.
+The `config.toml` path sits above two equal-height cards. **Connections** shows
+Weibo and `GP_AUTH_DATA` status, source badges (`Keyring` vs `Env`), masked
+editors with Show/Hide, Save and Clear actions backed by the OS keyring (stripping
+non-essential Weibo cookies and extra auth fields), and the `state.sqlite3` path.
+**Schedule & startup** manages schedules, close-to-tray behavior and Windows startup;
+unsaved drafts in either card are guarded by `is_dirty`.
 **Save Schedule** and **Revert** stay below the scrolling preferences.
 Edit global settings beyond these `[desktop]` preferences directly in `config.toml`.
 

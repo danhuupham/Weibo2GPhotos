@@ -1,14 +1,11 @@
-//! Application home directory, lexical path normalization, atomic writes, and `.env` loading helpers.
+//! Application home directory, lexical path normalization, and atomic write helpers.
 
-use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use rand::RngExt;
 use serde::Serialize;
-
-use crate::config_profiles::ConfigError;
 
 /// Default configuration filename stored inside the app home directory.
 pub const DEFAULT_CONFIG_FILENAME: &str = "config.toml";
@@ -147,173 +144,6 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
         return PathBuf::from(stripped);
     }
     path
-}
-
-fn is_valid_dotenv_key(lhs: &str) -> bool {
-    let trimmed = lhs.trim_matches([' ', '\t']);
-    let ident = match trimmed.strip_prefix("export") {
-        Some(rest) if rest.starts_with([' ', '\t']) => rest.trim_start_matches([' ', '\t']),
-        _ => trimmed,
-    };
-    let mut chars = ident.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    (first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-fn try_quote_unquoted_space_assignment(line_no_nl: &str) -> Option<String> {
-    let (body, cr) = match line_no_nl.strip_suffix('\r') {
-        Some(stripped) => (stripped, "\r"),
-        None => (line_no_nl, ""),
-    };
-    let trimmed = body.trim_start_matches([' ', '\t']);
-    if trimmed.is_empty() || trimmed.starts_with('#') {
-        return None;
-    }
-    let (lhs, rhs) = trimmed.split_once('=')?;
-    if !is_valid_dotenv_key(lhs) {
-        return None;
-    }
-    let rhs_start = rhs.trim_start_matches([' ', '\t']);
-    if rhs_start.is_empty() || rhs_start.starts_with(['#', '"', '\'']) {
-        return None;
-    }
-
-    let mut comment_idx = None;
-    let mut prev_ws = false;
-    for (idx, ch) in rhs_start.char_indices() {
-        if ch == '#' && prev_ws {
-            comment_idx = Some(idx);
-            break;
-        }
-        prev_ws = ch == ' ' || ch == '\t';
-    }
-    let raw_val = comment_idx
-        .and_then(|idx| rhs_start.get(..idx))
-        .unwrap_or(rhs_start);
-    let val = raw_val.trim_end_matches([' ', '\t']);
-    if !val.contains([' ', '\t', '"']) {
-        return None;
-    }
-
-    let mut escaped = String::with_capacity(val.len() + 4);
-    for ch in val.chars() {
-        if matches!(ch, '\\' | '"' | '$') {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    let lhs_clean = lhs.trim_end_matches([' ', '\t']);
-    Some(format!("{lhs_clean}=\"{escaped}\"{cr}"))
-}
-
-/// Normalize unquoted space-bearing values (e.g. `WEIBO_COOKIE=SUB=...; SUBP=...;`)
-/// and escape `$` outside single-quoted spans so `dotenvy` preserves literal `$` sequences.
-fn preprocess_dotenv_for_dotenvy(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 16);
-    let mut in_single = false;
-    let mut in_double = false;
-
-    for raw_line in text.split_inclusive('\n') {
-        let (line_no_nl, nl) = match raw_line.strip_suffix('\n') {
-            Some(stripped) => (stripped, "\n"),
-            None => (raw_line, ""),
-        };
-        if !in_single
-            && !in_double
-            && let Some(rewritten) = try_quote_unquoted_space_assignment(line_no_nl)
-        {
-            out.push_str(&rewritten);
-            out.push_str(nl);
-            continue;
-        }
-
-        let mut in_comment = false;
-        let mut escaped = false;
-        for ch in raw_line.chars() {
-            if ch == '\n' || ch == '\r' {
-                in_comment = false;
-                escaped = false;
-                out.push(ch);
-                continue;
-            }
-            if in_comment {
-                out.push(ch);
-                continue;
-            }
-            if escaped {
-                escaped = false;
-                out.push(ch);
-                continue;
-            }
-            if !in_single && ch == '\\' {
-                escaped = true;
-                out.push(ch);
-                continue;
-            }
-            if !in_double && ch == '\'' {
-                in_single = !in_single;
-                out.push(ch);
-                continue;
-            }
-            if !in_single && ch == '"' {
-                in_double = !in_double;
-                out.push(ch);
-                continue;
-            }
-            if !in_single && !in_double && ch == '#' {
-                in_comment = true;
-                out.push(ch);
-                continue;
-            }
-            if !in_single && ch == '$' {
-                out.push('\\');
-            }
-            out.push(ch);
-        }
-    }
-
-    out
-}
-
-/// Parse `.env` entries (UTF-8 with optional BOM) without mutating process environment.
-pub fn parse_dotenv(env_path: &Path) -> Result<Vec<(String, String)>, ConfigError> {
-    if !env_path.exists() {
-        return Ok(Vec::new());
-    }
-    let raw = fs::read_to_string(env_path).map_err(|source| ConfigError::Io {
-        path: env_path.to_path_buf(),
-        source,
-    })?;
-    let text = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
-    let preprocessed = preprocess_dotenv_for_dotenvy(text);
-    let mut pairs = Vec::new();
-    for item in dotenvy::from_read_iter(preprocessed.as_bytes()) {
-        match item {
-            Ok((key, value)) if !key.is_empty() => pairs.push((key, value)),
-            Err(dotenvy::Error::Io(source)) => {
-                return Err(ConfigError::Io {
-                    path: env_path.to_path_buf(),
-                    source,
-                });
-            }
-            Ok(_) | Err(_) => {}
-        }
-    }
-    Ok(pairs)
-}
-
-/// Load key-value pairs from a `.env` file into `target` if not already present.
-pub fn load_dotenv_into(
-    env_path: &Path,
-    target: &mut HashMap<String, String>,
-) -> Result<(), ConfigError> {
-    for (key, value) in parse_dotenv(env_path)? {
-        target.entry(key).or_insert(value);
-    }
-    Ok(())
 }
 
 const ATOMIC_PERSIST_MAX_ATTEMPTS: u32 = 20;

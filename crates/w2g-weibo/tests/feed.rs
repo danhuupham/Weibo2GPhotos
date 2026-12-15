@@ -354,9 +354,9 @@ fn visitor_mode_rejects_feed_calls_and_follow_content_until_stops_early() {
 }
 
 /// Read-only live probe verifying Weibo's `allGroups`, `friendstimeline` (3 pages),
-/// and `followContent` endpoints using the local `.env` `WEIBO_COOKIE`.
+/// and `followContent` endpoints using `WEIBO_COOKIE` from environment.
 #[test]
-#[ignore = "live network probe against Weibo using local .env WEIBO_COOKIE"]
+#[ignore = "live network probe against Weibo using WEIBO_COOKIE"]
 fn live_probe_latest_feed_schema() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -368,7 +368,7 @@ fn live_probe_latest_feed_schema() {
         .app_home(&repo_root)
         .require_personal_cookie()
         .build()
-        .expect("build WeiboClient from .env");
+        .expect("build WeiboClient from WEIBO_COOKIE");
 
     let groups = client.get_feed_groups().expect("get_feed_groups");
     println!("allGroups count={}", groups.len());

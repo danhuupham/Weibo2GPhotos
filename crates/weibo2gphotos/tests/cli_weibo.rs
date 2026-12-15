@@ -263,7 +263,7 @@ fn run_find_uid_cli_handles_visitor_restricted_without_aborting_remaining_target
     assert_eq!(payload["uids"][0]["uid"], "222");
     assert_eq!(payload["errors"][0]["target"], "111");
     let stderr_text = String::from_utf8(err).unwrap();
-    assert!(stderr_text.contains("Set WEIBO_COOKIE in .env with a valid Weibo SUB cookie."));
+    assert!(stderr_text.contains("Configure WEIBO_COOKIE in Settings -> Connections"));
 }
 
 #[test]
@@ -459,7 +459,7 @@ fn assert_follow_failure_and_login_hint() {
     );
     assert_eq!(login_code, 1);
     let login_text = String::from_utf8(login_out).unwrap();
-    assert!(login_text.contains("Set WEIBO_COOKIE in .env with a valid Weibo SUB cookie."));
+    assert!(login_text.contains("Configure WEIBO_COOKIE in Settings -> Connections"));
 }
 
 #[test]
@@ -590,7 +590,7 @@ fn run_weibo_follow_cli_emits_login_hint_on_per_uid_csrf_and_json_errors() {
             String::from_utf8(out).unwrap()
         };
         assert!(
-            hint_stream.contains("Set WEIBO_COOKIE in .env with a valid Weibo SUB cookie."),
+            hint_stream.contains("Configure WEIBO_COOKIE in Settings -> Connections"),
             "missing login hint for as_json={as_json}: {hint_stream}"
         );
     }
@@ -619,7 +619,7 @@ fn run_weibo_follow_cli_emits_login_hint_on_per_uid_csrf_and_json_errors() {
     );
     assert_eq!(code, 1);
     let stderr_text = String::from_utf8(err).unwrap();
-    assert!(stderr_text.contains("Set WEIBO_COOKIE in .env with a valid Weibo SUB cookie."));
+    assert!(stderr_text.contains("Configure WEIBO_COOKIE in Settings -> Connections"));
     assert!(!stderr_text.contains("Could not fetch desktop CSRF token"));
 }
 
@@ -627,7 +627,7 @@ fn run_weibo_follow_cli_emits_login_hint_on_per_uid_csrf_and_json_errors() {
 fn init_errors_emit_valid_json_reports_and_preserve_empty_input_checks() {
     let albums = make_album_map(&[("A1", &["100"])]);
     let login_err = WeiboError::login_required(
-        "weibo-follow requires a logged-in Weibo session; set WEIBO_COOKIE in .env.",
+        "weibo-follow requires a logged-in Weibo session; configure WEIBO_COOKIE in Settings -> Connections.",
     );
 
     // 1) `weibo-follow --json` with missing WEIBO_COOKIE emits valid JSON on stdout + hint on stderr
@@ -652,7 +652,7 @@ fn init_errors_emit_valid_json_reports_and_preserve_empty_input_checks() {
     assert!(
         String::from_utf8(err)
             .unwrap()
-            .contains("Set WEIBO_COOKIE in .env with a valid Weibo SUB cookie.")
+            .contains("Configure WEIBO_COOKIE in Settings -> Connections")
     );
 
     // 2) `weibo-follow` with empty UID selection reports "No UIDs selected." before cookie error
@@ -744,6 +744,6 @@ fn init_errors_emit_valid_json_reports_and_preserve_empty_input_checks() {
     assert!(
         String::from_utf8(f_err)
             .unwrap()
-            .contains("Set WEIBO_COOKIE in .env with a valid Weibo SUB cookie.")
+            .contains("Configure WEIBO_COOKIE in Settings -> Connections")
     );
 }

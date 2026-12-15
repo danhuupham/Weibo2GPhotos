@@ -1,6 +1,11 @@
-//! Workspace 5 (`Settings`): credentials, schedule, and startup preferences.
+//! Workspace 5 (`Settings`): OS keyring credentials, schedule, and startup preferences.
 
-use crate::desktop::types::{AppStateDto, LiveWatchState, LiveWatchStatusDto, ScheduleDto};
+use std::fmt;
+
+use crate::desktop::types::{
+    AppStateDto, CredentialSource, CredentialsUpdateReq, LiveWatchState, LiveWatchStatusDto,
+    ScheduleDto,
+};
 use egui::{
     CornerRadius, DragValue, FontId, Frame, Grid, Margin, RichText, ScrollArea, Stroke, TextEdit,
     Ui,
@@ -13,7 +18,8 @@ use crate::desktop::ui::formatters::{Tone, format_stamp};
 use crate::desktop::ui::state::ScheduleDraft;
 use crate::desktop::ui::theme::{
     CONTROL_H, Palette, SaveRevertAction, card_frame, card_header, elide_to_width, eyebrow_label,
-    paint_status_dot, render_save_revert_bar, std_button, subtle_divider, subtle_frame, tone_badge,
+    paint_status_dot, primary_button, render_save_revert_bar, std_button, subtle_divider,
+    subtle_frame, tone_badge,
 };
 use crate::desktop::ui::worker::{DataCommand, StudioWorker};
 
@@ -28,26 +34,72 @@ pub(crate) struct ScheduleFormState {
     pub(crate) save_requested: bool,
 }
 
+/// Interactive draft state for OS keyring credentials in Workspace 5 (`Settings`).
+#[derive(Default)]
+pub(crate) struct CredentialsFormState {
+    pub(crate) weibo_input: String,
+    pub(crate) show_weibo: bool,
+    pub(crate) gp_input: String,
+    pub(crate) show_gp: bool,
+    pub(crate) saving: bool,
+    pub(crate) error: Option<String>,
+    /// Set by `Ctrl+S`; consumed by the connections card.
+    pub(crate) save_requested: bool,
+}
+
+impl fmt::Debug for CredentialsFormState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialsFormState")
+            .field("has_weibo_draft", &!self.weibo_input.trim().is_empty())
+            .field("has_gp_draft", &!self.gp_input.trim().is_empty())
+            .field("saving", &self.saving)
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CredentialsFormState {
+    #[must_use]
+    pub(crate) fn is_dirty(&self) -> bool {
+        !self.weibo_input.trim().is_empty() || !self.gp_input.trim().is_empty()
+    }
+
+    pub(crate) fn revert(&mut self) {
+        self.weibo_input.clear();
+        self.show_weibo = false;
+        self.gp_input.clear();
+        self.show_gp = false;
+        self.error = None;
+    }
+}
+
 /// Interactive state for Workspace 5 (`Settings`).
 #[derive(Debug, Default)]
 pub(crate) struct SettingsViewState {
     pub(crate) schedule: ScheduleFormState,
+    pub(crate) credentials: CredentialsFormState,
 }
 
 impl SettingsViewState {
     #[must_use]
-    pub(crate) fn is_dirty(&self) -> bool {
+    pub(crate) fn schedule_is_dirty(&self) -> bool {
         self.schedule.hydrated && self.schedule.draft != self.schedule.baseline
+    }
+
+    #[must_use]
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.schedule_is_dirty() || self.credentials.is_dirty()
     }
 
     pub(crate) fn revert(&mut self) {
         self.schedule.draft = self.schedule.baseline.clone();
         self.schedule.error = None;
+        self.credentials.revert();
     }
 
     pub(crate) fn bind_schedule(&mut self, dto: &ScheduleDto, force: bool) {
         let next = ScheduleDraft::from_dto(dto);
-        if force || !self.schedule.hydrated || !self.is_dirty() {
+        if force || !self.schedule.hydrated || !self.schedule_is_dirty() {
             self.schedule.baseline = next.clone();
             self.schedule.draft = next;
             self.schedule.hydrated = true;
@@ -108,95 +160,302 @@ pub(crate) fn render_settings_workspace(
     let stage_h = ui.available_height().max(360.0);
     let card_h = (stage_h - 30.0).max(320.0);
     ui.columns(2, |cols| {
-        render_credentials_card(&mut cols[0], &pal, app_state, card_h);
+        render_credentials_card(&mut cols[0], &pal, state, app_state, card_h, worker);
         render_schedule_card(&mut cols[1], &pal, state, app_state, card_h, worker);
     });
+}
+
+enum CredentialBoxAction {
+    None,
+    Save,
+    Clear,
+}
+
+struct CredentialEditorBox<'a> {
+    id_salt: &'a str,
+    title: &'a str,
+    ok: bool,
+    ok_label: &'a str,
+    err_label: &'a str,
+    detail: &'a str,
+    source: CredentialSource,
+    env_var_name: &'a str,
+    keyring_configured: bool,
+    hint: &'a str,
+    helper_note: &'a str,
+    save_label: &'a str,
+    clear_hover: &'a str,
+    saving: bool,
+    input: &'a mut String,
+    reveal: &'a mut bool,
+}
+
+fn source_badge_tone(source: CredentialSource) -> Tone {
+    match source {
+        CredentialSource::Keyring => Tone::Info,
+        CredentialSource::ProcessEnv => Tone::Warn,
+        CredentialSource::Unset => Tone::Neutral,
+    }
+}
+
+fn render_credential_editor_box(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &mut CredentialEditorBox<'_>,
+) -> CredentialBoxAction {
+    let mut action = CredentialBoxAction::None;
+    subtle_frame(pal).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            paint_status_dot(ui, if cfg.ok { pal.ok } else { pal.danger }, 4.0);
+            ui.label(RichText::new(cfg.title).strong().color(pal.ink));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                tone_badge(
+                    ui,
+                    pal,
+                    if cfg.ok { Tone::Ok } else { Tone::Danger },
+                    if cfg.ok { cfg.ok_label } else { cfg.err_label },
+                );
+                if cfg.source != CredentialSource::Unset {
+                    tone_badge(ui, pal, source_badge_tone(cfg.source), cfg.source.label());
+                }
+            });
+        });
+        ui.add_space(3.0);
+        ui.label(RichText::new(cfg.detail).size(11.5).color(pal.ink_2));
+        if cfg.source == CredentialSource::ProcessEnv {
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(format!(
+                    "{} environment variable overrides the OS keyring in this session.",
+                    cfg.env_var_name
+                ))
+                .size(11.0)
+                .color(pal.warn),
+            );
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let toggle_w = 54.0;
+            let input_w = (ui.available_width() - toggle_w - 8.0).max(120.0);
+            let edit = TextEdit::singleline(cfg.input)
+                .id_salt(cfg.id_salt)
+                .password(!*cfg.reveal)
+                .hint_text(cfg.hint)
+                .desired_width(input_w);
+            ui.add_enabled(!cfg.saving, edit);
+            let toggle_label = if *cfg.reveal { "Hide" } else { "Show" };
+            if ui
+                .add_enabled(!cfg.saving, std_button(toggle_label))
+                .clicked()
+            {
+                *cfg.reveal = !*cfg.reveal;
+            }
+        });
+        ui.add_space(3.0);
+        ui.label(RichText::new(cfg.helper_note).size(10.5).color(pal.ink_3));
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            let can_save = !cfg.saving && !cfg.input.trim().is_empty();
+            if ui
+                .add_enabled(can_save, primary_button(pal, cfg.save_label))
+                .clicked()
+            {
+                action = CredentialBoxAction::Save;
+            }
+            let can_clear = !cfg.saving && cfg.keyring_configured;
+            if ui
+                .add_enabled(can_clear, std_button("Clear"))
+                .on_hover_text(cfg.clear_hover)
+                .clicked()
+            {
+                action = CredentialBoxAction::Clear;
+            }
+        });
+    });
+    action
+}
+
+fn dispatch_credential_update(
+    creds: &mut CredentialsFormState,
+    req: CredentialsUpdateReq,
+    worker: &StudioWorker,
+) {
+    creds.saving = true;
+    creds.error = None;
+    worker.send(DataCommand::SaveCredentials(req));
+}
+
+fn render_weibo_credential_box(
+    ui: &mut Ui,
+    pal: &Palette,
+    creds: &mut CredentialsFormState,
+    app_state: Option<&AppStateDto>,
+) -> Option<CredentialsUpdateReq> {
+    let weibo_ok = app_state.is_some_and(|s| s.auth.weibo_ok);
+    let weibo_source = app_state.map_or(CredentialSource::Unset, |s| s.auth.weibo_source);
+    let weibo_keyring_configured = app_state.is_some_and(|s| s.auth.weibo_keyring_configured);
+    let weibo_detail = app_state
+        .map(|s| s.auth.weibo_detail.as_str())
+        .filter(|d| !d.is_empty())
+        .unwrap_or("Visitor mode ready (auto-minted on demand)");
+    let saving = creds.saving;
+    match render_credential_editor_box(
+        ui,
+        pal,
+        &mut CredentialEditorBox {
+            id_salt: "settings_weibo_cookie_input",
+            title: "Weibo",
+            ok: weibo_ok,
+            ok_label: "Ready",
+            err_label: "Invalid Cookie",
+            detail: weibo_detail,
+            source: weibo_source,
+            env_var_name: "WEIBO_COOKIE",
+            keyring_configured: weibo_keyring_configured,
+            hint: "Paste Cookie header or bare SUB token",
+            helper_note: "Optional (for Live Feed Watch & weibo-follow). Keeps only essential cookies: SUB, SUBP, XSRF-TOKEN, WBPSESS.",
+            save_label: if saving { "Saving..." } else { "Save Cookie" },
+            clear_hover: "Remove WEIBO_COOKIE from OS keyring and return to Visitor mode",
+            saving,
+            input: &mut creds.weibo_input,
+            reveal: &mut creds.show_weibo,
+        },
+    ) {
+        CredentialBoxAction::Save => Some(CredentialsUpdateReq {
+            gp_auth_data: None,
+            weibo_cookie: Some(creds.weibo_input.clone()),
+        }),
+        CredentialBoxAction::Clear => Some(CredentialsUpdateReq {
+            gp_auth_data: None,
+            weibo_cookie: Some(String::new()),
+        }),
+        CredentialBoxAction::None => None,
+    }
+}
+
+fn render_gp_credential_box(
+    ui: &mut Ui,
+    pal: &Palette,
+    creds: &mut CredentialsFormState,
+    app_state: Option<&AppStateDto>,
+) -> Option<CredentialsUpdateReq> {
+    let gp_ok = app_state.is_some_and(|s| s.auth.gp_auth_ok);
+    let gp_source = app_state.map_or(CredentialSource::Unset, |s| s.auth.gp_auth_source);
+    let gp_keyring_configured = app_state.is_some_and(|s| s.auth.gp_auth_keyring_configured);
+    let gp_detail = app_state
+        .map(|s| s.auth.gp_auth_detail.as_str())
+        .filter(|d| !d.is_empty())
+        .unwrap_or("GP_AUTH_DATA not configured in OS keyring or environment");
+    let saving = creds.saving;
+    match render_credential_editor_box(
+        ui,
+        pal,
+        &mut CredentialEditorBox {
+            id_salt: "settings_gp_auth_input",
+            title: "Google Photos",
+            ok: gp_ok,
+            ok_label: "Configured",
+            err_label: "Missing",
+            detail: gp_detail,
+            source: gp_source,
+            env_var_name: "GP_AUTH_DATA",
+            keyring_configured: gp_keyring_configured,
+            hint: "Paste GP_AUTH_DATA query string (androidId=...&Token=...)",
+            helper_note: "Required for live uploads and maintenance. Retains only the 11 required auth fields.",
+            save_label: if saving { "Saving..." } else { "Save Token" },
+            clear_hover: "Remove GP_AUTH_DATA from OS keyring",
+            saving,
+            input: &mut creds.gp_input,
+            reveal: &mut creds.show_gp,
+        },
+    ) {
+        CredentialBoxAction::Save => Some(CredentialsUpdateReq {
+            gp_auth_data: Some(creds.gp_input.clone()),
+            weibo_cookie: None,
+        }),
+        CredentialBoxAction::Clear => Some(CredentialsUpdateReq {
+            gp_auth_data: Some(String::new()),
+            weibo_cookie: None,
+        }),
+        CredentialBoxAction::None => None,
+    }
 }
 
 fn render_credentials_card(
     ui: &mut Ui,
     pal: &Palette,
+    state: &mut SettingsViewState,
     app_state: Option<&AppStateDto>,
     min_inner_h: f32,
+    worker: &StudioWorker,
 ) {
     card_frame(pal).show(ui, |ui| {
         ui.set_min_height(min_inner_h);
-        card_header(
-            ui,
-            pal,
-            "Connections",
-            Some("Weibo, Google Photos and local storage"),
-        );
+        let save_requested = state.credentials.save_requested;
+        state.credentials.save_requested = false;
+
+        let backend = app_state
+            .map(|s| s.auth.keyring_backend.as_str())
+            .filter(|b| !b.is_empty())
+            .unwrap_or("OS keyring");
+        let subtitle = format!("Stored in {backend} · local storage");
+        card_header(ui, pal, "Connections", Some(&subtitle));
         subtle_divider(ui, pal);
 
-        let weibo_ok = app_state.is_some_and(|s| s.auth.weibo_ok);
-        let weibo_detail = app_state
-            .map(|s| s.auth.weibo_detail.as_str())
-            .filter(|d| !d.is_empty())
-            .unwrap_or("Visitor mode ready (auto-minted on demand)");
-        render_auth_status_box(
-            ui,
-            pal,
-            "Weibo",
-            weibo_ok,
-            "Ready",
-            "Invalid Cookie",
-            weibo_detail,
-        );
+        let mut pending_req: Option<CredentialsUpdateReq> = None;
 
-        ui.add_space(8.0);
-        let gp_ok = app_state.is_some_and(|s| s.auth.gp_auth_ok);
-        let gp_detail = app_state
-            .map(|s| s.auth.gp_auth_detail.as_str())
-            .filter(|d| !d.is_empty())
-            .unwrap_or("Check GP_AUTH_DATA in .env");
-        render_auth_status_box(
-            ui,
-            pal,
-            "Google Photos",
-            gp_ok,
-            "Configured",
-            "Missing",
-            gp_detail,
-        );
+        ScrollArea::vertical()
+            .id_salt("settings_connections_scroll")
+            .max_height((ui.available_height() - 8.0).max(160.0))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if let Some(req) =
+                    render_weibo_credential_box(ui, pal, &mut state.credentials, app_state)
+                {
+                    pending_req = Some(req);
+                }
 
-        if let Some(s) = app_state {
-            ui.add_space(10.0);
-            eyebrow_label(ui, pal, "LOCAL DATABASE");
-            ui.label(
-                RichText::new(&s.db_path)
-                    .monospace()
-                    .size(11.5)
-                    .color(pal.ink_2),
-            );
-        }
-    });
-}
+                ui.add_space(8.0);
+                if let Some(req) =
+                    render_gp_credential_box(ui, pal, &mut state.credentials, app_state)
+                    && pending_req.is_none()
+                {
+                    pending_req = Some(req);
+                }
 
-fn render_auth_status_box(
-    ui: &mut Ui,
-    pal: &Palette,
-    title: &str,
-    ok: bool,
-    ok_label: &str,
-    err_label: &str,
-    detail: &str,
-) {
-    subtle_frame(pal).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            paint_status_dot(ui, if ok { pal.ok } else { pal.danger }, 4.0);
-            ui.label(RichText::new(title).strong().color(pal.ink));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                tone_badge(
-                    ui,
-                    pal,
-                    if ok { Tone::Ok } else { Tone::Danger },
-                    if ok { ok_label } else { err_label },
-                );
+                if let Some(ref err) = state.credentials.error {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).color(pal.danger).size(11.5));
+                }
+
+                if let Some(s) = app_state {
+                    ui.add_space(10.0);
+                    eyebrow_label(ui, pal, "LOCAL DATABASE");
+                    ui.label(
+                        RichText::new(&s.db_path)
+                            .monospace()
+                            .size(11.5)
+                            .color(pal.ink_2),
+                    );
+                }
             });
-        });
-        ui.add_space(3.0);
-        ui.label(RichText::new(detail).size(11.5).color(pal.ink_2));
+
+        if pending_req.is_none()
+            && save_requested
+            && !state.credentials.saving
+            && state.credentials.is_dirty()
+        {
+            pending_req = Some(CredentialsUpdateReq {
+                gp_auth_data: (!state.credentials.gp_input.trim().is_empty())
+                    .then(|| state.credentials.gp_input.clone()),
+                weibo_cookie: (!state.credentials.weibo_input.trim().is_empty())
+                    .then(|| state.credentials.weibo_input.clone()),
+            });
+        }
+        if let Some(req) = pending_req {
+            dispatch_credential_update(&mut state.credentials, req, worker);
+        }
     });
 }
 
@@ -210,7 +469,7 @@ fn render_schedule_card(
 ) {
     card_frame(pal).show(ui, |ui| {
         ui.set_min_height(min_inner_h);
-        let dirty = state.is_dirty();
+        let dirty = state.schedule_is_dirty();
         let save_requested = state.schedule.save_requested;
         state.schedule.save_requested = false;
         card_header(
@@ -305,7 +564,10 @@ fn render_schedule_card(
                     }
                     Err(msg) => state.schedule.error = Some(msg),
                 },
-                SaveRevertAction::Revert => state.revert(),
+                SaveRevertAction::Revert => {
+                    state.schedule.draft = state.schedule.baseline.clone();
+                    state.schedule.error = None;
+                }
                 SaveRevertAction::None => {}
             }
         });

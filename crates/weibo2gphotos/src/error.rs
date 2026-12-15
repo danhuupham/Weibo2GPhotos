@@ -9,6 +9,10 @@ pub enum AppError {
     Maint(#[from] w2g_sync::maint::MaintError),
     #[error("Configuration error: {0}")]
     Config(#[from] w2g_core::config_profiles::ConfigError),
+    #[error("{0}")]
+    Credentials(#[from] w2g_core::credentials::CredentialError),
+    #[error("{0}")]
+    InvalidInput(String),
     #[error("Lock error: {0}")]
     Lock(#[from] crate::platform::lock::LockError),
     #[error("Desktop IPC error: {0}")]

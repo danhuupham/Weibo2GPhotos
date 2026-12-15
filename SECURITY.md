@@ -13,9 +13,10 @@ media links and file paths with examples. Check screenshots for identifying deta
 
 ## Protect your account and library
 
-- Treat `GP_AUTH_DATA` and `WEIBO_COOKIE` like passwords. Keep them in a private
-  `.env` file on a trusted machine. If exposed, revoke the affected sessions
-  at the provider and replace the credentials.
+- Treat `GP_AUTH_DATA` and `WEIBO_COOKIE` like passwords. Store them in the OS
+  keyring (via Desktop Studio **Settings → Connections** or `weibo2gphotos auth set`)
+  on a trusted machine rather than plaintext files. If exposed, revoke the affected
+  sessions at the provider and replace the credentials.
 - Review changes from forks before approving CI or running local tools.
   Check workflows, build scripts, dependencies and agent or Git hooks.
   Test untrusted changes in an isolated environment without access to

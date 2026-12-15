@@ -341,6 +341,7 @@ impl StudioUiApp {
                 result,
             } => self.handle_album_deleted(&deleted_name, result),
             WorkerEvent::ScheduleSaved(result) => self.handle_schedule_saved(result),
+            WorkerEvent::CredentialsSaved(result) => self.handle_credentials_saved(result),
             WorkerEvent::JobAction(result) => match result {
                 Ok(msg) => self.bar.push_banner(Tone::Info, msg),
                 Err(err) => self.bar.push_banner(Tone::Danger, err),
@@ -495,6 +496,31 @@ impl StudioUiApp {
                     .push_banner(Tone::Ok, "Schedule and tray preferences saved".to_owned());
             }
             Err(err) => self.settings.schedule.error = Some(err),
+        }
+    }
+
+    fn handle_credentials_saved(
+        &mut self,
+        result: Result<crate::desktop::types::CredentialsUpdateResp, String>,
+    ) {
+        self.settings.credentials.saving = false;
+        match result {
+            Ok(resp) => {
+                if resp.updated_weibo_cookie {
+                    self.settings.credentials.weibo_input.clear();
+                    self.settings.credentials.show_weibo = false;
+                }
+                if resp.updated_gp_auth {
+                    self.settings.credentials.gp_input.clear();
+                    self.settings.credentials.show_gp = false;
+                }
+                self.settings.credentials.error = None;
+                if let Some(ref mut s) = self.app_state {
+                    s.auth = resp.auth;
+                }
+                self.bar.push_banner(Tone::Ok, resp.summary);
+            }
+            Err(err) => self.settings.credentials.error = Some(err),
         }
     }
 
@@ -946,6 +972,7 @@ impl StudioUiApp {
         }
         if self.workspace != WorkspaceTab::Settings {
             self.settings.schedule.save_requested = false;
+            self.settings.credentials.save_requested = false;
         }
         let any_modal = self.launcher.open
             || self.loupe.open
@@ -981,7 +1008,14 @@ impl StudioUiApp {
                 {
                     self.albums.save_requested = true;
                 }
-                WorkspaceTab::Settings => self.settings.schedule.save_requested = true,
+                WorkspaceTab::Settings => {
+                    if self.settings.schedule_is_dirty() {
+                        self.settings.schedule.save_requested = true;
+                    }
+                    if self.settings.credentials.is_dirty() {
+                        self.settings.credentials.save_requested = true;
+                    }
+                }
                 _ => {}
             }
             return;
@@ -1572,6 +1606,7 @@ mod tests {
         app.apply_worker_event(ctx, WorkerEvent::ScheduleSaved(Err("bad sched".to_owned())));
         assert!(!app.settings.schedule.saving);
         assert_eq!(app.settings.schedule.error.as_deref(), Some("bad sched"));
+        assert_credentials_form_events_and_dirty_guard(app, ctx);
         app.refreshing = true;
         app.apply_worker_event(
             ctx,
@@ -1588,6 +1623,61 @@ mod tests {
         );
         assert!(!app.photos_view.action_busy);
         assert_stale_lookup_results(app, ctx);
+    }
+
+    fn assert_credentials_form_events_and_dirty_guard(
+        app: &mut super::StudioUiApp,
+        ctx: &egui::Context,
+    ) {
+        use crate::desktop::types::{AuthStatusDto, CredentialsUpdateResp, ScheduleDto};
+        use crate::desktop::ui::worker::WorkerEvent;
+
+        app.settings.credentials.weibo_input = "_2A25draft".to_owned();
+        app.settings.credentials.show_weibo = true;
+        assert!(app.settings.is_dirty());
+        app.settings.credentials.saving = true;
+        app.apply_worker_event(
+            ctx,
+            WorkerEvent::CredentialsSaved(Err("bad cookie".to_owned())),
+        );
+        assert!(!app.settings.credentials.saving);
+        assert_eq!(
+            app.settings.credentials.error.as_deref(),
+            Some("bad cookie")
+        );
+        assert_eq!(app.settings.credentials.weibo_input, "_2A25draft");
+        app.settings.credentials.saving = true;
+        app.apply_worker_event(
+            ctx,
+            WorkerEvent::CredentialsSaved(Ok(CredentialsUpdateResp {
+                auth: AuthStatusDto {
+                    weibo_ok: true,
+                    weibo_keyring_configured: true,
+                    ..Default::default()
+                },
+                summary: "Saved Weibo cookie (SUB)".to_owned(),
+                updated_gp_auth: false,
+                updated_weibo_cookie: true,
+            })),
+        );
+        assert!(!app.settings.credentials.saving);
+        assert!(app.settings.credentials.error.is_none());
+        assert_eq!(app.settings.credentials.weibo_input, "");
+        assert!(!app.settings.credentials.show_weibo);
+        assert!(!app.settings.credentials.is_dirty());
+
+        let mut sched = ScheduleDto::default();
+        app.settings.bind_schedule(&sched, true);
+        app.settings.credentials.gp_input = "unsaved_gp".to_owned();
+        assert!(app.settings.is_dirty());
+        assert!(!app.settings.schedule_is_dirty());
+        sched.auto_sync_enabled = true;
+        app.settings.bind_schedule(&sched, false);
+        assert!(app.settings.schedule.draft.auto_sync_enabled);
+        assert_eq!(app.settings.credentials.gp_input, "unsaved_gp");
+        app.settings.revert();
+        assert!(!app.settings.is_dirty());
+        assert_eq!(app.settings.credentials.gp_input, "");
     }
 
     fn assert_stale_lookup_results(app: &mut super::StudioUiApp, ctx: &egui::Context) {
