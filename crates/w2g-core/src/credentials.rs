@@ -4,11 +4,12 @@
 //! over the OS keyring (even when empty), while persistent user credentials live in the
 //! host-installed OS keyring backend rather than plaintext files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env::VarError;
 use std::fmt;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -36,6 +37,13 @@ pub enum CredentialKey {
 }
 
 impl CredentialKey {
+    /// Opaque, process-local identity for matching a response to the credential used.
+    #[must_use]
+    pub fn login_id(self, value: &str) -> LoginId {
+        static HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        LoginId(HASHER.hash_one((self, value.trim())))
+    }
+
     /// Process environment variable name for this credential.
     #[must_use]
     pub const fn env_var(self) -> &'static str {
@@ -49,6 +57,45 @@ impl CredentialKey {
     #[must_use]
     pub const fn account_name(self) -> &'static str {
         self.env_var()
+    }
+}
+
+/// A rejection belongs to one credential, even when a previous request finishes late.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LoginId(u64);
+
+impl fmt::Debug for LoginId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LoginId(..)")
+    }
+}
+
+static REJECTED: LazyLock<Mutex<HashSet<LoginId>>> = LazyLock::new(Mutex::default);
+static LOGIN_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// Invalidate readiness snapshots without restarting the watcher on an auth failure.
+#[must_use]
+pub fn login_revision() -> u64 {
+    LOGIN_REVISION.load(Ordering::Acquire)
+}
+
+impl LoginId {
+    /// Remember only definitive login results. Network errors leave the state alone.
+    pub fn set_rejected(self, rejected: bool) {
+        let mut ids = lock_mutex(&REJECTED);
+        let changed = if rejected {
+            ids.insert(self)
+        } else {
+            ids.remove(&self)
+        };
+        if changed {
+            LOGIN_REVISION.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    #[must_use]
+    pub fn is_rejected(self) -> bool {
+        lock_mutex(&REJECTED).contains(&self)
     }
 }
 
@@ -329,6 +376,7 @@ pub fn rotate_credential_if_current(
     }
     validate_secret_size(key, replacement)?;
     store.set(key, replacement)?;
+    LOGIN_REVISION.fetch_add(1, Ordering::Release);
     Ok(true)
 }
 

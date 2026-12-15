@@ -148,7 +148,7 @@ The preview contacts Weibo. `--wall-pages 1` limits discovery to one image-wall 
 
 ### Desktop Studio
 
-1. [Open Studio](#open-desktop-studio) and check **Settings** → **Connections**. The [local checks](docs/user-guide.md#check-your-settings) show **Ready** for Visitor mode, **Unverified** for a personal Weibo cookie and **Configured** for Google Photos.
+1. [Open Studio](#open-desktop-studio) and check **Settings** → **Connections**. Look for **Visitor** or **Configured** for Weibo and **Configured** for Google Photos. [Check your settings](docs/user-guide.md#check-your-settings) explains each status.
 2. Select **Sync Now** to sync **all configured albums**. To upload just one, use the [command line](#command-line).
 3. Follow progress in **Dashboard**, inspect photos in **Photos** and review retries in **Issues**.
 

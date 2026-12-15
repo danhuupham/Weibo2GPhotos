@@ -21,7 +21,7 @@ and any outstanding count. The workspace title and actions stay above the conten
 | Area | Controls |
 | :--- | :--- |
 | Workspace sidebar | **Dashboard**, **Issues**, **Photos**, **Albums** and **Settings**. **Issues** counts retrying and failed photos. **Albums** counts outstanding covers. |
-| Connections | Weibo and Google Photos readiness and database size. Select the group or its compact database icon to open **Settings**. |
+| Connections | Weibo and Google Photos [connection statuses](../user-guide.md#check-your-settings) and database size. Select the group or its compact database icon to open **Settings**. |
 | Header | **Quick Search**, theme switcher, **Refresh** and **Sync Now**. Studio starts in Dark and cycles through Light and System. The header also shows unsaved edits and external locks. |
 
 Number keys switch workspaces when no text input or modal holds focus. If a form has

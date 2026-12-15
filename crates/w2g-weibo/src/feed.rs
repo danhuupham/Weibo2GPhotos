@@ -272,6 +272,7 @@ impl WeiboClient {
         if self.is_visitor_mode() {
             return Err(WeiboError::login_required(FEED_LOGIN_REQUIRED_MSG));
         }
+        let login = self.login_id();
         let url = format!("{}/ajax/feed/allGroups", self.weibo_base_url());
         let referer = format!("{}/mygroups", self.weibo_base_url());
         let payload = self.get_json(
@@ -280,7 +281,12 @@ impl WeiboClient {
             Some(&referer),
             "allGroups",
         )?;
-        parse_all_groups_response(&payload)
+        // Public pages can succeed without a login. The personal feed requires one.
+        let groups = parse_all_groups_response(&payload)?;
+        if let Some(id) = login {
+            id.set_rejected(false);
+        }
+        Ok(groups)
     }
 
     /// Fetch one page of a feed group's chronological timeline.
@@ -296,6 +302,7 @@ impl WeiboClient {
         if self.is_visitor_mode() {
             return Err(WeiboError::login_required(FEED_LOGIN_REQUIRED_MSG));
         }
+        let login = self.login_id();
         let norm_max = normalize_cursor_str(max_id);
         let is_system_latest = list_id.starts_with("1100");
         let path = if is_system_latest {
@@ -328,6 +335,10 @@ impl WeiboClient {
         let extra = (!headers.is_empty()).then_some(&headers);
         let endpoint = format!("group timeline (list_id={list_id})");
         let payload = self.get_json_with_headers(&url, &query, Some(&referer), extra, &endpoint)?;
-        parse_group_timeline_response(list_id, norm_max.as_deref(), &payload)
+        let page = parse_group_timeline_response(list_id, norm_max.as_deref(), &payload)?;
+        if let Some(id) = login {
+            id.set_rejected(false);
+        }
+        Ok(page)
     }
 }

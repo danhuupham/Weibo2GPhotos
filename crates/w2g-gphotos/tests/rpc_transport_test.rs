@@ -12,6 +12,7 @@ mod tests {
     use std::sync::{Arc, Barrier, Mutex};
     use std::time::{Duration, Instant};
 
+    use w2g_core::credentials::CredentialKey;
     use w2g_core::shutdown::StopEvent;
     use w2g_gphotos::error::{
         GOOGLE_AUTH_STATUSES, RpcError, as_auth_expired_error, google_auth_status, is_auth_failure,
@@ -66,11 +67,13 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
         // NeedsBrowser caches GoogleAuthExpired
+        let auth = format!("{}&test=exchange", complete_auth_data());
+        let login = CredentialKey::GpAuthData.login_id(&auth);
         let err_transport = MockTransport::with_handler(|_m, url, _b| {
             Ok(ok_resp(url, b"Error=NeedsBrowser\n".to_vec()))
         });
         let err_api = RpcApi::with_transport(
-            &complete_auth_data(),
+            &auth,
             "",
             "en_US",
             10,
@@ -80,6 +83,7 @@ mod tests {
         let auth_err = err_api.bearer_token().unwrap_err();
         assert!(is_auth_failure(&auth_err));
         assert!(auth_err.to_string().contains("NeedsBrowser"));
+        assert!(login.is_rejected());
         let cached_err = err_api.bearer_token().unwrap_err();
         assert!(is_auth_failure(&cached_err));
 
@@ -103,7 +107,7 @@ mod tests {
             }
         });
         let flip_api = RpcApi::with_transport(
-            &complete_auth_data(),
+            &auth,
             "",
             "en_US",
             10,
@@ -115,7 +119,9 @@ mod tests {
             matches!(first_err, RpcError::HttpStatus { status: 403, .. }),
             "{first_err:?}"
         );
+        assert!(login.is_rejected());
         assert_eq!(flip_api.bearer_token().unwrap(), "second-token");
+        assert!(!login.is_rejected());
         assert_eq!(flip_api.bearer_token().unwrap(), "second-token");
         assert_eq!(hits403.load(Ordering::SeqCst), 2);
 
@@ -841,7 +847,7 @@ mod tests {
         });
         let calls = Arc::<MockTransport>::clone(&transport);
         let api = RpcApi::with_transport(
-            &complete_auth_data(),
+            &format!("{}&test=commit", complete_auth_data()),
             "",
             "en_US",
             10,
@@ -864,6 +870,11 @@ mod tests {
             .commit_upload(&item, UploadQuality::Original, None, None)
             .unwrap_err();
         assert!(matches!(err, RpcError::HttpStatus { status: 401, .. }));
+        assert!(
+            CredentialKey::GpAuthData
+                .login_id(&api.auth_data)
+                .is_rejected()
+        );
         assert_eq!(calls.calls.lock().unwrap().len(), 1);
     }
 }

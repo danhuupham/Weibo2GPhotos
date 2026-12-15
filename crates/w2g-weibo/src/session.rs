@@ -20,7 +20,7 @@ use w2g_core::credentials::{
 
 use crate::models::WeiboError;
 
-pub use crate::personal_session::personal_cookies;
+pub use crate::personal_session::{personal_cookies, personal_login_id};
 
 /// Essential Weibo session cookies retained when persisting personal cookies to the OS keyring.
 pub const ESSENTIAL_WEIBO_COOKIE_NAMES: [&str; 4] = ["SUB", "SUBP", "XSRF-TOKEN", "WBPSESS"];

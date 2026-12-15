@@ -33,6 +33,7 @@ use crate::desktop::types::{
     SinoLookupRespDto, SyncStartReq, SyncStopReq,
 };
 use egui::{CentralPanel, Context, Frame, Id, Key, Margin, Modal, Modifiers, RichText, Ui};
+use w2g_core::credentials::login_revision;
 use w2g_db::queries::{AlbumRow, FailuresPayload, OverviewPayload, PhotosPage, UserRow};
 use w2g_sync::maint::cover_picker::PickerAlbumsPayload;
 use w2g_sync::maint::photo_actions::{PhotoActionKind, PhotoActionOutcome};
@@ -121,6 +122,7 @@ pub struct StudioUiApp {
     covers: Option<PickerAlbumsPayload>,
     last_db_version: String,
     last_outcome_id: Option<u64>,
+    last_login_rev: u64,
     last_live_poll: Instant,
     last_db_refresh: Option<Instant>,
 }
@@ -207,6 +209,7 @@ impl StudioUiApp {
             covers: None,
             last_db_version: String::new(),
             last_outcome_id: None,
+            last_login_rev: login_revision(),
             last_live_poll: Instant::now(),
             last_db_refresh: initially_visible.then(Instant::now),
         };
@@ -288,6 +291,12 @@ impl StudioUiApp {
         }
         if !self.window_visible {
             return;
+        }
+        // Lookups and photo actions can change a login while the job poller is idle.
+        let revision = login_revision();
+        if self.last_login_rev != revision {
+            self.last_login_rev = revision;
+            self.worker.send(DataCommand::LoadAppState);
         }
         let job_running = self
             .app_state
@@ -1389,10 +1398,11 @@ mod tests {
         save_config_doc(&cfg, &ConfigDocument::default()).unwrap();
         drop(SyncDatabase::open(&db).unwrap());
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        let rt = DesktopRuntime::new(
+        let rt = DesktopRuntime::with_credential_store(
             tmp.path().to_path_buf(),
             cfg,
             db,
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::new()),
             Arc::clone(&wake),
             Arc::clone(&wake),
         );
@@ -1486,6 +1496,36 @@ mod tests {
             assert_eq!(app.workspace, WorkspaceTab::Photos);
             assert_eq!(app.photos_view.filters.status, "pending");
         }
+        app.shutdown();
+        rt.shutdown_blocking();
+    }
+
+    #[test]
+    fn idle_studio_reloads_a_changed_login_on_repaint() {
+        use crate::desktop::types::{ConnectionStatus, CredentialsUpdateReq};
+        if std::env::var_os("WEIBO_COOKIE").is_some() {
+            return;
+        }
+        let (_tmp, mut app, rt) = test_studio_app();
+        rt.update_credentials_sync(&CredentialsUpdateReq {
+            weibo_cookie: Some("SUB=idle_example".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        app.window_visible = true;
+        app.app_state = Some(rt.app_state_sync());
+        let login = w2g_core::credentials::CredentialKey::WeiboCookie.login_id("idle_example");
+        login.set_rejected(true);
+        app.poll_background(&egui::Context::default());
+        let event = app
+            .worker
+            .event_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+        assert!(
+            matches!(event, super::WorkerEvent::AppState(state) if state.auth.weibo_status == ConnectionStatus::LoginRequired)
+        );
+        login.set_rejected(false);
         app.shutdown();
         rt.shutdown_blocking();
     }
@@ -1651,7 +1691,9 @@ mod tests {
             ctx,
             WorkerEvent::CredentialsSaved(Ok(CredentialsUpdateResp {
                 auth: AuthStatusDto {
+                    weibo_status: crate::desktop::types::ConnectionStatus::Configured,
                     weibo_ok: true,
+                    weibo_personal: true,
                     weibo_keyring_configured: true,
                     ..Default::default()
                 },
