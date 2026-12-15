@@ -13,7 +13,8 @@ use crate::config_profiles::{
 };
 use crate::constants::{DEFAULT_PHOTOS_PER_BATCH, DEFAULT_PIPELINE_DEPTH};
 use crate::credentials::{
-    CredentialKey, CredentialStore, default_credential_store, resolve_credential_with,
+    CredentialKey, CredentialStore, ResolvedCredential, default_credential_store,
+    resolve_credential_with,
 };
 use crate::paths::{
     DEFAULT_CONFIG_FILENAME, DEFAULT_DB_FILENAME, YUNET_DEFAULT_REL_PATH, resolve_path_from_root,
@@ -84,7 +85,7 @@ pub struct Settings {
     pub dry_run: bool,
     pub scoped: bool,
     pub gp_auth_data: String,
-    pub weibo_cookie: String,
+    pub weibo_cookie: ResolvedCredential,
     pub max_wall_pages: u32,
     pub pipeline_depth: usize,
     pub photos_per_batch: usize,
@@ -111,7 +112,7 @@ impl fmt::Debug for Settings {
             .field("dry_run", &self.dry_run)
             .field("scoped", &self.scoped)
             .field("gp_auth_data", &secret(&self.gp_auth_data))
-            .field("weibo_cookie", &secret(&self.weibo_cookie))
+            .field("weibo_cookie", &self.weibo_cookie)
             .field("max_wall_pages", &self.max_wall_pages)
             .field("pipeline_depth", &self.pipeline_depth)
             .field("photos_per_batch", &self.photos_per_batch)
@@ -140,7 +141,7 @@ impl Settings {
             dry_run: false,
             scoped: false,
             gp_auth_data: String::new(),
-            weibo_cookie: String::new(),
+            weibo_cookie: ResolvedCredential::default(),
             max_wall_pages: 0,
             pipeline_depth: DEFAULT_PIPELINE_DEPTH,
             photos_per_batch: DEFAULT_PHOTOS_PER_BATCH,
@@ -463,9 +464,7 @@ pub fn load_settings_with_albums_and_store(
         .value
         .unwrap_or_default();
     let weibo_cookie = resolve_credential_with(CredentialKey::WeiboCookie, env_override, store)
-        .map_err(|e| ConfigError::Validation(e.to_string()))?
-        .value
-        .unwrap_or_default();
+        .map_err(|e| ConfigError::Validation(e.to_string()))?;
 
     let doc = load_config_doc(&resolve_path_from_root(project_root, &args.config))?;
     let validated = validate_config_doc(&doc)?;
@@ -584,11 +583,12 @@ mod tests {
             1
         );
         settings.gp_auth_data = "oauth-token-secret".to_owned();
-        settings.weibo_cookie = "SUB=secret-cookie".to_owned();
+        settings.weibo_cookie.value = Some("SUB=secret-cookie".to_owned());
         let debug = format!("{settings:?}");
         assert!(!debug.contains("oauth-token-secret"), "{debug}");
         assert!(!debug.contains("secret-cookie"), "{debug}");
-        assert_eq!(debug.matches("<redacted>").count(), 2);
+        assert!(debug.contains("<redacted>"));
+        assert!(debug.contains("has_value: true"));
     }
 
     #[test]

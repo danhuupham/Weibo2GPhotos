@@ -569,7 +569,11 @@ fn run_weibo_follow_cli_emits_login_hint_on_per_uid_csrf_and_json_errors() {
         let server = MockServer::start(vec![MockResp::json(
             json!({"ok": -100, "url": "https://weibo.com/login.php"}),
         )]);
-        let client = client_for(&server);
+        let client = WeiboClient::builder()
+            .weibo_cookie("SUB=synthetic")
+            .base_urls(&server.base_url, &server.base_url)
+            .build()
+            .unwrap();
         let mut out = Vec::new();
         let mut err = Vec::new();
         let code = run_weibo_follow_cli(
@@ -585,6 +589,13 @@ fn run_weibo_follow_cli_emits_login_hint_on_per_uid_csrf_and_json_errors() {
         );
         assert_eq!(code, 1);
         let hint_stream = if as_json {
+            let report: serde_json::Value = serde_json::from_slice(&out).unwrap();
+            assert!(
+                report["errors"][0]["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("copy a fresh cookie")
+            );
             String::from_utf8(err).unwrap()
         } else {
             String::from_utf8(out).unwrap()
@@ -593,6 +604,8 @@ fn run_weibo_follow_cli_emits_login_hint_on_per_uid_csrf_and_json_errors() {
             hint_stream.contains("Configure WEIBO_COOKIE in Settings -> Connections"),
             "missing login hint for as_json={as_json}: {hint_stream}"
         );
+        assert!(hint_stream.contains("WEIBO_COOKIE may have expired"));
+        assert!(!hint_stream.contains("synthetic"));
     }
 
     // CSRF warmup LoginRequired emits WEIBO_LOGIN_HINT instead of csrf_missing.

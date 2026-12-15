@@ -88,11 +88,7 @@ pub(crate) fn cmd_auth_status(
         };
         write_pretty_json(out, &payload)?;
     } else {
-        let weibo_state = if auth.weibo_ok {
-            "Ready"
-        } else {
-            "Invalid Cookie"
-        };
+        let weibo_state = auth.weibo_label();
         let gp_state = if auth.gp_auth_ok {
             "Configured"
         } else {

@@ -14,11 +14,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use url::Url;
 use w2g_core::credentials::{
-    CredentialKey, CredentialStore, MAX_KEYRING_SECRET_BYTES, default_credential_store,
-    resolve_credential_with,
+    CredentialKey, CredentialStore, MAX_KEYRING_SECRET_BYTES, ResolvedCredential,
+    default_credential_store, resolve_credential_with,
 };
 
 use crate::models::WeiboError;
+
+pub use crate::personal_session::personal_cookies;
 
 /// Essential Weibo session cookies retained when persisting personal cookies to the OS keyring.
 pub const ESSENTIAL_WEIBO_COOKIE_NAMES: [&str; 4] = ["SUB", "SUBP", "XSRF-TOKEN", "WBPSESS"];
@@ -78,7 +80,7 @@ pub struct VisitorCookieCache {
 }
 
 /// Single cookie entry tracked in [`WeiboCookieJar`] or parsed from an HTTP `Set-Cookie` header.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct StorageCookie {
     pub name: String,
     pub value: String,
@@ -95,6 +97,16 @@ pub struct StorageCookie {
     pub secure: bool,
     #[serde(default, rename = "httpOnly")]
     pub http_only: bool,
+}
+
+impl fmt::Debug for StorageCookie {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StorageCookie")
+            .field("name", &self.name)
+            .field("domain", &self.domain)
+            .field("expires", &self.expires)
+            .finish_non_exhaustive()
+    }
 }
 
 fn default_cookie_path() -> String {
@@ -137,12 +149,17 @@ pub fn resolve_visitor_cache_path(app_home: &Path) -> PathBuf {
 pub fn resolve_weibo_cookie_with_store(
     store: &dyn CredentialStore,
 ) -> Result<Option<String>, WeiboError> {
-    let resolved = resolve_credential_with(CredentialKey::WeiboCookie, None, store)
-        .map_err(|e| WeiboError::network(format!("Failed reading WEIBO_COOKIE: {e}")))?;
-    Ok(resolved
+    Ok(resolve_weibo_credential(store)?
         .value
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty()))
+}
+
+pub(crate) fn resolve_weibo_credential(
+    store: &dyn CredentialStore,
+) -> Result<ResolvedCredential, WeiboError> {
+    resolve_credential_with(CredentialKey::WeiboCookie, None, store)
+        .map_err(|e| WeiboError::network(format!("Failed reading WEIBO_COOKIE: {e}")))
 }
 
 /// Read optional `WEIBO_COOKIE` from the process environment or the default OS keyring store.
@@ -206,7 +223,7 @@ fn canonical_weibo_cookie_name(name: &str) -> String {
     }
 }
 
-fn is_valid_auth_cookie_value(val: &str) -> bool {
+pub(crate) fn is_valid_auth_cookie_value(val: &str) -> bool {
     !val.is_empty()
         && val.chars().all(|c| {
             c.is_ascii()
@@ -682,7 +699,7 @@ fn is_store_cookie_expired_at(
     now_dt.is_some_and(|dt| cookie.expires_by(&dt))
 }
 
-fn storage_cookie_from_store(cookie: &cookie_store::Cookie<'_>) -> StorageCookie {
+pub(crate) fn storage_cookie_from_store(cookie: &cookie_store::Cookie<'_>) -> StorageCookie {
     let domain = match &cookie.domain {
         CookieDomain::HostOnly(host) => host.clone(),
         CookieDomain::Suffix(suffix) => format!(".{suffix}"),
@@ -773,7 +790,7 @@ impl WeiboCookieJar {
         Self::default()
     }
 
-    fn store_guard(&self) -> MutexGuard<'_, cookie_store::CookieStore> {
+    pub(crate) fn store_guard(&self) -> MutexGuard<'_, cookie_store::CookieStore> {
         w2g_core::lock_mutex(&self.store)
     }
 

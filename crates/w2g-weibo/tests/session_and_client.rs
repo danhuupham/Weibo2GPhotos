@@ -414,6 +414,7 @@ fn visitor_mode_remints_once_on_expired_cache_and_degrades_locked_items_without_
         .get_post_detail("locked_post")
         .expect_err("locked post");
     assert!(err_post.is_visitor_restricted());
+    assert!(!err_post.to_string().contains("may have expired"));
     assert!(!err_post.is_login_required());
     assert!(err_post.is_permanent_post_error());
     assert_eq!(gen_server.requests().len(), 1);
@@ -467,7 +468,35 @@ fn personal_weibo_cookie_sends_sub_and_propagates_fatal_login_required() {
         .expect_err("expired personal cookie must fail");
     assert!(err.is_login_required());
     assert!(!err.is_visitor_restricted());
+    let message = err.to_string();
+    assert!(message.contains("WEIBO_COOKIE may have expired"));
+    assert!(message.contains("copy a fresh cookie"));
+    assert!(!message.contains("_2A25PersonalSub"));
+    assert_eq!(api_server.requests().len(), 2);
     assert_eq!(unused_gen.requests().len(), 0);
+}
+
+#[test]
+fn loss_of_a_keyring_sub_stops_the_active_client_before_the_next_request() {
+    use w2g_core::credentials::{CredentialSource, ResolvedCredential};
+
+    let api = MockHttpServer::from_queue(Vec::new());
+    let client = WeiboClient::builder()
+        .credential_store(Arc::new(MemoryCredentialStore::new()))
+        .resolved_weibo_cookie(ResolvedCredential {
+            source: CredentialSource::Keyring,
+            value: Some("SUB=synthetic".to_owned()),
+        })
+        .base_urls(api.base_url(), api.base_url())
+        .build()
+        .unwrap();
+    client
+        .cookie_jar()
+        .set_cookie(cookie("SUB", "old", ".weibo.com", Some(1.0)));
+    let err = client.get_feed_groups().unwrap_err();
+    assert!(err.is_login_required());
+    assert!(err.to_string().contains("copy a fresh cookie"));
+    assert!(api.requests().is_empty());
 }
 
 #[test]

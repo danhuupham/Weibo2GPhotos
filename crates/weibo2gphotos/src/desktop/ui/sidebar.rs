@@ -219,7 +219,10 @@ fn readiness(ui: &mut Ui, pal: &Palette, props: &CommandBarProps<'_>, compact: b
             ("Check", pal.danger)
         }
     };
-    let weibo = service(state.is_some_and(|s| s.auth.weibo_ok));
+    let weibo = match state {
+        Some(s) if s.auth.weibo_personal && s.auth.weibo_ok => (s.auth.weibo_label(), pal.info),
+        _ => service(state.is_some_and(|s| s.auth.weibo_ok)),
+    };
     let photos = service(state.is_some_and(|s| s.auth.gp_auth_ok));
     let size = if state.is_some_and(|s| !s.db_exists) {
         "New".to_owned()
@@ -253,10 +256,10 @@ fn readiness(ui: &mut Ui, pal: &Palette, props: &CommandBarProps<'_>, compact: b
         p.circle_filled(
             rect.right_top() + vec2(-7.0, 7.0),
             3.5,
-            if weibo.1 == pal.danger {
+            if weibo.1 == pal.danger || photos.1 == pal.danger {
                 pal.danger
             } else {
-                photos.1
+                weibo.1
             },
         );
     } else {
@@ -276,7 +279,7 @@ fn readiness(ui: &mut Ui, pal: &Palette, props: &CommandBarProps<'_>, compact: b
                 FontId::proportional(13.0),
                 pal.ink_2,
             );
-            p.text(
+            let status_rect = p.text(
                 pos2(rect.right() - 12.0, y),
                 Align2::RIGHT_CENTER,
                 value,
@@ -284,7 +287,7 @@ fn readiness(ui: &mut Ui, pal: &Palette, props: &CommandBarProps<'_>, compact: b
                 color,
             );
             if i < 2 && state.is_some() {
-                p.circle_filled(pos2(rect.right() - 65.0, y), 3.0, color);
+                p.circle_filled(pos2(status_rect.left() - 9.0, y), 3.0, color);
             }
         }
     }

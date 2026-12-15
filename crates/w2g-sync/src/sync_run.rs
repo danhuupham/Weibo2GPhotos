@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use w2g_core::config::Settings;
 use w2g_core::constants::ALBUM_SPLIT_THRESHOLD;
+use w2g_core::credentials::{CredentialStore, default_credential_store};
 use w2g_core::logging::{
     LogFieldValue, LogLevel, log_debug, log_error, log_info, log_record, log_warn, set_log_run_id,
 };
@@ -562,6 +563,7 @@ pub fn run_sync(
 ) -> Result<SyncStats, SyncError> {
     run_sync_with_options(
         settings,
+        default_credential_store(),
         db,
         shutdown,
         max_wall_pages,
@@ -575,6 +577,7 @@ pub fn run_sync(
 /// Construct production dependencies from `settings` with progress trackers and [`SyncRunOptions`].
 pub fn run_sync_with_options(
     settings: &Settings,
+    credentials: Arc<dyn CredentialStore>,
     db: Arc<SyncDatabase>,
     shutdown: Arc<GracefulShutdown>,
     max_wall_pages: Option<u64>,
@@ -586,7 +589,8 @@ pub fn run_sync_with_options(
     let weibo = Arc::new(
         WeiboClient::builder()
             .app_home(&settings.app_home)
-            .weibo_cookie(&settings.weibo_cookie)
+            .credential_store(credentials)
+            .resolved_weibo_cookie(settings.weibo_cookie.clone())
             .stop_event(shutdown.stop_event.clone())
             .build()
             .map_err(SyncError::from_weibo)?,

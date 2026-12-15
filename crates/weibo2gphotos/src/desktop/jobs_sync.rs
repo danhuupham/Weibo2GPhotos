@@ -190,6 +190,7 @@ impl JobRunner {
                 let face_filter_override = runner.get_or_build_face_filter(&scoped_settings)?;
                 let stats = run_sync_with_options(
                     &scoped_settings,
+                    runner.auth.credential_store(),
                     db,
                     Arc::clone(&shutdown),
                     None,
@@ -294,6 +295,7 @@ impl JobRunner {
                 });
                 let stats = run_sync_with_options(
                     &settings,
+                    runner.auth.credential_store(),
                     Arc::clone(&db),
                     Arc::clone(&shutdown),
                     wall_pages,

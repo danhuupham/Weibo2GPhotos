@@ -81,9 +81,12 @@ if (-not (Test-Path config.toml)) {
 ```
 
 - **Credentials (OS keyring)** — Store credentials in **Settings** → **Connections** inside Desktop Studio (or via `weibo2gphotos auth set`), backed by Windows Credential Manager rather than a plaintext `.env` file. Process environment variables (`GP_AUTH_DATA`, `WEIBO_COOKIE`) still take precedence when set.
-- **Weibo** — Leave `WEIBO_COOKIE` unset for public posts and account search (automatic Visitor mode). [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch), `weibo-follow` and restricted posts require a personal session; saving a full browser cookie keeps only the essential auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`).
+- **Weibo** — Leave `WEIBO_COOKIE` unset for public posts and account search (automatic Visitor mode). [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch), `weibo-follow` and restricted posts require a personal session.
+- **Personal session** — Expiry after about 7 days has been reported, but a fixed lifetime is unconfirmed. The app saves eligible updates from Weibo to the keyring automatically.
 - **Google Photos** — You can preview a sync without `GP_AUTH_DATA`. Before uploading, [configure Google Photos](docs/user-guide.md#check-your-settings) in **Settings** → **Connections** or via `weibo2gphotos auth set gp-auth`.
 - **Global settings** — Review [the defaults](config.example.toml) in `config.toml`. Album assignments live in the [state database](#state-database).
+
+If Weibo asks you to sign in again, [replace the cookie](docs/user-guide.md#weibo-asks-me-to-sign-in-again).
 
 ### Create your first album
 
@@ -145,7 +148,7 @@ The preview contacts Weibo. `--wall-pages 1` limits discovery to one image-wall 
 
 ### Desktop Studio
 
-1. [Open Studio](#open-desktop-studio) and check **Settings** → **Connections**. **Ready** for Weibo and **Configured** for Google Photos reflect [local settings](docs/user-guide.md#check-your-settings) and don't verify online access.
+1. [Open Studio](#open-desktop-studio) and check **Settings** → **Connections**. The [local checks](docs/user-guide.md#check-your-settings) show **Ready** for Visitor mode, **Unverified** for a personal Weibo cookie and **Configured** for Google Photos.
 2. Select **Sync Now** to sync **all configured albums**. To upload just one, use the [command line](#command-line).
 3. Follow progress in **Dashboard**, inspect photos in **Photos** and review retries in **Issues**.
 
