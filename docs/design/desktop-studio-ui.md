@@ -124,6 +124,7 @@ The `config.toml` path sits above two equal-height cards. **Connections** shows
 Weibo and `GP_AUTH_DATA` status, source badges (`Keyring` vs `Env`), masked
 editors with Show/Hide, Save and Clear actions backed by the OS keyring (stripping
 non-essential Weibo cookies and extra auth fields), and the `state.sqlite3` path.
+Both credential fields stay aligned when you switch either one between Show and Hide.
 **Schedule & startup** manages schedules, close-to-tray behavior and Windows startup;
 unsaved drafts in either card are guarded by `is_dirty`.
 **Save Schedule** and **Revert** stay below the scrolling preferences.

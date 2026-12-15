@@ -110,6 +110,8 @@ impl SettingsViewState {
     }
 }
 
+const SETTINGS_SPACING_X: f32 = 14.0;
+
 /// Render Workspace 5 (`Settings`).
 pub(crate) fn render_settings_workspace(
     ui: &mut Ui,
@@ -118,7 +120,7 @@ pub(crate) fn render_settings_workspace(
     worker: &StudioWorker,
 ) {
     let pal = Palette::for_ui(ui);
-    ui.spacing_mut().item_spacing.x = 14.0;
+    ui.spacing_mut().item_spacing.x = SETTINGS_SPACING_X;
 
     ui.horizontal(|ui| {
         ui.set_min_height(CONTROL_H);
@@ -196,10 +198,8 @@ fn source_badge_tone(source: CredentialSource) -> Tone {
     }
 }
 
-/// Fixed width reserved for the credential Show/Hide toggle button, so the
-/// label flip (`Show` = 52.16pt, `Hide` = 46.5pt at the default font) cannot
-/// resize the button or shift the row layout.
-const CRED_TOGGLE_W: f32 = 54.0;
+// Leave room for the wider "Show" label and Studio's button padding.
+const CRED_TOGGLE_W: f32 = 64.0;
 
 fn render_credential_editor_box(
     ui: &mut Ui,
@@ -234,25 +234,17 @@ fn render_credential_editor_box(
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            // Use the real item spacing (workspace sets it to 14) instead of a
-            // hardcoded 8.0, otherwise the row overflows the frame by the
-            // difference and the next box inherits a wider available width.
-            let spacing_w = ui.spacing().item_spacing.x;
-            let input_w = (ui.available_width() - CRED_TOGGLE_W - spacing_w).max(120.0);
+            let input_w =
+                (ui.available_width() - CRED_TOGGLE_W - ui.spacing().item_spacing.x).max(120.0);
             let edit = TextEdit::singleline(cfg.input)
                 .id_salt(cfg.id_salt)
                 .password(!*cfg.reveal)
                 .hint_text(cfg.hint)
                 .desired_width(input_w);
             ui.add_enabled(!cfg.saving, edit);
-            let toggle_label = if *cfg.reveal { "Hide" } else { "Show" };
-            if ui
-                .add_enabled_ui(!cfg.saving, |ui| {
-                    ui.add_sized([CRED_TOGGLE_W, CONTROL_H], std_button(toggle_label))
-                })
-                .inner
-                .clicked()
-            {
+            let toggle = std_button(if *cfg.reveal { "Hide" } else { "Show" })
+                .min_size(egui::vec2(CRED_TOGGLE_W, CONTROL_H));
+            if ui.add_enabled(!cfg.saving, toggle).clicked() {
                 *cfg.reveal = !*cfg.reveal;
             }
         });
@@ -757,209 +749,106 @@ mod tests {
     }
 
     #[test]
-    fn credential_toggle_button_keeps_fixed_width_in_both_reveal_states() {
-        struct ToggleState {
-            creds: CredentialsFormState,
-        }
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(560.0, 700.0))
-            .with_context_setup(crate::desktop::ui::fonts::install_windows_fonts)
-            .build_ui_state(
-                |ui, state| {
-                    let pal = Palette::for_ui(ui);
-                    card_frame(&pal).show(ui, |ui| {
-                        ScrollArea::vertical()
-                            .id_salt("settings_connections_scroll")
-                            .max_height((ui.available_height() - 8.0).max(160.0))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                render_weibo_credential_box(ui, &pal, &mut state.creds, None);
-                                ui.add_space(8.0);
-                                render_gp_credential_box(ui, &pal, &mut state.creds, None);
-                            });
-                    });
-                },
-                ToggleState {
-                    creds: CredentialsFormState::default(),
-                },
-            );
-        harness.run();
-        harness.run();
-        let widths_by_label = |harness: &Harness<'_, ToggleState>, label: &str| {
-            let mut rects: Vec<(f32, f32)> = harness
-                .query_all_by_label(label)
-                .map(|node| {
-                    let rect = node.rect();
-                    (rect.min.y, rect.width())
-                })
-                .collect();
-            rects.sort_by(|a, b| a.0.total_cmp(&b.0));
-            rects
-                .into_iter()
-                .map(|(_, width)| width)
-                .collect::<Vec<_>>()
+    fn credential_rows_stay_aligned_when_toggled_independently() {
+        use crate::desktop::ui::{fonts, tests::test_studio_app, theme};
+        use egui::accesskit::Role;
+
+        let (_tmp, mut app, runtime) = test_studio_app();
+        let snapshot = AppStateDto {
+            auth: AuthStatusDto {
+                weibo_ok: true,
+                weibo_personal: true,
+                weibo_source: CredentialSource::Keyring,
+                weibo_detail: "A long local status that wraps across several lines. ".repeat(3),
+                gp_auth_ok: true,
+                gp_auth_source: CredentialSource::Keyring,
+                gp_auth_detail: "Token configured".into(),
+                ..Default::default()
+            },
+            active_job: None,
+            maintenance_job: None,
+            last_outcome: None,
+            external_lock_holder: None,
+            db_exists: true,
+            db_path: "state.sqlite3".into(),
+            config_path: "config.toml".into(),
+            config_error: None,
+            schedule: ScheduleDto::default(),
+            live_watch: LiveWatchStatusDto::default(),
+            album_count: 0,
+            rev: 0,
+            db_version: String::new(),
         };
-        let widths_by_role = |harness: &Harness<'_, ToggleState>, role: egui::accesskit::Role| {
-            let mut rects: Vec<(f32, f32)> = harness
-                .query_all_by_role(role)
-                .map(|node| {
-                    let rect = node.rect();
-                    (rect.min.y, rect.width())
+        for (width, scale) in [(430.0, 1.0), (674.0, 1.25), (430.0, 1.5)] {
+            let mut state = SettingsViewState::default();
+            state.credentials.gp_input = "synthetic draft ".repeat(12);
+            let mut harness = Harness::builder()
+                .with_size(egui::vec2(width, 860.0))
+                .with_pixels_per_point(scale)
+                .with_context_setup(|ctx| {
+                    fonts::install_windows_fonts(ctx);
+                    theme::configure_studio_style(ctx);
                 })
-                .collect();
-            rects.sort_by(|a, b| a.0.total_cmp(&b.0));
-            rects
-                .into_iter()
-                .map(|(_, width)| width)
-                .collect::<Vec<_>>()
-        };
-        let assert_toggle_widths = |widths: &[f32]| {
-            assert_eq!(widths.len(), 2, "expected both credential toggle buttons");
-            for width in widths {
-                assert!(
-                    (width - CRED_TOGGLE_W).abs() < 0.01,
-                    "toggle button width {width} != reserved {CRED_TOGGLE_W}"
+                .build_ui_state(
+                    |ui, state| {
+                        ui.spacing_mut().item_spacing.x = SETTINGS_SPACING_X;
+                        let pal = Palette::for_ui(ui);
+                        render_credentials_card(
+                            ui,
+                            &pal,
+                            state,
+                            Some(&snapshot),
+                            600.0,
+                            &app.worker,
+                        );
+                    },
+                    state,
                 );
-            }
-        };
-        assert_toggle_widths(&widths_by_label(&harness, "Show"));
-        let show_inputs = widths_by_role(&harness, egui::accesskit::Role::PasswordInput);
-        assert_eq!(show_inputs.len(), 2, "expected both credential inputs");
-        assert!(
-            (show_inputs[0] - show_inputs[1]).abs() < 0.01,
-            "credential inputs differ between boxes: {show_inputs:?}"
-        );
+            let inputs: Vec<_> = harness
+                .get_all_by_role(Role::PasswordInput)
+                .map(|n| n.rect())
+                .collect();
+            let toggles: Vec<_> = harness.get_all_by_label("Show").map(|n| n.rect()).collect();
+            assert_eq!(inputs.len(), 2);
+            assert_eq!(toggles.len(), 2);
+            assert_eq!(inputs[0].x_range(), inputs[1].x_range());
+            assert_eq!(toggles[0].x_range(), toggles[1].x_range());
+            assert!((toggles[0].width() - CRED_TOGGLE_W).abs() < 0.01);
+            assert!((toggles[0].left() - inputs[0].right() - SETTINGS_SPACING_X).abs() < 0.01);
+            // The outer margins can round to different pixels at fractional display scales.
+            let right_margin = width - toggles[0].right();
+            assert!((right_margin - inputs[0].left()).abs() <= 1.0);
 
-        harness.state_mut().creds.show_weibo = true;
-        harness.state_mut().creds.show_gp = true;
-        harness.run();
-
-        assert_toggle_widths(&widths_by_label(&harness, "Hide"));
-        let hide_inputs = widths_by_role(&harness, egui::accesskit::Role::TextInput);
-        assert_eq!(hide_inputs.len(), 2, "expected both credential inputs");
-        assert!(
-            (hide_inputs[0] - hide_inputs[1]).abs() < 0.01,
-            "credential inputs differ between boxes: {hide_inputs:?}"
-        );
-        assert!(
-            (hide_inputs[0] - show_inputs[0]).abs() < 0.01,
-            "input width changed on toggle: {show_inputs:?} -> {hide_inputs:?}"
-        );
-    }
-
-    struct CredBoxState {
-        w_input: String,
-        w_reveal: bool,
-        g_input: String,
-        g_reveal: bool,
-    }
-
-    impl CredBoxState {
-        fn weibo_box(&mut self) -> CredentialEditorBox<'_> {
-            CredentialEditorBox {
-                id_salt: "cred_diag_weibo",
-                title: "Weibo",
-                status: ("Unverified", Tone::Info),
-                detail: "Personal session (SUB, SUBP, XSRF-TOKEN, WBPSESS). Local checks only. Expiry has been reported after about 7 days. If prompted to log in, copy a fresh cookie from your browser.",
-                source: CredentialSource::Keyring,
-                env_var_name: "WEIBO_COOKIE",
-                keyring_configured: true,
-                hint: "Paste Cookie header or bare SUB token",
-                helper_note: "Required for Live Feed Watch and weibo-follow. The keyring saves persistent updates from Weibo automatically.",
-                save_label: "Save Cookie",
-                clear_hover: "clear",
-                saving: false,
-                input: &mut self.w_input,
-                reveal: &mut self.w_reveal,
+            for (label, shown) in [
+                ("Show", [true, false]),
+                ("Show", [true, true]),
+                ("Hide", [false, true]),
+                ("Hide", [false, false]),
+            ] {
+                harness.get_all_by_label(label).next().unwrap().click();
+                harness.run();
+                let creds = &harness.state().credentials;
+                assert_eq!([creds.show_weibo, creds.show_gp], shown);
+                for (i, revealed) in shown.into_iter().enumerate() {
+                    let (label, role) = if revealed {
+                        ("Hide", Role::TextInput)
+                    } else {
+                        ("Show", Role::PasswordInput)
+                    };
+                    assert!(
+                        harness
+                            .query_all_by_label(label)
+                            .any(|n| n.rect() == toggles[i])
+                    );
+                    assert!(
+                        harness
+                            .query_all_by_role(role)
+                            .any(|n| n.rect() == inputs[i])
+                    );
+                }
             }
         }
-
-        fn gp_box(&mut self) -> CredentialEditorBox<'_> {
-            CredentialEditorBox {
-                id_salt: "cred_diag_gp",
-                title: "Google Photos",
-                status: ("Configured", Tone::Ok),
-                detail: "Token configured (synthetic@example.com)",
-                source: CredentialSource::Keyring,
-                env_var_name: "GP_AUTH_DATA",
-                keyring_configured: true,
-                hint: "Paste GP_AUTH_DATA query string (androidId=...&Token=...)",
-                helper_note: "Required for live uploads and maintenance. Retains only the 11 required auth fields.",
-                save_label: "Save Token",
-                clear_hover: "clear",
-                saving: false,
-                input: &mut self.g_input,
-                reveal: &mut self.g_reveal,
-            }
-        }
-    }
-
-    #[test]
-    fn credential_inputs_align_at_workspace_spacing() {
-        let mut harness = Harness::builder()
-            .with_size(egui::vec2(560.0, 700.0))
-            .with_context_setup(crate::desktop::ui::fonts::install_windows_fonts)
-            .build_ui_state(
-                |ui, state| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    let pal = Palette::for_ui(ui);
-                    card_frame(&pal).show(ui, |ui| {
-                        ScrollArea::vertical()
-                            .id_salt("settings_connections_scroll")
-                            .max_height((ui.available_height() - 8.0).max(160.0))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                render_credential_editor_box(ui, &pal, &mut state.weibo_box());
-                                ui.add_space(8.0);
-                                render_credential_editor_box(ui, &pal, &mut state.gp_box());
-                            });
-                    });
-                },
-                CredBoxState {
-                    w_input: String::new(),
-                    w_reveal: false,
-                    g_input: String::new(),
-                    g_reveal: false,
-                },
-            );
-        harness.run();
-        harness.run();
-        harness.run();
-        let rects_label = |harness: &Harness<'_, CredBoxState>, label: &str| {
-            let mut v: Vec<(f32, f32, f32, f32)> = harness
-                .query_all_by_label(label)
-                .map(|n| {
-                    let r = n.rect();
-                    (r.min.y, r.min.x, r.max.x, r.width())
-                })
-                .collect();
-            v.sort_by(|a, b| a.0.total_cmp(&b.0));
-            v
-        };
-        let rects_role = |harness: &Harness<'_, CredBoxState>, role: egui::accesskit::Role| {
-            let mut v: Vec<(f32, f32, f32, f32)> = harness
-                .query_all_by_role(role)
-                .map(|n| {
-                    let r = n.rect();
-                    (r.min.y, r.min.x, r.max.x, r.width())
-                })
-                .collect();
-            v.sort_by(|a, b| a.0.total_cmp(&b.0));
-            v
-        };
-        // Tuples are (min_y, min_x, max_x, width), sorted top-to-bottom:
-        // index 0 is the Weibo box, index 1 the Google Photos box.
-        let inputs = rects_role(&harness, egui::accesskit::Role::PasswordInput);
-        assert_eq!(inputs.len(), 2, "expected both credential inputs");
-        assert!(
-            (inputs[0].3 - inputs[1].3).abs() < 0.5,
-            "credential input widths differ: {inputs:?}"
-        );
-        let buttons = rects_label(&harness, "Show");
-        assert_eq!(buttons.len(), 2, "expected both toggle buttons");
-        assert!(
-            (buttons[0].3 - buttons[1].3).abs() < 0.5 && (buttons[0].1 - buttons[1].1).abs() < 0.5,
-            "toggle buttons differ in width or position: {buttons:?}"
-        );
+        app.shutdown();
+        runtime.shutdown_blocking();
     }
 }
