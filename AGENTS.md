@@ -38,6 +38,7 @@ Read the relevant design section when changing cross-crate contracts or invarian
 
 ## Commit and publish
 
-1. Enable [Git hooks](README.md#run-checks) in a trusted checkout. Review the staged diff and use Conventional Commits.
-2. Follow the [publication checklist](CONTRIBUTING.md#publish-a-pull-request) before pushing. Inspect every outgoing commit for private data, including account IDs, album names, media links and local paths.
-3. Push only the topic branch. Report checks and any impact on user data in the PR. When asked to merge, follow [review and merge](CONTRIBUTING.md#review-and-merge) and verify the resulting `main` build.
+1. Enable [Git hooks](README.md#run-checks) in a trusted checkout. Use Conventional Commits.
+2. **Before each commit**, inspect `git diff --cached` and ask an independent agent to review the same diff. Wait for the review and resolve confirmed issues before committing. Self-review alone is enough if the diff only fixes typos.
+3. Follow the [publication checklist](CONTRIBUTING.md#publish-a-pull-request) before pushing. Inspect every outgoing commit for private data, including account IDs, album names, media links and local paths.
+4. Push only the topic branch. Report checks and any impact on user data in the PR. When asked to merge, follow [review and merge](CONTRIBUTING.md#review-and-merge) and verify the resulting `main` build.
