@@ -37,7 +37,7 @@ pub const CONFIG_TOML_HEADER: &str = "\
 #   [search_trash] Google Photos utility collections and keyword trash rules
 #
 # Albums live in state.sqlite3 — manage them via `weibo2gphotos album`.
-# Secrets (GP_AUTH_DATA, optional WEIBO_COOKIE) live in the OS keyring or environment, never here.
+# Secrets (GP_AUTH_DATA, optional WEIBO_COOKIE) live in the OS keyring, never here.
 # ------------------------------------------------------------------
 
 ";
@@ -439,16 +439,9 @@ pub fn load_settings_with_albums(
     args: &LoadSettingsArgs,
     project_root: &Path,
     configured_albums: &[AlbumEntry],
-    env_override: Option<&HashMap<String, String>>,
 ) -> Result<Settings, ConfigError> {
     let store = default_credential_store();
-    load_settings_with_albums_and_store(
-        args,
-        project_root,
-        configured_albums,
-        env_override,
-        store.as_ref(),
-    )
+    load_settings_with_albums_and_store(args, project_root, configured_albums, store.as_ref())
 }
 
 /// Build and validate [`Settings`] using an explicit [`CredentialStore`] backend.
@@ -456,14 +449,13 @@ pub fn load_settings_with_albums_and_store(
     args: &LoadSettingsArgs,
     project_root: &Path,
     configured_albums: &[AlbumEntry],
-    env_override: Option<&HashMap<String, String>>,
     store: &dyn CredentialStore,
 ) -> Result<Settings, ConfigError> {
-    let gp_auth_data = resolve_credential_with(CredentialKey::GpAuthData, env_override, store)
+    let gp_auth_data = resolve_credential_with(CredentialKey::GpAuthData, store)
         .map_err(|e| ConfigError::Validation(e.to_string()))?
         .value
         .unwrap_or_default();
-    let weibo_cookie = resolve_credential_with(CredentialKey::WeiboCookie, env_override, store)
+    let weibo_cookie = resolve_credential_with(CredentialKey::WeiboCookie, store)
         .map_err(|e| ConfigError::Validation(e.to_string()))?;
 
     let doc = load_config_doc(&resolve_path_from_root(project_root, &args.config))?;

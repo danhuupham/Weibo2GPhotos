@@ -16,9 +16,8 @@ use crate::album_covers::{
 use crate::album_shards::{
     backfill_uploaded_media_keys_tx, count_album_uploaded_years_tx, count_primary_uploaded_tx,
     get_album_shards_tx, has_album_shards_tx, list_album_uploaded_items_tx,
-    mark_album_shard_sorted_tx, replace_album_shards_and_primary_tx,
-    replace_album_shards_keep_primary_tx, resolve_shard_cover_target_tx, unsorted_album_shards_tx,
-    upsert_album_shard_tx,
+    mark_album_shard_sorted_tx, replace_album_shards_and_primary_tx, resolve_shard_cover_target_tx,
+    unsorted_album_shards_tx, upsert_album_shard_tx,
 };
 use crate::core::DbHandle;
 use crate::error::DbError;
@@ -879,17 +878,6 @@ impl AlbumsStore {
                 shards,
             )
         })
-    }
-
-    /// Atomically replace all overflow shards of `album_name` while keeping the
-    /// existing primary `album_id` (and its sort marker) untouched.
-    pub fn replace_album_shards_keep_primary(
-        &self,
-        album_name: &str,
-        shards: &[AlbumShardRecord],
-    ) -> Result<CoverRemapStats, DbError> {
-        self.handle
-            .with_write(|conn| replace_album_shards_keep_primary_tx(conn, album_name, shards))
     }
 
     /// Mark an overflow shard (`album_name`, `start_year`) as sort-order synced.

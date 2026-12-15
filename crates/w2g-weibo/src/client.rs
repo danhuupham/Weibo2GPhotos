@@ -1,5 +1,5 @@
 //! HTTP client for Weibo desktop JSON and search endpoints with automatic Sina Visitor
-//! cookie minting and optional OS keyring / environment `WEIBO_COOKIE` authentication.
+//! cookie minting and optional OS keyring `WEIBO_COOKIE` authentication.
 
 use std::collections::HashSet;
 use std::error::Error as StdError;
@@ -48,7 +48,7 @@ pub const DEFAULT_API_THROTTLE_COOLDOWN_BASE: Duration = Duration::from_secs(30)
 /// Default maximum cooldown shared across Weibo API requests after repeated HTTP 418/429 throttling.
 pub const DEFAULT_API_THROTTLE_COOLDOWN_MAX: Duration = Duration::from_secs(120);
 
-pub(crate) const FOLLOW_LOGIN_REQUIRED_MSG: &str = "weibo-follow requires a logged-in Weibo session; configure WEIBO_COOKIE in Settings -> Connections, `weibo2gphotos auth set`, or the WEIBO_COOKIE environment variable.";
+pub(crate) const FOLLOW_LOGIN_REQUIRED_MSG: &str = "weibo-follow requires a logged-in Weibo session; configure WEIBO_COOKIE in Settings -> Connections or via `weibo2gphotos auth set`.";
 
 /// Hard cap on one Weibo text/JSON response body.
 const MAX_WEIBO_TEXT_BYTES: usize = 32 * 1024 * 1024;
@@ -207,7 +207,7 @@ fn default_desktop_headers() -> HeaderMap {
 
 fn degrade_visitor_login_error(err: &WeiboError) -> WeiboError {
     WeiboError::visitor_restricted(format!(
-        "{err} (visitor mode; configure WEIBO_COOKIE in the OS keyring or environment if this content requires login)"
+        "{err} (visitor mode; configure WEIBO_COOKIE in the OS keyring if this content requires login)"
     ))
 }
 
@@ -267,7 +267,7 @@ impl WeiboClientBuilder {
     pub fn weibo_cookie(self, raw_cookie: impl Into<String>) -> Self {
         self.resolved_weibo_cookie(ResolvedCredential {
             value: Some(raw_cookie.into()),
-            source: CredentialSource::ProcessEnv,
+            source: CredentialSource::Explicit,
         })
     }
 
@@ -388,7 +388,7 @@ impl WeiboClientBuilder {
             })?;
 
         let mut keyring_session = None;
-        let mut env_login = None;
+        let mut explicit_login = None;
         let session_mode = if self.load_cookies {
             let store = self
                 .credential_store
@@ -407,7 +407,7 @@ impl WeiboClientBuilder {
                         cookie_jar.set_cookie(cookie);
                     }
                 } else {
-                    env_login = personal_login_id(&cookies);
+                    explicit_login = personal_login_id(&cookies);
                     let domains =
                         target_cookie_domains(&self.weibo_base_url, &self.search_base_url);
                     let pairs = cookies
@@ -433,7 +433,7 @@ impl WeiboClientBuilder {
             visitor_cache_path,
             session_mode,
             keyring_session,
-            env_login,
+            explicit_login,
             request_timeout: self.request_timeout,
             visitor_remint_cooldown: self.visitor_remint_cooldown,
             throttle_gate: ApiThrottleGate::new(
@@ -464,7 +464,7 @@ pub struct WeiboClient {
     visitor_cache_path: PathBuf,
     session_mode: WeiboSessionMode,
     keyring_session: Option<KeyringSession>,
-    env_login: Option<LoginId>,
+    explicit_login: Option<LoginId>,
     request_timeout: Duration,
     visitor_remint_cooldown: Duration,
     throttle_gate: ApiThrottleGate,
@@ -660,7 +660,7 @@ impl WeiboClient {
     }
 
     pub(crate) fn login_id(&self) -> Option<LoginId> {
-        self.env_login
+        self.explicit_login
             .or_else(|| self.keyring_session.as_ref()?.login_id())
     }
 

@@ -35,8 +35,8 @@ pub use session::{
     DESKTOP_HOME_URL, ESSENTIAL_WEIBO_COOKIE_NAMES, NormalizedWeiboCookie, StorageCookie,
     VISITOR_CACHE_FILENAME, VisitorCookieCache, VisitorTokens, WeiboCookieJar, WeiboSessionMode,
     is_weibo_domain, load_visitor_cache, normalize_weibo_cookie, parse_visitor_jsonp,
-    parse_weibo_cookie_str, resolve_visitor_cache_path, resolve_weibo_cookie,
-    resolve_weibo_cookie_with_store, save_visitor_cache,
+    parse_weibo_cookie_str, resolve_visitor_cache_path, resolve_weibo_cookie_with_store,
+    save_visitor_cache,
 };
 pub use shard_selector::{ShardFailureKind, SinaShardSelector};
 pub use user_parser::{

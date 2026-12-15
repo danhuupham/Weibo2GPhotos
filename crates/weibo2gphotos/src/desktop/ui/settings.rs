@@ -179,7 +179,6 @@ struct CredentialEditorBox<'a> {
     status: ConnectionStatus,
     detail: &'a str,
     source: CredentialSource,
-    env_var_name: &'a str,
     keyring_configured: bool,
     hint: &'a str,
     helper_note: &'a str,
@@ -193,8 +192,7 @@ struct CredentialEditorBox<'a> {
 fn source_badge_tone(source: CredentialSource) -> Tone {
     match source {
         CredentialSource::Keyring => Tone::Info,
-        CredentialSource::ProcessEnv => Tone::Warn,
-        CredentialSource::Unset => Tone::Neutral,
+        CredentialSource::Explicit | CredentialSource::Unset => Tone::Neutral,
     }
 }
 
@@ -221,17 +219,7 @@ fn render_credential_editor_box(
         });
         ui.add_space(3.0);
         ui.label(RichText::new(cfg.detail).size(11.5).color(pal.ink_2));
-        if cfg.source == CredentialSource::ProcessEnv {
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(format!(
-                    "{} environment variable overrides the OS keyring in this session.",
-                    cfg.env_var_name
-                ))
-                .size(11.0)
-                .color(pal.warn),
-            );
-        }
+
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let input_w =
@@ -298,12 +286,11 @@ fn render_weibo_credential_box(
             status: auth.map_or(ConnectionStatus::Checking, |s| s.weibo_status),
             detail: auth.map_or("Checking local settings", |s| &s.weibo_detail),
             source: auth.map_or(CredentialSource::Unset, |s| s.weibo_source),
-            env_var_name: "WEIBO_COOKIE",
             keyring_configured: auth.is_some_and(|s| s.weibo_keyring_configured),
             hint: "Paste Cookie header or bare SUB token",
             helper_note: "Required for Live Feed Watch and weibo-follow. The keyring saves persistent updates from Weibo automatically.",
             save_label: if saving { "Saving..." } else { "Save Cookie" },
-            clear_hover: "Remove WEIBO_COOKIE from the OS keyring. Environment overrides stay active.",
+            clear_hover: "Remove WEIBO_COOKIE from the OS keyring.",
             saving,
             input: &mut creds.weibo_input,
             reveal: &mut creds.show_weibo,
@@ -337,12 +324,11 @@ fn render_gp_credential_box(
             status: auth.map_or(ConnectionStatus::Checking, |s| s.gp_auth_status),
             detail: auth.map_or("Checking local settings", |s| &s.gp_auth_detail),
             source: auth.map_or(CredentialSource::Unset, |s| s.gp_auth_source),
-            env_var_name: "GP_AUTH_DATA",
             keyring_configured: auth.is_some_and(|s| s.gp_auth_keyring_configured),
             hint: "Paste GP_AUTH_DATA query string (androidId=...&Token=...)",
             helper_note: "Required for live uploads and maintenance. Retains only the 11 required auth fields.",
             save_label: if saving { "Saving..." } else { "Save Token" },
-            clear_hover: "Remove GP_AUTH_DATA from the OS keyring. Environment overrides stay active.",
+            clear_hover: "Remove GP_AUTH_DATA from the OS keyring.",
             saving,
             input: &mut creds.gp_input,
             reveal: &mut creds.show_gp,

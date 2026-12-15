@@ -12,16 +12,16 @@ use w2g_core::credentials::{
 use w2g_core::logging::{LogFieldValue, log_error};
 use w2g_sync::sync_run::FaceFilterError;
 
-/// Load `GP_AUTH_DATA` from the process environment or an explicit [`CredentialStore`].
+/// Load `GP_AUTH_DATA` from an explicit [`CredentialStore`].
 pub(crate) fn load_gp_auth_data_with_store(
     store: &dyn CredentialStore,
 ) -> Result<String, io::Error> {
-    let resolved = resolve_credential_with(CredentialKey::GpAuthData, None, store)
-        .map_err(io::Error::other)?;
+    let resolved =
+        resolve_credential_with(CredentialKey::GpAuthData, store).map_err(io::Error::other)?;
     Ok(resolved.value.unwrap_or_default())
 }
 
-/// Load `GP_AUTH_DATA` from the process environment or the default OS keyring store.
+/// Load `GP_AUTH_DATA` from the default OS keyring store.
 pub(crate) fn load_gp_auth_data() -> Result<String, io::Error> {
     let store = default_credential_store();
     load_gp_auth_data_with_store(store.as_ref())
@@ -101,23 +101,23 @@ mod tests {
     use w2g_core::config_profiles::ConfigDocument;
 
     #[test]
-    fn load_gp_auth_data_reads_keyring_when_process_env_absent() {
+    fn load_gp_auth_data_reads_the_store() {
         use w2g_core::credentials::{MemoryCredentialStore, save_credential_to};
 
         let store = MemoryCredentialStore::new();
         save_credential_to(&store, CredentialKey::GpAuthData, "from-keyring").unwrap();
-        // The process environment wins over OS keyring when already set.
-        let expected = std::env::var("GP_AUTH_DATA").unwrap_or_else(|_| "from-keyring".to_owned());
-        assert_eq!(load_gp_auth_data_with_store(&store).unwrap(), expected);
+        assert_eq!(
+            load_gp_auth_data_with_store(&store).unwrap(),
+            "from-keyring".to_owned()
+        );
     }
 
     #[test]
-    fn load_gp_auth_data_defaults_to_empty_without_keyring_or_env() {
+    fn load_gp_auth_data_defaults_to_empty_without_a_keyring_entry() {
         use w2g_core::credentials::MemoryCredentialStore;
 
         let store = MemoryCredentialStore::new();
-        let expected = std::env::var("GP_AUTH_DATA").unwrap_or_default();
-        assert_eq!(load_gp_auth_data_with_store(&store).unwrap(), expected);
+        assert_eq!(load_gp_auth_data_with_store(&store).unwrap(), String::new());
     }
 
     #[test]

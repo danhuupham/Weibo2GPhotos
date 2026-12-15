@@ -6,7 +6,7 @@ Use this page to trace a running sync, interpret its logs or understand how Stud
 
 ## Pacing and session verification
 
-**Decision.** Pace every Weibo request through a named retry policy, mint Sina Visitor cookies automatically by default, and store optional personal `WEIBO_COOKIE` (normalized to essential auth cookies) and `GP_AUTH_DATA` credentials in the OS keyring with process-environment overrides.
+**Decision.** Pace every Weibo request through a named retry policy, mint Sina Visitor cookies automatically by default, and store optional personal `WEIBO_COOKIE` (normalized to essential auth cookies) and `GP_AUTH_DATA` credentials in the OS keyring.
 
 **Context.** Weibo throttles aggressive callers and gates desktop AJAX endpoints behind `SUB` cookies. Minting Visitor cookies automatically removes interactive browser setup for public crawls, while an expired personal `WEIBO_COOKIE` must still abort the run instead of silently skipping accounts.
 
@@ -21,7 +21,7 @@ Use this page to trace a running sync, interpret its logs or understand how Stud
 
 ### Session modes
 
-`WeiboClient` selects the session from `WEIBO_COOKIE` in the process environment or OS keyring (Windows Credential Manager via [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), installed once by the host binary so offline tests never touch live credentials). Saving via Studio or `weibo2gphotos auth set` retains only the essential Weibo auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) as raw UTF-8 secret blobs within the 2,560-byte OS keyring limit.
+`WeiboClient` selects the session from `WEIBO_COOKIE` in the OS keyring (Windows Credential Manager via [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), installed once by the host binary so offline tests never touch live credentials). Saving via Studio or `weibo2gphotos auth set` retains only the essential Weibo auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) as raw UTF-8 secret blobs within the 2,560-byte OS keyring limit.
 [`WeiboCookieJar`](../../crates/w2g-weibo/src/session.rs) marks imported and server-issued
 cookies as `Secure`. Use HTTPS for remote endpoints. The cookie store also accepts
 loopback HTTP for offline tests.
@@ -68,8 +68,8 @@ saves persistent, root-path updates to essential cookies from successful
 `https://weibo.com` JSON responses (`ok: 1`). It preserves the server's domain and
 expiry in the same keyring entry and checks that the stored entry still matches
 the one loaded by this client before writing. A failed save leaves the current
-session running. Session-only updates stay in memory. Environment overrides
-never write back to the keyring.
+session running. Session-only updates stay in memory. Explicitly injected
+credentials never write back to the keyring.
 
 Studio and the CLI serialize keyring writes using an empty lock file in
 `%LOCALAPPDATA%` so an old session cannot overwrite a manual change.
@@ -86,14 +86,14 @@ stops new requests. Weibo may also reject a session earlier.
 #### Retry exceptions and follows
 
 - Post details stop retrying missing or visitor-restricted posts (`WeiboError::Parse`, `WeiboError::VisitorRestricted`, HTTP 404/410), while statuses 418, 429, and 5xx still back off.
-- `weibo-follow` requires a personal `WEIBO_COOKIE` in the OS keyring or environment (`require_personal_cookie`) and warms up `XSRF-TOKEN` via `followContent` (falling back to desktop `GET /`) before `friendships/create`. It caps `friendships/create` at `MAX_FOLLOWS_PER_RUN` per invocation, spaces profile checks by `FOLLOW_PROFILE_PACE`, and follow POSTs by jittered delays, and reports deferred UIDs so a later run can continue.
+- `weibo-follow` requires a personal `WEIBO_COOKIE` in the OS keyring (`require_personal_cookie`) and warms up `XSRF-TOKEN` via `followContent` (falling back to desktop `GET /`) before `friendships/create`. It caps `friendships/create` at `MAX_FOLLOWS_PER_RUN` per invocation, spaces profile checks by `FOLLOW_PROFILE_PACE`, and follow POSTs by jittered delays, and reports deferred UIDs so a later run can continue.
 - The uploader's album creation and attachment, its newest-first sort application, caption retries, favorite retries, displaced-photo trash, and bounded shell deletion in album repair pass `first_attempt_always_runs = true`, so work already inside the retry still starts its first attempt after a stop. Caption and single-favorite entry points check the stop event before invoking their retry. Standalone `set-sort-order` and the split shard-sort use the non-finalizing retry helper and do not set the flag.
 
 **Tuning.**
 
 | Key | Default | Effect |
 | :--- | :--- | :--- |
-| `WEIBO_COOKIE` (OS keyring / env) | `""` (Visitor mode) | Optional personal `SUB` value or full `Cookie` header (stored as essential `SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) for `weibo-follow`, Live Feed Watch and logged-in crawling |
+| `WEIBO_COOKIE` (OS keyring) | `""` (Visitor mode) | Optional personal `SUB` value or full `Cookie` header (stored as essential `SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) for `weibo-follow`, Live Feed Watch and logged-in crawling |
 | `VISITOR_CACHE_TTL_SECS` | `31536000` (`365` d) | Lifetime of cached Visitor `SUB`/`SUBP` tokens in `.weibo_visitor_cache.json` |
 | `DEFAULT_VISITOR_REMINT_COOLDOWN` | `300` s | Minimum interval between automatic `genvisitor2` refreshes |
 | `wall_page_delay` | `3.0` s | Base delay for `AdaptivePacer` wall page fetches (±10% jitter) |

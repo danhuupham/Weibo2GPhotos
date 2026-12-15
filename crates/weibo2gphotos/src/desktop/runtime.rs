@@ -394,14 +394,7 @@ impl DesktopRuntime {
         (self.inner.notify_ui)();
         let auth = self.inner.auth.check_cached();
         if cleared_weibo {
-            if auth.weibo_source == crate::desktop::types::CredentialSource::ProcessEnv {
-                parts.push(
-                    "Cleared Weibo cookie from keyring (WEIBO_COOKIE env var still active)"
-                        .to_owned(),
-                );
-            } else {
-                parts.push("Cleared Weibo cookie from the keyring".to_owned());
-            }
+            parts.push("Cleared Weibo cookie from the keyring".to_owned());
         }
         let summary = if parts.is_empty() {
             "No credential changes".to_owned()

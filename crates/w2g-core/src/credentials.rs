@@ -1,11 +1,9 @@
-//! Platform-agnostic OS keyring credential store abstraction and precedence resolver.
+//! Platform-agnostic OS keyring credential store abstraction and resolver.
 //!
-//! Process environment variables (`GP_AUTH_DATA`, `WEIBO_COOKIE`) always take precedence
-//! over the OS keyring (even when empty), while persistent user credentials live in the
-//! host-installed OS keyring backend rather than plaintext files.
+//! Persistent user credentials live in the host-installed OS keyring backend
+//! rather than plaintext files or process environment variables.
 
 use std::collections::{HashMap, HashSet};
-use std::env::VarError;
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,7 +42,7 @@ impl CredentialKey {
         LoginId(HASHER.hash_one((self, value.trim())))
     }
 
-    /// Process environment variable name for this credential.
+    /// Keyring entry name for this credential (historically the process environment variable name).
     #[must_use]
     pub const fn env_var(self) -> &'static str {
         match self {
@@ -103,13 +101,13 @@ impl LoginId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialSource {
-    /// Neither process environment nor OS keyring contains a non-empty value.
+    /// The OS keyring contains no non-empty value.
     #[default]
     Unset,
     /// Loaded from the OS keyring.
     Keyring,
-    /// Overridden by a process environment variable (including an explicit empty value).
-    ProcessEnv,
+    /// Explicitly injected in-memory credential (never resolved; no keyring write-back).
+    Explicit,
 }
 
 impl CredentialSource {
@@ -119,7 +117,7 @@ impl CredentialSource {
         match self {
             Self::Unset => "Unset",
             Self::Keyring => "Keyring",
-            Self::ProcessEnv => "Env",
+            Self::Explicit => "Explicit",
         }
     }
 }
@@ -292,40 +290,11 @@ pub fn validate_secret_size(key: CredentialKey, value: &str) -> Result<(), Crede
     Ok(())
 }
 
-/// Resolve `key` with explicit precedence: `env_override` (or process env) first, then `store`.
-///
-/// An explicit empty environment variable suppresses the keyring entry and yields
-/// [`CredentialSource::ProcessEnv`] with `value: None`.
+/// Resolve `key` from `store`: a non-empty stored value yields [`CredentialSource::Keyring`].
 pub fn resolve_credential_with(
     key: CredentialKey,
-    env_override: Option<&HashMap<String, String>>,
     store: &dyn CredentialStore,
 ) -> Result<ResolvedCredential, CredentialError> {
-    if let Some(env_map) = env_override {
-        if let Some(raw) = env_map.get(key.env_var()) {
-            return Ok(ResolvedCredential {
-                value: (!raw.is_empty()).then(|| raw.clone()),
-                source: CredentialSource::ProcessEnv,
-            });
-        }
-    } else {
-        match std::env::var(key.env_var()) {
-            Ok(raw) => {
-                return Ok(ResolvedCredential {
-                    value: (!raw.is_empty()).then_some(raw),
-                    source: CredentialSource::ProcessEnv,
-                });
-            }
-            Err(VarError::NotPresent) => {}
-            Err(VarError::NotUnicode(_)) => {
-                return Err(CredentialError::Backend {
-                    key: key.env_var(),
-                    detail: "environment variable contains invalid Unicode".to_owned(),
-                });
-            }
-        }
-    }
-
     match store.get(key)? {
         Some(raw) if !raw.is_empty() => Ok(ResolvedCredential {
             value: Some(raw),
@@ -336,11 +305,6 @@ pub fn resolve_credential_with(
             source: CredentialSource::Unset,
         }),
     }
-}
-
-/// Resolve `key` from process environment or [`default_credential_store`].
-pub fn resolve_credential(key: CredentialKey) -> Result<ResolvedCredential, CredentialError> {
-    resolve_credential_with(key, None, default_credential_store().as_ref())
 }
 
 /// Save (or delete when empty) `key` in `store`, enforcing [`MAX_KEYRING_SECRET_BYTES`].
@@ -401,32 +365,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn precedence_prefers_env_override_even_when_empty_over_keyring() {
+    fn resolution_comes_from_the_store_only() {
         let store = MemoryCredentialStore::new();
         save_credential_to(&store, CredentialKey::GpAuthData, "keyring-gp").unwrap();
-        save_credential_to(&store, CredentialKey::WeiboCookie, "keyring-wb").unwrap();
 
-        let empty_env = HashMap::new();
-        let from_keyring =
-            resolve_credential_with(CredentialKey::GpAuthData, Some(&empty_env), &store).unwrap();
+        let from_keyring = resolve_credential_with(CredentialKey::GpAuthData, &store).unwrap();
         assert_eq!(from_keyring.value.as_deref(), Some("keyring-gp"));
         assert_eq!(from_keyring.source, CredentialSource::Keyring);
 
-        let override_env = HashMap::from([
-            ("GP_AUTH_DATA".to_owned(), "env-gp".to_owned()),
-            ("WEIBO_COOKIE".to_owned(), String::new()),
-        ]);
-        let env_gp =
-            resolve_credential_with(CredentialKey::GpAuthData, Some(&override_env), &store)
-                .unwrap();
-        assert_eq!(env_gp.value.as_deref(), Some("env-gp"));
-        assert_eq!(env_gp.source, CredentialSource::ProcessEnv);
-
-        let suppressed_wb =
-            resolve_credential_with(CredentialKey::WeiboCookie, Some(&override_env), &store)
-                .unwrap();
-        assert_eq!(suppressed_wb.value, None);
-        assert_eq!(suppressed_wb.source, CredentialSource::ProcessEnv);
+        let unset = resolve_credential_with(CredentialKey::WeiboCookie, &store).unwrap();
+        assert_eq!(unset.value, None);
+        assert_eq!(unset.source, CredentialSource::Unset);
     }
 
     #[test]

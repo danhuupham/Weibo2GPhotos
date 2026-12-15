@@ -238,7 +238,6 @@ impl ConfigService {
             &args,
             &self.app_home,
             &configured_albums,
-            None,
             self.credentials.as_ref(),
         )
         .map_err(|e| BackendError::bad_request(e.to_string()))

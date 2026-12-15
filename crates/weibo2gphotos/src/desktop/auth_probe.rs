@@ -1,6 +1,5 @@
 //! Cached credential readiness probe for Weibo Visitor / `WEIBO_COOKIE` access and mobile `GP_AUTH_DATA`.
 
-use std::env::VarError;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -29,7 +28,7 @@ struct CachedAuthMeta {
     auth: AuthStatusDto,
 }
 
-/// Probes local credential readiness from process environment and the OS keyring.
+/// Probes local credential readiness from the OS keyring.
 pub(crate) struct AuthProbe {
     app_home: PathBuf,
     credentials: Arc<dyn CredentialStore>,
@@ -164,35 +163,17 @@ fn probe_single_credential(
         Err(CredentialError::Backend { .. } | CredentialError::TooLarge { .. }) => true,
     };
 
-    match std::env::var(key.env_var()) {
-        Ok(raw) => (
-            Ok(ResolvedCredential {
-                value: (!raw.is_empty()).then_some(raw),
-                source: CredentialSource::ProcessEnv,
-            }),
-            keyring_configured,
-        ),
-        Err(VarError::NotUnicode(_)) => (
-            Err(CredentialError::Backend {
-                key: key.env_var(),
-                detail: "environment variable contains invalid Unicode".to_owned(),
-            }),
-            keyring_configured,
-        ),
-        Err(VarError::NotPresent) => {
-            let resolved = keyring_read.map(|opt| match opt {
-                Some(raw) if !raw.is_empty() => ResolvedCredential {
-                    value: Some(raw),
-                    source: CredentialSource::Keyring,
-                },
-                Some(_) | None => ResolvedCredential {
-                    value: None,
-                    source: CredentialSource::Unset,
-                },
-            });
-            (resolved, keyring_configured)
-        }
-    }
+    let resolved = keyring_read.map(|opt| match opt {
+        Some(raw) if !raw.is_empty() => ResolvedCredential {
+            value: Some(raw),
+            source: CredentialSource::Keyring,
+        },
+        Some(_) | None => ResolvedCredential {
+            value: None,
+            source: CredentialSource::Unset,
+        },
+    });
+    (resolved, keyring_configured)
 }
 
 fn format_gp_status(raw: &str) -> (ConnectionStatus, String) {
@@ -269,7 +250,7 @@ mod tests {
     fn personal_cookie_status_reports_local_checks_without_showing_secrets() {
         let dir = tempfile::TempDir::new().unwrap();
         let credential = ResolvedCredential {
-            source: CredentialSource::ProcessEnv,
+            source: CredentialSource::Keyring,
             value: Some("SUB=synthetic; unrelated=tracking".to_owned()),
         };
         let (status, detail) = format_weibo_status(&credential, dir.path());

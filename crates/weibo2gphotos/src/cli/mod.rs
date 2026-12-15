@@ -690,7 +690,7 @@ pub struct AuthCmdArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AuthSubcommand {
-    /// Show local credential readiness and source (OS keyring vs process environment).
+    /// Show local credential readiness and source (OS keyring).
     Status(JsonFlagArgs),
     /// Read a credential from stdin, normalize essential fields/cookies, and save to the OS keyring.
     Set(AuthSetArgs),

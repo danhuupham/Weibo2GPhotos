@@ -214,9 +214,8 @@ impl WatcherSession {
     ) -> Result<(), SyncError> {
         let credentials = auth.credential_store();
         // A different client can rotate the keyring entry without restarting the watch timer.
-        let current =
-            resolve_credential_with(CredentialKey::WeiboCookie, None, credentials.as_ref())
-                .map_err(|err| SyncError::Other(err.to_string()))?;
+        let current = resolve_credential_with(CredentialKey::WeiboCookie, credentials.as_ref())
+            .map_err(|err| SyncError::Other(err.to_string()))?;
         self.remember_rotation();
         if current != self.credential {
             self.reset_client();

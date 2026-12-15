@@ -80,7 +80,7 @@ if (-not (Test-Path config.toml)) {
 }
 ```
 
-- **Credentials (OS keyring)** — Store credentials in **Settings** → **Connections** inside Desktop Studio (or via `weibo2gphotos auth set`), backed by Windows Credential Manager rather than a plaintext `.env` file. Process environment variables (`GP_AUTH_DATA`, `WEIBO_COOKIE`) still take precedence when set.
+- **Credentials (OS keyring)** — Store credentials in **Settings** → **Connections** inside Desktop Studio (or via `weibo2gphotos auth set`), backed by Windows Credential Manager.
 - **Weibo** — Leave `WEIBO_COOKIE` unset for public posts and account search (automatic Visitor mode). [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch), `weibo-follow` and restricted posts require a personal session.
 - **Personal session** — Expiry after about 7 days has been reported, but a fixed lifetime is unconfirmed. The app saves eligible updates from Weibo to the keyring automatically.
 - **Google Photos** — You can preview a sync without `GP_AUTH_DATA`. Before uploading, [configure Google Photos](docs/user-guide.md#check-your-settings) in **Settings** → **Connections** or via `weibo2gphotos auth set gp-auth`.
