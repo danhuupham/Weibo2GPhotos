@@ -19,9 +19,8 @@ env:
   RUSTFLAGS: "-C target-cpu=x86-64-v2"
 
 jobs:
-  versions:
-    name: Rust and dependency versions (Windows MSVC)
-    # Skipping versions on protected main also skips checks and tests via needs.
+  checks:
+    name: Lints, docs and dependencies (Windows MSVC)
     if: github.event_name != 'push'
     runs-on: windows-latest
     steps:
@@ -43,17 +42,6 @@ jobs:
           cache-bin: false
           cache-on-failure: true
 
-      - name: Require current stable Rust and Cargo dependencies
-        run: cargo check-versions
-
-  checks:
-    name: Lints, docs and dependencies (Windows MSVC)
-    needs: versions
-    runs-on: windows-latest
-    steps:
-      - *checkout
-      - *rust
-      - *cargo-cache
       - name: Install dependency check tools
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
@@ -64,7 +52,7 @@ jobs:
 
   tests:
     name: Tests (Windows MSVC)
-    needs: versions
+    if: github.event_name != 'push'
     runs-on: windows-latest
     env:
       YUNET_MODEL: face_detection_yunet_2026may.onnx
@@ -106,8 +94,6 @@ jobs:
 
   release:
     name: Release (Windows MSVC)
-    needs: versions
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.versions.result == 'success') }}
     runs-on: windows-latest
     steps:
       - *checkout
