@@ -419,7 +419,7 @@ fn test_ui_formatters_and_chart_axes() {
     use weibo2gphotos::desktop::ui::formatters::{
         Tone, compute_contact_grid_columns, compute_nice_y_axis, format_bytes, format_db_stamp,
         format_duration, format_eta_days, format_int, format_short_bucket_label, format_stamp,
-        format_u64, format_y_axis_tick, status_meta,
+        format_u64, format_weibo_stamp, format_y_axis_tick, status_meta,
     };
 
     assert_eq!(
@@ -475,18 +475,20 @@ fn test_ui_formatters_and_chart_axes() {
     );
     assert_eq!(format_db_stamp(None), "—");
     assert_eq!(format_db_stamp(Some("")), "—");
-    assert_eq!(
-        format_db_stamp(Some("2026-11-28T13:45:12+08:00")),
-        "2026-11-28 12:45"
-    );
-    assert_eq!(
-        format_db_stamp(Some("2026-11-28T06:45:12Z")),
-        "2026-11-28 13:45"
-    );
-    assert_eq!(
-        format_db_stamp(Some("2026-11-28 06:45:12")),
-        "2026-11-28 13:45"
-    );
+    assert_eq!(format_weibo_stamp(None), "—");
+    let local = chrono::DateTime::parse_from_rfc3339("2026-12-31T16:30:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
+    for raw in [
+        "2027-01-01T00:30:00+08:00",
+        "2026-12-31T16:30:00Z",
+        "2026-12-31 16:30:00",
+    ] {
+        assert_eq!(format_db_stamp(Some(raw)), local);
+        assert_eq!(format_weibo_stamp(Some(raw)), "2027-01-01 00:30");
+    }
     assert_eq!(format_db_stamp(Some("not-a-stamp")), "not-a-stamp");
     assert_eq!(format_short_bucket_label("2026-11-28 13:30"), "11-28 13:30");
     assert_eq!(format_short_bucket_label("2026-11-28"), "11-28");

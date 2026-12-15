@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveDateTime, TimeZone};
 
-use crate::constants::DISPLAY_UTC_OFFSET_SECS;
+use crate::constants::WEIBO_UTC_OFFSET_SECS;
 
 const OFFSET_DATETIME_FORMATS: [&str; 8] = [
     "%Y-%m-%dT%H:%M:%S%.f%:z",
@@ -50,29 +50,38 @@ pub fn parse_iso_naive_datetime(raw: &str, extra_formats: &[&str]) -> Option<Nai
         .find_map(|fmt| NaiveDateTime::parse_from_str(text, fmt).ok())
 }
 
-/// Format an offset-aware timestamp as `YYYY-MM-DD HH:MM` in the display zone.
+/// Stored timestamps without an explicit offset are UTC, including SQL bookkeeping stamps.
 #[must_use]
-pub fn format_display_datetime(dt: DateTime<FixedOffset>) -> String {
-    let Some(offset) = FixedOffset::east_opt(DISPLAY_UTC_OFFSET_SECS) else {
-        return dt.format("%Y-%m-%d %H:%M").to_string();
-    };
-    dt.with_timezone(&offset)
-        .format("%Y-%m-%d %H:%M")
-        .to_string()
+pub fn parse_stored_datetime(raw: &str) -> Option<DateTime<FixedOffset>> {
+    parse_offset_datetime(raw).or_else(|| {
+        parse_iso_naive_datetime(raw, &["%Y-%m-%d %H:%M"]).map(|dt| dt.and_utc().fixed_offset())
+    })
 }
 
-/// Convert a Unix epoch timestamp in seconds to the calendar year in `+07:00` display time.
+/// Format a stored post or photo timestamp as `YYYY-MM-DD HH:MM` in Weibo time.
+#[must_use]
+pub fn format_weibo_datetime(raw: &str) -> Option<String> {
+    let offset = FixedOffset::east_opt(WEIBO_UTC_OFFSET_SECS)?;
+    let dt = parse_stored_datetime(raw)?;
+    Some(
+        dt.with_timezone(&offset)
+            .format("%Y-%m-%d %H:%M")
+            .to_string(),
+    )
+}
+
+/// Convert Unix seconds to the photo's Weibo calendar year.
 #[must_use]
 pub fn display_year_from_unix_secs(secs: i64) -> Option<i32> {
-    let offset = FixedOffset::east_opt(DISPLAY_UTC_OFFSET_SECS)?;
+    let offset = FixedOffset::east_opt(WEIBO_UTC_OFFSET_SECS)?;
     let dt = DateTime::from_timestamp(secs, 0)?;
     Some(dt.with_timezone(&offset).year())
 }
 
-/// Return the Unix epoch timestamp in seconds for `{year}-01-01T00:00:00+07:00`.
+/// Return Unix seconds for the start of the given year in Weibo time.
 #[must_use]
 pub fn display_year_start_unix_secs(year: i32) -> Option<i64> {
-    let offset = FixedOffset::east_opt(DISPLAY_UTC_OFFSET_SECS)?;
+    let offset = FixedOffset::east_opt(WEIBO_UTC_OFFSET_SECS)?;
     let date = NaiveDate::from_ymd_opt(year, 1, 1)?;
     let naive = date.and_hms_opt(0, 0, 0)?;
     let dt = offset.from_local_datetime(&naive).single()?;
@@ -121,25 +130,29 @@ pub fn parse_album_shard_title(title: &str) -> Option<(&str, (i32, i32))> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::constants::{DISPLAY_EXIF_OFFSET, DISPLAY_EXIF_OFFSET_NUL};
+    use crate::constants::{WEIBO_EXIF_OFFSET, WEIBO_EXIF_OFFSET_NUL};
 
     #[test]
-    fn display_offset_and_exif_bytes_agree() {
-        let tz = FixedOffset::east_opt(DISPLAY_UTC_OFFSET_SECS).unwrap();
-        let dt = tz.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
-        assert_eq!(dt.format("%:z").to_string(), "+07:00");
-        assert_eq!(DISPLAY_EXIF_OFFSET, b"+07:00");
-        assert_eq!(DISPLAY_EXIF_OFFSET_NUL, b"+07:00\x00");
-        assert_eq!(
-            &DISPLAY_EXIF_OFFSET_NUL[..DISPLAY_EXIF_OFFSET.len()],
-            DISPLAY_EXIF_OFFSET
-        );
+    fn weibo_offset_and_exif_bytes_agree() {
+        let tz = FixedOffset::east_opt(WEIBO_UTC_OFFSET_SECS).unwrap();
+        assert_eq!(tz.to_string(), "+08:00");
+        assert_eq!(WEIBO_EXIF_OFFSET, tz.to_string().as_bytes());
+        assert_eq!(WEIBO_EXIF_OFFSET_NUL, b"+08:00\x00");
     }
 
     #[test]
-    fn formats_datetime_in_display_zone() {
-        let dt = DateTime::parse_from_rfc3339("2026-04-12T10:30:00+08:00").unwrap();
-        assert_eq!(format_display_datetime(dt), "2026-04-12 09:30");
+    fn formats_stored_instants_in_weibo_time() {
+        for raw in [
+            "2026-12-31T23:30:00+07:00",
+            "2026-12-31T16:30:00Z",
+            "2026-12-31 16:30",
+        ] {
+            assert_eq!(
+                format_weibo_datetime(raw).as_deref(),
+                Some("2027-01-01 00:30")
+            );
+        }
+        assert_eq!(format_weibo_datetime("invalid"), None);
     }
 
     #[test]
@@ -200,12 +213,11 @@ mod tests {
     }
 
     #[test]
-    fn display_year_boundaries_use_plus_seven_offset() {
+    fn display_year_starts_at_midnight_in_weibo_time() {
         let start_2023 = display_year_start_unix_secs(2023).unwrap();
-        // 2023-01-01 00:00:00+07:00 == 2022-12-31 17:00:00Z
         let expected_utc = NaiveDate::from_ymd_opt(2022, 12, 31)
             .unwrap()
-            .and_hms_opt(17, 0, 0)
+            .and_hms_opt(16, 0, 0)
             .unwrap()
             .and_utc()
             .timestamp();

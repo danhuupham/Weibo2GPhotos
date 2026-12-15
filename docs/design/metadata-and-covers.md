@@ -111,7 +111,7 @@ and landscape albums. The components contribute equally to a score from `0.0` to
 ### Making a pick
 
 - The owner inspects candidate thumbnails in `Albums` -> `Cover Sheet` and clicks the chosen cover.
-- Any uploaded photo can be the cover from the `Photo Loupe` of `Photos` (**Set as cover**): the worker resolves `(uid, pid)` in `state.sqlite3`, routes the pick to the main album or the year shard holding the photo's `+07:00` year, and writes it through `PickerState::pick_cover_blocking`. It need not be in the shortlist; the loupe keeps the result on screen.
+- In the `Photo Loupe` of `Photos`, **Set as cover** accepts any uploaded photo, including photos outside the shortlist. The worker resolves `(uid, pid)` in `state.sqlite3`, routes the pick by [Weibo calendar year](uploading-and-albums.md#year-sharded-overflow-albums) and writes it through `PickerState::pick_cover_blocking`.
 - A successful loupe pick is one explicit photo action, so it also starts a `SetCovers` job scoped to the picked title and applies that album's cover to Google Photos immediately. A `Cover Sheet` pick only updates the database and waits for **Apply Covers**.
 - `weibo2gphotos photo set-cover --pid <PID> [--uid <UID>] [--dry-run] [--json]` is the CLI form of the same pick: it resolves the photo in `state.sqlite3` (the UID is required only when the PID exists under several accounts), prints the album title and media key, and writes the pick; `--dry-run` only resolves. Apply it with `set-covers --album <TITLE>`.
 - A pick returns the resolved title and updated roster without re-ranking the source album. Studio keeps cells for unchanged targets and requests the next album directly, without refreshing library-wide statistics on each pick.
@@ -159,7 +159,7 @@ and landscape albums. The components contribute equally to a score from `0.0` to
 
 - Google Photos addresses single items by dedup key rather than media key. `dedup::sha1_bytes_to_dedup_key` derives it as the unpadded URL-safe Base64 encoding of the raw 20-byte SHA-1 digest.
 - Screening computes `CandidateResult.sha1` after EXIF normalization and Live Photo muxing. `UploadItem.hash_value` carries this digest; a byte-identical replacement recomputes it after mutation. `UploadItem::dedup_key` supplies the same key for the upload checkpoint and the final photo record.
-- `caption_format::build_caption` puts post text first, followed by a footer containing only populated post fields, source device, timestamp, and `https://weibo.com/{uid}/{bid}`.
+- `caption_format::build_caption` puts post text first. The footer includes the source device, [Weibo post time](media-formats.md#exif-timestamps-and-the-display-time-zone) and `https://weibo.com/{uid}/{bid}` when available.
 - Post text is truncated before appending the footer so long posts never drop the link. `build_captions_by_post` populates `""` only for posts with neither text nor footer fields, but the pending queue filters empty captions to `None`; they remain caption-pending until metadata preparation marks empty captions applied without an RPC.
 
 ### Applying the metadata

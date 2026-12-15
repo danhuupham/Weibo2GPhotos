@@ -28,22 +28,24 @@ The name contains neither the date nor the album name.
 
 ## EXIF timestamps and the display time zone
 
-**Decision.** The pipeline invalidates the EXIF date of every JPEG upload in memory, pins every offset tag to `+07:00`, and sends the offset post epoch as `upload_timestamp`.
+**Decision.** JPEG offsets, caption times and [album years](uploading-and-albums.md#year-sharded-overflow-albums) use Weibo time (`+08:00`) on every machine. [App activity](desktop-studio-ui.md) uses the system time zone.
 
 **Context.** Google Photos reads the EXIF date first and the commit upload timestamp second. A poster's camera keeps its own offset, so a Beijing post shot on a phone set to `-06:00` displays a day early. Two photos of one post can also land on different days.
 
 **Rules.**
 
 - `pin_jpeg_exif_time` rewrites every `YYYY:MM:DD HH:MM:SS` EXIF date string (such as `DateTimeOriginal` and `DateTime`) to `0000:00:00 00:00:00` in memory.
-- Every `OffsetTime*` value becomes `+07:00`. One display time zone applies to every album.
+- The [Weibo parser](../../crates/w2g-weibo/src/parser.rs) preserves explicit offsets and assumes Weibo time when a post has no offset. Converting the display time leaves the Unix timestamp unchanged.
+- Every `OffsetTime*` value uses the [Weibo offset](../../crates/w2g-core/src/constants.rs).
 - When an existing Exif APP1 carries offset tags, the in-place rewrite keeps the EXIF segment length unchanged.
-- A JPEG without Exif APP1 or offset tags gets a minimal synthetic Exif APP1 carrying the invalid date and three `+07:00` offset tags. Any valid EXIF `Orientation` (`0x0112`) tag is parsed via `image::metadata::Orientation::from_exif_chunk` and preserved.
+- A JPEG without Exif APP1 or offset tags gets a minimal synthetic Exif APP1 carrying the invalid date and three Weibo offset tags. Any valid EXIF `Orientation` (`0x0112`) tag is parsed via `image::metadata::Orientation::from_exif_chunk` and preserved.
 - `find_exif_app1` walks JPEG marker segments rather than scanning the first 64 bytes, so an Exif APP1 behind an XMP APP1 or large APP2 is still found.
 - An invalid date makes Google Photos anchor the instant by `upload_timestamp`, which `w2g_gphotos::rpc::client::Client` sends from `UploadItem.timestamp` (`w2g_gphotos::uploader::UploadItem`).
 
 **Consequences.**
 
-- The photos of one post stay on one calendar day and in the order they were posted.
+- The [per-photo ordering adjustment](#photo-order-inside-a-post) still applies to the upload timestamp.
+- Changing the display zone leaves stored timestamps, uploaded files and applied captions intact. Rebuilding a JPEG with a different EXIF offset changes its SHA-1, so a [remote hash lookup](uploading-and-albums.md#the-remote-duplicate-guard) can miss the earlier upload.
 - The original camera capture time is not recoverable from the uploaded bytes or from `state.sqlite3`. The database stores the offset Weibo post time in `taken_at` and `taken_ts`.
 
 **Where it lives.** [`exif_mutate.rs`](../../crates/w2g-media/src/exif_mutate.rs) owns the EXIF rewrite. [`jpeg_segments.rs`](../../crates/w2g-media/src/jpeg_segments.rs) owns the shared JPEG segment walker (`jpeg_segments`), re-exported through [`media_magic.rs`](../../crates/w2g-media/src/media_magic.rs), building on magic constants in [`w2g-core/src/media_magic.rs`](../../crates/w2g-core/src/media_magic.rs).

@@ -2,7 +2,7 @@
 
 use image::metadata::Orientation;
 
-use w2g_core::constants::{DISPLAY_EXIF_OFFSET, DISPLAY_EXIF_OFFSET_NUL};
+use w2g_core::constants::{WEIBO_EXIF_OFFSET, WEIBO_EXIF_OFFSET_NUL};
 use w2g_core::media_magic::{EXIF_MAGIC, JPEG_SOI, PNG_MAGIC};
 
 use crate::decode::png_chunks;
@@ -14,8 +14,8 @@ const EXIF_DATE_LEN: usize = 19;
 const EXIF_OFFSET_LEN: usize = 6;
 const TIFF_OFFSET_LEN: usize = 7;
 
-const _: () = assert!(DISPLAY_EXIF_OFFSET.len() == EXIF_OFFSET_LEN);
-const _: () = assert!(DISPLAY_EXIF_OFFSET_NUL.len() == TIFF_OFFSET_LEN);
+const _: () = assert!(WEIBO_EXIF_OFFSET.len() == EXIF_OFFSET_LEN);
+const _: () = assert!(WEIBO_EXIF_OFFSET_NUL.len() == TIFF_OFFSET_LEN);
 
 fn parse_two_ascii_digits(bytes: &[u8]) -> Option<u8> {
     if bytes.len() != 2 || !bytes[0].is_ascii_digit() || !bytes[1].is_ascii_digit() {
@@ -81,7 +81,7 @@ fn rewrite_exif_dates_and_offsets(app1_data: &[u8]) -> (Vec<u8>, usize) {
     let mut off_pos = 0;
     while off_pos + EXIF_OFFSET_LEN <= out.len() {
         if is_exif_offset_bytes(&out[off_pos..off_pos + EXIF_OFFSET_LEN]) {
-            out[off_pos..off_pos + EXIF_OFFSET_LEN].copy_from_slice(DISPLAY_EXIF_OFFSET);
+            out[off_pos..off_pos + EXIF_OFFSET_LEN].copy_from_slice(WEIBO_EXIF_OFFSET);
             offset_count += 1;
             off_pos += EXIF_OFFSET_LEN;
         } else {
@@ -135,9 +135,9 @@ fn build_min_exif_payload(orientation: Option<u16>) -> Vec<u8> {
         offset
     };
 
-    let offset_time = add(DISPLAY_EXIF_OFFSET_NUL);
-    let offset_original = add(DISPLAY_EXIF_OFFSET_NUL);
-    let offset_digitized = add(DISPLAY_EXIF_OFFSET_NUL);
+    let offset_time = add(WEIBO_EXIF_OFFSET_NUL);
+    let offset_original = add(WEIBO_EXIF_OFFSET_NUL);
+    let offset_digitized = add(WEIBO_EXIF_OFFSET_NUL);
     let date_offset = add(MIN_EXIF_DATE);
 
     let push_entry = |buf: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: u32| {
@@ -257,9 +257,9 @@ fn insert_after_app0(data: &[u8]) -> usize {
         .unwrap_or(2)
 }
 
-/// Anchor a JPEG's display time to the upload timestamp in `+07:00`.
+/// Anchor a JPEG's display time to the upload timestamp in `+08:00`.
 ///
-/// Rewrites existing EXIF dates to `0000:00:00 00:00:00` and every `OffsetTime*` to `+07:00`
+/// Rewrites existing EXIF dates to `0000:00:00 00:00:00` and every `OffsetTime*` to `+08:00`
 /// in place when offsets already exist; otherwise replaces or inserts a minimal synthetic
 /// Exif APP1 preserving any valid `Orientation` (`1..=8`) tag.
 #[must_use]
@@ -487,10 +487,10 @@ mod tests {
         let pinned = pin_jpeg_exif_time(minimal_jpg);
         assert_ne!(pinned, minimal_jpg);
         let (ifd0, exif) = parse_exif_tags(&pinned);
-        assert_eq!(ifd0[&0x9010], b"+07:00\x00");
+        assert_eq!(ifd0[&0x9010], b"+08:00\x00");
         assert_eq!(exif[&0x9003], b"0000:00:00 00:00:00\x00");
-        assert_eq!(exif[&0x9011], b"+07:00\x00");
-        assert_eq!(exif[&0x9012], b"+07:00\x00");
+        assert_eq!(exif[&0x9011], b"+08:00\x00");
+        assert_eq!(exif[&0x9012], b"+08:00\x00");
         assert_eq!(pin_jpeg_exif_time(&pinned), pinned);
 
         for endian in [TestEndian::Little, TestEndian::Big] {
@@ -510,7 +510,7 @@ mod tests {
                     orient
                 );
                 assert_eq!(r_exif[&0x9003], b"0000:00:00 00:00:00\x00");
-                assert_eq!(r_ifd0[&0x9010], b"+07:00\x00");
+                assert_eq!(r_ifd0[&0x9010], b"+08:00\x00");
                 assert_eq!(pin_jpeg_exif_time(&repinned), repinned);
             }
         }
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn test_pin_jpeg_exif_time_in_place_and_edge_cases() {
-        let payload = b"Exif\x00\x00prefix_2026:01:01 12:00:00_mid_2020:05:05 05:05:05_suffix_-06:00_+02:00_+08:00";
+        let payload = b"Exif\x00\x00prefix_2026:01:01 12:00:00_mid_2020:05:05 05:05:05_suffix_-06:00_+02:00_+07:00";
         let mut raw = Vec::from(&b"\xff\xd8\xff\xe1"[..]);
         raw.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
         raw.extend_from_slice(payload);
@@ -568,7 +568,7 @@ mod tests {
                 .count(),
             2
         );
-        assert_eq!(pinned.windows(6).filter(|w| *w == b"+07:00").count(), 3);
+        assert_eq!(pinned.windows(6).filter(|w| *w == b"+08:00").count(), 3);
 
         // Out-of-range MakerNote-like byte patterns must not be mistaken for EXIF dates/offsets.
         assert!(!is_exif_offset_bytes(b"+99:00"));

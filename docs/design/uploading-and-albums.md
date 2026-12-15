@@ -219,8 +219,9 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 
 - `w2g_db::album_shards` stores overflow shards in the `album_shards` table keyed by `(album_num, start_year)` inside `state.sqlite3`.
 - `count_primary_uploaded` uses one aggregate `COUNT` when an album has no shards and scans all uploaded photos by effective year and sums counts for years covered by no shard otherwise. `count_album_uploaded_years` is cached per album in `AlbumsStore`, validated against the album's current uploaded total.
-- `plan_year_ranges` triggers at `threshold` but packs consecutive oldest `+07:00` display years only up to a fraction of it, keeping the newest year in `<Name>`. The headroom absorbs further uploads before a shard re-triggers a repair (packing to the trigger itself re-triggered after a handful of uploads).
-- `upload_batch_to_album` routes each uploaded item by its `+07:00` year (`display_year_from_unix_secs`) to the matching shard or to the primary album, under a process-global per-album lock shared with shard repair.
+- Planning, uploads, repairs and cover picks use the photo's [Weibo calendar year](media-formats.md#exif-timestamps-and-the-display-time-zone). For example, a stored time of `2026-12-31T23:30:00+07:00` falls in 2027. Reading the year leaves existing memberships intact, but a later shard repair can move such photos across the year boundary.
+- `plan_year_ranges` triggers at `threshold` and packs the oldest consecutive years up to a fraction of that limit, keeping the newest year in `<Name>`. This leaves room for more uploads before the next repair.
+- `upload_batch_to_album` routes each uploaded item by year (`display_year_from_unix_secs`) to the matching shard or to the primary album, under a process-global per-album lock shared with shard repair.
   - Attach pauses a single collection at its tracked physical limit (`COLLECTION_PAUSE_LIMIT`) instead of pushing past Google's hard ceiling.
   - Tracked counts bias to overcount: incremented before the add RPC and dirty-flagged, then reconciled by reading the collection.
 - Sync never executes splits inline: `commit_batch_internal` and `commit_album_batch_with_stage` only detect triggers (layout drift or primary at threshold). Drift is an uncovered year or a multi-year shard at/over threshold; a single-year shard at/over threshold is never drift, because years are atomic packing units and no plan can split it further (flagging it re-enqueued an identical-layout rebuild forever).
@@ -255,13 +256,10 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 | `ALBUM_SPLIT_THRESHOLD` | `18_000` | Trigger threshold: a shard or primary at/above this count (or an uncovered year) enqueues a repair. Shards pack to `2/3` of it. |
 | `COLLECTION_PAUSE_LIMIT` | `19_500` | Tracked physical count at which attach pauses one collection until repair frees space. |
 | `ALBUM_ITEM_LIMIT` | `20_000` | Google Photos per-album item ceiling. Canonical row: [Where limits and pacing are set](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set). |
-| `DISPLAY_UTC_OFFSET_SECS` | `25_200` | Fixed `+07:00` offset used to map upload timestamps to calendar years. |
-| `DISPLAY_EXIF_OFFSET` | `b"+07:00"` | EXIF `OffsetTime*` bytes matching the display zone. |
-| `DISPLAY_EXIF_OFFSET_NUL` | `b"+07:00\x00"` | NUL-terminated form used by TIFF ASCII entries. |
 
 **Where it lives.**
 
-- [`datetime.rs`](../../crates/w2g-core/src/datetime.rs) — `+07:00` year boundaries (`display_year_from_unix_secs`), `format_album_shard_title`, and its inverse `parse_album_shard_title`.
+- [`datetime.rs`](../../crates/w2g-core/src/datetime.rs) — Weibo year boundaries (`display_year_from_unix_secs`), `format_album_shard_title`, and its inverse `parse_album_shard_title`.
 - [`album_shards.rs`](../../crates/w2g-db/src/album_shards.rs) — `album_shards` table CRUD, `count_primary_uploaded`, and `list_album_uploaded_items`.
 - [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) — year-based routing across primary and shard targets in `upload_batch_to_album`.
 - [`album_split.rs`](../../crates/w2g-sync/src/maint/album_split.rs) — `inspect_album_shards`, `plan_year_ranges`, `enqueue_album_repair`, `run_pending_repairs`, `repair_album_now`, and `split_albums_pass`.

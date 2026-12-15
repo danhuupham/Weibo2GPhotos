@@ -801,7 +801,7 @@ pub(crate) fn finalize_screened_original(
 ) -> ProcessedCandidate {
     let stop_flag: Option<&AtomicBool> = ctx.stop_event.map(StopEvent::flag);
 
-    // Pin EXIF capture timestamp to +07:00 before Live Photo muxing.
+    // Pin the Weibo offset before Live Photo muxing so the clip layout stays valid.
     let pinned_bytes = pin_jpeg_exif_time(&original.large_bytes);
     let mux = mux_live_photo_with_prefetched(
         pinned_bytes,

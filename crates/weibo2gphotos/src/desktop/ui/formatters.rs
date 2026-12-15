@@ -1,10 +1,8 @@
 //! Pure-Rust formatting, status metadata, and chart axis helpers for Desktop Studio UI.
 
 use crate::desktop::types::{JobKind, JobPhase};
-use chrono::{DateTime, Utc};
-use w2g_core::datetime::{
-    format_display_datetime, parse_iso_naive_datetime, parse_offset_datetime,
-};
+use chrono::Local;
+use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 
 /// Semantic visual tone used across badges, banners, and status rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,24 +118,22 @@ pub fn format_stamp(raw: Option<&str>) -> String {
     }
 }
 
-/// Format a stored database stamp as `YYYY-MM-DD HH:MM` in UTC+07:00.
-///
-/// Offset-aware stamps are converted. Naive stamps are read as UTC, matching the `w2g_db`
-/// bookkeeping columns passed here. Schedule previews keep `format_stamp` because they hold
-/// machine-local wall time.
+/// Show photo times in the same zone as captions and album years.
+#[must_use]
+pub fn format_weibo_stamp(raw: Option<&str>) -> String {
+    raw.and_then(format_weibo_datetime)
+        .unwrap_or_else(|| format_stamp(raw))
+}
+
+/// Show stored app activity in system time. Schedule previews already hold local wall time.
 #[must_use]
 pub fn format_db_stamp(raw: Option<&str>) -> String {
-    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return "—".to_owned();
+    let Some(dt) = raw.and_then(parse_stored_datetime) else {
+        return format_stamp(raw);
     };
-    if let Some(dt) = parse_offset_datetime(s) {
-        format_display_datetime(dt)
-    } else if let Some(naive) = parse_iso_naive_datetime(s, &[]) {
-        let utc = DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc);
-        format_display_datetime(utc.fixed_offset())
-    } else {
-        format_stamp(Some(s))
-    }
+    dt.with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
 }
 
 /// Shorten a bucket key (`YYYY-MM-DD HH:MM` -> `MM-DD HH:MM`, `YYYY-MM-DD` -> `MM-DD`).

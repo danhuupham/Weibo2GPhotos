@@ -7,6 +7,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use scraper::{Html, Node};
 use serde_json::Value;
 use url::Url;
+use w2g_core::constants::WEIBO_UTC_OFFSET_SECS;
 use w2g_core::datetime::{parse_iso_naive_datetime, parse_offset_datetime};
 use w2g_core::sina_cdn::{is_safe_path_segment, is_weibo_media_url, photo_id, sina_url};
 
@@ -99,13 +100,7 @@ pub fn clean_html_text(raw: Option<&str>) -> String {
     normalize_cleaned_text(&extracted)
 }
 
-const WEIBO_TZ: FixedOffset = FixedOffset::east_opt(8 * 3600).expect("UTC+08:00 offset is valid");
-
-const fn weibo_tz() -> FixedOffset {
-    WEIBO_TZ
-}
-
-/// Parse a Weibo timestamp string into a timezone-aware [`DateTime<FixedOffset>`].
+/// Preserve the supplied offset, falling back to Weibo time for dates and naive timestamps.
 #[must_use]
 pub fn parse_weibo_datetime(raw: Option<&str>) -> Option<DateTime<FixedOffset>> {
     let text = raw?.trim();
@@ -124,7 +119,7 @@ pub fn parse_weibo_datetime(raw: Option<&str>) -> Option<DateTime<FixedOffset>> 
         return Some(dt);
     }
 
-    let tz = weibo_tz();
+    let tz = FixedOffset::east_opt(WEIBO_UTC_OFFSET_SECS)?;
     if let Some(naive) = parse_iso_naive_datetime(text, &["%a %b %d %H:%M:%S %Y"]) {
         return tz.from_local_datetime(&naive).single();
     }
