@@ -432,18 +432,15 @@ mod tests {
         let big = "a".repeat((MAX_IPC_REQUEST_BYTES as usize) + 64);
         raw.write_all(big.as_bytes()).expect("write big");
         raw.write_all(b"\n").expect("write nl");
-        let mut reply = String::new();
-        BufReader::new(raw)
-            .read_line(&mut reply)
-            .expect("read reply");
-        let parsed: IpcResponse = serde_json::from_str(&reply).expect("parse err");
-        assert!(matches!(
-            parsed,
-            IpcResponse::Err {
-                kind: BackendErrorKind::BadRequest,
-                ..
-            }
-        ));
+        let mut expected = serde_json::to_vec(&IpcResponse::Err {
+            kind: BackendErrorKind::BadRequest,
+            error: "IPC request exceeds size limit".to_owned(),
+        })
+        .expect("encode expected error");
+        expected.push(b'\n');
+        let mut reply = vec![0; expected.len()];
+        raw.read_exact(&mut reply).expect("read error frame");
+        assert_eq!(reply, expected);
 
         assert_eq!(
             backend.calls(),

@@ -37,12 +37,9 @@ fn json_verdict(payload: &serde_json::Value) -> w2g_guard_hook::guard_hook::Verd
 }
 
 fn assert_cmds(cases: &[&str], expected: Decision) {
-    for cmd in cases {
+    for (index, cmd) in cases.iter().enumerate() {
         let verdict = run_cmd(cmd);
-        assert_eq!(
-            verdict.decision, expected,
-            "expected {expected:?} for {cmd:?}, got {verdict:?}"
-        );
+        assert_eq!(verdict.decision, expected, "command case {index}");
         if expected == Decision::Deny {
             assert!(verdict.reason.as_ref().is_some_and(|r| !r.is_empty()));
         }

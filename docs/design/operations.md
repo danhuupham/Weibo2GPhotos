@@ -22,6 +22,9 @@ Use this page to trace a running sync, interpret its logs or understand how Stud
 ### Session modes
 
 `WeiboClient` selects the session from `WEIBO_COOKIE` in `.env`.
+[`WeiboCookieJar`](../../crates/w2g-weibo/src/session.rs) marks imported and server-issued
+cookies as `Secure`. Use HTTPS for remote endpoints. The cookie store also accepts
+loopback HTTP for offline tests.
 
 | `WEIBO_COOKIE` | Mode | On login challenge |
 | :--- | :--- | :--- |

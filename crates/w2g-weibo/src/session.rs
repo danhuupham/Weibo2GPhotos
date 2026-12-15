@@ -623,12 +623,11 @@ fn build_store_cookie(cookie: StorageCookie) -> Option<(cookie_store::Cookie<'st
     } else {
         cookie.path
     };
-    let mut builder = cookie::Cookie::build((cookie.name, cookie.value)).path(path);
+    let mut builder = cookie::Cookie::build((cookie.name, cookie.value))
+        .path(path)
+        .secure(true);
     if domain_trimmed.starts_with('.') && !host_for_url.is_empty() {
         builder = builder.domain(domain_trimmed.to_ascii_lowercase());
-    }
-    if cookie.secure {
-        builder = builder.secure(true);
     }
     if cookie.http_only {
         builder = builder.http_only(true);
@@ -683,7 +682,7 @@ impl WeiboCookieJar {
             .collect()
     }
 
-    /// Insert or replace a [`StorageCookie`] in the cookie store.
+    /// Insert or replace a [`StorageCookie`], enforcing `Secure` even for imported cookies.
     pub fn set_cookie(&self, cookie: StorageCookie) {
         if !is_valid_cookie_name(&cookie.name)
             || !cookie
@@ -763,10 +762,10 @@ impl WeiboCookieJar {
 impl ReqwestCookieStore for WeiboCookieJar {
     fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
         let iter = cookie_headers.filter_map(|val| {
-            std::str::from_utf8(val.as_bytes())
-                .ok()
-                .and_then(|raw| cookie::Cookie::parse(raw).ok())
-                .map(cookie::Cookie::into_owned)
+            let raw = std::str::from_utf8(val.as_bytes()).ok()?;
+            let mut cookie = cookie::Cookie::parse(raw).ok()?;
+            cookie.set_secure(true);
+            Some(cookie.into_owned())
         });
         self.store_guard().store_response_cookies(iter, url);
     }
