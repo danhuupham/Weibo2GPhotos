@@ -33,6 +33,7 @@ use crate::app_ops::download_yunet_model;
 use crate::cli::album_shards::{
     cmd_album_prune_shells, cmd_album_remove_items, cmd_album_shards, cmd_album_split,
 };
+use crate::cli::auth::{cmd_auth_clear, cmd_auth_set_with_reader, cmd_auth_status};
 use crate::cli::commands::{
     AlbumSetParams, SetCoversParams, cmd_album_list, cmd_album_remove, cmd_album_set, cmd_find_uid,
     cmd_set_covers, cmd_set_sort_order, cmd_sino_vietnamese, cmd_weibo_follow,
@@ -47,8 +48,8 @@ use crate::cli::photo::{
 };
 use crate::cli::weibo::{FindUidCliOptions, WeiboFollowCliOptions};
 use crate::cli::{
-    AlbumPruneShellsArgs, AlbumRemoveItemsArgs, AlbumSubcommand, Cli, Commands, DryRunArgs,
-    FindUidArgs, JsonFlagArgs, PhotoSubcommand, ResetAccountArgs, RestoreTrashArgs,
+    AlbumPruneShellsArgs, AlbumRemoveItemsArgs, AlbumSubcommand, AuthSubcommand, Cli, Commands,
+    DryRunArgs, FindUidArgs, JsonFlagArgs, PhotoSubcommand, ResetAccountArgs, RestoreTrashArgs,
     SearchTrashArgs, SetCoversArgs, SetSortOrderArgs, SinoVietnameseArgs, SyncArgs,
     WeiboFollowArgs,
 };
@@ -195,8 +196,8 @@ fn resolve_cli_paths(cli: &Cli) -> (PathBuf, PathBuf, PathBuf) {
     (app_home, config_path, db_path)
 }
 
-fn load_gp_auth_data(app_home: &Path) -> Result<String, AppError> {
-    crate::app_ops::load_gp_auth_data(app_home).map_err(AppError::from)
+fn load_gp_auth_data() -> Result<String, AppError> {
+    crate::app_ops::load_gp_auth_data().map_err(AppError::from)
 }
 
 fn build_load_args(
@@ -284,12 +285,10 @@ fn with_job_logging(
     action: impl FnOnce() -> Result<i32, AppError>,
 ) -> Result<i32, AppError> {
     let log_dir = app_home.join("logs");
-    let dotenv_path = app_home.join(".env");
     let _ = setup_logging(&LoggerInitOptions {
         log_dir: Some(&log_dir),
         job: Some(job_name),
         enable_stderr: true,
-        dotenv_path: Some(&dotenv_path),
         singleton_threads: Some(SINGLETON_LOG_THREADS),
     });
     let result = action();
@@ -746,7 +745,7 @@ fn handle_set_covers(
         )
     } else {
         with_db_and_maint_locks(db_path, app_home, args.json, io, false, |io| {
-            let gp_auth_data = load_gp_auth_data(app_home)?;
+            let gp_auth_data = load_gp_auth_data()?;
             with_job_logging_and_signals(app_home, "set-covers", |shutdown| {
                 cmd_set_covers(
                     SetCoversParams {
@@ -776,7 +775,7 @@ fn handle_set_sort_order(
         cmd_set_sort_order("", db_path, &args.album, true, args.json, io, None)
     } else {
         with_db_and_maint_locks(db_path, app_home, args.json, io, false, |io| {
-            let gp_auth_data = load_gp_auth_data(app_home)?;
+            let gp_auth_data = load_gp_auth_data()?;
             with_job_logging_and_signals(app_home, "set-sort-order", |shutdown| {
                 cmd_set_sort_order(
                     &gp_auth_data,
@@ -814,7 +813,7 @@ fn dispatch_album_command(
             io.out,
         ),
         AlbumSubcommand::Set(set) => {
-            let gp_auth_data = load_gp_auth_data(app_home)
+            let gp_auth_data = load_gp_auth_data()
                 .ok()
                 .filter(|value| !value.trim().is_empty());
             cmd_album_set(
@@ -842,7 +841,7 @@ fn dispatch_album_command(
             } else {
                 let lock_path = resolve_lock_path_with_root(db_path, app_home);
                 with_lock(ProcessLock::new(&lock_path), split_args.json, io, |io| {
-                    let gp_auth_data = load_gp_auth_data(app_home)?;
+                    let gp_auth_data = load_gp_auth_data()?;
                     with_job_logging_and_signals(app_home, "album-split", |shutdown| {
                         cmd_album_split(
                             &gp_auth_data,
@@ -871,13 +870,13 @@ fn dispatch_remove_items(
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
     if !args.apply {
-        let gp_auth_data = load_gp_auth_data(app_home)?;
+        let gp_auth_data = load_gp_auth_data()?;
         return cmd_album_remove_items(&gp_auth_data, db_path, args, None, io.out);
     }
     // Hold the database run lock: a concurrent sync/split may rewrite album membership
     // while pages are read and items are removed.
     with_db_and_maint_locks(db_path, app_home, args.json, io, false, |io| {
-        let gp_auth_data = load_gp_auth_data(app_home)?;
+        let gp_auth_data = load_gp_auth_data()?;
         with_job_logging_and_signals(app_home, "album-remove-items", |shutdown| {
             cmd_album_remove_items(
                 &gp_auth_data,
@@ -897,13 +896,13 @@ fn dispatch_prune_shells(
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
     if !args.apply {
-        let gp_auth_data = load_gp_auth_data(app_home)?;
+        let gp_auth_data = load_gp_auth_data()?;
         return cmd_album_prune_shells(&gp_auth_data, db_path, args, None, io.out);
     }
     // Hold the database run lock too: a concurrent sync or split may rewrite album ids while
     // this pass lists and deletes, and a stale id snapshot would then mark the live albums stale.
     with_db_and_maint_locks(db_path, app_home, args.json, io, false, |io| {
-        let gp_auth_data = load_gp_auth_data(app_home)?;
+        let gp_auth_data = load_gp_auth_data()?;
         with_job_logging_and_signals(app_home, "album-prune-shells", |shutdown| {
             cmd_album_prune_shells(
                 &gp_auth_data,
@@ -1005,7 +1004,7 @@ fn dispatch_photo_action(
         // Live Google Photos mutations serialize with sync (DB run lock) and
         // other maintenance jobs (maint lock), acquired in db->maint order.
         with_db_and_maint_locks(db_path, app_home, args.json, io, false, |io| {
-            let gp_auth_data = load_gp_auth_data(app_home)?;
+            let gp_auth_data = load_gp_auth_data()?;
             let job_name = format!("photo-{}", action.as_str());
             with_job_logging_and_signals(app_home, &job_name, |shutdown| {
                 run_with_auth(&gp_auth_data, Some(&shutdown.stop_event), io.out)
@@ -1099,7 +1098,7 @@ fn dispatch_archive_to_trash(
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
     with_db_and_maint_locks(db_path, app_home, dry.json, io, dry.dry_run, |io| {
-        let gp_auth_data = load_gp_auth_data(app_home)?;
+        let gp_auth_data = load_gp_auth_data()?;
         with_job_logging_and_signals(app_home, "archive-to-trash", |shutdown| {
             let sum = archive_to_trash_pass(
                 &gp_auth_data,
@@ -1135,7 +1134,7 @@ fn dispatch_restore_trash(
         let gp_auth_data = if args.dry_run {
             String::new()
         } else {
-            load_gp_auth_data(app_home)?
+            load_gp_auth_data()?
         };
         with_job_logging_and_signals(app_home, "restore-trash", |shutdown| {
             let restored = restore_trash_sources_pass(
@@ -1157,6 +1156,25 @@ fn dispatch_restore_trash(
             Ok(0)
         })
     })
+}
+
+fn dispatch_auth_command(
+    app_home: &Path,
+    auth_cmd: &crate::cli::AuthCmdArgs,
+    io: &mut CliIo<'_>,
+) -> Result<i32, AppError> {
+    let store = w2g_core::credentials::default_credential_store();
+    match &auth_cmd.action {
+        AuthSubcommand::Status(args) => cmd_auth_status(app_home, store, args.json, io.out),
+        AuthSubcommand::Set(args) => {
+            let stdin = std::io::stdin();
+            let mut locked = stdin.lock();
+            cmd_auth_set_with_reader(store.as_ref(), args.target, &mut locked, args.json, io.out)
+        }
+        AuthSubcommand::Clear(args) => {
+            cmd_auth_clear(store.as_ref(), args.target, args.json, io.out)
+        }
+    }
 }
 
 /// Dispatch a parsed [`Cli`] command with injectable stdout/stderr streams and return its exit code.
@@ -1217,6 +1235,7 @@ pub(crate) fn dispatch_with_io(cli: &Cli, out: &mut dyn Write, err: &mut dyn Wri
             album_cmd,
             &mut io,
         ),
+        Commands::Auth(auth_cmd) => dispatch_auth_command(&paths.app_home, auth_cmd, &mut io),
         Commands::Photo(photo_cmd) => {
             dispatch_photo_command(&paths.app_home, &paths.db_path, photo_cmd, &mut io)
         }

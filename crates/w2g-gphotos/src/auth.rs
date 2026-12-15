@@ -1,8 +1,10 @@
-//! Google Photos mobile `GP_AUTH_DATA` validation helpers.
+//! Google Photos mobile `GP_AUTH_DATA` validation and normalization helpers.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use url::form_urlencoded;
+use w2g_core::credentials::MAX_KEYRING_SECRET_BYTES;
 
 /// Required form-encoded keys in `GP_AUTH_DATA`.
 pub const REQUIRED_AUTH_KEYS: [&str; 11] = [
@@ -44,7 +46,7 @@ pub fn validate_gp_auth_locally(raw: &str) -> (bool, String) {
     if trimmed.is_empty() {
         return (
             false,
-            "GP_AUTH_DATA missing from .env or environment".to_owned(),
+            "GP_AUTH_DATA not configured in OS keyring or environment".to_owned(),
         );
     }
     let auth_map = parse_auth_data_map(trimmed);
@@ -65,6 +67,101 @@ pub fn validate_gp_auth_locally(raw: &str) -> (bool, String) {
             format!("GP_AUTH_DATA missing: {}", missing.join(", ")),
         )
     }
+}
+
+/// Normalized `GP_AUTH_DATA` payload retaining only [`REQUIRED_AUTH_KEYS`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct NormalizedGpAuthData {
+    /// Canonical `application/x-www-form-urlencoded` string with only required fields.
+    pub serialized: String,
+    /// Decoded Google account email extracted from the `Email` field.
+    pub email: Option<String>,
+    /// Number of extra non-required keys stripped during normalization.
+    pub dropped_count: usize,
+}
+
+impl fmt::Debug for NormalizedGpAuthData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NormalizedGpAuthData")
+            .field("email", &self.email)
+            .field("dropped_count", &self.dropped_count)
+            .field("bytes", &self.serialized.len())
+            .finish()
+    }
+}
+
+fn strip_matching_outer_quotes(s: &str) -> &str {
+    for q in ['"', '\''] {
+        if let Some(inner) = s.strip_prefix(q).and_then(|rest| rest.strip_suffix(q)) {
+            return inner.trim();
+        }
+    }
+    s
+}
+
+/// Validate and normalize `raw` into canonical [`REQUIRED_AUTH_KEYS`] form for OS keyring storage.
+///
+/// Accepts empty text (`Ok(None)`), a raw query string, or a pasted `GP_AUTH_DATA=...` line.
+/// Never echoes raw token values in error messages.
+pub fn normalize_gp_auth_data(raw: &str) -> Result<Option<NormalizedGpAuthData>, String> {
+    const PREFIX: &str = "gp_auth_data=";
+
+    let trimmed = raw.trim_start_matches('\u{FEFF}').trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().any(|c| c.is_ascii_control()) {
+        return Err("GP_AUTH_DATA cannot contain control characters or newlines.".to_owned());
+    }
+
+    let mut body = strip_matching_outer_quotes(trimmed);
+    if body
+        .get(..PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
+    {
+        body = strip_matching_outer_quotes(body.get(PREFIX.len()..).unwrap_or("").trim());
+    }
+    if body.is_empty() {
+        return Ok(None);
+    }
+
+    let auth_map = parse_auth_data_map(body);
+    let missing = missing_auth_keys(&auth_map);
+    if !missing.is_empty() {
+        return Err(format!(
+            "GP_AUTH_DATA missing required key(s): {}",
+            missing.join(", ")
+        ));
+    }
+
+    let dropped_count = auth_map
+        .keys()
+        .filter(|k| !REQUIRED_AUTH_KEYS.contains(&k.as_str()))
+        .count();
+    let email = auth_map
+        .get("Email")
+        .filter(|v| !v.trim().is_empty())
+        .cloned();
+
+    let mut form_encoder = form_urlencoded::Serializer::new(String::new());
+    for key in REQUIRED_AUTH_KEYS {
+        if let Some(val) = auth_map.get(key) {
+            form_encoder.append_pair(key, val);
+        }
+    }
+    let serialized = form_encoder.finish();
+    if serialized.len() > MAX_KEYRING_SECRET_BYTES {
+        return Err(format!(
+            "GP_AUTH_DATA is {} bytes, exceeding the {MAX_KEYRING_SECRET_BYTES}-byte OS keyring limit.",
+            serialized.len()
+        ));
+    }
+
+    Ok(Some(NormalizedGpAuthData {
+        serialized,
+        email,
+        dropped_count,
+    }))
 }
 
 #[cfg(test)]
@@ -111,5 +208,28 @@ mod tests {
         let (ok_ws, detail_ws) = validate_gp_auth_locally(&whitespace_token);
         assert!(!ok_ws);
         assert!(detail_ws.contains("Token"));
+    }
+
+    #[test]
+    fn normalize_gp_auth_data_strips_extra_keys_and_assignment_prefix() {
+        assert_eq!(normalize_gp_auth_data("   ").unwrap(), None);
+        assert_eq!(normalize_gp_auth_data("GP_AUTH_DATA=\"\"").unwrap(), None);
+
+        let full = complete_auth_str();
+        let noisy = format!("GP_AUTH_DATA=\"{full}&extra_param=ignored&debug=1\"");
+        let norm = normalize_gp_auth_data(&noisy).unwrap().unwrap();
+        assert_eq!(norm.email.as_deref(), Some("test@example.com"));
+        assert_eq!(norm.dropped_count, 2);
+        assert!(!norm.serialized.contains("extra_param"));
+        assert!(!norm.serialized.contains("debug=1"));
+        assert!(validate_gp_auth_locally(&norm.serialized).0);
+        assert!(!format!("{norm:?}").contains("Token=v"));
+
+        let bad_ctrl = format!("{full}\nINJECT=1");
+        assert!(normalize_gp_auth_data(&bad_ctrl).is_err());
+
+        let huge = format!("{full}&Token=SecretMarker_{}", "a".repeat(3000));
+        let err = normalize_gp_auth_data(&huge).expect_err("oversized payload must fail");
+        assert!(!err.contains("SecretMarker"));
     }
 }

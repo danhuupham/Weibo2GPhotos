@@ -124,7 +124,7 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 
 - [`proto.rs`](../../crates/w2g-gphotos/src/proto.rs) — `prost::encoding`-backed `ProtoWriter`, `ProtoReader`, `WireKind`, and static `SpecNode` mask-tree encoder.
 - [`dedup.rs`](../../crates/w2g-gphotos/src/dedup.rs) — SHA-1 hashing (`calculate_sha1_hash`, `encode_sha1_base64`) and `sha1_bytes_to_dedup_key`.
-- [`auth.rs`](../../crates/w2g-gphotos/src/auth.rs) — `GP_AUTH_DATA` validation and email extraction.
+- [`auth.rs`](../../crates/w2g-gphotos/src/auth.rs) — `GP_AUTH_DATA` validation, normalization, and email extraction.
 - [`library_masks.rs`](../../crates/w2g-gphotos/src/rpc/library_masks.rs) — static `SpecNode` field-mask trees for library state RPCs.
 - [`rpc/protocol.rs`](../../crates/w2g-gphotos/src/rpc/protocol.rs) — typed wire structs (`ScottyTicket`, `CommitItem`, `UploadQuality`, `MediaItem`, `AlbumItem`, `LibraryPage`) and `#[derive(prost::Message)]` Protobuf request/response codecs.
 - [`rpc/gate.rs`](../../crates/w2g-gphotos/src/rpc/gate.rs) — `PriorityGate`, `PriorityGuard`, and `BackgroundGuard` serialization.

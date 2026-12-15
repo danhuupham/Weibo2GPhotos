@@ -2186,3 +2186,49 @@ fn readme_subcommand_list_matches_clap_cli() {
         "README.md CLI subcommand list drifted from Cli"
     );
 }
+
+#[test]
+fn cli_auth_status_json_reports_local_readiness() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_string_lossy().into_owned();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run_with_args_io(
+        ["weibo2gphotos", "--home", &home, "auth", "status", "--json"],
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, 0, "stderr={}", String::from_utf8_lossy(&err));
+    let payload: Value = serde_json::from_slice(&out).expect("valid auth status json");
+    assert_eq!(payload["ok"], true);
+    assert!(payload["backend"].is_string());
+    assert!(payload["weibo"]["ok"].is_boolean());
+    assert!(payload["google_photos"]["ok"].is_boolean());
+
+    // Offline CLI tests default to NullCredentialStore so `auth clear --json` returns the
+    // shared error envelope without touching the machine's live OS keyring.
+    let mut clear_out = Vec::new();
+    let mut clear_err = Vec::new();
+    let clear_code = run_with_args_io(
+        [
+            "weibo2gphotos",
+            "--home",
+            &home,
+            "auth",
+            "clear",
+            "gp-auth",
+            "--json",
+        ],
+        &mut clear_out,
+        &mut clear_err,
+    );
+    assert_eq!(clear_code, 1);
+    let clear_payload: Value =
+        serde_json::from_slice(&clear_out).expect("valid auth clear json error envelope");
+    assert_eq!(clear_payload["ok"], false);
+    assert!(
+        clear_payload["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("OS keyring"))
+    );
+}

@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod cpu;
 pub mod desktop_config;
+pub mod keyring;
 pub mod lock;
 pub mod session;
 pub mod signal;

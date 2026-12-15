@@ -12,7 +12,7 @@
 #   [search_trash] Google Photos utility collections and keyword trash rules
 #
 # Albums live in state.sqlite3 — manage them with `weibo2gphotos album set`.
-# Secrets (GP_AUTH_DATA, optional WEIBO_COOKIE) belong in .env or the environment, never here.
+# Secrets (GP_AUTH_DATA, optional WEIBO_COOKIE) live in the OS keyring or environment, never here.
 # ------------------------------------------------------------------
 
 [runtime]

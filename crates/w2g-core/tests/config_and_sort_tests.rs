@@ -5,14 +5,16 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use w2g_core::config::{
     LoadSettingsArgs, Settings, is_maintenance_mode, load_config_doc, load_settings_with_albums,
-    parse_config_doc_str, render_config_toml, resolve_albums, resolve_lock_path_with_root,
-    save_config_doc, sync_search_trash_album_remove, sync_search_trash_album_rename,
+    load_settings_with_albums_and_store, parse_config_doc_str, render_config_toml, resolve_albums,
+    resolve_lock_path_with_root, save_config_doc, sync_search_trash_album_remove,
+    sync_search_trash_album_rename,
 };
 use w2g_core::config_profiles::{
     AlbumEntry, AlbumOverrides, ConfigDocument, MAX_INTERVAL_HOURS, parse_csv_values,
     parse_uid_list_str, validate_album_entry, validate_hhmm,
 };
-use w2g_core::paths::{load_dotenv_into, resolve_path_from_root};
+use w2g_core::credentials::{CredentialKey, MemoryCredentialStore, save_credential_to};
+use w2g_core::paths::resolve_path_from_root;
 
 fn write_cfg(dir: &Path, name: &str, text: &str) -> PathBuf {
     let p = dir.join(name);
@@ -205,36 +207,8 @@ fn test_unknown_fields_and_gp_auth_data_rejected() {
 }
 
 #[test]
-fn test_dotenv_utf8_sig_without_overwriting() {
+fn test_settings_credentials_precedence_with_keyring_store() {
     let dir = TempDir::new().unwrap();
-    let env_path = dir.path().join(".env");
-    fs::write(
-        &env_path,
-        "\u{FEFF}\n   \n# comment\nNO_EQUALS\nEXISTING=overwrite\nW2G_TEST_KEY= \"parsed\" \nGP_AUTH_DATA=\"Token=abc=123&k=v\" # inline comment\nESCAPED=\"a\\\"b\"\nLITERAL_DOLLAR=\"aas_et/abc$def\"\nSINGLE_DOLLAR='x$y'\nUNQUOTED_DOLLAR=p$q\n",
-    )
-    .unwrap();
-
-    let mut env = HashMap::from([("EXISTING".to_owned(), "keep".to_owned())]);
-    load_dotenv_into(&env_path, &mut env).unwrap();
-    assert_eq!(env.get("EXISTING").map(String::as_str), Some("keep"));
-    assert_eq!(env.get("W2G_TEST_KEY").map(String::as_str), Some("parsed"));
-    assert_eq!(
-        env.get("GP_AUTH_DATA").map(String::as_str),
-        Some("Token=abc=123&k=v")
-    );
-    assert_eq!(env.get("ESCAPED").map(String::as_str), Some("a\"b"));
-    assert_eq!(
-        env.get("LITERAL_DOLLAR").map(String::as_str),
-        Some("aas_et/abc$def")
-    );
-    assert_eq!(env.get("SINGLE_DOLLAR").map(String::as_str), Some("x$y"));
-    assert_eq!(env.get("UNQUOTED_DOLLAR").map(String::as_str), Some("p$q"));
-
-    fs::write(
-        &env_path,
-        "GP_AUTH_DATA=gp_tok\nWEIBO_COOKIE=_2A25sub_tok\n",
-    )
-    .unwrap();
     let cfg_path = write_cfg(
         dir.path(),
         "cookie.toml",
@@ -246,31 +220,27 @@ fn test_dotenv_utf8_sig_without_overwriting() {
         uids: Some("12345".to_owned()),
         ..Default::default()
     };
-    let loaded = load_settings_with_albums(&args, dir.path(), &[], Some(&HashMap::new())).unwrap();
+
+    let store = MemoryCredentialStore::new();
+    save_credential_to(&store, CredentialKey::GpAuthData, "gp_tok").unwrap();
+    save_credential_to(&store, CredentialKey::WeiboCookie, "SUB=_2A25sub_tok").unwrap();
+
+    let loaded =
+        load_settings_with_albums_and_store(&args, dir.path(), &[], Some(&HashMap::new()), &store)
+            .unwrap();
     assert_eq!(loaded.gp_auth_data, "gp_tok");
-    assert_eq!(loaded.weibo_cookie, "_2A25sub_tok");
+    assert_eq!(loaded.weibo_cookie, "SUB=_2A25sub_tok");
 
-    let env_override = HashMap::from([("WEIBO_COOKIE".to_owned(), "SUB=override_sub".to_owned())]);
+    // Process env overrides keyring, including an explicit empty string.
+    let env_override = HashMap::from([
+        ("WEIBO_COOKIE".to_owned(), "SUB=override_sub".to_owned()),
+        ("GP_AUTH_DATA".to_owned(), String::new()),
+    ]);
     let overridden =
-        load_settings_with_albums(&args, dir.path(), &[], Some(&env_override)).unwrap();
+        load_settings_with_albums_and_store(&args, dir.path(), &[], Some(&env_override), &store)
+            .unwrap();
     assert_eq!(overridden.weibo_cookie, "SUB=override_sub");
-
-    // Unquoted multi-cookie headers with spaces, `Cookie:` prefix, `$`, and inline `#` comments
-    fs::write(
-        &env_path,
-        "WEIBO_COOKIE=Cookie: SUB=_2A25abc$1; SUBP=0033xyz; # pasted from DevTools\nSECOND_COOKIE=SUB=\"_2A25q\"; SUBP=\"0033q\"\n",
-    )
-    .unwrap();
-    let mut unquoted_map = HashMap::new();
-    load_dotenv_into(&env_path, &mut unquoted_map).unwrap();
-    assert_eq!(
-        unquoted_map.get("WEIBO_COOKIE").map(String::as_str),
-        Some("Cookie: SUB=_2A25abc$1; SUBP=0033xyz;")
-    );
-    assert_eq!(
-        unquoted_map.get("SECOND_COOKIE").map(String::as_str),
-        Some("SUB=\"_2A25q\"; SUBP=\"0033q\"")
-    );
+    assert_eq!(overridden.gp_auth_data, "");
 }
 
 #[test]

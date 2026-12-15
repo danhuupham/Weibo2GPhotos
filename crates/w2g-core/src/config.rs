@@ -12,9 +12,12 @@ use crate::config_profiles::{
     parse_uid_list_str, validate_album_entry, validate_config_doc,
 };
 use crate::constants::{DEFAULT_PHOTOS_PER_BATCH, DEFAULT_PIPELINE_DEPTH};
+use crate::credentials::{
+    CredentialKey, CredentialStore, default_credential_store, resolve_credential_with,
+};
 use crate::paths::{
-    DEFAULT_CONFIG_FILENAME, DEFAULT_DB_FILENAME, YUNET_DEFAULT_REL_PATH, load_dotenv_into,
-    resolve_path_from_root, write_bytes_atomic,
+    DEFAULT_CONFIG_FILENAME, DEFAULT_DB_FILENAME, YUNET_DEFAULT_REL_PATH, resolve_path_from_root,
+    write_bytes_atomic,
 };
 
 /// Header comment written at the top of generated `config.toml` files.
@@ -33,7 +36,7 @@ pub const CONFIG_TOML_HEADER: &str = "\
 #   [search_trash] Google Photos utility collections and keyword trash rules
 #
 # Albums live in state.sqlite3 — manage them via `weibo2gphotos album`.
-# Secrets (GP_AUTH_DATA, optional WEIBO_COOKIE) belong in .env or the environment, never here.
+# Secrets (GP_AUTH_DATA, optional WEIBO_COOKIE) live in the OS keyring or environment, never here.
 # ------------------------------------------------------------------
 
 ";
@@ -437,11 +440,32 @@ pub fn load_settings_with_albums(
     configured_albums: &[AlbumEntry],
     env_override: Option<&HashMap<String, String>>,
 ) -> Result<Settings, ConfigError> {
-    let mut env_map: HashMap<String, String> = match env_override {
-        Some(override_map) => override_map.clone(),
-        None => std::env::vars().collect(),
-    };
-    load_dotenv_into(&project_root.join(".env"), &mut env_map)?;
+    let store = default_credential_store();
+    load_settings_with_albums_and_store(
+        args,
+        project_root,
+        configured_albums,
+        env_override,
+        store.as_ref(),
+    )
+}
+
+/// Build and validate [`Settings`] using an explicit [`CredentialStore`] backend.
+pub fn load_settings_with_albums_and_store(
+    args: &LoadSettingsArgs,
+    project_root: &Path,
+    configured_albums: &[AlbumEntry],
+    env_override: Option<&HashMap<String, String>>,
+    store: &dyn CredentialStore,
+) -> Result<Settings, ConfigError> {
+    let gp_auth_data = resolve_credential_with(CredentialKey::GpAuthData, env_override, store)
+        .map_err(|e| ConfigError::Validation(e.to_string()))?
+        .value
+        .unwrap_or_default();
+    let weibo_cookie = resolve_credential_with(CredentialKey::WeiboCookie, env_override, store)
+        .map_err(|e| ConfigError::Validation(e.to_string()))?
+        .value
+        .unwrap_or_default();
 
     let doc = load_config_doc(&resolve_path_from_root(project_root, &args.config))?;
     let validated = validate_config_doc(&doc)?;
@@ -530,8 +554,8 @@ pub fn load_settings_with_albums(
         db_path,
         dry_run: args.dry_run,
         scoped: args.album.is_some() || args.uids.is_some(),
-        gp_auth_data: env_map.get("GP_AUTH_DATA").cloned().unwrap_or_default(),
-        weibo_cookie: env_map.get("WEIBO_COOKIE").cloned().unwrap_or_default(),
+        gp_auth_data,
+        weibo_cookie,
         max_wall_pages,
         pipeline_depth: DEFAULT_PIPELINE_DEPTH,
         photos_per_batch: DEFAULT_PHOTOS_PER_BATCH,

@@ -8,7 +8,6 @@ description = "Pure core domain vocabulary, configuration, media magic, cover sc
 
 [dependencies]
 chrono = { workspace = true, features = ["serde"] }
-dotenvy.workspace = true
 flate2.workspace = true
 httpdate.workspace = true
 percent-encoding.workspace = true

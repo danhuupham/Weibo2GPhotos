@@ -94,13 +94,13 @@ Each crate name links to its manifest. The responsibility links open the module 
 
 | Layer | Crate | Depends on | Responsibility |
 | :--- | :--- | :--- | :--- |
-| 0 | [`w2g-core`](../../crates/w2g-core/Cargo.toml) | None | [Domain types and shared primitives](../../crates/w2g-core/src/lib.rs), constants, atomic configuration, `media_magic`, `sina_cdn`, network helpers, pacing, paths, shutdown, logging and fatal invariants |
+| 0 | [`w2g-core`](../../crates/w2g-core/Cargo.toml) | None | [Domain types and shared primitives](../../crates/w2g-core/src/lib.rs), constants, atomic configuration, credential store abstraction, `media_magic`, `sina_cdn`, network helpers, pacing, paths, shutdown, logging and fatal invariants |
 | 1 | [`w2g-db`](../../crates/w2g-db/Cargo.toml) | 0 | [SQLite stores](../../crates/w2g-db/src/lib.rs), schema, indexes, `rows`, `tx_mutations`, `DbAccess`, read pools, `db_version_token` and dashboard queries |
 | 1 | [`w2g-media`](../../crates/w2g-media/Cargo.toml) | 0 | [Image processing](../../crates/w2g-media/src/lib.rs), cover crops, YuNet, scoring, screening, EXIF, Motion Photos and perceptual hashes |
 | 1 | [`w2g-weibo`](../../crates/w2g-weibo/Cargo.toml) | 0 with `net` | [Weibo client](../../crates/w2g-weibo/src/lib.rs), `cookie_store` Visitor cache, `WEIBO_COOKIE` parser, Sina CDN downloads, `LiveClipGate` and page or follow parsing |
 | 1 | [`w2g-gphotos`](../../crates/w2g-gphotos/Cargo.toml) | 0 with `net` | [Google Photos RPCs](../../crates/w2g-gphotos/src/lib.rs), authentication, SHA-1 deduplication, two-stage uploads, metadata, search, archive, trash and collections |
 | 2 | [`w2g-sync`](../../crates/w2g-sync/Cargo.toml) | 0–1 | [Headless pipeline](../../crates/w2g-sync/src/lib.rs), discovery, screening, deduplication, batch commit, scheduling, post-batch work, progress and `maint/` |
-| 3 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–2 with `net` | [Application host](../../crates/weibo2gphotos/src/lib.rs), Clap CLI (`weibo2gphotos.exe`), shared operations, Windows adapters, windowless launcher, Studio, loopback IPC and tray shell |
+| 3 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–2 with `net` | [Application host](../../crates/weibo2gphotos/src/lib.rs), Clap CLI (`weibo2gphotos.exe`), shared operations, OS keyring and Windows adapters, windowless launcher, Studio, loopback IPC and tray shell |
 
 The developer crates sit outside `default-members`.
 

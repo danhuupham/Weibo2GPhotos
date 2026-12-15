@@ -17,6 +17,7 @@ use w2g_core::config_profiles::{
     AlbumEntry, DEFAULT_WATCH_INTERVAL_MINUTES, MAX_WATCH_INTERVAL_MINUTES,
     MIN_WATCH_INTERVAL_MINUTES,
 };
+use w2g_core::credentials::{CredentialStore, credential_generation};
 use w2g_core::logging::{LogFieldValue, log_debug, log_info, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_core::{lock_mutex, wait_condvar_timeout};
@@ -30,7 +31,7 @@ use w2g_sync::discovery::watch::{
 use w2g_weibo::client::WeiboClient;
 
 use crate::desktop::auth_probe::AuthProbe;
-use crate::desktop::config_service::{ConfigService, FileStamp};
+use crate::desktop::config_service::ConfigService;
 use crate::desktop::jobs::{JobRunner, WatchSyncStart};
 
 const INITIAL_SETTLE_DELAY: Duration = Duration::from_secs(5);
@@ -154,7 +155,7 @@ impl Default for WatcherControl {
 
 #[derive(Default)]
 struct WatcherSession {
-    env_stamp: Option<FileStamp>,
+    cred_gen: Option<u64>,
     feed_group_id: String,
     client: Option<WeiboClient>,
     resolved_group_id: Option<String>,
@@ -167,12 +168,11 @@ struct WatcherSession {
 }
 
 impl WatcherSession {
-    fn sync_env_and_group(&mut self, app_home: &Path, feed_group_id: &str) -> bool {
-        let env_stamp = FileStamp::of(&app_home.join(".env"));
-        let env_changed = self.env_stamp.as_ref() != Some(&env_stamp);
-        let had_prev_env = self.env_stamp.is_some();
-        if env_changed {
-            self.env_stamp = Some(env_stamp);
+    fn sync_credentials_and_group(&mut self, cred_gen: u64, feed_group_id: &str) -> bool {
+        let creds_changed = self.cred_gen != Some(cred_gen);
+        let had_prev_creds = self.cred_gen.is_some();
+        if creds_changed {
+            self.cred_gen = Some(cred_gen);
             self.client = None;
             self.resolved_group_id = None;
             self.session_watermark = None;
@@ -185,17 +185,24 @@ impl WatcherSession {
             self.resolved_group_id = None;
             self.session_watermark = None;
         }
-        env_changed && had_prev_env
+        creds_changed && had_prev_creds
+    }
+
+    fn reset_client(&mut self) {
+        self.client = None;
+        self.resolved_group_id = None;
     }
 
     fn ensure_client(
         &mut self,
         app_home: &Path,
+        credentials: Arc<dyn CredentialStore>,
         stop_event: StopEvent,
     ) -> Result<&WeiboClient, SyncError> {
         if self.client.is_none() {
             let client = WeiboClient::builder()
                 .app_home(app_home)
+                .credential_store(credentials)
                 .stop_event(stop_event)
                 .build()
                 .map_err(SyncError::from_weibo)?;
@@ -274,6 +281,10 @@ impl LiveWatchLoop {
         let mut ctrl = lock_mutex(&self.control);
         ctrl.wake_seq = ctrl.wake_seq.saturating_add(1);
         self.cv.notify_all();
+    }
+
+    pub(crate) fn notify_credentials_changed(&self) {
+        self.notify_config_changed();
     }
 
     pub(crate) fn sync_config_snapshot(&self, enabled: bool, interval_minutes: u32) {
@@ -455,8 +466,8 @@ impl LiveWatchLoop {
                 continue;
             }
 
-            let env_updated =
-                session.sync_env_and_group(&self.app_home, &doc.discovery.feed_group_id);
+            let creds_updated = session
+                .sync_credentials_and_group(credential_generation(), &doc.discovery.feed_group_id);
             if !session.last_enabled {
                 session.last_enabled = true;
                 session.last_interval_minutes = interval;
@@ -469,7 +480,7 @@ impl LiveWatchLoop {
                     st.next_check_at = Some(format_next_check_at(settle));
                     st.last_error = None;
                 });
-            } else if env_updated {
+            } else if creds_updated {
                 session.last_interval_minutes = interval;
                 session.next_due = Some(Instant::now());
             } else if session.last_interval_minutes != interval {
@@ -498,6 +509,7 @@ impl LiveWatchLoop {
             }
             if forced || self.take_forced_check() {
                 session.auth_expired = false;
+                session.reset_client();
                 session.next_due = Some(Instant::now());
             }
 
@@ -592,11 +604,17 @@ impl LiveWatchLoop {
             });
             return DISABLED_IDLE_SLICE;
         }
-        match session.ensure_client(deps.app_home, self.stop_event.clone()) {
+        match session.ensure_client(
+            deps.app_home,
+            deps.auth.credential_store(),
+            self.stop_event.clone(),
+        ) {
             Ok(client) if !client.has_personal_cookie() => {
+                session.reset_client();
                 self.update_status(deps.notify_ui, |st| {
                     st.state = LiveWatchState::NeedsCookie;
-                    st.last_error = Some("Personal WEIBO_COOKIE required in .env".to_owned());
+                    st.last_error =
+                        Some("Personal WEIBO_COOKIE required (Settings -> Connections)".to_owned());
                 });
                 return compute_next_watch_delay(interval_minutes, 0, random_watch_jitter());
             }
@@ -716,6 +734,7 @@ impl LiveWatchLoop {
         msg: String,
     ) -> Duration {
         session.auth_expired = true;
+        session.reset_client();
         deps.auth.invalidate();
         log_warn(
             "desktop.watcher",
@@ -1186,15 +1205,18 @@ mod tests {
         let home = dir.path();
         let path = home.join("state.sqlite3");
         let db = SyncDatabase::open(&path).unwrap();
-        let config = Arc::new(ConfigService::new(
+        let creds: Arc<dyn CredentialStore> =
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::new());
+        let config = Arc::new(ConfigService::with_credential_store(
             home.to_path_buf(),
             home.join("config.toml"),
             path.clone(),
+            Arc::clone(&creds),
         ));
         db.albums
             .upsert_album_entry(None, AlbumEntry::new("Album", vec!["100".to_owned()]))
             .unwrap();
-        let auth = Arc::new(AuthProbe::new(home.to_path_buf()));
+        let auth = Arc::new(AuthProbe::with_credential_store(home.to_path_buf(), creds));
         let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let jobs = JobRunner::new(
             home.to_path_buf(),
@@ -1337,5 +1359,72 @@ mod tests {
             (false, false)
         );
         assert!(started2.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn watcher_rebuilds_client_after_external_keyring_write_on_needs_cookie_and_auth_expired() {
+        if std::env::var_os("WEIBO_COOKIE").is_some() {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let home = dir.path();
+        let db_path = home.join("state.sqlite3");
+        let creds: Arc<dyn CredentialStore> =
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::new());
+        let config = Arc::new(ConfigService::with_credential_store(
+            home.to_path_buf(),
+            home.join("config.toml"),
+            db_path.clone(),
+            Arc::clone(&creds),
+        ));
+        let auth = Arc::new(AuthProbe::with_credential_store(
+            home.to_path_buf(),
+            Arc::clone(&creds),
+        ));
+        let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let jobs = JobRunner::new(
+            home.to_path_buf(),
+            db_path.clone(),
+            config,
+            Arc::clone(&auth),
+            Arc::clone(&noop),
+            Arc::clone(&noop),
+        );
+        let watcher = LiveWatchLoop::new(home.to_path_buf(), db_path.clone());
+        let deps = WatcherDeps {
+            app_home: home,
+            db_path: &db_path,
+            auth: &auth,
+            jobs: &jobs,
+            notify_ui: &noop,
+        };
+        let mut session = WatcherSession::default();
+        let feed_cfg = FeedDiscoveryConfig::default();
+
+        // 1) Without a personal cookie, watcher enters NeedsCookie and clears cached client.
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        assert_eq!(watcher.snapshot().state, LiveWatchState::NeedsCookie);
+        assert!(session.client.is_none());
+
+        // 2) External CLI writes cookie directly into store (without bumping credential_generation).
+        creds
+            .set(
+                w2g_core::credentials::CredentialKey::WeiboCookie,
+                "SUB=_2A25external",
+            )
+            .unwrap();
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        assert_eq!(watcher.snapshot().state, LiveWatchState::WaitingForLibrary);
+        assert!(
+            session
+                .client
+                .as_ref()
+                .is_some_and(WeiboClient::has_personal_cookie)
+        );
+
+        // 3) Auth expiry clears cached client so a subsequent forced check reloads from keyring.
+        watcher.handle_auth_expired(&deps, &mut session, "expired".to_owned());
+        assert_eq!(watcher.snapshot().state, LiveWatchState::AuthExpired);
+        assert!(session.client.is_none());
     }
 }

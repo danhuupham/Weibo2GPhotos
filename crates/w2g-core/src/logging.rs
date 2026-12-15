@@ -1,7 +1,6 @@
 //! Structured single-line file logger, local-midnight gzip rotation, redaction, and log parser.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -14,8 +13,6 @@ use chrono::{Local, NaiveDate};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use regex::Regex;
-
-use crate::paths::load_dotenv_into;
 
 /// Default log file path relative to the workspace root.
 pub const DEFAULT_LOG_FILE: &str = "logs/weibo2gphotos.log";
@@ -856,7 +853,6 @@ pub struct LoggerInitOptions<'a> {
     pub log_dir: Option<&'a Path>,
     pub job: Option<&'a str>,
     pub enable_stderr: bool,
-    pub dotenv_path: Option<&'a Path>,
     pub singleton_threads: Option<&'a [&'a str]>,
 }
 
@@ -870,16 +866,7 @@ pub fn setup_logging(opts: &LoggerInitOptions<'_>) -> io::Result<PathBuf> {
     if let Some(j) = opts.job {
         set_log_job(Some(j));
     }
-    let mut env_level = std::env::var("W2G_LOG_LEVEL").unwrap_or_default();
-    if env_level.trim().is_empty()
-        && let Some(dotenv) = opts.dotenv_path
-    {
-        let mut map = HashMap::new();
-        let _ = load_dotenv_into(dotenv, &mut map);
-        if let Some(v) = map.get("W2G_LOG_LEVEL") {
-            env_level.clone_from(v);
-        }
-    }
+    let env_level = std::env::var("W2G_LOG_LEVEL").unwrap_or_default();
     let level = LogLevel::from_env_str(&env_level);
     let logger = FileLogger::open(dir, level, opts.enable_stderr)?;
     let path = logger.log_path().to_path_buf();

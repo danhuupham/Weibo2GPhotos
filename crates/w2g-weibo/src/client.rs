@@ -1,5 +1,5 @@
 //! HTTP client for Weibo desktop JSON and search endpoints with automatic Sina Visitor
-//! cookie minting and optional `.env` `WEIBO_COOKIE` authentication.
+//! cookie minting and optional OS keyring / environment `WEIBO_COOKIE` authentication.
 
 use std::collections::HashSet;
 use std::error::Error as StdError;
@@ -13,6 +13,7 @@ use reqwest::blocking::{Client, Response};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, REFERER, RETRY_AFTER, USER_AGENT};
 use serde::Serialize;
 use serde_json::Value;
+use w2g_core::credentials::{CredentialStore, default_credential_store};
 use w2g_core::logging::{LogFieldValue, log_debug, log_warn};
 use w2g_core::models::normalize_cursor_str;
 use w2g_core::pacing::{MAX_RETRY_AFTER_SECONDS, parse_retry_after};
@@ -25,7 +26,7 @@ use crate::session::{
     DEFAULT_VISITOR_GEN_URLS, VISITOR_CACHE_TTL_SECS, VISITOR_REFERER, VisitorCookieCache,
     WeiboCookieJar, WeiboSessionMode, apply_cookie_pairs_to_jar, current_epoch_seconds,
     load_visitor_cache, parse_visitor_jsonp, parse_weibo_cookie_str, resolve_visitor_cache_path,
-    resolve_weibo_cookie_with_root, save_visitor_cache, target_cookie_domains,
+    resolve_weibo_cookie_with_store, save_visitor_cache, target_cookie_domains,
 };
 use crate::user_parser::{parse_user, parse_user_search, parse_user_search_html};
 
@@ -44,8 +45,7 @@ pub const DEFAULT_API_THROTTLE_COOLDOWN_BASE: Duration = Duration::from_secs(30)
 /// Default maximum cooldown shared across Weibo API requests after repeated HTTP 418/429 throttling.
 pub const DEFAULT_API_THROTTLE_COOLDOWN_MAX: Duration = Duration::from_secs(120);
 
-pub(crate) const FOLLOW_LOGIN_REQUIRED_MSG: &str =
-    "weibo-follow requires a logged-in Weibo session; set WEIBO_COOKIE in .env.";
+pub(crate) const FOLLOW_LOGIN_REQUIRED_MSG: &str = "weibo-follow requires a logged-in Weibo session; configure WEIBO_COOKIE in Settings -> Connections, `weibo2gphotos auth set`, or the WEIBO_COOKIE environment variable.";
 
 /// Hard cap on one Weibo text/JSON response body.
 const MAX_WEIBO_TEXT_BYTES: usize = 32 * 1024 * 1024;
@@ -204,7 +204,7 @@ fn default_desktop_headers() -> HeaderMap {
 
 fn degrade_visitor_login_error(err: &WeiboError) -> WeiboError {
     WeiboError::visitor_restricted(format!(
-        "{err} (visitor mode; set WEIBO_COOKIE in .env if this content requires login)"
+        "{err} (visitor mode; configure WEIBO_COOKIE in the OS keyring or environment if this content requires login)"
     ))
 }
 
@@ -213,6 +213,7 @@ fn degrade_visitor_login_error(err: &WeiboError) -> WeiboError {
 pub struct WeiboClientBuilder {
     app_home: Option<PathBuf>,
     weibo_cookie: Option<String>,
+    credential_store: Option<Arc<dyn CredentialStore>>,
     load_cookies: bool,
     require_personal_cookie: bool,
     request_timeout: Duration,
@@ -231,6 +232,7 @@ impl Default for WeiboClientBuilder {
         Self {
             app_home: None,
             weibo_cookie: None,
+            credential_store: None,
             load_cookies: true,
             require_personal_cookie: false,
             request_timeout: Duration::from_secs(15),
@@ -250,7 +252,7 @@ impl Default for WeiboClientBuilder {
 }
 
 impl WeiboClientBuilder {
-    /// Set the application home directory used to locate `.env` and `.weibo_visitor_cache.json`.
+    /// Set the application home directory used to locate `.weibo_visitor_cache.json`.
     #[must_use]
     pub fn app_home(mut self, path: impl Into<PathBuf>) -> Self {
         self.app_home = Some(path.into());
@@ -264,7 +266,14 @@ impl WeiboClientBuilder {
         self
     }
 
-    /// Control whether `.env` cookies or automatic Visitor cookies are loaded on startup.
+    /// Inject an explicit [`CredentialStore`] used when resolving `WEIBO_COOKIE` (defaults to OS keyring).
+    #[must_use]
+    pub fn credential_store(mut self, store: Arc<dyn CredentialStore>) -> Self {
+        self.credential_store = Some(store);
+        self
+    }
+
+    /// Control whether keyring/env cookies or automatic Visitor cookies are loaded on startup.
     #[must_use]
     pub const fn load_cookies(mut self, load: bool) -> Self {
         self.load_cookies = load;
@@ -367,9 +376,13 @@ impl WeiboClientBuilder {
             })?;
 
         let session_mode = if self.load_cookies {
-            let raw_cookie = match self.weibo_cookie {
-                Some(ref raw) => Some(raw.clone()),
-                None => resolve_weibo_cookie_with_root(&app_home)?,
+            let raw_cookie = if let Some(ref raw) = self.weibo_cookie {
+                Some(raw.clone())
+            } else {
+                let store = self
+                    .credential_store
+                    .unwrap_or_else(default_credential_store);
+                resolve_weibo_cookie_with_store(store.as_ref())?
             };
             let parsed_pairs = match raw_cookie {
                 Some(ref s) => parse_weibo_cookie_str(s)?,
@@ -442,7 +455,7 @@ impl WeiboClient {
         WeiboClientBuilder::default()
     }
 
-    /// Build a client resolving `.env` / Visitor cookies from the default app home.
+    /// Build a client resolving OS keyring / Visitor cookies from the default app home.
     pub fn new() -> Result<Self, WeiboError> {
         Self::builder().build()
     }

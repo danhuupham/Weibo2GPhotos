@@ -121,13 +121,10 @@ mod tests {
     fn stage_upload_honors_stop_signal_and_redacts_urls() {
         let _log_guard = LoggingTestGuard::acquire();
         let log_tmp = tempdir().unwrap();
-        let dotenv_path = log_tmp.path().join(".env");
-        std::fs::write(&dotenv_path, "W2G_LOG_LEVEL=INFO\n").unwrap();
         let log_file = setup_logging(&LoggerInitOptions {
             log_dir: Some(log_tmp.path()),
             job: Some("test"),
             enable_stderr: false,
-            dotenv_path: Some(&dotenv_path),
             singleton_threads: None,
         })
         .unwrap();

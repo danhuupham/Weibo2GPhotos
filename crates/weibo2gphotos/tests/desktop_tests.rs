@@ -8,6 +8,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use w2g_core::config::{load_config_doc, save_config_doc};
 use w2g_core::config_profiles::{AlbumEntry, ConfigDocument};
+use w2g_core::credentials::{CredentialKey, CredentialStore, MemoryCredentialStore};
 use w2g_db::{ReadOnlyDb, SyncDatabase};
 use weibo2gphotos::desktop::ipc::{
     APP_LOCK_FILENAME, AppEndpoint, app_lock_path_for_db, fetch_app_state,
@@ -17,8 +18,8 @@ use weibo2gphotos::desktop::ipc::{
 use weibo2gphotos::desktop::ipc_server::{AppBackend, IpcServer};
 use weibo2gphotos::desktop::runtime::{DesktopRuntime, TrayVisualState};
 use weibo2gphotos::desktop::types::{
-    AlbumConfigDto, AlbumDeleteReq, AlbumOverrides, AlbumUpsertReq, BackendErrorKind, JobKind,
-    JobStartReq, LastJobOutcomeDto, SyncStartReq,
+    AlbumConfigDto, AlbumDeleteReq, AlbumOverrides, AlbumUpsertReq, BackendErrorKind,
+    CredentialsUpdateReq, JobKind, JobStartReq, LastJobOutcomeDto, SyncStartReq,
 };
 use weibo2gphotos::platform::lock::{
     GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path,
@@ -122,20 +123,42 @@ fn assert_runtime_config_and_check_db(runtime: &DesktopRuntime) {
     assert_eq!(initial_state.album_count, 0);
     assert!(initial_state.active_job.is_none());
 
-    if std::env::var_os("WEIBO_COOKIE").is_none()
-        && let Some(app_home) = runtime.db_path().parent()
-    {
-        let dotenv_path = app_home.join(".env");
-        std::fs::write(&dotenv_path, "WEIBO_COOKIE=\"SUB=;\"\n").unwrap();
-        let bad_auth = runtime.app_state().unwrap().auth;
-        assert!(!bad_auth.weibo_ok, "auth={bad_auth:?}");
-        assert!(bad_auth.weibo_detail.contains("SUB"));
+    if std::env::var_os("WEIBO_COOKIE").is_none() {
+        let bad_err = runtime
+            .update_credentials_sync(&CredentialsUpdateReq {
+                gp_auth_data: None,
+                weibo_cookie: Some("SUB=;".to_owned()),
+            })
+            .unwrap_err();
+        assert_eq!(bad_err.kind, BackendErrorKind::BadRequest);
+        assert!(bad_err.message.contains("SUB"));
 
-        std::fs::write(&dotenv_path, "WEIBO_COOKIE=_2A25personal\n").unwrap();
-        let good_auth = runtime.app_state().unwrap().auth;
-        assert!(good_auth.weibo_ok, "auth={good_auth:?}");
-        assert!(good_auth.weibo_detail.contains("Personal WEIBO_COOKIE"));
-        let _ = std::fs::remove_file(&dotenv_path);
+        let saved = runtime
+            .update_credentials_sync(&CredentialsUpdateReq {
+                gp_auth_data: None,
+                weibo_cookie: Some(
+                    "Cookie: SINAGLOBAL=1.2; SUB=_2A25personal; SUBP=0033xyz; UOR=ref;".to_owned(),
+                ),
+            })
+            .unwrap();
+        assert!(saved.auth.weibo_ok, "auth={:?}", saved.auth);
+        assert!(saved.auth.weibo_keyring_configured);
+        assert!(
+            saved
+                .auth
+                .weibo_detail
+                .contains("Personal session (SUB, SUBP)")
+        );
+        assert!(saved.summary.contains("stripped 2 non-essential"));
+
+        let cleared = runtime
+            .update_credentials_sync(&CredentialsUpdateReq {
+                gp_auth_data: None,
+                weibo_cookie: Some(String::new()),
+            })
+            .unwrap();
+        assert!(cleared.auth.weibo_ok);
+        assert!(!cleared.auth.weibo_keyring_configured);
     }
 
     let upserted = runtime
@@ -303,10 +326,12 @@ fn test_desktop_runtime_and_loopback_ipc_end_to_end() {
     let state_counter = Arc::clone(&state_changes);
     let show_counter = Arc::clone(&show_calls);
 
-    let runtime = DesktopRuntime::new(
+    let creds: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+    let runtime = DesktopRuntime::with_credential_store(
         app_home,
         config_path,
         db_path.clone(),
+        Arc::clone(&creds),
         Arc::new(move || {
             state_counter.fetch_add(1, Ordering::SeqCst);
         }),
@@ -314,6 +339,7 @@ fn test_desktop_runtime_and_loopback_ipc_end_to_end() {
             show_counter.fetch_add(1, Ordering::SeqCst);
         }),
     );
+    assert_eq!(creds.get(CredentialKey::WeiboCookie).unwrap(), None);
 
     assert_runtime_config_and_check_db(&runtime);
     assert_trash_and_sort_order_run_while_sync_lock_held(&runtime, &db_path);
