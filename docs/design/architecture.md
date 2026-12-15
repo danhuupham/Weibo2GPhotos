@@ -57,7 +57,7 @@ and `commit-msg`). It runs independently of the application crates.
 
 ### Check versions in CI
 
-The [Windows version check](../../.github/workflows/ci.yml) runs [`cargo check-versions`](../../crates/xtask/src/check_versions.rs) before the quality gate and release jobs. It fails if rustup cannot confirm the active stable toolchain, Cargo would change the lockfile, or Cargo reports a newer direct dependency. The direct check covers normal, build and test dependencies on the Windows target with all features enabled.
+On pull requests and manual runs, the [Windows version check](../../.github/workflows/ci.yml) runs [`cargo check-versions`](../../crates/xtask/src/check_versions.rs) before the quality gate and release jobs. It fails if rustup cannot confirm the active stable toolchain, Cargo would change the lockfile, or Cargo reports a newer direct dependency. The direct check covers normal, build and test dependencies on the Windows target with all features enabled.
 
 The check needs network access and leaves the lockfile untouched. Keep it separate from local offline tests and Git hooks. A new release can make an unchanged branch fail CI. [Dependabot](../../.github/dependabot.yml) groups Cargo updates so they can pass together.
 
@@ -143,7 +143,9 @@ The developer crates sit outside `default-members`.
 
 Run the full quality gate with `cargo gate` (or `cargo gate --fast` while iterating). [`.cargo/config.toml`](../../.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` across all shells, and [`.config/nextest.toml`](../../.config/nextest.toml) configures parallel `cargo nextest` timeouts. `.githooks/pre-commit` calls `cargo xtask pre-commit` and `.githooks/commit-msg` calls `cargo xtask commit-msg`.
 
-[CI](../../.github/workflows/ci.yml) scans Git history with Betterleaks independently of the Windows version check. Once the version check passes, parallel `windows-latest` runners with separate Cargo caches run the full gate and release job. The release job checks the release profile on pull requests and builds the binaries on pushes to `main` and manual runs.
+[CI](../../.github/workflows/ci.yml) scans Git history with Betterleaks on every run, including the new squash commit on `main`. On pull requests and manual runs, the full gate and release job run in parallel after the version check passes. The release job checks the release profile on pull requests and builds the binaries on manual runs.
+
+Pushes to `main` build the release binaries immediately. The branch requires an up-to-date pull request with passing checks, so CI skips the version check and full gate after merging. A manual run on `main` can refresh the separate Cargo caches for those jobs.
 
 The [merge workflow](../../CONTRIBUTING.md#review-and-merge) relies on the GitHub ruleset for `main`. Keep required check names in sync with the workflow when renaming jobs. Every required job must run on pull requests, including documentation changes.
 

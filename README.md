@@ -275,9 +275,9 @@ The full `cargo gate` requires `cargo-machete` and `cargo-deny` for its dependen
 cargo binstall -y cargo-machete cargo-deny
 ```
 
-[CI](.github/workflows/ci.yml) runs on pull requests, pushes to `main` and manual runs.
-It scans Git history for secrets and runs the [Windows quality gate](docs/design/architecture.md#quality-gate).
-The maintainer [squash merges](CONTRIBUTING.md#review-and-merge) after the required checks pass.
+[CI](.github/workflows/ci.yml) runs the full [Windows quality gate](docs/design/architecture.md#quality-gate)
+on pull requests and manual runs. After a [squash merge](CONTRIBUTING.md#review-and-merge),
+CI on `main` builds the release binaries and scans Git history for secrets.
 
 <details>
 <summary>Optional development tools</summary>
