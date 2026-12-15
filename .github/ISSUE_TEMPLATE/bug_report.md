@@ -21,3 +21,8 @@ your database, config, photos or full logs. -->
 ### Expected result
 
 ### Actual result
+
+### Redacted error message (if any)
+
+<!-- Paste only the relevant error. Remove credentials, cookies, account IDs,
+album names, media links and local paths. -->

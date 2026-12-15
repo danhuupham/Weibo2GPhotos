@@ -3,8 +3,9 @@
 We follow [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow).
 The checks and merge settings below are specific to Weibo2GPhotos.
 
-Use [private reporting](SECURITY.md) for vulnerabilities. For a bug, include
-your Windows version, commit, steps to reproduce, and expected and actual results.
+Use [private reporting](SECURITY.md) for vulnerabilities. For public issues,
+choose the [bug report](.github/ISSUE_TEMPLATE/bug_report.md) or
+[feature request](.github/ISSUE_TEMPLATE/feature_request.md) template.
 Use sample data and redact personal details.
 
 ## Prepare a change
@@ -72,8 +73,9 @@ for coverage reports, property tests, Studio interactions and JSON snapshots.
 3. Run `cargo check-versions` online, then the [full `cargo gate`](docs/design/architecture.md#quality-gate).
    Push your branch and open a pull request against `main`. Use a draft for early feedback.
 4. Write the PR title as a Conventional Commit. It becomes the default squash
-   commit subject. Explain the change, any risk to photos or local state and
-   the checks you ran. Link the related issue if there is one.
+   commit subject. Use the [PR template](.github/pull_request_template.md) to
+   explain the change, any risk to photos, albums or local state and the checks
+   you ran. Link the related issue if there is one.
 
 ## Review and merge
 
