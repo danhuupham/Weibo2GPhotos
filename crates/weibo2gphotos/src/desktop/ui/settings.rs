@@ -234,7 +234,11 @@ fn render_credential_editor_box(
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let input_w = (ui.available_width() - CRED_TOGGLE_W - 8.0).max(120.0);
+            // Use the real item spacing (workspace sets it to 14) instead of a
+            // hardcoded 8.0, otherwise the row overflows the frame by the
+            // difference and the next box inherits a wider available width.
+            let spacing_w = ui.spacing().item_spacing.x;
+            let input_w = (ui.available_width() - CRED_TOGGLE_W - spacing_w).max(120.0);
             let edit = TextEdit::singleline(cfg.input)
                 .id_salt(cfg.id_salt)
                 .password(!*cfg.reveal)
@@ -840,6 +844,122 @@ mod tests {
         assert!(
             (hide_inputs[0] - show_inputs[0]).abs() < 0.01,
             "input width changed on toggle: {show_inputs:?} -> {hide_inputs:?}"
+        );
+    }
+
+    struct CredBoxState {
+        w_input: String,
+        w_reveal: bool,
+        g_input: String,
+        g_reveal: bool,
+    }
+
+    impl CredBoxState {
+        fn weibo_box(&mut self) -> CredentialEditorBox<'_> {
+            CredentialEditorBox {
+                id_salt: "cred_diag_weibo",
+                title: "Weibo",
+                status: ("Unverified", Tone::Info),
+                detail: "Personal session (SUB, SUBP, XSRF-TOKEN, WBPSESS). Local checks only. Expiry has been reported after about 7 days. If prompted to log in, copy a fresh cookie from your browser.",
+                source: CredentialSource::Keyring,
+                env_var_name: "WEIBO_COOKIE",
+                keyring_configured: true,
+                hint: "Paste Cookie header or bare SUB token",
+                helper_note: "Required for Live Feed Watch and weibo-follow. The keyring saves persistent updates from Weibo automatically.",
+                save_label: "Save Cookie",
+                clear_hover: "clear",
+                saving: false,
+                input: &mut self.w_input,
+                reveal: &mut self.w_reveal,
+            }
+        }
+
+        fn gp_box(&mut self) -> CredentialEditorBox<'_> {
+            CredentialEditorBox {
+                id_salt: "cred_diag_gp",
+                title: "Google Photos",
+                status: ("Configured", Tone::Ok),
+                detail: "Token configured (synthetic@example.com)",
+                source: CredentialSource::Keyring,
+                env_var_name: "GP_AUTH_DATA",
+                keyring_configured: true,
+                hint: "Paste GP_AUTH_DATA query string (androidId=...&Token=...)",
+                helper_note: "Required for live uploads and maintenance. Retains only the 11 required auth fields.",
+                save_label: "Save Token",
+                clear_hover: "clear",
+                saving: false,
+                input: &mut self.g_input,
+                reveal: &mut self.g_reveal,
+            }
+        }
+    }
+
+    #[test]
+    fn credential_inputs_align_at_workspace_spacing() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(560.0, 700.0))
+            .with_context_setup(crate::desktop::ui::fonts::install_windows_fonts)
+            .build_ui_state(
+                |ui, state| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let pal = Palette::for_ui(ui);
+                    card_frame(&pal).show(ui, |ui| {
+                        ScrollArea::vertical()
+                            .id_salt("settings_connections_scroll")
+                            .max_height((ui.available_height() - 8.0).max(160.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                render_credential_editor_box(ui, &pal, &mut state.weibo_box());
+                                ui.add_space(8.0);
+                                render_credential_editor_box(ui, &pal, &mut state.gp_box());
+                            });
+                    });
+                },
+                CredBoxState {
+                    w_input: String::new(),
+                    w_reveal: false,
+                    g_input: String::new(),
+                    g_reveal: false,
+                },
+            );
+        harness.run();
+        harness.run();
+        harness.run();
+        let rects_label = |harness: &Harness<'_, CredBoxState>, label: &str| {
+            let mut v: Vec<(f32, f32, f32, f32)> = harness
+                .query_all_by_label(label)
+                .map(|n| {
+                    let r = n.rect();
+                    (r.min.y, r.min.x, r.max.x, r.width())
+                })
+                .collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v
+        };
+        let rects_role = |harness: &Harness<'_, CredBoxState>, role: egui::accesskit::Role| {
+            let mut v: Vec<(f32, f32, f32, f32)> = harness
+                .query_all_by_role(role)
+                .map(|n| {
+                    let r = n.rect();
+                    (r.min.y, r.min.x, r.max.x, r.width())
+                })
+                .collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v
+        };
+        // Tuples are (min_y, min_x, max_x, width), sorted top-to-bottom:
+        // index 0 is the Weibo box, index 1 the Google Photos box.
+        let inputs = rects_role(&harness, egui::accesskit::Role::PasswordInput);
+        assert_eq!(inputs.len(), 2, "expected both credential inputs");
+        assert!(
+            (inputs[0].3 - inputs[1].3).abs() < 0.5,
+            "credential input widths differ: {inputs:?}"
+        );
+        let buttons = rects_label(&harness, "Show");
+        assert_eq!(buttons.len(), 2, "expected both toggle buttons");
+        assert!(
+            (buttons[0].3 - buttons[1].3).abs() < 0.5 && (buttons[0].1 - buttons[1].1).abs() < 0.5,
+            "toggle buttons differ in width or position: {buttons:?}"
         );
     }
 }
