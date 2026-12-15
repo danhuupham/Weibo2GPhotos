@@ -148,7 +148,9 @@ pub struct LastJobOutcomeDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct AuthStatusDto {
+    /// Local format check only. Weibo can still reject a personal session.
     pub weibo_ok: bool,
+    pub weibo_personal: bool,
     #[serde(default)]
     pub weibo_detail: String,
     #[serde(default)]
@@ -164,6 +166,18 @@ pub struct AuthStatusDto {
     pub gp_auth_keyring_configured: bool,
     #[serde(default)]
     pub keyring_backend: String,
+}
+
+impl AuthStatusDto {
+    pub(crate) const fn weibo_label(&self) -> &'static str {
+        if !self.weibo_ok {
+            "Invalid Cookie"
+        } else if self.weibo_personal {
+            "Unverified"
+        } else {
+            "Ready"
+        }
+    }
 }
 
 /// In-process request to save or clear OS keyring credentials from Desktop Studio Settings.

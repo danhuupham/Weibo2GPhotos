@@ -10,7 +10,9 @@ use w2g_core::credentials::{
     credential_generation,
 };
 use w2g_gphotos::auth::validate_gp_auth_locally;
-use w2g_weibo::session::{load_visitor_cache, parse_weibo_cookie_str, resolve_visitor_cache_path};
+use w2g_weibo::session::{
+    ESSENTIAL_WEIBO_COOKIE_NAMES, load_visitor_cache, personal_cookies, resolve_visitor_cache_path,
+};
 
 use crate::desktop::config_service::FileStamp;
 use crate::desktop::types::AuthStatusDto;
@@ -95,13 +97,12 @@ impl AuthProbe {
         let (gp_res, gp_auth_keyring_configured) =
             probe_single_credential(CredentialKey::GpAuthData, store);
 
-        let (weibo_ok, weibo_detail, weibo_source) = match weibo_res {
+        let (weibo_ok, weibo_personal, weibo_detail, weibo_source) = match weibo_res {
             Ok(resolved) => {
-                let raw = resolved.value.as_deref().unwrap_or("");
-                let (ok, detail) = format_weibo_status(raw, visitor_path);
-                (ok, detail, resolved.source)
+                let (ok, personal, detail) = format_weibo_status(&resolved, visitor_path);
+                (ok, personal, detail, resolved.source)
             }
-            Err(err) => (false, err.to_string(), CredentialSource::Unset),
+            Err(err) => (false, false, err.to_string(), CredentialSource::Unset),
         };
 
         let (gp_auth_ok, gp_auth_detail, gp_auth_source) = match gp_res {
@@ -115,6 +116,7 @@ impl AuthProbe {
 
         AuthStatusDto {
             weibo_ok,
+            weibo_personal,
             weibo_detail,
             weibo_source,
             weibo_keyring_configured,
@@ -171,27 +173,40 @@ fn probe_single_credential(
     }
 }
 
-fn format_weibo_status(weibo_raw: &str, visitor_path: &Path) -> (bool, String) {
-    match parse_weibo_cookie_str(weibo_raw) {
-        Ok(Some(pairs)) => {
-            let names: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
-            (true, format!("Personal session ({})", names.join(", ")))
+fn format_weibo_status(resolved: &ResolvedCredential, visitor_path: &Path) -> (bool, bool, String) {
+    match personal_cookies(resolved) {
+        Ok(cookies) if !cookies.is_empty() => {
+            let names: Vec<&str> = cookies
+                .iter()
+                .map(|c| c.name.as_str())
+                .filter(|name| ESSENTIAL_WEIBO_COOKIE_NAMES.contains(name))
+                .collect();
+            (
+                true,
+                true,
+                format!(
+                    "Personal session ({}). Local checks only. Expiry has been reported after about 7 days. If prompted to log in, copy a fresh cookie from your browser.",
+                    names.join(", ")
+                ),
+            )
         }
-        Ok(None) => {
+        Ok(_) => {
             if load_visitor_cache(visitor_path).is_some() {
                 (
                     true,
+                    false,
                     "Visitor mode active (cached SUB/SUBP — optional personal cookie)".to_owned(),
                 )
             } else {
                 (
                     true,
+                    false,
                     "Visitor mode ready (auto-minted on demand — optional personal cookie)"
                         .to_owned(),
                 )
             }
         }
-        Err(err) => (false, err.to_string()),
+        Err(err) => (false, false, err.to_string()),
     }
 }
 
@@ -200,6 +215,20 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    fn personal_cookie_status_warns_without_showing_secrets() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let credential = ResolvedCredential {
+            source: CredentialSource::ProcessEnv,
+            value: Some("SUB=synthetic; unrelated=tracking".to_owned()),
+        };
+        let (ok, personal, detail) = format_weibo_status(&credential, dir.path());
+        assert!(ok && personal);
+        assert!(detail.contains("copy a fresh cookie"));
+        assert!(!detail.contains("synthetic"));
+        assert!(!detail.contains("unrelated"));
+    }
 
     #[derive(Debug)]
     struct CorruptedReadCountingStore {

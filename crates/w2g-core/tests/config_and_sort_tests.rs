@@ -229,7 +229,14 @@ fn test_settings_credentials_precedence_with_keyring_store() {
         load_settings_with_albums_and_store(&args, dir.path(), &[], Some(&HashMap::new()), &store)
             .unwrap();
     assert_eq!(loaded.gp_auth_data, "gp_tok");
-    assert_eq!(loaded.weibo_cookie, "SUB=_2A25sub_tok");
+    assert_eq!(
+        loaded.weibo_cookie.value.as_deref(),
+        Some("SUB=_2A25sub_tok")
+    );
+    assert_eq!(
+        loaded.weibo_cookie.source,
+        w2g_core::credentials::CredentialSource::Keyring
+    );
 
     // Process env overrides keyring, including an explicit empty string.
     let env_override = HashMap::from([
@@ -239,7 +246,14 @@ fn test_settings_credentials_precedence_with_keyring_store() {
     let overridden =
         load_settings_with_albums_and_store(&args, dir.path(), &[], Some(&env_override), &store)
             .unwrap();
-    assert_eq!(overridden.weibo_cookie, "SUB=override_sub");
+    assert_eq!(
+        overridden.weibo_cookie.value.as_deref(),
+        Some("SUB=override_sub")
+    );
+    assert_eq!(
+        overridden.weibo_cookie.source,
+        w2g_core::credentials::CredentialSource::ProcessEnv
+    );
     assert_eq!(overridden.gp_auth_data, "");
 }
 

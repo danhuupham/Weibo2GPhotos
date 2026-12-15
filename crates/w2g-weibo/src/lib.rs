@@ -15,6 +15,7 @@ pub mod friendship;
 mod live_clip_gate;
 pub mod models;
 pub mod parser;
+mod personal_session;
 pub mod session;
 pub mod shard_selector;
 pub mod user_parser;

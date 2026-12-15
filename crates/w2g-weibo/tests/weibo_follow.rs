@@ -308,7 +308,7 @@ fn follow_uid_handles_pre_follow_snapshot_and_error_responses() {
         MockResponse::json(json!({"ok": -100, "url": "https://weibo.com/login.php"})),
     ]);
     let client = WeiboClient::builder()
-        .load_cookies(false)
+        .weibo_cookie("SUB=synthetic")
         .base_urls(server.base_url(), server.base_url())
         .build()
         .expect("client");
@@ -325,6 +325,12 @@ fn follow_uid_handles_pre_follow_snapshot_and_error_responses() {
     let err_login = client.follow_uid("1000000001", "tok").unwrap_err();
     assert!(matches!(err_login, WeiboError::LoginRequired { .. }));
     assert!(err_login.is_login_required());
+    assert!(
+        err_login
+            .to_string()
+            .contains("WEIBO_COOKIE may have expired")
+    );
+    assert_eq!(server.requests().len(), 4);
 }
 
 #[test]
@@ -432,6 +438,23 @@ fn fetch_csrf_token_propagates_login_required_instead_of_csrf_missing() {
             .error
             .contains("Could not fetch desktop CSRF token")
     );
+}
+
+#[test]
+fn login_challenge_during_home_warmup_reports_expiry() {
+    let server = MockHttpServer::from_queue(vec![
+        MockResponse::json(json!({"ok": 1, "data": {}})),
+        MockResponse::status(401, "Unauthorized"),
+    ]);
+    let client = WeiboClient::builder()
+        .weibo_cookie("SUB=synthetic")
+        .base_urls(server.base_url(), server.base_url())
+        .build()
+        .unwrap();
+    let error = client.fetch_csrf_token().unwrap_err();
+    assert!(error.is_login_required());
+    assert!(error.to_string().contains("copy a fresh cookie"));
+    assert_eq!(server.requests().len(), 2);
 }
 
 #[test]

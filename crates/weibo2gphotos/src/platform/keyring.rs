@@ -6,6 +6,8 @@
 //! Service backend in [`OsKeyringStore::new_native`].
 
 use std::fmt;
+use std::fs::File;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use keyring_core::{CredentialStore as KeyringCoreStore, Entry, Error as KeyringError};
@@ -18,6 +20,7 @@ use w2g_core::lock_mutex;
 /// Thread-serialized [`CredentialStore`] backed by a `keyring-core` store.
 pub struct OsKeyringStore {
     store: Arc<KeyringCoreStore>,
+    write_lock: Option<PathBuf>,
     io_lock: Mutex<()>,
     backend_label: &'static str,
 }
@@ -64,7 +67,11 @@ impl OsKeyringStore {
     /// Construct an adapter backed by the host OS native credential manager.
     pub fn new_native() -> Result<Self, CredentialError> {
         let (store, backend_label) = build_native_store()?;
-        Ok(Self::from_store(store, backend_label))
+        let mut adapter = Self::from_store(store, backend_label);
+        // The same Windows user may run Studio and the CLI with different app homes.
+        let root = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+        adapter.write_lock = Some(root.join(".weibo2gphotos-keyring.lock"));
+        Ok(adapter)
     }
 
     /// Wrap any `keyring-core` store (used with `keyring_core::mock::Store` in offline tests).
@@ -72,6 +79,7 @@ impl OsKeyringStore {
     pub fn from_store(store: Arc<KeyringCoreStore>, backend_label: &'static str) -> Self {
         Self {
             store,
+            write_lock: None,
             io_lock: Mutex::new(()),
             backend_label,
         }
@@ -88,6 +96,23 @@ impl OsKeyringStore {
 }
 
 impl CredentialStore for OsKeyringStore {
+    fn lock_writes(&self) -> Result<Option<File>, CredentialError> {
+        let Some(path) = &self.write_lock else {
+            return Ok(None);
+        };
+        let lock_error = |err: std::io::Error| {
+            CredentialError::StoreUnavailable(format!("Could not lock keyring updates: {err}"))
+        };
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .map_err(lock_error)?;
+        file.lock().map_err(lock_error)?;
+        Ok(Some(file))
+    }
+
     fn get(&self, key: CredentialKey) -> Result<Option<String>, CredentialError> {
         let _guard = lock_mutex(&self.io_lock);
         let entry = self.entry_for(key)?;
@@ -180,6 +205,24 @@ pub fn install_os_keyring_store() {
 mod tests {
     use super::*;
     use w2g_core::credentials::MAX_KEYRING_SECRET_BYTES;
+
+    #[test]
+    fn separate_keyring_handles_serialize_writes_without_storing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keyring.lock");
+        let mut adapter =
+            OsKeyringStore::from_store(keyring_core::mock::Store::new().unwrap(), "Mock");
+        adapter.write_lock = Some(path.clone());
+        let guard = adapter.lock_writes().unwrap();
+        let other = File::options().write(true).open(path).unwrap();
+        assert!(matches!(
+            other.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(guard);
+        other.try_lock().unwrap();
+        assert_eq!(other.metadata().unwrap().len(), 0);
+    }
 
     #[test]
     fn os_keyring_adapter_roundtrips_utf8_secrets_against_keyring_core_mock_store() {

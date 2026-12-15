@@ -41,6 +41,27 @@ Both modes recognize HTTP 401/403, `ok: -100` and `Sina Visitor System` HTML.
 Personal mode also treats login redirects as `WeiboError::LoginRequired`.
 Callers check this error with `WeiboError::is_login_required`.
 
+#### Personal cookie updates
+
+[Issue #10](https://github.com/danhuupham/Weibo2GPhotos/issues/10) reports that a personal
+`WEIBO_COOKIE` stopped working after about 7 days. A fixed lifetime is unconfirmed.
+Studio and `auth status` show **Unverified** for a personal cookie that passes
+local checks. If Weibo challenges the session, the client reports possible expiry
+and directs the user to [replace the cookie](../user-guide.md#weibo-asks-me-to-sign-in-again).
+
+For keyring sessions, [personal cookie handling](../../crates/w2g-weibo/src/personal_session.rs)
+saves persistent, root-path updates to essential cookies from successful
+`https://weibo.com` JSON responses (`ok: 1`). It preserves the server's domain and
+expiry in the same keyring entry and checks that the stored entry still matches
+the one loaded by this client before writing. A failed save leaves the current
+session running. Session-only updates stay in memory. Environment overrides
+never write back to the keyring.
+
+Studio and the CLI serialize keyring writes using an empty lock file in
+`%LOCALAPPDATA%` so an old session cannot overwrite a manual change.
+The app makes no extra requests to keep a session alive. A known expired `SUB`
+stops new requests. Weibo may also reject a session earlier.
+
 #### Visitor cache and refresh
 
 - Load `{app_home}/.weibo_visitor_cache.json` or mint `SUB` and `SUBP` at `visitor.passport.weibo.cn/visitor/genvisitor2`, falling back to `passport.weibo.com/visitor/genvisitor2`.

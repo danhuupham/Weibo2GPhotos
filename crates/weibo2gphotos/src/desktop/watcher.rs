@@ -17,7 +17,10 @@ use w2g_core::config_profiles::{
     AlbumEntry, DEFAULT_WATCH_INTERVAL_MINUTES, MAX_WATCH_INTERVAL_MINUTES,
     MIN_WATCH_INTERVAL_MINUTES,
 };
-use w2g_core::credentials::{CredentialStore, credential_generation};
+use w2g_core::credentials::{
+    CredentialKey, CredentialStore, ResolvedCredential, credential_generation,
+    resolve_credential_with,
+};
 use w2g_core::logging::{LogFieldValue, log_debug, log_info, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_core::{lock_mutex, wait_condvar_timeout};
@@ -156,6 +159,7 @@ impl Default for WatcherControl {
 #[derive(Default)]
 struct WatcherSession {
     cred_gen: Option<u64>,
+    credential: ResolvedCredential,
     feed_group_id: String,
     client: Option<WeiboClient>,
     resolved_group_id: Option<String>,
@@ -193,24 +197,46 @@ impl WatcherSession {
         self.resolved_group_id = None;
     }
 
+    fn remember_rotation(&mut self) {
+        if let Some(saved) = self
+            .client
+            .as_ref()
+            .and_then(WeiboClient::saved_weibo_credential)
+        {
+            self.credential = saved;
+        }
+    }
+
     fn ensure_client(
         &mut self,
         app_home: &Path,
         credentials: Arc<dyn CredentialStore>,
         stop_event: StopEvent,
-    ) -> Result<&WeiboClient, SyncError> {
+    ) -> Result<(), SyncError> {
+        // A different client can rotate the keyring entry without restarting the watch timer.
+        let current =
+            resolve_credential_with(CredentialKey::WeiboCookie, None, credentials.as_ref())
+                .map_err(|err| SyncError::Other(err.to_string()))?;
+        self.remember_rotation();
+        if current != self.credential {
+            self.reset_client();
+            self.auth_expired = false;
+            self.credential = current;
+        }
+        if self.auth_expired || self.credential.value.is_none() {
+            return Ok(());
+        }
         if self.client.is_none() {
             let client = WeiboClient::builder()
                 .app_home(app_home)
                 .credential_store(credentials)
+                .resolved_weibo_cookie(self.credential.clone())
                 .stop_event(stop_event)
                 .build()
                 .map_err(SyncError::from_weibo)?;
             self.client = Some(client);
         }
-        self.client
-            .as_ref()
-            .ok_or_else(|| SyncError::Other("Watcher Weibo client missing".to_owned()))
+        Ok(())
     }
 }
 
@@ -590,6 +616,49 @@ impl LiveWatchLoop {
         Ok((albums, watermark))
     }
 
+    fn prepare_watch_client(
+        &self,
+        deps: &WatcherDeps<'_>,
+        session: &mut WatcherSession,
+        interval_minutes: u32,
+    ) -> Result<(), Duration> {
+        match session.ensure_client(
+            deps.app_home,
+            deps.auth.credential_store(),
+            self.stop_event.clone(),
+        ) {
+            Ok(()) if session.auth_expired => {
+                self.update_status(deps.notify_ui, |st| {
+                    st.state = LiveWatchState::AuthExpired;
+                });
+                Err(DISABLED_IDLE_SLICE)
+            }
+            Ok(())
+                if !session
+                    .client
+                    .as_ref()
+                    .is_some_and(WeiboClient::has_personal_cookie) =>
+            {
+                session.reset_client();
+                self.update_status(deps.notify_ui, |st| {
+                    st.state = LiveWatchState::NeedsCookie;
+                    st.last_error =
+                        Some("Personal WEIBO_COOKIE required (Settings -> Connections)".to_owned());
+                });
+                Err(compute_next_watch_delay(
+                    interval_minutes,
+                    0,
+                    random_watch_jitter(),
+                ))
+            }
+            Ok(()) => Ok(()),
+            Err(SyncError::LoginRequired(msg)) => Err(self.handle_auth_expired(deps, session, msg)),
+            Err(err) => {
+                Err(self.record_backoff(deps, session, interval_minutes, None, err.to_string()))
+            }
+        }
+    }
+
     fn execute_watch_cycle(
         &self,
         deps: &WatcherDeps<'_>,
@@ -598,30 +667,8 @@ impl LiveWatchLoop {
         wall_page_delay: f64,
         interval_minutes: u32,
     ) -> Duration {
-        if session.auth_expired {
-            self.update_status(deps.notify_ui, |st| {
-                st.state = LiveWatchState::AuthExpired;
-            });
-            return DISABLED_IDLE_SLICE;
-        }
-        match session.ensure_client(
-            deps.app_home,
-            deps.auth.credential_store(),
-            self.stop_event.clone(),
-        ) {
-            Ok(client) if !client.has_personal_cookie() => {
-                session.reset_client();
-                self.update_status(deps.notify_ui, |st| {
-                    st.state = LiveWatchState::NeedsCookie;
-                    st.last_error =
-                        Some("Personal WEIBO_COOKIE required (Settings -> Connections)".to_owned());
-                });
-                return compute_next_watch_delay(interval_minutes, 0, random_watch_jitter());
-            }
-            Ok(_) => {}
-            Err(err) => {
-                return self.record_backoff(deps, session, interval_minutes, None, err.to_string());
-            }
+        if let Err(delay) = self.prepare_watch_client(deps, session, interval_minutes) {
+            return delay;
         }
         if !deps.db_path.is_file() {
             self.update_status(deps.notify_ui, |st| {
@@ -734,6 +781,8 @@ impl LiveWatchLoop {
         msg: String,
     ) -> Duration {
         session.auth_expired = true;
+        // A successful request earlier in the same poll may have rotated this very session.
+        session.remember_rotation();
         session.reset_client();
         deps.auth.invalidate();
         log_warn(
@@ -1408,10 +1457,7 @@ mod tests {
 
         // 2) External CLI writes cookie directly into store (without bumping credential_generation).
         creds
-            .set(
-                w2g_core::credentials::CredentialKey::WeiboCookie,
-                "SUB=_2A25external",
-            )
+            .set(CredentialKey::WeiboCookie, "SUB=_2A25external")
             .unwrap();
         watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
         assert_eq!(watcher.snapshot().state, LiveWatchState::WaitingForLibrary);
@@ -1422,9 +1468,45 @@ mod tests {
                 .is_some_and(WeiboClient::has_personal_cookie)
         );
 
-        // 3) Auth expiry clears cached client so a subsequent forced check reloads from keyring.
+        // 3) Another client writes an updated keyring entry without waking the watcher.
+        creds
+            .set(CredentialKey::WeiboCookie, "SUB=replacement")
+            .unwrap();
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        assert_eq!(
+            session
+                .client
+                .as_ref()
+                .unwrap()
+                .saved_weibo_credential()
+                .as_ref(),
+            Some(&session.credential)
+        );
+        assert_eq!(session.credential.value.as_deref(), Some("SUB=replacement"));
+
+        // 4) Even if the pre-poll snapshot is stale, the rejected session stays paused.
+        session.credential.value = Some("SUB=before_rotation".to_owned());
         watcher.handle_auth_expired(&deps, &mut session, "expired".to_owned());
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
         assert_eq!(watcher.snapshot().state, LiveWatchState::AuthExpired);
         assert!(session.client.is_none());
+        creds
+            .set(
+                CredentialKey::WeiboCookie,
+                r#"[{"name":"SUB","value":"old","domain":"weibo.com","expires":1}]"#,
+            )
+            .unwrap();
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        assert_eq!(watcher.snapshot().state, LiveWatchState::AuthExpired);
+        assert!(
+            watcher
+                .snapshot()
+                .last_error
+                .unwrap()
+                .contains("copy a fresh cookie")
+        );
+        creds.set(CredentialKey::WeiboCookie, "SUB=fresh").unwrap();
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        assert_eq!(watcher.snapshot().state, LiveWatchState::WaitingForLibrary);
     }
 }

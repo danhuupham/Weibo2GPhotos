@@ -13,7 +13,9 @@ use reqwest::blocking::{Client, Response};
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, REFERER, RETRY_AFTER, USER_AGENT};
 use serde::Serialize;
 use serde_json::Value;
-use w2g_core::credentials::{CredentialStore, default_credential_store};
+use w2g_core::credentials::{
+    CredentialSource, CredentialStore, ResolvedCredential, default_credential_store,
+};
 use w2g_core::logging::{LogFieldValue, log_debug, log_warn};
 use w2g_core::models::normalize_cursor_str;
 use w2g_core::pacing::{MAX_RETRY_AFTER_SECONDS, parse_retry_after};
@@ -22,11 +24,12 @@ use w2g_core::sina_cdn::DESKTOP_USER_AGENT;
 
 use crate::models::{ImageWallPage, Post, User, WeiboError, first_json_str};
 use crate::parser::{parse_image_wall_response, parse_post};
+use crate::personal_session::{EXPIRED_HINT, KeyringSession};
 use crate::session::{
     DEFAULT_VISITOR_GEN_URLS, VISITOR_CACHE_TTL_SECS, VISITOR_REFERER, VisitorCookieCache,
     WeiboCookieJar, WeiboSessionMode, apply_cookie_pairs_to_jar, current_epoch_seconds,
-    load_visitor_cache, parse_visitor_jsonp, parse_weibo_cookie_str, resolve_visitor_cache_path,
-    resolve_weibo_cookie_with_store, save_visitor_cache, target_cookie_domains,
+    load_visitor_cache, parse_visitor_jsonp, personal_cookies, resolve_visitor_cache_path,
+    resolve_weibo_credential, save_visitor_cache, target_cookie_domains,
 };
 use crate::user_parser::{parse_user, parse_user_search, parse_user_search_html};
 
@@ -212,7 +215,7 @@ fn degrade_visitor_login_error(err: &WeiboError) -> WeiboError {
 #[derive(Debug, Clone)]
 pub struct WeiboClientBuilder {
     app_home: Option<PathBuf>,
-    weibo_cookie: Option<String>,
+    weibo_cookie: Option<ResolvedCredential>,
     credential_store: Option<Arc<dyn CredentialStore>>,
     load_cookies: bool,
     require_personal_cookie: bool,
@@ -261,8 +264,17 @@ impl WeiboClientBuilder {
 
     /// Provide an explicit `WEIBO_COOKIE` value (empty string selects automatic Visitor mode).
     #[must_use]
-    pub fn weibo_cookie(mut self, raw_cookie: impl Into<String>) -> Self {
-        self.weibo_cookie = Some(raw_cookie.into());
+    pub fn weibo_cookie(self, raw_cookie: impl Into<String>) -> Self {
+        self.resolved_weibo_cookie(ResolvedCredential {
+            value: Some(raw_cookie.into()),
+            source: CredentialSource::ProcessEnv,
+        })
+    }
+
+    /// Use the credential and its source from the current sync settings.
+    #[must_use]
+    pub fn resolved_weibo_cookie(mut self, resolved: ResolvedCredential) -> Self {
+        self.weibo_cookie = Some(resolved);
         self
     }
 
@@ -375,25 +387,34 @@ impl WeiboClientBuilder {
                 ))
             })?;
 
+        let mut keyring_session = None;
         let session_mode = if self.load_cookies {
-            let raw_cookie = if let Some(ref raw) = self.weibo_cookie {
-                Some(raw.clone())
-            } else {
-                let store = self
-                    .credential_store
-                    .unwrap_or_else(default_credential_store);
-                resolve_weibo_cookie_with_store(store.as_ref())?
+            let store = self
+                .credential_store
+                .unwrap_or_else(default_credential_store);
+            let resolved = match self.weibo_cookie {
+                Some(credential) => credential,
+                None => resolve_weibo_credential(store.as_ref())?,
             };
-            let parsed_pairs = match raw_cookie {
-                Some(ref s) => parse_weibo_cookie_str(s)?,
-                None => None,
-            };
-            if let Some(pairs) = parsed_pairs {
-                let domains = target_cookie_domains(&self.weibo_base_url, &self.search_base_url);
-                apply_cookie_pairs_to_jar(&cookie_jar, &pairs, &domains, None);
-                WeiboSessionMode::PersonalCookie
-            } else {
+            let cookies = personal_cookies(&resolved)?;
+            if cookies.is_empty() {
                 WeiboSessionMode::Visitor
+            } else {
+                if resolved.source == CredentialSource::Keyring {
+                    for cookie in cookies {
+                        cookie_jar.set_cookie(cookie);
+                    }
+                    keyring_session = Some(KeyringSession::new(store, resolved));
+                } else {
+                    let domains =
+                        target_cookie_domains(&self.weibo_base_url, &self.search_base_url);
+                    let pairs = cookies
+                        .into_iter()
+                        .map(|c| (c.name, c.value))
+                        .collect::<Vec<_>>();
+                    apply_cookie_pairs_to_jar(&cookie_jar, &pairs, &domains, None);
+                }
+                WeiboSessionMode::PersonalCookie
             }
         } else {
             WeiboSessionMode::Disabled
@@ -409,6 +430,7 @@ impl WeiboClientBuilder {
             app_home,
             visitor_cache_path,
             session_mode,
+            keyring_session,
             request_timeout: self.request_timeout,
             visitor_remint_cooldown: self.visitor_remint_cooldown,
             throttle_gate: ApiThrottleGate::new(
@@ -438,6 +460,7 @@ pub struct WeiboClient {
     app_home: PathBuf,
     visitor_cache_path: PathBuf,
     session_mode: WeiboSessionMode,
+    keyring_session: Option<KeyringSession>,
     request_timeout: Duration,
     visitor_remint_cooldown: Duration,
     throttle_gate: ApiThrottleGate,
@@ -488,6 +511,14 @@ impl WeiboClient {
     #[must_use]
     pub const fn has_personal_cookie(&self) -> bool {
         matches!(self.session_mode, WeiboSessionMode::PersonalCookie)
+    }
+
+    /// Last keyring entry loaded or successfully rotated by this client.
+    #[must_use]
+    pub fn saved_weibo_credential(&self) -> Option<ResolvedCredential> {
+        self.keyring_session
+            .as_ref()
+            .map(KeyringSession::saved_credential)
     }
 
     /// Return the configured per-request HTTP timeout.
@@ -547,7 +578,7 @@ impl WeiboClient {
                 ])
                 .send();
 
-            let resp = match send_res {
+            let mut resp = match send_res {
                 Ok(r) => r,
                 Err(e) => {
                     last_err = Some(WeiboError::transport(
@@ -568,7 +599,7 @@ impl WeiboClient {
                 continue;
             }
 
-            let body = match read_capped_text(resp, &format!("genvisitor2 ({url})")) {
+            let body = match read_capped_text(&mut resp, &format!("genvisitor2 ({url})")) {
                 Ok(text) => text,
                 Err(e) => {
                     last_err = Some(e);
@@ -624,12 +655,22 @@ impl WeiboClient {
         }))
     }
 
+    fn with_cookie_hint(&self, mut err: WeiboError) -> WeiboError {
+        if self.has_personal_cookie()
+            && let WeiboError::LoginRequired { message } = &mut err
+        {
+            message.push_str(". ");
+            message.push_str(EXPIRED_HINT);
+        }
+        err
+    }
+
     fn execute_visitor_request<T>(
         &self,
         mut op: impl FnMut() -> Result<T, WeiboError>,
     ) -> Result<T, WeiboError> {
         if self.session_mode != WeiboSessionMode::Visitor {
-            return op();
+            return op().map_err(|err| self.with_cookie_hint(err));
         }
 
         let gen_before = w2g_core::lock_mutex(&self.visitor_state).generation;
@@ -686,21 +727,36 @@ impl WeiboClient {
         endpoint: &str,
     ) -> Result<Value, WeiboError> {
         self.execute_visitor_request(|| {
-            let (_final_url, body) =
+            let resp =
                 self.send_get_with_headers(url, query, referer, None, extra_headers, endpoint)?;
-            decode_json_body(&body, endpoint)
+            self.json_response(resp, endpoint)
         })
     }
 
-    fn send_get(
-        &self,
-        url: &str,
-        query: &[(&str, &str)],
-        referer: Option<&str>,
-        accept: Option<HeaderValue>,
-        endpoint: &str,
-    ) -> Result<(String, String), WeiboError> {
-        self.send_get_with_headers(url, query, referer, accept, None, endpoint)
+    fn json_response(&self, mut resp: Response, endpoint: &str) -> Result<Value, WeiboError> {
+        let body = handle_response(&mut resp, endpoint)?;
+        let payload = decode_json_body(&body, endpoint)?;
+        if let Some(session) = &self.keyring_session {
+            session.record(&self.cookie_jar, resp.url(), resp.headers(), &payload);
+        }
+        Ok(payload)
+    }
+
+    fn wait_for_request(&self) -> Result<(), WeiboError> {
+        self.throttle_gate
+            .wait_if_throttled(self.stop_event.as_ref())?;
+        if self.keyring_session.is_some()
+            && self
+                .cookie_jar
+                .store_guard()
+                .get("weibo.com", "/", "SUB")
+                .is_none_or(|c| c.value().is_empty())
+        {
+            return Err(WeiboError::login_required(
+                "Weibo session cookie expired or was removed",
+            ));
+        }
+        Ok(())
     }
 
     fn observe_response_throttle(&self, resp: &Response, endpoint: &str) {
@@ -738,9 +794,8 @@ impl WeiboClient {
         accept: Option<HeaderValue>,
         extra_headers: Option<&HeaderMap>,
         endpoint: &str,
-    ) -> Result<(String, String), WeiboError> {
-        self.throttle_gate
-            .wait_if_throttled(self.stop_event.as_ref())?;
+    ) -> Result<Response, WeiboError> {
+        self.wait_for_request()?;
         let mut req = self.http.get(url).query(query);
         if let Some(ref_str) = referer
             && let Ok(val) = HeaderValue::from_str(ref_str)
@@ -759,18 +814,12 @@ impl WeiboClient {
         })?;
 
         self.observe_response_throttle(&resp, endpoint);
-        handle_response(resp, endpoint)
+        Ok(resp)
     }
 
     pub(crate) fn warmup_desktop_home(&self) -> Result<(), WeiboError> {
         let home_url = format!("{}/", self.weibo_base_url);
-        let _ = self.send_get(
-            &home_url,
-            &[],
-            None,
-            Some(HTML_ACCEPT_VALUE),
-            "desktop home warmup",
-        )?;
+        self.get_html(&home_url, &[], "desktop home warmup")?;
         Ok(())
     }
 
@@ -781,8 +830,8 @@ impl WeiboClient {
         headers: HeaderMap,
         endpoint: &str,
     ) -> Result<Value, WeiboError> {
-        self.throttle_gate
-            .wait_if_throttled(self.stop_event.as_ref())?;
+        self.wait_for_request()
+            .map_err(|err| self.with_cookie_hint(err))?;
         let resp = self
             .http
             .post(url)
@@ -794,8 +843,8 @@ impl WeiboClient {
                 WeiboError::transport(msg, e)
             })?;
         self.observe_response_throttle(&resp, endpoint);
-        let (_final_url, body) = handle_response(resp, endpoint)?;
-        decode_json_body(&body, endpoint)
+        self.json_response(resp, endpoint)
+            .map_err(|err| self.with_cookie_hint(err))
     }
 
     fn get_html(
@@ -805,8 +854,16 @@ impl WeiboClient {
         endpoint: &str,
     ) -> Result<String, WeiboError> {
         self.execute_visitor_request(|| {
-            let (final_url, body) =
-                self.send_get(url, query, None, Some(HTML_ACCEPT_VALUE), endpoint)?;
+            let mut resp = self.send_get_with_headers(
+                url,
+                query,
+                None,
+                Some(HTML_ACCEPT_VALUE),
+                None,
+                endpoint,
+            )?;
+            let body = handle_response(&mut resp, endpoint)?;
+            let final_url = resp.url().as_str();
             if LOGIN_REDIRECT_MARKERS.iter().any(|m| final_url.contains(m))
                 || VISITOR_HTML_MARKERS.iter().any(|m| body.contains(m))
             {
@@ -1012,7 +1069,7 @@ impl WeiboClient {
 }
 
 /// Read a response body with a hard size cap instead of unbounded `text()`.
-fn read_capped_text(mut resp: Response, endpoint: &str) -> Result<String, WeiboError> {
+fn read_capped_text(resp: &mut Response, endpoint: &str) -> Result<String, WeiboError> {
     let mut buf = Vec::new();
     resp.by_ref()
         .take((MAX_WEIBO_TEXT_BYTES as u64) + 1)
@@ -1028,9 +1085,8 @@ fn read_capped_text(mut resp: Response, endpoint: &str) -> Result<String, WeiboE
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn handle_response(resp: Response, endpoint: &str) -> Result<(String, String), WeiboError> {
+fn handle_response(resp: &mut Response, endpoint: &str) -> Result<String, WeiboError> {
     let status = resp.status();
-    let final_url = resp.url().to_string();
     let retry_after = extract_retry_after_from_headers(resp.headers());
 
     if status.as_u16() == 401 || status.as_u16() == 403 {
@@ -1055,8 +1111,7 @@ fn handle_response(resp: Response, endpoint: &str) -> Result<(String, String), W
         ));
     }
 
-    let body = read_capped_text(resp, endpoint)?;
-    Ok((final_url, body))
+    read_capped_text(resp, endpoint)
 }
 
 fn decode_json_body(body: &str, endpoint: &str) -> Result<Value, WeiboError> {

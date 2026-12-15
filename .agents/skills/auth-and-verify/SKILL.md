@@ -68,12 +68,19 @@ Saving via Studio or `auth set` retains only the 11 [`REQUIRED_AUTH_KEYS`](../..
 - **Default Visitor mode (`WEIBO_COOKIE` unset):** `WeiboClient` automatically mints `SUB` and `SUBP` Visitor cookies via `genvisitor2` and caches them in `.weibo_visitor_cache.json` (`365`-day TTL, refreshed automatically on expiry). No browser login is required for `sync`, `find-uid`, or Desktop Studio (except live feed watch, below).
 - **Optional personal cookie (`WEIBO_COOKIE` in OS keyring or env):** Required for `weibo-follow` and live feed watch (or optional logged-in crawling). Paste either a bare `SUB` cookie value (`_2A25...`) or a full `Cookie` header copied from browser DevTools on `https://weibo.com`. Saving via Studio or `auth set` normalizes and retains only the essential auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`), stripping tracking cookies so the entry stays compact within Windows Credential Manager's 2,560-byte blob limit. `XSRF-TOKEN` is warmed up automatically when `weibo-follow --follow` runs.
 
+Personal `WEIBO_COOKIE` expiry after about 7 days has been reported, but a fixed
+lifetime is unconfirmed. [Automatic keyring updates](../../../docs/design/operations.md#personal-cookie-updates)
+depend on Weibo issuing persistent cookies. If login is required, ask the user
+to [replace the cookie locally](../../../docs/user-guide.md#weibo-asks-me-to-sign-in-again).
+Never request or print cookie values in chat.
+
 ## Check local configuration
 
 Open **Settings** → **Connections** in Desktop Studio or run `weibo2gphotos auth status --json`. These [local checks](../../../crates/weibo2gphotos/src/desktop/auth_probe.rs) do not contact either service or confirm that credentials are still valid.
 
 - **Google Photos** shows **Configured** when every required field has a nonempty value.
-- **Weibo** shows **Ready** for both Visitor mode and a correctly formatted personal cookie. Read the detail below the badge to see which [session mode](../../../docs/design/operations.md#session-modes) and source (`Keyring` vs `Env`) are active. **Invalid Cookie** means the local parser rejected the value.
+- **Weibo** shows **Ready** for Visitor mode and **Unverified** for a personal cookie that passes local checks. **Invalid Cookie** includes a malformed value or a known expired login.
+- **Source** shows `Keyring` or `Env`. Only keyring sessions can save updates across runs.
 
 ## Verify credentials
 

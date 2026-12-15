@@ -154,7 +154,9 @@ impl WeiboClient {
         if let Some(token) = self.desktop_xsrf_token() {
             return Ok(Some(token));
         }
-        let _ = self.warmup_desktop_home();
+        if let Err(err @ WeiboError::LoginRequired { .. }) = self.warmup_desktop_home() {
+            return Err(err);
+        }
         Ok(self.desktop_xsrf_token())
     }
 

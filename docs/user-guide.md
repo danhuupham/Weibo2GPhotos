@@ -12,10 +12,24 @@ even when they're empty.
 - **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). When you paste a full browser `Cookie` header in **Settings** → **Connections**, Studio keeps only the essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
 - **Google Photos** — For uploads, paste `GP_AUTH_DATA` in **Settings** → **Connections** using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
 
-Studio [checks the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
-A session can expire while these labels still say **Ready** or **Configured**.
+Studio and `weibo2gphotos auth status` [check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
+Weibo shows **Ready** for Visitor mode. **Unverified** means the personal cookie
+passed local checks. Only Weibo can confirm the session is still active.
 
 ## Troubleshooting
+
+### Weibo asks me to sign in again
+
+A personal `WEIBO_COOKIE` has been reported to expire after about 7 days.
+There is no confirmed fixed lifetime. When Weibo sends a persistent update during
+a successful request, the app can [save it in the keyring](design/operations.md#personal-cookie-updates).
+Weibo can still require a new login.
+
+1. Sign in to Weibo in your browser and copy a fresh cookie.
+2. In **Settings** → **Connections**, paste it and select **Save Cookie**. The CLI also accepts it on standard input with `weibo2gphotos auth set weibo-cookie`.
+3. If the source is **Env**, update or remove the environment override and restart the app. The override takes precedence over the keyring.
+
+Retry the interrupted operation. For public posts you can also clear the personal cookie to use Visitor mode.
 
 ### I can't find an account
 

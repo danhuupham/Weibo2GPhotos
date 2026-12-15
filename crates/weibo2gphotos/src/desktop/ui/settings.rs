@@ -3,8 +3,8 @@
 use std::fmt;
 
 use crate::desktop::types::{
-    AppStateDto, CredentialSource, CredentialsUpdateReq, LiveWatchState, LiveWatchStatusDto,
-    ScheduleDto,
+    AppStateDto, AuthStatusDto, CredentialSource, CredentialsUpdateReq, LiveWatchState,
+    LiveWatchStatusDto, ScheduleDto,
 };
 use egui::{
     CornerRadius, DragValue, FontId, Frame, Grid, Margin, RichText, ScrollArea, Stroke, TextEdit,
@@ -174,9 +174,7 @@ enum CredentialBoxAction {
 struct CredentialEditorBox<'a> {
     id_salt: &'a str,
     title: &'a str,
-    ok: bool,
-    ok_label: &'a str,
-    err_label: &'a str,
+    status: (&'a str, Tone),
     detail: &'a str,
     source: CredentialSource,
     env_var_name: &'a str,
@@ -207,15 +205,10 @@ fn render_credential_editor_box(
     subtle_frame(pal).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            paint_status_dot(ui, if cfg.ok { pal.ok } else { pal.danger }, 4.0);
+            paint_status_dot(ui, pal.tone_colors(cfg.status.1).0, 4.0);
             ui.label(RichText::new(cfg.title).strong().color(pal.ink));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                tone_badge(
-                    ui,
-                    pal,
-                    if cfg.ok { Tone::Ok } else { Tone::Danger },
-                    if cfg.ok { cfg.ok_label } else { cfg.err_label },
-                );
+                tone_badge(ui, pal, cfg.status.1, cfg.status.0);
                 if cfg.source != CredentialSource::Unset {
                     tone_badge(ui, pal, source_badge_tone(cfg.source), cfg.source.label());
                 }
@@ -290,15 +283,18 @@ fn render_weibo_credential_box(
     ui: &mut Ui,
     pal: &Palette,
     creds: &mut CredentialsFormState,
-    app_state: Option<&AppStateDto>,
+    auth: Option<&AuthStatusDto>,
 ) -> Option<CredentialsUpdateReq> {
-    let weibo_ok = app_state.is_some_and(|s| s.auth.weibo_ok);
-    let weibo_source = app_state.map_or(CredentialSource::Unset, |s| s.auth.weibo_source);
-    let weibo_keyring_configured = app_state.is_some_and(|s| s.auth.weibo_keyring_configured);
-    let weibo_detail = app_state
-        .map(|s| s.auth.weibo_detail.as_str())
-        .filter(|d| !d.is_empty())
-        .unwrap_or("Visitor mode ready (auto-minted on demand)");
+    let status = auth.map_or(("Checking", Tone::Neutral), |s| {
+        let tone = if !s.weibo_ok {
+            Tone::Danger
+        } else if s.weibo_personal {
+            Tone::Info
+        } else {
+            Tone::Ok
+        };
+        (s.weibo_label(), tone)
+    });
     let saving = creds.saving;
     match render_credential_editor_box(
         ui,
@@ -306,15 +302,13 @@ fn render_weibo_credential_box(
         &mut CredentialEditorBox {
             id_salt: "settings_weibo_cookie_input",
             title: "Weibo",
-            ok: weibo_ok,
-            ok_label: "Ready",
-            err_label: "Invalid Cookie",
-            detail: weibo_detail,
-            source: weibo_source,
+            status,
+            detail: auth.map_or("Checking local settings", |s| &s.weibo_detail),
+            source: auth.map_or(CredentialSource::Unset, |s| s.weibo_source),
             env_var_name: "WEIBO_COOKIE",
-            keyring_configured: weibo_keyring_configured,
+            keyring_configured: auth.is_some_and(|s| s.weibo_keyring_configured),
             hint: "Paste Cookie header or bare SUB token",
-            helper_note: "Optional (for Live Feed Watch & weibo-follow). Keeps only essential cookies: SUB, SUBP, XSRF-TOKEN, WBPSESS.",
+            helper_note: "Required for Live Feed Watch and weibo-follow. The keyring saves persistent updates from Weibo automatically.",
             save_label: if saving { "Saving..." } else { "Save Cookie" },
             clear_hover: "Remove WEIBO_COOKIE from OS keyring and return to Visitor mode",
             saving,
@@ -354,9 +348,11 @@ fn render_gp_credential_box(
         &mut CredentialEditorBox {
             id_salt: "settings_gp_auth_input",
             title: "Google Photos",
-            ok: gp_ok,
-            ok_label: "Configured",
-            err_label: "Missing",
+            status: if gp_ok {
+                ("Configured", Tone::Ok)
+            } else {
+                ("Missing", Tone::Danger)
+            },
             detail: gp_detail,
             source: gp_source,
             env_var_name: "GP_AUTH_DATA",
@@ -410,9 +406,12 @@ fn render_credentials_card(
             .max_height((ui.available_height() - 8.0).max(160.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if let Some(req) =
-                    render_weibo_credential_box(ui, pal, &mut state.credentials, app_state)
-                {
+                if let Some(req) = render_weibo_credential_box(
+                    ui,
+                    pal,
+                    &mut state.credentials,
+                    app_state.map(|s| &s.auth),
+                ) {
                     pending_req = Some(req);
                 }
 
@@ -707,4 +706,42 @@ fn render_schedule_rule_box(ui: &mut Ui, pal: &Palette, rule: ScheduleRuleBox<'_
                 ui.end_row();
             });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    #[test]
+    fn connections_reserves_ready_for_visitor_mode() {
+        let auth = AuthStatusDto {
+            weibo_ok: true,
+            weibo_personal: true,
+            weibo_source: CredentialSource::Keyring,
+            ..Default::default()
+        };
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::desktop::ui::fonts::install_windows_fonts)
+            .build_ui_state(
+                |ui, auth| {
+                    let pal = Palette::for_ui(ui);
+                    render_weibo_credential_box(
+                        ui,
+                        &pal,
+                        &mut CredentialsFormState::default(),
+                        Some(auth),
+                    );
+                },
+                auth,
+            );
+        harness.run();
+        assert!(harness.query_by_label("Unverified").is_some());
+        assert!(harness.query_by_label("Ready").is_none());
+        harness.state_mut().weibo_personal = false;
+        harness.run();
+        assert!(harness.query_by_label("Ready").is_some());
+    }
 }

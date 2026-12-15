@@ -143,6 +143,7 @@ fn assert_runtime_config_and_check_db(runtime: &DesktopRuntime) {
             .unwrap();
         assert!(saved.auth.weibo_ok, "auth={:?}", saved.auth);
         assert!(saved.auth.weibo_keyring_configured);
+        assert!(saved.auth.weibo_personal);
         assert!(
             saved
                 .auth
@@ -158,6 +159,7 @@ fn assert_runtime_config_and_check_db(runtime: &DesktopRuntime) {
             })
             .unwrap();
         assert!(cleared.auth.weibo_ok);
+        assert!(!cleared.auth.weibo_personal);
         assert!(!cleared.auth.weibo_keyring_configured);
     }
 

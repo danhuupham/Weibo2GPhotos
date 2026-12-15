@@ -112,6 +112,11 @@ pub enum CredentialError {
 
 /// Thread-safe backend storing and retrieving secrets in the host OS keyring (or test memory).
 pub trait CredentialStore: Send + Sync + fmt::Debug {
+    /// Hold the shared backend's interprocess lock across a read-modify-write.
+    fn lock_writes(&self) -> Result<Option<std::fs::File>, CredentialError> {
+        Ok(None)
+    }
+
     /// Read a stored secret, returning `Ok(None)` when no entry exists.
     fn get(&self, key: CredentialKey) -> Result<Option<String>, CredentialError>;
 
@@ -198,6 +203,7 @@ impl CredentialStore for MemoryCredentialStore {
 
 static DEFAULT_STORE: OnceLock<Arc<dyn CredentialStore>> = OnceLock::new();
 static CREDENTIAL_GENERATION: AtomicU64 = AtomicU64::new(1);
+static CREDENTIAL_WRITE: Mutex<()> = Mutex::new(());
 
 /// Register the process-wide OS keyring backend once at binary startup.
 ///
@@ -296,6 +302,8 @@ pub fn save_credential_to(
     key: CredentialKey,
     value: &str,
 ) -> Result<(), CredentialError> {
+    let _guard = lock_mutex(&CREDENTIAL_WRITE);
+    let _file = store.lock_writes()?;
     if value.is_empty() {
         store.delete(key)?;
     } else {
@@ -306,14 +314,30 @@ pub fn save_credential_to(
     Ok(())
 }
 
+/// Save a server rotation only while the original entry is still current.
+/// A rotation keeps the same session, so it must not restart the live watcher.
+pub fn rotate_credential_if_current(
+    store: &dyn CredentialStore,
+    key: CredentialKey,
+    expected: &str,
+    replacement: &str,
+) -> Result<bool, CredentialError> {
+    let _guard = lock_mutex(&CREDENTIAL_WRITE);
+    let _file = store.lock_writes()?;
+    if replacement.is_empty() || store.get(key)?.as_deref() != Some(expected) {
+        return Ok(false);
+    }
+    validate_secret_size(key, replacement)?;
+    store.set(key, replacement)?;
+    Ok(true)
+}
+
 /// Delete `key` from `store` and advance [`credential_generation`].
 pub fn delete_credential_from(
     store: &dyn CredentialStore,
     key: CredentialKey,
 ) -> Result<(), CredentialError> {
-    store.delete(key)?;
-    bump_credential_generation();
-    Ok(())
+    save_credential_to(store, key, "")
 }
 
 /// Return `true` when `store` currently holds a non-empty entry for `key`.
