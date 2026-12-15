@@ -1,0 +1,127 @@
+# User guide
+
+[First sync](../README.md#get-started) · [Settings](#check-your-settings) · [Troubleshooting](#troubleshooting) · [Album commands](#inspect-albums-and-photos) · [All docs](README.md)
+
+## Check your settings
+
+Start with the [local files](../README.md#configure) in the repository root.
+Keep credentials in your private `.env` file. Process environment variables
+[take precedence](../crates/w2g-core/src/paths.rs), even when they're empty.
+
+- **Weibo** — For public posts, leave `WEIBO_COOKIE` empty. In **Settings** → **Connections**, the detail under **Ready** tells you whether Studio is using Visitor mode or a personal session.
+- **Google Photos** — For uploads, set `GP_AUTH_DATA` in `.env` using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
+
+Studio [checks the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
+A session can expire while these labels still say **Ready** or **Configured**.
+
+## Troubleshooting
+
+### I can't find an account
+
+In **Albums** → **+ New**, try the exact Weibo name, pinyin or the numeric UID in
+**Weibo UID Finder**. Clear **Org Only** when looking for a personal account.
+If a result already shows an album name, open that album to review the assignment.
+Each UID belongs to one album.
+
+### My album is missing
+
+Check the database path in **Settings** → **Connections**. Studio and the CLI
+need the same `state.sqlite3` to share albums. The CLI option `--db` overrides
+the database path. Both `W2G_HOME` and `--home` can change the [application home](../crates/w2g-core/src/paths.rs).
+Keep your [existing database](../README.md#state-database) and its upload history.
+
+### The preview reports uploads
+
+In a [dry run](../README.md#preview-one-album), the [upload counter](../crates/w2g-sync/src/scheduler/streaming_upload.rs)
+counts photos that passed screening. No photos go to Google Photos.
+A page limit by itself still allows [pending uploads](design/storage-and-run-safety.md#the-queue).
+
+### A live sync skipped photos
+
+Open **Photos** and filter by album and status. Check [portrait filters](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection)
+and [duplicates](design/screening-and-deduplication.md#visual-deduplication-via-phash) for excluded photos.
+For failed or retrying photos, open **Issues** and expand the examples.
+[Live Feed Watch](design/discovery-and-queue.md#two-phase-live-feed-watch) retries temporary failures even when there are no new posts.
+
+### A schedule didn't run
+
+In **Settings**, enable **Scheduled Sync**, choose a time or interval and select
+**Save Schedule**. The [scheduler](design/operations.md#built-in-scheduler-and-windows-startup)
+runs while Studio is open, including in the system tray. If Studio has quit,
+open it again before the next scheduled time.
+
+## Inspect albums and photos
+
+Run these examples in PowerShell from the repository root. Set `$w2g` once per
+session and replace the sample values with your own.
+
+```powershell
+$w2g = '.\target\release\weibo2gphotos.exe'
+& $w2g album list --filter "Album" --json
+& $w2g album shards --by-year `
+    --min-uploaded 10000 --json
+& $w2g photo list --status uploaded --json
+```
+
+Photos, captions and album years use [Weibo time (UTC+8)](design/media-formats.md#exif-timestamps-and-the-display-time-zone).
+Studio shows app activity in your system time zone.
+
+## Preview album and photo changes
+
+Use [the same PowerShell session](#inspect-albums-and-photos).
+Preview [year splits](design/uploading-and-albums.md#year-sharded-overflow-albums)
+or check a photo by its PID. Both commands read only local state.
+
+```powershell
+& $w2g album split --dry-run --json
+& $w2g photo trash --dry-run `
+    --pid "PHOTO_PID" --json
+```
+
+To preview removing items from an album, supply its name and the photos'
+deduplication keys. This command uses `GP_AUTH_DATA` to look up the keys in
+Google Photos. It leaves the album unchanged without `--apply`.
+
+```powershell
+& $w2g album remove-items `
+    --album "Album Name" `
+    --dedup-key "dk1,dk2" --json
+```
+
+## Apply album changes
+
+Use [the same PowerShell session](#inspect-albums-and-photos) and run only the
+command for the change you want.
+
+### Remove items from an album
+
+After [reviewing the preview](#preview-album-and-photo-changes), use the same
+album and keys with `--apply`. The photos stay in your Google Photos library.
+
+```powershell
+& $w2g album remove-items `
+    --album "Album Name" `
+    --dedup-key "dk1,dk2" --apply --json
+```
+
+### Rename an album
+
+Supply the complete UID list. Check `remote_rename` in the JSON result for
+the status of the Google Photos titles.
+
+```powershell
+& $w2g album set --name "New Name" `
+    --rename-from "Album Name" `
+    --uids "123456,789012" --json
+```
+
+### Stop syncing an album
+
+> [!WARNING]
+> `album remove` removes the album from the [local sync list](design/configuration-and-profiles.md#resolution-and-cli-management).
+> Check the exact name with `album list` first. Upload history and photos in Google Photos stay intact.
+
+```powershell
+& $w2g album remove `
+    --name "New Name" --json
+```
