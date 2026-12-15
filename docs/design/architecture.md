@@ -55,11 +55,11 @@ and `commit-msg`). It runs independently of the application crates.
 - If an upgrade is blocked, document the blocker and retry condition beside the constraint. A comment cannot waive the version check.
 - Accept an upgrade only after both `cargo check-versions` and the full [`cargo gate`](#quality-gate) pass.
 
-### Check versions in CI
+### Local version check
 
-On pull requests and manual runs, the [Windows version check](../../.github/workflows/ci.yml) runs [`cargo check-versions`](../../crates/xtask/src/check_versions.rs) before the quality gate and release jobs. It fails if rustup cannot confirm the active stable toolchain, Cargo would change the lockfile, or Cargo reports a newer direct dependency. The direct check covers normal, build and test dependencies on the Windows target with all features enabled.
+Run [`cargo check-versions`](../../crates/xtask/src/check_versions.rs) locally before pushing and when upgrading Rust or dependencies. It fails if rustup cannot confirm the active stable toolchain, Cargo would change the lockfile, or Cargo reports a newer direct dependency. The direct check covers normal, build and test dependencies on the Windows target with all features enabled.
 
-The check needs network access and leaves the lockfile untouched. Keep it separate from local offline tests and Git hooks. A new release can make an unchanged branch fail CI. [Dependabot](../../.github/dependabot.yml) groups Cargo updates so they can pass together.
+The check needs network access and leaves the lockfile untouched. Keep it separate from local offline tests and Git hooks. [Dependabot](../../.github/dependabot.yml) opens grouped pull requests for Cargo updates. CI tests the committed versions so a new release alone cannot block an unrelated pull request.
 
 To fix a failure, run `rustup update stable` if the toolchain is behind. For dependencies, inspect `cargo update --dry-run -v`, adjust workspace requirements where needed, then run `cargo update` and both checks. If the registry or rustup is unavailable, retry the check when connectivity returns.
 
@@ -143,9 +143,9 @@ The developer crates sit outside `default-members`.
 
 Run the full quality gate with `cargo gate` (or `cargo gate --fast` while iterating). [`.cargo/config.toml`](../../.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` across all shells. [`.config/nextest.toml`](../../.config/nextest.toml) sets test timeouts and starts `xtask` tests early so Git subprocesses run alongside the rest of the suite. `.githooks/pre-commit` calls `cargo xtask pre-commit` and `.githooks/commit-msg` calls `cargo xtask commit-msg`.
 
-[CI](../../.github/workflows/ci.yml) scans Git history with Betterleaks on every run, including the new squash commit on `main`. On pull requests and manual runs, the full gate and release job run in parallel after the version check passes. The release job checks the release profile on pull requests and builds the binaries on manual runs.
+[CI](../../.github/workflows/ci.yml) scans Git history with Betterleaks on every run, including the new squash commit on `main`. On pull requests and manual runs, the full gate and release job run in parallel. The release job checks the release profile on pull requests and builds the binaries on manual runs.
 
-Pushes to `main` build the release binaries immediately. The branch requires an up-to-date pull request with passing checks, so CI skips the version check and full gate after merging. A manual run on `main` can refresh the separate Cargo caches for those jobs.
+Pushes to `main` build the release binaries immediately. The branch requires an up-to-date pull request with passing checks, so CI skips the full gate after merging. A manual run on `main` can refresh the separate Cargo caches for those jobs.
 
 The [merge workflow](../../CONTRIBUTING.md#review-and-merge) relies on the GitHub ruleset for `main`. Keep required check names in sync with the workflow when renaming jobs. Every required job must run on pull requests, including documentation changes.
 
