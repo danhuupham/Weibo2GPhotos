@@ -8,7 +8,7 @@ use w2g_core::logging::{LogFieldValue, log_debug, log_info, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::repair_jobs::{CreatedShardShell, RepairJournal};
 use w2g_db::{AlbumShardRecord, ReadOnlyDb, SyncDatabase};
-use w2g_gphotos::collections::{AlbumSortOrder, read_album_page};
+use w2g_gphotos::collections::{AlbumPage, AlbumSortOrder, read_album_page};
 use w2g_gphotos::error::{google_http_status, is_auth_failure};
 use w2g_gphotos::rpc::client::{ALBUM_BATCH_SIZE, ALBUM_ITEM_LIMIT, GPhotosClient};
 use w2g_gphotos::{retry_mutation_rpc, retry_mutation_rpc_finalizing};
@@ -56,12 +56,13 @@ struct ResolvedSplitPayloads {
     /// Ranges to (re)create, aligned with `shard_keys`.
     rebuild_ranges: Vec<PlannedShard>,
     shard_keys: Vec<Vec<String>>,
-    /// Previous shards verified (reachable + physical count == snapshot count)
-    /// and therefore reused untouched.
+    /// Shards whose counts and member keys match the planned range.
     verified_kept: Vec<AlbumShardView>,
     primary_keys: Vec<String>,
     /// Media keys to add to the existing primary (in-place reconcile).
     primary_add_keys: Vec<String>,
+    /// Size after additions, unless a missing dedup key makes the count uncertain.
+    primary_before_removals: Option<usize>,
     /// Dedup keys to remove from the primary after the DB swap.
     primary_remove_dedups: Vec<String>,
     /// `(dedup_key, media_key, year)` for every uploaded item at resolve
@@ -76,7 +77,41 @@ struct ResolvedSplitPayloads {
 
 struct RemoteCollectionProbe {
     superseded_existing_ids: Vec<String>,
-    reachable_ids: HashSet<String>,
+    first_pages: HashMap<String, AlbumPage>,
+}
+
+/// A calendar-year change can exchange photos between ranges without changing their counts.
+fn collection_members(
+    gp_client: &GPhotosClient,
+    album_id: &str,
+    first_page: AlbumPage,
+    stop_event: Option<&StopEvent>,
+) -> Result<HashSet<String>, MaintError> {
+    let mut keys = HashSet::new();
+    let mut seen_tokens = HashSet::new();
+    let mut page = first_page;
+    loop {
+        let (items, _, next) = page;
+        for item in items {
+            if item.dedup_key.is_empty() || !keys.insert(item.dedup_key) {
+                return Err(MaintError::Validation(
+                    "Missing or duplicate photo key in album listing during repair".to_owned(),
+                ));
+            }
+        }
+        if next.is_empty() {
+            return Ok(keys);
+        }
+        check_stop(stop_event)?;
+        if !seen_tokens.insert(next.clone()) {
+            return Err(MaintError::Validation(
+                "Repeated album page token during repair".to_owned(),
+            ));
+        }
+        page = read_album_page(gp_client, album_id, &next)?.ok_or_else(|| {
+            MaintError::Validation("Incomplete album listing during repair".to_owned())
+        })?;
+    }
 }
 
 fn probe_existing_collections(
@@ -98,18 +133,25 @@ fn probe_existing_collections(
 
     let mut out = RemoteCollectionProbe {
         superseded_existing_ids: Vec::new(),
-        reachable_ids: HashSet::new(),
+        first_pages: HashMap::new(),
     };
     for col_id in ids_to_probe {
         check_stop(stop_event)?;
         match read_album_page(gp_client, &col_id, "") {
-            Ok(_) => {
-                out.reachable_ids.insert(col_id.clone());
+            Ok(Some(page)) => {
+                out.first_pages.insert(col_id.clone(), page);
                 out.superseded_existing_ids.push(col_id);
+            }
+            Ok(None) => {
+                return Err(MaintError::Validation(
+                    "Missing album listing during repair".to_owned(),
+                ));
             }
             Err(err) => {
                 let err = split_non_auth_rpc(err)?;
-                if matches!(google_http_status(&err), Some(400 | 403 | 404)) {
+                if plan.previous_primary_album_id.as_ref() != Some(&col_id)
+                    && matches!(google_http_status(&err), Some(400 | 403 | 404))
+                {
                     continue;
                 }
                 return Err(MaintError::from_gphotos(err));
@@ -150,25 +192,23 @@ fn lookup_media_key_by_dedup(
     Ok(resolved)
 }
 
-/// Previous shards proven reusable: remotely reachable, tracked physical count
-/// clean and equal to the snapshot count for their range. In rebalance mode only
+/// Require matching membership and a clean tracked count. In rebalance mode only
 /// exact planned-range matches qualify; in plain mode previous shards sit outside
 /// the plan by construction and are kept subject to the same proof.
 fn verified_kept_shards(
-    db: &SyncDatabase,
+    ctx: &SplitExecCtx<'_>,
     plan: &AlbumSplitPlan,
-    reachable_ids: &HashSet<String>,
+    probe: &mut RemoteCollectionProbe,
     all_items: &[w2g_db::records::AlbumUploadedItem],
-    force_rebuild: bool,
-) -> Vec<AlbumShardView> {
-    if force_rebuild {
-        return Vec::new();
+) -> Result<Vec<AlbumShardView>, MaintError> {
+    if ctx.force_rebuild {
+        return Ok(Vec::new());
     }
     let mut verified = Vec::new();
     for prev in &plan.previous_shards {
-        if prev.album_id.trim().is_empty() || !reachable_ids.contains(&prev.album_id) {
+        let Some(page) = probe.first_pages.remove(&prev.album_id) else {
             continue;
-        }
+        };
         let planned_match = plan
             .new_shards
             .iter()
@@ -176,19 +216,22 @@ fn verified_kept_shards(
         if plan.rebalance && !planned_match {
             continue;
         }
-        let snapshot_count = all_items
+        let mut expected = all_items
             .iter()
-            .filter(|item| item.year >= prev.start_year && item.year <= prev.end_year)
-            .count();
-        let (tracked, dirty) = db
-            .repair_jobs
-            .physical_state(&prev.album_id)
-            .unwrap_or((None, true));
-        if !dirty && tracked == Some(i64::try_from(snapshot_count).unwrap_or(i64::MAX)) {
+            .filter(|item| item.year >= prev.start_year && item.year <= prev.end_year);
+        let snapshot_count = expected.clone().count();
+        let (tracked, dirty) = ctx.db.repair_jobs.physical_state(&prev.album_id)?;
+        if dirty || tracked != Some(i64::try_from(snapshot_count).unwrap_or(i64::MAX)) {
+            continue;
+        }
+        let mut keys = collection_members(ctx.gp_client, &prev.album_id, page, ctx.stop_event)?;
+        if keys.len() == snapshot_count
+            && expected.all(|item| item.dedup_key.as_ref().is_some_and(|dk| keys.remove(dk)))
+        {
             verified.push(prev.clone());
         }
     }
-    verified
+    Ok(verified)
 }
 
 /// Ranges to (re)create: the planned shards plus any unverified previous shard
@@ -238,45 +281,34 @@ fn rebuild_ranges_for_plan(
 }
 
 fn resolve_media_keys_for_plan(
-    gp_client: &GPhotosClient,
-    db: &SyncDatabase,
+    ctx: &SplitExecCtx<'_>,
     plan: &AlbumSplitPlan,
-    force_rebuild: bool,
-    stop_event: Option<&StopEvent>,
 ) -> Result<ResolvedSplitPayloads, MaintError> {
-    let probe = probe_existing_collections(gp_client, plan, stop_event)?;
-    let all_items = db.albums.list_album_uploaded_items(&plan.album_name)?;
-    let in_ranges = |ranges: &[(i32, i32)], year: i32| {
-        ranges
-            .iter()
-            .any(|&(start, end)| year >= start && year <= end)
+    let all_items = ctx.db.albums.list_album_uploaded_items(&plan.album_name)?;
+    let mut probe = probe_existing_collections(ctx.gp_client, plan, ctx.stop_event)?;
+    // On a first split all uploaded items belong to the primary. Later repairs need its actual members.
+    let primary_members = if !plan.previous_shards.is_empty()
+        && let Some(id) = &plan.previous_primary_album_id
+        && let Some(page) = probe.first_pages.remove(id)
+    {
+        Some(collection_members(ctx.gp_client, id, page, ctx.stop_event)?)
+    } else {
+        None
     };
-    let verified_kept =
-        verified_kept_shards(db, plan, &probe.reachable_ids, &all_items, force_rebuild);
-    let verified_ranges: Vec<(i32, i32)> = verified_kept
-        .iter()
-        .map(|s| (s.start_year, s.end_year))
-        .collect();
+    let verified_kept = verified_kept_shards(ctx, plan, &mut probe, &all_items)?;
     let rebuild_ranges = rebuild_ranges_for_plan(plan, &verified_kept, &all_items);
-    let rebuild_pairs: Vec<(i32, i32)> = rebuild_ranges
-        .iter()
-        .map(|s| (s.start_year, s.end_year))
-        .collect();
-    // DB-derived (not plan.previous_shards) so resumed journal shells injected
-    // into the plan for verification do not shrink the primary-removal set.
-    let previous_ranges: Vec<(i32, i32)> = db
-        .albums
-        .get_album_shards(&plan.album_name)?
-        .iter()
-        .map(|s| (s.start_year, s.end_year))
-        .collect();
 
     let resolve_snapshot = uploaded_snapshot(&all_items);
     let mut shard_keys: Vec<Vec<String>> = vec![Vec::new(); rebuild_ranges.len()];
     let mut shard_seen: Vec<HashSet<String>> = vec![HashSet::new(); rebuild_ranges.len()];
     let mut primary_keys: Vec<String> = Vec::new();
     let mut primary_seen: HashSet<String> = HashSet::new();
-    let mut media_by_dedup: HashMap<String, String> = HashMap::new();
+    let mut primary_add_keys = Vec::new();
+    let mut primary_before_removals = Some(
+        primary_members
+            .as_ref()
+            .map_or(all_items.len(), HashSet::len),
+    );
     let mut old_physical_dedups: HashSet<String> = HashSet::new();
     let mut new_primary_dedups: HashSet<String> = HashSet::new();
     let mut backfills: Vec<(String, String, String)> = Vec::new();
@@ -284,13 +316,23 @@ fn resolve_media_keys_for_plan(
     let mut dedup_lookup_cache: HashMap<String, Option<String>> = HashMap::new();
 
     for item in &all_items {
-        if in_ranges(&verified_ranges, item.year) {
+        let dk = item.dedup_key.as_deref().filter(|s| !s.is_empty());
+        let in_primary = primary_members
+            .as_ref()
+            .is_none_or(|keys| dk.is_some_and(|key| keys.contains(key)));
+        if in_primary && let Some(key) = dk {
+            old_physical_dedups.insert(key.to_owned());
+        }
+        if verified_kept
+            .iter()
+            .any(|s| (s.start_year..=s.end_year).contains(&item.year))
+        {
             continue;
         }
         let resolved_mk = if let Some(mk) = item.media_key.as_deref().filter(|s| !s.is_empty()) {
             Some(mk.to_owned())
-        } else if let Some(dk) = item.dedup_key.as_deref() {
-            lookup_media_key_by_dedup(gp_client, dk, &mut dedup_lookup_cache, stop_event)?
+        } else if let Some(key) = dk {
+            lookup_media_key_by_dedup(ctx.gp_client, key, &mut dedup_lookup_cache, ctx.stop_event)?
         } else {
             None
         };
@@ -301,25 +343,23 @@ fn resolve_media_keys_for_plan(
         if item.media_key.as_deref().unwrap_or("").is_empty() {
             backfills.push((item.uid.clone(), item.pid.clone(), mk.clone()));
         }
-        if let Some(dk) = item.dedup_key.as_deref().filter(|s| !s.is_empty()) {
-            media_by_dedup
-                .entry(dk.to_owned())
-                .or_insert_with(|| mk.clone());
-            if !in_ranges(&previous_ranges, item.year) {
-                old_physical_dedups.insert(dk.to_owned());
-            }
-            if !in_ranges(&rebuild_pairs, item.year) {
-                new_primary_dedups.insert(dk.to_owned());
-            }
-        }
-        if let Some(idx) = rebuild_pairs
+        if let Some(idx) = rebuild_ranges
             .iter()
-            .position(|&(start, end)| item.year >= start && item.year <= end)
+            .position(|s| (s.start_year..=s.end_year).contains(&item.year))
         {
             if shard_seen[idx].insert(mk.clone()) {
                 shard_keys[idx].push(mk);
             }
         } else if primary_seen.insert(mk.clone()) {
+            if let Some(key) = dk {
+                new_primary_dedups.insert(key.to_owned());
+            }
+            if !in_primary {
+                primary_add_keys.push(mk.clone());
+                if dk.is_none() {
+                    primary_before_removals = None;
+                }
+            }
             primary_keys.push(mk);
         }
     }
@@ -339,16 +379,14 @@ fn resolve_media_keys_for_plan(
         .difference(&new_primary_dedups)
         .cloned()
         .collect();
-    let primary_add_keys: Vec<String> = new_primary_dedups
-        .difference(&old_physical_dedups)
-        .filter_map(|dk| media_by_dedup.get(dk).cloned())
-        .collect();
 
     Ok(ResolvedSplitPayloads {
         rebuild_ranges,
         shard_keys,
         verified_kept,
         primary_keys,
+        primary_before_removals: primary_before_removals
+            .map(|count| count + primary_add_keys.len()),
         primary_add_keys,
         primary_remove_dedups,
         resolve_snapshot,
@@ -586,8 +624,7 @@ fn execute_album_split_plan_inner(
     let stop_event = ctx.stop_event;
     let fence = ctx.fence;
     let _priority_guard = gp_client.api.enter_priority_scope();
-    let payloads =
-        resolve_media_keys_for_plan(gp_client, db, &plan, ctx.force_rebuild, stop_event)?;
+    let payloads = resolve_media_keys_for_plan(ctx, &plan)?;
 
     if !payloads.backfills.is_empty() {
         let _ = db
@@ -747,10 +784,11 @@ fn create_rebuild_shards(
     Ok(())
 }
 
+#[derive(Default)]
 struct LateItemRelist {
     copies: HashMap<String, Vec<String>>,
     strays: Vec<String>,
-    primary_listed: usize,
+    primary_listed: Option<usize>,
 }
 
 /// `(dedup_key, media_key, year)` snapshot of an uploaded-item list, used to
@@ -770,43 +808,12 @@ fn uploaded_snapshot(
         .collect()
 }
 
-/// Fast path for [`relist_late_items`]: when the DB snapshot is identical to
-/// resolve time, DB-known remote membership is exactly what the payloads
-/// describe, so paging every old collection under the album lock would only
-/// re-derive empty copies/strays. Items present only remotely (absent from
-/// state.sqlite3) are deliberately not preserved across a split — the owner
-/// waived that defensive copy; library photos are unaffected. The primary's
-/// physical count for swap bookkeeping comes from
-/// `count_primary_uploaded` (DB shards, pre-removal), matching the
-/// DB-derived `previous_ranges` used for primary-removal math in resolve.
-fn relist_skip(
-    ctx: &SplitExecCtx<'_>,
-    plan: &AlbumSplitPlan,
-    payloads: &ResolvedSplitPayloads,
-    fresh: &[w2g_db::records::AlbumUploadedItem],
-    has_primary_target: bool,
-) -> Result<Option<LateItemRelist>, MaintError> {
-    if uploaded_snapshot(fresh) != payloads.resolve_snapshot {
-        return Ok(None);
-    }
-    let primary_listed = if has_primary_target {
-        ctx.db.albums.count_primary_uploaded(&plan.album_name)?
-    } else {
-        0
-    };
-    Ok(Some(LateItemRelist {
-        copies: HashMap::new(),
-        strays: Vec::new(),
-        primary_listed,
-    }))
-}
-
 /// Relist old collections (primary + superseded shards; caller holds the
 /// album lock) and plan copies for items that landed there since payload
 /// resolution — concurrent sync attach during the unlocked repair phases.
 /// Known items route by DB year; on the non-skip path, unknown items in
 /// superseded shells copy to the primary (never deleted) so shell deletion
-/// cannot lose membership. When the snapshot skip fires (see `relist_skip`)
+/// cannot lose membership. When the DB snapshot has not changed,
 /// that preservation deliberately does not happen (owner waiver).
 /// Returns `(copies by target album_id, primary stray dedups, primary listed count)`.
 fn relist_late_items(
@@ -817,10 +824,14 @@ fn relist_late_items(
     primary_target: Option<&str>,
     relist_ids: &[String],
 ) -> Result<LateItemRelist, MaintError> {
-    let gp_client = ctx.gp_client;
-    let db = ctx.db;
-    let stop_event = ctx.stop_event;
-    let fresh = db.albums.list_album_uploaded_items(&plan.album_name)?;
+    let fresh = ctx.db.albums.list_album_uploaded_items(&plan.album_name)?;
+    // Reuse the pre-swap membership check unless a concurrent attach changed the snapshot.
+    if uploaded_snapshot(&fresh) == payloads.resolve_snapshot {
+        return Ok(LateItemRelist {
+            primary_listed: payloads.primary_before_removals,
+            ..LateItemRelist::default()
+        });
+    }
     let mut year_by_dedup: HashMap<&str, i32> = HashMap::new();
     let mut year_by_media: HashMap<&str, i32> = HashMap::new();
     let mut dedup_by_media: HashMap<&str, &str> = HashMap::new();
@@ -834,9 +845,6 @@ fn relist_late_items(
                 dedup_by_media.insert(mk, dk);
             }
         }
-    }
-    if let Some(skip) = relist_skip(ctx, plan, payloads, &fresh, primary_target.is_some())? {
-        return Ok(skip);
     }
     let primary_media: HashSet<&str> = payloads.primary_keys.iter().map(String::as_str).collect();
     let primary_dedups: HashSet<&str> = primary_media
@@ -873,8 +881,8 @@ fn relist_late_items(
         let mut token = String::new();
         let mut seen_tokens: HashSet<String> = HashSet::new();
         loop {
-            check_stop(stop_event)?;
-            let Some((items, _cover, next)) = read_album_page(gp_client, col_id, &token)? else {
+            check_stop(ctx.stop_event)?;
+            let Some((items, _, next)) = read_album_page(ctx.gp_client, col_id, &token)? else {
                 break;
             };
             if listed_primary {
@@ -939,7 +947,7 @@ fn relist_late_items(
     Ok(LateItemRelist {
         copies,
         strays,
-        primary_listed,
+        primary_listed: Some(primary_listed),
     })
 }
 
@@ -1006,6 +1014,13 @@ fn swap_primary_under_lock(
         &relist_ids,
     )?;
     let copies_in = execute_late_copies(ctx, plan, &relist.copies)?;
+    // Without a dedup key an idempotent add may already have been present.
+    let primary_total = if let Some(listed) = relist.primary_listed {
+        let added = copies_in.get(primary_id).copied().unwrap_or(0);
+        i64::try_from(listed + added).unwrap_or(i64::MAX)
+    } else {
+        count_collection_items(ctx.gp_client, primary_id, ctx.stop_event)?
+    };
     check_fence(ctx.fence)?;
     let mut removals = payloads.primary_remove_dedups.clone();
     removals.extend(relist.strays);
@@ -1015,12 +1030,9 @@ fn swap_primary_under_lock(
     journal.superseded_shells = superseded;
     // A restart after this point resumes cleanup of the superseded shells.
     commit_swap_or_fenced(ctx, plan, final_shards, None, journal)?;
-    let primary_total = relist.primary_listed + copies_in.get(primary_id).copied().unwrap_or(0);
-    let _ = db.repair_jobs.set_physical_count(
-        primary_id,
-        i64::try_from(primary_total).unwrap_or(i64::MAX),
-        false,
-    );
+    let _ = db
+        .repair_jobs
+        .set_physical_count(primary_id, primary_total, false);
     // Rebuilt shards (below) get exact counts; a kept shard that received
     // late copies stays dirty (bumped in `execute_late_copies`) and will be
     // rebuilt by a later repair — accepted rare-path cost.
@@ -1672,8 +1684,7 @@ fn process_one_repair(
     };
     // Reused shells from the aborted attempt join previous_shards so the
     // executor's probe + verified-kept logic treats them like any other
-    // existing shard (resolve derives previous_ranges from the DB instead,
-    // keeping primary-removal math based on pre-swap reality).
+    // existing shard, including the check against its actual members.
     inject_resumed_shells(&mut plan, &resumed_shells, &album_name);
     if plan.new_shards.is_empty() && !force_rebuild {
         complete()?;

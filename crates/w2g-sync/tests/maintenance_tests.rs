@@ -1747,6 +1747,7 @@ mod tests {
 
         pub(super) struct SplitMockBackend {
             collections: Mutex<HashMap<String, Vec<(String, String)>>>,
+            page_size: usize,
             late_inject: Mutex<Option<LateInject>>,
             hash_to_mk: Mutex<HashMap<Vec<u8>, String>>,
             covers: Mutex<HashMap<String, String>>,
@@ -1765,6 +1766,7 @@ mod tests {
             pub(super) fn new() -> Self {
                 Self {
                     collections: Mutex::new(HashMap::new()),
+                    page_size: usize::MAX,
                     late_inject: Mutex::new(None),
                     hash_to_mk: Mutex::new(HashMap::new()),
                     covers: Mutex::new(HashMap::new()),
@@ -1781,11 +1783,17 @@ mod tests {
             }
         }
 
-        fn mock_collection_entry(mk: &str) -> (String, String) {
-            let dk = mk
-                .strip_prefix("mk-")
-                .map_or_else(|| format!("dk-for-{mk}"), |rest| format!("dk-{rest}"));
-            (format!("web-pid-{mk}"), dk)
+        const DIGEST_2020: &[u8; 20] = b"0123456789abcdef0120";
+
+        fn mock_collection_entry(album: &str, mk: &str) -> (String, String) {
+            // Album item IDs are collection-specific, but a photo keeps its dedup key.
+            let dk = if mk == "mk-2020-rec" {
+                w2g_gphotos::dedup::sha1_bytes_to_dedup_key(DIGEST_2020)
+            } else {
+                mk.strip_prefix("mk-")
+                    .map_or_else(|| format!("dk-for-{mk}"), |rest| format!("dk-{rest}"))
+            };
+            (format!("{album}-pid-{mk}"), dk)
         }
 
         impl RpcBackend for SplitMockBackend {
@@ -1816,7 +1824,7 @@ mod tests {
                 let id = format!("new-alb-{}", self.next_id.fetch_add(1, Ordering::SeqCst));
                 let items: Vec<(String, String)> = media_keys
                     .iter()
-                    .map(|mk| mock_collection_entry(mk))
+                    .map(|mk| mock_collection_entry(&id, mk))
                     .collect();
                 self.collections.lock().unwrap().insert(id.clone(), items);
                 self.created.lock().unwrap().push((
@@ -1876,7 +1884,7 @@ mod tests {
                 let mut guard = self.collections.lock().unwrap();
                 let entry = guard.entry(album_media_key.to_owned()).or_default();
                 for mk in media_keys {
-                    entry.push(mock_collection_entry(mk));
+                    entry.push(mock_collection_entry(album_media_key, mk));
                 }
                 Ok(())
             }
@@ -1901,7 +1909,7 @@ mod tests {
             fn move_remote_media_to_trash(&self, _: &[String]) -> Result<(), RpcError> {
                 Ok(())
             }
-            fn get_collection_page(&self, album_id: &str, _: &str) -> Result<Value, RpcError> {
+            fn get_collection_page(&self, album_id: &str, token: &str) -> Result<Value, RpcError> {
                 let guard = self.collections.lock().unwrap();
                 let Some(items) = guard.get(album_id) else {
                     return Err(RpcError::HttpStatus {
@@ -1911,7 +1919,14 @@ mod tests {
                         retry_after: None,
                     });
                 };
-                let arr_items: Vec<Value> = items
+                let start = if token.is_empty() {
+                    0
+                } else {
+                    token.parse::<usize>().unwrap()
+                };
+                let end = start.saturating_add(self.page_size).min(items.len());
+                let next = (end < items.len()).then(|| end.to_string());
+                let arr_items: Vec<Value> = items[start..end]
                     .iter()
                     .map(|(mk, dk)| json!([mk, ["https://lh3/t"], "100", dk]))
                     .collect();
@@ -1919,7 +1934,7 @@ mod tests {
                 if let Some(cov) = self.covers.lock().unwrap().get(album_id) {
                     info[40] = json!(cov);
                 }
-                Ok(json!([null, arr_items, null, info]))
+                Ok(json!([null, arr_items, next, info]))
             }
             fn set_collection_cover(
                 &self,
@@ -2161,8 +2176,7 @@ mod tests {
             let db_path = db.db_path.clone();
             db.albums.set_album_id("Album Mẫu", "old-primary").unwrap();
 
-            let digest_2020 = *b"0123456789abcdef0120";
-            let dk_2020 = sha1_bytes_to_dedup_key(&digest_2020);
+            let dk_2020 = sha1_bytes_to_dedup_key(DIGEST_2020);
             let mut records = Vec::new();
             let mut posts = Vec::new();
             let mut post_ids = Vec::new();
@@ -2198,7 +2212,7 @@ mod tests {
                 .hash_to_mk
                 .lock()
                 .unwrap()
-                .insert(digest_2020.to_vec(), "mk-2020-rec".to_owned());
+                .insert(DIGEST_2020.to_vec(), "mk-2020-rec".to_owned());
             backend.collections.lock().unwrap().insert(
                 "old-primary".to_owned(),
                 vec![
@@ -2448,10 +2462,10 @@ mod tests {
                     .all(|k| !k.starts_with("web-pid-"))
             );
             assert_eq!(backend.set_covers.lock().unwrap().as_slice(), &[]);
-            // No collection shells deleted; the 2018/2022 strays were removed from the
-            // primary in place instead (2020's dedup differs in the mock, so it stays).
+            // All three archived photos leave the primary without deleting its shell.
             assert!(backend.removed.lock().unwrap().is_empty());
             let removed_items = backend.removed_items.lock().unwrap().clone();
+            assert!(removed_items.contains(&"web-pid-mk-2020-rec".to_owned()));
             assert!(
                 removed_items.contains(&"web-pid-mk-2018".to_owned()),
                 "{removed_items:?}"
@@ -2738,6 +2752,112 @@ mod tests {
                     .iter()
                     .all(|(photo_id, _)| photo_id != "web-pid-mk-late-2019"),
                 "late item still in primary: {primary_items:?}"
+            );
+        }
+
+        #[test]
+        fn album_repair_preserves_membership_across_weibo_year_boundaries() {
+            let dir = TempDir::new().unwrap();
+            let (_, db) =
+                temp_settings_and_db(dir.path(), vec![("Album".into(), vec!["u1".into()])]);
+            db.albums.set_album_id("Album", "primary").unwrap();
+            let photos = [
+                ("a", "2021-12-31T16:30:00Z"),
+                ("b", "2022-06-01T12:00:00Z"),
+                ("c", "2022-12-31T16:30:00Z"),
+                ("d", "2023-06-01T12:00:00Z"),
+                ("e", "2023-06-02T12:00:00Z"),
+            ]
+            .map(|(pid, taken)| {
+                let mut photo = make_uploaded_dedup_photo(pid, "post", &format!("dk-{pid}"));
+                photo.taken_at = Some(taken.to_owned());
+                photo
+            });
+            db.photos
+                .record_batch_sync(
+                    "u1",
+                    1,
+                    &["post"],
+                    &photos,
+                    Some("Album"),
+                    &[PostRecord::new("post")],
+                )
+                .unwrap();
+            // Under UTC+7 the 2022 shard held b and c. In Weibo time it needs a and b.
+            for year in [2021, 2022] {
+                db.albums
+                    .upsert_album_shard("Album", year, year, &year.to_string(), false)
+                    .unwrap();
+            }
+            let backend = Arc::new(SplitMockBackend {
+                page_size: 1,
+                ..SplitMockBackend::new()
+            });
+            backend.collections.lock().unwrap().extend([
+                (
+                    "2021".to_owned(),
+                    vec![mock_collection_entry("2021", "mk-a")],
+                ),
+                (
+                    "2022".to_owned(),
+                    vec![
+                        mock_collection_entry("2022", "mk-b"),
+                        mock_collection_entry("2022", "mk-c"),
+                    ],
+                ),
+                (
+                    "primary".to_owned(),
+                    vec![
+                        mock_collection_entry("primary", "mk-d"),
+                        mock_collection_entry("primary", "mk-e"),
+                    ],
+                ),
+            ]);
+            let dyn_backend: Arc<dyn RpcBackend> = Arc::<SplitMockBackend>::clone(&backend);
+            let gp = GPhotosClient::with_backend("auth=mock", dyn_backend).with_retry_sleeps(false);
+            let mut ctx = RepairRunCtx {
+                gp_client: &gp,
+                db: &db,
+                owner: "test",
+                stop_event: None,
+                threshold: 3,
+                force_rebalance: true,
+                force_rebuild: false,
+            };
+            let plan = repair_album_now(&ctx, "Album", "test").unwrap().unwrap();
+
+            let mut collections = backend.collections.lock().unwrap();
+            let primary = &collections["primary"];
+            assert_eq!(
+                primary,
+                &[
+                    mock_collection_entry("primary", "mk-d"),
+                    mock_collection_entry("primary", "mk-e"),
+                    mock_collection_entry("primary", "mk-c")
+                ]
+            );
+            let shard_id = plan.new_shards[0].album_id.as_ref().unwrap();
+            let shard = &collections[shard_id];
+            assert_eq!(shard.len(), 2);
+            assert!(shard.contains(&mock_collection_entry(shard_id, "mk-a")));
+            assert!(shard.contains(&mock_collection_entry(shard_id, "mk-b")));
+            assert_eq!(
+                db.repair_jobs.physical_state("primary").unwrap(),
+                (Some(3), false)
+            );
+            // A duplicate across pages makes the listing unreliable. Abort before replacing any album.
+            collections
+                .get_mut("primary")
+                .unwrap()
+                .push(mock_collection_entry("primary", "mk-d"));
+            drop(collections);
+            ctx.force_rebuild = true;
+            let err = repair_album_now(&ctx, "Album", "test").unwrap_err();
+            assert!(err.to_string().contains("duplicate photo key"), "{err}");
+            assert_eq!(backend.created.lock().unwrap().len(), 1);
+            assert_eq!(
+                &db.albums.get_album_shards("Album").unwrap()[0].album_id,
+                shard_id
             );
         }
 

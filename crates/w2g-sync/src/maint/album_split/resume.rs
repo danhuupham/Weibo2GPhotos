@@ -43,8 +43,8 @@ fn referenced_collection_ids(
 /// Verify fully-built shard shells journaled by an aborted attempt for reuse:
 /// reachable, not DB-referenced, range not already covered by a DB shard (or a
 /// previously kept entry), and clean tracked physical count equal to the
-/// current DB snapshot for the range — the same trust level as
-/// `verified_kept_shards`. Everything else is rejected and deleted by the caller.
+/// current DB snapshot for the range. The executor checks actual membership
+/// before reuse. Everything else is rejected and deleted by the caller.
 fn verify_resumed_shells(
     gp_client: &GPhotosClient,
     db: &SyncDatabase,
@@ -147,9 +147,7 @@ pub(super) fn prune_resumed_journal(
 }
 
 /// Register verified resumed shells as previous shards so the executor's
-/// probe + verified-kept logic handles them like any other existing shard
-/// (resolve derives `previous_ranges` from the DB, keeping primary-removal
-/// math based on pre-swap reality).
+/// probe + verified-kept logic handles them like any other existing shard.
 pub(super) fn inject_resumed_shells(
     plan: &mut AlbumSplitPlan,
     resumed_shells: &[CreatedShardShell],
