@@ -21,6 +21,8 @@ env:
 jobs:
   versions:
     name: Rust and dependency versions (Windows MSVC)
+    # Skipping versions on protected main also skips checks and tests via needs.
+    if: github.event_name != 'push'
     runs-on: windows-latest
     steps:
       - &checkout
@@ -105,6 +107,7 @@ jobs:
   release:
     name: Release (Windows MSVC)
     needs: versions
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.versions.result == 'success') }}
     runs-on: windows-latest
     steps:
       - *checkout
