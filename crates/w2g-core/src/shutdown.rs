@@ -34,11 +34,22 @@ impl StopEvent {
 
     /// Set the event and wake all waiting threads.
     pub fn set(&self) {
+        let _ = self.set_once();
+    }
+
+    /// Set the event, returning `true` only for the caller that transitioned it
+    /// from unset to set (exactly one caller wins, even under concurrency).
+    #[must_use]
+    pub fn set_once(&self) -> bool {
         let mut guard = crate::lock_mutex(&self.inner.state);
+        if *guard {
+            return false;
+        }
         self.inner.flag.store(true, Ordering::Release);
         *guard = true;
         drop(guard);
         self.inner.cvar.notify_all();
+        true
     }
 
     /// Clear the event.
@@ -115,8 +126,11 @@ impl GracefulShutdown {
     }
 
     /// Trigger graceful shutdown: complete current in-flight batch then exit.
+    ///
+    /// The event is set before logging: signal/window handlers call this from
+    /// contexts where synchronous logging must never delay the stop itself.
     pub fn request_stop(&self, reason: &str) {
-        if !self.stop_event.is_set() {
+        if self.stop_event.set_once() {
             log_info(
                 "shutdown",
                 Some("shutdown"),
@@ -129,12 +143,21 @@ impl GracefulShutdown {
                      Completing in-flight batch processing and committing to database before stopping..."
                 ),
             );
-            self.stop_event.set();
         }
+    }
+
+    /// Set the graceful-stop event without logging, for contexts that must
+    /// answer the OS immediately (e.g. a window procedure during session end)
+    /// and cannot risk blocking on the synchronous logger. The run still logs
+    /// its interrupted finalization from its own threads.
+    pub fn request_stop_quiet(&self) {
+        self.stop_event.set();
     }
 
     /// Trigger immediate hard stop: abort all operations.
     pub fn request_force_stop(&self, reason: &str) {
+        self.stop_event.set();
+        self.force_event.set();
         log_warn(
             "shutdown",
             Some("shutdown"),
@@ -144,8 +167,6 @@ impl GracefulShutdown {
             ],
             &format!("Forced abort initiated ({reason}). Terminating immediately..."),
         );
-        self.stop_event.set();
-        self.force_event.set();
     }
 
     /// Return true if graceful or forced shutdown has been requested.

@@ -70,6 +70,19 @@ fn test_graceful_shutdown_two_stage() {
     assert!(s2.force_event.is_set());
 }
 
+#[test]
+fn test_stop_event_set_once_reports_transition() {
+    let event = StopEvent::new();
+    assert!(event.set_once());
+    assert!(event.is_set());
+    assert!(!event.set_once());
+
+    let shutdown = GracefulShutdown::new();
+    shutdown.request_stop_quiet();
+    assert!(shutdown.is_stopping());
+    assert!(!shutdown.force_event.is_set());
+}
+
 #[derive(Debug)]
 struct TestNetErr {
     msg: &'static str,

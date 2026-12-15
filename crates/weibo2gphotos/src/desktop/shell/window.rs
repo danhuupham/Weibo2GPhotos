@@ -20,6 +20,7 @@ use crate::desktop::ui::StudioUiApp;
 use crate::desktop::ui::fonts::install_windows_fonts;
 use crate::desktop::ui::theme::configure_studio_style;
 use crate::platform::lock::ProcessLock;
+use crate::platform::session::install_session_end_handler;
 
 const WINDOW_TITLE: &str = "Weibo2GPhotos Studio";
 pub(crate) const INITIAL_SIZE: [f32; 2] = [1600.0, 900.0];
@@ -337,6 +338,12 @@ pub(crate) fn run_desktop_app(
             return 1;
         }
     };
+
+    // Windows shutdown/logoff: start the same graceful quit the IPC `quit` uses.
+    let session_runtime = runtime.clone();
+    let _session_guard = install_session_end_handler(Arc::new(move || {
+        session_runtime.request_quit();
+    }));
 
     launch_native_eframe(
         &runtime,
