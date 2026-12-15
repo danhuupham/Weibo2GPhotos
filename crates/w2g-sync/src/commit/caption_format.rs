@@ -2,10 +2,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Utc};
-use w2g_core::datetime::{
-    format_display_datetime, parse_iso_naive_datetime, parse_offset_datetime,
-};
+use w2g_core::datetime::format_weibo_datetime;
 use w2g_core::logging::{LogFieldValue, log_debug, log_info};
 use w2g_core::models::CaptionPhotoRow;
 use w2g_core::shutdown::StopEvent;
@@ -141,21 +138,14 @@ pub fn build_caption(
     }
 }
 
-/// Format a stored ISO timestamp as `YYYY-MM-DD HH:MM` in UTC+07:00.
+/// Format a stored timestamp in Weibo time, preserving unrecognized caption text.
 #[must_use]
 pub fn format_posted_at(posted_at: Option<&str>) -> Option<String> {
     let raw = posted_at?;
     if raw.is_empty() {
         return None;
     }
-    if let Some(dt) = parse_offset_datetime(raw) {
-        return Some(format_display_datetime(dt));
-    }
-    if let Some(naive) = parse_iso_naive_datetime(raw, &["%Y-%m-%d %H:%M"]) {
-        let utc = DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc);
-        return Some(format_display_datetime(utc.fixed_offset()));
-    }
-    Some(raw.to_owned())
+    Some(format_weibo_datetime(raw).unwrap_or_else(|| raw.to_owned()))
 }
 
 /// Build the desktop link back to the original Weibo post.

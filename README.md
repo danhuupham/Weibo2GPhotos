@@ -46,7 +46,7 @@ favoring Live Photos and higher resolutions.
 | Task | How it works |
 | :--- | :--- |
 | Filter portraits | [YuNet](docs/design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection) checks for clear faces on your PC. Adjust the filters [per album](docs/design/configuration-and-profiles.md#per-album-profiles). |
-| Find the source | Photos use the [Weibo post time](docs/design/media-formats.md#exif-timestamps-and-the-display-time-zone). [Descriptions](docs/design/metadata-and-covers.md#captions-and-favorites) can include the post text and a link back to Weibo. |
+| Find the source | Photos, captions and album years use [Weibo time (UTC+8)](docs/design/media-formats.md#exif-timestamps-and-the-display-time-zone). Studio shows app activity in your system time zone. [Descriptions](docs/design/metadata-and-covers.md#captions-and-favorites) can include the post text and a link back to Weibo. |
 | Play Live Photos | Weibo2GPhotos [combines the still and its clip](docs/design/media-formats.md#live-photo-muxing) into one playable item. |
 | Resume a sync | A [local queue](docs/design/discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue) tracks pending photos across runs. Review retries in **Issues**. |
 | Organize albums | Choose a [cover](docs/design/metadata-and-covers.md#the-cover-review), mark favorites by score, or split [large albums by year](docs/design/uploading-and-albums.md#year-sharded-overflow-albums). |

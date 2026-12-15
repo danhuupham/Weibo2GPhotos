@@ -219,8 +219,9 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 
 - `w2g_db::album_shards` stores overflow shards in the `album_shards` table keyed by `(album_num, start_year)` inside `state.sqlite3`.
 - `count_primary_uploaded` uses one aggregate `COUNT` when an album has no shards and scans all uploaded photos by effective year and sums counts for years covered by no shard otherwise. `count_album_uploaded_years` is cached per album in `AlbumsStore`, validated against the album's current uploaded total.
-- `plan_year_ranges` triggers at `threshold` but packs consecutive oldest `+07:00` display years only up to a fraction of it, keeping the newest year in `<Name>`. The headroom absorbs further uploads before a shard re-triggers a repair (packing to the trigger itself re-triggered after a handful of uploads).
-- `upload_batch_to_album` routes each uploaded item by its `+07:00` year (`display_year_from_unix_secs`) to the matching shard or to the primary album, under a process-global per-album lock shared with shard repair.
+- Planning, uploads, repairs and cover picks use the photo's [Weibo calendar year](media-formats.md#exif-timestamps-and-the-display-time-zone). For example, a stored time of `2026-12-31T23:30:00+07:00` falls in 2027. Reading the year leaves existing memberships intact, but a later shard repair can move such photos across the year boundary.
+- `plan_year_ranges` triggers at `threshold` and packs the oldest consecutive years up to a fraction of that limit, keeping the newest year in `<Name>`. This leaves room for more uploads before the next repair.
+- `upload_batch_to_album` routes each uploaded item by year (`display_year_from_unix_secs`) to the matching shard or to the primary album, under a process-global per-album lock shared with shard repair.
   - Attach pauses a single collection at its tracked physical limit (`COLLECTION_PAUSE_LIMIT`) instead of pushing past Google's hard ceiling.
   - Tracked counts bias to overcount: incremented before the add RPC and dirty-flagged, then reconciled by reading the collection.
 - Sync never executes splits inline: `commit_batch_internal` and `commit_album_batch_with_stage` only detect triggers (layout drift or primary at threshold). Drift is an uncovered year or a multi-year shard at/over threshold; a single-year shard at/over threshold is never drift, because years are atomic packing units and no plan can split it further (flagging it re-enqueued an identical-layout rebuild forever).
@@ -228,20 +229,21 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
   - The Desktop scheduler drains due jobs through the `w2g-sync::maint` repair executor on the Google Photos maintenance lane.
   - CLI `album split` drains via the same executor with a DB claim lease (owner + generation fencing checked before every mutation chunk, DB-clock expiry).
 - The executor holds the album lock for the final relist, late copies, and routing swap:
-  - It probes existing collections and backfills missing `media_key`s via `find_remote_media_by_dedup_key`.
-  - It reuses shards whose range survives unchanged **and** whose tracked physical count is clean and equals the snapshot count.
-  - It (re)creates only changed ranges, adds missing items to the primary, then atomically swaps `state.sqlite3` routing in one write transaction (`commit_shard_swap`): the fenced journal update (`swap_done`, pending removals, superseded shells) and the shard/primary routing change commit together or not at all.
+  - Before taking the lock, it probes existing collections and backfills missing `media_key`s via `find_remote_media_by_dedup_key`. For an already sharded album, it reads the primary's member keys to find missing photos, including photos whose Weibo year now falls outside an old shard.
+  - It reuses a shard only when its range is unchanged, the tracked count is clean and matches the database, and the actual `dedup_key` set matches the photos in that range. It reads additional pages only for the primary and eligible reuse candidates during this check.
+  - It builds the remaining shards and adds missing items to the primary before retiring old albums. In one transaction, `commit_shard_swap` updates routing in `state.sqlite3` and records `swap_done`, pending removals and superseded shells in the fenced journal.
   - A lost or expired lease makes the swap and every `set_journal`/`complete` refuse instead of reporting success. The new owner resumes cleanup from the persisted journal.
   - After the swap it removes strays from the primary via `PhotosRemoveItems` and deletes superseded shells via `remove_collections`.
   - A crash resume journal (`RepairJournal` in the job row) records created shells pre-swap and pending removals/shell deletions post-swap (finished on resume).
-  - A failed pass keeps its fully-built shard shells (range + id journaled on creation); the next pass verifies them (reachable + clean tracked count == snapshot) and reuses them through the verified-kept path instead of deleting and re-adding.
+  - A failed pass keeps its fully built shard shells. The next pass checks the journaled ranges and IDs and applies the same membership check before reuse.
   - Unverified, duplicate-range, and old-format (ids-only) journal entries keep the delete path, DB-referenced ids are excluded from deletion, and the created primary shell is deleted on abort.
-  - The swap-segment relist of late items is skipped when the DB uploaded-item snapshot `(dedup_key, media_key, year)` is unchanged since payload resolution; items present only remotely (absent from `state.sqlite3`) are not preserved across a split — their membership is discarded with the superseded shell, library photos unaffected.
+  - An unchanged uploaded-item snapshot `(dedup_key, media_key, year)` lets the executor skip the final search for late arrivals. When several posts share a library photo, repair uses the known dedup key from any of those posts and keeps one copy in the primary if needed. It recounts the primary when missing or shared keys make the count uncertain.
+  - If the snapshot changes, repair adds late arrivals by library media key, looking up a missing key by dedup key. An unresolved copy stops the swap. With an unchanged snapshot, photos present only in a superseded remote album lose that membership when the album is deleted and stay in the library.
+  - Repair rejects incomplete pages, malformed entries, duplicate photo keys and repeated page tokens. A failed recount before the swap leaves the old routing in place.
   - Bounded shell deletion ignores a graceful stop request: `state.sqlite3` already points at the new collections, so a skipped delete would have no retry record; leftovers are logged by id.
   - `--rebuild` skips shard reuse, including an otherwise no-op identical-layout `--rebalance`; `--rebuild` alone does not imply `--rebalance`.
   - Dry-run preview and live initial selection share one planner path honoring `--rebuild`; the primary album reconciles in place either way.
   - An ordinary `--rebalance` with no planned shards plans nothing (`planned_count` 0, no removals) and never collapses shards — the empty-layout guard keys on the actual `--rebuild`, not an internal mismatch replan. In a plain split, previous shards are reuse candidates, not planned removals.
-  - Kept-range invariant: a kept shard's physical contents equal the DB uploaded items in its range — attach failures (`batch_upload_partial`) or external edits can break it, and the physical-count check then demotes it to a rebuild.
 - `PhotosRemoveItems` removes album membership by album-scoped item key (`arr[0]` of `PhotosGetCollection` rows; `add_media_to_album` conversely requires library media keys and rejects dedup keys with HTTP 404) while photos survive in the library. `RENAME_ALBUM` (binary protobuf, fields `1`=album key, `2`=new title, `3`=`1`) renames a collection by album id; both RPCs are verified live against throwaway albums. See [the RPC reference](../reference/gphotos-rpc.md).
 - `weibo2gphotos album shards` inspects counts and shards, while `weibo2gphotos album split` previews (`--dry-run`), splits, rebalances (`--rebalance`), or force-rebuilds (`--rebuild`) albums on demand.
 - `album set --rename-from` reconciles remote primary/shard titles after the DB commit (idempotent and re-runnable; JSON reports `remote_rename.attempted`/`skipped_reason`/`renamed`/`failed`).
@@ -255,13 +257,10 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 | `ALBUM_SPLIT_THRESHOLD` | `18_000` | Trigger threshold: a shard or primary at/above this count (or an uncovered year) enqueues a repair. Shards pack to `2/3` of it. |
 | `COLLECTION_PAUSE_LIMIT` | `19_500` | Tracked physical count at which attach pauses one collection until repair frees space. |
 | `ALBUM_ITEM_LIMIT` | `20_000` | Google Photos per-album item ceiling. Canonical row: [Where limits and pacing are set](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set). |
-| `DISPLAY_UTC_OFFSET_SECS` | `25_200` | Fixed `+07:00` offset used to map upload timestamps to calendar years. |
-| `DISPLAY_EXIF_OFFSET` | `b"+07:00"` | EXIF `OffsetTime*` bytes matching the display zone. |
-| `DISPLAY_EXIF_OFFSET_NUL` | `b"+07:00\x00"` | NUL-terminated form used by TIFF ASCII entries. |
 
 **Where it lives.**
 
-- [`datetime.rs`](../../crates/w2g-core/src/datetime.rs) — `+07:00` year boundaries (`display_year_from_unix_secs`), `format_album_shard_title`, and its inverse `parse_album_shard_title`.
+- [`datetime.rs`](../../crates/w2g-core/src/datetime.rs) — Weibo year boundaries (`display_year_from_unix_secs`), `format_album_shard_title`, and its inverse `parse_album_shard_title`.
 - [`album_shards.rs`](../../crates/w2g-db/src/album_shards.rs) — `album_shards` table CRUD, `count_primary_uploaded`, and `list_album_uploaded_items`.
 - [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) — year-based routing across primary and shard targets in `upload_batch_to_album`.
 - [`album_split.rs`](../../crates/w2g-sync/src/maint/album_split.rs) — `inspect_album_shards`, `plan_year_ranges`, `enqueue_album_repair`, `run_pending_repairs`, `repair_album_now`, and `split_albums_pass`.

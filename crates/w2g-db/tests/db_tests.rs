@@ -1782,10 +1782,9 @@ fn seed_multi_year_shard_album(db: &SyncDatabase) {
     p_2023.taken_ts = Some(ts_2023_start);
     p_2023.media_key = Some("mk-2023".to_owned());
 
-    // `taken_ts` is absent here, so `merge_photo_record` derives it from `taken_at`:
-    // this row sorts by its 2024 timestamp and does NOT use the `u64::MAX` index key.
+    // Deriving the instant from this stored offset puts the photo in 2024 in Weibo time.
     let mut p_2024_no_ts = PhotoRecord::new("pid_2024", "post_4", PhotoStatus::Uploaded);
-    p_2024_no_ts.taken_at = Some("2024-05-01T10:00:00+07:00".to_owned());
+    p_2024_no_ts.taken_at = Some("2023-12-31T23:30:00+07:00".to_owned());
     p_2024_no_ts.media_key = Some("mk-2024".to_owned());
 
     db.photos
@@ -1836,6 +1835,12 @@ fn test_album_shards_crud_and_primary_count() {
     assert!(years.contains(&("pid_2022", 2022)));
     assert!(years.contains(&("pid_2023", 2023)));
     assert!(years.contains(&("pid_2024", 2024)));
+    let stored = db.query_photo_detail("u1", "pid_2024").unwrap().unwrap();
+    assert_eq!(
+        stored.item.taken_at.as_deref(),
+        Some("2023-12-31T23:30:00+07:00")
+    );
+    assert_eq!(stored.item.status, "uploaded");
 }
 
 #[test]

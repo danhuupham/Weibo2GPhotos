@@ -84,11 +84,11 @@ pub const DEFAULT_MAX_FEED_PAGES: u32 = 30;
 /// Base interval in hours between slow periodic image-wall reconciliations for followed accounts.
 pub const DEFAULT_FEED_RECONCILE_HOURS: u32 = 24;
 
-/// Fixed display UTC offset in seconds (`+07:00`, matching EXIF timestamp anchoring).
-pub const DISPLAY_UTC_OFFSET_SECS: i32 = 7 * 3600;
+/// Weibo post times, JPEG offsets and album years share UTC+08:00.
+pub const WEIBO_UTC_OFFSET_SECS: i32 = 8 * 3600;
 
-/// EXIF `OffsetTime*` ASCII bytes for [`DISPLAY_UTC_OFFSET_SECS`].
-pub const DISPLAY_EXIF_OFFSET: &[u8] = b"+07:00";
+/// EXIF `OffsetTime*` ASCII bytes for [`WEIBO_UTC_OFFSET_SECS`].
+pub const WEIBO_EXIF_OFFSET: &[u8] = b"+08:00";
 
-/// NUL-terminated [`DISPLAY_EXIF_OFFSET`] for TIFF ASCII entries.
-pub const DISPLAY_EXIF_OFFSET_NUL: &[u8] = b"+07:00\x00";
+/// NUL-terminated [`WEIBO_EXIF_OFFSET`] for TIFF ASCII entries.
+pub const WEIBO_EXIF_OFFSET_NUL: &[u8] = b"+08:00\x00";

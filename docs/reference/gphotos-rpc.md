@@ -124,7 +124,7 @@ The first entry shows the full service path. The remaining paths abbreviate it t
 #### Collections and covers
 
 - **`PHOTOS_FE_GET_COLLECTION_URL`** · `POST .../PhotosFeService/PhotosGetCollection`
-  - **Caller.** Cover lookup and confirmation ([`collections.rs`](../../crates/w2g-gphotos/src/collections.rs)).
+  - **Caller.** Cover lookup and confirmation use [`collections.rs`](../../crates/w2g-gphotos/src/collections.rs). [Shard repair](../design/uploading-and-albums.md#year-sharded-overflow-albums) uses `read_album_page_for_repair` to reject malformed listings before using them for membership or counts.
   - **Wire format.** JSPB (`ext`).
   - **Batch and retry.** Paginated. The cover-lookup caller caps at `200` pages (`collections::DEFAULT_MAX_PAGES`); split relists are token-bounded only. Live use has shown 300 items per page with no request override (undated observation; the server may change the page size; 4 workers for covers).
 - **`PHOTOS_FE_SET_COLLECTION_COVER_URL`** · `POST .../PhotosFeService/PhotosSetCollectionCover`

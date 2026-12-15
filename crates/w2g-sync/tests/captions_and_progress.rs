@@ -33,18 +33,23 @@ mod tests {
 
     use crate::support::{MockRpcBackend, temp_settings_and_db};
     #[test]
-    fn build_caption_preserves_footer_and_utc_plus_7_timestamps() {
+    fn build_caption_preserves_footer_and_weibo_timestamps() {
+        assert_eq!(format_posted_at(Some("")), None);
+        assert_eq!(
+            format_posted_at(Some("unknown")).as_deref(),
+            Some("unknown")
+        );
         assert_eq!(
             format_posted_at(Some("2026-04-12T10:30:00+08:00")).as_deref(),
-            Some("2026-04-12 09:30")
+            Some("2026-04-12 10:30")
         );
         assert_eq!(
             format_posted_at(Some("2026-04-12T02:30:00Z")).as_deref(),
-            Some("2026-04-12 09:30")
+            Some("2026-04-12 10:30")
         );
         assert_eq!(
             format_posted_at(Some("2026-04-12 02:30:00")).as_deref(),
-            Some("2026-04-12 09:30")
+            Some("2026-04-12 10:30")
         );
         assert_eq!(
             weibo_post_url(Some("123456"), Some("AbCdEf")).as_deref(),
@@ -53,20 +58,20 @@ mod tests {
 
         let full = build_caption(
             Some("Hello Weibo"),
-            Some("2026-04-12 09:30"),
+            Some("2026-04-12 10:30"),
             Some("iPhone 16 Pro"),
             Some("https://weibo.com/123456/AbCdEf"),
             DEFAULT_CAPTION_MAX_LENGTH,
         );
         assert_eq!(
             full,
-            "Hello Weibo\n\n—\niPhone 16 Pro · 2026-04-12 09:30\nhttps://weibo.com/123456/AbCdEf"
+            "Hello Weibo\n\n—\niPhone 16 Pro · 2026-04-12 10:30\nhttps://weibo.com/123456/AbCdEf"
         );
 
         let long_body = "a".repeat(2000);
         let truncated = build_caption(
             Some(&long_body),
-            Some("2026-04-12 09:30"),
+            Some("2026-04-12 10:30"),
             Some("Weibo"),
             Some("https://weibo.com/1/X"),
             100,

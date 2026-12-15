@@ -68,7 +68,8 @@ Sources are external standards and design guidance.
 | Hick's law and Miller's law | [Interaction design guidance](https://learn.microsoft.com/en-us/power-platform/well-architected/experience-optimization/interaction-design) | Progressive disclosure and chunked groups for dense settings |
 | Gestalt proximity and alignment | [Gestalt principles](https://www.figma.com/resource-library/gestalt-principles/) | Related controls share a frame and a common baseline |
 
-- Database stamps in `Photo Loupe`, `Issues`, and `Albums` render in the fixed `+07:00` display zone through `format_db_stamp`.
+- In `Photo Loupe`, **Taken (UTC+8)** uses [Weibo time](media-formats.md#exif-timestamps-and-the-display-time-zone) and **Uploaded (local)** uses the system time zone.
+- `format_db_stamp` converts uploads, issues and sync activity to system time at the event date. It treats database timestamps without an offset as UTC.
 - Schedule previews keep machine-local wall time through `format_stamp`.
 
 ### Workspaces and modals

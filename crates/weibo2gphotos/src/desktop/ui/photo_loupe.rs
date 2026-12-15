@@ -8,7 +8,9 @@ use w2g_db::queries::{PhotoDetail, PhotoItem};
 
 use crate::cli::photo::format_weibo_url;
 use crate::desktop::ui::fonts::{ARROW_UP_RIGHT, CARET_LEFT, CARET_RIGHT, STAR, X};
-use crate::desktop::ui::formatters::{Tone, format_bytes_i64, format_db_stamp, status_meta};
+use crate::desktop::ui::formatters::{
+    Tone, format_bytes_i64, format_db_stamp, format_weibo_stamp, status_meta,
+};
 use crate::desktop::ui::media_tile::{TextureSlotCtx, render_texture_slot};
 use crate::desktop::ui::texture_cache::StudioTextureCache;
 use crate::desktop::ui::theme::{
@@ -512,13 +514,13 @@ fn render_detail_metadata_box(ui: &mut Ui, pal: &Palette, detail: &PhotoDetail) 
                 ledger_grid_row(
                     ui,
                     pal,
-                    "Taken",
-                    &format_db_stamp(detail.item.taken_at.as_deref()),
+                    "Taken (UTC+8)",
+                    &format_weibo_stamp(detail.item.taken_at.as_deref()),
                 );
                 ledger_grid_row(
                     ui,
                     pal,
-                    "Uploaded",
+                    "Uploaded (local)",
                     &format_db_stamp(detail.item.uploaded_at.as_deref()),
                 );
                 ledger_grid_row(

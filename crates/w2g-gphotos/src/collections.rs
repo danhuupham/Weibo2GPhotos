@@ -148,6 +148,37 @@ pub fn read_album_page(
     )))
 }
 
+/// Repair must not treat an unreadable page or a skipped row as an absent photo.
+pub fn read_album_page_for_repair(
+    client: &Client,
+    album_id: &str,
+    token: &str,
+) -> Result<AlbumPage, RpcError> {
+    let payload = client.get_collection_page(album_id, token)?;
+    let incomplete = || RpcError::WireDecode("Incomplete album listing during repair".to_owned());
+    let arr = payload.as_array().ok_or_else(incomplete)?;
+    let entries = arr
+        .get(ITEMS_INDEX)
+        .and_then(Value::as_array)
+        .ok_or_else(incomplete)?;
+    let items = parse_collection_items(arr);
+    if items.len() != entries.len()
+        || items
+            .iter()
+            .any(|item| item.photo_id.is_empty() || item.dedup_key.is_empty())
+        || arr
+            .get(TOKEN_INDEX)
+            .is_some_and(|value| !value.is_null() && !value.is_string())
+    {
+        return Err(incomplete());
+    }
+    Ok((
+        items,
+        parse_collection_cover(arr),
+        parse_collection_next_token(arr),
+    ))
+}
+
 /// Read only the current cover id (`arr[3][40]`) of `album_id` from the first `PhotosGetCollection` page.
 pub fn read_album_cover(client: &Client, album_id: &str) -> Result<Option<String>, RpcError> {
     let payload = client.get_collection_page(album_id, "")?;
