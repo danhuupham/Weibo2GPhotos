@@ -101,7 +101,7 @@ pub type GPhotosClient = Client;
 type AmbiguousCommitResolution = (HashMap<String, String>, Vec<(String, String)>);
 
 impl Client {
-    /// Construct a client from `auth_data` (or `GP_AUTH_DATA` env var if empty).
+    /// Construct a client from `auth_data`.
     pub fn new(
         auth_data: &str,
         proxy: &str,
@@ -1214,23 +1214,11 @@ fn finalize_commit_outcome(
 }
 
 fn resolve_auth_data(auth_data: &str) -> Result<String, RpcError> {
-    resolve_auth_data_with_env(auth_data, std::env::var("GP_AUTH_DATA").ok())
-}
-
-fn resolve_auth_data_with_env(
-    auth_data: &str,
-    env_auth: Option<String>,
-) -> Result<String, RpcError> {
     if !auth_data.trim().is_empty() {
         return Ok(auth_data.to_owned());
     }
-    if let Some(env_val) = env_auth
-        && !env_val.trim().is_empty()
-    {
-        return Ok(env_val);
-    }
     Err(RpcError::InvalidAuthData(
-        "`GP_AUTH_DATA` is not configured. Save it in Settings -> Connections, run `weibo2gphotos auth set gp-auth`, or set the `GP_AUTH_DATA` environment variable."
+        "`GP_AUTH_DATA` is not configured. Save it in Settings -> Connections or run `weibo2gphotos auth set gp-auth`."
             .to_owned(),
     ))
 }
@@ -1373,21 +1361,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_auth_data_ignores_empty_and_whitespace_values() {
+    fn resolve_auth_data_rejects_empty_and_whitespace_values() {
         assert!(matches!(
-            resolve_auth_data_with_env("", Some(String::new())),
+            resolve_auth_data(""),
             Err(RpcError::InvalidAuthData(_))
         ));
         assert!(matches!(
-            resolve_auth_data_with_env("   ", Some("  \t\n ".to_owned())),
+            resolve_auth_data("   "),
             Err(RpcError::InvalidAuthData(_))
         ));
         assert_eq!(
-            resolve_auth_data_with_env("   ", Some("Token=abc".to_owned())).ok(),
-            Some("Token=abc".to_owned())
-        );
-        assert_eq!(
-            resolve_auth_data_with_env("Token=explicit", Some("Token=env".to_owned())).ok(),
+            resolve_auth_data("Token=explicit").ok(),
             Some("Token=explicit".to_owned())
         );
     }

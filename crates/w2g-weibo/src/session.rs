@@ -15,7 +15,7 @@ use serde_json::Value;
 use url::Url;
 use w2g_core::credentials::{
     CredentialKey, CredentialStore, MAX_KEYRING_SECRET_BYTES, ResolvedCredential,
-    default_credential_store, resolve_credential_with,
+    resolve_credential_with,
 };
 
 use crate::models::WeiboError;
@@ -53,7 +53,7 @@ const JSONP_CALLBACK_PREFIX: &str = "visitor_gray_callback(";
 pub enum WeiboSessionMode {
     /// Automatic anonymous session backed by Sina Visitor `SUB`/`SUBP` cookies.
     Visitor,
-    /// Authenticated personal session backed by `WEIBO_COOKIE` from OS keyring or environment.
+    /// Authenticated personal session backed by `WEIBO_COOKIE` from the OS keyring.
     PersonalCookie,
     /// Unauthenticated raw cookie jar without keyring or visitor minting (used in offline tests).
     Disabled,
@@ -143,7 +143,7 @@ pub fn resolve_visitor_cache_path(app_home: &Path) -> PathBuf {
     app_home.join(VISITOR_CACHE_FILENAME)
 }
 
-/// Read optional `WEIBO_COOKIE` from the process environment or an explicit [`CredentialStore`].
+/// Read optional `WEIBO_COOKIE` from an explicit [`CredentialStore`].
 ///
 /// Returns `Ok(None)` when `WEIBO_COOKIE` is unset or whitespace-only.
 pub fn resolve_weibo_cookie_with_store(
@@ -158,16 +158,8 @@ pub fn resolve_weibo_cookie_with_store(
 pub(crate) fn resolve_weibo_credential(
     store: &dyn CredentialStore,
 ) -> Result<ResolvedCredential, WeiboError> {
-    resolve_credential_with(CredentialKey::WeiboCookie, None, store)
+    resolve_credential_with(CredentialKey::WeiboCookie, store)
         .map_err(|e| WeiboError::network(format!("Failed reading WEIBO_COOKIE: {e}")))
-}
-
-/// Read optional `WEIBO_COOKIE` from the process environment or the default OS keyring store.
-///
-/// Returns `Ok(None)` when `WEIBO_COOKIE` is unset or whitespace-only.
-pub fn resolve_weibo_cookie() -> Result<Option<String>, WeiboError> {
-    let store = default_credential_store();
-    resolve_weibo_cookie_with_store(store.as_ref())
 }
 
 fn is_valid_cookie_name(name: &str) -> bool {
@@ -413,7 +405,7 @@ impl fmt::Debug for NormalizedWeiboCookie {
     }
 }
 
-/// Strip an optional leading `WEIBO_COOKIE=` assignment prefix (for migrating old `.env` lines).
+/// Strip an optional leading `WEIBO_COOKIE=` assignment prefix (for migrating pasted assignment lines).
 fn strip_weibo_cookie_assignment_prefix(input: &str) -> &str {
     const PREFIX: &str = "weibo_cookie=";
     let trimmed = input.trim_start_matches('\u{FEFF}').trim();

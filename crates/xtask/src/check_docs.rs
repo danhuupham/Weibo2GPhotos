@@ -16,9 +16,7 @@ use crate::check_docs_guards::{
 
 const ROOT_DOC_FILES: &[&str] = &[
     "AGENTS.md",
-    "CLAUDE.md",
     "CONTRIBUTING.md",
-    "GEMINI.md",
     "README.md",
     "SECURITY.md",
     "THIRD_PARTY_NOTICES.md",
@@ -27,24 +25,13 @@ const DOC_SCAN_DIRS: &[&str] = &["docs", ".agents/skills"];
 pub(crate) const BACKTICK_PREFIXES: &[&str] = &["crates/", "docs/", ".agents/"];
 const STATIC_IGNORED_ROOT_FILES: &[&str] = &[
     "config.toml",
-    ".env",
     "state.sqlite3",
     ".weibo2gphotos.lock",
     ".weibo2gphotos.app.lock",
     ".weibo_visitor_cache.json",
     ".search_rpc_budget.json",
 ];
-const STATIC_IGNORED_DIRS: &[&str] = &[
-    "target",
-    "logs",
-    "models",
-    "tmp_downloads",
-    "backups",
-    ".worktrees",
-    ".webview2_data",
-    ".gphotos_session",
-    ".weibo_browser_profile",
-];
+const STATIC_IGNORED_DIRS: &[&str] = &["target", "logs", "models", ".worktrees"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DocIssue {
@@ -591,13 +578,10 @@ fn normalize_within_root(root: &Path, path: &Path) -> Option<PathBuf> {
 fn is_static_ignored(rel: &str) -> bool {
     let normalized = rel.trim_end_matches('/');
     let file_name = normalized.rsplit('/').next().unwrap_or(normalized);
-    if file_name == ".env.example" || file_name == "config.example.toml" {
+    if file_name == "config.example.toml" {
         return false;
     }
-    if STATIC_IGNORED_ROOT_FILES.contains(&normalized)
-        || file_name == ".env"
-        || file_name.starts_with(".env.")
-    {
+    if STATIC_IGNORED_ROOT_FILES.contains(&normalized) {
         return true;
     }
     let first_seg = normalized.split('/').next().unwrap_or("");

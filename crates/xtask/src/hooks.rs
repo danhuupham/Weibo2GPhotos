@@ -53,30 +53,19 @@ pub(crate) fn is_forbidden_staged_path(raw_path: &str) -> bool {
 }
 
 fn is_forbidden_basename(basename: &str) -> bool {
-    if basename == ".env.example" {
-        return false;
-    }
-    basename.starts_with(".env")
-        || basename.starts_with("state.sqlite3")
+    basename.starts_with("state.sqlite3")
         || basename == ".weibo2gphotos.lock"
         || basename == ".weibo2gphotos.app.lock"
         || basename.strip_prefix('.').is_some_and(|rest| {
             rest.rsplit_once('.')
                 .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("lock"))
         })
-        || basename.contains("weibo_storage_state")
         || basename == ".weibo_visitor_cache.json"
         || basename == ".search_rpc_budget.json"
 }
 
 fn is_forbidden_repo_path(path: &str) -> bool {
-    path == "config.toml"
-        || path.starts_with(".gphotos_session/")
-        || path.starts_with(".webview2_data/")
-        || path.starts_with(".weibo_browser_profile/")
-        || path.starts_with("models/")
-        || path.starts_with("logs/")
-        || path.starts_with("tmp_downloads/")
+    path == "config.toml" || path.starts_with("models/") || path.starts_with("logs/")
 }
 
 pub(crate) fn normalize_working_tree_lf(root: &Path) -> Result<Vec<String>, String> {
@@ -296,10 +285,8 @@ mod tests {
     use crate::test_support::{git_cmd, init_git_repo, run_git, temp_dir};
 
     #[test]
-    fn allows_safe_paths_including_env_example_and_nested_cargo_config() {
+    fn allows_safe_paths_including_nested_cargo_config() {
         let allowed = [
-            ".env.example",
-            "docs/.env.example",
             "config.example.toml",
             ".cargo/config.toml",
             "Cargo.toml",
@@ -320,10 +307,6 @@ mod tests {
     #[test]
     fn blocks_forbidden_basenames_and_repo_paths() {
         let blocked = [
-            ".env",
-            ".env.local",
-            ".env.production",
-            "nested/.env",
             "state.sqlite3",
             "state.sqlite3.tmp",
             "state.sqlite3-lock",
@@ -332,18 +315,11 @@ mod tests {
             ".weibo2gphotos.app.lock",
             ".custom.lock",
             "nested/.session.lock",
-            "weibo_storage_state.json",
-            ".weibo_storage_state",
-            "sub/my_weibo_storage_state_bak.json",
             ".weibo_visitor_cache.json",
             ".search_rpc_budget.json",
             "config.toml",
-            ".gphotos_session/token.json",
-            ".webview2_data/Default/Preferences",
-            ".weibo_browser_profile/Cookies",
             "models/face_detection_yunet_2026may.onnx",
             "logs/sync.log",
-            "tmp_downloads/photo.jpg",
             r".\state.sqlite3",
         ];
         for path in blocked {
@@ -353,15 +329,10 @@ mod tests {
             );
         }
 
-        let mixed = [
-            ".env.example",
-            ".env",
-            "state.sqlite3",
-            "crates/xtask/src/hooks.rs",
-        ];
+        let mixed = ["state.sqlite3", "crates/xtask/src/hooks.rs"];
         assert_eq!(
             find_forbidden_staged_paths(&mixed),
-            vec![".env".to_owned(), "state.sqlite3".to_owned()]
+            vec!["state.sqlite3".to_owned()]
         );
     }
 
@@ -370,8 +341,8 @@ mod tests {
         let dir = init_git_repo("forbidden-git");
 
         fs::write(dir.join("state.sqlite3"), b"old").unwrap();
-        fs::write(dir.join(".env.example"), b"GP_AUTH_DATA=\n").unwrap();
-        run_git(&dir, &["add", "-f", "state.sqlite3", ".env.example"]);
+        fs::write(dir.join("notes.txt"), b"seed\n").unwrap();
+        run_git(&dir, &["add", "-f", "state.sqlite3", "notes.txt"]);
         run_git(&dir, &["commit", "-q", "-m", "seed"]);
 
         // Deleting a previously tracked forbidden file must remain legal.

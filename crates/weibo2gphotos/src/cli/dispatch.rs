@@ -534,8 +534,7 @@ fn handle_sync(
 
     if sync.background {
         let configured_albums = load_configured_albums_for_settings(&paths.db_path)?;
-        let _settings =
-            load_settings_with_albums(&load_args, &paths.app_home, &configured_albums, None)?;
+        let _settings = load_settings_with_albums(&load_args, &paths.app_home, &configured_albums)?;
         return handle_sync_background(paths, sync, io);
     }
 
@@ -544,7 +543,7 @@ fn handle_sync(
         with_lock(ProcessLock::new(&lock_path), sync.json, io, |io| {
             let configured_albums = load_configured_albums_for_settings(&paths.db_path)?;
             let settings =
-                load_settings_with_albums(&load_args, &paths.app_home, &configured_albums, None)?;
+                load_settings_with_albums(&load_args, &paths.app_home, &configured_albums)?;
             let db = Arc::new(SyncDatabase::open(&settings.db_path)?);
 
             let wall_pages =
@@ -1029,7 +1028,7 @@ fn dispatch_search_archive_command(
     let as_json = args.json;
     let load_args = build_load_args(cli, config_path, db_path, true);
     let configured_albums = load_configured_albums_for_settings(db_path)?;
-    let mut settings = load_settings_with_albums(&load_args, app_home, &configured_albums, None)?;
+    let mut settings = load_settings_with_albums(&load_args, app_home, &configured_albums)?;
     apply_search_trash_cli_albums(
         &mut settings.search_trash,
         &settings.albums,
@@ -1261,7 +1260,7 @@ mod tests {
         let cli = Cli::parse_from([
             "weibo2gphotos",
             "--home",
-            "tmp_downloads/mock_studio",
+            "mock_home/studio",
             "--db",
             "mock.db",
         ]);

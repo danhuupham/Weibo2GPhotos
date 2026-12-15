@@ -62,7 +62,7 @@ fn write_pretty_json<T: Serialize>(out: &mut dyn Write, payload: &T) -> io::Resu
     writeln!(out, "{text}")
 }
 
-/// Inspect local credential readiness across process environment and the OS keyring.
+/// Inspect local credential readiness in the OS keyring.
 pub(crate) fn cmd_auth_status(
     app_home: &Path,
     store: Arc<dyn CredentialStore>,

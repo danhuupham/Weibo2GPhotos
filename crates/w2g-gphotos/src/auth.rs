@@ -46,7 +46,7 @@ pub fn validate_gp_auth_locally(raw: &str) -> (bool, String) {
     if trimmed.is_empty() {
         return (
             false,
-            "GP_AUTH_DATA not configured in OS keyring or environment".to_owned(),
+            "GP_AUTH_DATA not configured in the OS keyring".to_owned(),
         );
     }
     let auth_map = parse_auth_data_map(trimmed);

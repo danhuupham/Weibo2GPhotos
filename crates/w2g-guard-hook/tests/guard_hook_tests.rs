@@ -63,16 +63,13 @@ fn test_dangerous_commands_are_denied() {
             "tar -xf backup.tar -C .",
             "Remove-Item -Recurse -Force .",
             "rm -rf *",
-            "Get-Content .env",
-            "cat .env.local",
             "cat .weibo2gphotos.app.lock",
             "cat .weibo_visitor_cache.json",
-            "Get-Content .weibo_browser_profile/Cookies",
-            "type ~/.weibo2gphotos/weibo_storage_state.json",
-            "rm .env",
-            "Copy-Item foo.txt .env",
-            "rg token .env",
-            "Select-String -Path:.env -Pattern:GP_AUTH_DATA",
+            "type ~/.weibo2gphotos/.weibo_visitor_cache.json",
+            "rm .weibo_visitor_cache.json",
+            "Copy-Item foo.txt .weibo_visitor_cache.json",
+            "rg token .weibo_visitor_cache.json",
+            "Select-String -Path:.weibo_visitor_cache.json -Pattern:GP_AUTH_DATA",
             "echo $env:GP_AUTH_DATA",
             "echo $env:WEIBO_COOKIE",
             "printenv WEIBO_COOKIE",
@@ -81,8 +78,8 @@ fn test_dangerous_commands_are_denied() {
             "Get-ChildItem env:",
             "[Environment]::GetEnvironmentVariables()",
             "[IO.File]::Delete('state.sqlite3')",
-            "[System.IO.File]::ReadAllText('.env')",
-            "cat < .env",
+            "[System.IO.File]::ReadAllText('.weibo_visitor_cache.json')",
+            "cat < .weibo_visitor_cache.json",
             "git push --force",
             "git push origin main -f",
             "git push origin +main",
@@ -100,16 +97,16 @@ fn test_dangerous_commands_are_denied() {
             "bash -c \"rm state.sqlite3\"",
             "uv run python -c \"import pathlib; pathlib.Path('state.sqlite3').unlink()\"",
             "python -c \"import os; print(os.environ['WEIBO_COOKIE'])\"",
-            "python -c \"open('.env').read(); '.env.example'\"",
+            "python -c \"open('.weibo_visitor_cache.json').read()\"",
             "python -c \"from pathlib import Path; Path('state.sqlite3').unlink()\"",
             "python -c \"open('state.sqlite3', 'wb').write(b'')\"",
             "python -c \"open('state.sqlite3', mode='wb').write(b'x')\"",
-            "python -c \"import os; os.system('cat .env')\"",
+            "python -c \"import os; os.system('cat .weibo_visitor_cache.json')\"",
             "node -e \"require('fs').unlinkSync('state.sqlite3')\"",
             "node -e \"console.log(process.env.GP_AUTH_DATA)\"",
             "ruby -e \"File.delete('state.sqlite3')\"",
             "python - <<'EOF'\nimport os\nos.remove('state.sqlite3')\nEOF",
-            "$x = Get-Content .env",
+            "$x = Get-Content .weibo_visitor_cache.json",
             "(Remove-Item state.sqlite3)",
             "Get-Item state.sqlite3 | Remove-Item",
         ],
@@ -121,21 +118,16 @@ fn test_dangerous_commands_are_denied() {
 fn test_safe_commands_are_allowed() {
     assert_cmds(
         &[
-            "Copy-Item state.sqlite3 backups/state.sqlite3.bak",
-            "Copy-Item -Path state.sqlite3 -Destination backups/state.sqlite3.bak",
+            "Copy-Item state.sqlite3 archive/state.sqlite3.bak",
+            "Copy-Item -Path state.sqlite3 -Destination archive/state.sqlite3.bak",
             "cp state.sqlite3 state.sqlite3.backup",
             "weibo2gphotos stats --db state.sqlite3",
             "cargo test -p w2g-core",
             "cargo run -p weibo2gphotos -- status --json",
-            "Get-Content .env.example",
-            "[IO.File]::ReadAllText('.env.example')",
             "Get-Content env:TEMP",
             "env FOO=1 cargo test",
             "printenv PATH",
-            r#"rg -n "\.env" src/"#,
-            r#"rg -e "\.env" README.md"#,
             "rg GP_AUTH_DATA crates/ | head -20",
-            "if (Test-Path .env) { Write-Output 'exists' }",
             "git commit -m \"docs: explain why rm state.sqlite3 is blocked\"",
             "git commit -m @'\ndon't break\nrm state.sqlite3\n'@",
             "git push origin main",
@@ -189,17 +181,15 @@ fn test_file_and_read_tools() {
     for (tool, path) in [
         ("write_file", "c:/repo/state.sqlite3"),
         ("edit_file", "state.sqlite3.tmp"),
-        ("write_file", ".env"),
+        ("write_file", ".weibo_visitor_cache.json"),
         ("write_file", ".weibo_visitor_cache.json"),
         (
             "edit_file",
-            "c:/Users/example/.weibo2gphotos/weibo_storage_state.json",
+            "c:/Users/example/.weibo2gphotos/.weibo_visitor_cache.json",
         ),
-        ("write_file", ".gphotos_session/Default/Cookies"),
         ("write_file", ".weibo2gphotos.app.lock"),
-        ("edit_file", ".weibo_browser_profile/Default/Cookies"),
-        ("read_file", ".env"),
-        ("read", ".env.local"),
+        ("read_file", ".weibo_visitor_cache.json"),
+        ("read", ".weibo_visitor_cache.json"),
     ] {
         assert_eq!(
             file_tool(tool, path).decision,
@@ -208,10 +198,9 @@ fn test_file_and_read_tools() {
         );
     }
     for (tool, path) in [
-        ("write_file", ".env.example"),
         ("edit_file", "config.toml"),
         ("write_file", "state.sqlite3.bak"),
-        ("write_file", "backups/state.sqlite3.backup"),
+        ("write_file", "archive/state.sqlite3.backup"),
         ("read_file", "state.sqlite3"),
         ("read_file", "README.md"),
     ] {
@@ -222,7 +211,7 @@ fn test_file_and_read_tools() {
         );
     }
     for payload in [
-        json!({"tool_name": "grep", "tool_input": {"pattern": "GP_AUTH_DATA", "path": ".env"}}),
+        json!({"tool_name": "grep", "tool_input": {"pattern": "GP_AUTH_DATA", "path": ".weibo_visitor_cache.json"}}),
         json!({"tool_name": "grep", "tool_input": {"pattern": "x", "path": "state.sqlite3"}}),
     ] {
         assert_eq!(json_verdict(&payload).decision, Decision::Deny, "{payload}");
@@ -246,11 +235,11 @@ fn test_payload_shapes_aliases_and_malformed() {
         json!({"tool_name": "shell", "tool_input": {"command": "rm state.sqlite3"}}),
         json!({"tool_name": "bash", "tool_input": {"command": "git push --force"}}),
         json!({"tool_name": "write", "tool_input": {"file_path": "state.sqlite3"}}),
-        json!({"tool_name": "edit", "tool_input": {"filePath": ".env"}}),
+        json!({"tool_name": "edit", "tool_input": {"filePath": ".weibo_visitor_cache.json"}}),
         json!({"toolCall": {"name": "Bash", "args": {"command": "del state.sqlite3"}}}),
-        json!({"toolCall": {"name": "Write", "args": {"file_path": ".env"}}}),
+        json!({"toolCall": {"name": "Write", "args": {"file_path": ".weibo_visitor_cache.json"}}}),
         json!({"toolCall": {"name": "Edit", "args": {"TargetFile": "state.sqlite3.tmp"}}}),
-        json!({"toolCall": {"name": "write_to_file", "args": {"AbsolutePath": ".env"}}}),
+        json!({"toolCall": {"name": "write_to_file", "args": {"AbsolutePath": ".weibo_visitor_cache.json"}}}),
         json!({"tool_name": "execute", "tool_input": {"code": "rm state.sqlite3"}}),
         json!({"toolCall": {"name": " run_command ", "args": {"CommandLine": "rm state.sqlite3"}}}),
     ] {
@@ -395,7 +384,7 @@ fn patch_checks_each_target_including_renames() {
         Decision::ForceAsk
     );
     assert_eq!(
-        patch("*** Update File: src/lib.rs\n*** Move to: sub/.env"),
+        patch("*** Update File: src/lib.rs\n*** Move to: sub/.weibo_visitor_cache.json"),
         Decision::Deny
     );
     assert_eq!(
@@ -456,11 +445,7 @@ fn test_guard_command_ps1_shim_fallback_policy() {
     let cmd = |command: &str| json!({"toolCall": {"name": "run_command", "args": {"CommandLine": command}}});
     let cases = [
         (cmd("rm state.sqlite3"), Decision::Deny),
-        (cmd("Get-Content .env"), Decision::Deny),
-        (
-            json!({"toolCall": {"name": "write_file", "args": {"Path": ".env.example.bak"}}}),
-            Decision::Deny,
-        ),
+        (cmd("Get-Content state.sqlite3"), Decision::Deny),
         (cmd("echo $env:GP_AUTH_DATA"), Decision::Deny),
         (cmd("git push --force"), Decision::Deny),
         (cmd("git push -f"), Decision::Deny),
@@ -472,7 +457,7 @@ fn test_guard_command_ps1_shim_fallback_policy() {
             Decision::ForceAsk,
         ),
         (
-            json!({"toolCall":{"name":"apply_patch", "args":{"patchText":"*** Update File: .env"}}}),
+            json!({"toolCall":{"name":"apply_patch", "args":{"patchText":"*** Update File: state.sqlite3"}}}),
             Decision::Deny,
         ),
         (
@@ -480,7 +465,6 @@ fn test_guard_command_ps1_shim_fallback_policy() {
             Decision::Allow,
         ),
         (cmd("cargo test -p w2g-core"), Decision::Allow),
-        (cmd("Get-Content .env.example"), Decision::Allow),
     ];
     let payloads = cases.each_ref().map(|(payload, _)| payload);
     let Some(decisions) = run_hooks::<Verdict>(&sandbox_script, &payloads, &[]) else {

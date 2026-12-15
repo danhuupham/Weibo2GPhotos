@@ -354,7 +354,7 @@ fn visitor_mode_rejects_feed_calls_and_follow_content_until_stops_early() {
 }
 
 /// Read-only live probe verifying Weibo's `allGroups`, `friendstimeline` (3 pages),
-/// and `followContent` endpoints using `WEIBO_COOKIE` from environment.
+/// and `followContent` endpoints using `WEIBO_COOKIE` from the OS keyring.
 #[test]
 #[ignore = "live network probe against Weibo using WEIBO_COOKIE"]
 fn live_probe_latest_feed_schema() {

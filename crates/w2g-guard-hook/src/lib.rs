@@ -116,7 +116,7 @@ pub mod guard_hook {
         r#"(?i)(?:unlink(?:sync)?|rm(?:sync|dir(?:sync)?)|writefile(?:sync)?|appendfile(?:sync)?|truncate(?:sync)?|rename(?:sync)?|copyfile(?:sync)?|createwritestream|file\.(?:delete|write|open|rename)|io\.write|open\s*\([^)]*['"][wa]|system\s*\(|exec(?:sync|file)?\s*\(|spawn(?:sync)?\s*\(|popen)"#
     );
     static SECRET_FILE_READ_RE: LazyLock<Regex> = lazy_re!(
-        r"(?i)(\bopen\s*\(|\bread_text\b|\bread_bytes\b|readFile|createReadStream|openSync|readSync|dotenv\w*|copyfile|shutil\s*\.\s*copy\w*|File\s*\.\s*(?:read|open|new)\b|IO\s*\.\s*read\b|\breadlines?\b|\bslurp\b|\.\s*read\s*\()"
+        r"(?i)(\bopen\s*\(|\bread_text\b|\bread_bytes\b|readFile|createReadStream|openSync|readSync|copyfile|shutil\s*\.\s*copy\w*|File\s*\.\s*(?:read|open|new)\b|IO\s*\.\s*read\b|\breadlines?\b|\bslurp\b|\.\s*read\s*\()"
     );
     static SECRET_ENV_ACCESS_RE: LazyLock<Regex> = lazy_re!(
         r"(?i)(?:os\.environ\s*\[|os\.environ\.get\s*\(|os\.getenv\s*\(|\bgetenv\s*\(|\benviron\.get\s*\(|process\.env\s*(?:\.|\[)|\$env:\w+|\bENV\s*\[|\bENV\.fetch\s*\(|\$ENV\s*\{)"
@@ -162,10 +162,7 @@ pub mod guard_hook {
     ];
     const CARGO_RUN_VALUE_FLAGS: &str = "-p --package --bin --example --test --bench --manifest-path --target --target-dir -j --jobs -f --features --config -z --color --message-format --lockfile-path --profile";
     const SECRET_NAMES: &[&str] = &[
-        "weibo_storage_state",
         ".weibo_visitor_cache",
-        ".gphotos_session",
-        ".weibo_browser_profile",
         ".weibo2gphotos.app.lock",
         "gp_auth_data",
         "weibo_cookie",
@@ -251,29 +248,12 @@ pub mod guard_hook {
             .any(is_db_target)
     }
 
-    fn is_env_file(name: &str) -> bool {
-        name != ".env.example"
-            && (name == ".env"
-                || name.starts_with(".env.")
-                || name
-                    .rsplit_once('.')
-                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("env")))
-    }
-
     fn is_secret_target(raw: &str) -> bool {
-        let (name, parts) = normalize_parts(raw);
+        let (name, _) = normalize_parts(raw);
         if name.is_empty() {
             return false;
         }
-        let globless = name.trim_matches(|c: char| matches!(c, '*' | '?' | '[' | ']'));
-        is_env_file(&name)
-            || is_env_file(globless)
-            || name == ".weibo2gphotos.app.lock"
-            || name == ".weibo_visitor_cache.json"
-            || name.contains("weibo_storage_state")
-            || parts
-                .iter()
-                .any(|p| p == ".gphotos_session" || p == ".weibo_browser_profile")
+        name == ".weibo2gphotos.app.lock" || name == ".weibo_visitor_cache.json"
     }
 
     fn any_secret_target(raw: &str) -> bool {
@@ -283,37 +263,9 @@ pub mod guard_hook {
             .any(is_secret_target)
     }
 
-    fn contains_env_secret(text: &str) -> bool {
-        let lowered = text.to_ascii_lowercase();
-        let mut start = 0usize;
-        while let Some(rel) = lowered.get(start..).and_then(|s| s.find(".env")) {
-            let pos = start + rel;
-            let after = pos + 4;
-            if let Some(rest) = lowered.get(after..) {
-                let wordy = |s: &str| {
-                    s.chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-                };
-                if wordy(rest) {
-                    start = pos + 1;
-                    continue;
-                }
-                if let Some(stripped) = rest.strip_prefix(".example")
-                    && !wordy(stripped)
-                {
-                    start = pos + 1;
-                    continue;
-                }
-            }
-            return true;
-        }
-        false
-    }
-
     fn mentions_secret(text: &str) -> bool {
         let lowered = text.to_ascii_lowercase();
-        contains_env_secret(text) || SECRET_NAMES.iter().any(|name| lowered.contains(name))
+        SECRET_NAMES.iter().any(|name| lowered.contains(name))
     }
 
     fn mentions_db(text: &str) -> bool {
@@ -332,9 +284,7 @@ pub mod guard_hook {
             );
         }
         if is_secret_target(raw_path) {
-            return Verdict::deny(
-                "Direct edits to live credential files (.env, weibo_storage_state, .gphotos_session) are blocked.",
-            );
+            return Verdict::deny("Direct edits to live credential files are blocked.");
         }
         Verdict::allow()
     }
@@ -390,9 +340,7 @@ pub mod guard_hook {
             };
         }
         if is_secret_target(raw_path) {
-            return Verdict::deny(
-                "Reading live credential files (.env / weibo_storage_state / .gphotos_session) is blocked.",
-            );
+            return Verdict::deny("Reading live credential files is blocked.");
         }
         Verdict::allow()
     }
@@ -774,7 +722,7 @@ pub mod guard_hook {
         let reads_secret = destructive || SECRET_FILE_READ_RE.is_match(code);
         if mentions_secret(code) && (reads_secret || !presence_only(code)) {
             return Some(Verdict::deny(
-                "Inline script reading live credentials (.env / GP_AUTH_DATA / WEIBO_COOKIE) is blocked.",
+                "Inline script reading live credentials (GP_AUTH_DATA / WEIBO_COOKIE) is blocked.",
             ));
         }
         None
@@ -1293,7 +1241,7 @@ pub mod guard_hook {
                 .any(|p| !p.is_empty() && any_secret_target(p))
             {
                 return Some(Verdict::deny(format!(
-                    "Command '{verb}' targeting live credential files (.env / weibo_storage_state / .gphotos_session) is blocked."
+                    "Command '{verb}' targeting live credential files is blocked."
                 )));
             }
         }
@@ -1313,7 +1261,7 @@ pub mod guard_hook {
                 .any(|p| !p.is_empty() && (any_secret_target(p) || is_env_namespace(p)))
         {
             return Some(Verdict::deny(
-                "Reading or copying live credential files (.env / weibo_storage_state / .gphotos_session) is blocked.",
+                "Reading or copying live credential files is blocked.",
             ));
         }
         if verb_in(SEARCH_VERBS, verb) {
@@ -1435,9 +1383,7 @@ pub mod guard_hook {
             }
         }
         if input_redirs.iter().any(|t| is_secret_target(t)) {
-            return Verdict::deny(
-                "Redirecting input from live credential files (.env / weibo_storage_state / .gphotos_session) is blocked.",
-            );
+            return Verdict::deny("Redirecting input from live credential files is blocked.");
         }
         let unwrapped = unwrap_ps_prefix(&cleaned);
         // Generic .NET static-call guard: `[Type]::Member(...)` touching

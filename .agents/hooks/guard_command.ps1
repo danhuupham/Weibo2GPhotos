@@ -66,7 +66,6 @@ $lower = $raw.ToLowerInvariant()
 
 foreach ($pattern in @(
         'state\.sqlite3',
-        '\.env(?!\.example(?:["''\s}\],]|$))',
         'gp_auth_data',
         'weibo_cookie',
         'git\s+push[^\r\n]*(?:--force|\s-f(?=\s|["''}\]]|$)|\+)')) {

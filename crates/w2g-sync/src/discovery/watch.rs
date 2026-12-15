@@ -110,8 +110,7 @@ where
     check_stopped(req.stop_event, "Watch poll interrupted")?;
     if !req.weibo.supports_feed_discovery() {
         return Err(SyncError::LoginRequired(
-            "Live feed watch requires a personal WEIBO_COOKIE in the OS keyring or environment."
-                .to_owned(),
+            "Live feed watch requires a personal WEIBO_COOKIE in the OS keyring.".to_owned(),
         ));
     }
     let Some(group_id) = resolve_latest_group_id(

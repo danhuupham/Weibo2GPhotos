@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -31,8 +30,7 @@ fn load_with_overrides(dir: &Path, config_toml: &str) -> Result<Settings, String
         uids: Some("12345".to_owned()),
         ..Default::default()
     };
-    let env = HashMap::new();
-    load_settings_with_albums(&args, dir, &[], Some(&env)).map_err(|e| e.to_string())
+    load_settings_with_albums(&args, dir, &[]).map_err(|e| e.to_string())
 }
 
 fn load_with_configured_albums(
@@ -46,8 +44,7 @@ fn load_with_configured_albums(
         db: dir.join("state.sqlite3"),
         ..Default::default()
     };
-    let env = HashMap::new();
-    load_settings_with_albums(&args, dir, albums, Some(&env)).map_err(|e| e.to_string())
+    load_settings_with_albums(&args, dir, albums).map_err(|e| e.to_string())
 }
 
 #[test]
@@ -113,8 +110,7 @@ fn test_shipped_config_toml_loading() {
         maintenance: true,
         ..Default::default()
     };
-    let env = HashMap::new();
-    let settings = load_settings_with_albums(&args, &repo_root, &[], Some(&env))
+    let settings = load_settings_with_albums(&args, &repo_root, &[])
         .unwrap_or_else(|e| panic!("config.example.toml loads: {e}"));
     assert_eq!(settings.app_home, repo_root);
     let model_path = Path::new("models/face_detection_yunet_2026may.onnx");
@@ -225,9 +221,7 @@ fn test_settings_credentials_precedence_with_keyring_store() {
     save_credential_to(&store, CredentialKey::GpAuthData, "gp_tok").unwrap();
     save_credential_to(&store, CredentialKey::WeiboCookie, "SUB=_2A25sub_tok").unwrap();
 
-    let loaded =
-        load_settings_with_albums_and_store(&args, dir.path(), &[], Some(&HashMap::new()), &store)
-            .unwrap();
+    let loaded = load_settings_with_albums_and_store(&args, dir.path(), &[], &store).unwrap();
     assert_eq!(loaded.gp_auth_data, "gp_tok");
     assert_eq!(
         loaded.weibo_cookie.value.as_deref(),
@@ -237,24 +231,6 @@ fn test_settings_credentials_precedence_with_keyring_store() {
         loaded.weibo_cookie.source,
         w2g_core::credentials::CredentialSource::Keyring
     );
-
-    // Process env overrides keyring, including an explicit empty string.
-    let env_override = HashMap::from([
-        ("WEIBO_COOKIE".to_owned(), "SUB=override_sub".to_owned()),
-        ("GP_AUTH_DATA".to_owned(), String::new()),
-    ]);
-    let overridden =
-        load_settings_with_albums_and_store(&args, dir.path(), &[], Some(&env_override), &store)
-            .unwrap();
-    assert_eq!(
-        overridden.weibo_cookie.value.as_deref(),
-        Some("SUB=override_sub")
-    );
-    assert_eq!(
-        overridden.weibo_cookie.source,
-        w2g_core::credentials::CredentialSource::ProcessEnv
-    );
-    assert_eq!(overridden.gp_auth_data, "");
 }
 
 #[test]
@@ -703,7 +679,6 @@ fn test_feed_discovery_config_defaults_validation_and_scoped_flag() {
         },
         dir.path(),
         &[album_entry],
-        Some(&HashMap::new()),
     )
     .unwrap();
     assert!(scoped_album.scoped);

@@ -168,7 +168,7 @@ cargo gate --tests-only    # Workspace tests and doctests
 | `cargo mutants -p <crate>` (optional, manual) | Periodic mutation testing to verify test suites catch injected logic defects after major refactors. |
 | `cargo check-docs` | Local Markdown links, heading anchors, source paths, workspace crate sync, and `docs/README.md` page-index completeness. |
 | `cargo xtask check-fixtures` | Private album labels, non-synthetic UIDs, and media-ID shapes in tests, docs, and skills (denylist plus synthetic allowlist); runs in `cargo gate` and `cargo xtask pre-commit`; scans the working tree like check-docs, not staged blobs. |
-| `cargo xtask pre-commit` | Blocks forbidden staged files (`state.sqlite3*`, `.env*`), normalizes CRLF to LF, and runs fast staged checks (fmt+clippy when Rust files are staged; check-docs + check-fixtures when docs or Rust files are staged). |
+| `cargo xtask pre-commit` | Blocks forbidden staged files (`state.sqlite3*`), normalizes CRLF to LF, and runs fast staged checks (fmt+clippy when Rust files are staged; check-docs + check-fixtures when docs or Rust files are staged). |
 | `cargo xtask commit-msg <file>` | Validates Conventional Commits subject format in pure `std` Rust. |
 
 **Where it lives.**

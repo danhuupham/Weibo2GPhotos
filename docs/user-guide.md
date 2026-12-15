@@ -6,8 +6,6 @@
 
 Credentials are stored in the OS keyring (Windows Credential Manager) and edited
 directly in **Settings** → **Connections** or via `weibo2gphotos auth set` / `clear`.
-Process environment variables [take precedence](../crates/w2g-core/src/credentials.rs),
-even when they're empty.
 
 - **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). When you paste a full browser `Cookie` header in **Settings** → **Connections**, Studio keeps only the essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
 - **Google Photos** — For uploads, paste `GP_AUTH_DATA` in **Settings** → **Connections** using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
@@ -24,13 +22,12 @@ Opening Connections sends no requests to either service.
 | **Invalid Cookie** or **Invalid** | Check the Weibo cookie format or the required Google Photos fields. |
 | **Expired** | The saved Weibo login has passed its known expiry time. |
 | **Login Required** | A service rejected the current login. [Replace the Weibo cookie](#weibo-asks-me-to-sign-in-again) or update the Google Photos credentials. |
-| **Read Error** | Studio could not read the credential. Check the keyring or environment override. |
+| **Read Error** | Studio could not read the credential. Check the OS keyring. |
 
 Studio remembers login failures for the affected credentials until a successful
 authenticated request, a credential change or an app restart. A separate
 `auth status` command checks its own local settings. Use `status --json` to
 inspect a running Studio session. **Clear** removes only the keyring entry.
-Environment overrides stay active.
 
 ## Troubleshooting
 
@@ -43,9 +40,7 @@ Weibo can still require a new login.
 
 1. Sign in to Weibo in your browser and copy a fresh cookie.
 2. In **Settings** → **Connections**, paste it and select **Save Cookie**. The CLI also accepts it on standard input with `weibo2gphotos auth set weibo-cookie`.
-3. If the source is **Env**, update or remove the environment override and restart the app. The override takes precedence over the keyring.
-
-Retry the interrupted operation. For public posts, clear the personal cookie and remove any environment override to use Visitor mode.
+Retry the interrupted operation. For public posts, clear the personal cookie to use Visitor mode.
 
 ### I can't find an account
 
