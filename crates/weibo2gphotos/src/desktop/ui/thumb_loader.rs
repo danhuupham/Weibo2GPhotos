@@ -29,48 +29,65 @@ pub(crate) struct ThumbJobSource {
     pub(crate) size: ThumbSize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ThumbPriority {
+    Prefetch,
+    Tile,
+    FirstRow,
+    Loupe,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ThumbRequest {
+    pub(super) priority: ThumbPriority,
     pub(crate) key: String,
     pub(crate) source: ThumbJobSource,
 }
 
+#[derive(Default)]
 struct QueueState {
     queue: VecDeque<ThumbRequest>,
-    prefetch: VecDeque<ThumbRequest>,
     shutting_down: bool,
 }
 
 impl QueueState {
-    fn cancel_grid(&mut self) -> Vec<String> {
+    fn cancel_queued(&mut self, size: ThumbSize) -> Vec<String> {
         let mut dropped = Vec::new();
-        for queue in [&mut self.queue, &mut self.prefetch] {
-            queue.retain_mut(|req| {
-                if req.source.size == ThumbSize::Grid {
-                    dropped.push(std::mem::take(&mut req.key));
-                    return false;
-                }
-                true
-            });
-        }
+        self.queue.retain_mut(|req| {
+            if req.source.size == size {
+                dropped.push(std::mem::take(&mut req.key));
+                return false;
+            }
+            true
+        });
         dropped
+    }
+
+    fn enqueue(&mut self, req: ThumbRequest) -> Option<String> {
+        // Pop from the back. Keep the first row in reading order and newer viewports ahead of older ones.
+        let index = self.queue.partition_point(|pending| {
+            pending.priority < req.priority
+                || (pending.priority == req.priority && req.priority != ThumbPriority::FirstRow)
+        });
+        self.queue.insert(index, req);
+        if self.queue.len() > MAX_QUEUED_REQUESTS {
+            return self.queue.pop_front().map(|req| req.key);
+        }
+        None
     }
 
     fn replace_prefetch(&mut self, requests: Vec<ThumbRequest>) -> Vec<String> {
-        let mut dropped: Vec<_> = self.prefetch.drain(..).map(|req| req.key).collect();
+        let count = self
+            .queue
+            .partition_point(|req| req.priority == ThumbPriority::Prefetch);
+        let mut dropped: Vec<_> = self.queue.drain(..count).map(|req| req.key).collect();
         let room = MAX_QUEUED_REQUESTS.saturating_sub(self.queue.len());
         let mut requests = requests.into_iter();
-        self.prefetch.extend(requests.by_ref().take(room));
+        for req in requests.by_ref().take(room) {
+            self.queue.push_front(req);
+        }
         dropped.extend(requests.map(|req| req.key));
         dropped
-    }
-
-    fn take_request(&mut self) -> Option<(ThumbRequest, bool)> {
-        // Newest viewport first. Only idle workers take speculative tiles.
-        self.queue
-            .pop_back()
-            .map(|req| (req, false))
-            .or_else(|| self.prefetch.pop_front().map(|req| (req, true)))
     }
 }
 
@@ -87,14 +104,7 @@ impl ThumbLoaderPool {
         event_tx: &mpsc::Sender<WorkerEvent>,
         wake: &Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
-        let shared = Arc::new((
-            Mutex::new(QueueState {
-                queue: VecDeque::with_capacity(MAX_QUEUED_REQUESTS),
-                prefetch: VecDeque::new(),
-                shutting_down: false,
-            }),
-            Condvar::new(),
-        ));
+        let shared = Arc::new((Mutex::new(QueueState::default()), Condvar::new()));
         let mut handles = Vec::with_capacity(THUMB_WORKER_THREADS);
 
         for idx in 0..THUMB_WORKER_THREADS {
@@ -127,7 +137,7 @@ impl ThumbLoaderPool {
         }
     }
 
-    /// Enqueue a thumbnail decode job, dropping the oldest queued entry if saturated.
+    /// Drop the lowest priority work first if the queue fills up.
     pub(crate) fn enqueue(&self, req: ThumbRequest, event_tx: &mpsc::Sender<WorkerEvent>) {
         let (lock, cvar) = &*self.shared;
         let mut guard = w2g_core::lock_mutex(lock);
@@ -142,17 +152,7 @@ impl ThumbLoaderPool {
             (self.wake)();
             return;
         }
-        let dropped_key = if guard.queue.len() + guard.prefetch.len() >= MAX_QUEUED_REQUESTS
-            && let Some(evicted) = guard
-                .prefetch
-                .pop_back()
-                .or_else(|| guard.queue.pop_front())
-        {
-            Some(evicted.key)
-        } else {
-            None
-        };
-        guard.queue.push_back(req);
+        let dropped_key = guard.enqueue(req);
         drop(guard);
         cvar.notify_one();
         if let Some(key) = dropped_key {
@@ -161,8 +161,8 @@ impl ThumbLoaderPool {
     }
 
     /// Leave running requests alone so a new page can reuse their results.
-    pub(super) fn cancel_grid(&self) -> Vec<String> {
-        w2g_core::lock_mutex(&self.shared.0).cancel_grid()
+    pub(super) fn cancel_queued(&self, size: ThumbSize) -> Vec<String> {
+        w2g_core::lock_mutex(&self.shared.0).cancel_queued(size)
     }
 
     /// Keep only the next target's speculative work. Return discarded keys to the UI
@@ -174,7 +174,7 @@ impl ThumbLoaderPool {
             return requests.into_iter().map(|req| req.key).collect();
         }
         let dropped = guard.replace_prefetch(requests);
-        let has_work = !guard.prefetch.is_empty();
+        let has_work = !guard.queue.is_empty();
         drop(guard);
         if has_work {
             cvar.notify_all();
@@ -188,7 +188,6 @@ impl ThumbLoaderPool {
             let mut guard = w2g_core::lock_mutex(lock);
             guard.shutting_down = true;
             guard.queue.clear();
-            guard.prefetch.clear();
         };
         cvar.notify_all();
         // Stalled CDN requests share one shutdown budget regardless of pool size.
@@ -217,15 +216,15 @@ fn thumb_worker_loop(
 ) {
     let (lock, cvar) = shared;
     loop {
-        let (next_req, speculative) = {
+        let next_req = {
             let guard = w2g_core::lock_mutex(lock);
             let mut guard = w2g_core::wait_condvar_while(cvar, guard, |s| {
-                s.queue.is_empty() && s.prefetch.is_empty() && !s.shutting_down
+                s.queue.is_empty() && !s.shutting_down
             });
             if guard.shutting_down {
                 break;
             }
-            let Some(request) = guard.take_request() else {
+            let Some(request) = guard.queue.pop_back() else {
                 continue;
             };
             request
@@ -236,7 +235,9 @@ fn thumb_worker_loop(
                 key: next_req.key,
                 image,
             },
-            Err(_) if speculative => WorkerEvent::ThumbDropped(next_req.key),
+            Err(_) if next_req.priority == ThumbPriority::Prefetch => {
+                WorkerEvent::ThumbDropped(next_req.key)
+            }
             Err(error) => WorkerEvent::ThumbFailed {
                 key: next_req.key,
                 error,
@@ -286,7 +287,7 @@ fn decode_rgba_bounded(bytes: &[u8], size: ThumbSize) -> Result<ColorImage, Stri
         .reserve(decoder.total_bytes())
         .map_err(decode_error)?;
     decoder.set_limits(limits).map_err(decode_error)?;
-    let orientation = if size == ThumbSize::Grid {
+    let orientation = if matches!(size, ThumbSize::Grid | ThumbSize::Preview) {
         decoder.orientation().ok()
     } else {
         None
@@ -353,6 +354,12 @@ mod tests {
         let exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
         encoder.set_exif_metadata(exif.to_vec()).unwrap();
         encoder.encode_image(&RgbImage::new(4, 2)).unwrap();
+        assert_eq!(
+            decode_rgba_bounded(&jpeg, ThumbSize::Preview)
+                .unwrap()
+                .resolution(),
+            [2, 4]
+        );
 
         let dashboard = DashboardState::new(
             db_path,
@@ -365,6 +372,7 @@ mod tests {
         let mut pool = ThumbLoaderPool::spawn(&dashboard, &event_tx, &wake);
         pool.enqueue(
             ThumbRequest {
+                priority: ThumbPriority::Tile,
                 key: "small:pid001".to_owned(),
                 source: ThumbJobSource {
                     size: ThumbSize::Grid,
@@ -478,6 +486,7 @@ mod tests {
         for idx in 0..THUMB_WORKER_THREADS {
             pool.enqueue(
                 ThumbRequest {
+                    priority: ThumbPriority::Tile,
                     key: format!("blk_{idx}"),
                     source: ThumbJobSource {
                         size: ThumbSize::Small,
@@ -499,6 +508,7 @@ mod tests {
         for idx in 0..total_queued {
             pool.enqueue(
                 ThumbRequest {
+                    priority: ThumbPriority::Tile,
                     key: format!("q_{idx:02}"),
                     source: ThumbJobSource {
                         size: if idx == 2 {
@@ -522,7 +532,7 @@ mod tests {
             }
         }
         assert_eq!(dropped, vec!["q_00".to_owned(), "q_01".to_owned()]);
-        assert_eq!(pool.cancel_grid(), ["q_02"]);
+        assert_eq!(pool.cancel_queued(ThumbSize::Grid), ["q_02"]);
 
         // Unblock exactly one worker so LIFO `pop_back` ordering is strictly sequential.
         release_first.open();
@@ -550,66 +560,70 @@ mod tests {
         assert!(start.elapsed() < WORKER_JOIN_TIMEOUT * 2);
     }
 
-    #[test]
-    fn page_change_drops_only_queued_grid_thumbnails() {
-        let request = |key: &str, size| ThumbRequest {
+    fn request(key: &str, priority: ThumbPriority, size: ThumbSize) -> ThumbRequest {
+        ThumbRequest {
             key: key.to_owned(),
+            priority,
             source: ThumbJobSource {
                 size,
                 pid: key.to_owned(),
                 ext: None,
             },
-        };
-        let mut queue = QueueState {
-            queue: VecDeque::from([
-                request("cover", ThumbSize::Small),
-                request("old", ThumbSize::Grid),
-                request("loupe", ThumbSize::Preview),
-                request("running", ThumbSize::Grid),
-            ]),
-            prefetch: VecDeque::from([request("next", ThumbSize::Grid)]),
-            shutting_down: false,
-        };
-        assert_eq!(queue.take_request().unwrap().0.key, "running");
-        assert_eq!(queue.cancel_grid(), ["old", "next"]);
-        assert_eq!(queue.take_request().unwrap().0.key, "loupe");
-        assert_eq!(queue.take_request().unwrap().0.key, "cover");
-        assert!(queue.take_request().is_none());
+        }
+    }
+
+    #[test]
+    fn page_change_drops_only_queued_grid_thumbnails() {
+        use ThumbPriority::{FirstRow, Loupe, Prefetch, Tile};
+        let mut queue = QueueState::default();
+        queue.enqueue(request("cover", Tile, ThumbSize::Small));
+        queue.enqueue(request("old", Tile, ThumbSize::Grid));
+        queue.enqueue(request("running", FirstRow, ThumbSize::Grid));
+        assert_eq!(queue.queue.pop_back().unwrap().key, "running");
+        queue.enqueue(request("loupe", Loupe, ThumbSize::Preview));
+        queue.replace_prefetch(vec![request("next", Prefetch, ThumbSize::Grid)]);
+        assert_eq!(queue.cancel_queued(ThumbSize::Grid), ["next", "old"]);
+        assert_eq!(queue.cancel_queued(ThumbSize::Preview), ["loupe"]);
+        assert_eq!(queue.queue.pop_back().unwrap().key, "cover");
+        assert!(queue.queue.is_empty());
     }
 
     #[test]
     fn visible_tiles_precede_prefetch_and_only_the_latest_target_stays_queued() {
-        let request = |pid: &str| ThumbRequest {
-            key: pid.to_owned(),
-            source: ThumbJobSource {
-                size: ThumbSize::Small,
-                pid: pid.to_owned(),
-                ext: None,
-            },
-        };
-        let mut queue = QueueState {
-            queue: VecDeque::new(),
-            prefetch: VecDeque::new(),
-            shutting_down: false,
-        };
+        use ThumbPriority::{FirstRow, Loupe, Prefetch, Tile};
+        let prefetch = |pid| request(pid, Prefetch, ThumbSize::Small);
+        let mut queue = QueueState::default();
         assert_eq!(
-            queue.replace_prefetch(vec![request("old")]),
+            queue.replace_prefetch(vec![prefetch("old")]),
             Vec::<String>::new()
         );
         assert_eq!(
-            queue.replace_prefetch(vec![request("best"), request("second")]),
+            queue.replace_prefetch(vec![prefetch("best"), prefetch("second")]),
             ["old"]
         );
-        queue.queue.push_back(request("visible"));
-        let (visible, speculative) = queue.take_request().unwrap();
-        assert_eq!(visible.key, "visible");
-        assert!(!speculative);
-        let (best, speculative) = queue.take_request().unwrap();
-        assert_eq!(best.key, "best");
-        assert!(speculative);
+        queue.enqueue(request("left", FirstRow, ThumbSize::Grid));
+        queue.enqueue(request("loupe", Loupe, ThumbSize::Preview));
+        queue.enqueue(request("right", FirstRow, ThumbSize::Grid));
+        queue.enqueue(request("visible", Tile, ThumbSize::Grid));
+        for expected in ["loupe", "left", "right", "visible", "best"] {
+            assert_eq!(queue.queue.pop_back().unwrap().key, expected);
+        }
         assert_eq!(queue.replace_prefetch(vec![]), ["second"]);
-        queue.queue.resize(MAX_QUEUED_REQUESTS, request("full"));
-        assert_eq!(queue.replace_prefetch(vec![request("extra")]), ["extra"]);
+        queue.queue.resize(
+            MAX_QUEUED_REQUESTS - 1,
+            request("full", Tile, ThumbSize::Grid),
+        );
+        assert_eq!(
+            queue.replace_prefetch(vec![prefetch("last"), prefetch("extra")]),
+            ["extra"]
+        );
+        assert_eq!(
+            queue
+                .enqueue(request("priority", Loupe, ThumbSize::Preview))
+                .as_deref(),
+            Some("last")
+        );
+        assert_eq!(queue.queue.pop_back().unwrap().key, "priority");
     }
 
     #[test]
@@ -618,19 +632,13 @@ mod tests {
         let woke = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let woke_ref = Arc::clone(&woke);
         let pool = ThumbLoaderPool {
-            shared: Arc::new((
-                Mutex::new(QueueState {
-                    queue: VecDeque::with_capacity(MAX_QUEUED_REQUESTS),
-                    prefetch: VecDeque::new(),
-                    shutting_down: false,
-                }),
-                Condvar::new(),
-            )),
+            shared: Arc::new((Mutex::new(QueueState::default()), Condvar::new())),
             handles: Vec::new(),
             wake: Arc::new(move || woke_ref.store(true, std::sync::atomic::Ordering::Release)),
         };
         pool.enqueue(
             ThumbRequest {
+                priority: ThumbPriority::Tile,
                 key: "cover:missing".to_owned(),
                 source: ThumbJobSource {
                     size: ThumbSize::Small,

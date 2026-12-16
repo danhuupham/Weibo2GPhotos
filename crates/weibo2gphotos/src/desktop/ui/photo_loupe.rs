@@ -12,12 +12,14 @@ use crate::desktop::ui::fonts::{ARROW_UP_RIGHT, CARET_LEFT, CARET_RIGHT, STAR, X
 use crate::desktop::ui::formatters::{
     Tone, format_bytes_i64, format_db_stamp, format_weibo_stamp, status_meta,
 };
-use crate::desktop::ui::media_tile::{TextureMode, TextureSlotCtx, render_texture_slot};
-use crate::desktop::ui::texture_cache::StudioTextureCache;
+use crate::desktop::ui::media_tile::{
+    TextureMode, TextureSlotCtx, paint_skeleton, render_texture_slot,
+};
+use crate::desktop::ui::texture_cache::{StudioTextureCache, grid_key};
 use crate::desktop::ui::theme::{
     CONTROL_H, Palette, display_font, eyebrow_label, subtle_divider, subtle_frame, tone_badge,
 };
-use crate::desktop::ui::thumb_loader::ThumbJobSource;
+use crate::desktop::ui::thumb_loader::{ThumbJobSource, ThumbPriority};
 use crate::desktop::ui::worker::{CoverPickOrigin, DataCommand, StudioWorker};
 
 /// Chars of a copyable grid value shown inline; full value on hover/copy.
@@ -122,24 +124,17 @@ pub(crate) fn render_photo_loupe(
         .and_then(|idx| page_items.get(idx + 1))
         .map(|p| (p.uid.clone(), p.pid.clone()));
 
-    if !ctx.egui_wants_keyboard_input() {
-        if let Some((u, p)) = prev_item.clone()
-            && ctx.input(|i| i.key_pressed(Key::ArrowLeft))
-        {
-            state.open_photo(u, p, worker);
-            return;
-        }
-        if let Some((u, p)) = next_item.clone()
-            && ctx.input(|i| i.key_pressed(Key::ArrowRight))
-        {
-            state.open_photo(u, p, worker);
-            return;
-        }
-    }
-
+    let mut step_to = if ctx.egui_wants_keyboard_input() {
+        None
+    } else if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
+        prev_item.clone()
+    } else if ctx.input(|i| i.key_pressed(Key::ArrowRight)) {
+        next_item.clone()
+    } else {
+        None
+    };
     let mut close_clicked = false;
     let mut pick_clicked = false;
-    let mut step_to: Option<(String, String)> = None;
 
     let modal_resp = Modal::new(Id::unique("studio_photo_loupe")).show(ctx, |ui| {
         let pal = Palette::for_ui(ui);
@@ -157,23 +152,12 @@ pub(crate) fn render_photo_loupe(
         );
         subtle_divider(ui, &pal);
 
-        if state.loading && state.detail.is_none() {
-            ui.vertical_centered(|ui| {
-                ui.add_space(90.0);
-                ui.label(RichText::new("Loading darkroom preview...").color(pal.ink_3));
-                ui.add_space(90.0);
-            });
-            return;
-        }
-        if let Some(ref err) = state.error {
-            ui.label(
-                RichText::new(format!("Failed to load photo metadata: {err}")).color(pal.danger),
-            );
-            return;
-        }
-        let Some(ref detail) = state.detail else {
-            return;
-        };
+        // A grid item already has the CDN extension and dimensions while the ledger loads.
+        let item = state
+            .detail
+            .as_ref()
+            .map(|d| &d.item)
+            .or_else(|| cur_idx.and_then(|idx| page_items.get(idx)));
 
         ui.horizontal(|ui| {
             let gap = ui.spacing().item_spacing.x;
@@ -181,23 +165,48 @@ pub(crate) fn render_photo_loupe(
             let left_w = col_w * 0.46;
             let stage_h = (ctx.content_rect().height() - 140.0).clamp(320.0, 680.0);
             ui.allocate_ui_with_layout(vec2(left_w, stage_h), Layout::top_down(Align::Min), |ui| {
-                render_preview_stage(
-                    ui,
-                    &pal,
-                    PreviewStageCtx {
-                        detail,
-                        prev_item: prev_item.as_ref(),
-                        next_item: next_item.as_ref(),
-                        textures,
-                        worker,
-                        step_to: &mut step_to,
-                    },
-                );
+                ui.set_min_size(vec2(left_w, stage_h));
+                if let Some(item) = item {
+                    render_preview_stage(
+                        ui,
+                        &pal,
+                        PreviewStageCtx {
+                            item,
+                            prev_item: prev_item.as_ref(),
+                            next_item: next_item.as_ref(),
+                            textures,
+                            worker,
+                            step_to: &mut step_to,
+                        },
+                    );
+                } else if state.loading {
+                    paint_skeleton(ui.painter(), &pal, ui.available_rect_before_wrap());
+                }
             });
             ui.allocate_ui_with_layout(
                 vec2(col_w - left_w, stage_h),
                 Layout::top_down(Align::Min),
-                |ui| render_detail_ledger(ui, &pal, detail),
+                |ui| {
+                    if let Some(detail) = &state.detail {
+                        render_detail_ledger(ui, &pal, detail);
+                    } else if let Some(err) = &state.error {
+                        ui.label(
+                            RichText::new(format!("Failed to load photo metadata: {err}"))
+                                .color(pal.danger),
+                        );
+                    } else {
+                        for (width, height) in
+                            [(1.0, 68.0), (0.55, 14.0), (0.82, 14.0), (0.7, 14.0)]
+                        {
+                            let (rect, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width() * width, height),
+                                Sense::hover(),
+                            );
+                            paint_skeleton(ui.painter(), &pal, rect);
+                            ui.add_space(6.0);
+                        }
+                    }
+                },
             );
         });
     });
@@ -214,6 +223,7 @@ pub(crate) fn render_photo_loupe(
         });
     } else if let Some((u, p)) = step_to {
         state.open_photo(u, p, worker);
+        ctx.request_repaint();
     }
 }
 
@@ -306,9 +316,9 @@ fn render_loupe_header(
     });
 }
 
-/// Preview stage inputs: the loaded detail, page neighbours, shared services, and pending step.
+/// Preview stage inputs: the selected item, page neighbours, shared services, and pending step.
 struct PreviewStageCtx<'a> {
-    detail: &'a PhotoDetail,
+    item: &'a PhotoItem,
     prev_item: Option<&'a (String, String)>,
     next_item: Option<&'a (String, String)>,
     textures: &'a mut StudioTextureCache,
@@ -318,7 +328,7 @@ struct PreviewStageCtx<'a> {
 
 fn render_preview_stage(ui: &mut Ui, pal: &Palette, ctx: PreviewStageCtx<'_>) {
     let PreviewStageCtx {
-        detail,
+        item,
         prev_item,
         next_item,
         textures,
@@ -329,10 +339,9 @@ fn render_preview_stage(ui: &mut Ui, pal: &Palette, ctx: PreviewStageCtx<'_>) {
     let has_nav = prev_item.is_some() || next_item.is_some();
     let nav_h = if has_nav { CONTROL_H + 8.0 } else { 0.0 };
     let max_h = (ui.available_height() - nav_h).max(180.0);
-    let (src_w, src_h) = detail
-        .item
+    let (src_w, src_h) = item
         .width
-        .zip(detail.item.height)
+        .zip(item.height)
         .filter(|(w, h)| *w > 0 && *h > 0)
         .unwrap_or((3, 4));
     let scale = (stage_w / src_w as f32).min(max_h / src_h as f32);
@@ -349,17 +358,14 @@ fn render_preview_stage(ui: &mut Ui, pal: &Palette, ctx: PreviewStageCtx<'_>) {
             StrokeKind::Inside,
         );
 
-        let preview_key = format!("preview:{}", detail.item.pid);
+        let preview_key = format!("preview:{}:{}", item.uid, item.pid);
         render_texture_slot(
             TextureSlotCtx {
                 painter: &painter,
                 draw_rect: rect.shrink(1.0),
                 tex_key: preview_key,
-                loading: (
-                    "Fetching mw1024 preview...",
-                    FontId::proportional(12.5),
-                    Color32::from_gray(190),
-                ),
+                pal,
+                priority: ThumbPriority::Loupe,
                 failed: (
                     "Preview unavailable from Sina CDN",
                     FontId::proportional(12.5),
@@ -367,12 +373,14 @@ fn render_preview_stage(ui: &mut Ui, pal: &Palette, ctx: PreviewStageCtx<'_>) {
                 ),
                 textures,
                 worker,
-                mode: TextureMode::Fit,
+                mode: TextureMode::Loupe {
+                    grid_key: grid_key(&item.uid, &item.pid),
+                },
             },
             || ThumbJobSource {
                 size: ThumbSize::Preview,
-                pid: detail.item.pid.clone(),
-                ext: Some(detail.item.ext.clone()),
+                pid: item.pid.clone(),
+                ext: Some(item.ext.clone()),
             },
         );
     });

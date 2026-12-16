@@ -34,6 +34,7 @@ use crate::desktop::types::{
 };
 use egui::{CentralPanel, Context, Frame, Id, Key, Margin, Modal, Modifiers, RichText, Ui};
 use w2g_core::credentials::login_revision;
+use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_db::queries::{AlbumRow, FailuresPayload, OverviewPayload, PhotosPage, UserRow};
 use w2g_sync::maint::cover_picker::PickerAlbumsPayload;
 use w2g_sync::maint::photo_actions::{PhotoActionKind, PhotoActionOutcome};
@@ -454,6 +455,9 @@ impl StudioUiApp {
                     self.photos_view.prefetched_cols = None;
                     self.textures.apply_grid_faces(&mut page.items);
                     self.photos_view.filters.page = page.page;
+                    self.photos_view
+                        .loaded_filters
+                        .clone_from(&self.photos_view.filters);
                     self.photos_view.page_jump_input = page.page.to_string();
                     self.photos_view.sync_selected_statuses(&page.items);
                     self.photos = Some(page);
@@ -802,15 +806,9 @@ impl StudioUiApp {
         });
     }
 
-    fn cancel_grid(&mut self) {
-        for key in self.worker.cancel_grid() {
-            self.textures.clear_in_flight(&key);
-        }
-        self.photos_view.prefetched_cols = None;
-    }
-
     fn trigger_photos_load(&mut self) {
-        self.cancel_grid();
+        self.photos_view
+            .cancel_grid(&mut self.textures, &self.worker);
         self.photo_seq = self.photo_seq.wrapping_add(1);
         self.flags.loading_photos = true;
         let query = self.current_photo_query();
@@ -920,7 +918,8 @@ impl StudioUiApp {
             }
         }
         if was_photos && self.workspace != WorkspaceTab::Photos {
-            self.cancel_grid();
+            self.photos_view
+                .cancel_grid(&mut self.textures, &self.worker);
         }
     }
 
@@ -1232,6 +1231,7 @@ impl StudioUiApp {
     }
 
     fn render_modals(&mut self, ctx: &Context, pending_nav: &mut Option<PendingNavAction>) {
+        let loupe_seq = self.loupe.open.then_some(self.loupe.detail_seq);
         // shortcut: Esc always closes the topmost modal (egui 0.38 TextEdit does not consume Esc and no modal hosts a DragValue); upgrade to defocus-then-close if a modal gains a cancel-first field.
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.confirm_modal.is_some() {
@@ -1276,6 +1276,11 @@ impl StudioUiApp {
             &mut self.textures,
             &self.worker,
         );
+        if loupe_seq.is_some_and(|seq| !self.loupe.open || seq != self.loupe.detail_seq) {
+            for key in self.worker.cancel_queued(ThumbSize::Preview) {
+                self.textures.clear_in_flight(&key);
+            }
+        }
 
         self.render_confirm_modal(ctx);
         self.render_discard_modal(ctx);

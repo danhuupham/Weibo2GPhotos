@@ -94,7 +94,15 @@ equal-height column. Each column scrolls independently.
 The [photo grid](../../crates/weibo2gphotos/src/desktop/ui/photos.rs) fits seven columns and three rows at the default window size.
 Resizing adjusts the page size to fit whole rows above the page controls and keeps the first visible photo in view.
 Selecting photos leaves the page size unchanged. Each square preview [centers on the primary face](metadata-and-covers.md#photos-grid-crops) when available. Older photos can start with a center crop and shift into place as Studio saves the missing face coordinates.
-Click a tile to see the full frame in **Photo Loupe**.
+Click a tile to see the full frame in **Photo Loupe**. The loupe immediately shows the uncropped grid thumbnail
+when available, then replaces it in place with the [larger preview](../reference/sina-cdn.md#sizes-requested-by-the-app).
+If the larger preview fails, **Thumbnail only** identifies the lower-resolution image.
+
+The [thumbnail queue](../../crates/weibo2gphotos/src/desktop/ui/thumb_loader.rs) prioritizes the open loupe,
+then the first row of Photos, other visible tiles and finally prefetches. Closing the loupe or stepping to another
+photo drops any pending preview for the previous photo. Skeleton placeholders reserve space for missing images in
+Photos, the Cover Sheet and the loupe while they load.
+
 The `w2g-ui-photos` worker uses versioned RAM caches. Once each thumbnail on the current page has loaded or failed,
 Studio prefetches the first row of the next page using the same filters, sort order and grid width.
 Changing pages or filters drops queued grid requests. Downloads already in progress finish and can be reused.

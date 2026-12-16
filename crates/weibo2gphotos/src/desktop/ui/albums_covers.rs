@@ -13,13 +13,13 @@ use crate::desktop::ui::albums::{
 use crate::desktop::ui::fonts::CHECK;
 use crate::desktop::ui::formatters::compute_contact_grid_columns;
 use crate::desktop::ui::media_tile::{
-    TILE_GAP, TextureMode, TextureSlotCtx, TileGrid, paint_media_tile_frame, prefetch_thumbnails,
-    render_texture_slot,
+    TILE_GAP, TextureMode, TextureSlotCtx, TileGrid, paint_grid_skeleton, paint_media_tile_frame,
+    prefetch_thumbnails, render_texture_slot,
 };
 use crate::desktop::ui::state::{ConfirmAction, ConfirmDialog};
 use crate::desktop::ui::texture_cache::StudioTextureCache;
 use crate::desktop::ui::theme::{Palette, primary_button, render_empty_state, toolbar_card_frame};
-use crate::desktop::ui::thumb_loader::{ThumbJobSource, ThumbRequest};
+use crate::desktop::ui::thumb_loader::{ThumbJobSource, ThumbPriority, ThumbRequest};
 use crate::desktop::ui::worker::{CoverPickOrigin, DataCommand, StudioWorker};
 
 const PREFETCH_TILES: usize = 12;
@@ -50,6 +50,7 @@ pub(super) fn prefetch_tiles(
     worker: &StudioWorker,
 ) {
     let requests = cells.iter().take(PREFETCH_TILES).map(|cell| ThumbRequest {
+        priority: ThumbPriority::Prefetch,
         key: format!("cover:{}", cell.pid),
         source: cover_source(cell),
     });
@@ -132,12 +133,20 @@ pub(super) fn render_cover_sheet_pane(
     let out_event = render_cover_toolbar(ui, pal, state, worker);
 
     ui.add_space(10.0);
+    let available = ui.available_size();
+    let scale = ui.pixels_per_point();
+    let grid = cover_grid(available);
+    let size = grid.square_size(available.max(egui::Vec2::splat(MIN_COVER_SIDE)), scale);
     let active = active_name
         .as_deref()
         .and_then(|name| cover_group.iter().copied().find(|p| p.album_name == name));
     let Some(picker) = active.filter(|p| !p.cells.is_empty()) else {
         if state.loading_covers {
-            ui.spinner();
+            let area = Rect::from_center_size(
+                ui.available_rect_before_wrap().center_top() + vec2(0.0, size.y * 0.5),
+                size,
+            );
+            paint_grid_skeleton(ui, pal, grid, area, 3.0);
             return out_event;
         }
         render_empty_state(
@@ -163,10 +172,6 @@ pub(super) fn render_cover_sheet_pane(
         prefetch_tiles(&[], textures, worker);
         state.cover_prefetch.clone_from(&target);
     }
-    let available = ui.available_size();
-    let scale = ui.pixels_per_point();
-    let grid = cover_grid(available);
-    let size = grid.square_size(available.max(egui::Vec2::splat(MIN_COVER_SIDE)), scale);
     ScrollArea::vertical()
         .max_height(size.y)
         .id_salt((
@@ -351,7 +356,8 @@ fn render_cover_candidate_tile(
             painter: &painter,
             draw_rect: img_rect,
             tex_key: key,
-            loading: ("...", FontId::monospace(11.0), pal.ink_3),
+            pal,
+            priority: ThumbPriority::Tile,
             failed: ("Missing", FontId::proportional(11.0), pal.ink_3),
             textures,
             worker,

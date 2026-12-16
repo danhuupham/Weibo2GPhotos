@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use egui::ColorImage;
 use w2g_core::config_profiles::{AlbumOverrides, FavoritesConfig, ScreeningConfig};
 use w2g_core::logging::{log_debug, log_error};
-use w2g_core::net::sina_cdn::{CdnClient, CdnError};
+use w2g_core::net::sina_cdn::{CdnClient, CdnError, ThumbSize};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::photos::PhotoFaceBox;
 use w2g_db::queries::{
@@ -608,8 +608,8 @@ impl StudioWorker {
         self.thumbs.enqueue(req, &self.event_tx);
     }
 
-    pub(super) fn cancel_grid(&self) -> Vec<String> {
-        self.thumbs.cancel_grid()
+    pub(super) fn cancel_queued(&self, size: ThumbSize) -> Vec<String> {
+        self.thumbs.cancel_queued(size)
     }
 
     pub(super) fn prefetch_photo_row(&self, seq: u64, mut query: OwnedPhotoQuery, cols: usize) {
