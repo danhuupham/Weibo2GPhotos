@@ -207,6 +207,7 @@ impl StoredPhoto {
             uploaded_at: self.uploaded_at.clone(),
             attempts: self.attempts,
             last_error: self.last_error.clone(),
+            has_faces: self.face_count.is_some_and(|count| count > 0),
             face_confidence: self.face_confidence,
             face_box_norm: self.face_box_norm,
             photo_score: self.photo_score,
@@ -515,6 +516,11 @@ fn json_text<T: serde::Serialize>(value: &T) -> Result<String, DbError> {
     serde_json::to_string(value).map_err(|e| DbError::Corrupt(format!("json encode: {e}")))
 }
 
+// SQLite binds NaN as NULL. Discard unusable detections as a whole.
+pub(crate) fn valid_face_box(&(x, y, w, h): &NormalizedFaceBox) -> bool {
+    [x, y, w, h].into_iter().all(f64::is_finite) && w > 0.0 && h > 0.0
+}
+
 /// Upsert one photo row (all columns; derived columns recomputed here).
 pub(crate) fn insert_photo(
     conn: &Connection,
@@ -522,10 +528,7 @@ pub(crate) fn insert_photo(
     pid: &str,
     p: &StoredPhoto,
 ) -> Result<(), DbError> {
-    // SQLite binds NaN as NULL. Discard unusable detections as a whole.
-    let face = p
-        .face_box_norm
-        .filter(|&(x, y, w, h)| [x, y, w, h].into_iter().all(f64::is_finite) && w > 0.0 && h > 0.0);
+    let face = p.face_box_norm.filter(valid_face_box);
     conn.execute(
         "INSERT INTO photos (uid, pid, post_id, pic_idx, total_pics, ext, status, taken_at, \
          taken_ts, discovered_at, processed_at, uploaded_at, attempts, last_error, phash, width, \

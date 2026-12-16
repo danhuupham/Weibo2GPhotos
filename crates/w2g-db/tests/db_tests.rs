@@ -3160,6 +3160,64 @@ fn requeue_photos_by_status_updates_counters_posts_and_scopes() {
 }
 
 #[test]
+fn backfill_only_updates_missing_boxes_on_previously_detected_faces() {
+    use w2g_db::photos::PhotoFaceBox;
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    let mut uploaded = PhotoRecord::new("old", "p1", PhotoStatus::Uploaded);
+    uploaded.face_count = Some(1);
+    uploaded.face_confidence = Some(0.97);
+    uploaded.media_key = Some("media".to_owned());
+    uploaded.photo_score = 87.0;
+    let mut empty = PhotoRecord::new("empty", "p1", PhotoStatus::NoFace);
+    empty.face_count = Some(0);
+    db.photos
+        .record_batch_sync(
+            "u",
+            1,
+            &["p1"],
+            &[uploaded, empty],
+            None,
+            &[PostRecord::new("p1")],
+        )
+        .unwrap();
+    let face = |pid: &str, x| PhotoFaceBox {
+        uid: "u".to_owned(),
+        pid: pid.to_owned(),
+        bounds: (x, 0.1, 0.3, 0.4),
+    };
+    let detail = || db.query_photo_detail("u", "old").unwrap().unwrap();
+    let before = detail();
+    assert!(before.item.has_faces);
+    let saved = db
+        .photos
+        .backfill_face_boxes(vec![
+            face("empty", 0.2),
+            face("old", f64::NAN),
+            face("old", 0.2),
+            face("old", 0.6),
+        ])
+        .unwrap();
+    assert_eq!(saved, [face("old", 0.2)]);
+    let mut after = detail();
+    assert_eq!(after.item.face_box_norm.take(), Some(saved[0].bounds));
+    assert_eq!(
+        serde_json::to_value(after).unwrap(),
+        serde_json::to_value(before).unwrap()
+    );
+    assert!(
+        !db.query_photo_detail("u", "empty")
+            .unwrap()
+            .unwrap()
+            .item
+            .has_faces
+    );
+    assert!(db.check_integrity().unwrap());
+}
+
+#[test]
 fn face_box_tracks_screening_and_clears_on_requeue() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("state.sqlite3");
@@ -3197,6 +3255,12 @@ fn face_box_tracks_screening_and_clears_on_requeue() {
     db.photos
         .requeue_photos_by_status(PhotoStatus::MultiFace, None, None, false)
         .unwrap();
+    let stale = w2g_db::photos::PhotoFaceBox {
+        uid: "u1".to_owned(),
+        pid: "pid".to_owned(),
+        bounds: group.face_box_norm.unwrap(),
+    };
+    assert_eq!(db.photos.backfill_face_boxes(vec![stale]).unwrap(), []);
     assert_eq!(read(), None);
 }
 

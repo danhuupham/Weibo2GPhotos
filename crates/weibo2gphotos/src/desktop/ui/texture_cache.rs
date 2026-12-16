@@ -1,8 +1,12 @@
 //! Bounded LRU texture cache (`<= 2048` textures / `<= 256 MiB`) and in-flight deduplication tracker.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use w2g_core::models::NormalizedFaceBox;
+use w2g_db::PhotoItem;
+use w2g_db::photos::PhotoFaceBox;
 
 /// Hard upper bound on simultaneously resident thumbnail/preview textures in GPU memory.
 pub const MAX_TEXTURE_CACHE_ENTRIES: usize = 2048;
@@ -127,10 +131,13 @@ impl<V> BoundedLruMap<V> {
     }
 
     /// Fetch `key` and mark it as most-recently used in O(1).
-    fn get_touch(&mut self, key: &str) -> Option<&V> {
+    fn get_touch(&mut self, key: &str) -> Option<&mut V> {
         let idx = *self.index.get(key)?;
         self.touch_idx(idx);
-        self.nodes.get(idx)?.as_ref().map(|node| &node.value)
+        self.nodes
+            .get_mut(idx)?
+            .as_mut()
+            .map(|node| &mut node.value)
     }
 
     /// Insert or replace `key`, evicting the least-recently-used entry if at capacity.
@@ -216,9 +223,20 @@ impl std::fmt::Debug for TextureSlot {
     }
 }
 
+struct ResidentTexture {
+    handle: TextureHandle,
+    bytes: usize,
+    grid_image: Option<Arc<ColorImage>>,
+    saved_face: Option<NormalizedFaceBox>,
+}
+
+pub(super) fn grid_key(uid: &str, pid: &str) -> String {
+    format!("small:{uid}:{pid}")
+}
+
 /// Bounded GPU texture cache tracking resident [`TextureHandle`]s, in-flight requests, and errors.
 pub struct StudioTextureCache {
-    lru: BoundedLruMap<(TextureHandle, usize)>,
+    lru: BoundedLruMap<ResidentTexture>,
     in_flight: HashSet<String>,
     failed: HashMap<String, String>,
     total_bytes: usize,
@@ -275,8 +293,8 @@ impl StudioTextureCache {
 
     /// Probe `key`, touching its LRU timestamp if resident.
     pub fn probe(&mut self, key: &str) -> TextureSlot {
-        if let Some((handle, _)) = self.lru.get_touch(key) {
-            return TextureSlot::Ready(handle.clone());
+        if let Some(texture) = self.lru.get_touch(key) {
+            return TextureSlot::Ready(texture.handle.clone());
         }
         if self.in_flight.contains(key) {
             return TextureSlot::Loading;
@@ -285,6 +303,30 @@ impl StudioTextureCache {
             return TextureSlot::Failed;
         }
         TextureSlot::Missing
+    }
+
+    /// Hand off the decoded pixels at most once, even if detection finds no face.
+    pub(super) fn take_grid_image(&mut self, key: &str) -> Option<Arc<ColorImage>> {
+        self.lru.get_touch(key)?.grid_image.take()
+    }
+
+    pub(super) fn remember_grid_face(&mut self, face: &PhotoFaceBox) {
+        if let Some(texture) = self.lru.get_touch(&grid_key(&face.uid, &face.pid)) {
+            texture.saved_face = Some(face.bounds);
+        }
+    }
+
+    /// A page read started before the commit can arrive after its worker event.
+    pub(super) fn apply_grid_faces(&mut self, items: &mut [PhotoItem]) {
+        for item in items {
+            if let Some(texture) = self.lru.get_touch(&grid_key(&item.uid, &item.pid)) {
+                if item.has_faces && item.face_box_norm.is_none() {
+                    item.face_box_norm = texture.saved_face;
+                } else {
+                    texture.saved_face = item.face_box_norm;
+                }
+            }
+        }
     }
 
     /// Mark `key` as queued for background fetching; returns `false` if already resident/in-flight/failed.
@@ -313,20 +355,25 @@ impl StudioTextureCache {
             self.store_failed(key, "decoded texture exceeds cache byte budget".to_owned());
             return;
         }
-        if let Some((_, old_bytes)) = self.lru.remove(&key) {
-            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+        if let Some(old) = self.lru.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
         }
         while !self.lru.is_empty() && self.total_bytes.saturating_add(bytes) > self.byte_budget {
-            if let Some((_, (handle, old_bytes))) = self.lru.evict_lru() {
-                self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
-                drop(handle);
+            if let Some((_, old)) = self.lru.evict_lru() {
+                self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
             }
         }
-        let handle = ctx.load_texture(&key, image, TextureOptions::LINEAR);
+        let image = Arc::new(image);
+        let handle = ctx.load_texture(&key, Arc::clone(&image), TextureOptions::LINEAR);
+        let texture = ResidentTexture {
+            handle,
+            bytes,
+            grid_image: key.starts_with("small:").then_some(image),
+            saved_face: None,
+        };
         self.total_bytes = self.total_bytes.saturating_add(bytes);
-        if let Some((_, (evicted_handle, evicted_bytes))) = self.lru.insert(key, (handle, bytes)) {
-            self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
-            drop(evicted_handle);
+        if let Some((_, evicted)) = self.lru.insert(key, texture) {
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes);
         }
     }
 
@@ -353,7 +400,7 @@ impl StudioTextureCache {
     /// when the user explicitly refreshes the workspace.
     pub fn evict_cover_textures(&mut self) {
         self.lru.retain(|k, _| !k.starts_with("cover:"));
-        self.total_bytes = self.lru.values().map(|entry| entry.1).sum();
+        self.total_bytes = self.lru.values().map(|entry| entry.bytes).sum();
         self.failed.retain(|k, _| !k.starts_with("cover:"));
         self.in_flight.retain(|k| !k.starts_with("cover:"));
     }

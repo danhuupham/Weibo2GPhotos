@@ -40,9 +40,18 @@ rejected by the solo filter. The `photos` columns `face_x`, `face_y`, `face_w` a
 frame. Requeueing a photo clears all four values.
 
 The [Photos grid](desktop-studio-ui.md#photos) centers each square crop on that
-face and shifts the crop inside the image at the edges. Without a stored box,
-the tile shows the center of the image. Studio reads the box without running
-YuNet. Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
+face and shifts the crop inside the image at the edges. A tile starts centered
+if its box is missing. For older photos with a positive face count, a background
+worker runs the local YuNet detector on the visible grid thumbnails. It uses the
+album's screening thresholds and saves only the four missing coordinates.
+The tile updates as soon as the write succeeds. A concurrent requeue or a box
+saved by screening takes precedence.
+
+Studio reuses each decoded thumbnail at most once for backfill. If the model
+is unavailable or the thumbnail yields no face, the crop stays centered until
+a later thumbnail load succeeds. Browsing never starts a library scan, downloads
+an original for detection or changes upload status, scores or favorites.
+Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 **Where it lives.**
 

@@ -12,7 +12,7 @@ use w2g_sync::discovery::watch::{
 use w2g_sync::ports::FaceAnalyzer;
 use w2g_sync::progress::counters::{BatchProgress, RunActivity};
 use w2g_sync::sync_run::{
-    ActiveSyncBridge, SyncRunOptions, build_face_filter, run_sync_with_options,
+    ActiveSyncBridge, ModelDownloader, SyncRunOptions, build_face_filter, run_sync_with_options,
 };
 
 use crate::app_ops::download_yunet_model;
@@ -52,20 +52,19 @@ impl Drop for BridgeSlotGuard<'_> {
 }
 
 impl JobRunner {
-    fn get_or_build_face_filter(
+    pub(super) fn get_or_build_face_filter(
         &self,
         settings: &Settings,
+        download: ModelDownloader,
     ) -> Result<Arc<dyn FaceAnalyzer>, SyncError> {
-        {
-            let guard = w2g_core::lock_mutex(&self.cached_face_filter);
-            if let Some(ref cached) = *guard
-                && cached.matches(settings)
-            {
-                return Ok(Arc::clone(&cached.filter));
-            }
-        }
-        let built = build_face_filter(settings, download_yunet_model)?;
+        // A cold sync and the Photos worker can request the same GPU session together.
         let mut guard = w2g_core::lock_mutex(&self.cached_face_filter);
+        if let Some(ref cached) = *guard
+            && cached.matches(settings)
+        {
+            return Ok(Arc::clone(&cached.filter));
+        }
+        let built = build_face_filter(settings, download)?;
         *guard = Some(CachedFaceFilter {
             model_path: settings.yunet_model_path.clone(),
             filter: Arc::clone(&built),
@@ -187,7 +186,8 @@ impl JobRunner {
             Some(lock),
             move |runner| {
                 let _job_log = SyncLogJobGuard::enter();
-                let face_filter_override = runner.get_or_build_face_filter(&scoped_settings)?;
+                let face_filter_override =
+                    runner.get_or_build_face_filter(&scoped_settings, download_yunet_model)?;
                 let stats = run_sync_with_options(
                     &scoped_settings,
                     runner.auth.credential_store(),
@@ -284,7 +284,8 @@ impl JobRunner {
                 let db = Arc::new(SyncDatabase::open(&settings.db_path)?);
                 let wall_pages =
                     (settings.max_wall_pages > 0).then_some(u64::from(settings.max_wall_pages));
-                let face_filter_override = runner.get_or_build_face_filter(&settings)?;
+                let face_filter_override =
+                    runner.get_or_build_face_filter(&settings, download_yunet_model)?;
                 let on_bridge_ready = (!settings.scoped && !settings.dry_run).then(|| {
                     let br = Arc::clone(&bridge_runner);
                     let cb: Arc<dyn Fn(ActiveSyncBridge) + Send + Sync> =

@@ -15,6 +15,7 @@ use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
 use w2g_db::queries::{AlbumRow, PhotoItem, PhotosPage, UserRow};
 use w2g_sync::maint::photo_actions::PhotoActionKind;
 
+use crate::desktop::types::AlbumConfigDto;
 use crate::desktop::ui::fonts::{CARET_LEFT, CARET_RIGHT, CHECK, SKIP_BACK, SKIP_FORWARD};
 use crate::desktop::ui::formatters::{KNOWN_PHOTO_STATUSES, format_int, status_meta};
 use crate::desktop::ui::media_tile::{
@@ -22,17 +23,18 @@ use crate::desktop::ui::media_tile::{
     render_texture_slot,
 };
 use crate::desktop::ui::state::{ContactFilters, ContactSort};
-use crate::desktop::ui::texture_cache::StudioTextureCache;
+use crate::desktop::ui::texture_cache::{StudioTextureCache, grid_key};
 use crate::desktop::ui::theme::{
     CONTROL_H, Palette, danger_button, elide_to_width, primary_button, render_empty_state,
     std_button, subtle_divider, toolbar_card_frame,
 };
 use crate::desktop::ui::thumb_loader::ThumbJobSource;
-use crate::desktop::ui::worker::StudioWorker;
+use crate::desktop::ui::worker::{GridPreview, StudioWorker};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(260);
 const TILE_FOOTER_H: f32 = 28.0;
 const PAGINATION_H: f32 = 59.0;
+const FACE_BATCH_SIZE: usize = 8;
 
 fn photo_grid(width: f32, height: f32) -> TileGrid {
     // Target a 178-point preview plus the frame and caption. Stay within MAX_PER_PAGE.
@@ -62,6 +64,7 @@ pub(crate) struct PhotosViewState {
     pub(crate) selected: BTreeMap<(String, String), String>,
     pub(crate) last_selected: Option<(String, String)>,
     pub(crate) action_busy: bool,
+    pub(super) backfill_busy: bool,
     pub(crate) cached_album_options: Vec<ContactOption>,
     pub(crate) cached_account_options: Vec<ContactOption>,
     pub(crate) cached_account_album: Option<String>,
@@ -83,6 +86,7 @@ impl Default for PhotosViewState {
             selected: BTreeMap::new(),
             last_selected: None,
             action_busy: false,
+            backfill_busy: false,
             cached_album_options: Vec::new(),
             cached_account_options: Vec::new(),
             cached_account_album: None,
@@ -447,6 +451,7 @@ pub(crate) enum PhotosEvent {
 /// Cached photo page data plus shared render services for the `Photos` workspace.
 pub(crate) struct PhotosWorkspaceCtx<'a> {
     pub(crate) photos: Option<&'a PhotosPage>,
+    pub(crate) backfill: Option<&'a [AlbumConfigDto]>,
     pub(crate) db_albums: &'a [AlbumRow],
     pub(crate) users: &'a [UserRow],
     pub(crate) loading: bool,
@@ -462,6 +467,7 @@ pub(crate) fn render_photos_workspace(
 ) -> Vec<PhotosEvent> {
     let PhotosWorkspaceCtx {
         photos,
+        backfill,
         db_albums,
         users,
         loading,
@@ -536,6 +542,7 @@ pub(crate) fn render_photos_workspace(
             PhotoGridCtx {
                 pal: &pal,
                 items: displayed,
+                backfill: backfill.filter(|_| !loading && !needs_reload),
                 grid,
                 textures,
                 worker,
@@ -871,6 +878,7 @@ enum TileClickAction {
 struct PhotoGridCtx<'a> {
     pal: &'a Palette,
     items: &'a [PhotoItem],
+    backfill: Option<&'a [AlbumConfigDto]>,
     grid: TileGrid,
     textures: &'a mut StudioTextureCache,
     worker: &'a StudioWorker,
@@ -884,6 +892,7 @@ fn render_photo_grid(
     let PhotoGridCtx {
         pal,
         items,
+        backfill,
         grid,
         textures,
         worker,
@@ -895,9 +904,29 @@ fn render_photo_grid(
     let area = Rect::from_center_size(available.center(), size);
     let any_selected = !state.selected.is_empty();
     let mut clicked = None;
+    let mut previews = Vec::new();
 
     for (index, item) in items.iter().enumerate() {
         let rect = grid.tile(area, index, ui.pixels_per_point());
+        let tex_key = grid_key(&item.uid, &item.pid);
+        if !item.has_faces || item.face_box_norm.is_some() {
+            textures.take_grid_image(&tex_key);
+        } else if let Some(albums) = backfill
+            && !state.backfill_busy
+            && previews.len() < FACE_BATCH_SIZE
+            && ui.is_rect_visible(rect)
+            && let Some(image) = textures.take_grid_image(&tex_key)
+        {
+            previews.push(GridPreview {
+                uid: item.uid.clone(),
+                pid: item.pid.clone(),
+                overrides: albums
+                    .iter()
+                    .find(|album| item.album_name.as_deref() == Some(&album.name))
+                    .map_or_default(|album| album.overrides.clone()),
+                image,
+            });
+        }
         let is_selected = state
             .selected
             .contains_key(&(item.uid.clone(), item.pid.clone()));
@@ -910,6 +939,7 @@ fn render_photo_grid(
                 is_selected,
                 any_selected,
             },
+            tex_key,
             textures,
             worker,
         ) {
@@ -917,6 +947,9 @@ fn render_photo_grid(
         }
     }
 
+    if !previews.is_empty() {
+        state.backfill_busy = worker.backfill_faces(previews);
+    }
     let (item, action) = clicked?;
     match action {
         TileClickAction::OpenLoupe => Some(PhotosEvent::OpenLoupe {
@@ -947,6 +980,7 @@ struct PhotoTileLayout<'a> {
 fn render_photo_tile(
     ui: &mut Ui,
     layout: PhotoTileLayout<'_>,
+    tex_key: String,
     textures: &mut StudioTextureCache,
     worker: &StudioWorker,
 ) -> Option<TileClickAction> {
@@ -988,7 +1022,6 @@ fn render_photo_tile(
     };
     let _ = paint_media_tile_frame(&painter, pal, rect, border, TILE_FOOTER_H);
 
-    let tex_key = format!("small:{}", item.pid);
     render_texture_slot(
         TextureSlotCtx {
             painter: &painter,
@@ -1301,9 +1334,11 @@ fn render_pagination_footer(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
     use w2g_db::queries::{AlbumRow, UserRow};
+    use w2g_sync::ports::{FaceAnalysis, FaceAnalyzer, FacePolicy};
 
     use egui::Pos2;
 
@@ -1312,6 +1347,134 @@ mod tests {
         matching_contact_options, media_image_rect, photo_grid, set_photo_page,
         star_outline_points,
     };
+
+    const BOUNDS: (f64, f64, f64, f64) = (0.25, 0.1, 0.4, 0.3);
+    struct Detector(AtomicUsize);
+
+    impl FaceAnalyzer for Detector {
+        fn analyze_rgb(
+            &self,
+            rgb: &[u8],
+            orig_w: u32,
+            orig_h: u32,
+            policy: FacePolicy,
+        ) -> FaceAnalysis {
+            assert_eq!((orig_w, orig_h), (2, 4));
+            assert_eq!(policy.min_face_ratio, 0.125);
+            self.0.fetch_add(1, Ordering::Relaxed);
+            FaceAnalysis {
+                best_box_norm: (rgb == [10, 20, 30].repeat(8)).then_some(BOUNDS),
+                ..FaceAnalysis::default()
+            }
+        }
+    }
+
+    #[test]
+    fn visible_legacy_tiles_backfill_once_and_apply_only_saved_crops() {
+        use crate::desktop::shell::window::INITIAL_SIZE;
+        use crate::desktop::ui::{
+            WorkspaceTab, fonts,
+            tests::{render_frame, test_studio_app},
+            theme,
+        };
+        use egui::{Color32, ColorImage};
+        use std::sync::Arc;
+        use std::time::Duration;
+        use w2g_core::{
+            config_profiles::AlbumEntry, models::PhotoStatus, paths::YUNET_DEFAULT_REL_PATH,
+        };
+        use w2g_db::{PhotoFilterParams, PhotoRecord, PostRecord, ReadOnlyPool, SyncDatabase};
+        let (tmp, mut app, runtime) = test_studio_app();
+        assert!(runtime.preview_face_filter().unwrap().is_none());
+        let model = tmp.path().join(YUNET_DEFAULT_REL_PATH);
+        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+        std::fs::write(model, b"mock").unwrap();
+        let detector = Arc::new(Detector(AtomicUsize::new(0)));
+        runtime.set_test_face_filter(Arc::<Detector>::clone(&detector));
+        let db = SyncDatabase::open_existing(runtime.db_path()).unwrap();
+        let mut album = AlbumEntry::new("Album", vec!["u".to_owned()]);
+        album.overrides.min_face_ratio = Some(0.125);
+        db.albums.upsert_album_entry(None, album).unwrap();
+        let mut old = PhotoRecord::new("old", "p", PhotoStatus::Uploaded);
+        old.face_count = Some(1);
+        let mut missed = old.clone();
+        missed.pid = "missed".to_owned();
+        let mut known = old.clone();
+        known.pid = "known".to_owned();
+        known.face_box_norm = Some((0.4, 0.3, 0.1, 0.2));
+        let empty = PhotoRecord::new("empty", "p", PhotoStatus::NoFace);
+        db.photos
+            .record_batch_sync(
+                "u",
+                1,
+                &["p"],
+                &[old, missed, known, empty],
+                Some("Album"),
+                &[PostRecord::new("p")],
+            )
+            .unwrap();
+        app.config_view = Some(runtime.get_config_sync());
+        app.workspace = WorkspaceTab::Photos;
+        app.photos_view.filters.per_page = 21;
+        let page = || {
+            ReadOnlyPool::new(runtime.db_path())
+                .query_photos(&PhotoFilterParams {
+                    per_page: 21,
+                    ..PhotoFilterParams::default()
+                })
+                .unwrap()
+        };
+        let ctx = egui::Context::default();
+        fonts::install_windows_fonts(&ctx);
+        theme::configure_studio_style(&ctx);
+        let first = page();
+        for item in &first.items {
+            let color = if item.pid == "old" {
+                Color32::from_rgb(10, 20, 30)
+            } else {
+                Color32::BLACK
+            };
+            app.textures.store_decoded(
+                &ctx,
+                format!("small:u:{}", item.pid),
+                ColorImage::filled([2, 4], color),
+            );
+        }
+        app.handle_photos(0, Ok(first.clone()));
+        render_frame(&mut app, &ctx, INITIAL_SIZE.into(), vec![]);
+        assert!(!app.photos_view.backfill_busy);
+        app.window_visible = true;
+        render_frame(&mut app, &ctx, INITIAL_SIZE.into(), vec![]);
+        assert!(app.photos_view.backfill_busy);
+        let event = app
+            .worker
+            .event_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        app.apply_worker_event(&ctx, event);
+        let check = |page: &super::PhotosPage| {
+            let bounds = |pid| {
+                page.items
+                    .iter()
+                    .find(|i| i.pid == pid)
+                    .unwrap()
+                    .face_box_norm
+            };
+            assert_eq!(bounds("old"), Some(BOUNDS));
+            assert_eq!(bounds("known"), Some((0.4, 0.3, 0.1, 0.2)));
+            assert_eq!(bounds("missed"), None);
+        };
+        check(app.photos.as_ref().unwrap());
+        check(&page());
+        // A refresh can have read the same page just before the worker committed.
+        app.handle_photos(0, Ok(first));
+        check(app.photos.as_ref().unwrap());
+        render_frame(&mut app, &ctx, INITIAL_SIZE.into(), vec![]);
+        assert!(!app.photos_view.backfill_busy);
+        assert_eq!(detector.0.load(Ordering::Relaxed), 2);
+        app.shutdown();
+        runtime.shutdown_blocking();
+    }
 
     #[test]
     fn photo_grid_fills_square_tiles_with_cropped_previews() {
@@ -1332,7 +1495,7 @@ mod tests {
                 for (item, size) in items.iter().zip([[4, 8], [8, 4]]) {
                     app.textures.store_decoded(
                         ui.ctx(),
-                        format!("small:{}", item.pid),
+                        format!("small:{}:{}", item.uid, item.pid),
                         ColorImage::filled(size, Color32::WHITE),
                     );
                 }
@@ -1342,6 +1505,7 @@ mod tests {
                     super::PhotoGridCtx {
                         pal: &super::Palette::for_ui(ui),
                         items: &items,
+                        backfill: Some(&[]),
                         grid: super::TileGrid { cols: 2, rows: 1 },
                         textures: &mut app.textures,
                         worker: &app.worker,
@@ -1449,7 +1613,7 @@ mod tests {
                 .map(|i| {
                     app.textures.store_decoded(
                         &ctx,
-                        format!("small:{i}"),
+                        format!("small:Tile {i}:{i}"),
                         egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
                     );
                     mock_photo_item(&format!("Tile {i}"), &i.to_string(), "uploaded")
@@ -1652,6 +1816,7 @@ mod tests {
             uploaded_at: None,
             attempts: 0,
             last_error: None,
+            has_faces: false,
             face_confidence: None,
             face_box_norm: None,
             photo_score: 0.0,

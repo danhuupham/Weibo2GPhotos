@@ -104,6 +104,8 @@ pub struct PhotoItem {
     pub uploaded_at: Option<String>,
     pub attempts: i64,
     pub last_error: Option<String>,
+    #[serde(skip)]
+    pub has_faces: bool,
     pub face_confidence: Option<f64>,
     pub face_box_norm: Option<NormalizedFaceBox>,
     pub photo_score: f64,

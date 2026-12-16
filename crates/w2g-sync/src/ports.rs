@@ -4,7 +4,8 @@ use std::collections::HashSet;
 
 use w2g_core::pacing::sleep_with_stop;
 use w2g_core::shutdown::StopEvent;
-use w2g_media::face_filter::{ClearFaceFilter, FaceAnalysis, FacePolicy, YunetDetector};
+use w2g_media::face_filter::{ClearFaceFilter, YunetDetector};
+pub use w2g_media::face_filter::{FaceAnalysis, FacePolicy};
 use w2g_weibo::cdn::{IMAGE_MAX_BYTES, MediaFetchError, PreviewFetch, ReqwestTransport};
 use w2g_weibo::client::WeiboClient;
 use w2g_weibo::models::{FeedGroup, FeedTimelinePage, ImageWallPage, Post, User, WeiboError};
