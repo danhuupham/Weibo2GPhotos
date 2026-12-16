@@ -14,8 +14,8 @@ use w2g_core::net::sina_cdn::{CdnClient, CdnError};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::photos::PhotoFaceBox;
 use w2g_db::queries::{
-    AlbumRow, FailuresPayload, OverviewPayload, PhotoDetail, PhotoFilterParams, PhotoSortOrder,
-    PhotosPage, UserRow,
+    AlbumRow, FailuresPayload, OverviewPayload, PhotoDetail, PhotoFilterParams, PhotoItem,
+    PhotoSortOrder, PhotosPage, UserRow,
 };
 use w2g_db::{DbError, SyncDatabase};
 use w2g_sync::maint::cover_picker::{PickerAlbumsPayload, PickerCell, PickerState};
@@ -85,7 +85,7 @@ pub(crate) enum DataCommand {
     ForceRefreshAll {
         days: i64,
         hours: Option<i64>,
-        photo_query: Option<OwnedPhotoQuery>,
+        photo_query: Option<(u64, OwnedPhotoQuery)>,
         cover_focus: Option<String>,
     },
     LoadAppState,
@@ -131,8 +131,20 @@ pub(crate) enum DataCommand {
 
 #[derive(Debug)]
 enum PhotoCommand {
-    LoadPhotos { seq: u64, query: OwnedPhotoQuery },
-    LoadPhotoDetail { seq: u64, uid: String, pid: String },
+    LoadPhotos {
+        seq: u64,
+        query: OwnedPhotoQuery,
+    },
+    PrefetchRow {
+        seq: u64,
+        query: OwnedPhotoQuery,
+        cols: usize,
+    },
+    LoadPhotoDetail {
+        seq: u64,
+        uid: String,
+        pid: String,
+    },
     PrefetchCovers(String),
     Shutdown,
 }
@@ -171,6 +183,11 @@ pub(crate) enum WorkerEvent {
     Photos {
         seq: u64,
         result: Result<PhotosPage, String>,
+    },
+    PhotoPreviews {
+        seq: u64,
+        cols: usize,
+        items: Vec<PhotoItem>,
     },
     PhotoDetail {
         seq: u64,
@@ -591,6 +608,18 @@ impl StudioWorker {
         self.thumbs.enqueue(req, &self.event_tx);
     }
 
+    pub(super) fn cancel_grid(&self) -> Vec<String> {
+        self.thumbs.cancel_grid()
+    }
+
+    pub(super) fn prefetch_photo_row(&self, seq: u64, mut query: OwnedPhotoQuery, cols: usize) {
+        // Keep the page size so the cached cursor and search offsets still match.
+        query.page += 1;
+        let _ = self
+            .photo_tx
+            .send(PhotoCommand::PrefetchRow { seq, query, cols });
+    }
+
     pub(super) fn backfill_faces(&self, previews: Vec<GridPreview>) -> bool {
         self.face_tx
             .as_ref()
@@ -874,6 +903,24 @@ fn run_photos_loop(
                 }
                 (wake)();
             }
+            PhotoCommand::PrefetchRow { seq, query, cols } => {
+                if seq == latest_photo_seq.load(Ordering::Relaxed)
+                    && let Ok(mut page) = query_photos(dashboard, &query)
+                {
+                    page.items.truncate(cols);
+                    if tx
+                        .send(WorkerEvent::PhotoPreviews {
+                            seq,
+                            cols,
+                            items: page.items,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    (wake)();
+                }
+            }
             PhotoCommand::LoadPhotoDetail { seq, uid, pid } => {
                 let res = dashboard
                     .photo_detail_blocking(&uid, &pid)
@@ -1069,7 +1116,7 @@ fn handle_force_refresh(
     backing: &WorkerBackingState,
     days: i64,
     hours: Option<i64>,
-    photo_query: Option<OwnedPhotoQuery>,
+    photo_query: Option<(u64, OwnedPhotoQuery)>,
     cover_focus: Option<&str>,
     tx: &mpsc::Sender<WorkerEvent>,
 ) {
@@ -1097,17 +1144,14 @@ fn handle_force_refresh(
         Err(e) if first_err.is_none() => first_err = Some(e.to_string()),
         Err(_) => {}
     }
-    if let Some(q) = photo_query {
+    if let Some((seq, q)) = photo_query {
         let res = query_photos(&backing.dashboard, &q).map_err(|e| e.to_string());
         if let Err(ref e) = res
             && first_err.is_none()
         {
             first_err = Some(e.clone());
         }
-        let _ = tx.send(WorkerEvent::Photos {
-            seq: 0,
-            result: res,
-        });
+        let _ = tx.send(WorkerEvent::Photos { seq, result: res });
     }
     let _ = tx.send(WorkerEvent::Covers(
         backing
@@ -1288,6 +1332,7 @@ mod tests {
             WorkerEvent::Overview { .. } => "Overview",
             WorkerEvent::Slices { .. } => "Slices",
             WorkerEvent::Photos { .. } => "Photos",
+            WorkerEvent::PhotoPreviews { .. } => "PhotoPreviews",
             WorkerEvent::PhotoDetail { .. } => "PhotoDetail",
             WorkerEvent::Config(_) => "Config",
             WorkerEvent::AlbumUpserted { .. } => "AlbumUpserted",
@@ -1308,6 +1353,120 @@ mod tests {
             WorkerEvent::ThumbFailed { .. } => "ThumbFailed",
             WorkerEvent::ThumbDropped(_) => "ThumbDropped",
         }
+    }
+
+    #[test]
+    fn photo_grid_prefetches_one_filtered_row_after_visible_tiles_settle() {
+        use crate::desktop::shell::window::INITIAL_SIZE;
+        use crate::desktop::ui::{
+            WorkspaceTab, fonts,
+            state::ContactSort,
+            tests::{render_frame, test_studio_app},
+            texture_cache::{TextureSlot, grid_key},
+            theme,
+        };
+        use std::sync::Arc;
+        use std::time::Duration;
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::{PhotoRecord, PostRecord, SyncDatabase};
+
+        let (_tmp, mut app, runtime) = test_studio_app();
+        let offline = super::DashboardState::new(
+            runtime.db_path().to_path_buf(),
+            Arc::new(super::FallbackCdnFetcher),
+        );
+        app.worker.thumbs =
+            super::ThumbLoaderPool::spawn(&offline, &app.worker.event_tx, &app.worker.wake);
+        let db = SyncDatabase::open_existing(runtime.db_path()).unwrap();
+        let mut photos: Vec<_> = (0..32)
+            .map(|i| {
+                let mut photo = PhotoRecord::new(format!("p{i}"), "post", PhotoStatus::Uploaded);
+                photo.taken_ts = Some(f64::from(i + 1));
+                photo
+            })
+            .collect();
+        photos[0].status = PhotoStatus::NoFace;
+        db.photos
+            .record_batch_sync("u", 1, &["post"], &photos, None, &[PostRecord::new("post")])
+            .unwrap();
+        let ctx = egui::Context::default();
+        fonts::install_windows_fonts(&ctx);
+        theme::configure_studio_style(&ctx);
+        app.workspace = WorkspaceTab::Photos;
+        app.photos_view.filters.sort = ContactSort::Oldest;
+        app.photos_view.filters.status = "uploaded".to_owned();
+        app.trigger_photos_load();
+        let recv = |worker: &super::StudioWorker| {
+            worker
+                .event_rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+        };
+        app.apply_worker_event(&ctx, recv(&app.worker));
+        let key = |i| grid_key("u", &format!("p{i}"));
+        for i in 1..=20 {
+            app.textures.store_failed(key(i), "offline".to_owned());
+        }
+        assert!(app.textures.mark_loading(&key(21)));
+        render_frame(&mut app, &ctx, INITIAL_SIZE.into(), vec![]);
+        assert_eq!(app.photos_view.prefetched_cols, None);
+        app.textures.store_decoded(
+            &ctx,
+            key(21),
+            egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
+        );
+        render_frame(&mut app, &ctx, INITIAL_SIZE.into(), vec![]);
+        render_frame(&mut app, &ctx, INITIAL_SIZE.into(), vec![]);
+        let row = recv(&app.worker);
+        let WorkerEvent::PhotoPreviews { items, .. } = &row else {
+            panic!("expected next row, got {row:?}");
+        };
+        assert_eq!(
+            items.iter().map(|i| i.pid.as_str()).collect::<Vec<_>>(),
+            ["p22", "p23", "p24", "p25", "p26", "p27", "p28"]
+        );
+        app.apply_worker_event(
+            &ctx,
+            WorkerEvent::PhotoPreviews {
+                seq: app.photo_seq - 1,
+                cols: 7,
+                items: items.clone(),
+            },
+        );
+        assert!(matches!(app.textures.probe(&key(22)), TextureSlot::Missing));
+
+        // A cached tile is skipped. Speculative failures can retry when visible.
+        app.textures.store_decoded(
+            &ctx,
+            key(22),
+            egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
+        );
+        app.apply_worker_event(&ctx, row);
+        for _ in 23..=28 {
+            let event = recv(&app.worker);
+            assert!(matches!(event, WorkerEvent::ThumbDropped(_)));
+            app.apply_worker_event(&ctx, event);
+        }
+        assert!(matches!(app.textures.probe(&key(23)), TextureSlot::Missing));
+        assert!(matches!(
+            app.textures.probe(&key(22)),
+            TextureSlot::Ready(_)
+        ));
+
+        app.textures.clear_failures();
+        app.photos_view.filters.page = 2;
+        app.trigger_photos_load();
+        render_frame(&mut app, &ctx, INITIAL_SIZE.into(), vec![]);
+        assert!(matches!(app.textures.probe(&key(1)), TextureSlot::Missing));
+        app.apply_worker_event(&ctx, recv(&app.worker));
+        assert_eq!(app.photos.as_ref().unwrap().page, 2);
+        for i in 23..=31 {
+            app.textures.store_failed(key(i), "offline".to_owned());
+        }
+        render_frame(&mut app, &ctx, INITIAL_SIZE.into(), vec![]);
+        assert_eq!(app.photos_view.prefetched_cols, None);
+        app.shutdown();
+        runtime.shutdown_blocking();
     }
 
     #[test]

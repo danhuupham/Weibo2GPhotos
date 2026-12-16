@@ -13,7 +13,8 @@ use crate::desktop::ui::albums::{
 use crate::desktop::ui::fonts::CHECK;
 use crate::desktop::ui::formatters::compute_contact_grid_columns;
 use crate::desktop::ui::media_tile::{
-    TILE_GAP, TextureMode, TextureSlotCtx, TileGrid, paint_media_tile_frame, render_texture_slot,
+    TILE_GAP, TextureMode, TextureSlotCtx, TileGrid, paint_media_tile_frame, prefetch_thumbnails,
+    render_texture_slot,
 };
 use crate::desktop::ui::state::{ConfirmAction, ConfirmDialog};
 use crate::desktop::ui::texture_cache::StudioTextureCache;
@@ -48,20 +49,11 @@ pub(super) fn prefetch_tiles(
     textures: &mut StudioTextureCache,
     worker: &StudioWorker,
 ) {
-    let requests = cells
-        .iter()
-        .take(PREFETCH_TILES)
-        .filter_map(|cell| {
-            let key = format!("cover:{}", cell.pid);
-            textures.mark_loading(&key).then(|| ThumbRequest {
-                key,
-                source: cover_source(cell),
-            })
-        })
-        .collect();
-    for key in worker.replace_thumb_prefetch(requests) {
-        textures.clear_in_flight(&key);
-    }
+    let requests = cells.iter().take(PREFETCH_TILES).map(|cell| ThumbRequest {
+        key: format!("cover:{}", cell.pid),
+        source: cover_source(cell),
+    });
+    prefetch_thumbnails(requests, textures, worker);
 }
 
 fn cover_destination(

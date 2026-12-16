@@ -91,6 +91,19 @@ pub(crate) fn paint_media_tile_frame(
     img_rect
 }
 
+pub(super) fn prefetch_thumbnails(
+    requests: impl Iterator<Item = ThumbRequest>,
+    textures: &mut StudioTextureCache,
+    worker: &StudioWorker,
+) {
+    let missing = requests
+        .filter(|req| textures.mark_loading(&req.key))
+        .collect();
+    for key in worker.replace_thumb_prefetch(missing) {
+        textures.clear_in_flight(&key);
+    }
+}
+
 pub(crate) fn render_texture_slot(
     ctx: TextureSlotCtx<'_>,
     source: impl FnOnce() -> ThumbJobSource,

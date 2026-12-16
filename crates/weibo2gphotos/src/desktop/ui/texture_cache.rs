@@ -329,12 +329,14 @@ impl StudioTextureCache {
         }
     }
 
+    /// Check completion without touching the LRU or cloning a GPU handle.
+    pub(super) fn is_settled(&self, key: &str) -> bool {
+        self.lru.contains_key(key) || self.failed.contains_key(key)
+    }
+
     /// Mark `key` as queued for background fetching; returns `false` if already resident/in-flight/failed.
     pub fn mark_loading(&mut self, key: &str) -> bool {
-        if self.lru.contains_key(key)
-            || self.in_flight.contains(key)
-            || self.failed.contains_key(key)
-        {
+        if self.is_settled(key) || self.in_flight.contains(key) {
             return false;
         }
         self.in_flight.insert(key.to_owned());

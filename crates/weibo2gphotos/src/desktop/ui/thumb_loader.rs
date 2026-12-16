@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::io::Cursor;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use egui::ColorImage;
 use image::imageops::FilterType;
@@ -14,7 +15,7 @@ use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::ui::worker::{WORKER_JOIN_TIMEOUT, WorkerEvent, join_worker_bounded};
 use w2g_core::net::sina_cdn::ThumbSize;
 
-const THUMB_WORKER_THREADS: usize = 4;
+const THUMB_WORKER_THREADS: usize = 8;
 const MAX_QUEUED_REQUESTS: usize = 256;
 const MAX_DECODE_WIDTH: u32 = 8192;
 const MAX_DECODE_HEIGHT: u32 = 16384;
@@ -41,6 +42,20 @@ struct QueueState {
 }
 
 impl QueueState {
+    fn cancel_grid(&mut self) -> Vec<String> {
+        let mut dropped = Vec::new();
+        for queue in [&mut self.queue, &mut self.prefetch] {
+            queue.retain_mut(|req| {
+                if req.source.size == ThumbSize::Grid {
+                    dropped.push(std::mem::take(&mut req.key));
+                    return false;
+                }
+                true
+            });
+        }
+        dropped
+    }
+
     fn replace_prefetch(&mut self, requests: Vec<ThumbRequest>) -> Vec<String> {
         let mut dropped: Vec<_> = self.prefetch.drain(..).map(|req| req.key).collect();
         let room = MAX_QUEUED_REQUESTS.saturating_sub(self.queue.len());
@@ -51,7 +66,7 @@ impl QueueState {
     }
 
     fn take_request(&mut self) -> Option<(ThumbRequest, bool)> {
-        // Newest viewport first. Only idle workers take the next album's best-ranked tiles.
+        // Newest viewport first. Only idle workers take speculative tiles.
         self.queue
             .pop_back()
             .map(|req| (req, false))
@@ -145,6 +160,11 @@ impl ThumbLoaderPool {
         }
     }
 
+    /// Leave running requests alone so a new page can reuse their results.
+    pub(super) fn cancel_grid(&self) -> Vec<String> {
+        w2g_core::lock_mutex(&self.shared.0).cancel_grid()
+    }
+
     /// Keep only the next target's speculative work. Return discarded keys to the UI
     /// synchronously so newly visible cells can claim them in the same frame.
     pub(crate) fn replace_prefetch(&self, requests: Vec<ThumbRequest>) -> Vec<String> {
@@ -171,8 +191,14 @@ impl ThumbLoaderPool {
             guard.prefetch.clear();
         };
         cvar.notify_all();
+        // Stalled CDN requests share one shutdown budget regardless of pool size.
+        let deadline = Instant::now() + WORKER_JOIN_TIMEOUT;
         for handle in self.handles.drain(..) {
-            join_worker_bounded(handle, "thumb", WORKER_JOIN_TIMEOUT);
+            join_worker_bounded(
+                handle,
+                "thumb",
+                deadline.saturating_duration_since(Instant::now()),
+            );
         }
     }
 }
@@ -414,12 +440,12 @@ mod tests {
         let db = SyncDatabase::open(&db_path).unwrap();
         let mut post = PostRecord::new("post_1");
         post.status = Some(PostStatus::Done);
-        let pids = ["pblk0", "pblk1", "pblk2", "pblk3", "pid_q"];
-        let photos: Vec<PhotoRecord> = pids
-            .iter()
+        let photos: Vec<PhotoRecord> = (0..THUMB_WORKER_THREADS)
+            .map(|idx| format!("pblk{idx}"))
+            .chain(std::iter::once("pid_q".to_owned()))
             .enumerate()
             .map(|(i, pid)| {
-                let mut photo = PhotoRecord::new(*pid, "post_1", PhotoStatus::Uploaded);
+                let mut photo = PhotoRecord::new(pid, "post_1", PhotoStatus::Uploaded);
                 photo.filename = Some(format!("u1-p1-i{:02}.png", i + 1));
                 photo
             })
@@ -448,7 +474,7 @@ mod tests {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let mut pool = ThumbLoaderPool::spawn(&dashboard, &event_tx, &wake);
 
-        // Occupy all 4 worker threads inside `GatedCdn`.
+        // Occupy every worker inside `GatedCdn`.
         for idx in 0..THUMB_WORKER_THREADS {
             pool.enqueue(
                 ThumbRequest {
@@ -475,7 +501,11 @@ mod tests {
                 ThumbRequest {
                     key: format!("q_{idx:02}"),
                     source: ThumbJobSource {
-                        size: ThumbSize::Small,
+                        size: if idx == 2 {
+                            ThumbSize::Grid
+                        } else {
+                            ThumbSize::Small
+                        },
                         pid: "pid_q".to_owned(),
                         ext: None,
                     },
@@ -492,6 +522,7 @@ mod tests {
             }
         }
         assert_eq!(dropped, vec!["q_00".to_owned(), "q_01".to_owned()]);
+        assert_eq!(pool.cancel_grid(), ["q_02"]);
 
         // Unblock exactly one worker so LIFO `pop_back` ordering is strictly sequential.
         release_first.open();
@@ -512,8 +543,38 @@ mod tests {
             ]
         );
 
-        release_rest.open();
+        // The other workers are still blocked in the CDN when Studio quits.
+        let start = Instant::now();
         pool.shutdown();
+        release_rest.open();
+        assert!(start.elapsed() < WORKER_JOIN_TIMEOUT * 2);
+    }
+
+    #[test]
+    fn page_change_drops_only_queued_grid_thumbnails() {
+        let request = |key: &str, size| ThumbRequest {
+            key: key.to_owned(),
+            source: ThumbJobSource {
+                size,
+                pid: key.to_owned(),
+                ext: None,
+            },
+        };
+        let mut queue = QueueState {
+            queue: VecDeque::from([
+                request("cover", ThumbSize::Small),
+                request("old", ThumbSize::Grid),
+                request("loupe", ThumbSize::Preview),
+                request("running", ThumbSize::Grid),
+            ]),
+            prefetch: VecDeque::from([request("next", ThumbSize::Grid)]),
+            shutting_down: false,
+        };
+        assert_eq!(queue.take_request().unwrap().0.key, "running");
+        assert_eq!(queue.cancel_grid(), ["old", "next"]);
+        assert_eq!(queue.take_request().unwrap().0.key, "loupe");
+        assert_eq!(queue.take_request().unwrap().0.key, "cover");
+        assert!(queue.take_request().is_none());
     }
 
     #[test]

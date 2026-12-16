@@ -20,15 +20,15 @@ use crate::desktop::ui::fonts::{CARET_LEFT, CARET_RIGHT, CHECK, SKIP_BACK, SKIP_
 use crate::desktop::ui::formatters::{KNOWN_PHOTO_STATUSES, format_int, status_meta};
 use crate::desktop::ui::media_tile::{
     TILE_GAP, TextureMode, TextureSlotCtx, TileGrid, media_image_rect, paint_media_tile_frame,
-    render_texture_slot,
+    prefetch_thumbnails, render_texture_slot,
 };
 use crate::desktop::ui::state::{ContactFilters, ContactSort};
-use crate::desktop::ui::texture_cache::{StudioTextureCache, grid_key};
+use crate::desktop::ui::texture_cache::{StudioTextureCache, TextureSlot, grid_key};
 use crate::desktop::ui::theme::{
     CONTROL_H, Palette, danger_button, elide_to_width, primary_button, render_empty_state,
     std_button, subtle_divider, toolbar_card_frame,
 };
-use crate::desktop::ui::thumb_loader::ThumbJobSource;
+use crate::desktop::ui::thumb_loader::{ThumbJobSource, ThumbRequest};
 use crate::desktop::ui::worker::{GridPreview, StudioWorker};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(260);
@@ -59,6 +59,7 @@ pub(crate) struct PhotosViewState {
     pub(crate) uid_draft: String,
     pub(crate) uid_picker_open: bool,
     pub(crate) page_jump_input: String,
+    pub(super) prefetched_cols: Option<usize>,
     /// Keep the same photo in view across successive resize thresholds.
     resize_anchor: i64,
     pub(crate) selected: BTreeMap<(String, String), String>,
@@ -82,6 +83,7 @@ impl Default for PhotosViewState {
             uid_draft: "All Accounts".to_owned(),
             uid_picker_open: false,
             page_jump_input: "1".to_owned(),
+            prefetched_cols: None,
             resize_anchor: 0,
             selected: BTreeMap::new(),
             last_selected: None,
@@ -435,6 +437,7 @@ fn render_contact_picker(
 #[derive(Debug)]
 pub(crate) enum PhotosEvent {
     ReloadPhotos,
+    PrefetchRow(usize),
     OpenLoupe {
         uid: String,
         pid: String,
@@ -542,6 +545,7 @@ pub(crate) fn render_photos_workspace(
             PhotoGridCtx {
                 pal: &pal,
                 items: displayed,
+                loading: loading || needs_reload,
                 backfill: backfill.filter(|_| !loading && !needs_reload),
                 grid,
                 textures,
@@ -559,6 +563,15 @@ pub(crate) fn render_photos_workspace(
 
     if needs_reload {
         events.insert(0, PhotosEvent::ReloadPhotos);
+    } else if !loading
+        && state.prefetched_cols != Some(grid.cols)
+        && photos.is_some_and(|p| p.page < p.pages && !p.items.is_empty())
+        && displayed
+            .iter()
+            .all(|item| textures.is_settled(&grid_key(&item.uid, &item.pid)))
+    {
+        state.prefetched_cols = Some(grid.cols);
+        events.push(PhotosEvent::PrefetchRow(grid.cols));
     }
     events
 }
@@ -874,10 +887,31 @@ enum TileClickAction {
     RangeSelect,
 }
 
+fn grid_source(item: &PhotoItem) -> ThumbJobSource {
+    ThumbJobSource {
+        size: ThumbSize::Grid,
+        pid: item.pid.clone(),
+        ext: Some(item.ext.clone()),
+    }
+}
+
+pub(super) fn prefetch_row(
+    items: &[PhotoItem],
+    textures: &mut StudioTextureCache,
+    worker: &StudioWorker,
+) {
+    let requests = items.iter().map(|item| ThumbRequest {
+        key: grid_key(&item.uid, &item.pid),
+        source: grid_source(item),
+    });
+    prefetch_thumbnails(requests, textures, worker);
+}
+
 /// Grid geometry plus the shared thumb cache/worker for one photo page.
 struct PhotoGridCtx<'a> {
     pal: &'a Palette,
     items: &'a [PhotoItem],
+    loading: bool,
     backfill: Option<&'a [AlbumConfigDto]>,
     grid: TileGrid,
     textures: &'a mut StudioTextureCache,
@@ -892,6 +926,7 @@ fn render_photo_grid(
     let PhotoGridCtx {
         pal,
         items,
+        loading,
         backfill,
         grid,
         textures,
@@ -909,6 +944,10 @@ fn render_photo_grid(
     for (index, item) in items.iter().enumerate() {
         let rect = grid.tile(area, index, ui.pixels_per_point());
         let tex_key = grid_key(&item.uid, &item.pid);
+        // The previous page stays on screen while the new query runs.
+        if loading && matches!(textures.probe(&tex_key), TextureSlot::Missing) {
+            continue;
+        }
         if !item.has_faces || item.face_box_norm.is_some() {
             textures.take_grid_image(&tex_key);
         } else if let Some(albums) = backfill
@@ -1040,11 +1079,7 @@ fn render_photo_tile(
                     .map(|(x, y, w, h)| Pos2::new((x + w * 0.5) as f32, (y + h * 0.5) as f32)),
             ),
         },
-        || ThumbJobSource {
-            size: ThumbSize::Grid,
-            pid: item.pid.clone(),
-            ext: Some(item.ext.clone()),
-        },
+        || grid_source(item),
     );
 
     paint_tile_overlays(&painter, img_rect, item);
@@ -1505,6 +1540,7 @@ mod tests {
                     super::PhotoGridCtx {
                         pal: &super::Palette::for_ui(ui),
                         items: &items,
+                        loading: false,
                         backfill: Some(&[]),
                         grid: super::TileGrid { cols: 2, rows: 1 },
                         textures: &mut app.textures,

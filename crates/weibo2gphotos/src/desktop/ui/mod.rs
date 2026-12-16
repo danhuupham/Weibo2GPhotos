@@ -339,6 +339,14 @@ impl StudioUiApp {
                 failures,
             } => self.handle_slices(albums, users, failures),
             WorkerEvent::Photos { seq, result } => self.handle_photos(seq, result),
+            WorkerEvent::PhotoPreviews { seq, cols, items } => {
+                if self.workspace == WorkspaceTab::Photos
+                    && seq == self.photo_seq
+                    && self.photos_view.prefetched_cols == Some(cols)
+                {
+                    photos::prefetch_row(&items, &mut self.textures, &self.worker);
+                }
+            }
             WorkerEvent::PhotoDetail { seq, result } => self.loupe.apply_loaded(seq, result),
             WorkerEvent::Config(cfg) => self.handle_config(cfg),
             WorkerEvent::AlbumUpserted {
@@ -440,26 +448,24 @@ impl StudioUiApp {
     }
 
     fn handle_photos(&mut self, seq: u64, result: Result<PhotosPage, String>) {
-        // A full refresh can finish after a resize has changed the requested page size.
-        if seq == 0
-            && result
-                .as_ref()
-                .is_ok_and(|p| p.per_page != self.photos_view.filters.per_page)
-        {
-            return;
-        }
-        if seq == 0 || seq == self.photo_seq {
-            self.flags.loading_photos = false;
+        if seq == self.photo_seq {
             match result {
                 Ok(mut page) => {
+                    self.photos_view.prefetched_cols = None;
                     self.textures.apply_grid_faces(&mut page.items);
                     self.photos_view.filters.page = page.page;
                     self.photos_view.page_jump_input = page.page.to_string();
                     self.photos_view.sync_selected_statuses(&page.items);
                     self.photos = Some(page);
                 }
-                Err(err) => self.bar.push_banner(Tone::Danger, err),
+                Err(err) => {
+                    if self.flags.loading_photos {
+                        self.photos = None;
+                    }
+                    self.bar.push_banner(Tone::Danger, err);
+                }
             }
+            self.flags.loading_photos = false;
         }
     }
 
@@ -796,7 +802,15 @@ impl StudioUiApp {
         });
     }
 
+    fn cancel_grid(&mut self) {
+        for key in self.worker.cancel_grid() {
+            self.textures.clear_in_flight(&key);
+        }
+        self.photos_view.prefetched_cols = None;
+    }
+
     fn trigger_photos_load(&mut self) {
+        self.cancel_grid();
         self.photo_seq = self.photo_seq.wrapping_add(1);
         self.flags.loading_photos = true;
         let query = self.current_photo_query();
@@ -860,6 +874,7 @@ impl StudioUiApp {
     }
 
     fn execute_navigation(&mut self, nav: PendingNavAction) {
+        let was_photos = self.workspace == WorkspaceTab::Photos;
         match nav {
             PendingNavAction::SwitchWorkspace(ws) => {
                 if ws == self.workspace {
@@ -903,6 +918,9 @@ impl StudioUiApp {
                 self.albums.start_new_album();
                 self.workspace = WorkspaceTab::Albums;
             }
+        }
+        if was_photos && self.workspace != WorkspaceTab::Photos {
+            self.cancel_grid();
         }
     }
 
@@ -962,8 +980,8 @@ impl StudioUiApp {
             self.textures.evict_cover_textures();
             self.albums.cover_prefetch = None;
             let (days, hours) = self.dashboard.chart.range.query_window();
-            let photo_query =
-                (self.workspace == WorkspaceTab::Photos).then(|| self.current_photo_query());
+            let photo_query = (self.workspace == WorkspaceTab::Photos)
+                .then(|| (self.photo_seq, self.current_photo_query()));
             self.worker.send(DataCommand::ForceRefreshAll {
                 days,
                 hours,
@@ -1137,6 +1155,12 @@ impl StudioUiApp {
                     ) {
                         match ev {
                             PhotosEvent::ReloadPhotos => self.trigger_photos_load(),
+                            PhotosEvent::PrefetchRow(cols) => {
+                                // Release queued keys before a resized row can claim them again.
+                                self.albums.cover_prefetch = None;
+                                photos::prefetch_row(&[], &mut self.textures, &self.worker);
+                                self.worker.prefetch_photo_row(self.photo_seq, self.current_photo_query(), cols);
+                            }
                             PhotosEvent::OpenLoupe { uid, pid } => {
                                 self.loupe.open_photo(uid, pid, &self.worker);
                             }
@@ -1605,11 +1629,20 @@ mod tests {
         );
         assert!(app.photos.is_none());
         assert!(app.flags.loading_photos);
-        // Sequence zero is the refresh path and is always accepted.
+        // An earlier refresh must not restore the old page after navigation.
         app.apply_worker_event(
             ctx,
             WorkerEvent::Photos {
                 seq: 0,
+                result: Ok(empty_photos_page(1)),
+            },
+        );
+        assert!(app.photos.is_none());
+        assert!(app.flags.loading_photos);
+        app.apply_worker_event(
+            ctx,
+            WorkerEvent::Photos {
+                seq: 5,
                 result: Ok(empty_photos_page(3)),
             },
         );
@@ -1625,6 +1658,7 @@ mod tests {
             },
         );
         assert!(!app.flags.loading_photos);
+        assert!(app.photos.is_none());
         // Stale overview error does not clear its loading flag; sequence zero does.
         app.overview_seq = 7;
         app.flags.loading_overview = true;
