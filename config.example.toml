@@ -53,6 +53,7 @@ close_to_tray = true
 auto_sync_enabled = false
 auto_sync_times = []
 auto_sync_interval_hours = 0
+# Scheduled Search & Trash also trashes tracked uploads in Archive, even in excluded albums.
 auto_trash_enabled = false
 auto_trash_times = []
 auto_trash_interval_hours = 0
@@ -62,7 +63,7 @@ live_watch_interval_minutes = 10
 [search_trash]
 collections = []
 keywords = [] # e.g. ["poster", "meme", "cartoon"]
-include_albums = []
+include_albums = [] # Empty allows all tracked uploads. Removing the last listed album lifts this restriction.
 exclude_albums = []
 
 [search_trash.keyword_includes]

@@ -40,6 +40,7 @@ A numeric `album_num` supports O(1) renames, `1 UID = 1 Album` and indexed scans
 ### The queue
 
 - The queue is a status, not a separate table, and a queued photo has `status = "pending"`. A commit updates that record in place to its terminal status atomically with its indexes, as [index-first discovery and the durable pending queue](./discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue) describes.
+- `sync --dry-run` still runs [discovery](../../crates/w2g-sync/src/discovery/mod.rs), which can persist posts, pending photos and page cursors. The preview skips Google Photos changes and leaves queued photos available for a later live sync.
 - Upload progress is stored on the pending row itself (`media_key`/`dedup_key`, no extra table); see [`photos.rs`](../../crates/w2g-db/src/photos.rs):
 
   | Stored keys | Meaning |
@@ -133,7 +134,7 @@ maintenance follows `classify_and_lock_maint_job` in
 - **Snapshot under the lock.** Foreground sync and Studio `start_sync` / `start_watch_sync` take the run lock before loading settings and albums. The worker holds the lock through the run. Album writes hold it through the mutation. Watch commits and retries use the current UID-to-album map, so a rename during polling routes work to the current album.
 - **Contention.** Run lock: exit `2` (text/JSON) / Studio `Conflict`, with holder and lock path. Config OS lock: exit `1`.
 - **Search.** A live search can run alongside foreground sync. Maintenance lock holders serialize their work.
-- **Search budget.** Each RPC page call uses `File::try_lock()` for `.search_rpc_budget.json` and writes atomically with `w2g_core::paths::write_json_compact_atomic`.
+- **Search budget.** [`RpcBudget`](../../crates/w2g-gphotos/src/search.rs) uses `File::try_lock()` on `.search_rpc_budget.lock` while reserving a call. It saves timestamps atomically in `.search_rpc_budget.json` under `app_home`. Search previews share this budget.
 
 #### Account resets and reports
 
@@ -167,4 +168,4 @@ maintenance follows `classify_and_lock_maint_job` in
 - [`core.rs`](../../crates/w2g-db/src/core.rs) — schema gate and SQLite handle management.
 - [`maintenance.rs`](../../crates/weibo2gphotos/src/cli/maintenance.rs) — database maintenance subcommands (`stats`, `status`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`).
 - [`desktop/ipc.rs`](../../crates/weibo2gphotos/src/desktop/ipc.rs) — `.weibo2gphotos.app.lock` endpoint discovery and `stop` IPC, running without opening `state.sqlite3`.
-- [`search_trash.rs`](../../crates/w2g-sync/src/maint/search_trash.rs) — `search_and_trash_pass`, serializing live keyword and collection walks via `.gphotos_maint.lock` only (no DB run lock), so they run beside `sync` while contending with the paired live maintenance passes (`archive-to-trash`, `restore-trash`, and the other DB-then-maint commands above).
+- [`search_trash.rs`](../../crates/w2g-sync/src/maint/search_trash.rs) — keyword and collection searches that share the [RPC budget](../../crates/w2g-gphotos/src/search.rs). The CLI takes the maintenance lock for live searches and skips the DB run lock.

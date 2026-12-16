@@ -52,15 +52,21 @@ Each UID belongs to one album.
 ### My album is missing
 
 Check the database path in **Settings** → **Connections**. Studio and the CLI
-need the same `state.sqlite3` to share albums. The CLI option `--db` overrides
-the database path. Both `W2G_HOME` and `--home` can change the [application home](../crates/w2g-core/src/paths.rs).
+need the same `state.sqlite3` to share albums. The CLI option `--db` selects
+the database file. Both `W2G_HOME` and `--home` can change the [application home](../crates/w2g-core/src/paths.rs).
 Keep your [existing database](../README.md#state-database) and its upload history.
+
+If [background sync](design/operations.md#cli-ipc-control) finds Studio running in
+the same database directory, it uses Studio's paths even if you specified another
+filename. In `status --json`, compare `db_path` with `desktop_app.db_path` and
+check `desktop_app.config_path`. Run `sync` without `--background` to use your CLI paths.
 
 ### The preview reports uploads
 
 In a [dry run](../README.md#preview-one-album), the [upload counter](../crates/w2g-sync/src/scheduler/streaming_upload.rs)
 counts photos that passed screening. No photos go to Google Photos.
-A page limit by itself still allows [pending uploads](design/storage-and-run-safety.md#the-queue).
+Discovery can still save the next page cursor and [pending photos](design/storage-and-run-safety.md#the-queue).
+A later live sync can upload those photos even with `--wall-pages 1`.
 
 ### A live sync skipped photos
 
@@ -71,7 +77,7 @@ For failed or retrying photos, open **Issues** and expand the examples.
 
 ### A schedule didn't run
 
-In **Settings**, enable **Scheduled Sync**, choose a time or interval and select
+In **Settings** → **Schedule & startup**, enable **Scheduled Sync**, choose a time or interval and select
 **Save Schedule**. The [scheduler](design/operations.md#built-in-scheduler-and-windows-startup)
 runs while Studio is open, including in the system tray. If Studio has quit,
 open it again before the next scheduled time.
@@ -149,8 +155,13 @@ the status of the Google Photos titles.
 ### Stop syncing an album
 
 > [!WARNING]
-> `album remove` removes the album from the [local sync list](design/configuration-and-profiles.md#resolution-and-cli-management).
-> Check the exact name with `album list` first. Upload history and photos in Google Photos stay intact.
+> Check the exact name with `album list` and review the [search filters](design/configuration-and-profiles.md#resolution-and-cli-management)
+> before removing an album. Removing the last name from `include_albums` can let
+> the next cleanup trash matching photos across the library. If scheduled cleanup
+> is enabled, pause it until you have reviewed the updated rules.
+
+`album remove` stops syncing the album and preserves upload history and Google Photos
+items. It also removes the album name from search filters in `config.toml`.
 
 ```powershell
 & $w2g album remove `

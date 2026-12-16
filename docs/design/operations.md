@@ -114,7 +114,7 @@ stops new requests. Weibo may also reject a session earlier.
 - [`cdn.rs`](../../crates/w2g-weibo/src/cdn.rs) owns `ReqwestTransport` and media retry policies.
 - [`models.rs`](../../crates/w2g-weibo/src/models.rs) owns `WeiboError::VisitorRestricted`, `WeiboError::is_login_required`, `WeiboError::is_permanent_post_error`, and `WeiboError::is_permanent_wall_error`.
 - [`session.rs`](../../crates/w2g-weibo/src/session.rs) owns `WeiboSessionMode`, `cookie_store::CookieStore`-backed `WeiboCookieJar`, `parse_weibo_cookie_str`, `normalize_weibo_cookie`, `parse_visitor_jsonp`, and `.weibo_visitor_cache.json` persistence.
-- [`credentials.rs`](../../crates/w2g-core/src/credentials.rs) and [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs) own the platform-agnostic `CredentialStore` abstraction, process-env precedence, and `keyring-core` Windows Credential Manager adapter.
+- [`credentials.rs`](../../crates/w2g-core/src/credentials.rs) resolves `WEIBO_COOKIE` and `GP_AUTH_DATA` through `CredentialStore`. The [Windows adapter](../../crates/weibo2gphotos/src/platform/keyring.rs) reads Windows Credential Manager. The app ignores environment variables with these names.
 
 ## Logging and encoding
 
@@ -292,7 +292,14 @@ disabled. A lookup failure leaves the hash available for another attempt.
 
 ### CLI IPC control
 
+> [!WARNING]
+> `sync --background` looks for [Studio's lock](../../crates/weibo2gphotos/src/desktop/ipc.rs)
+> in the database directory. Two database filenames in that directory share the same lock.
+> A running Studio keeps its own home, config and database paths. Use foreground
+> `sync` if you need different paths.
+
 - `weibo2gphotos sync --background` sends authenticated `sync_start` over loopback IPC, spawning internal `current_exe() app --gui-host --minimized` with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and waiting for `.weibo2gphotos.app.lock` if no Desktop Studio is active. Never pass `--gui-host` directly from a terminal, as doing so keeps the console attached.
+- The [CLI](../../crates/weibo2gphotos/src/cli/dispatch.rs) validates the requested settings locally and passes `--home`, `--config` and `--db` when launching Studio. The [`sync_start` request](../../crates/weibo2gphotos/src/desktop/types.rs) carries only `album`, `uids`, `wall_pages` and `dry_run`.
 - `weibo2gphotos stop [--force]` skips config validation and file logging, reads `.weibo2gphotos.app.lock`, and sends authenticated `sync_stop` (`{ "force": true|false }`, plus optional `"job_id"` for Studio maintenance stops) to trigger `GracefulShutdown`.
 - `stop` polls until the job finishes, the app lock clears, or `STOP_WAIT_TIMEOUT` expires.
 - `weibo2gphotos status` with `--json` or `--toon` queries authenticated `state` when `.weibo2gphotos.app.lock` is active and reports `desktop_app` alongside `state.sqlite3` lock state, counters, recent runs, and trailing log lines. The database opens before the app probe, so with a missing or stale-schema database the command returns only the error envelope.
@@ -335,6 +342,13 @@ Keys and validators in [`config_profiles.rs`](../../crates/w2g-core/src/config_p
 
 ### Scheduled jobs
 
+> [!WARNING]
+> **Scheduled Search & Trash** applies album filters only to its search step.
+> It then [moves archived photos to Trash](configuration-and-profiles.md#archive-staging-and-manual-archive-cleanup)
+> if `state.sqlite3` marks them as uploaded, including manually archived photos
+> and photos in excluded albums. Preview the two steps separately with
+> `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
+
 - The `DesktopRuntime` scheduler thread polls `[desktop]` via `SchedulerTracker`, checking fixed `HH:MM` slots (`due_schedule_slot`, at most once per `"YYYY-MM-DD HH:MM"`) and repeating hour intervals (`interval_anchor`, resetting on fire or skip).
 - `LiveWatchLoop` (`w2g-desktop-watcher`) checks for new posts and [retries pending photos](./discovery-and-queue.md#two-phase-live-feed-watch) on `[desktop].live_watch_interval_minutes`. When Live Feed Watch is enabled, `trigger_watch_check_sync` triggers an immediate poll. Otherwise it returns a conflict.
 - `next_interval_run` and `next_combined_run` compute the earliest upcoming timestamp across configured clock times and active hour intervals for Studio UI previews (`next_sync_at`, `next_trash_at`).
@@ -343,12 +357,13 @@ Keys and validators in [`config_profiles.rs`](../../crates/w2g-core/src/config_p
 
 ### Windows startup
 
-- `startup::set_run_at_login_with_home` manages `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run` value `"Weibo2GPhotos"` formatted as `"\"<exe>\" --home \"<app_home>\" --minimized"` (preferring sibling `weibo2gphotos-studio.exe` when present), toggled from Desktop Studio (`Settings` -> `Auth & Schedule`).
+- In **Settings** → **Schedule & startup**, select **Start in the tray when I sign in to Windows**, then **Save Schedule**.
+- `startup::set_run_at_login_with_home` manages the `Weibo2GPhotos` value under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. It registers `"<exe>" --home "<app_home>" --minimized`, preferring the sibling `weibo2gphotos-studio.exe` when present.
 - Tray icons reflect live engine state and expose `Live Feed Watch` and `Launch at Windows Login` check states directly in the tray menu.
 
 **Consequences.**
 
-- Scheduled sync and search-and-trash runs fire only while `weibo2gphotos.exe` is running in the user session. Enabling **Run at Windows login** ensures the tray app starts minimized at sign-in.
+- Scheduled sync and search-and-trash runs fire only while `weibo2gphotos.exe` is running in the user session. Enabling startup keeps the scheduler available after sign-in.
 
 **Where it lives.**
 

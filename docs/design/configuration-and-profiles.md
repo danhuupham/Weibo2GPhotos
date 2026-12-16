@@ -61,7 +61,14 @@ Find each section's keys and defaults in [`config.example.toml`](../../config.ex
 - `--album` and `--uids` select targets at runtime without mutating `state.sqlite3` profiles; `--uids` targets `--album` (default `Weibo Photos`) and inherits overrides only when that name matches a configured album.
 - `weibo2gphotos album list [--filter <TEXT>] [--limit <N>] [--json | --toon]` shows albums whose name, Han name, or UID contains `TEXT` (case-insensitive); `--limit` bounds output while both structured formats report the full matched `total` alongside the shown `count`.
 - `weibo2gphotos album set --name <NAME> [--han <HAN>] --uids <UIDS> [--rename-from <OLD>] [--json | --toon]` and `weibo2gphotos album remove --name <NAME> [--json | --toon]` provide atomic CRUD on `state.sqlite3` alongside Desktop Studio (`Albums` -> `Edit Album`).
-- `album set --rename-from <OLD>` performs an O(1) rename in `state.sqlite3` (updating the single `albums` row without touching photo rows) and syncs `[search_trash]` album references in `config.toml` via `sync_search_trash_album_rename`; `album remove` syncs `[search_trash]` via `sync_search_trash_album_remove`.
+- `album set --rename-from <OLD>` performs an O(1) rename in `state.sqlite3` by updating one `albums` row. `sync_search_trash_album_rename` updates album references in `config.toml`.
+- Removing an album in Studio or with `album remove` calls [`sync_search_trash_album_remove`](../../crates/w2g-core/src/config.rs). It removes the name from pass-wide and per-keyword include and exclude lists.
+
+> [!WARNING]
+> Removing the last name from `include_albums` lifts the pass-wide restriction.
+> Removing the last name from a `keyword_includes` entry drops that rule, so the
+> keyword uses the remaining pass-wide and exclusion rules. Review the new scope
+> with `search-and-trash --dry-run` before resuming cleanup.
 
 ### Album identity
 
@@ -121,14 +128,15 @@ the descriptor in `field 4`.
 
 - A collection walks up to `DEFAULT_COLLECTION_MAX_PAGES` non-empty pages and stops at the first empty page (`MAX_EMPTY_COLLECTION_PAGES = 0` disables empty-page skipping).
 - Each keyword queries two result classes: `source = 1` is **most recent** (reverse-chronological), and `source = 2` is **most relevant** (relevance-ranked and including archived items). The walk unions both sets.
-- Each result class pages up to `DEFAULT_MAX_PAGES` for unscoped keywords or `SCOPED_KEYWORD_MAX_PAGES` for album-scoped keywords (`include_albums`, `exclude_albums`, `keyword_includes`, `keyword_excludes`), pausing `SEARCH_PAGE_GAP_SEC` before fetching continuation pages and stopping when empty, missing a token, repeating a token, or yielding no unseen items. After the guaranteed caps, the keyword walk deepens pending result classes round-robin with leftover budget (up to `DEEPEN_MAX_EXTRA_PAGES` extra pages per class, only when an `RpcBudget` is present).
-- The maintenance pass reserves `DEFAULT_COLLECTION_MAX_PAGES` calls per eligible collection (`SearchOptions.reserve_calls`, enforced only during deepening) so deepening cannot starve guaranteed collection pages. Collections keep `DEFAULT_COLLECTION_MAX_PAGES` and are not deepened.
+- The first pass reads up to `search::DEFAULT_MAX_PAGES` per result class for unscoped keywords or `SCOPED_KEYWORD_MAX_PAGES` for album-scoped keywords.
+- With an `RpcBudget`, [`deepen_keywords`](../../crates/w2g-gphotos/src/search.rs) spends remaining calls on unfinished classes in round-robin order, up to [`DEEPEN_MAX_EXTRA_PAGES` per class](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set). During this step, `SearchOptions.reserve_calls` sets aside `DEFAULT_COLLECTION_MAX_PAGES` calls per eligible collection. Collections get no extra pages.
+- The keyword search waits `SEARCH_PAGE_GAP_SEC` before continuation pages. It stops a class on an empty page, a missing or repeated token, or a page with no unseen items.
 
 ### Budget and errors
 
 - `PhotosSearchItems` shares one server quota bucket across JSPB keyword queries and Protobuf `/documents/` collection queries, isolated from upload, library, album, archive, and trash RPCs ([Google Photos RPCs](../reference/gphotos-rpc.md#quota-buckets-and-rate-limits)).
 - Google Photos enforces both a short-term burst limit and a hard rolling ceiling on `PhotosSearchItems` (observed values in [Google Photos RPCs](../reference/gphotos-rpc.md#quota-buckets-and-rate-limits)).
-- `w2g_gphotos::search::RpcBudget` enforces `SEARCH_RPC_LIMIT` calls per `SEARCH_RPC_WINDOW_SEC` in `.search_rpc_budget.json` under `app_home`, coordinating access with OS `File::try_lock()` and writing atomically via `w2g_core::paths::write_json_compact_atomic`.
+- `w2g_gphotos::search::RpcBudget` enforces `SEARCH_RPC_LIMIT` calls per `SEARCH_RPC_WINDOW_SEC` across processes using the [search budget lock](storage-and-run-safety.md#the-single-instance-lock).
 - When the budget runs out, the walk stops cleanly (`GPhotosError::Rpc(RpcError::SearchBudgetExhausted)`) and `search_and_trash_pass` still trashes matches collected so far.
 - Consecutive keyword searches pause for `SEARCH_KEYWORD_GAP_SEC`, and `RETRY_SEARCH` waits out short-term `HTTP 429` bursts while consuming one `RpcBudget` slot per attempt. Exact search pacing and retry values live in [Google Photos RPCs](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set) and [Pacing and session verification](./operations.md#pacing-and-session-verification).
 - Auth or malformed RPC failures abort without guessing or mutating state.
@@ -142,8 +150,8 @@ the descriptor in `field 4`.
 - Album scoping resolves membership in `state.sqlite3` via the users→photos join (`dedup_keys_for_albums`) because `PhotosSearchItems` cannot combine `collection_predicate` (`16`) with text or entity predicates ([Search query schema](../reference/gphotos-rpc.md#search-query-schema-and-server-behavior)).
 - `maintenance::search_trash::search_and_trash_pass` filters collected keys against `uploaded_notes_for_dedup_keys` (`PhotosStore::uploaded_notes_for_dedup_keys` / `ReadOnlyDb::uploaded_notes_for_dedup_keys`) and trashes them in batches of `TRASH_BATCH_SIZE` via `Client::move_remote_media_to_trash`.
 - `--dry-run` skips `move_remote_media_to_trash` and `state.sqlite3` updates, counting matched uploaded photos after search collection completes.
-- `weibo2gphotos search-and-trash` acquires `.gphotos_maint.lock` under `app_home` instead of `.weibo2gphotos.lock`, allowing it to run beside an active `sync`. This lock serializes `.search_rpc_budget.json` and Google Photos maintenance across CLI and Desktop Studio.
-- When `[desktop].auto_trash_enabled` is enabled, the Desktop Studio built-in scheduler runs `auto_trash_pass` (chaining `archive_to_trash_pass` immediately after `search_and_trash_pass`) on `[desktop].auto_trash_times` and/or every `[desktop].auto_trash_interval_hours` hours independently of `[desktop].auto_sync_*` (see [Built-in scheduler and Windows startup](./operations.md#built-in-scheduler-and-windows-startup)).
+- Live `search-and-trash` takes `.gphotos_maint.lock` under `app_home` to serialize Google Photos maintenance across CLI and Studio. It skips the DB run lock and can run alongside `sync`.
+- [Scheduled Search & Trash](operations.md#scheduled-jobs) follows the filtered search with an Archive cleanup that ignores all search filters, including album exclusions.
 
 ### Archive staging and manual archive cleanup
 
@@ -169,14 +177,14 @@ the descriptor in `field 4`.
 
 | Key | Default | Effect |
 | :--- | :--- | :--- |
-| `search_trash.collections` | `[]` | Plain collection names (e.g. `"Identity"`, `"Screenshots & recordings"`) or `/documents/` URLs/tokens of utility collections emptied on every run. |
+| `search_trash.collections` | `[]` | Utility collection names (e.g. `"Identity"`, `"Screenshots & recordings"`) or `/documents/` URLs to search for matching uploads. |
 | `search_trash.keywords` | `[]` | Free-text Google Photos searches whose matches get trashed (`"phrase"` for exact phrase; unquoted `-term` rejected). |
-| `search_trash.include_albums` | `[]` | Optional pass-wide album allowlist restricting both keywords and collections (`[]` targets all configured albums). |
+| `search_trash.include_albums` | `[]` | Restricts keywords and collections to these albums. An empty list allows all tracked uploads, including those from albums removed from sync, subject to other filters. |
 | `search_trash.exclude_albums` | `[]` | Pass-wide album blocklist whose uploaded photos are skipped across all keywords and collections. |
 | `search_trash.keyword_includes` | `{}` | Maps a keyword to album names eligible for that keyword (intersected with `include_albums`). |
 | `search_trash.keyword_excludes` | `{}` | Maps a keyword to album names skipped for that keyword (unioned with `exclude_albums`). |
-| `search::DEFAULT_MAX_PAGES` | `1` | Upper bound on the pages one result class of one unscoped keyword fetches. In `search.rs`; not the `collections` constant of the same name (`200`). |
-| `SCOPED_KEYWORD_MAX_PAGES` | `5` | Upper bound on the pages one result class of an album-scoped keyword fetches. |
+| `search::DEFAULT_MAX_PAGES` | `1` | Initial pages per result class for an unscoped keyword, before [extra pages](#page-limits). |
+| `SCOPED_KEYWORD_MAX_PAGES` | `5` | Initial pages per result class for an album-scoped keyword, before [extra pages](#page-limits). |
 | `DEFAULT_COLLECTION_MAX_PAGES` | `1` | Upper bound on the non-empty pages one utility collection walk fetches. |
 | `MAX_EMPTY_COLLECTION_PAGES` | `0` | Consecutive empty pages skipped before stopping; `0` stops at the first empty page. |
 | `TRASH_BATCH_SIZE` | `50` | Items per `move_remote_media_to_trash` call. |
