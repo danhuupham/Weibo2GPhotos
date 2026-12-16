@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::desktop::types::{JobKind, SyncStartReq};
 use serde::Serialize;
 use w2g_core::config::{
-    LoadSettingsArgs, apply_search_trash_cli_albums, load_settings_with_albums,
+    LoadSettingsArgs, Settings, apply_search_trash_cli_albums, load_settings_with_albums,
     resolve_lock_path_with_root,
 };
 use w2g_core::logging::{LoggerInitOptions, setup_logging, shutdown_logging};
@@ -27,7 +27,7 @@ use w2g_sync::maint::search_trash::{
     restore_trash_sources_pass, search_and_archive_pass, search_and_trash_pass,
 };
 use w2g_sync::models::SyncStats;
-use w2g_sync::sync_run::run_sync;
+use w2g_sync::sync_run::ModelDownloader;
 
 use crate::app_ops::download_yunet_model;
 use crate::cli::album_shards::{
@@ -511,11 +511,20 @@ fn handle_sync_background(
     }
 }
 
+pub(super) type SyncRunner = fn(
+    &Settings,
+    Arc<SyncDatabase>,
+    Arc<GracefulShutdown>,
+    Option<u64>,
+    ModelDownloader,
+) -> Result<SyncStats, w2g_sync::SyncError>;
+
 fn handle_sync(
     cli: &Cli,
     paths: &CliPaths,
     sync: &SyncArgs,
     io: &mut CliIo<'_>,
+    run_sync: SyncRunner,
 ) -> Result<i32, AppError> {
     let load_args = build_load_args(cli, &paths.config_path, &paths.db_path, false);
 
@@ -1161,7 +1170,12 @@ fn dispatch_auth_command(
 }
 
 /// Dispatch a parsed [`Cli`] command with injectable stdout/stderr streams and return its exit code.
-pub(crate) fn dispatch_with_io(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+pub(super) fn dispatch_with_io(
+    cli: &Cli,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    run_sync: SyncRunner,
+) -> i32 {
     let (app_home, config_path, db_path) = resolve_cli_paths(cli);
     let paths = CliPaths {
         app_home,
@@ -1196,7 +1210,7 @@ pub(crate) fn dispatch_with_io(cli: &Cli, out: &mut dyn Write, err: &mut dyn Wri
         Commands::Vacuum(_) => handle_vacuum(&paths, &mut io),
         Commands::RebuildIndexes(_) => handle_rebuild_indexes(&paths, &mut io),
         Commands::ResetAccount(args) => handle_reset_account(&paths, args, &mut io),
-        Commands::Sync(sync) => handle_sync(cli, &paths, sync, &mut io),
+        Commands::Sync(sync) => handle_sync(cli, &paths, sync, &mut io, run_sync),
         Commands::FindUid(args) => Ok(handle_find_uid(&paths, args, &mut io)),
         Commands::WeiboFollow(args) => handle_weibo_follow(&paths, args, &mut io),
         Commands::SinoVietnamese(args) => handle_sino_vietnamese(args, &mut io),
@@ -1243,25 +1257,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sync_toon_preserves_summary_fields_and_large_counters() {
-        let cli = Cli::parse_from(["weibo2gphotos", "sync", "--dry-run", "--toon"]);
-        let format = cli.command.unwrap().output_format().unwrap();
-        let stats = SyncStats {
-            uploaded: 3,
-            bytes_downloaded: 9_007_199_254_740_993,
-            ..Default::default()
-        };
-        let report = SyncForegroundJson {
-            ok: true,
-            mode: "foreground",
-            dry_run: true,
-            stats: &stats,
-        };
-        let mut out = Vec::new();
-        format.write(&mut out, &report).unwrap();
-        let decoded: serde_json::Value =
-            toon_format::decode_strict(std::str::from_utf8(&out).unwrap()).unwrap();
-        assert_eq!(decoded, serde_json::to_value(report).unwrap());
+    fn sync_toon_reports_success_and_preserves_large_counters() {
+        fn stats(dry_run: bool) -> SyncStats {
+            SyncStats {
+                posts_checked: 5,
+                uploaded: if dry_run { 0 } else { 3 },
+                bytes_downloaded: 9_007_199_254_740_993,
+                ..Default::default()
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        for dry_run in [false, true] {
+            let args = [
+                "weibo2gphotos",
+                "--home",
+                home.path().to_str().unwrap(),
+                "sync",
+                "--toon",
+                "--uids",
+                "100",
+                "--wall-pages",
+                "2",
+            ]
+            .into_iter()
+            .chain(dry_run.then_some("--dry-run"));
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = crate::cli::run_with_args_io_and_sync(
+                args,
+                &mut out,
+                &mut err,
+                |settings, db, _, wall_pages, _| {
+                    assert_eq!(settings.albums[0].1, ["100"]);
+                    assert_eq!(db.db_path, settings.app_home.join("state.sqlite3"));
+                    assert_eq!(wall_pages, Some(2));
+                    Ok(stats(settings.dry_run))
+                },
+            );
+            assert_eq!((code, std::str::from_utf8(&err).unwrap()), (0, ""));
+            let decoded: serde_json::Value =
+                toon_format::decode_strict(std::str::from_utf8(&out).unwrap()).unwrap();
+            assert_eq!(
+                decoded,
+                serde_json::json!({
+                    "ok": true,
+                    "mode": "foreground",
+                    "dry_run": dry_run,
+                    "stats": stats(dry_run),
+                })
+            );
+        }
     }
 
     #[test]

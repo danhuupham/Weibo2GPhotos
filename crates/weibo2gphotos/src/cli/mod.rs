@@ -761,8 +761,17 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    run_with_args_io_and_sync(args, out, err, w2g_sync::sync_run::run_sync)
+}
+
+fn run_with_args_io_and_sync(
+    args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    run_sync: dispatch::SyncRunner,
+) -> i32 {
     match Cli::try_parse_from(args) {
-        Ok(cli) => dispatch_with_io(&cli, out, err),
+        Ok(cli) => dispatch_with_io(&cli, out, err, run_sync),
         Err(parse_err) => {
             let code = parse_err.exit_code();
             if parse_err.use_stderr() {
