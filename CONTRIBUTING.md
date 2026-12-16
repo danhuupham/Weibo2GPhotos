@@ -32,8 +32,8 @@ and [commit-msg](.githooks/commit-msg) hooks run on each commit. [`crates/xtask`
 | :--- | :--- | :--- |
 | Editing Markdown | `cargo check-docs` | Links, anchors, paths, crate table and page index |
 | Iterating locally | `cargo gate --fast` | Formatting, Clippy, tests, docs and fixture checks |
-| Before pushing | `cargo check-versions` | [Online version check](docs/design/architecture.md#local-version-check) for stable Rust, direct dependencies and the committed lockfile |
-| After the version check | `cargo gate` | Full [quality gate](docs/design/architecture.md#quality-gate), including Rustdoc and dependency checks |
+| Upgrading Rust or Cargo dependencies locally | `cargo check-versions` | [Online version check](docs/design/architecture.md#local-version-check) for stable Rust, direct dependencies and the committed lockfile |
+| Before pushing | `cargo gate` | Full [quality gate](docs/design/architecture.md#quality-gate), including Rustdoc and dependency checks |
 
 [`.cargo/config.toml`](.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` automatically.
 The full `cargo gate` requires `cargo-machete` and `cargo-deny` for its dependency and supply-chain checks. With `cargo-binstall` installed, run the following command.
@@ -70,7 +70,7 @@ for coverage reports, property tests, Studio interactions and JSON snapshots.
    for example `fix(sync): retain pending photos after a retry`.
 2. Before pushing, check every outgoing commit, its message and any screenshots
    for [private data](SECURITY.md). A later deletion leaves earlier commits public.
-3. Run `cargo check-versions` online, then the [full `cargo gate`](docs/design/architecture.md#quality-gate).
+3. Run the [full `cargo gate`](docs/design/architecture.md#quality-gate).
    Push your branch and open a pull request against `main`. Use a draft for early feedback.
 4. Write the PR title as a Conventional Commit. It becomes the default squash
    commit subject. Use the [PR template](.github/pull_request_template.md) to

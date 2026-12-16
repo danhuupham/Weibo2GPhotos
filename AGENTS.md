@@ -21,7 +21,7 @@ Read the relevant design section when changing cross-crate contracts or invarian
 
 ## Edit and verify
 
-- **Technology and versions.** Follow the [upgrade policy](docs/design/architecture.md#technology-and-version-policy). Use current stable Rust and dependencies, handle breaking changes and document blockers. Run `cargo check-versions` online before the full `cargo gate` for upgrades and before pushing.
+- **Technology and versions.** Follow the [upgrade policy](docs/design/architecture.md#technology-and-version-policy). Use current stable Rust and dependencies, handle breaking changes and document blockers. When upgrading Rust or Cargo dependencies locally, run `cargo check-versions` online before the full `cargo gate`.
 - **Language & style**: Use English everywhere; prefer flat modules and LF line endings (except Windows scripts in [`.gitattributes`](.gitattributes)).
 - **Strict workspace lints** ([`Cargo.toml`](Cargo.toml), [`clippy.toml`](clippy.toml), [`rustfmt.toml`](rustfmt.toml)):
   - Never use `#[allow(...)]`; narrow suppressions must use `#[expect(lint_name, reason = "...")]`.
