@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::desktop::types::{AlbumConfigDto, ConfigViewDto, JobStartReq};
 use egui::{
-    Align2, CornerRadius, FontId, Frame, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense,
-    Stroke, TextEdit, Ui, vec2,
+    Align2, CornerRadius, Frame, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
+    TextEdit, Ui, vec2,
 };
 use w2g_core::text::vietnamese_fold;
 use w2g_db::queries::{AlbumRow, UserRow};
@@ -16,14 +16,13 @@ use w2g_sync::maint::cover_picker::{PickerAlbum, PickerAlbumsPayload};
 use crate::desktop::ui::album_diagnostics::{AlbumStatusCtx, render_album_status_table};
 use crate::desktop::ui::albums_covers::render_cover_sheet_pane;
 use crate::desktop::ui::curate_tools::{AlbumsToolsState, render_album_studio_pane};
-use crate::desktop::ui::fonts::PLAY;
+use crate::desktop::ui::fonts::{self, PLAY};
 use crate::desktop::ui::formatters::format_int;
 use crate::desktop::ui::state::{AlbumDraft, ConfirmDialog, PendingNavAction};
 use crate::desktop::ui::texture_cache::StudioTextureCache;
 use crate::desktop::ui::theme::{
-    CONTROL_H, Palette, display_font, elide_to_width, interactive_row_rect, paint_progress_track,
-    primary_button, render_empty_state, segmented_tab, segmented_track, shutter_button, std_button,
-    subtle_divider,
+    CONTROL_H, Palette, elide_to_width, interactive_row_rect, paint_progress_track, primary_button,
+    render_empty_state, segmented_tab, segmented_track, std_button, subtle_divider,
 };
 use crate::desktop::ui::worker::{DataCommand, StudioWorker};
 
@@ -562,7 +561,7 @@ fn render_roster_rail(
         ui.set_min_height(CONTROL_H);
         ui.label(
             RichText::new(format!("Albums ({})", albums.len()))
-                .font(display_font(16.0))
+                .heading()
                 .color(pal.ink),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -623,7 +622,7 @@ fn render_roster_rail(
                     ui,
                     pal,
                     24.0,
-                    super::fonts::icons::regular::FOLDERS,
+                    fonts::icons::regular::FOLDERS,
                     title,
                     None,
                     |_| {},
@@ -651,7 +650,6 @@ fn render_cover_progress_meter(ui: &mut Ui, pal: &Palette, picked: usize, total:
         ui.label(
             RichText::new(format!("Covers {picked} / {total} picked"))
                 .monospace()
-                .size(11.0)
                 .color(pal.ink_3),
         );
         if total > 0 {
@@ -660,7 +658,6 @@ fn render_cover_progress_meter(ui: &mut Ui, pal: &Palette, picked: usize, total:
                 ui.label(
                     RichText::new(format!("{pct:.0}%"))
                         .monospace()
-                        .size(10.5)
                         .color(if picked == total { pal.ok } else { pal.accent }),
                 );
             });
@@ -706,15 +703,18 @@ fn render_roster_item(
     );
 
     let count_text = format_int(uploaded);
-    let count_font = FontId::monospace(11.0);
+    let count_font = fonts::MONO;
     let count_w = painter
         .layout_no_wrap(count_text.clone(), count_font.clone(), pal.ink_3)
         .size()
         .x;
     let text_left = rect.left() + 24.0;
-    let name_font = FontId::proportional(12.5);
+    let name_font = fonts::BODY;
     let name_max = (rect.right() - 16.0 - count_w - text_left).max(24.0);
     let short_name = elide_to_width(&painter, &alb.name, &name_font, name_max);
+    if short_name != alb.name {
+        resp.clone().on_hover_text(&alb.name);
+    }
     painter.text(
         Pos2::new(text_left, rect.top() + 14.5),
         Align2::LEFT_CENTER,
@@ -727,9 +727,9 @@ fn render_roster_item(
         Some(h) if !h.is_empty() => format!("#{} · {h}", idx + 1),
         _ => format!("#{}", idx + 1),
     };
-    let sub_font = FontId::proportional(10.5);
+    let sub_font = fonts::CAPTION;
     let sub_reserve = if alb.overrides.has_overrides() {
-        34.0
+        40.0
     } else {
         8.0
     };
@@ -752,15 +752,15 @@ fn render_roster_item(
     );
     if alb.overrides.has_overrides() {
         let ov_rect = Rect::from_min_size(
-            Pos2::new(rect.right() - 32.0, rect.bottom() - 17.5),
-            vec2(24.0, 13.0),
+            Pos2::new(rect.right() - 36.0, rect.bottom() - 20.0),
+            vec2(28.0, 18.0),
         );
         painter.rect_filled(ov_rect, CornerRadius::same(4), pal.accent_soft);
         painter.text(
             ov_rect.center(),
             Align2::CENTER_CENTER,
             "OV",
-            FontId::monospace(8.5),
+            fonts::MONO,
             pal.accent,
         );
     }
@@ -786,41 +786,13 @@ fn render_stage_header(
             .or_else(|| selected_picker.map(|p| p.album_name.as_str()))
             .unwrap_or("Select an Album")
     };
-    ui.horizontal(|ui| {
-        let title_w = ui.available_width() - if selected_cfg.is_some() { 226.0 } else { 0.0 };
-        ui.allocate_ui_with_layout(
-            vec2(title_w, CONTROL_H),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(heading)
-                            .font(display_font(18.0))
-                            .color(pal.ink),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(heading);
-                if let Some(cfg) = selected_cfg {
-                    let sub = match cfg.han.as_deref() {
-                        Some(h) if !h.is_empty() => format!("{h} · {}", cfg.uids.join(", ")),
-                        _ => cfg.uids.join(", "),
-                    };
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&sub).monospace().size(11.5).color(pal.ink_3),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(sub);
-                }
-            },
-        );
-        if let Some(cfg) = selected_cfg {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), CONTROL_H),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            if let Some(cfg) = selected_cfg {
                 if ui
-                    .add(shutter_button(pal, format!("{PLAY} Sync Album")))
+                    .add(primary_button(pal, format!("{PLAY} Sync Album")))
                     .clicked()
                 {
                     worker.send(DataCommand::StartJob(JobStartReq::Sync {
@@ -833,9 +805,28 @@ fn render_stage_header(
                         cfg.name.clone(),
                     )));
                 }
+            }
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(
+                    egui::Label::new(RichText::new(heading).heading().color(pal.ink)).truncate(),
+                )
+                .on_hover_text(heading);
+                if let Some(cfg) = selected_cfg {
+                    let sub = match cfg.han.as_deref() {
+                        Some(h) if !h.is_empty() => format!("{h} · {}", cfg.uids.join(", ")),
+                        _ => cfg.uids.join(", "),
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(&sub).monospace().color(pal.ink_3))
+                            .truncate(),
+                    )
+                    .on_hover_text(sub);
+                }
             });
-        }
-    });
+        },
+    );
     if !state.creating_new {
         segmented_track(ui, pal, |ui| {
             if segmented_tab(

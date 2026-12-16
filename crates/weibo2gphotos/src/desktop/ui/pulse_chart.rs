@@ -1,16 +1,15 @@
 //! Native `egui::Painter` stacked upload activity bar chart (`12h`..`72d`) filling card height.
 
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Ui, vec2};
 use w2g_db::queries::UploadBucket;
 
-use crate::desktop::ui::fonts::SMALL_MONO;
+use crate::desktop::ui::fonts;
 use crate::desktop::ui::formatters::{
     Tone, compute_nice_y_axis, format_int, format_short_bucket_label, format_y_axis_tick,
 };
 use crate::desktop::ui::state::ChartRange;
 use crate::desktop::ui::theme::{
-    Palette, card_frame, display_font, focus_ring, render_empty_state, segmented_tab,
-    segmented_track, tone_badge,
+    Palette, card_frame, focus_ring, render_empty_state, segmented_tab, segmented_track, tone_badge,
 };
 
 /// Interactive display state for the Dashboard upload activity chart.
@@ -122,11 +121,7 @@ pub(crate) fn render_throughput_chart(
         ui.set_max_height(inner_h);
         let compact = inner_h < 400.0;
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Upload activity")
-                    .font(display_font(18.0))
-                    .color(pal.ink),
-            );
+            ui.label(RichText::new("Upload activity").heading().color(pal.ink));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().button_padding.x = if ui.available_width() < 340.0 {
                     7.0
@@ -153,21 +148,16 @@ pub(crate) fn render_throughput_chart(
             legend_toggle(ui, pal, "Filtered", pal.accent, &mut state.show_filtered);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if loading {
-                    ui.label(RichText::new("Updating…").size(12.0).color(pal.ink_3));
+                    ui.label(RichText::new("Updating…").small().color(pal.ink_3));
                 } else if let Some(b) = state.hovered_idx.and_then(|i| buckets.get(i)) {
-                    ui.label(
-                        RichText::new(&b.day)
-                            .monospace()
-                            .size(12.0)
-                            .color(pal.ink_3),
-                    );
+                    ui.label(RichText::new(&b.day).monospace().color(pal.ink_3));
                 } else if let (Some(first), Some(last)) = (buckets.first(), buckets.last()) {
                     let period = format!(
                         "{}  –  {}",
                         format_short_bucket_label(&first.day),
                         format_short_bucket_label(&last.day)
                     );
-                    ui.label(RichText::new(period).font(SMALL_MONO).color(pal.ink_3));
+                    ui.label(RichText::new(period).monospace().color(pal.ink_3));
                 }
             });
         });
@@ -187,7 +177,7 @@ pub(crate) fn render_throughput_chart(
 }
 
 fn legend_toggle(ui: &mut Ui, pal: &Palette, label: &str, color: Color32, active: &mut bool) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(88.0, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 28.0), Sense::click());
     resp.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), *active, label)
     });
@@ -214,7 +204,7 @@ fn legend_toggle(ui: &mut Ui, pal: &Palette, label: &str, color: Color32, active
         rect.left_center() + vec2(22.0, 0.0),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(13.0),
+        fonts::BODY,
         if *active { pal.ink_2 } else { pal.ink_3 },
     );
 }
@@ -243,7 +233,7 @@ fn empty_chart(
         ui,
         pal,
         ((ui.available_height() - 110.0) * 0.45).max(0.0),
-        super::fonts::icons::regular::CHART_BAR,
+        fonts::icons::regular::CHART_BAR,
         title,
         Some(detail),
         |ui| {
@@ -268,16 +258,8 @@ fn chart_summary(ui: &mut Ui, pal: &Palette, rollup: &ChartRollup, hovered: Opti
             (bar.uploaded, bar.uploaded + bar.filtered)
         });
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(format!("{} uploaded", format_int(uploaded)))
-                .size(14.0)
-                .color(pal.ink),
-        );
-        ui.label(
-            RichText::new(format!("of {} screened", format_int(screened)))
-                .size(13.0)
-                .color(pal.ink_3),
-        );
+        ui.label(RichText::new(format!("{} uploaded", format_int(uploaded))).color(pal.ink));
+        ui.label(RichText::new(format!("of {} screened", format_int(screened))).color(pal.ink_3));
         if screened > 0 {
             let rate = uploaded as f64 / screened as f64 * 100.0;
             tone_badge(ui, pal, Tone::Ok, &format!("{rate:.1}% kept"));
@@ -308,7 +290,7 @@ fn paint_grid_and_average(
             Pos2::new(plot_rect.left() - 8.0, y),
             Align2::RIGHT_CENTER,
             format_y_axis_tick(tick_val, y_max),
-            SMALL_MONO,
+            fonts::MONO,
             pal.ink_3,
         );
     }
@@ -482,7 +464,7 @@ fn paint_x_axis_label(painter: &egui::Painter, pal: &Palette, tick: XAxisTickCtx
         last_label_right,
     } = tick;
     let approx_w = painter
-        .layout_no_wrap(label.to_owned(), SMALL_MONO, pal.ink_3)
+        .layout_no_wrap(label.to_owned(), fonts::MONO, pal.ink_3)
         .size()
         .x;
     let (lx, align, left_edge, right_edge) = if is_first {
@@ -514,7 +496,7 @@ fn paint_x_axis_label(painter: &egui::Painter, pal: &Palette, tick: XAxisTickCtx
             Pos2::new(lx, bottom_y - 4.0),
             align,
             label,
-            SMALL_MONO,
+            fonts::MONO,
             pal.ink_3,
         );
         *last_label_right = right_edge;
@@ -554,7 +536,7 @@ fn render_chart_footer(ui: &mut Ui, pal: &Palette, rollup: &ChartRollup, compact
                 center,
                 Align2::CENTER_CENTER,
                 format!("{label}  {value}"),
-                FontId::proportional(12.5),
+                fonts::CAPTION,
                 pal.ink_2,
             );
         } else {
@@ -562,14 +544,14 @@ fn render_chart_footer(ui: &mut Ui, pal: &Palette, rollup: &ChartRollup, compact
                 center - vec2(0.0, 10.0),
                 Align2::CENTER_CENTER,
                 label,
-                FontId::proportional(12.0),
+                fonts::CAPTION,
                 pal.ink_3,
             );
             p.text(
                 center + vec2(0.0, 10.0),
                 Align2::CENTER_CENTER,
                 value,
-                display_font(17.0),
+                fonts::heading(),
                 pal.ink,
             );
         }

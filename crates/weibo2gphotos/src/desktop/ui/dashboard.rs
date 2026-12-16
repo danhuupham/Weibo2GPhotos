@@ -4,12 +4,12 @@ use std::cmp::Reverse;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use egui::{
-    Align, Align2, Color32, FontId, Layout, Rect, RichText, ScrollArea, Sense, Shape, Stroke,
-    StrokeKind, Ui, UiBuilder, pos2, vec2,
+    Align, Align2, Color32, Layout, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind,
+    Ui, UiBuilder, pos2, vec2,
 };
 use w2g_db::queries::OverviewPayload;
 
-use super::fonts::icons::regular as icon;
+use super::fonts::{self, icons::regular as icon};
 use super::formatters::{
     KNOWN_PHOTO_STATUSES, Tone, format_bytes_i64, format_daily_pace, format_eta_days, format_int,
     format_job_kind, format_job_phase, format_stamp, status_meta,
@@ -17,8 +17,7 @@ use super::formatters::{
 use super::pulse_chart::{ThroughputChartState, render_throughput_chart};
 use super::state::{PendingNavAction, WorkspaceEvent, WorkspaceTab};
 use super::theme::{
-    Palette, card_frame, display_font, elide_to_width, focus_ring, interactive_row_rect,
-    subtle_frame,
+    Palette, card_frame, elide_to_width, focus_ring, interactive_row_rect, subtle_frame,
 };
 use crate::desktop::types::{AppStateDto, JobKind};
 
@@ -95,7 +94,7 @@ pub(crate) fn render_banners(ui: &mut Ui, pal: &Palette, app_state: Option<&AppS
                         .strong()
                         .color(pal.danger),
                 );
-                ui.label(RichText::new(err).monospace().size(11.5).color(pal.danger));
+                ui.label(RichText::new(err).monospace().color(pal.danger));
             });
         ui.add_space(8.0);
     }
@@ -261,29 +260,25 @@ fn metric_card(ui: &mut Ui, pal: &Palette, metric: &Metric, compact: bool) -> bo
         icon_center,
         Align2::CENTER_CENTER,
         metric.icon,
-        FontId::proportional(18.0),
+        fonts::ICON,
         fg,
     );
     p.text(
         icon_center + vec2(24.0, 0.0),
         Align2::LEFT_CENTER,
         metric.label,
-        FontId::proportional(14.0),
+        fonts::BODY,
         pal.ink_2,
     );
     p.text(
         pos2(inner.right() - 7.0, icon_center.y),
         Align2::CENTER_CENTER,
         icon::ARROW_UP_RIGHT,
-        FontId::proportional(15.0),
+        fonts::BODY,
         if resp.hovered() { fg } else { pal.ink_3 },
     );
     let middle = inner.center().y + 5.0;
-    let font = display_font(if compact || inner.width() < 190.0 {
-        24.0
-    } else {
-        30.0
-    });
+    let font = fonts::title();
     let value = elide_to_width(&p, &metric.value, &font, inner.width());
     let value_rect = p.text(
         pos2(inner.left(), middle),
@@ -294,7 +289,7 @@ fn metric_card(ui: &mut Ui, pal: &Palette, metric: &Metric, compact: bool) -> bo
     );
     let space = inner.right() - value_rect.right() - 10.0;
     if space >= 48.0 {
-        let font = FontId::proportional(11.5);
+        let font = fonts::CAPTION;
         let badge = elide_to_width(&p, &metric.badge, &font, space - 14.0);
         let text = p.layout_no_wrap(badge, font, fg);
         let size = vec2(text.size().x + 14.0, 22.0);
@@ -302,7 +297,7 @@ fn metric_card(ui: &mut Ui, pal: &Palette, metric: &Metric, compact: bool) -> bo
         p.rect_filled(bounds, 7, bg);
         p.galley(bounds.center() - text.size() * 0.5, text, fg);
     }
-    let font = FontId::proportional(if inner.width() < 210.0 { 11.5 } else { 12.0 });
+    let font = fonts::CAPTION;
     let detail = if inner.width() < 210.0 {
         &metric.detail
     } else {
@@ -421,10 +416,8 @@ fn status_color(pal: &Palette, key: &str) -> Color32 {
     match key {
         "no_face" => pal.accent,
         "multi_face" => pal.info,
-        "duplicate" if pal.dark => Color32::from_rgb(240, 154, 220),
-        "duplicate" => Color32::from_rgb(178, 74, 148),
-        "invalid_ratio" if pal.dark => Color32::from_rgb(249, 155, 108),
-        "invalid_ratio" => Color32::from_rgb(188, 81, 22),
+        "duplicate" => pal.chart_duplicate,
+        "invalid_ratio" => pal.chart_invalid_ratio,
         "trashed" => pal.line_strong,
         "gif" => pal.ink_3,
         _ => pal.tone_colors(status_meta(key).tone).0,
@@ -453,7 +446,7 @@ fn render_status_breakdown(
             header.left_center() + vec2(4.0, 0.0),
             Align2::LEFT_CENTER,
             "Photo status",
-            display_font(18.0),
+            fonts::heading(),
             pal.ink,
         );
         if !draw_ring {
@@ -461,7 +454,7 @@ fn render_status_breakdown(
                 header.right_center() - vec2(4.0, 0.0),
                 Align2::RIGHT_CENTER,
                 format!("{total} photos"),
-                FontId::proportional(13.0),
+                fonts::BODY,
                 pal.ink_2,
             );
         }
@@ -547,7 +540,17 @@ fn paint_distribution(
             |r| (format_int(r.count), status_meta(&r.key).label),
         );
         let width = radius * 2.0 - 24.0;
-        let font = display_font((width / (value.len() as f32 * 0.62)).clamp(12.0, 26.0));
+        let font = [fonts::title(), fonts::heading(), fonts::BODY]
+            .into_iter()
+            .find(|font| {
+                painter
+                    .layout_no_wrap(value.clone(), font.clone(), pal.ink)
+                    .size()
+                    .x
+                    <= width
+            })
+            .unwrap_or(fonts::MONO);
+        let value = elide_to_width(&painter, &value, &font, width);
         painter.text(
             center - vec2(0.0, 8.0),
             Align2::CENTER_CENTER,
@@ -555,7 +558,7 @@ fn paint_distribution(
             font,
             pal.ink,
         );
-        let font = FontId::proportional(12.0);
+        let font = fonts::CAPTION;
         let label = elide_to_width(&painter, &label, &font, width);
         painter.text(
             center + vec2(0.0, 15.0),
@@ -591,24 +594,24 @@ fn status_row(ui: &mut Ui, pal: &Palette, row: &StatusRow, height: f32) -> egui:
         right - vec2(9.0, 0.0),
         Align2::CENTER_CENTER,
         icon::CARET_RIGHT,
-        FontId::proportional(13.0),
+        fonts::BODY,
         pal.ink_3,
     );
     p.text(
         right - vec2(28.0, 0.0),
         Align2::RIGHT_CENTER,
         share,
-        FontId::monospace(12.0),
+        fonts::MONO,
         pal.ink_3,
     );
     let count_rect = p.text(
         right - vec2(88.0, 0.0),
         Align2::RIGHT_CENTER,
         count,
-        FontId::monospace(13.0),
+        fonts::MONO,
         pal.ink,
     );
-    let font = FontId::proportional(13.5);
+    let font = fonts::BODY;
     let label = elide_to_width(&p, &meta.label, &font, count_rect.left() - left.x - 32.0);
     p.text(
         left + vec2(24.0, 0.0),

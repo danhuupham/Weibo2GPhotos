@@ -53,8 +53,17 @@ target the [design rules](#design-rules). They share `Visuals` widget states, eq
 
 ### Design rules
 
-The Studio applies the following rules to every workspace and modal.
-Sources are external standards and design guidance.
+All workspaces and dialogs use the same [type scale](../../crates/weibo2gphotos/src/desktop/ui/fonts.rs).
+Use Plex Sans for controls and labels, Plex Mono for aligned figures, shortcuts and IDs,
+and Plex Serif SemiBold for headings and prominent totals. Use the same font for
+measuring and drawing a label. When space runs out, switch to a smaller size from
+the scale or truncate the label and keep the full text available.
+
+Use the [palette](../../crates/weibo2gphotos/src/desktop/ui/theme.rs) for both themes.
+Reserve violet for primary actions, links and highlights. Use green for success,
+amber for warnings, red for errors and destructive actions, and blue for information.
+Chart segments can use additional colors to distinguish categories.
+Text over a dark photo background uses the dark palette even in Light mode.
 
 | Rule | Source | Studio threshold |
 | :--- | :--- | :--- |

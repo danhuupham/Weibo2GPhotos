@@ -7,13 +7,13 @@ use crate::desktop::types::{
     LiveWatchState, LiveWatchStatusDto, ScheduleDto,
 };
 use egui::{
-    CornerRadius, DragValue, FontId, Frame, Grid, Margin, RichText, ScrollArea, Stroke, TextEdit,
-    Ui,
+    CornerRadius, DragValue, Frame, Grid, Margin, RichText, ScrollArea, Stroke, TextEdit, Ui,
 };
 use w2g_core::config_profiles::{
     MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
 };
 
+use crate::desktop::ui::fonts;
 use crate::desktop::ui::formatters::{Tone, format_stamp};
 use crate::desktop::ui::state::ScheduleDraft;
 use crate::desktop::ui::theme::{
@@ -124,12 +124,7 @@ pub(crate) fn render_settings_workspace(
 
     ui.horizontal(|ui| {
         ui.set_min_height(CONTROL_H);
-        ui.label(
-            RichText::new("Configuration file")
-                .strong()
-                .size(13.0)
-                .color(pal.ink),
-        );
+        ui.label(RichText::new("Configuration file").strong().color(pal.ink));
         if let Some(cfg_path) = app_state.map(|s| s.config_path.as_str()) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 Frame::new()
@@ -141,17 +136,12 @@ pub(crate) fn render_settings_workspace(
                         ui.set_min_height(CONTROL_H - 2.0);
                         ui.set_max_height(CONTROL_H - 2.0);
                         ui.horizontal(|ui| {
-                            let font = FontId::monospace(11.0);
+                            let font = fonts::MONO;
                             let path_max = ui.available_width().max(48.0);
                             let short_path =
                                 elide_to_width(ui.painter(), cfg_path, &font, path_max);
-                            ui.label(
-                                RichText::new(short_path)
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(pal.ink_3),
-                            )
-                            .on_hover_text(cfg_path);
+                            ui.label(RichText::new(short_path).monospace().color(pal.ink_3))
+                                .on_hover_text(cfg_path);
                         });
                     });
             });
@@ -218,7 +208,7 @@ fn render_credential_editor_box(
             });
         });
         ui.add_space(3.0);
-        ui.label(RichText::new(cfg.detail).size(11.5).color(pal.ink_2));
+        ui.label(RichText::new(cfg.detail).small().color(pal.ink_2));
 
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -237,7 +227,7 @@ fn render_credential_editor_box(
             }
         });
         ui.add_space(3.0);
-        ui.label(RichText::new(cfg.helper_note).size(10.5).color(pal.ink_3));
+        ui.label(RichText::new(cfg.helper_note).small().color(pal.ink_3));
         ui.add_space(5.0);
         ui.horizontal(|ui| {
             let can_save = !cfg.saving && !cfg.input.trim().is_empty();
@@ -396,18 +386,13 @@ fn render_credentials_card(
 
                 if let Some(ref err) = state.credentials.error {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(err).color(pal.danger).size(11.5));
+                    ui.label(RichText::new(err).color(pal.danger).small());
                 }
 
                 if let Some(s) = app_state {
                     ui.add_space(10.0);
                     eyebrow_label(ui, pal, "LOCAL DATABASE");
-                    ui.label(
-                        RichText::new(&s.db_path)
-                            .monospace()
-                            .size(11.5)
-                            .color(pal.ink_2),
-                    );
+                    ui.label(RichText::new(&s.db_path).monospace().color(pal.ink_2));
                 }
             });
 
@@ -508,7 +493,7 @@ fn render_schedule_card(
 
                 if let Some(ref err) = state.schedule.error {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(err).color(pal.danger).size(11.5));
+                    ui.label(RichText::new(err).color(pal.danger).small());
                 }
             });
         subtle_divider(ui, pal);
@@ -579,11 +564,7 @@ fn render_live_watch_box(
             }
         });
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Poll every (min)")
-                    .size(11.5)
-                    .color(pal.ink_2),
-            );
+            ui.label(RichText::new("Poll every (min)").small().color(pal.ink_2));
             ui.add(
                 DragValue::new(interval_minutes)
                     .range(MIN_WATCH_INTERVAL_MINUTES..=MAX_WATCH_INTERVAL_MINUTES),
@@ -601,7 +582,7 @@ fn render_live_watch_box(
         if let Some(lw) = live_watch {
             if let Some(ref err) = lw.last_error {
                 ui.add_space(2.0);
-                ui.label(RichText::new(err).size(11.0).color(pal.warn));
+                ui.label(RichText::new(err).small().color(pal.warn));
             } else if lw.enabled {
                 let last = lw
                     .last_check_at
@@ -617,7 +598,7 @@ fn render_live_watch_box(
                         "Last {last} · Next {next} · {} new post(s) this session",
                         lw.total_new_posts
                     ))
-                    .size(11.0)
+                    .small()
                     .color(pal.ink_3),
                 );
             }
@@ -667,12 +648,12 @@ fn render_schedule_rule_box(ui: &mut Ui, pal: &Palette, rule: ScheduleRuleBox<'_
             .num_columns(4)
             .spacing([8.0, 6.0])
             .show(ui, |ui| {
-                ui.label(RichText::new("Times (HH:MM)").size(11.5).color(pal.ink_2));
+                ui.label(RichText::new("Times (HH:MM)").small().color(pal.ink_2));
                 ui.add_sized(
                     [145.0, 26.0],
                     TextEdit::singleline(times_text).hint_text(hint),
                 );
-                ui.label(RichText::new("Interval (h)").size(11.5).color(pal.ink_2));
+                ui.label(RichText::new("Interval (h)").small().color(pal.ink_2));
                 ui.add(DragValue::new(interval_hours).range(0..=MAX_INTERVAL_HOURS));
                 ui.end_row();
             });
@@ -698,7 +679,7 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(430.0, 800.0))
             .with_context_setup(|ctx| {
-                crate::desktop::ui::fonts::install_windows_fonts(ctx);
+                fonts::install_windows_fonts(ctx);
                 crate::desktop::ui::theme::configure_studio_style(ctx);
             })
             .build_ui_state(

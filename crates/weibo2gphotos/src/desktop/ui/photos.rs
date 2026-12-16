@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align2, Button, Color32, ComboBox, CornerRadius, FontId, Key, Layout, Modifiers, Popup,
+    Align2, Button, Color32, ComboBox, CornerRadius, Key, Layout, Modifiers, Popup,
     PopupCloseBehavior, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
     vec2,
 };
@@ -16,7 +16,7 @@ use w2g_db::queries::{AlbumRow, PhotoItem, PhotosPage, UserRow};
 use w2g_sync::maint::photo_actions::PhotoActionKind;
 
 use crate::desktop::types::AlbumConfigDto;
-use crate::desktop::ui::fonts::{CARET_LEFT, CARET_RIGHT, CHECK, SKIP_BACK, SKIP_FORWARD};
+use crate::desktop::ui::fonts::{self, CARET_LEFT, CARET_RIGHT, CHECK, SKIP_BACK, SKIP_FORWARD};
 use crate::desktop::ui::formatters::{KNOWN_PHOTO_STATUSES, format_int, status_meta};
 use crate::desktop::ui::media_tile::{
     TILE_GAP, TextureMode, TextureSlotCtx, TileGrid, media_image_rect, paint_grid_skeleton,
@@ -419,7 +419,7 @@ fn render_contact_picker(
                         }
                     }
                     if !any_shown {
-                        ui.label(RichText::new("No matches").size(12.0).color(pal.ink_3));
+                        ui.label(RichText::new("No matches").small().color(pal.ink_3));
                     }
                 });
         });
@@ -606,7 +606,6 @@ fn render_selection_bar(
             ui.label(
                 RichText::new(format!("{total_sel} selected"))
                     .strong()
-                    .size(12.5)
                     .color(pal.accent),
             );
             let page_btn_label = if all_page_selected {
@@ -687,7 +686,7 @@ fn render_selection_bar(
                 }
 
                 if busy {
-                    ui.label(RichText::new("Working...").size(12.0).color(pal.accent));
+                    ui.label(RichText::new("Working...").small().color(pal.accent));
                 }
             });
         });
@@ -840,13 +839,13 @@ fn status_chip_button(
     bg: Color32,
 ) -> bool {
     let btn = if active {
-        Button::new(RichText::new(label).size(12.0).strong().color(fg))
+        Button::new(RichText::new(label).small().strong().color(fg))
             .fill(bg)
             .stroke(Stroke::new(1.0, fg.gamma_multiply(0.55)))
             .corner_radius(CornerRadius::same(13))
             .min_size(vec2(0.0, 26.0))
     } else {
-        Button::new(RichText::new(label).size(12.0).color(pal.ink_2))
+        Button::new(RichText::new(label).small().color(pal.ink_2))
             .fill(pal.surface_2)
             .stroke(Stroke::new(1.0, pal.line))
             .corner_radius(CornerRadius::same(13))
@@ -878,7 +877,7 @@ fn render_empty_contact_state(
         ui,
         pal,
         ((grid_h - 145.0) * 0.45).max(0.0),
-        super::fonts::icons::regular::IMAGES,
+        fonts::icons::regular::IMAGES,
         title,
         Some(hint),
         |ui| {
@@ -1090,11 +1089,7 @@ fn render_photo_tile(
             } else {
                 ThumbPriority::Tile
             },
-            failed: (
-                "No preview",
-                FontId::proportional(11.5),
-                Color32::from_gray(165),
-            ),
+            failed: "No preview",
             textures,
             worker,
             mode: TextureMode::Cover(
@@ -1164,7 +1159,7 @@ fn paint_tile_checkbox(
             cb_rect.center(),
             Align2::CENTER_CENTER,
             CHECK,
-            FontId::proportional(14.0),
+            fonts::BODY,
             pal.on_accent,
         );
     }
@@ -1175,12 +1170,13 @@ fn paint_tile_overlays(painter: &egui::Painter, img_rect: Rect, item: &PhotoItem
     let pal = Palette::dark();
     let meta = status_meta(&item.status);
     let (badge_fg, _) = pal.tone_colors(meta.tone);
-    let font = FontId::proportional(11.0);
+    let font = fonts::CAPTION;
+    let star_w = if item.is_favorite == 1 { 27.0 } else { 0.0 };
     let label = elide_to_width(
         painter,
         &meta.label,
         &font,
-        (img_rect.width() - 24.0).max(1.0),
+        (img_rect.width() - 24.0 - star_w).max(1.0),
     );
     let galley = painter.layout_no_wrap(label, font, badge_fg);
     let pill_w = galley.size().x + 14.0;
@@ -1199,34 +1195,27 @@ fn paint_tile_overlays(painter: &egui::Painter, img_rect: Rect, item: &PhotoItem
         badge_fg,
     );
 
-    let mut right_x = img_rect.right() - 5.0;
-    let flags_w = if item.live_video_url.is_some() {
-        41.0
-    } else {
-        0.0
-    } + if item.is_favorite == 1 { 27.0 } else { 0.0 };
-    let badge_y = if right_x - flags_w < badge_rect.right() {
-        badge_rect.center().y + 24.0
-    } else {
-        badge_rect.center().y
-    };
     if item.live_video_url.is_some() {
-        let chip = Rect::from_center_size(Pos2::new(right_x - 18.0, badge_y), vec2(36.0, 21.0));
+        // Keep the middle clear for the missing-preview label on compact tiles.
+        let chip =
+            Rect::from_center_size(img_rect.right_bottom() - vec2(26.0, 17.0), vec2(42.0, 21.0));
         painter.rect_filled(chip, CornerRadius::same(6), Color32::from_black_alpha(200));
         painter.text(
             chip.center(),
             Align2::CENTER_CENTER,
             "LIVE",
-            FontId::monospace(9.5),
+            fonts::MONO,
             pal.info,
         );
-        right_x -= 41.0;
     }
     if item.is_favorite == 1 {
-        let chip = Rect::from_center_size(Pos2::new(right_x - 11.0, badge_y), vec2(22.0, 21.0));
+        let chip = Rect::from_center_size(
+            Pos2::new(img_rect.right() - 16.0, badge_rect.center().y),
+            vec2(22.0, 21.0),
+        );
         painter.rect_filled(chip, CornerRadius::same(6), Color32::from_black_alpha(200));
         // Filled star drawn as shapes: the outline Phosphor star is too weak at this size on the dark chip.
-        paint_star(painter, chip.center(), 6.5, Color32::from_rgb(251, 191, 36));
+        paint_star(painter, chip.center(), 6.5, pal.accent);
     }
 }
 
@@ -1272,12 +1261,12 @@ fn paint_tile_footer(
     } else {
         "—".to_owned()
     };
-    let score_font = FontId::monospace(12.0);
+    let score_font = fonts::MONO;
     let score_w = painter
         .layout_no_wrap(score_txt.clone(), score_font.clone(), pal.ink_3)
         .size()
         .x;
-    let title_font = FontId::proportional(12.5);
+    let title_font = fonts::BODY;
     let title_max = (rect.width() - 28.0 - score_w).max(24.0);
     let title = item.album_name.as_deref().unwrap_or(&item.uid);
     let short_title = elide_to_width(painter, title, &title_font, title_max);
@@ -1323,11 +1312,10 @@ fn render_pagination_footer(
             RichText::new(format!("{} photos", format_int(total)))
                 .monospace()
                 .strong()
-                .size(12.5)
                 .color(pal.ink_2),
         );
         if loading {
-            ui.label(RichText::new("Loading...").size(12.0).color(pal.accent));
+            ui.label(RichText::new("Loading...").small().color(pal.accent));
         }
 
         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1383,7 +1371,7 @@ fn render_pagination_footer(
                     state.page_jump_input = cur_page.to_string();
                 }
             }
-            ui.label(RichText::new("Page").size(12.0).color(pal.ink_3));
+            ui.label(RichText::new("Page").small().color(pal.ink_3));
         });
     });
 
@@ -1620,6 +1608,57 @@ mod tests {
     }
 
     #[test]
+    fn compact_loupe_keeps_photo_badges_clear_of_actions() {
+        use crate::desktop::ui::{fonts, tests::test_studio_app, theme};
+        use egui_kittest::kittest::Queryable;
+
+        let (_tmp, mut app, runtime) = test_studio_app();
+        let mut item = mock_photo_item("user", "photo", "uploaded");
+        item.filename = Some("sample-photo-with-a-long-filename-01.jpg".into());
+        item.album_name = Some("Album Mẫu với tên rất dài".into());
+        item.is_favorite = 1;
+        item.live_video_url = Some(String::new());
+        app.textures
+            .store_failed("preview:user:photo".into(), "offline".into());
+        app.loupe.open = true;
+        app.loupe.target = Some((item.uid.clone(), item.pid.clone()));
+        app.loupe.detail = Some(w2g_db::queries::PhotoDetail {
+            item,
+            discovered_at: String::new(),
+            processed_at: None,
+            phash: None,
+            face_count: None,
+            live_bytes: None,
+            screen_version: None,
+            mux_version: None,
+            media_key: Some("sample".into()),
+            dedup_key: None,
+            caption_attempts: 0,
+            updated_at: String::new(),
+            post_content: None,
+            posted_at: None,
+            bid: None,
+            post_pic_count: None,
+            post_live_count: None,
+            post_status: None,
+            screen_name: Some("Sample".into()),
+        });
+        let harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(960.0, 560.0))
+            .with_context_setup(|ctx| {
+                fonts::install_windows_fonts(ctx);
+                theme::configure_studio_style(ctx);
+            })
+            .build_ui(|ui| app.render(ui));
+        let live = harness.get_by_label("LIVE Clip").rect();
+        let cover = harness.get_by_label("Set as cover").rect();
+        assert!(live.right() < cover.left(), "{live:?} vs {cover:?}");
+        drop(harness);
+        app.shutdown();
+        runtime.shutdown_blocking();
+    }
+
+    #[test]
     fn photo_grid_fills_square_tiles_with_cropped_previews() {
         use crate::desktop::ui::{fonts, tests::test_studio_app, theme};
         use egui::{Color32, ColorImage, Rect, Shape, vec2};
@@ -1809,12 +1848,21 @@ mod tests {
             assert_eq!(app.current_photo_query().per_page, per_page);
             let items = (0..per_page)
                 .map(|i| {
+                    let mut item =
+                        mock_photo_item(&format!("Tile {i}"), &i.to_string(), "uploaded");
+                    if i == 0 {
+                        item.live_video_url = Some(String::new());
+                        item.is_favorite = 1;
+                        app.textures
+                            .store_failed("small:Tile 0:0".into(), "offline".into());
+                        return item;
+                    }
                     app.textures.store_decoded(
                         &ctx,
                         format!("small:Tile {i}:{i}"),
                         egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
                     );
-                    mock_photo_item(&format!("Tile {i}"), &i.to_string(), "uploaded")
+                    item
                 })
                 .collect();
             app.handle_photos(
@@ -1844,6 +1892,9 @@ mod tests {
                     .collect();
                 assert_eq!(tiles.len(), cols * rows);
                 let page = frame.iter().find(|(t, _)| t == "Page").unwrap().1;
+                let missing = frame.iter().find(|(t, _)| t == "No preview").unwrap().1;
+                let live = frame.iter().find(|(t, _)| t == "LIVE").unwrap().1;
+                assert!(!missing.intersects(live), "{missing:?} vs {live:?}");
                 assert!(page.bottom() < size.y);
                 assert!(tiles.last().unwrap().bottom() < page.top());
                 for row in tiles.chunks_exact(cols) {

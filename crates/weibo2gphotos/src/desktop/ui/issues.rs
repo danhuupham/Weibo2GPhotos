@@ -5,13 +5,13 @@ use std::collections::HashSet;
 use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
-    Align, Color32, CornerRadius, CursorIcon, FontId, Layout, Pos2, Rect, RichText, ScrollArea,
-    Sense, Ui, vec2,
+    Align, Color32, CornerRadius, CursorIcon, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Ui,
+    vec2,
 };
 use w2g_db::queries::{FailuresPayload, OverviewPayload, SyncRunRow};
 
 use crate::desktop::ui::dashboard::render_banners;
-use crate::desktop::ui::fonts::{CARET_DOWN, CARET_RIGHT, icons::regular as icon};
+use crate::desktop::ui::fonts::{self, CARET_DOWN, CARET_RIGHT, icons::regular as icon};
 use crate::desktop::ui::formatters::{
     Tone, format_db_stamp, format_duration, format_int, format_job_phase,
 };
@@ -152,7 +152,7 @@ fn render_failures_pane(
                             format_int(f.retrying_total),
                             format_int(f.dead_total)
                         ))
-                        .size(11.5)
+                        .small()
                         .color(pal.warn),
                     );
                     ui.add_space(4.0);
@@ -167,7 +167,6 @@ fn render_failures_pane(
                                     RichText::new(format!("{arrow} {}", cls.class))
                                         .monospace()
                                         .strong()
-                                        .size(12.5)
                                         .color(pal.ink),
                                 )
                                 .clicked()
@@ -200,12 +199,7 @@ fn render_failures_pane(
                                     format_db_stamp(Some(&ex.updated_at))
                                 );
                                 if ui
-                                    .link(
-                                        RichText::new(label)
-                                            .monospace()
-                                            .size(11.5)
-                                            .color(pal.accent),
-                                    )
+                                    .link(RichText::new(label).monospace().color(pal.accent))
                                     .clicked()
                                 {
                                     out = Some(WorkspaceEvent::OpenLoupe {
@@ -214,12 +208,7 @@ fn render_failures_pane(
                                     });
                                 }
                                 if let Some(ref err_txt) = ex.last_error {
-                                    ui.label(
-                                        RichText::new(err_txt)
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(pal.ink_2),
-                                    );
+                                    ui.label(RichText::new(err_txt).monospace().color(pal.ink_2));
                                 }
                             }
                         }
@@ -321,7 +310,6 @@ fn render_single_run_row(
                 RichText::new(format!("Run #{}", run.run_id))
                     .monospace()
                     .strong()
-                    .size(12.5)
                     .color(pal.ink),
             );
             let status_txt = live.map_or_else(
@@ -344,13 +332,7 @@ fn render_single_run_row(
                 } else {
                     "—".to_owned()
                 };
-                ui.label(
-                    RichText::new(dur)
-                        .monospace()
-                        .strong()
-                        .size(12.0)
-                        .color(pal.ink_2),
-                );
+                ui.label(RichText::new(dur).monospace().strong().color(pal.ink_2));
             });
         });
 
@@ -366,12 +348,11 @@ fn render_single_run_row(
                 if fail > 0 { pal.danger } else { pal.ink_3 },
             );
             if let Some(ref mode) = run.mode {
-                ui.label(RichText::new(mode).monospace().size(11.5).color(pal.ink_3));
+                ui.label(RichText::new(mode).monospace().color(pal.ink_3));
             }
             ui.label(
                 RichText::new(format_db_stamp(Some(&run.started_at)))
                     .monospace()
-                    .size(11.5)
                     .color(pal.ink_3),
             );
         });
@@ -386,12 +367,7 @@ fn render_single_run_row(
                 format!("{CARET_RIGHT} {short}")
             };
             if ui
-                .link(
-                    RichText::new(preview)
-                        .monospace()
-                        .size(11.5)
-                        .color(pal.danger),
-                )
+                .link(RichText::new(preview).monospace().color(pal.danger))
                 .on_hover_text(err_msg)
                 .clicked()
             {
@@ -421,7 +397,7 @@ fn render_run_stat(ui: &mut Ui, pal: &Palette, value: &str, caption: &str, color
         value,
         0.0,
         TextFormat {
-            font_id: FontId::monospace(12.0),
+            font_id: fonts::MONO,
             color,
             ..Default::default()
         },
@@ -430,7 +406,7 @@ fn render_run_stat(ui: &mut Ui, pal: &Palette, value: &str, caption: &str, color
         caption,
         4.0,
         TextFormat {
-            font_id: FontId::proportional(11.5),
+            font_id: fonts::CAPTION,
             color: pal.ink_3,
             ..Default::default()
         },

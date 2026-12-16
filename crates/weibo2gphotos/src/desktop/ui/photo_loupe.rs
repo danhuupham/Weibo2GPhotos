@@ -1,14 +1,14 @@
 //! `Photo Loupe` modal (`mw1024` preview, `PhotoDetail` ledger, Weibo link, `ArrowLeft`/`ArrowRight`).
 
 use egui::{
-    Align, Color32, Context, CornerRadius, FontId, Grid, Id, Key, Layout, Modal, RichText,
-    ScrollArea, Sense, Stroke, StrokeKind, Ui, vec2,
+    Align, Color32, Context, CornerRadius, Grid, Id, Key, Layout, Modal, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, vec2,
 };
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_db::queries::{PhotoDetail, PhotoItem};
 
 use crate::cli::photo::format_weibo_url;
-use crate::desktop::ui::fonts::{ARROW_UP_RIGHT, CARET_LEFT, CARET_RIGHT, STAR, X};
+use crate::desktop::ui::fonts::{self, ARROW_UP_RIGHT, CARET_LEFT, CARET_RIGHT, STAR, X};
 use crate::desktop::ui::formatters::{
     Tone, format_bytes_i64, format_db_stamp, format_weibo_stamp, status_meta,
 };
@@ -17,7 +17,7 @@ use crate::desktop::ui::media_tile::{
 };
 use crate::desktop::ui::texture_cache::{StudioTextureCache, grid_key};
 use crate::desktop::ui::theme::{
-    CONTROL_H, Palette, display_font, eyebrow_label, subtle_divider, subtle_frame, tone_badge,
+    CONTROL_H, Palette, eyebrow_label, subtle_divider, subtle_frame, tone_badge,
 };
 use crate::desktop::ui::thumb_loader::{ThumbJobSource, ThumbPriority};
 use crate::desktop::ui::worker::{CoverPickOrigin, DataCommand, StudioWorker};
@@ -236,42 +236,11 @@ fn render_loupe_header(
     close_clicked: &mut bool,
     pick_clicked: &mut bool,
 ) {
-    ui.horizontal(|ui| {
-        let title = state
-            .detail
-            .as_ref()
-            .and_then(|d| d.item.filename.as_deref())
-            .unwrap_or(photo_id);
-        ui.label(RichText::new(title).font(display_font(15.0)).color(pal.ink));
-        if let Some(ref d) = state.detail {
-            let sub = format!(
-                "{} · {}",
-                d.item.album_name.as_deref().unwrap_or("Unassigned"),
-                d.screen_name.as_deref().unwrap_or(&d.item.uid)
-            );
-            ui.label(RichText::new(sub).size(12.0).color(pal.ink_3));
-            let meta = status_meta(&d.item.status);
-            tone_badge(ui, pal, meta.tone, &meta.label);
-            if d.item.is_favorite == 1 {
-                tone_badge(ui, pal, Tone::Accent, &format!("{STAR} Favorite"));
-            }
-            if d.item.live_video_url.is_some() {
-                let lbl = if d.item.live_embedded != 0 {
-                    "LIVE Muxed"
-                } else {
-                    "LIVE Clip"
-                };
-                tone_badge(ui, pal, Tone::Info, lbl);
-            }
-        } else {
-            ui.label(
-                RichText::new(format!("UID {account_uid} · PID {photo_id}"))
-                    .monospace()
-                    .size(11.5)
-                    .color(pal.ink_3),
-            );
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    let mut cover_error = None;
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), CONTROL_H),
+        Layout::right_to_left(Align::Center),
+        |ui| {
             if ui.button(format!("{X} Close (Esc)")).clicked() {
                 *close_clicked = true;
             }
@@ -306,14 +275,50 @@ fn render_loupe_header(
                 }
                 match pick_state {
                     Some(Ok(())) => tone_badge(ui, pal, Tone::Ok, "Cover picked"),
-                    Some(Err(err)) => {
-                        ui.label(RichText::new(err).size(11.0).color(pal.danger));
-                    }
+                    Some(Err(err)) => cover_error = Some(err),
                     None => {}
                 }
             }
-        });
-    });
+            let (title, subtitle) = if let Some(d) = &state.detail {
+                if d.item.live_video_url.is_some() {
+                    let label = if d.item.live_embedded != 0 {
+                        "LIVE Muxed"
+                    } else {
+                        "LIVE Clip"
+                    };
+                    tone_badge(ui, pal, Tone::Info, label);
+                }
+                if d.item.is_favorite == 1 {
+                    tone_badge(ui, pal, Tone::Accent, &format!("{STAR} Favorite"));
+                }
+                let meta = status_meta(&d.item.status);
+                tone_badge(ui, pal, meta.tone, &meta.label);
+                let sub = format!(
+                    "{} · {}",
+                    d.item.album_name.as_deref().unwrap_or("Unassigned"),
+                    d.screen_name.as_deref().unwrap_or(&d.item.uid)
+                );
+                (
+                    d.item.filename.as_deref().unwrap_or(photo_id),
+                    RichText::new(sub).small(),
+                )
+            } else {
+                (
+                    photo_id,
+                    RichText::new(format!("UID {account_uid} · PID {photo_id}")).monospace(),
+                )
+            };
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(egui::Label::new(RichText::new(title).heading().color(pal.ink)).truncate());
+                ui.add(egui::Label::new(subtitle.color(pal.ink_3)).truncate());
+            });
+        },
+    );
+    if let Some(err) = cover_error {
+        ui.add(egui::Label::new(RichText::new(err).small().color(pal.danger)).truncate());
+    }
 }
 
 /// Preview stage inputs: the selected item, page neighbours, shared services, and pending step.
@@ -366,11 +371,7 @@ fn render_preview_stage(ui: &mut Ui, pal: &Palette, ctx: PreviewStageCtx<'_>) {
                 tex_key: preview_key,
                 pal,
                 priority: ThumbPriority::Loupe,
-                failed: (
-                    "Preview unavailable from Sina CDN",
-                    FontId::proportional(12.5),
-                    Color32::from_gray(180),
-                ),
+                failed: "Preview unavailable from Sina CDN",
                 textures,
                 worker,
                 mode: TextureMode::Loupe {
@@ -428,7 +429,7 @@ fn render_detail_ledger(ui: &mut Ui, pal: &Palette, detail: &PhotoDetail) {
                     eyebrow_label(ui, pal, "PHOTO SCORE");
                     ui.label(
                         RichText::new(format!("{:.1}", detail.item.photo_score))
-                            .size(22.0)
+                            .font(fonts::title())
                             .strong()
                             .color(pal.accent),
                     );
@@ -444,7 +445,7 @@ fn render_detail_ledger(ui: &mut Ui, pal: &Palette, detail: &PhotoDetail) {
                         .map_or_else(String::new, |n| format!(" ({n})"));
                     ui.label(
                         RichText::new(format!("{fc}{count_sfx}"))
-                            .size(22.0)
+                            .font(fonts::title())
                             .strong()
                             .color(pal.ink),
                     );
@@ -465,12 +466,7 @@ fn render_detail_ledger(ui: &mut Ui, pal: &Palette, detail: &PhotoDetail) {
                                 .strong()
                                 .color(pal.danger),
                         );
-                        ui.label(
-                            RichText::new(last_err)
-                                .monospace()
-                                .size(11.0)
-                                .color(pal.danger),
-                        );
+                        ui.label(RichText::new(last_err).monospace().color(pal.danger));
                     });
             }
 
@@ -492,7 +488,7 @@ fn render_detail_ledger(ui: &mut Ui, pal: &Palette, detail: &PhotoDetail) {
                     && !content.trim().is_empty()
                 {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(content).size(12.0).color(pal.ink));
+                    ui.label(RichText::new(content).small().color(pal.ink));
                 }
             });
         });
@@ -559,16 +555,16 @@ fn render_detail_metadata_box(ui: &mut Ui, pal: &Palette, detail: &PhotoDetail) 
 }
 
 fn ledger_grid_row(ui: &mut Ui, pal: &Palette, label: &str, value: &str) {
-    ui.label(RichText::new(label).size(11.5).color(pal.ink_3));
-    ui.label(RichText::new(value).monospace().size(11.5).color(pal.ink));
+    ui.label(RichText::new(label).small().color(pal.ink_3));
+    ui.label(RichText::new(value).monospace().color(pal.ink));
     ui.end_row();
 }
 
 fn copyable_grid_row(ui: &mut Ui, pal: &Palette, label: &str, value: &str) {
-    ui.label(RichText::new(label).size(11.5).color(pal.ink_3));
+    ui.label(RichText::new(label).small().color(pal.ink_3));
     ui.horizontal(|ui| {
         let short: String = value.chars().take(GRID_VALUE_PREVIEW_CHARS).collect();
-        ui.label(RichText::new(short).monospace().size(11.5).color(pal.ink))
+        ui.label(RichText::new(short).monospace().color(pal.ink))
             .on_hover_text(value);
         if ui.small_button("Copy").clicked() {
             ui.ctx().copy_text(value.to_owned());
