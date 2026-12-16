@@ -17,6 +17,12 @@ Run commands with `.\target\release\weibo2gphotos.exe` (or `cargo run --release 
 
 `sync --background` sends the authenticated `sync_start` NDJSON command over loopback TCP IPC (`127.0.0.1`) to the running Desktop Studio (reading port and token from `.weibo2gphotos.app.lock`).
 
+> [!WARNING]
+> Studio instances share a [lock per database directory](../../../docs/design/operations.md#cli-ipc-control).
+> `--home`, `--config` and `--db` set paths for a new Studio process. A running
+> instance keeps its own paths, even for a different database filename in that directory.
+> Use foreground `sync` when the requested paths differ from Studio's.
+
 ### If Desktop Studio is already running
 
 `sync --background`, `quit`, and `status --toon` return promptly from any shell tool (interactive or sandboxed); `stop` instead waits up to 180s for the job to drain — give it the 240s timeout below:
@@ -31,10 +37,10 @@ Launch the **windowless GUI launcher** `target\release\weibo2gphotos-studio.exe`
 
 ```powershell
 Start-Process -FilePath "$PWD\target\release\weibo2gphotos-studio.exe" `
-  -ArgumentList @('--home', "$PWD", '--config', "$PWD\config.toml", '--db', "$PWD\state.sqlite3", '--minimized') `
+  -ArgumentList "--home `"$PWD`" --minimized" `
   -WorkingDirectory "$PWD"
 Start-Sleep -Seconds 2
-.\target\release\weibo2gphotos.exe sync --background --toon
+.\target\release\weibo2gphotos.exe --home "$PWD" sync --background --toon
 ```
 
 > **Windows pitfalls:**
@@ -42,11 +48,17 @@ Start-Sleep -Seconds 2
 > - **Never cold-start from a sandboxed / job-object shell** (`run_command`): isolated desktops hide GUI windows and terminate spawned background processes when the command exits.
 > - **Prefer `Start-Process weibo2gphotos-studio.exe`**: it clears handle inheritance (`bInheritHandles = FALSE`) and spawns `weibo2gphotos.exe` with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and null stdio, so the terminal returns immediately and closing it never kills Desktop Studio.
 
-Forward scope flags as requested: `--album "Name"` — select a configured album, or name the destination album with `--uids`; `--uids "1000000001,1000000002"` — sync specific UIDs into `--album` (defaults to `Weibo Photos`; inherits an album profile only when `--album` matches a configured album in `state.sqlite3`); `--wall-pages N` — cap image-wall pages per account (`0` = unlimited; saves the interrupted page and cursor before stopping); `--dry-run` — run without uploading or mutating Google Photos; `--toon` — structured TOON on `sync` and `stop`; `--home`/`--config`/`--db` — override app home, `config.toml`, or `state.sqlite3`.
+### Scope a sync
+
+- `--album "Name"` selects a configured album. With `--uids`, it names the destination (default `Weibo Photos`). Only a matching configured name supplies [album overrides](../../../docs/design/configuration-and-profiles.md#resolution-and-cli-management).
+- `--uids "1000000001,1000000002"` limits discovery to those accounts. A live sync can still upload pending photos from other accounts in the same album.
+- Even with `--album` or `--uids`, [startup repairs](../../../docs/design/uploading-and-albums.md#post-batch-background-work) can apply captions and retry moving displaced photos to Trash across the database.
+- `--wall-pages N` caps image-wall pages per account (`0` means unlimited). A live sync can still upload previously queued photos.
+- `--dry-run` leaves Google Photos unchanged. Discovery can still save [pending photos and page cursors](../../../docs/design/storage-and-run-safety.md#the-queue) for future runs.
 
 Report the Desktop Studio IPC status, log path (`logs/weibo2gphotos.log`), and any forwarded flags. On non-zero exit (conflict if a job or external lock is active, or startup/IPC failure), report the exact message and exit code.
 
-For a foreground CLI run (e.g. testing `GP_AUTH_DATA` on one page), omit `--background`:
+For a live foreground sync of all configured albums, omit `--background`.
 
 ```powershell
 cargo run --release -p weibo2gphotos -- sync --wall-pages 1 --toon

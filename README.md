@@ -135,8 +135,10 @@ $w2g = '.\target\release\weibo2gphotos.exe'
     --album "Album Name"
 ```
 
-The preview contacts Weibo. `--wall-pages 1` limits discovery to one image-wall page per account.
-**Keep `--dry-run` to leave Google Photos unchanged.** In the run summary,
+The preview contacts Weibo and reads up to one image-wall page per account.
+**Keep `--dry-run` to leave Google Photos unchanged.** The preview still saves
+discovery progress and [pending photos](docs/design/storage-and-run-safety.md#the-queue)
+in `state.sqlite3`. A later live sync can upload them. In the preview summary,
 `uploaded` counts photos that would be uploaded.
 
 ## Run
@@ -149,11 +151,15 @@ The preview contacts Weibo. `--wall-pages 1` limits discovery to one image-wall 
 ### Desktop Studio
 
 1. [Open Studio](#open-desktop-studio) and check **Settings** → **Connections**. Look for **Visitor** or **Configured** for Weibo and **Configured** for Google Photos. [Check your settings](docs/user-guide.md#check-your-settings) explains each status.
-2. Select **Sync Now** to sync **all configured albums**. To upload just one, use the [command line](#command-line).
+2. Select **Sync Now** to sync **all configured albums**. To limit new uploads to one album, use the [command line](#command-line).
 3. Follow progress in **Dashboard**, inspect photos in **Photos** and review retries in **Issues**.
 
-In **Settings**, enable [Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
+In **Settings** → **Schedule & startup**, enable [Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
 choose a time or interval and select **Save Schedule**. Leave Studio running in the tray.
+
+> [!WARNING]
+> **Scheduled Search & Trash** also [moves archived photos to Trash](docs/design/operations.md#scheduled-jobs)
+> if the local database marks them as uploaded, even in albums excluded from search.
 
 Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to find an album or command. See [keyboard shortcuts](docs/design/desktop-studio-ui.md#shell-layout-and-shortcuts) for more.
 
@@ -174,8 +180,9 @@ Use the launcher for shortcuts and [Windows startup](docs/design/operations.md#w
 
 ### Command line
 
-To upload **one album**, [preview it](#preview-one-album) and review the
-[Trash warning](#run) first. Use the same saved album name for the full upload.
+[Preview the album](#preview-one-album) first. `--album` limits discovery and new uploads.
+At the start of a live sync, [background repairs](docs/design/uploading-and-albums.md#post-batch-background-work)
+can also fill in missing captions and retry moving older duplicates to Trash **across all albums**.
 
 ```powershell
 $w2g = '.\target\release\weibo2gphotos.exe'
@@ -184,6 +191,8 @@ $w2g = '.\target\release\weibo2gphotos.exe'
 
 Use the same PowerShell session for the commands below. Background sync
 [starts Studio minimized](docs/design/operations.md#cli-ipc-control) if needed.
+An existing Studio instance keeps its own database and settings. To use different
+paths, run `sync` in the foreground.
 
 | Action | PowerShell |
 | :--- | :--- |

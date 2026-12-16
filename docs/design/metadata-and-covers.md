@@ -110,7 +110,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 ## The cover review
 
-**Decision.** Choose a cover for each Google Photos album target from its highest-ranked photos in Desktop Studio (`Albums` -> `Cover Sheet`) and apply the pick from `state.sqlite3`.
+**Decision.** Choose a cover for each Google Photos album target from its highest-ranked photos in Desktop Studio (**Albums** → **Covers**) and apply the pick from `state.sqlite3`.
 
 **Context.** The photo score measures face size and how much of the face survives the square crop. It cannot judge a pose, a blur, a background, or a sticker, so the owner picks the cover visually in Desktop Studio.
 
@@ -132,7 +132,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 ### Making a pick
 
-- The owner inspects candidate thumbnails in `Albums` -> `Cover Sheet` and clicks the chosen cover.
+- In **Albums** → **Covers**, inspect the thumbnails and click the chosen cover.
 - In the `Photo Loupe` of `Photos`, **Set as cover** accepts any uploaded photo, including photos outside the shortlist. The worker resolves `(uid, pid)` in `state.sqlite3`, routes the pick by [Weibo calendar year](uploading-and-albums.md#year-sharded-overflow-albums) and writes it through `PickerState::pick_cover_blocking`.
 - A successful loupe pick is one explicit photo action, so it also starts a `SetCovers` job scoped to the picked title and applies that album's cover to Google Photos immediately. A `Cover Sheet` pick only updates the database and waits for **Apply Covers**.
 - `weibo2gphotos photo set-cover --pid <PID> [--uid <UID>] [--dry-run] [--json | --toon]` is the CLI form of the same pick: it resolves the photo in `state.sqlite3` (the UID is required only when the PID exists under several accounts), prints the album title and media key, and writes the pick; `--dry-run` only resolves. Apply it with `set-covers --album <TITLE>`.
@@ -146,7 +146,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 - [`cover_picker.rs`](../../crates/w2g-sync/src/maint/cover_picker.rs) — DB-backed roster and pick.
 - [`album_shards.rs`](../../crates/w2g-db/src/album_shards.rs) — resolves one uploaded photo to its cover album title (main album or year shard) and media key.
-- [`desktop/ui/albums.rs`](../../crates/weibo2gphotos/src/desktop/ui/albums.rs), [`desktop/ui/albums_covers.rs`](../../crates/weibo2gphotos/src/desktop/ui/albums_covers.rs), and [`desktop/ui/thumb_loader.rs`](../../crates/weibo2gphotos/src/desktop/ui/thumb_loader.rs) — render the native `egui` Desktop Studio `Albums` -> `Cover Sheet` view and fetch Sina CDN thumbnails.
+- [`desktop/ui/albums.rs`](../../crates/weibo2gphotos/src/desktop/ui/albums.rs), [`desktop/ui/albums_covers.rs`](../../crates/weibo2gphotos/src/desktop/ui/albums_covers.rs), and [`desktop/ui/thumb_loader.rs`](../../crates/weibo2gphotos/src/desktop/ui/thumb_loader.rs) — render **Albums** → **Covers** and fetch Sina CDN thumbnails.
 - [`queries/covers.rs`](../../crates/w2g-db/src/queries/covers.rs) — reads the roster and ranks photos for the picker and the individual queries in [`photos.rs`](../../crates/w2g-db/src/photos.rs).
 - [`library-ops`](../../.agents/skills/library-ops/SKILL.md) — covers the review and picker workflow.
 

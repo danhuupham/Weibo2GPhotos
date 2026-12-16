@@ -64,7 +64,14 @@ Selection rules:
 
 The UID order (position in `StoredAlbum.uids`, persisted as `uid_rank` `0..N` on the `users` row) is the deduplication tie-breaker after photo quality: studio account first (if any), personal account next, any additional account for the same artist after that.
 
-Use the `album` CLI to inspect, add, O(1) rename, update, or remove albums atomically in `state.sqlite3` (while syncing any `[search_trash]` album references in `config.toml` and reconciling remote Google Photos primary/shard titles — check the `remote_rename` field; re-running `album set` retries any mismatched titles):
+Use the `album` CLI to manage albums in `state.sqlite3`. Renames also update
+`[search_trash]` references in `config.toml`. Check `remote_rename` for Google Photos
+title changes and repeat `album set` to retry mismatches.
+
+> [!WARNING]
+> Review [search filters](../../../docs/design/configuration-and-profiles.md#resolution-and-cli-management) before `album remove`.
+> Removing the only album in `include_albums` or a `keyword_includes` entry can widen
+> the next cleanup to all tracked uploads.
 
 ```powershell
 cargo run --release -p weibo2gphotos -- album list --toon --limit 30
@@ -93,7 +100,7 @@ Curate and apply Google Photos album covers after uploads settle. Picks live in 
 
 ### Pick covers in Desktop Studio
 
-Launch the native `egui` Desktop Studio app (`.\target\release\weibo2gphotos.exe` or `cargo run --release -p weibo2gphotos -- app`) and switch to **Albums** -> **Cover Sheet** (press `4` or use `Ctrl+K`):
+Launch Desktop Studio (`.\target\release\weibo2gphotos.exe` or `cargo run --release -p weibo2gphotos -- app`) and open **Albums** → **Covers** (press `4` or use `Ctrl+K`).
 
 - The roster lists every Google Photos target of the configured albums. Selecting an album loads each target's [ranked shortlist](../../../crates/w2g-sync/src/maint/cover_picker.rs) from `state.sqlite3` (read-only), shown as square, center-cropped Sina CDN thumbnails.
 - Studio keeps thumbnails in memory across album changes and prefetches the next target in the filtered roster. Use Refresh to reload the selected shortlist and retry failed thumbnails.
@@ -199,8 +206,9 @@ Start-Process -FilePath "$PWD\target\release\weibo2gphotos-studio.exe" -Argument
 .\target\release\weibo2gphotos.exe app --minimized
 ```
 
-- Configure recurring sync, live feed watch, and search-and-trash schedules (`auto_sync_enabled`, `auto_sync_times`, `auto_sync_interval_hours`, `auto_trash_enabled`, `auto_trash_times`, `auto_trash_interval_hours`, `live_watch_enabled`, `live_watch_interval_minutes`, `close_to_tray`) under `[desktop]` in `config.toml` or in Desktop Studio under **Settings** -> **Auth & Schedule**. Recurring schedules default to `false`, `[]`, and `0`; live watch defaults to `false` and `10`; `close_to_tray` defaults to `true`.
-- Enable **Run at Windows login** in Desktop Studio to register `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`Weibo2GPhotos` = `"\"<exe>\" --home \"<app_home>\" --minimized"`, preferring sibling `weibo2gphotos-studio.exe` when present).
+- Configure recurring sync, Live Feed Watch and scheduled cleanup in **Settings** → **Schedule & startup** or under `[desktop]` in [`config.toml`](../../../config.example.toml).
+- **Scheduled Search & Trash** also [moves tracked uploads in Archive to Trash](../../../docs/design/operations.md#scheduled-jobs), even for excluded albums. Preview both steps with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
+- For [Windows startup](../../../docs/design/operations.md#windows-startup), select **Start in the tray when I sign in to Windows**, then **Save Schedule**.
 - Closing the window hides to the system tray when `close_to_tray = true`; quit cleanly via the tray menu.
 
 ## Search-based trash, search-and-archive, and archive-to-trash
@@ -217,9 +225,12 @@ Add `--dry-run` only when asked to count matches first (still authenticates with
 
 Operational rules:
 
-- Live runs acquire only `.gphotos_maint.lock` under `app_home` (not `.weibo2gphotos.lock`), so `search-and-trash` runs beside a live `sync` while serializing against other live `search-and-trash` / `search-and-archive` passes (or scheduled `auto_trash`) and the paired live maintenance commands (`album prune-shells --apply`, `album remove-items --apply`, live `photo` mutations, `set-covers`, `set-sort-order`, `archive-to-trash`, `restore-trash`), which acquire `.weibo2gphotos.lock` then `.gphotos_maint.lock`; contention on the maint lock exits with code `2`, and `--dry-run` previews take no lock.
+- Live search runs alongside `sync`. It skips the DB run lock, takes `.gphotos_maint.lock` under `app_home` and exits with code `2` if another maintenance job holds it.
+- Search previews skip both the DB run and maintenance locks. Live searches and previews use the separate [search budget lock](../../../docs/design/storage-and-run-safety.md#the-single-instance-lock) to reserve calls.
 - `PhotosSearchItems` shares one server quota bucket across JSPB keywords and Protobuf `/documents/` collections (isolated from `sync`, `archive-to-trash`, `restore-trash`, `set-covers`, and `set-sort-order`), with both a ~20–30 calls/min burst limit (retried via `RETRY_SEARCH` at ~30s base delay) and a hard 60-call / 45-minute rolling ceiling guarded by the 55-call budget in `.search_rpc_budget.json` (see [Where limits and pacing are set](../../../docs/reference/gphotos-rpc.md#where-limits-and-pacing-are-set)).
-- `[search_trash]` keys `keywords` and `collections` (plain collection names like `"Identity"`, `"Screenshots & recordings"` or `/documents/` URLs) in `config.toml` run via `GP_AUTH_DATA` against `PhotosSearchItems`. Pass-wide `include_albums` and `exclude_albums` apply to both `keywords` and `collections`, while `[search_trash.keyword_includes]` and `[search_trash.keyword_excludes]` refine individual keywords (pruning any keyword or collection whose effective `included \ excluded` album set is empty before making RPC calls, walking up to `SCOPED_KEYWORD_MAX_PAGES = 5` pages per result class for album-scoped keywords vs `1` for unscoped keywords, then deepening pending keyword classes round-robin with leftover budget up to `DEEPEN_MAX_EXTRA_PAGES = 10` extra pages per class while reserving `DEFAULT_COLLECTION_MAX_PAGES = 1` call per eligible collection; collections are not deepened). `SCOPED_KEYWORD_MAX_PAGES` and `DEFAULT_COLLECTION_MAX_PAGES` are owned by [configuration-and-profiles.md](../../../docs/design/configuration-and-profiles.md#recovery). Scheduled Desktop Studio `auto_trash` runs automatically chain `archive-to-trash` right after `search-and-trash`. Never put unquoted `-term` negation tokens in `keywords` (Google's parser crashes with `HTTP 500`, and config validation rejects them; use `"exact phrase"` quotes or album scope rules instead).
+- `[search_trash]` accepts keywords and utility collections by name or `/documents/` URL. Pass-wide album filters apply to both. Use `keyword_includes` and `keyword_excludes` to refine individual keywords.
+- With an active include filter, search skips sources that have no eligible albums left after filtering. After the [initial keyword pages](../../../docs/design/configuration-and-profiles.md#page-limits), it spends leftover budget on more keyword pages while reserving calls for eligible collections.
+- Avoid unquoted `-term` tokens. Google returns HTTP 500 and config validation rejects them. Use quoted phrases or album filters instead.
 - Real runs move matches to the Google Photos bin and mark matching `uploaded` rows `trashed` with `last_error` recording the matched source note (`search:<keyword>` or `collection:<label>`), returning exit code `1` if any batch fails remotely. Pass `--toon` to `search-and-trash`, `search-and-archive`, `archive-to-trash`, or `restore-trash` for structured output.
 
 Report the exact outcome from stdout/stderr or `logs/weibo2gphotos.log`:
