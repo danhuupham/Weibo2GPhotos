@@ -58,6 +58,9 @@ pub fn normalize_cursor_str(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// Primary face (left, top, width, height) in fractions of the full image.
+pub type NormalizedFaceBox = (f64, f64, f64, f64);
+
 /// Persisted photo lifecycle stored in `photos.status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

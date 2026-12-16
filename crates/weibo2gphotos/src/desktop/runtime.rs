@@ -5,12 +5,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use chrono::{Local, NaiveDateTime};
+use w2g_core::config::Settings;
+use w2g_core::config_profiles::ScreeningConfig;
 use w2g_core::credentials::{
     CredentialKey, CredentialStore, default_credential_store, delete_credential_from,
     save_credential_to,
 };
 use w2g_core::logging::{LoggerInitOptions, setup_logging, shutdown_logging};
 use w2g_core::pacing::sleep_with_stop;
+use w2g_core::paths::YUNET_DEFAULT_REL_PATH;
 use w2g_core::shutdown::StopEvent;
 use w2g_db::db_version_token;
 use w2g_gphotos::auth::normalize_gp_auth_data;
@@ -19,6 +22,8 @@ use w2g_sync::maint::cover_picker::PickerState;
 use w2g_sync::maint::photo_actions::{
     PhotoActionKind, PhotoActionSummary, PhotoTargetSpec, apply_photo_action_pass,
 };
+use w2g_sync::ports::FaceAnalyzer;
+use w2g_sync::sync_run::FaceFilterError;
 use w2g_weibo::client::WeiboClient;
 use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
 use w2g_weibo::session::normalize_weibo_cookie;
@@ -44,6 +49,8 @@ use crate::services::sino_vietnamese::{HanMode, han_to_sino_vietnamese, sino_vie
 
 /// Maximum number of search results returned by desktop find-uid.
 const MAX_FIND_UID_LIMIT: usize = 50;
+
+type PreviewFaceFilter = (Arc<dyn FaceAnalyzer>, ScreeningConfig);
 
 struct RuntimeInner {
     app_home: PathBuf,
@@ -180,6 +187,41 @@ impl DesktopRuntime {
     #[must_use]
     pub fn db_path(&self) -> &Path {
         &self.inner.db_path
+    }
+
+    /// Use the shared detector without loading credentials or downloading a model while browsing.
+    pub(super) fn preview_face_filter(
+        &self,
+    ) -> Result<Option<PreviewFaceFilter>, w2g_sync::SyncError> {
+        let model = self.inner.app_home.join(YUNET_DEFAULT_REL_PATH);
+        if !model.is_file() {
+            return Ok(None);
+        }
+        let (doc, error) = self.inner.config.load_cached();
+        if error.is_some() {
+            return Ok(None);
+        }
+        let settings = Settings {
+            yunet_model_path: model,
+            screening: doc.screening,
+            ..Settings::default()
+        };
+        let detector = self
+            .inner
+            .jobs
+            .get_or_build_face_filter(&settings, |_, _| {
+                Err(FaceFilterError::DownloadFailed(
+                    "preview requires a local model".to_owned(),
+                ))
+            })?;
+        Ok(Some((detector, settings.screening)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_test_face_filter(&self, filter: Arc<dyn FaceAnalyzer>) {
+        let model_path = self.inner.app_home.join(YUNET_DEFAULT_REL_PATH);
+        *w2g_core::lock_mutex(&self.inner.jobs.cached_face_filter) =
+            Some(crate::desktop::jobs::CachedFaceFilter { model_path, filter });
     }
 
     /// Snapshot current state for tray icon & menu updates.

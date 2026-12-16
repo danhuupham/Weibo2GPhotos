@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, params};
 use serde::Serialize;
-use w2g_core::models::{CaptionStatus, PhotoStatus};
+use w2g_core::models::{CaptionStatus, NormalizedFaceBox, PhotoStatus};
 
 use crate::album_covers::PRIMARY_START_YEAR;
 use crate::album_shards::get_album_shards_by_num_tx;
@@ -17,7 +17,7 @@ use crate::core::DbHandle;
 use crate::error::DbError;
 use crate::queries;
 use crate::records::{CoverCandidate, PhotoRecord, PostRecord, UidBatchCommit, UploadedMediaRow};
-use crate::rows::{StoredPhoto, get_photo, insert_user, query_one};
+use crate::rows::{StoredPhoto, get_photo, insert_user, query_one, valid_face_box};
 use crate::tx_mutations::{
     checkpoint_photo_tx, clear_stale_album_covers, ensure_posts, ensure_user, move_photo_status,
     put_photo, refresh_post_statuses, stage_post_metadata, unique_ids, upsert_photos,
@@ -90,9 +90,44 @@ pub struct PhotosStore {
     handle: Arc<DbHandle>,
 }
 
+/// A detected crop for one previously screened photo.
+#[derive(Debug, PartialEq)]
+pub struct PhotoFaceBox {
+    pub uid: String,
+    pub pid: String,
+    pub bounds: NormalizedFaceBox,
+}
+
 impl PhotosStore {
     pub(crate) const fn new(handle: Arc<DbHandle>) -> Self {
         Self { handle }
+    }
+
+    /// Fill missing crops only. A concurrent requeue or fresh detection wins.
+    pub fn backfill_face_boxes(
+        &self,
+        boxes: Vec<PhotoFaceBox>,
+    ) -> Result<Vec<PhotoFaceBox>, DbError> {
+        if boxes.is_empty() {
+            return Ok(boxes);
+        }
+        self.handle.with_write(|conn| {
+            let mut update = conn.prepare_cached(
+                "UPDATE photos SET face_x = ?, face_y = ?, face_w = ?, face_h = ? \
+                 WHERE uid = ? AND pid = ? AND face_count > 0 AND face_x IS NULL \
+                 AND face_y IS NULL AND face_w IS NULL AND face_h IS NULL",
+            )?;
+            let mut saved = Vec::new();
+            for face in boxes {
+                let (x, y, w, h) = face.bounds;
+                if valid_face_box(&face.bounds)
+                    && update.execute(params![x, y, w, h, face.uid, face.pid])? == 1
+                {
+                    saved.push(face);
+                }
+            }
+            Ok(saved)
+        })
     }
 
     /// Atomically persist one batch of processed photos and post metadata.
@@ -304,6 +339,7 @@ impl PhotosStore {
                 height: None,
                 face_count: None,
                 face_confidence: None,
+                face_box_norm: None,
                 photo_score: 0.0,
                 live_video_url: params.live_video_url.map(ToOwned::to_owned),
                 live_embedded: false,
@@ -1202,6 +1238,7 @@ fn requeue_photo_chunk(
         photo.processed_at = None;
         photo.face_count = None;
         photo.face_confidence = None;
+        photo.face_box_norm = None;
         photo.photo_score = 0.0;
         photo.screen_version = None;
         photo.updated_at.clone_from(&now);

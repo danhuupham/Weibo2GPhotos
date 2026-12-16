@@ -8,6 +8,7 @@ use std::path::Path;
 
 use w2g_core::config_profiles::ScreeningConfig;
 use w2g_core::logging::{LogFieldValue, log_warn};
+use w2g_core::models::NormalizedFaceBox;
 
 use crate::image_ops::resize_inter_area_u8;
 use crate::photo_scorer::compute_photo_score;
@@ -48,7 +49,7 @@ pub struct FaceAnalysis {
     pub photo_score: f64,
     pub face_count: usize,
     pub face_confidence: f32,
-    pub best_box_norm: Option<(f64, f64, f64, f64)>,
+    pub best_box_norm: Option<NormalizedFaceBox>,
     pub is_monochrome: bool,
 }
 
@@ -644,17 +645,6 @@ impl<D: YunetDetector> ClearFaceFilter<D> {
             };
         }
         let dedup = Self::dedup_faces(policy, &rows);
-        if policy.solo_only && dedup.high_confidence_faces.len() >= MIN_MULTI_FACE_COUNT {
-            return FaceAnalysis {
-                verdict: FaceVerdict::MultiFace,
-                photo_score: 0.0,
-                face_count: dedup.clear_faces.len(),
-                face_confidence: dedup.best_face_confidence,
-                best_box_norm: None,
-                is_monochrome: false,
-            };
-        }
-        let is_monochrome = is_monochrome_quarter_stride_rgb(resized, w, h);
         let best_box_norm = dedup.best_box.map(|b| {
             let fw = w as f64;
             let fh = h as f64;
@@ -665,6 +655,16 @@ impl<D: YunetDetector> ClearFaceFilter<D> {
                 f64::from(b.3) / fh,
             )
         });
+        if policy.solo_only && dedup.high_confidence_faces.len() >= MIN_MULTI_FACE_COUNT {
+            return FaceAnalysis {
+                verdict: FaceVerdict::MultiFace,
+                face_count: dedup.clear_faces.len(),
+                face_confidence: dedup.best_face_confidence,
+                best_box_norm,
+                ..Default::default()
+            };
+        }
+        let is_monochrome = is_monochrome_quarter_stride_rgb(resized, w, h);
         let photo_score = if is_monochrome {
             0.0
         } else {

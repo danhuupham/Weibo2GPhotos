@@ -85,6 +85,7 @@ impl ProcessedCandidate {
         self.result.height = scr.height.or_else(|| fallback_dims.map(|d| d.1));
         self.result.face_count = scr.face_count;
         self.result.face_confidence = scr.face_confidence;
+        self.result.face_box_norm = scr.analysis.as_ref().and_then(|a| a.best_box_norm);
         self.result.screened = screened;
         if let Some(ref err) = scr.error {
             self.result.error = Some(err.clone());
@@ -687,19 +688,7 @@ fn build_matched_candidate(
     let mut res = CandidateResult::new(cand, ScreenOutcome::Matched);
     res.filename = Some(filename);
     res.data = Some(Arc::from(final_data));
-    res.photo_score = original.final_screen.photo_score;
     res.phash = original.phash_hex;
-    res.width = original
-        .final_screen
-        .width
-        .or_else(|| original.large_dims.map(|d| d.0));
-    res.height = original
-        .final_screen
-        .height
-        .or_else(|| original.large_dims.map(|d| d.1));
-    res.face_count = original.final_screen.face_count;
-    res.face_confidence = original.final_screen.face_confidence;
-    res.screened = true;
     res.live_embedded = live_embedded;
     res.live_bytes = live_bytes;
     res.final_bytes = Some(final_bytes);
@@ -714,6 +703,7 @@ fn build_matched_candidate(
         phash_u64: original.phash_u64,
         deferred_matches: claim.deferred_matches,
     }
+    .with_screen(&original.final_screen, original.large_dims, true)
 }
 
 fn prefilter_candidate(

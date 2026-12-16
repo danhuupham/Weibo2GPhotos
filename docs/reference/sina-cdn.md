@@ -25,7 +25,8 @@ https://wx1.sinaimg.cn/<size>/<pid><ext>
 
 | Prefix | Shape | Use |
 | :--- | :--- | :--- |
-| `thumb300` | 300 × 300 square | **Photos** grid and **Albums** cover tiles, selected by `ThumbSize::Small` in the UI. |
+| `thumb300` | 300 × 300 square | **Albums** cover tiles |
+| `orj360` | Proportional | **Photos** grid. The full frame lets Studio [crop around the primary face](../design/metadata-and-covers.md#photos-grid-crops). |
 | `mw1024` | Proportional, up to 1024 px wide | Screening preview (`preview_url`) and **Photo Loupe** preview |
 | `large` | Untouched original | Download, fallback screening (`large_url`) and `pic_ids` expansion fallback |
 
@@ -55,6 +56,6 @@ rewrites the first slash-delimited size segment.
 
 | Setting | Value | Defined in | What it sets |
 | :--- | :--- | :--- | :--- |
-| `ThumbSize::dir` | `small` → `thumb300`, `preview` → `mw1024` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Photos and Loupe thumbnail resolver in [`thumb_loader.rs`](../../crates/weibo2gphotos/src/desktop/ui/thumb_loader.rs) and [`dashboard_cache.rs`](../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs). |
+| `ThumbSize::dir` | `small` → `thumb300`, `grid` → `orj360`, `preview` → `mw1024` | [`sina_cdn.rs`](../../crates/w2g-core/src/net/sina_cdn.rs) | Studio thumbnail resolver in [`thumb_loader.rs`](../../crates/weibo2gphotos/src/desktop/ui/thumb_loader.rs) and [`dashboard_cache.rs`](../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs). |
 | `preview_url` | `mw1024` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | In-memory preview URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)). |
 | `large_url` | `large` | [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs) | Downloaded original URL on `Candidate` ([`models.rs`](../../crates/w2g-sync/src/models.rs)), with `pic_ids` fallback in [`parser.rs`](../../crates/w2g-weibo/src/parser.rs). |

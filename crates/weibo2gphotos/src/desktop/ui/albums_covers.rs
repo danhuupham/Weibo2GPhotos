@@ -2,6 +2,7 @@
 
 use egui::emath::GuiRounding;
 use egui::{Align2, CornerRadius, FontId, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
+use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_sync::maint::cover_picker::{COVER_CELL_LIMIT, PickerAlbum, PickerCell};
 
 use crate::desktop::types::JobStartReq;
@@ -12,7 +13,7 @@ use crate::desktop::ui::albums::{
 use crate::desktop::ui::fonts::CHECK;
 use crate::desktop::ui::formatters::compute_contact_grid_columns;
 use crate::desktop::ui::media_tile::{
-    TILE_GAP, TextureSlotCtx, TileGrid, paint_media_tile_frame, render_texture_slot,
+    TILE_GAP, TextureMode, TextureSlotCtx, TileGrid, paint_media_tile_frame, render_texture_slot,
 };
 use crate::desktop::ui::state::{ConfirmAction, ConfirmDialog};
 use crate::desktop::ui::texture_cache::StudioTextureCache;
@@ -35,7 +36,8 @@ fn cover_grid(size: egui::Vec2) -> TileGrid {
 }
 
 fn cover_source(cell: &PickerCell) -> ThumbJobSource {
-    ThumbJobSource::SinaSmall {
+    ThumbJobSource {
+        size: ThumbSize::Small,
         pid: cell.pid.clone(),
         ext: Some(cell.ext.clone()),
     }
@@ -361,7 +363,7 @@ fn render_cover_candidate_tile(
             failed: ("Missing", FontId::proportional(11.0), pal.ink_3),
             textures,
             worker,
-            cover_crop: true,
+            mode: TextureMode::Cover(None),
         },
         || cover_source(cell),
     );

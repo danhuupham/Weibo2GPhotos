@@ -7,7 +7,7 @@ use std::thread::{self, JoinHandle};
 
 use egui::ColorImage;
 use image::imageops::FilterType;
-use image::{ImageReader, Limits};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use w2g_core::logging::log_error;
 
 use crate::desktop::dashboard_cache::DashboardState;
@@ -22,9 +22,10 @@ const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Source of an image to decode off the GUI thread.
 #[derive(Debug, Clone)]
-pub(crate) enum ThumbJobSource {
-    SinaSmall { pid: String, ext: Option<String> },
-    SinaPreview { pid: String, ext: Option<String> },
+pub(crate) struct ThumbJobSource {
+    pub(crate) pid: String,
+    pub(crate) ext: Option<String>,
+    pub(crate) size: ThumbSize,
 }
 
 #[derive(Debug, Clone)]
@@ -204,16 +205,7 @@ fn thumb_worker_loop(
             request
         };
 
-        let result = match &next_req.source {
-            ThumbJobSource::SinaSmall { pid, ext } => {
-                fetch_and_decode_sina(dashboard, pid, ext.as_deref(), ThumbSize::Small, 300)
-            }
-            ThumbJobSource::SinaPreview { pid, ext } => {
-                fetch_and_decode_sina(dashboard, pid, ext.as_deref(), ThumbSize::Preview, 1280)
-            }
-        };
-
-        let event = match result {
+        let event = match fetch_and_decode_sina(dashboard, &next_req.source) {
             Ok(image) => WorkerEvent::ThumbLoaded {
                 key: next_req.key,
                 image,
@@ -233,16 +225,13 @@ fn thumb_worker_loop(
 
 fn fetch_and_decode_sina(
     dashboard: &DashboardState,
-    pid: &str,
-    ext: Option<&str>,
-    size: ThumbSize,
-    max_edge: u32,
+    source: &ThumbJobSource,
 ) -> Result<ColorImage, String> {
     let (url, _) = dashboard
-        .resolve_thumb_url_with_ext_blocking(pid, ext, size)?
+        .resolve_thumb_url_with_ext_blocking(&source.pid, source.ext.as_deref(), source.size)?
         .ok_or_else(|| "unknown pid".to_owned())?;
     let bytes = dashboard.cdn.fetch_bytes(&url).map_err(|e| e.to_string())?;
-    decode_rgba_bounded(&bytes, max_edge)
+    decode_rgba_bounded(&bytes, source.size)
 }
 
 fn decode_limits() -> Limits {
@@ -253,16 +242,37 @@ fn decode_limits() -> Limits {
     limits
 }
 
-pub(crate) fn decode_rgba_bounded(bytes: &[u8], max_edge: u32) -> Result<ColorImage, String> {
+fn decode_rgba_bounded(bytes: &[u8], size: ThumbSize) -> Result<ColorImage, String> {
+    let max_edge = match size {
+        ThumbSize::Small => 300,
+        ThumbSize::Grid => 360,
+        ThumbSize::Preview => 1280,
+    };
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| format!("decode failed: {e}"))?;
-    reader.limits(decode_limits());
-    let decoded = reader.decode().map_err(|e| format!("decode failed: {e}"))?;
-    let fitted = if decoded.width() > max_edge || decoded.height() > max_edge {
-        decoded.resize(max_edge, max_edge, FilterType::Triangle)
+    let mut limits = decode_limits();
+    reader.limits(limits.clone());
+    let decode_error = |e| format!("decode failed: {e}");
+    let mut decoder = reader.into_decoder().map_err(decode_error)?;
+    // Keep ImageReader::decode's allocation budget while reading the screening orientation.
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(decode_error)?;
+    decoder.set_limits(limits).map_err(decode_error)?;
+    let orientation = if size == ThumbSize::Grid {
+        decoder.orientation().ok()
     } else {
-        decoded
+        None
+    };
+    let mut image = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
+    let fitted = if image.width() > max_edge || image.height() > max_edge {
+        image.resize(max_edge, max_edge, FilterType::Triangle)
+    } else {
+        image
     };
     let rgba = fitted.into_rgba8();
     let dims = [rgba.width() as usize, rgba.height() as usize];
@@ -287,34 +297,41 @@ mod tests {
     }
 
     impl CdnFetcher for StaticCdn {
-        fn fetch_bytes(&self, _url: &str) -> Result<Vec<u8>, CdnError> {
+        fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, CdnError> {
+            if !url.ends_with("/orj360/pid001.jpg") {
+                return Err(CdnError::Fetch(format!("unexpected grid URL {url}")));
+            }
             Ok(self.bytes.to_vec())
         }
     }
 
     #[test]
-    fn thumb_loader_pool_fetches_via_dashboard_cdn_and_decodes_image() {
+    fn grid_fetches_the_full_frame_and_matches_screening_orientation() {
+        use image::{ImageEncoder, RgbImage, codecs::jpeg::JpegEncoder};
+
         let dir = TempDir::new().unwrap();
         let db_path = dir.path().join("state.sqlite3");
         let db = SyncDatabase::open(&db_path).unwrap();
         let mut post = PostRecord::new("post_1");
         post.status = Some(PostStatus::Done);
         let mut photo = PhotoRecord::new("pid001", "post_1", PhotoStatus::Uploaded);
-        photo.filename = Some("u1-p1-i01.png".to_owned());
+        photo.filename = Some("u1-p1-i01.jpg".to_owned());
         db.photos
             .record_batch_sync("u1", 1, &["post_1"], &[photo], None, &[post])
             .unwrap();
         db.close();
 
-        let img = RgbaImage::from_pixel(2, 2, Rgba([10, 20, 30, 255]));
-        let mut png = Vec::new();
-        img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-            .unwrap();
+        let mut jpeg = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut jpeg);
+        // TIFF orientation 6 rotates the landscape pixels into a portrait.
+        let exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        encoder.set_exif_metadata(exif.to_vec()).unwrap();
+        encoder.encode_image(&RgbImage::new(4, 2)).unwrap();
 
         let dashboard = DashboardState::new(
             db_path,
             Arc::new(StaticCdn {
-                bytes: Arc::from(png),
+                bytes: Arc::from(jpeg),
             }),
         );
         let (event_tx, event_rx) = mpsc::channel();
@@ -323,9 +340,10 @@ mod tests {
         pool.enqueue(
             ThumbRequest {
                 key: "small:pid001".to_owned(),
-                source: ThumbJobSource::SinaSmall {
+                source: ThumbJobSource {
+                    size: ThumbSize::Grid,
                     pid: "pid001".to_owned(),
-                    ext: Some(".png".to_owned()),
+                    ext: Some(".jpg".to_owned()),
                 },
             },
             &event_tx,
@@ -335,7 +353,7 @@ mod tests {
         match ev {
             WorkerEvent::ThumbLoaded { key, image } => {
                 assert_eq!(key, "small:pid001");
-                assert_eq!(image.resolution(), [2, 2]);
+                assert_eq!(image.resolution(), [2, 4]);
             }
             other => panic!("expected ThumbLoaded, got {other:?}"),
         }
@@ -435,7 +453,8 @@ mod tests {
             pool.enqueue(
                 ThumbRequest {
                     key: format!("blk_{idx}"),
-                    source: ThumbJobSource::SinaSmall {
+                    source: ThumbJobSource {
+                        size: ThumbSize::Small,
                         pid: format!("pblk{idx}"),
                         ext: None,
                     },
@@ -455,7 +474,8 @@ mod tests {
             pool.enqueue(
                 ThumbRequest {
                     key: format!("q_{idx:02}"),
-                    source: ThumbJobSource::SinaSmall {
+                    source: ThumbJobSource {
+                        size: ThumbSize::Small,
                         pid: "pid_q".to_owned(),
                         ext: None,
                     },
@@ -500,7 +520,8 @@ mod tests {
     fn visible_tiles_precede_prefetch_and_only_the_latest_target_stays_queued() {
         let request = |pid: &str| ThumbRequest {
             key: pid.to_owned(),
-            source: ThumbJobSource::SinaSmall {
+            source: ThumbJobSource {
+                size: ThumbSize::Small,
                 pid: pid.to_owned(),
                 ext: None,
             },
@@ -550,7 +571,8 @@ mod tests {
         pool.enqueue(
             ThumbRequest {
                 key: "cover:missing".to_owned(),
-                source: ThumbJobSource::SinaSmall {
+                source: ThumbJobSource {
+                    size: ThumbSize::Small,
                     pid: "p".to_owned(),
                     ext: None,
                 },
@@ -580,7 +602,7 @@ mod tests {
             img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
                 .expect("test PNG encoding");
             assert!(
-                decode_rgba_bounded(&png, 128).is_err(),
+                decode_rgba_bounded(&png, ThumbSize::Grid).is_err(),
                 "{w}x{h} image must hit the decode limit"
             );
         }

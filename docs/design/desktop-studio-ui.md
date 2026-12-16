@@ -93,7 +93,8 @@ equal-height column. Each column scrolls independently.
 
 The [photo grid](../../crates/weibo2gphotos/src/desktop/ui/photos.rs) fits seven columns and three rows at the default window size.
 Resizing adjusts the page size to fit whole rows above the page controls and keeps the first visible photo in view.
-Selecting photos leaves the page size unchanged. Previews preserve the full image and its aspect ratio.
+Selecting photos leaves the page size unchanged. Each square preview [centers on the primary face](metadata-and-covers.md#photos-grid-crops) when available. Older photos can start with a center crop and shift into place as Studio saves the missing face coordinates.
+Click a tile to see the full frame in **Photo Loupe**.
 The `w2g-ui-photos` worker uses versioned RAM caches.
 
 | Task | Controls |
@@ -135,7 +136,8 @@ Edit global settings beyond these `[desktop]` preferences directly in `config.to
 - Typography is bundled in the binary from `crates/weibo2gphotos/assets/fonts/` (OFL 1.1): IBM Plex Sans for UI text, IBM Plex Serif in the named `Display` family for headings and KPI hero values, and IBM Plex Mono for numbers and IDs. Font initialization validates the Windows fallback files with `read_fonts::FileRef::new` and loads the first available of `msyh.ttc`, `msyh.ttf`, `simsun.ttc`, `simhei.ttf`, `malgun.ttf` from `%WINDIR%\Fonts` for Simplified/Traditional Chinese and `seguisym.ttf` for symbols into `egui::FontDefinitions`.
 - [Studio fonts](../../crates/weibo2gphotos/src/desktop/ui/fonts.rs) enlarge Plex Sans and Mono and align their glyphs to whole pixels for clearer labels and numbers. Display headings, icons and fallback fonts keep their default rendering.
 - Background worker threads run blocking database queries (`DashboardState::*_blocking`), cover picks, Sino-Vietnamese lookups, Weibo UID searches, and Sina CDN downloads. They send results over `mpsc` channels with `egui::Context::request_repaint()` so the 60 fps GUI thread never blocks.
-- `Photos` fetches Sina CDN `thumb300` images through the shared `DashboardState::cdn` (`desktop::dashboard_cache::CdnFetcher`) with `Referer: https://weibo.com/` and `wx1` to `wx4` shard rotation. Decoded images live in a bounded LRU GPU texture cache (`<= 2048` textures) to keep browsing fluid without unbounded VRAM growth.
+- The [Photos grid](../../crates/weibo2gphotos/src/desktop/ui/photos.rs) sends one batch of visible previews at a time to the [face worker](../../crates/weibo2gphotos/src/desktop/ui/worker.rs). The worker shares the sync detector and returns committed crops by account and photo ID. Changing pages leaves at most the current batch running.
+- `Photos` fetches [proportional thumbnails](../reference/sina-cdn.md#sizes-requested-by-the-app) through the shared `DashboardState::cdn` (`desktop::dashboard_cache::CdnFetcher`) with `Referer: https://weibo.com/` and `wx1` to `wx4` shard rotation. Decoded images live in a bounded LRU GPU texture cache (`<= 2048` textures) to keep browsing fluid without unbounded VRAM growth.
 
 ### Window, tray, and loopback IPC safety
 
@@ -147,7 +149,7 @@ Edit global settings beyond these `[desktop]` preferences directly in `config.to
 | Setting | Value | Role |
 | :--- | :--- | :--- |
 | Workspace shortcuts | `1`..`5`, `Ctrl+K` | Direct workspace switching (when unfocused) and Quick Launcher modal |
-| Thumbnail LRU capacity | `<= 2048` textures | Bounded GPU texture cache for `Photos` `thumb300` previews |
+| Thumbnail LRU capacity | `<= 2048` textures | Bounded GPU texture cache for `Photos` previews |
 | Primary UI fonts | Bundled IBM Plex Sans + Plex Serif (`Display`) + Plex Mono + CJK fallback fonts | Role-based typography with Vietnamese, CJK, and symbol fallbacks |
 
 **Where it lives.**

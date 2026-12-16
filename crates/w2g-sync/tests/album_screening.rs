@@ -24,14 +24,14 @@ impl YunetDetector for TwoFaces {
         _: usize,
         _: f32,
     ) -> Result<Vec<FaceRow>, FaceFilterError> {
-        Ok([20.0, 120.0]
+        Ok([(20.0, 0.95), (120.0, 0.99)]
             .into_iter()
-            .map(|x| FaceRow {
+            .map(|(x, score)| FaceRow {
                 x,
                 y: 40.0,
                 w: 60.0,
                 h: 60.0,
-                score: 0.99,
+                score,
                 re_x: x + 15.0,
                 re_y: 55.0,
                 le_x: x + 40.0,
@@ -138,5 +138,7 @@ fn same_image_uses_each_albums_face_policy_on_preview_and_original() {
     for (album, uid, expected) in cases {
         let row = db.query_photo_detail(uid, uid).unwrap().unwrap();
         assert_eq!(row.item.status, expected, "{album}");
+        let primary = (expected != "no_face").then_some((0.6, 0.2, 0.3, 0.3));
+        assert_eq!(row.item.face_box_norm, primary, "{album}");
     }
 }

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 pub use w2g_core::models::{CaptionPhotoRow, FavoritePhotoRow, MissingDedupPhotoRow};
-use w2g_core::models::{CaptionStatus, PhotoStatus, PostStatus, RunStatus};
+use w2g_core::models::{CaptionStatus, NormalizedFaceBox, PhotoStatus, PostStatus, RunStatus};
 
 use crate::photos::PhotoFailureParams;
 
@@ -161,6 +161,7 @@ pub struct PhotoRecord {
     pub height: Option<i64>,
     pub face_count: Option<i64>,
     pub face_confidence: Option<f64>,
+    pub face_box_norm: Option<NormalizedFaceBox>,
     pub live_embedded: bool,
     pub live_bytes: Option<i64>,
     pub final_bytes: Option<i64>,
@@ -193,6 +194,7 @@ impl PhotoRecord {
             height: None,
             face_count: None,
             face_confidence: None,
+            face_box_norm: None,
             live_embedded: false,
             live_bytes: None,
             final_bytes: None,

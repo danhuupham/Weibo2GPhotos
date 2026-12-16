@@ -83,6 +83,7 @@ pub(super) fn photo_record_from_result(
         height: r.height.map(i64::from),
         face_count: r.face_count.map(i64::from),
         face_confidence: r.face_confidence,
+        face_box_norm: r.face_box_norm,
         live_embedded: r.live_embedded,
         live_bytes: r.live_bytes.and_then(|v| i64::try_from(v).ok()),
         final_bytes: r.final_bytes.and_then(|v| i64::try_from(v).ok()),

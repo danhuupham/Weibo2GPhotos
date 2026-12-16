@@ -8,16 +8,19 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use egui::ColorImage;
-use w2g_core::logging::log_error;
+use w2g_core::config_profiles::{AlbumOverrides, FavoritesConfig, ScreeningConfig};
+use w2g_core::logging::{log_debug, log_error};
 use w2g_core::net::sina_cdn::{CdnClient, CdnError};
 use w2g_core::shutdown::StopEvent;
-use w2g_db::DbError;
+use w2g_db::photos::PhotoFaceBox;
 use w2g_db::queries::{
     AlbumRow, FailuresPayload, OverviewPayload, PhotoDetail, PhotoFilterParams, PhotoSortOrder,
     PhotosPage, UserRow,
 };
+use w2g_db::{DbError, SyncDatabase};
 use w2g_sync::maint::cover_picker::{PickerAlbumsPayload, PickerCell, PickerState};
 use w2g_sync::maint::photo_actions::{PhotoActionKind, PhotoActionSummary};
+use w2g_sync::ports::{FaceAnalyzer, FacePolicy};
 
 use crate::desktop::dashboard_cache::{CdnFetcher, DashboardState};
 use crate::desktop::runtime::DesktopRuntime;
@@ -30,6 +33,13 @@ use crate::desktop::ui::thumb_loader::{ThumbLoaderPool, ThumbRequest};
 
 const WORKER_CHANNEL_CLOSED: &str = "background worker channel closed";
 pub(crate) const WORKER_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub(super) struct GridPreview {
+    pub uid: String,
+    pub pid: String,
+    pub overrides: AlbumOverrides,
+    pub image: Arc<ColorImage>,
+}
 
 struct FallbackCdnFetcher;
 
@@ -204,6 +214,7 @@ pub(crate) enum WorkerEvent {
         result: Result<PhotoActionSummary, String>,
     },
     RefreshCompleted(Option<String>),
+    FaceBoxes(Vec<PhotoFaceBox>),
     ThumbLoaded {
         key: String,
         image: ColorImage,
@@ -303,6 +314,7 @@ where
 pub(crate) struct StudioWorker {
     data_tx: mpsc::Sender<QueuedDataCommand>,
     photo_tx: mpsc::Sender<PhotoCommand>,
+    face_tx: Option<mpsc::Sender<Vec<GridPreview>>>,
     lookup_tx: mpsc::Sender<LookupCommand>,
     event_tx: mpsc::Sender<WorkerEvent>,
     pub(crate) event_rx: mpsc::Receiver<WorkerEvent>,
@@ -315,6 +327,7 @@ pub(crate) struct StudioWorker {
     thumbs: ThumbLoaderPool,
     data_thread: Option<JoinHandle<()>>,
     photo_thread: Option<JoinHandle<()>>,
+    face_thread: Option<JoinHandle<()>>,
     lookup_thread: Option<JoinHandle<()>>,
 }
 
@@ -375,6 +388,15 @@ impl StudioWorker {
             );
         });
 
+        let (face_tx, face_rx) = mpsc::channel();
+        let face_thread = spawn_face_worker(
+            runtime.clone(),
+            face_rx,
+            event_tx.clone(),
+            Arc::clone(wake),
+            Arc::clone(&action_stop),
+        );
+
         let tx_lookup = event_tx.clone();
         let wake_lookup = Arc::clone(wake);
         let stop_lookup = Arc::clone(&action_stop);
@@ -393,6 +415,7 @@ impl StudioWorker {
         Self {
             data_tx,
             photo_tx,
+            face_tx: Some(face_tx),
             lookup_tx,
             event_tx,
             event_rx,
@@ -405,6 +428,7 @@ impl StudioWorker {
             thumbs,
             data_thread,
             photo_thread,
+            face_thread,
             lookup_thread,
         }
     }
@@ -567,6 +591,12 @@ impl StudioWorker {
         self.thumbs.enqueue(req, &self.event_tx);
     }
 
+    pub(super) fn backfill_faces(&self, previews: Vec<GridPreview>) -> bool {
+        self.face_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(previews).is_ok())
+    }
+
     pub(crate) fn prefetch_covers(&self, album: String) {
         // Speculative reads must never hold up a write on the data worker.
         let _ = self.photo_tx.send(PhotoCommand::PrefetchCovers(album));
@@ -578,6 +608,7 @@ impl StudioWorker {
 
     pub(crate) fn shutdown(&mut self) {
         self.action_stop.set();
+        self.face_tx.take();
         self.thumbs.shutdown();
         let _ = self.data_tx.send(QueuedDataCommand {
             seq: 0,
@@ -590,6 +621,9 @@ impl StudioWorker {
         }
         if let Some(h) = self.photo_thread.take() {
             join_worker_bounded(h, "photo", WORKER_JOIN_TIMEOUT);
+        }
+        if let Some(h) = self.face_thread.take() {
+            join_worker_bounded(h, "face", WORKER_JOIN_TIMEOUT);
         }
         if let Some(h) = self.lookup_thread.take() {
             join_worker_bounded(h, "lookup", WORKER_JOIN_TIMEOUT);
@@ -714,6 +748,86 @@ fn run_lookup_loop(
         }
         (wake)();
     }
+}
+
+fn spawn_face_worker(
+    runtime: DesktopRuntime,
+    rx: mpsc::Receiver<Vec<GridPreview>>,
+    tx: mpsc::Sender<WorkerEvent>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    stop: Arc<StopEvent>,
+) -> Option<JoinHandle<()>> {
+    spawn_worker("w2g-ui-faces", "spawn_faces", move || {
+        let mut db = None;
+        while let Ok(previews) = rx.recv() {
+            if stop.is_set() {
+                break;
+            }
+            let saved = backfill_grid(&runtime, &mut db, previews, &stop).unwrap_or_else(|err| {
+                log_debug("desktop.ui.faces", Some("backfill"), &[], &err.to_string());
+                Vec::new()
+            });
+            if tx.send(WorkerEvent::FaceBoxes(saved)).is_err() {
+                break;
+            }
+            wake();
+        }
+    })
+}
+
+fn backfill_grid(
+    runtime: &DesktopRuntime,
+    db: &mut Option<SyncDatabase>,
+    previews: Vec<GridPreview>,
+    stop: &StopEvent,
+) -> Result<Vec<PhotoFaceBox>, w2g_sync::SyncError> {
+    let Some((detector, screening)) = runtime.preview_face_filter()? else {
+        return Ok(Vec::new());
+    };
+    let boxes = previews
+        .into_iter()
+        .take_while(|_| !stop.is_set())
+        .filter_map(|preview| detect_preview(preview, detector.as_ref(), screening.clone()))
+        .collect::<Vec<_>>();
+    if boxes.is_empty() || stop.is_set() {
+        return Ok(Vec::new());
+    }
+    let writer = match db {
+        Some(writer) => writer,
+        None => db.insert(SyncDatabase::open_existing(runtime.db_path())?),
+    };
+    Ok(writer.photos.backfill_face_boxes(boxes)?)
+}
+
+fn detect_preview(
+    preview: GridPreview,
+    detector: &dyn FaceAnalyzer,
+    mut screening: ScreeningConfig,
+) -> Option<PhotoFaceBox> {
+    let GridPreview {
+        uid,
+        pid,
+        image,
+        overrides,
+    } = preview;
+    overrides.apply_to(&mut screening, &mut FavoritesConfig::default());
+    let [width, height] = image.resolution();
+    let rgb: Vec<_> = image
+        .pixels()
+        .iter()
+        .flat_map(|p| [p.r(), p.g(), p.b()])
+        .collect();
+    let result = detector.analyze_rgb(
+        &rgb,
+        width as u32,
+        height as u32,
+        FacePolicy::from(&screening),
+    );
+    Some(PhotoFaceBox {
+        uid,
+        pid,
+        bounds: result.best_box_norm?,
+    })
 }
 
 fn run_photos_loop(
@@ -1189,6 +1303,7 @@ mod tests {
             WorkerEvent::FindUidResult { .. } => "FindUidResult",
             WorkerEvent::PhotoActionDone { .. } => "PhotoActionDone",
             WorkerEvent::RefreshCompleted(_) => "RefreshCompleted",
+            WorkerEvent::FaceBoxes(_) => "FaceBoxes",
             WorkerEvent::ThumbLoaded { .. } => "ThumbLoaded",
             WorkerEvent::ThumbFailed { .. } => "ThumbFailed",
             WorkerEvent::ThumbDropped(_) => "ThumbDropped",

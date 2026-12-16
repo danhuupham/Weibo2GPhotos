@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use rusqlite::{Connection, Row, params};
 use w2g_core::config_profiles::{AlbumEntry, AlbumOverrides};
-use w2g_core::models::{CaptionStatus, PhotoStatus, PostStatus, RunStatus};
+use w2g_core::models::{CaptionStatus, NormalizedFaceBox, PhotoStatus, PostStatus, RunStatus};
 
 use crate::error::DbError;
 use crate::queries::photos::PhotoItem;
@@ -169,6 +169,7 @@ pub(crate) struct StoredPhoto {
     pub height: Option<i64>,
     pub face_count: Option<i64>,
     pub face_confidence: Option<f64>,
+    pub face_box_norm: Option<NormalizedFaceBox>,
     pub photo_score: f64,
     pub live_video_url: Option<String>,
     pub live_embedded: bool,
@@ -206,7 +207,9 @@ impl StoredPhoto {
             uploaded_at: self.uploaded_at.clone(),
             attempts: self.attempts,
             last_error: self.last_error.clone(),
+            has_faces: self.face_count.is_some_and(|count| count > 0),
             face_confidence: self.face_confidence,
+            face_box_norm: self.face_box_norm,
             photo_score: self.photo_score,
             live_video_url: self.live_video_url.clone(),
             live_embedded: i64::from(self.live_embedded),
@@ -268,7 +271,7 @@ pub(crate) const PHOTO_COLUMNS: &str = "uid, pid, post_id, pic_idx, total_pics, 
     width, height, face_count, face_confidence, photo_score, live_video_url, live_embedded, \
     live_bytes, final_bytes, screen_version, mux_version, media_key, filename, dedup_key, \
     caption_status, caption_attempts, is_favorite, updated_at, uploaded_ms, processed_ms, \
-    score_sort, note_fold";
+    score_sort, note_fold, face_x, face_y, face_w, face_h";
 
 /// Full `posts` column list in row-mapping order (starts with the `(uid, post_id)` key).
 pub(crate) const POST_COLUMNS: &str = "uid, post_id, bid, posted_at, posted_ts, content, source, \
@@ -322,6 +325,11 @@ pub(crate) fn photo_from_row(row: &Row<'_>) -> Result<StoredPhoto, DbError> {
         height: row.get(16)?,
         face_count: row.get(17)?,
         face_confidence: row.get(18)?,
+        face_box_norm: match (row.get(37)?, row.get(38)?, row.get(39)?, row.get(40)?) {
+            (Some(x), Some(y), Some(w), Some(h)) => Some((x, y, w, h)),
+            (None, None, None, None) => None,
+            _ => return Err(DbError::Corrupt("incomplete photo face box".to_owned())),
+        },
         photo_score: row.get(19)?,
         live_video_url: row.get(20)?,
         live_embedded: row.get::<_, i64>(21)? != 0,
@@ -508,6 +516,11 @@ fn json_text<T: serde::Serialize>(value: &T) -> Result<String, DbError> {
     serde_json::to_string(value).map_err(|e| DbError::Corrupt(format!("json encode: {e}")))
 }
 
+// SQLite binds NaN as NULL. Discard unusable detections as a whole.
+pub(crate) fn valid_face_box(&(x, y, w, h): &NormalizedFaceBox) -> bool {
+    [x, y, w, h].into_iter().all(f64::is_finite) && w > 0.0 && h > 0.0
+}
+
 /// Upsert one photo row (all columns; derived columns recomputed here).
 pub(crate) fn insert_photo(
     conn: &Connection,
@@ -515,15 +528,17 @@ pub(crate) fn insert_photo(
     pid: &str,
     p: &StoredPhoto,
 ) -> Result<(), DbError> {
+    let face = p.face_box_norm.filter(valid_face_box);
     conn.execute(
         "INSERT INTO photos (uid, pid, post_id, pic_idx, total_pics, ext, status, taken_at, \
          taken_ts, discovered_at, processed_at, uploaded_at, attempts, last_error, phash, width, \
          height, face_count, face_confidence, photo_score, live_video_url, live_embedded, \
          live_bytes, final_bytes, screen_version, mux_version, media_key, filename, dedup_key, \
          caption_status, caption_attempts, is_favorite, updated_at, uploaded_ms, processed_ms, \
-         score_sort, note_fold) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, \
+         score_sort, note_fold, face_x, face_y, face_w, face_h) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, \
          ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, \
-         ?31, ?32, ?33, ?34, ?35, ?36, ?37) \
+         ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41) \
          ON CONFLICT(uid, pid) DO UPDATE SET post_id = excluded.post_id, pic_idx = excluded.pic_idx, \
          total_pics = excluded.total_pics, ext = excluded.ext, status = excluded.status, \
          taken_at = excluded.taken_at, taken_ts = excluded.taken_ts, \
@@ -532,6 +547,8 @@ pub(crate) fn insert_photo(
          last_error = excluded.last_error, phash = excluded.phash, width = excluded.width, \
          height = excluded.height, face_count = excluded.face_count, \
          face_confidence = excluded.face_confidence, photo_score = excluded.photo_score, \
+         face_x = excluded.face_x, face_y = excluded.face_y, \
+         face_w = excluded.face_w, face_h = excluded.face_h, \
          live_video_url = excluded.live_video_url, live_embedded = excluded.live_embedded, \
          live_bytes = excluded.live_bytes, final_bytes = excluded.final_bytes, \
          screen_version = excluded.screen_version, mux_version = excluded.mux_version, \
@@ -581,6 +598,10 @@ pub(crate) fn insert_photo(
             processed_ms_of(p),
             score_sort_of(p.photo_score),
             note_fold_of(p.last_error.as_deref()),
+            face.map(|b| b.0),
+            face.map(|b| b.1),
+            face.map(|b| b.2),
+            face.map(|b| b.3),
         ],
     )?;
     Ok(())

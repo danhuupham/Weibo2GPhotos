@@ -392,6 +392,17 @@ impl StudioUiApp {
                         .push_banner(Tone::Danger, format!("Refresh error: {err}"));
                 }
             }
+            WorkerEvent::FaceBoxes(saved) => {
+                self.photos_view.backfill_busy = false;
+                for face in &saved {
+                    self.textures.remember_grid_face(face);
+                }
+                if !saved.is_empty()
+                    && let Some(page) = &mut self.photos
+                {
+                    self.textures.apply_grid_faces(&mut page.items);
+                }
+            }
             WorkerEvent::ThumbLoaded { key, image } => {
                 self.textures.store_decoded(ctx, key, image);
             }
@@ -440,7 +451,8 @@ impl StudioUiApp {
         if seq == 0 || seq == self.photo_seq {
             self.flags.loading_photos = false;
             match result {
-                Ok(page) => {
+                Ok(mut page) => {
+                    self.textures.apply_grid_faces(&mut page.items);
                     self.photos_view.filters.page = page.page;
                     self.photos_view.page_jump_input = page.page.to_string();
                     self.photos_view.sync_selected_statuses(&page.items);
@@ -1113,6 +1125,9 @@ impl StudioUiApp {
                         &mut self.photos_view,
                         PhotosWorkspaceCtx {
                             photos: self.photos.as_ref(),
+                            backfill: self.config_view.as_ref()
+                                .filter(|cfg| self.window_visible && cfg.error.is_none())
+                                .map(|cfg| cfg.albums.as_slice()),
                             db_albums: &self.db_albums,
                             users: &self.users,
                             loading: self.flags.loading_photos,

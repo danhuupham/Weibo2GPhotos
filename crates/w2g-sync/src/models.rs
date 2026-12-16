@@ -14,7 +14,7 @@ use w2g_core::constants::{
     PHOTO_DUPLICATE, PHOTO_FAILED, PHOTO_GIF, PHOTO_INVALID_RATIO, PHOTO_MULTI_FACE, PHOTO_NO_FACE,
     PHOTO_TRASHED,
 };
-use w2g_core::models::{ParseStatusError, PhotoStatus, RunStatus};
+use w2g_core::models::{NormalizedFaceBox, ParseStatusError, PhotoStatus, RunStatus};
 use w2g_db::runs::{FinishSyncRunParams, UpdateSyncRunProgressParams};
 use w2g_media::face_filter::FacePolicy;
 
@@ -237,6 +237,7 @@ pub struct CandidateResult {
     pub height: Option<u32>,
     pub face_count: Option<u32>,
     pub face_confidence: Option<f64>,
+    pub face_box_norm: Option<NormalizedFaceBox>,
     pub screened: bool,
     pub live_embedded: bool,
     pub live_bytes: Option<u64>,
@@ -287,6 +288,7 @@ impl CandidateResult {
             height: None,
             face_count: None,
             face_confidence: None,
+            face_box_norm: None,
             screened: false,
             live_embedded: false,
             live_bytes: None,
