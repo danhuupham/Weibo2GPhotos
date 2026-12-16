@@ -67,7 +67,7 @@ A numeric `album_num` supports O(1) renames, `1 UID = 1 Album` and indexed scans
 | Key | Default | Effect |
 | :--- | :--- | :--- |
 | `DEFAULT_DB_FILENAME` | `"state.sqlite3"` | Active SQLite database file name. |
-| `SCHEMA_VERSION` | `19` | Active schema version (stamped as `PRAGMA user_version`); opens strictly on this version. |
+| `SCHEMA_VERSION` | `20` | Active schema version (stamped as `PRAGMA user_version`); opens strictly on this version. |
 | `BUSY_TIMEOUT` | `30s` | Writer-contention budget per connection; short writers wait out the sync batch. |
 
 ### Integrity checks and maintenance

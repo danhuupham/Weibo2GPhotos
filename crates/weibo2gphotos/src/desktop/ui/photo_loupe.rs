@@ -4,6 +4,7 @@ use egui::{
     Align, Color32, Context, CornerRadius, FontId, Grid, Id, Key, Layout, Modal, RichText,
     ScrollArea, Sense, Stroke, StrokeKind, Ui, vec2,
 };
+use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_db::queries::{PhotoDetail, PhotoItem};
 
 use crate::cli::photo::format_weibo_url;
@@ -11,7 +12,7 @@ use crate::desktop::ui::fonts::{ARROW_UP_RIGHT, CARET_LEFT, CARET_RIGHT, STAR, X
 use crate::desktop::ui::formatters::{
     Tone, format_bytes_i64, format_db_stamp, format_weibo_stamp, status_meta,
 };
-use crate::desktop::ui::media_tile::{TextureSlotCtx, render_texture_slot};
+use crate::desktop::ui::media_tile::{TextureMode, TextureSlotCtx, render_texture_slot};
 use crate::desktop::ui::texture_cache::StudioTextureCache;
 use crate::desktop::ui::theme::{
     CONTROL_H, Palette, display_font, eyebrow_label, subtle_divider, subtle_frame, tone_badge,
@@ -366,9 +367,10 @@ fn render_preview_stage(ui: &mut Ui, pal: &Palette, ctx: PreviewStageCtx<'_>) {
                 ),
                 textures,
                 worker,
-                cover_crop: false,
+                mode: TextureMode::Fit,
             },
-            || ThumbJobSource::SinaPreview {
+            || ThumbJobSource {
+                size: ThumbSize::Preview,
                 pid: detail.item.pid.clone(),
                 ext: Some(detail.item.ext.clone()),
             },

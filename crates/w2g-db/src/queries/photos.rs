@@ -13,7 +13,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use w2g_core::constants::{PHOTO_DUPLICATE, PHOTO_TRASHED, PHOTO_UPLOADED};
-use w2g_core::models::PhotoStatus;
+use w2g_core::models::{NormalizedFaceBox, PhotoStatus};
 use w2g_core::text::vietnamese_fold;
 
 use crate::error::DbError;
@@ -105,6 +105,7 @@ pub struct PhotoItem {
     pub attempts: i64,
     pub last_error: Option<String>,
     pub face_confidence: Option<f64>,
+    pub face_box_norm: Option<NormalizedFaceBox>,
     pub photo_score: f64,
     pub live_video_url: Option<String>,
     pub live_embedded: i64,
@@ -287,9 +288,9 @@ fn row_out(row: &rusqlite::Row<'_>) -> Result<RowOut, DbError> {
         uid: row.get(0)?,
         pid: row.get(1)?,
         photo: photo_from_row(row)?,
-        album_name: row.get(37)?,
-        uploaded_ms: row.get(38)?,
-        score_sort: row.get(39)?,
+        album_name: row.get("name")?,
+        uploaded_ms: row.get("uploaded_ms")?,
+        score_sort: row.get("score_sort")?,
     })
 }
 
@@ -317,7 +318,7 @@ fn fetch_rows(
         None => scope.from.clone(),
     };
     let sql = format!(
-        "SELECT {}, a.name, p.uploaded_ms, p.score_sort FROM {} \
+        "SELECT {}, a.name FROM {} \
          LEFT JOIN users uu ON uu.uid = p.uid \
          LEFT JOIN albums a ON a.album_num = uu.album_num{} \
          ORDER BY {} LIMIT ? OFFSET ?",

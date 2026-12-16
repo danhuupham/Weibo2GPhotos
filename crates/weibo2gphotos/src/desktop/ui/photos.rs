@@ -10,6 +10,7 @@ use egui::{
     PopupCloseBehavior, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
     vec2,
 };
+use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
 use w2g_db::queries::{AlbumRow, PhotoItem, PhotosPage, UserRow};
 use w2g_sync::maint::photo_actions::PhotoActionKind;
@@ -17,7 +18,7 @@ use w2g_sync::maint::photo_actions::PhotoActionKind;
 use crate::desktop::ui::fonts::{CARET_LEFT, CARET_RIGHT, CHECK, SKIP_BACK, SKIP_FORWARD};
 use crate::desktop::ui::formatters::{KNOWN_PHOTO_STATUSES, format_int, status_meta};
 use crate::desktop::ui::media_tile::{
-    TILE_GAP, TextureSlotCtx, TileGrid, media_image_rect, paint_media_tile_frame,
+    TILE_GAP, TextureMode, TextureSlotCtx, TileGrid, media_image_rect, paint_media_tile_frame,
     render_texture_slot,
 };
 use crate::desktop::ui::state::{ContactFilters, ContactSort};
@@ -887,7 +888,11 @@ fn render_photo_grid(
         textures,
         worker,
     } = ctx;
-    let area = ui.available_rect_before_wrap();
+    let available = ui.available_rect_before_wrap();
+    // A caption replaces the frame's bottom inset in each row.
+    let captions = vec2(0.0, (TILE_FOOTER_H - 3.0) * grid.rows as f32);
+    let size = grid.square_size(available.size() - captions, ui.pixels_per_point()) + captions;
+    let area = Rect::from_center_size(available.center(), size);
     let any_selected = !state.selected.is_empty();
     let mut clicked = None;
 
@@ -997,9 +1002,13 @@ fn render_photo_tile(
             ),
             textures,
             worker,
-            cover_crop: false,
+            mode: TextureMode::Cover(
+                item.face_box_norm
+                    .map(|(x, y, w, h)| Pos2::new((x + w * 0.5) as f32, (y + h * 0.5) as f32)),
+            ),
         },
-        || ThumbJobSource::SinaSmall {
+        || ThumbJobSource {
+            size: ThumbSize::Grid,
             pid: item.pid.clone(),
             ext: Some(item.ext.clone()),
         },
@@ -1305,6 +1314,68 @@ mod tests {
     };
 
     #[test]
+    fn photo_grid_fills_square_tiles_with_cropped_previews() {
+        use crate::desktop::ui::{fonts, tests::test_studio_app, theme};
+        use egui::{Color32, ColorImage, Rect, Shape, vec2};
+
+        let (_tmp, mut app, runtime) = test_studio_app();
+        let mut portrait = mock_photo_item("u", "portrait", "uploaded");
+        portrait.face_box_norm = Some((0.25, 0.125, 0.5, 0.375));
+        let items = [portrait, mock_photo_item("u", "landscape", "no_face")];
+        let harness = egui_kittest::Harness::builder()
+            .with_size(vec2(450.0, 225.0))
+            .with_context_setup(|ctx| {
+                fonts::install_windows_fonts(ctx);
+                theme::configure_studio_style(ctx);
+            })
+            .build_ui(|ui| {
+                for (item, size) in items.iter().zip([[4, 8], [8, 4]]) {
+                    app.textures.store_decoded(
+                        ui.ctx(),
+                        format!("small:{}", item.pid),
+                        ColorImage::filled(size, Color32::WHITE),
+                    );
+                }
+                super::render_photo_grid(
+                    ui,
+                    &mut app.photos_view,
+                    super::PhotoGridCtx {
+                        pal: &super::Palette::for_ui(ui),
+                        items: &items,
+                        grid: super::TileGrid { cols: 2, rows: 1 },
+                        textures: &mut app.textures,
+                        worker: &app.worker,
+                    },
+                );
+            });
+        let crops: Vec<_> = harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                let Shape::Mesh(mesh) = &s.shape else {
+                    return None;
+                };
+                let bounds = mesh.calc_bounds();
+                assert_eq!(bounds.size(), egui::Vec2::splat(178.0));
+                Some(Rect::from_points(
+                    &mesh.vertices.iter().map(|v| v.uv).collect::<Vec<_>>(),
+                ))
+            })
+            .collect();
+        assert_eq!(
+            crops,
+            [
+                Rect::from_min_max(Pos2::new(0.0, 0.0625), Pos2::new(1.0, 0.5625)),
+                Rect::from_min_max(Pos2::new(0.25, 0.0), Pos2::new(0.75, 1.0)),
+            ]
+        );
+        drop(harness);
+        app.shutdown();
+        runtime.shutdown_blocking();
+    }
+
+    #[test]
     fn photo_tiles_fill_both_axes_at_default_compact_and_fractional_sizes() {
         for (width, height, cols, rows) in [
             (1348.0, 647.0, 7, 3),
@@ -1582,6 +1653,7 @@ mod tests {
             attempts: 0,
             last_error: None,
             face_confidence: None,
+            face_box_norm: None,
             photo_score: 0.0,
             live_video_url: None,
             live_embedded: 0,

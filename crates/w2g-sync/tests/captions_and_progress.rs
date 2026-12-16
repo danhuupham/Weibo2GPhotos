@@ -261,6 +261,7 @@ mod tests {
             height: Some(500),
             face_count: Some(1),
             face_confidence: Some(0.9),
+            face_box_norm: None,
             live_embedded: false,
             live_bytes: None,
             final_bytes: Some(1024),

@@ -121,13 +121,13 @@ impl MetadataStore {
                     dedup_key: ph.dedup_key.unwrap_or_default(),
                     media_key: ph.media_key,
                     filename: ph.filename,
-                    album_name: row.get(41)?,
+                    album_name: row.get("name")?,
                     caption_status: ph.caption_status,
                     caption_attempts: ph.caption_attempts,
-                    content: row.get(37)?,
-                    posted_at: row.get(38)?,
-                    source: row.get(39)?,
-                    bid: row.get(40)?,
+                    content: row.get("content")?,
+                    posted_at: row.get("posted_at")?,
+                    source: row.get("source")?,
+                    bid: row.get("bid")?,
                 });
             }
             Ok(out)
@@ -258,7 +258,7 @@ impl MetadataStore {
                 if ph.photo_score < floor_score {
                     continue;
                 }
-                let album_name: Option<String> = row.get(37)?;
+                let album_name: Option<String> = row.get("name")?;
                 if let Some(scores) = album_min_scores {
                     let Some(ref alb) = album_name else {
                         continue;

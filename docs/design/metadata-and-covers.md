@@ -32,10 +32,23 @@ and landscape albums. The components contribute equally to a score from `0.0` to
 - Zero-score photos can still pass screening and sort behind scored photos.
 - Each uploaded photo keeps its score in `photos.photo_score`. Favorites use the same value with `favorite_min_score`.
 
+### Photos grid crops
+
+Screening saves the highest-confidence face after deduplication, even for photos
+rejected by the solo filter. The `photos` columns `face_x`, `face_y`, `face_w` and
+`face_h` store the left edge, top edge, width and height as fractions of the full
+frame. Requeueing a photo clears all four values.
+
+The [Photos grid](desktop-studio-ui.md#photos) centers each square crop on that
+face and shifts the crop inside the image at the edges. Without a stored box,
+the tile shows the center of the image. Studio reads the box without running
+YuNet. Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
+
 **Where it lives.**
 
 - [`photo_scorer.rs`](../../crates/w2g-media/src/photo_scorer.rs) — computes `photo_score`.
 - [`face_filter.rs`](../../crates/w2g-media/src/face_filter.rs) — enforces the resolution and monochrome gates and calls `compute_photo_score`.
+- [`media_tile.rs`](../../crates/weibo2gphotos/src/desktop/ui/media_tile.rs) — crops grid previews and fits the full frame in Photo Loupe.
 - [`metadata.rs`](../../crates/w2g-db/src/metadata.rs) — ranks album favorites by `photo_score`.
 
 ## The cover list

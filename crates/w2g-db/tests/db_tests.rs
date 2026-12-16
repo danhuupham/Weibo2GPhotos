@@ -3160,6 +3160,47 @@ fn requeue_photos_by_status_updates_counters_posts_and_scopes() {
 }
 
 #[test]
+fn face_box_tracks_screening_and_clears_on_requeue() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    let pool = ReadOnlyPool::new(&path);
+    let write = |photo| {
+        db.photos
+            .record_batch_sync("u1", 1, &["p1"], &[photo], None, &[PostRecord::new("p1")])
+    };
+    let read = || {
+        pool.query_photos(&PhotoFilterParams::default())
+            .unwrap()
+            .items[0]
+            .face_box_norm
+    };
+    let mut group = PhotoRecord::new("pid", "p1", PhotoStatus::MultiFace);
+    group.face_count = Some(2);
+    group.face_confidence = Some(0.95);
+    group.face_box_norm = Some((0.6, 0.1, 0.2, 0.35));
+    write(group.clone()).unwrap();
+    assert_eq!(read(), group.face_box_norm);
+    write(PhotoRecord::new("pid", "p1", PhotoStatus::MultiFace)).unwrap();
+    assert_eq!(read(), group.face_box_norm);
+
+    let mut no_face = PhotoRecord::new("pid", "p1", PhotoStatus::NoFace);
+    no_face.face_count = Some(0);
+    write(no_face).unwrap();
+    assert_eq!(read(), None);
+    let mut invalid = group.clone();
+    invalid.face_box_norm = Some((0.6, f64::NAN, 0.2, 0.35));
+    write(invalid).unwrap();
+    assert_eq!(read(), None);
+    write(group.clone()).unwrap();
+    assert_eq!(read(), group.face_box_norm);
+    db.photos
+        .requeue_photos_by_status(PhotoStatus::MultiFace, None, None, false)
+        .unwrap();
+    assert_eq!(read(), None);
+}
+
+#[test]
 fn requeue_duplicate_skips_displaced_uploaded_rows() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("state.sqlite3");

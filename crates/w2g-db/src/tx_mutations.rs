@@ -211,6 +211,7 @@ pub(crate) fn ensure_photos(
             height: None,
             face_count: None,
             face_confidence: None,
+            face_box_norm: None,
             photo_score: 0.0,
             live_video_url: photo.live_video_url.clone(),
             live_embedded: false,
@@ -322,6 +323,7 @@ fn new_stored_photo_from_record(
         height: photo.height,
         face_count: photo.face_count,
         face_confidence: photo.face_confidence,
+        face_box_norm: photo.face_box_norm,
         photo_score: photo.photo_score,
         live_video_url: photo.live_video_url.clone(),
         live_embedded: photo.live_embedded,
@@ -425,6 +427,11 @@ fn merge_photo_record(
         height: photo.height.or(old.height),
         face_count: photo.face_count.or(old.face_count),
         face_confidence: photo.face_confidence.or(old.face_confidence),
+        face_box_norm: if photo.face_count.is_some() || photo.screen_version.is_some() {
+            photo.face_box_norm
+        } else {
+            photo.face_box_norm.or(old.face_box_norm)
+        },
         photo_score: if photo.photo_score > 0.0 {
             photo.photo_score
         } else {

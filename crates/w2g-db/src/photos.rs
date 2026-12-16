@@ -304,6 +304,7 @@ impl PhotosStore {
                 height: None,
                 face_count: None,
                 face_confidence: None,
+                face_box_norm: None,
                 photo_score: 0.0,
                 live_video_url: params.live_video_url.map(ToOwned::to_owned),
                 live_embedded: false,
@@ -1202,6 +1203,7 @@ fn requeue_photo_chunk(
         photo.processed_at = None;
         photo.face_count = None;
         photo.face_confidence = None;
+        photo.face_box_norm = None;
         photo.photo_score = 0.0;
         photo.screen_version = None;
         photo.updated_at.clone_from(&now);
