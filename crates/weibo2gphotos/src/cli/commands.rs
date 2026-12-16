@@ -16,8 +16,9 @@ use crate::app_ops::{
     sync_search_trash_after_album_remove, sync_search_trash_after_album_rename,
     warn_config_sync_failed,
 };
+use crate::cli::OutputFormat;
 pub(crate) use crate::cli::covers::{SetCoversParams, cmd_set_covers, cmd_set_sort_order};
-use crate::cli::dispatch::{CliIo, write_pretty_json};
+use crate::cli::dispatch::CliIo;
 use crate::cli::weibo::{
     FindUidCliOptions, WeiboFollowCliOptions, has_empty_find_uid_input, render_find_uid_init_error,
     render_weibo_follow_init_error, run_find_uid_cli, run_weibo_follow_cli,
@@ -184,7 +185,7 @@ pub(crate) fn cmd_find_uid(
         .post_limit
         .clamp(1, w2g_weibo::find_uid::MAX_POST_SEARCH_LIMIT);
     if has_empty_find_uid_input(&opts) {
-        return write_empty_find_uid_input(opts.as_json, io.out, io.err);
+        return write_empty_find_uid_input(opts.format, io.out, io.err);
     }
 
     let album_map = load_uid_to_album_best_effort(db_path);
@@ -230,20 +231,20 @@ pub(crate) fn cmd_sino_vietnamese(
     text: &str,
     reverse: bool,
     han_mode: HanMode,
-    as_json: bool,
+    format: Option<OutputFormat>,
     out: &mut dyn Write,
 ) -> Result<i32, AppError> {
     if reverse {
         let res = sino_vietnamese_to_han(text, han_mode)?;
-        if as_json {
-            write_pretty_json(out, &res)?;
+        if let Some(format) = format {
+            format.write(out, &res)?;
         } else {
             writeln!(out, "{}", format_reverse_result(&res))?;
         }
     } else {
         let res = han_to_sino_vietnamese(text)?;
-        if as_json {
-            write_pretty_json(out, &res)?;
+        if let Some(format) = format {
+            format.write(out, &res)?;
         } else {
             writeln!(out, "{}", format_han_result(&res))?;
         }
@@ -254,7 +255,7 @@ pub(crate) fn cmd_sino_vietnamese(
 /// List configured albums in `state.sqlite3` (`album list`).
 pub(crate) fn cmd_album_list(
     db_path: &Path,
-    as_json: bool,
+    format: Option<OutputFormat>,
     filter: Option<&str>,
     limit: Option<usize>,
     out: &mut dyn Write,
@@ -279,7 +280,7 @@ pub(crate) fn cmd_album_list(
     if let Some(n) = limit {
         albums.truncate(n);
     }
-    if as_json {
+    if let Some(format) = format {
         let payload = AlbumListJson {
             ok: true,
             db_path: db_path.display().to_string(),
@@ -287,7 +288,7 @@ pub(crate) fn cmd_album_list(
             count: albums.len(),
             albums: &albums,
         };
-        write_pretty_json(out, &payload)?;
+        format.write(out, &payload)?;
     } else if total == 0 {
         if filter.is_some() {
             writeln!(out, "No albums match the filter.")?;
@@ -326,7 +327,6 @@ pub(crate) struct AlbumSetParams<'a> {
     pub(crate) name: &'a str,
     pub(crate) han: Option<&'a str>,
     pub(crate) uids: &'a [String],
-    pub(crate) as_json: bool,
     /// `GP_AUTH_DATA` used to reconcile remote album titles after the DB save.
     pub(crate) gp_auth_data: Option<&'a str>,
 }
@@ -336,13 +336,12 @@ pub(crate) struct AlbumSetParams<'a> {
 fn acquire_album_run_lock(
     db_path: &Path,
     app_home: &Path,
-    as_json: bool,
     io: &mut CliIo<'_>,
 ) -> Option<ProcessLock> {
     match acquire_run_lock_for_db(db_path, app_home) {
         Ok(lock) => Some(lock),
         Err(err) => {
-            io.emit_lock_error(as_json, &err.to_string());
+            io.emit_failure(&err.to_string());
             None
         }
     }
@@ -361,11 +360,10 @@ pub(crate) fn cmd_album_set(
         name,
         han,
         uids,
-        as_json,
         gp_auth_data,
     } = params;
     let _config_lock = acquire_config_lock(config_path)?;
-    let Some(_run_lock) = acquire_album_run_lock(db_path, app_home, as_json, io) else {
+    let Some(_run_lock) = acquire_album_run_lock(db_path, app_home, io) else {
         return Ok(2);
     };
     preload_config_for_album_write(config_path)?;
@@ -388,7 +386,7 @@ pub(crate) fn cmd_album_set(
             remote_rename.failed.len()
         );
     }
-    if as_json {
+    if let Some(format) = io.format {
         let count = db.albums.list_configured_albums()?.len();
         let payload = AlbumSetJson {
             ok: true,
@@ -397,7 +395,7 @@ pub(crate) fn cmd_album_set(
             count,
             remote_rename,
         };
-        write_pretty_json(io.out, &payload)?;
+        format.write(io.out, &payload)?;
     } else {
         writeln!(
             io.out,
@@ -416,11 +414,10 @@ pub(crate) fn cmd_album_remove(
     config_path: &Path,
     db_path: &Path,
     name: &str,
-    as_json: bool,
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
     let _config_lock = acquire_config_lock(config_path)?;
-    let Some(_run_lock) = acquire_album_run_lock(db_path, app_home, as_json, io) else {
+    let Some(_run_lock) = acquire_album_run_lock(db_path, app_home, io) else {
         return Ok(2);
     };
     preload_config_for_album_write(config_path)?;
@@ -433,7 +430,7 @@ pub(crate) fn cmd_album_remove(
             "Warning: state.sqlite3 was updated but [search_trash] in config.toml needs a manual sync: {err}"
         );
     }
-    if as_json {
+    if let Some(format) = io.format {
         let count = db.albums.list_configured_albums()?.len();
         let payload = AlbumRemoveJson {
             ok: removed,
@@ -442,7 +439,7 @@ pub(crate) fn cmd_album_remove(
             db_path: db_path.display().to_string(),
             count,
         };
-        io.write_json(&payload)?;
+        format.write(io.out, &payload)?;
     } else if removed {
         writeln!(io.out, "Removed album '{name}' from {}.", db_path.display())?;
     } else {

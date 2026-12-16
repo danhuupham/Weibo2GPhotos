@@ -59,8 +59,8 @@ Find each section's keys and defaults in [`config.example.toml`](../../config.ex
 - `load_settings_with_albums` resolves `Settings.albums` and `Settings.album_configs` from configured `state.sqlite3` entries (`AlbumsStore::list_configured_albums`) plus CLI `--album` and `--uids` selections (the no-database path passes `&[]`).
 - `Settings::settings_for_album(album)` overlays declared overrides onto run-wide settings (`Cow<Settings>`), borrowing unchanged settings when an album has no overrides.
 - `--album` and `--uids` select targets at runtime without mutating `state.sqlite3` profiles; `--uids` targets `--album` (default `Weibo Photos`) and inherits overrides only when that name matches a configured album.
-- `weibo2gphotos album list [--filter <TEXT>] [--limit <N>] [--json]` shows albums whose name, Han name, or UID contains `TEXT` (case-insensitive); `--limit` bounds output while JSON reports the full matched `total` alongside the shown `count`.
-- `weibo2gphotos album set --name <NAME> [--han <HAN>] --uids <UIDS> [--rename-from <OLD>] [--json]` and `weibo2gphotos album remove --name <NAME> [--json]` provide atomic CRUD on `state.sqlite3` alongside Desktop Studio (`Albums` -> `Edit Album`).
+- `weibo2gphotos album list [--filter <TEXT>] [--limit <N>] [--json | --toon]` shows albums whose name, Han name, or UID contains `TEXT` (case-insensitive); `--limit` bounds output while both structured formats report the full matched `total` alongside the shown `count`.
+- `weibo2gphotos album set --name <NAME> [--han <HAN>] --uids <UIDS> [--rename-from <OLD>] [--json | --toon]` and `weibo2gphotos album remove --name <NAME> [--json | --toon]` provide atomic CRUD on `state.sqlite3` alongside Desktop Studio (`Albums` -> `Edit Album`).
 - `album set --rename-from <OLD>` performs an O(1) rename in `state.sqlite3` (updating the single `albums` row without touching photo rows) and syncs `[search_trash]` album references in `config.toml` via `sync_search_trash_album_rename`; `album remove` syncs `[search_trash]` via `sync_search_trash_album_remove`.
 
 ### Album identity

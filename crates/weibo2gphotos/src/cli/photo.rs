@@ -18,7 +18,6 @@ use w2g_sync::maint::photo_actions::{
     PhotoTargetSpec, apply_photo_action_pass,
 };
 
-use crate::cli::dispatch::write_pretty_json;
 use crate::cli::{
     PhotoListArgs, PhotoRequeueArgs, PhotoSetCoverArgs, PhotoShowArgs, PhotoTargetArgs,
 };
@@ -174,8 +173,8 @@ pub(crate) fn cmd_photo_list(
         None => db.query_photos(&filter)?,
     };
 
-    if args.json {
-        write_pretty_json(
+    if let Some(format) = args.output.format() {
+        format.write(
             out,
             &PhotoListJson {
                 ok: true,
@@ -254,8 +253,8 @@ pub(crate) fn cmd_photo_show(
     };
     let weibo_url = format_weibo_url(&detail);
 
-    if args.json {
-        write_pretty_json(
+    if let Some(format) = args.output.format() {
+        format.write(
             out,
             &PhotoShowJson {
                 ok: true,
@@ -319,8 +318,8 @@ pub(crate) fn cmd_photo_set_cover(
             .pick_cover_blocking(&uid, pid)?
             .0
     };
-    if args.json {
-        write_pretty_json(
+    if let Some(format) = args.output.format() {
+        format.write(
             out,
             &PhotoSetCoverJson {
                 ok: true,
@@ -421,8 +420,8 @@ pub(crate) fn cmd_photo_action_with_reader(
         stop_event,
     )?;
 
-    if args.json {
-        write_pretty_json(
+    if let Some(format) = args.output.format() {
+        format.write(
             out,
             &PhotoActionJson {
                 ok: !summary.has_failures(),
@@ -460,8 +459,8 @@ pub(crate) fn cmd_photo_requeue(
         args.uid.as_deref(),
         args.dry_run,
     )?;
-    if args.json {
-        write_pretty_json(
+    if let Some(format) = args.output.format() {
+        format.write(
             out,
             &PhotoRequeueJson {
                 ok: true,
@@ -506,7 +505,10 @@ mod tests {
             uid: None,
             stdin: false,
             dry_run: true,
-            json: true,
+            output: crate::cli::OutputArgs {
+                json: true,
+                toon: false,
+            },
         }
     }
 

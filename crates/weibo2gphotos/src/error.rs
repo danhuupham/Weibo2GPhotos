@@ -29,6 +29,8 @@ pub enum AppError {
     Media(#[from] w2g_weibo::cdn::MediaFetchError),
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("TOON error: {0}")]
+    Toon(#[from] toon_format::ToonError),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }

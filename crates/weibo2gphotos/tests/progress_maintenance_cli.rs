@@ -12,7 +12,7 @@ use w2g_db::{ReadOnlyDb, ResetMode, SyncDatabase};
 use weibo2gphotos::cli::maintenance::{
     cmd_check_db, cmd_reset_account, cmd_stats, cmd_status, cmd_vacuum,
 };
-use weibo2gphotos::cli::{Cli, run_with_args, run_with_args_io};
+use weibo2gphotos::cli::{Cli, OutputFormat, run_with_args, run_with_args_io};
 use weibo2gphotos::platform::lock::acquire_config_lock;
 
 static LOG_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -122,13 +122,16 @@ fn maintenance_db_commands() {
 
     let mut out = Vec::new();
     let mut err = Vec::new();
-    assert_eq!(cmd_stats(&db.db_path, true, &mut out).unwrap(), 0);
+    assert_eq!(
+        cmd_stats(&db.db_path, Some(OutputFormat::Json), &mut out).unwrap(),
+        0
+    );
     let stats_json: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(stats_json["uploaded_photos"], 2);
 
     out.clear();
     assert_eq!(
-        cmd_status(&db.db_path, dir.path(), true, &mut out).unwrap(),
+        cmd_status(&db.db_path, dir.path(), Some(OutputFormat::Json), &mut out).unwrap(),
         0
     );
     let overview_json: Value = serde_json::from_slice(&out).unwrap();
@@ -138,7 +141,7 @@ fn maintenance_db_commands() {
     out.clear();
     err.clear();
     assert_eq!(
-        cmd_check_db(&db.db_path, true, &mut out, &mut err).unwrap(),
+        cmd_check_db(&db.db_path, Some(OutputFormat::Json), &mut out, &mut err).unwrap(),
         0
     );
     let check_json: Value = serde_json::from_slice(&out).unwrap();
@@ -147,7 +150,10 @@ fn maintenance_db_commands() {
     assert_eq!(check_json["issues"].as_array().unwrap().len(), 0);
 
     out.clear();
-    assert_eq!(cmd_vacuum(&db.db_path, true, &mut out).unwrap(), 0);
+    assert_eq!(
+        cmd_vacuum(&db.db_path, Some(OutputFormat::Json), &mut out).unwrap(),
+        0
+    );
     let vacuum_json: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(vacuum_json["ok"], true);
 
@@ -159,7 +165,7 @@ fn maintenance_db_commands() {
             &["100".to_owned()],
             ResetMode::Discovery,
             true,
-            true,
+            Some(OutputFormat::Json),
             &mut out,
         )
         .unwrap(),
@@ -179,7 +185,7 @@ fn maintenance_db_commands() {
             &["100,200".to_owned()],
             ResetMode::Discovery,
             true,
-            true,
+            Some(OutputFormat::Json),
             &mut out,
         )
         .unwrap(),
@@ -198,7 +204,7 @@ fn maintenance_db_commands() {
             &["100".to_owned()],
             ResetMode::Wipe,
             false,
-            false,
+            None,
             &mut out,
         )
         .unwrap(),
@@ -249,7 +255,7 @@ fn reset_account_validates_all_uids_before_mutating() {
         &["100".to_owned(), "999".to_owned()],
         ResetMode::Wipe,
         false,
-        true,
+        Some(OutputFormat::Json),
         &mut out,
     )
     .unwrap_err();
@@ -280,7 +286,7 @@ fn reset_account_dry_run_never_opens_db_read_write() {
             &["100".to_owned(), "200".to_owned()],
             ResetMode::Wipe,
             true,
-            true,
+            Some(OutputFormat::Json),
             &mut out,
         )
         .unwrap(),
@@ -585,6 +591,16 @@ const CLI_PARSE_SAMPLES: &[&[&str]] = &[
     ],
     &["weibo2gphotos", "stop", "--force", "--json"],
     &["weibo2gphotos", "status", "--json"],
+    &["weibo2gphotos", "auth", "status", "--json"],
+    &[
+        "weibo2gphotos",
+        "photo",
+        "trash",
+        "--pid",
+        "pid1",
+        "--dry-run",
+        "--json",
+    ],
     &["weibo2gphotos", "stats", "--json"],
     &["weibo2gphotos", "check-db", "--json"],
     &["weibo2gphotos", "vacuum", "--json"],
@@ -703,7 +719,16 @@ const CLI_PARSE_SAMPLES: &[&[&str]] = &[
 fn assert_cli_subcommand_parsing() {
     for argv in CLI_PARSE_SAMPLES {
         let _ = Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {argv:?}: {e}"));
+        if let Some(args) = argv.strip_suffix(&["--json"]) {
+            let toon_args = args.iter().copied().chain(["--toon"]);
+            assert!(Cli::try_parse_from(toon_args.clone()).is_ok(), "{args:?}");
+            assert!(
+                Cli::try_parse_from(toon_args.chain(["--json"]))
+                    .is_err_and(|e| e.kind() == clap::error::ErrorKind::ArgumentConflict)
+            );
+        }
     }
+    assert!(Cli::try_parse_from(["weibo2gphotos", "app", "--toon"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "sync-metadata"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "sort-albums"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "dashboard"]).is_err());
@@ -1718,6 +1743,50 @@ fn seed_photo_cli_workspace() -> (TempDir, std::path::PathBuf, std::path::PathBu
         .unwrap();
     drop(db);
     (dir, cfg_path, db_path)
+}
+
+#[test]
+fn toon_reports_match_json_and_keep_exit_codes() {
+    use weibo2gphotos::platform::lock::ProcessLock;
+
+    let _log_guard = w2g_core::lock_mutex(&LOG_TEST_LOCK);
+    let (dir, _, _) = seed_photo_cli_workspace();
+    let home = dir.path().to_str().unwrap();
+    let mut lock = ProcessLock::new(dir.path().join(".weibo2gphotos.lock"));
+    lock.acquire().unwrap();
+    for (args, expected_code) in [
+        (vec!["photo", "list", "--post-id", "p1"], 0),
+        (vec!["album", "list", "--limit", "1"], 0),
+        (vec!["stats"], 0),
+        (vec!["status"], 0),
+        (vec!["auth", "status"], 0),
+        (vec!["photo", "show", "--pid", "pid_shared"], 1),
+        (vec!["find-uid"], 1),
+        (vec!["stop"], 1),
+        (vec!["sync", "--dry-run"], 2),
+    ] {
+        let argv = ["weibo2gphotos", "--home", home]
+            .into_iter()
+            .chain(args.iter().copied());
+        let (json_code, json, stderr) = run_json_cli(argv.clone().chain(["--json"]));
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_with_args_io(argv.chain(["--toon"]), &mut out, &mut err);
+        assert_eq!(code, expected_code, "{args:?}");
+        assert_eq!(code, json_code);
+        assert_eq!(String::from_utf8(err).unwrap(), stderr, "{args:?}");
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.ends_with('\n'));
+        let decoded: Value = toon_format::decode_strict(&text).unwrap();
+        if args.starts_with(&["photo", "list"]) {
+            assert!(text.contains("items[2]{uid,pid,post_id,"));
+            assert_eq!(decoded["items"][0]["uid"], "200");
+            // TOON writes whole-valued floats as integers.
+            assert_eq!(text.trim_end(), toon_format::encode_default(&json).unwrap());
+        } else {
+            assert_eq!(decoded, json, "{args:?}");
+        }
+    }
 }
 
 #[test]

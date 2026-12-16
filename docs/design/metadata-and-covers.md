@@ -113,7 +113,7 @@ and landscape albums. The components contribute equally to a score from `0.0` to
 - The owner inspects candidate thumbnails in `Albums` -> `Cover Sheet` and clicks the chosen cover.
 - In the `Photo Loupe` of `Photos`, **Set as cover** accepts any uploaded photo, including photos outside the shortlist. The worker resolves `(uid, pid)` in `state.sqlite3`, routes the pick by [Weibo calendar year](uploading-and-albums.md#year-sharded-overflow-albums) and writes it through `PickerState::pick_cover_blocking`.
 - A successful loupe pick is one explicit photo action, so it also starts a `SetCovers` job scoped to the picked title and applies that album's cover to Google Photos immediately. A `Cover Sheet` pick only updates the database and waits for **Apply Covers**.
-- `weibo2gphotos photo set-cover --pid <PID> [--uid <UID>] [--dry-run] [--json]` is the CLI form of the same pick: it resolves the photo in `state.sqlite3` (the UID is required only when the PID exists under several accounts), prints the album title and media key, and writes the pick; `--dry-run` only resolves. Apply it with `set-covers --album <TITLE>`.
+- `weibo2gphotos photo set-cover --pid <PID> [--uid <UID>] [--dry-run] [--json | --toon]` is the CLI form of the same pick: it resolves the photo in `state.sqlite3` (the UID is required only when the PID exists under several accounts), prints the album title and media key, and writes the pick; `--dry-run` only resolves. Apply it with `set-covers --album <TITLE>`.
 - A pick returns the resolved title and updated roster without re-ranking the source album. Studio keeps cells for unchanged targets and requests the next album directly, without refreshing library-wide statistics on each pick.
 
 **Consequences.**

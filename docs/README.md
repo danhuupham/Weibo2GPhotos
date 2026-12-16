@@ -66,7 +66,7 @@ Antigravity, Codex and OpenCode discover these workflows in [`.agents/skills/`](
 | Skill | Use it to |
 | :--- | :--- |
 | [auth-and-verify](../.agents/skills/auth-and-verify/SKILL.md) | Configure `GP_AUTH_DATA` and `WEIBO_COOKIE` (optional for Visitor access; required for personal sessions) in the OS keyring, and verify access. |
-| [sync-ops](../.agents/skills/sync-ops/SKILL.md) | Run `sync --background`, scope a sync, inspect `status --json` and logs, or stop a run through Studio. |
+| [sync-ops](../.agents/skills/sync-ops/SKILL.md) | Run `sync --background`, scope a sync, inspect `status --toon` and logs, or stop a run through Studio. |
 | [library-ops](../.agents/skills/library-ops/SKILL.md) | Verify names, choose UIDs, curate covers, maintain the database and manage trash or restores. |
 | [dev](../.agents/skills/dev/SKILL.md) | Run checks and hooks or change the CLI, settings, database queries, `egui` Studio or RPCs. |
 | [w2g-impact-review](../.agents/skills/w2g-impact-review/SKILL.md) | Trace a proposed change through callers, mocks, tests and documentation. |

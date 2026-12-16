@@ -1,6 +1,6 @@
 //! CLI handlers for `weibo2gphotos auth` (OS keyring status, stdin set, and clear).
 
-use std::io::{self, BufRead, Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use w2g_core::credentials::{
 use w2g_gphotos::auth::normalize_gp_auth_data;
 use w2g_weibo::session::normalize_weibo_cookie;
 
-use crate::cli::{AuthClearTargetArg, AuthTargetArg};
+use crate::cli::{AuthClearTargetArg, AuthTargetArg, OutputFormat};
 use crate::desktop::auth_probe::AuthProbe;
 use crate::desktop::types::ConnectionStatus;
 use crate::error::AppError;
@@ -57,21 +57,16 @@ struct AuthClearJson<'a> {
     message: &'a str,
 }
 
-fn write_pretty_json<T: Serialize>(out: &mut dyn Write, payload: &T) -> io::Result<()> {
-    let text = serde_json::to_string_pretty(payload).map_err(io::Error::other)?;
-    writeln!(out, "{text}")
-}
-
 /// Inspect local credential readiness in the OS keyring.
 pub(crate) fn cmd_auth_status(
     app_home: &Path,
     store: Arc<dyn CredentialStore>,
-    as_json: bool,
+    format: Option<OutputFormat>,
     out: &mut dyn Write,
 ) -> Result<i32, AppError> {
     let probe = AuthProbe::with_credential_store(app_home.to_path_buf(), store);
     let auth = probe.check_cached();
-    if as_json {
+    if let Some(format) = format {
         let payload = AuthStatusJson {
             ok: true,
             backend: &auth.keyring_backend,
@@ -90,7 +85,7 @@ pub(crate) fn cmd_auth_status(
                 detail: &auth.gp_auth_detail,
             },
         };
-        write_pretty_json(out, &payload)?;
+        format.write(out, &payload)?;
     } else {
         let weibo_state = auth.weibo_status.label();
         let gp_state = auth.gp_auth_status.label();
@@ -116,7 +111,7 @@ pub(crate) fn cmd_auth_set_with_reader(
     store: &dyn CredentialStore,
     target: AuthTargetArg,
     reader: &mut dyn BufRead,
-    as_json: bool,
+    format: Option<OutputFormat>,
     out: &mut dyn Write,
 ) -> Result<i32, AppError> {
     let mut raw = String::new();
@@ -160,8 +155,8 @@ pub(crate) fn cmd_auth_set_with_reader(
             } else {
                 format!("Saved {account} to {}.", store.backend_label())
             };
-            if as_json {
-                write_pretty_json(
+            if let Some(format) = format {
+                format.write(
                     out,
                     &AuthSetJson {
                         ok: true,
@@ -197,8 +192,8 @@ pub(crate) fn cmd_auth_set_with_reader(
             } else {
                 format!("Saved Weibo cookie ({kept}) to {}.", store.backend_label())
             };
-            if as_json {
-                write_pretty_json(
+            if let Some(format) = format {
+                format.write(
                     out,
                     &AuthSetJson {
                         ok: true,
@@ -222,7 +217,7 @@ pub(crate) fn cmd_auth_set_with_reader(
 pub(crate) fn cmd_auth_clear(
     store: &dyn CredentialStore,
     target: AuthClearTargetArg,
-    as_json: bool,
+    format: Option<OutputFormat>,
     out: &mut dyn Write,
 ) -> Result<i32, AppError> {
     let keys: &[CredentialKey] = match target {
@@ -240,8 +235,8 @@ pub(crate) fn cmd_auth_clear(
         cleared.join(", "),
         store.backend_label()
     );
-    if as_json {
-        write_pretty_json(
+    if let Some(format) = format {
+        format.write(
             out,
             &AuthClearJson {
                 ok: true,
@@ -295,7 +290,7 @@ mod tests {
             store.as_ref(),
             AuthTargetArg::WeiboCookie,
             &mut reader,
-            true,
+            Some(OutputFormat::Json),
             &mut out,
         )
         .unwrap();
@@ -323,7 +318,7 @@ mod tests {
             store.as_ref(),
             AuthTargetArg::GpAuth,
             &mut gp_reader,
-            true,
+            Some(OutputFormat::Json),
             &mut gp_out,
         )
         .unwrap();
@@ -335,8 +330,13 @@ mod tests {
 
         // Inspect status JSON.
         let mut status_out = Vec::new();
-        let status_code =
-            cmd_auth_status(dir.path(), Arc::clone(&store), true, &mut status_out).unwrap();
+        let status_code = cmd_auth_status(
+            dir.path(),
+            Arc::clone(&store),
+            Some(OutputFormat::Json),
+            &mut status_out,
+        )
+        .unwrap();
         assert_eq!(status_code, 0);
         let status_txt = String::from_utf8(status_out).unwrap();
         assert!(!status_txt.contains("_2A25SecretSub"));
@@ -350,7 +350,7 @@ mod tests {
         let clear_code = cmd_auth_clear(
             store.as_ref(),
             AuthClearTargetArg::All,
-            true,
+            Some(OutputFormat::Json),
             &mut clear_out,
         )
         .unwrap();
@@ -379,12 +379,18 @@ mod tests {
             .set(CredentialKey::GpAuthData, "Token=partial")
             .unwrap();
         let mut out = Vec::new();
-        cmd_auth_status(dir.path(), Arc::clone(&store), true, &mut out).unwrap();
+        cmd_auth_status(
+            dir.path(),
+            Arc::clone(&store),
+            Some(OutputFormat::Json),
+            &mut out,
+        )
+        .unwrap();
         let status: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(status["weibo"]["status"], "configured");
         assert_eq!(status["google_photos"]["status"], "invalid");
         out.clear();
-        cmd_auth_status(dir.path(), store, false, &mut out).unwrap();
+        cmd_auth_status(dir.path(), store, None, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("Configured [Keyring]"));
         assert!(text.contains("Invalid [Keyring]"));
@@ -401,7 +407,7 @@ mod tests {
             &store,
             AuthTargetArg::WeiboCookie,
             &mut empty,
-            true,
+            Some(OutputFormat::Json),
             &mut out,
         )
         .unwrap_err();
@@ -412,7 +418,7 @@ mod tests {
             &store,
             AuthTargetArg::WeiboCookie,
             &mut bad_wb,
-            true,
+            Some(OutputFormat::Json),
             &mut out,
         )
         .unwrap_err();
@@ -424,7 +430,7 @@ mod tests {
             &store,
             AuthTargetArg::GpAuth,
             &mut huge_reader,
-            true,
+            Some(OutputFormat::Json),
             &mut out,
         )
         .unwrap_err();

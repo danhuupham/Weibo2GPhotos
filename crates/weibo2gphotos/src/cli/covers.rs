@@ -74,7 +74,6 @@ pub(crate) struct SetCoversParams<'a> {
     pub(crate) album_filters: &'a [String],
     pub(crate) dry_run: bool,
     pub(crate) force: bool,
-    pub(crate) as_json: bool,
     pub(crate) stop_event: Option<&'a StopEvent>,
 }
 
@@ -89,7 +88,6 @@ pub(crate) fn cmd_set_covers(
         album_filters,
         dry_run,
         force,
-        as_json,
         stop_event,
     } = params;
     let summary = set_covers_with_stop_and_progress(
@@ -101,7 +99,7 @@ pub(crate) fn cmd_set_covers(
         force,
         None,
     )?;
-    if as_json {
+    if let Some(format) = io.format {
         let payload = SetCoversJson {
             ok: !summary.has_failures(),
             dry_run,
@@ -124,7 +122,7 @@ pub(crate) fn cmd_set_covers(
             unresolved: &summary.unresolved,
             failed: &summary.failed,
         };
-        io.write_json(&payload)?;
+        format.write(io.out, &payload)?;
         return Ok(i32::from(summary.has_failures()));
     }
     if summary.no_matching_albums {
@@ -200,13 +198,12 @@ pub(crate) fn cmd_set_sort_order(
     db_path: &Path,
     album_filters: &[String],
     dry_run: bool,
-    as_json: bool,
     io: &mut CliIo<'_>,
     stop_event: Option<&StopEvent>,
 ) -> Result<i32, AppError> {
     let summary =
         set_sort_order_with_stop(gp_auth_data, db_path, album_filters, dry_run, stop_event)?;
-    if as_json {
+    if let Some(format) = io.format {
         let targets = summary
             .targets
             .iter()
@@ -223,7 +220,7 @@ pub(crate) fn cmd_set_sort_order(
             missing_album_ids: &summary.missing_album_ids,
             failed: &summary.failed,
         };
-        io.write_json(&payload)?;
+        format.write(io.out, &payload)?;
         return Ok(i32::from(summary.has_failures()));
     }
     for name in &summary.missing_album_ids {

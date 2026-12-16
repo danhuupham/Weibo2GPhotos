@@ -15,7 +15,6 @@ use w2g_sync::maint::album_split::{
 };
 use w2g_sync::maint::prune_shells::{PruneShellsSummary, prune_album_shells};
 
-use crate::cli::dispatch::write_pretty_json;
 use crate::cli::{AlbumPruneShellsArgs, AlbumRemoveItemsArgs, AlbumShardsArgs, AlbumSplitArgs};
 use crate::error::AppError;
 
@@ -103,8 +102,8 @@ pub(crate) fn cmd_album_shards(
         Vec::new()
     };
 
-    if args.json {
-        write_pretty_json(
+    if let Some(format) = args.output.format() {
+        format.write(
             out,
             &AlbumShardsJson {
                 ok: true,
@@ -172,8 +171,8 @@ pub(crate) fn cmd_album_split(
         args.dry_run,
         stop_event,
     )?;
-    if args.json {
-        write_pretty_json(
+    if let Some(format) = args.output.format() {
+        format.write(
             out,
             &AlbumSplitJson {
                 ok: !sum.has_failures(),
@@ -295,8 +294,8 @@ pub(crate) fn cmd_album_remove_items(
         remove_items_from_album_by_dedup_keys(&client, &album_id, &dedup_keys, dry_run, stop_event)
             .map_err(|err| AppError::Maint(w2g_sync::maint::error::MaintError::from(err)))?;
     let complete = report.missing.is_empty();
-    if args.json {
-        write_pretty_json(
+    if let Some(format) = args.output.format() {
+        format.write(
             out,
             &AlbumRemoveItemsJson {
                 ok: complete,
@@ -347,8 +346,8 @@ pub(crate) fn cmd_album_prune_shells(
     out: &mut dyn Write,
 ) -> Result<i32, AppError> {
     let sum = prune_album_shells(gp_auth_data, db_path, &args.album, args.apply, stop_event)?;
-    if args.json {
-        write_pretty_json(
+    if let Some(format) = args.output.format() {
+        format.write(
             out,
             &AlbumPruneShellsJson {
                 ok: !sum.has_failures(),

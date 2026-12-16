@@ -86,8 +86,13 @@ $w2g = '.\target\release\weibo2gphotos.exe'
 & $w2g album list --filter "Album" --json
 & $w2g album shards --by-year `
     --min-uploaded 10000 --json
-& $w2g photo list --status uploaded --json
+& $w2g photo list --status uploaded --toon
 ```
+
+Choose `--toon` for AI agents. A list of matching photo records can share one
+header with the field names. Use `--json` with PowerShell's `ConvertFrom-Json`.
+Both formats put the report on stdout. Check `$LASTEXITCODE` even when you get
+a report. Argument errors such as passing both flags go to stderr.
 
 Photos, captions and album years use [Weibo time (UTC+8)](design/media-formats.md#exif-timestamps-and-the-display-time-zone).
 Studio shows app activity in your system time zone.

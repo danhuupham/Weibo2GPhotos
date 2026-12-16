@@ -8,6 +8,8 @@ description: >-
 
 # Authentication and verification
 
+Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use `--json` when a script or tool parses JSON (for example, `ConvertFrom-Json`). Choose one flag per command.
+
 Store credentials in the OS keyring (Windows Credential Manager) using Desktop
 Studio (**Settings** → **Connections**) or the `weibo2gphotos auth` CLI.
 Never put credentials in `config.toml` or repository files.
@@ -27,16 +29,16 @@ Never copy credentials into the repository or read/print secret values in shell 
 
 ```powershell
 # Inspect local credential status and source (never prints secrets)
-cargo run --release -p weibo2gphotos -- auth status --json
+cargo run --release -p weibo2gphotos -- auth status --toon
 
 # Save credentials from stdin (normalizes essential cookies / required fields)
-cargo run --release -p weibo2gphotos -- auth set gp-auth --json
-cargo run --release -p weibo2gphotos -- auth set weibo-cookie --json
+cargo run --release -p weibo2gphotos -- auth set gp-auth --toon
+cargo run --release -p weibo2gphotos -- auth set weibo-cookie --toon
 
 # Remove stored credentials from the OS keyring
-cargo run --release -p weibo2gphotos -- auth clear weibo-cookie --json
-cargo run --release -p weibo2gphotos -- auth clear gp-auth --json
-cargo run --release -p weibo2gphotos -- auth clear all --json
+cargo run --release -p weibo2gphotos -- auth clear weibo-cookie --toon
+cargo run --release -p weibo2gphotos -- auth clear gp-auth --toon
+cargo run --release -p weibo2gphotos -- auth clear all --toon
 ```
 
 ## `GP_AUTH_DATA` format
@@ -74,7 +76,7 @@ Never request or print cookie values in chat.
 
 ## Check local configuration
 
-Open **Settings** → **Connections** in Desktop Studio or run `weibo2gphotos auth status --json`. These [local checks](../../../crates/weibo2gphotos/src/desktop/auth_probe.rs) do not contact either service or confirm that credentials are still valid.
+Open **Settings** → **Connections** in Desktop Studio or run `weibo2gphotos auth status --toon`. These [local checks](../../../crates/weibo2gphotos/src/desktop/auth_probe.rs) do not contact either service or confirm that credentials are still valid.
 
 - **Google Photos** shows **Configured** for complete credentials, **Missing** for an empty value and **Invalid** for incomplete fields.
 - **Weibo** shows **Visitor** for public access, **Configured** for a personal cookie that passes local checks, **Invalid Cookie** for malformed input and **Expired** for a known expired login.
@@ -83,11 +85,11 @@ Open **Settings** → **Connections** in Desktop Studio or run `weibo2gphotos au
 
 ## Verify credentials
 
-1. Check local database and credential status. If Desktop Studio is running, `status --json` also includes its local connection checks.
+1. Check local database and credential status. If Desktop Studio is running, `status --toon` also includes its local connection checks.
 
 ```powershell
-cargo run --release -p weibo2gphotos -- auth status --json
-cargo run --release -p weibo2gphotos -- status --json
+cargo run --release -p weibo2gphotos -- auth status --toon
+cargo run --release -p weibo2gphotos -- status --toon
 ```
 
 2. Run the offline Rust tests with `cargo nt` or `cargo gate --fast`. These tests do not verify live credentials and stay isolated from the machine's live OS keyring.
@@ -99,11 +101,11 @@ cargo nt
 3. For a live Weibo lookup without uploading, replace `<uid>` with a known account ID. This uses the active Weibo session.
 
 ```powershell
-cargo run --release -p weibo2gphotos -- find-uid --uid "<uid>" --json
+cargo run --release -p weibo2gphotos -- find-uid --uid "<uid>" --toon
 ```
 
 4. Run a live sync only if you intend to modify Google Photos. The page limit applies to discovery per UID. The sync can still upload pending photos and [move older copies to Trash](../../../README.md#run).
 
 ```powershell
-cargo run --release -p weibo2gphotos -- sync --wall-pages 1
+cargo run --release -p weibo2gphotos -- sync --wall-pages 1 --toon
 ```
