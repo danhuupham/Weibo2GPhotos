@@ -168,7 +168,7 @@ fn render_album_form_card(
 
         if let Some(ref err) = state.draft_error {
             ui.add_space(4.0);
-            ui.label(RichText::new(err).color(pal.danger).size(11.5));
+            ui.label(RichText::new(err).color(pal.danger).small());
         }
 
         subtle_divider(ui, pal);
@@ -373,7 +373,7 @@ fn render_sino_lookup_card(
         });
 
         if let Some(ref err) = state.tools.sino_error {
-            ui.label(RichText::new(err).color(pal.danger).size(11.5));
+            ui.label(RichText::new(err).color(pal.danger).small());
         }
         if let Some(res) = state.tools.sino_result.clone() {
             ui.add_space(6.0);
@@ -391,7 +391,7 @@ fn render_sino_result_box(
     subtle_frame(pal).show(ui, |ui| match res {
         SinoLookupRespDto::Forward(fwd) => {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&fwd.text).strong().size(13.5).color(pal.ink));
+                ui.label(RichText::new(&fwd.text).strong().color(pal.ink));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(primary_button(pal, "Apply Name").small()).clicked() {
                         state.draft.name.clone_from(&fwd.text);
@@ -404,7 +404,7 @@ fn render_sino_result_box(
             if !fwd.unmatched.is_empty() {
                 ui.label(
                     RichText::new(format!("Unmatched: {}", fwd.unmatched.join(", ")))
-                        .size(11.0)
+                        .small()
                         .color(pal.warn),
                 );
             }
@@ -412,7 +412,7 @@ fn render_sino_result_box(
         SinoLookupRespDto::Reverse(rev) => {
             ui.label(
                 RichText::new("Click any Han character to append to Han Name:")
-                    .size(11.0)
+                    .small()
                     .color(pal.ink_3),
             );
             for tok in &rev.result {
@@ -432,7 +432,7 @@ fn render_sino_result_box(
             if !rev.unmatched.is_empty() {
                 ui.label(
                     RichText::new(format!("Unmatched: {}", rev.unmatched.join(", ")))
-                        .size(11.0)
+                        .small()
                         .color(pal.warn),
                 );
             }
@@ -502,7 +502,7 @@ fn render_uid_finder_card(
         });
 
         if let Some(ref err) = state.tools.uid_error {
-            ui.label(RichText::new(err).color(pal.danger).size(11.5));
+            ui.label(RichText::new(err).color(pal.danger).small());
         }
 
         if let Some(ref resp) = state.tools.uid_result {
@@ -510,7 +510,7 @@ fn render_uid_finder_card(
             for e in &resp.errors {
                 ui.label(
                     RichText::new(format!("{}: {}", e.target, e.error))
-                        .size(11.0)
+                        .small()
                         .color(pal.warn),
                 );
             }
@@ -552,14 +552,11 @@ fn render_uid_finder_card(
                                         if u.following { " · following" } else { "" }
                                     ))
                                     .monospace()
-                                    .size(11.0)
                                     .color(pal.ink_3),
                                 );
                                 if !u.verified_reason.is_empty() {
                                     ui.label(
-                                        RichText::new(&u.verified_reason)
-                                            .size(11.0)
-                                            .color(pal.ink_2),
+                                        RichText::new(&u.verified_reason).small().color(pal.ink_2),
                                     );
                                 }
                             });

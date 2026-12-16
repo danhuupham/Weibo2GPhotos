@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use egui::{FontData, FontDefinitions, FontFamily};
+use egui::{FontData, FontDefinitions, FontFamily, FontId};
 
 use crate::platform::assets::{DISPLAY_FONT_TTF, MONO_FONT_TTF, UI_FONT_TTF};
 
@@ -14,7 +14,20 @@ const MONO_FONT_KEY: &str = "ui_plex_mono";
 const CJK_FONT_KEY: &str = "win_cjk";
 const SYMBOL_FONT_KEY: &str = "win_segoe_symbol";
 
-pub(super) const SMALL_MONO: egui::FontId = egui::FontId::monospace(11.5);
+// Shared by egui widgets and manually painted labels.
+const CAPTION_SIZE: f32 = 12.0;
+pub(super) const CAPTION: FontId = FontId::proportional(CAPTION_SIZE);
+pub(super) const BODY: FontId = FontId::proportional(14.0);
+pub(super) const MONO: FontId = FontId::monospace(CAPTION_SIZE);
+pub(super) const ICON: FontId = FontId::proportional(18.0);
+
+pub(super) fn heading() -> FontId {
+    FontId::new(18.0, display_family())
+}
+
+pub(super) fn title() -> FontId {
+    FontId::new(24.0, display_family())
+}
 
 const CJK_CANDIDATES: &[&str] = &[
     "msyh.ttc",
@@ -177,7 +190,7 @@ mod tests {
         let (defs, _) = build_font_definitions_from_dir(Path::new(r"Z:\missing-fonts-dir"));
         ctx.set_fonts(defs);
         let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-            for font in [egui::FontId::proportional(11.5), SMALL_MONO] {
+            for font in [CAPTION, MONO] {
                 let line = ui
                     .painter()
                     .layout_no_wrap("1111".into(), font, egui::Color32::WHITE);

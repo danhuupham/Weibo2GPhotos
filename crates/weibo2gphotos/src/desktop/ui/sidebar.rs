@@ -2,13 +2,13 @@
 
 use std::fmt::Write as _;
 
-use egui::{Align2, FontId, Frame, Id, Margin, Panel, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Frame, Id, Margin, Panel, Rect, Sense, Stroke, Ui, pos2, vec2};
 
 use super::command_bar::CommandBarProps;
-use super::fonts::{SMALL_MONO, icons::regular as icon};
+use super::fonts::{self, icons::regular as icon};
 use super::formatters::{Tone, format_bytes, format_int};
 use super::state::{PendingNavAction, WorkspaceTab};
-use super::theme::{Palette, display_font, focus_ring, interactive_row_rect};
+use super::theme::{Palette, focus_ring, interactive_row_rect};
 use crate::desktop::shell::tray::render_window_rgba;
 use crate::desktop::types::ConnectionStatus;
 
@@ -79,14 +79,14 @@ fn render_brand(ui: &mut Ui, pal: &Palette, compact: bool) {
             center + vec2(28.0, -8.0),
             Align2::LEFT_CENTER,
             "Weibo2GPhotos",
-            display_font(16.0),
+            fonts::heading(),
             pal.ink,
         );
         painter.text(
             center + vec2(29.0, 12.0),
             Align2::LEFT_CENTER,
             "S T U D I O",
-            FontId::monospace(10.5),
+            fonts::CAPTION,
             pal.accent,
         );
     }
@@ -98,7 +98,7 @@ fn section_label(ui: &mut Ui, pal: &Palette, label: &str) {
         rect.left_center() + vec2(12.0, 0.0),
         Align2::LEFT_CENTER,
         label,
-        SMALL_MONO,
+        fonts::CAPTION,
         pal.ink_3,
     );
 }
@@ -157,7 +157,7 @@ fn navigation_item(
         rect.left_center() + vec2(22.0, 0.0),
         Align2::CENTER_CENTER,
         workspace_icon(tab),
-        FontId::proportional(21.0),
+        fonts::ICON,
         ink,
     );
     if !compact {
@@ -165,7 +165,7 @@ fn navigation_item(
             rect.left_center() + vec2(43.0, 0.0),
             Align2::LEFT_CENTER,
             tab.label(),
-            FontId::proportional(14.5),
+            fonts::BODY,
             ink,
         );
     }
@@ -193,7 +193,7 @@ fn navigation_item(
                 badge_rect.center(),
                 Align2::CENTER_CENTER,
                 value,
-                SMALL_MONO,
+                fonts::MONO,
                 fg,
             );
         }
@@ -202,7 +202,7 @@ fn navigation_item(
             end - vec2(7.0, 0.0),
             Align2::CENTER_CENTER,
             tab.hotkey_label(),
-            SMALL_MONO,
+            fonts::MONO,
             pal.ink_3,
         );
     }
@@ -240,7 +240,7 @@ fn readiness(ui: &mut Ui, pal: &Palette, props: &CommandBarProps<'_>, compact: b
             rect.center(),
             Align2::CENTER_CENTER,
             icon::DATABASE,
-            FontId::proportional(21.0),
+            fonts::ICON,
             pal.ink_2,
         );
         p.circle_filled(
@@ -268,10 +268,10 @@ fn readiness(ui: &mut Ui, pal: &Palette, props: &CommandBarProps<'_>, compact: b
                 pos2(rect.right() - 12.0, y),
                 Align2::RIGHT_CENTER,
                 value,
-                FontId::proportional(12.5),
+                fonts::CAPTION,
                 color,
             );
-            let font = FontId::proportional(13.0);
+            let font = fonts::BODY;
             let available = status_rect.left() - rect.left() - 28.0;
             let label = if name == "Google Photos"
                 && p.layout_no_wrap(name.to_owned(), font.clone(), pal.ink_2)

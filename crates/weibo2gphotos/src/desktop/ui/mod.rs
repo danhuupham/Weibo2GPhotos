@@ -61,7 +61,7 @@ use crate::desktop::ui::state::{
 };
 use crate::desktop::ui::texture_cache::StudioTextureCache;
 use crate::desktop::ui::theme::{
-    Palette, command_key_pressed, danger_button, display_font, primary_button, subtle_divider,
+    Palette, command_key_pressed, danger_button, primary_button, subtle_divider,
 };
 use crate::desktop::ui::worker::{
     CoverPickOrigin, DataCommand, OwnedPhotoQuery, SinoTarget, StudioWorker, WorkerEvent,
@@ -1375,9 +1375,9 @@ fn render_action_modal(ctx: &Context, spec: ActionModalSpec<'_>) -> Option<bool>
     let resp = Modal::new(Id::unique(id)).show(ctx, |ui| {
         let pal = Palette::for_ui(ui);
         ui.set_width(width);
-        ui.label(RichText::new(title).font(display_font(15.5)).color(pal.ink));
+        ui.label(RichText::new(title).heading().color(pal.ink));
         ui.add_space(6.0);
-        ui.label(RichText::new(description).size(12.5).color(pal.ink_2));
+        ui.label(RichText::new(description).color(pal.ink_2));
         subtle_divider(ui, &pal);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let confirm_btn = if destructive {

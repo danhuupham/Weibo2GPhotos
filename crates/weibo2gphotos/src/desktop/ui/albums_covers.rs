@@ -1,7 +1,7 @@
 //! Cover Sheet pane: candidate grid, toolbar actions, and per-cell cover tiles.
 
 use egui::emath::GuiRounding;
-use egui::{Align2, CornerRadius, FontId, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
+use egui::{Align2, CornerRadius, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, vec2};
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_sync::maint::cover_picker::{COVER_CELL_LIMIT, PickerAlbum, PickerCell};
 
@@ -10,7 +10,7 @@ use crate::desktop::ui::albums::{
     AlbumsEvent, AlbumsViewState, CoverAdvanceTarget, PendingCoverAdvance,
     next_unpicked_cover_target,
 };
-use crate::desktop::ui::fonts::CHECK;
+use crate::desktop::ui::fonts::{self, CHECK};
 use crate::desktop::ui::formatters::compute_contact_grid_columns;
 use crate::desktop::ui::media_tile::{
     TILE_GAP, TextureMode, TextureSlotCtx, TileGrid, paint_grid_skeleton, paint_media_tile_frame,
@@ -153,7 +153,7 @@ pub(super) fn render_cover_sheet_pane(
             ui,
             pal,
             48.0,
-            super::fonts::icons::regular::IMAGES,
+            fonts::icons::regular::IMAGES,
             "No cover candidates yet",
             Some("Uploaded photos of this album appear here, best portrait first."),
             |_ui| {},
@@ -358,7 +358,7 @@ fn render_cover_candidate_tile(
             tex_key: key,
             pal,
             priority: ThumbPriority::Tile,
-            failed: ("Missing", FontId::proportional(11.0), pal.ink_3),
+            failed: "Missing",
             textures,
             worker,
             mode: TextureMode::Cover(None),
@@ -368,15 +368,15 @@ fn render_cover_candidate_tile(
 
     if is_picked {
         let tag_rect = Rect::from_min_size(
-            Pos2::new(img_rect.right() - 60.0, img_rect.top() + 6.0),
-            vec2(54.0, 20.0),
+            Pos2::new(img_rect.right() - 70.0, img_rect.top() + 6.0),
+            vec2(64.0, 22.0),
         );
         painter.rect_filled(tag_rect, CornerRadius::same(6), pal.ok);
         painter.text(
             tag_rect.center(),
             Align2::CENTER_CENTER,
             format!("{CHECK} Picked"),
-            FontId::proportional(10.5),
+            fonts::CAPTION,
             pal.on_ok,
         );
     }
@@ -427,17 +427,18 @@ mod tests {
         fonts::install_windows_fonts(&ctx);
         theme::configure_studio_style(&ctx);
         app.workspace = WorkspaceTab::Albums;
+        let name = "Album Mẫu với tên rất dài · Lưu trữ".to_owned();
         app.config_view = Some(ConfigViewDto {
             config_path: String::new(),
             error: None,
             albums: vec![AlbumConfigDto {
-                name: "Sample".to_owned(),
+                name: name.clone(),
                 han: None,
                 uids: vec!["1".to_owned()],
                 overrides: AlbumOverrides::default(),
             }],
         });
-        app.albums.selected_album = Some("Sample".to_owned());
+        app.albums.selected_album = Some(name.clone());
         app.albums
             .cover_focus
             .clone_from(&app.albums.selected_album);
@@ -468,7 +469,7 @@ mod tests {
                 album_num: 1,
                 start_year: i32::MIN,
                 end_year: i32::MAX,
-                album_name: "Sample".to_owned(),
+                album_name: name,
                 cells,
                 cover: None,
                 picked: false,
@@ -477,6 +478,19 @@ mod tests {
             picked: 0,
         });
         let size = INITIAL_SIZE.into();
+        let labels = render_frame(&mut app, &ctx, egui::vec2(960.0, 560.0), vec![]);
+        let view = labels.iter().find(|(s, _)| s == "View Photos").unwrap().1;
+        let title = labels
+            .iter()
+            .find(|(s, r)| s.starts_with("Album Mẫu") && r.top() < view.bottom())
+            .unwrap()
+            .1;
+        let spacing = &ctx.global_style().spacing;
+        let button_left = view.left() - spacing.button_padding.x;
+        assert!(
+            title.right() + spacing.item_spacing.x <= button_left,
+            "{title:?} vs {view:?}"
+        );
         render_frame(&mut app, &ctx, size, vec![]);
         let mut frame = ctx.run_ui(
             egui::RawInput {

@@ -6,16 +6,15 @@ use crate::desktop::types::{
     AlbumConfigDto, HanMode, SinoLookupReq, SinoLookupRespDto, SyncStartReq, SyncStopReq,
 };
 use egui::{
-    Color32, Context, FontId, Frame, Id, Key, Modal, Modifiers, RichText, ScrollArea, Sense,
-    TextEdit, Ui, vec2,
+    Color32, Context, Frame, Id, Key, Modal, Modifiers, RichText, ScrollArea, Sense, TextEdit, Ui,
+    vec2,
 };
 use w2g_core::text::vietnamese_fold;
 
-use crate::desktop::ui::fonts::{PLAY, STOP, X};
+use crate::desktop::ui::fonts::{self, PLAY, STOP, X};
 use crate::desktop::ui::state::{PendingNavAction, ThemeChoice, WorkspaceTab};
 use crate::desktop::ui::theme::{
-    Palette, display_font, eyebrow_label, focus_ring, interactive_row_rect, subtle_divider,
-    subtle_frame,
+    Palette, eyebrow_label, focus_ring, interactive_row_rect, subtle_divider, subtle_frame,
 };
 use crate::desktop::ui::worker::{DataCommand, SinoTarget, StudioWorker};
 
@@ -150,11 +149,7 @@ pub(crate) fn render_quick_launcher(
         ui.set_width(580.0);
         ui.spacing_mut().item_spacing.y = 5.0;
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Quick Search")
-                    .font(display_font(20.0))
-                    .color(pal.ink),
-            );
+            ui.label(RichText::new("Quick Search").heading().color(pal.ink));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(format!("{X} Close (Esc)")).clicked() {
                     should_close = true;
@@ -166,7 +161,6 @@ pub(crate) fn render_quick_launcher(
         let prior_query = state.query.clone();
         let edit = ui.add(
             TextEdit::singleline(&mut state.query)
-                .font(FontId::proportional(14.0))
                 .hint_text("Find a workspace, album or action. Use hv: for a name lookup.")
                 .desired_width(f32::INFINITY),
         );
@@ -217,7 +211,7 @@ pub(crate) fn render_quick_launcher(
         ui.add_space(6.0);
         ui.label(
             RichText::new("↑↓ Navigate · ↵ Open · Esc Close")
-                .size(11.0)
+                .small()
                 .color(pal.ink_3),
         );
     });
@@ -261,7 +255,7 @@ fn launcher_row(
         egui::pos2(rect.left() + 10.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         title,
-        FontId::proportional(12.5),
+        fonts::BODY,
         pal.ink,
     );
     if let Some(h) = hint {
@@ -269,7 +263,7 @@ fn launcher_row(
             egui::pos2(rect.right() - 10.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
             h,
-            FontId::monospace(10.5),
+            fonts::MONO,
             pal.ink_3,
         );
     }
@@ -496,10 +490,10 @@ fn render_launcher_albums(
                     let name = super::theme::elide_to_width(
                         ui.painter(),
                         &display,
-                        &FontId::proportional(12.5),
+                        &fonts::BODY,
                         ui.available_width() - 170.0,
                     );
-                    ui.label(RichText::new(name).size(12.5).color(pal.ink))
+                    ui.label(RichText::new(name).color(pal.ink))
                         .on_hover_text(display);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Photos").clicked() {

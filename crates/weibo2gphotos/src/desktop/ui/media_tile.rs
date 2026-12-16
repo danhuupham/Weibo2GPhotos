@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use egui::emath::GuiRounding;
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle,
-    Ui, Vec2, vec2,
+    Align2, Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle, Ui,
+    Vec2, vec2,
 };
 
+use crate::desktop::ui::fonts;
 use crate::desktop::ui::texture_cache::{StudioTextureCache, TextureSlot};
 use crate::desktop::ui::theme::Palette;
 use crate::desktop::ui::thumb_loader::{ThumbJobSource, ThumbPriority, ThumbRequest};
@@ -63,7 +64,7 @@ pub(crate) struct TextureSlotCtx<'a> {
     pub(crate) tex_key: String,
     pub(super) priority: ThumbPriority,
     pub(super) pal: &'a Palette,
-    pub(crate) failed: (&'a str, FontId, Color32),
+    pub(crate) failed: &'a str,
     pub(crate) textures: &'a mut StudioTextureCache,
     pub(crate) worker: &'a StudioWorker,
     pub(crate) mode: TextureMode,
@@ -123,11 +124,7 @@ pub(crate) fn paint_media_tile_frame(
         StrokeKind::Inside,
     );
     let img_rect = media_image_rect(rect, footer_h);
-    painter.rect_filled(
-        img_rect,
-        CornerRadius::same(7),
-        Color32::from_rgb(13, 14, 17),
-    );
+    painter.rect_filled(img_rect, CornerRadius::same(7), Palette::dark().canvas);
     img_rect
 }
 
@@ -174,13 +171,13 @@ pub(crate) fn render_texture_slot(
             source: source(),
         });
     }
-    if let TextureMode::Loupe { grid_key } = mode
-        && let TextureSlot::Ready(thumb) = textures.probe(&grid_key)
+    if let TextureMode::Loupe { grid_key } = &mode
+        && let TextureSlot::Ready(thumb) = textures.probe(grid_key)
     {
         paint_fitted_texture(painter, draw_rect, &thumb);
         if matches!(slot, TextureSlot::Failed) {
             let label =
-                painter.layout_no_wrap("Thumbnail only".to_owned(), failed.1, Color32::WHITE);
+                painter.layout_no_wrap("Thumbnail only".to_owned(), fonts::CAPTION, Color32::WHITE);
             let pos = draw_rect.left_bottom() + vec2(9.0, -label.size().y - 9.0);
             painter.rect_filled(
                 Rect::from_min_size(pos, label.size()).expand(4.0),
@@ -193,9 +190,12 @@ pub(crate) fn render_texture_slot(
         painter.text(
             draw_rect.center(),
             Align2::CENTER_CENTER,
-            failed.0,
-            failed.1,
-            failed.2,
+            failed,
+            fonts::CAPTION,
+            match mode {
+                TextureMode::Cover(_) => Palette::dark().ink_3,
+                TextureMode::Loupe { .. } => pal.ink_3,
+            },
         );
     } else {
         paint_skeleton(painter, pal, draw_rect);

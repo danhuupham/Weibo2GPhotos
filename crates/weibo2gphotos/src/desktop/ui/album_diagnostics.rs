@@ -11,6 +11,7 @@ use w2g_db::queries::UserRow;
 use crate::desktop::ui::albums::{
     AlbumsEvent, AlbumsStageTab, AlbumsViewState, CoverGroups, cover_group,
 };
+use crate::desktop::ui::fonts;
 use crate::desktop::ui::formatters::{Tone, format_db_stamp, format_int};
 use crate::desktop::ui::state::PendingNavAction;
 use crate::desktop::ui::theme::{
@@ -134,7 +135,7 @@ pub(super) fn render_album_status_table(
         );
         subtle_divider(ui, pal);
         if albums.is_empty() {
-            let icon = super::fonts::icons::regular::FOLDERS;
+            let icon = fonts::icons::regular::FOLDERS;
             render_empty_state(ui, pal, 48.0, icon, "No albums yet", None, |_| {});
             return;
         }
@@ -151,22 +152,14 @@ pub(super) fn render_album_status_table(
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
                         for label in ALBUM_STATUS_COLUMNS {
-                            ui.label(RichText::new(label).strong().size(11.5).color(pal.ink_3));
+                            ui.label(RichText::new(label).strong().small().color(pal.ink_3));
                         }
                         ui.end_row();
                         for alb in albums {
-                            let short_name = elide_to_width(
-                                ui.painter(),
-                                &alb.name,
-                                &FontId::monospace(12.0),
-                                150.0,
-                            );
-                            let mut link_resp = ui.link(
-                                RichText::new(&short_name)
-                                    .monospace()
-                                    .size(12.0)
-                                    .color(pal.ink),
-                            );
+                            let short_name =
+                                elide_to_width(ui.painter(), &alb.name, &fonts::BODY, 150.0);
+                            let mut link_resp =
+                                ui.link(RichText::new(&short_name).color(pal.accent));
                             if short_name != alb.name {
                                 link_resp = link_resp.on_hover_text(&alb.name);
                             }
@@ -182,27 +175,14 @@ pub(super) fn render_album_status_table(
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or("—");
-                            render_elided_label(
-                                ui,
-                                han,
-                                &FontId::proportional(11.5),
-                                90.0,
-                                pal.ink_2,
-                            );
+                            render_elided_label(ui, han, &fonts::CAPTION, 90.0, pal.ink_2);
                             let uids = alb.uids.join(", ");
-                            render_elided_label(
-                                ui,
-                                &uids,
-                                &FontId::monospace(11.0),
-                                150.0,
-                                pal.ink_2,
-                            );
+                            render_elided_label(ui, &uids, &fonts::MONO, 150.0, pal.ink_2);
                             let uploaded =
                                 uploaded_map.get(alb.name.as_str()).copied().unwrap_or(0);
                             ui.label(
                                 RichText::new(format_int(uploaded))
                                     .monospace()
-                                    .size(11.5)
                                     .color(pal.accent),
                             );
                             render_album_diagnostic_cells(ui, pal, alb, &user_by_uid);
@@ -224,7 +204,7 @@ pub(super) fn render_album_status_table(
                             let has_overrides = alb.overrides.has_overrides();
                             ui.label(
                                 RichText::new(if has_overrides { "Yes" } else { "—" })
-                                    .size(11.5)
+                                    .small()
                                     .color(if has_overrides { pal.accent } else { pal.ink_3 }),
                             );
                             ui.end_row();
@@ -246,13 +226,11 @@ fn render_album_diagnostic_cells(
     ui.label(
         RichText::new(format_int(diag.pending))
             .monospace()
-            .size(11.5)
             .color(pal.ink_2),
     );
     ui.label(
         RichText::new(format_int(diag.posts))
             .monospace()
-            .size(11.5)
             .color(pal.ink_2),
     );
     if let Some((label, tone)) = diag.discovery {
@@ -261,14 +239,13 @@ fn render_album_diagnostic_cells(
         ui.label(RichText::new("—").color(pal.ink_3));
     }
     if let Some(ref cursor) = diag.cursor {
-        render_elided_label(ui, cursor, &FontId::monospace(11.0), 180.0, pal.ink_2);
+        render_elided_label(ui, cursor, &fonts::MONO, 180.0, pal.ink_2);
     } else {
         ui.label(RichText::new("—").color(pal.ink_3));
     }
     ui.label(
         RichText::new(format_db_stamp(diag.last_full_sync))
             .monospace()
-            .size(11.0)
             .color(pal.ink_3),
     );
 }

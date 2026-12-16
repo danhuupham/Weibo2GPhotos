@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind, SyncStartReq, SyncStopReq};
 use egui::{
-    Align, Align2, Area, Context, CornerRadius, FontId, Frame, Id, Label, Layout, Margin, Order,
-    Panel, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
+    Align, Align2, Area, Context, CornerRadius, Frame, Id, Label, Layout, Margin, Order, Panel,
+    Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
 };
 
-use super::fonts::{STOP, X, icons::regular as icon};
+use super::fonts::{self, STOP, X, icons::regular as icon};
 use super::quick_launcher::QuickLauncherState;
 use super::sidebar::render_sidebar;
 use crate::desktop::ui::formatters::{Tone, format_job_kind, format_job_phase};
@@ -16,8 +16,8 @@ use crate::desktop::ui::state::{
     ConfirmAction, ConfirmDialog, PendingNavAction, ThemeChoice, WorkspaceTab,
 };
 use crate::desktop::ui::theme::{
-    Palette, danger_button, display_font, focus_ring, paint_status_dot, shutter_button, std_button,
-    tone_badge, top_bar_frame, warn_button,
+    Palette, danger_button, focus_ring, paint_status_dot, primary_button, std_button, tone_badge,
+    top_bar_frame, warn_button,
 };
 use crate::desktop::ui::worker::{DataCommand, StudioWorker};
 
@@ -103,7 +103,7 @@ pub(crate) fn render_toasts(ctx: &Context, state: &mut CommandBarState) {
                                             RichText::new(&toast.message)
                                                 .color(fg)
                                                 .strong()
-                                                .size(12.0),
+                                                .small(),
                                         )
                                         .wrap(),
                                     );
@@ -149,7 +149,7 @@ pub(crate) fn render_command_bar(
                 ui.spacing_mut().item_spacing.x = 12.0;
                 ui.label(
                     RichText::new(props.workspace.label())
-                        .font(display_font(26.0))
+                        .font(fonts::title())
                         .color(pal.ink),
                 );
                 if props.is_dirty {
@@ -157,7 +157,7 @@ pub(crate) fn render_command_bar(
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    render_shutter_controls(ui, &pal, props.app_state, props.confirm, props.worker);
+                    render_sync_controls(ui, &pal, props.app_state, props.confirm, props.worker);
                     render_utilities(ui, &pal, props);
                 });
             });
@@ -173,7 +173,7 @@ pub(crate) fn render_command_bar(
 
 fn render_utilities(ui: &mut Ui, pal: &Palette, props: &mut CommandBarProps<'_>) {
     let icon_button = |glyph: &str| {
-        egui::Button::new(RichText::new(glyph).size(19.0).color(pal.ink_2))
+        egui::Button::new(RichText::new(glyph).font(fonts::ICON).color(pal.ink_2))
             .frame_when_inactive(false)
             .min_size(vec2(36.0, 36.0))
     };
@@ -243,33 +243,33 @@ fn search_button(ui: &mut Ui, pal: &Palette) -> bool {
         rect.left_center() + vec2(18.0, 0.0),
         Align2::CENTER_CENTER,
         icon::MAGNIFYING_GLASS,
-        FontId::proportional(17.0),
+        fonts::ICON,
         pal.ink_2,
     );
-    if width >= 130.0 {
+    if width >= 140.0 {
         p.text(
             rect.left_center() + vec2(35.0, 0.0),
             Align2::LEFT_CENTER,
             "Quick Search",
-            FontId::proportional(13.5),
+            fonts::BODY,
             pal.ink_2,
         );
     }
-    if width >= 190.0 {
-        let key = Rect::from_center_size(rect.right_center() - vec2(34.0, 0.0), vec2(50.0, 22.0));
+    if width >= 210.0 {
+        let key = Rect::from_center_size(rect.right_center() - vec2(40.0, 0.0), vec2(62.0, 22.0));
         p.rect_filled(key, 5, pal.surface_2);
         p.text(
             key.center(),
             Align2::CENTER_CENTER,
             "Ctrl+K",
-            FontId::monospace(11.0),
+            fonts::MONO,
             pal.ink_2,
         );
     }
     resp.clicked()
 }
 
-fn render_shutter_controls(
+fn render_sync_controls(
     ui: &mut Ui,
     pal: &Palette,
     app_state: Option<&AppStateDto>,
@@ -302,7 +302,7 @@ fn render_shutter_controls(
     if ui
         .add_enabled(
             enabled,
-            shutter_button(pal, format!("{}  Sync Now", icon::ARROWS_CLOCKWISE))
+            primary_button(pal, format!("{}  Sync Now", icon::ARROWS_CLOCKWISE))
                 .min_size(vec2(114.0, 36.0)),
         )
         .on_hover_text("Start full Weibo discovery and Google Photos upload sync")

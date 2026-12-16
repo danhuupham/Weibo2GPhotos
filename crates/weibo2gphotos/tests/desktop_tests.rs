@@ -787,6 +787,7 @@ fn test_ui_cover_picker_is_db_backed() {
 fn test_ui_headless_studio_render_all_workspaces() {
     use std::sync::mpsc;
     use weibo2gphotos::desktop::ui::StudioUiApp;
+    use weibo2gphotos::desktop::ui::fonts::install_windows_fonts;
     use weibo2gphotos::desktop::ui::theme::configure_studio_style;
 
     let _log_guard = w2g_core::lock_mutex(&LOG_TEST_LOCK);
@@ -820,6 +821,7 @@ fn test_ui_headless_studio_render_all_workspaces() {
     });
 
     let ctx = egui::Context::default();
+    install_windows_fonts(&ctx);
     configure_studio_style(&ctx);
 
     let mut studio = StudioUiApp::new(rt.clone(), &wake);
@@ -859,6 +861,17 @@ fn test_ui_headless_studio_render_all_workspaces() {
         output.textures_delta.clear();
         assert_ne!(output.shapes.len(), 0);
         assert_eq!(studio.active_workspace(), tab);
+        for shape in &output.shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                for section in &text.galley.job.sections {
+                    let font = &section.format.font_id;
+                    assert!(
+                        [12.0, 14.0, 18.0, 24.0].contains(&font.size),
+                        "{tab:?} uses {font:?}"
+                    );
+                }
+            }
+        }
     }
 
     // Hotkey `6` is no longer bound after removing the Tools workspace.

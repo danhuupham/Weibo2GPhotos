@@ -3,10 +3,10 @@
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Button, Color32, Context, CornerRadius, FontId, Frame, Margin, Painter, Pos2, Rect, RichText,
-    Sense, Shadow, Stroke, StrokeKind, Ui, Visuals, vec2,
+    Sense, Shadow, Stroke, StrokeKind, TextStyle, Ui, Visuals, vec2,
 };
 
-use crate::desktop::ui::fonts::display_family;
+use crate::desktop::ui::fonts;
 use crate::desktop::ui::formatters::Tone;
 
 /// Standard desktop interactive control height across top bar, toolbars, and forms.
@@ -32,8 +32,6 @@ pub struct Palette {
     pub accent: Color32,
     pub on_accent: Color32,
     pub accent_soft: Color32,
-    pub shutter: Color32,
-    pub on_shutter: Color32,
     pub ok: Color32,
     pub ok_soft: Color32,
     pub on_ok: Color32,
@@ -44,6 +42,8 @@ pub struct Palette {
     pub danger_soft: Color32,
     pub info: Color32,
     pub info_soft: Color32,
+    pub(super) chart_duplicate: Color32,
+    pub(super) chart_invalid_ratio: Color32,
 }
 
 impl Palette {
@@ -72,8 +72,6 @@ impl Palette {
             accent: Color32::from_rgb(177, 165, 255),
             on_accent: Color32::from_rgb(25, 20, 49),
             accent_soft: Color32::from_rgb(49, 46, 81),
-            shutter: Color32::from_rgb(172, 154, 255),
-            on_shutter: Color32::from_rgb(25, 20, 49),
             ok: Color32::from_rgb(86, 220, 183),
             ok_soft: Color32::from_rgb(23, 60, 57),
             on_ok: Color32::from_rgb(14, 35, 29),
@@ -84,6 +82,8 @@ impl Palette {
             danger_soft: Color32::from_rgb(70, 36, 50),
             info: Color32::from_rgb(124, 197, 255),
             info_soft: Color32::from_rgb(28, 53, 82),
+            chart_duplicate: Color32::from_rgb(240, 154, 220),
+            chart_invalid_ratio: Color32::from_rgb(249, 155, 108),
         }
     }
 
@@ -103,8 +103,6 @@ impl Palette {
             accent: Color32::from_rgb(86, 65, 191),
             on_accent: Color32::from_rgb(255, 255, 255),
             accent_soft: Color32::from_rgb(236, 233, 255),
-            shutter: Color32::from_rgb(98, 73, 206),
-            on_shutter: Color32::from_rgb(255, 255, 255),
             ok: Color32::from_rgb(4, 116, 94),
             ok_soft: Color32::from_rgb(217, 246, 236),
             on_ok: Color32::from_rgb(255, 255, 255),
@@ -115,6 +113,8 @@ impl Palette {
             danger_soft: Color32::from_rgb(255, 230, 236),
             info: Color32::from_rgb(21, 95, 165),
             info_soft: Color32::from_rgb(225, 240, 255),
+            chart_duplicate: Color32::from_rgb(178, 74, 148),
+            chart_invalid_ratio: Color32::from_rgb(188, 81, 22),
         }
     }
 
@@ -152,6 +152,9 @@ fn build_visuals(pal: Palette, mut vis: Visuals) -> Visuals {
     vis.extreme_bg_color = if pal.dark { pal.canvas } else { pal.surface };
     vis.faint_bg_color = pal.surface_2;
     vis.override_text_color = Some(pal.ink);
+    vis.weak_text_color = Some(pal.ink_3);
+    vis.warn_fg_color = pal.warn;
+    vis.error_fg_color = pal.danger;
     vis.hyperlink_color = pal.accent;
 
     vis.widgets.noninteractive.bg_fill = pal.surface;
@@ -204,12 +207,20 @@ pub fn configure_studio_style(ctx: &Context) {
     );
 
     ctx.all_styles_mut(|style| {
+        style.text_styles = [
+            (TextStyle::Small, fonts::CAPTION),
+            (TextStyle::Body, fonts::BODY),
+            (TextStyle::Button, fonts::BODY),
+            (TextStyle::Heading, fonts::heading()),
+            (TextStyle::Monospace, fonts::MONO),
+        ]
+        .into();
         // Reduced motion: zero every egui animation/kinetic-scroll timing.
         style.animation_time = 0.0;
         style.scroll_animation = egui::style::ScrollAnimation::none();
         style.spacing.scroll.kinetic.decay_time = 0.0;
         style.spacing.item_spacing = vec2(8.0, 7.0);
-        style.spacing.button_padding = vec2(11.0, 5.0);
+        style.spacing.button_padding = vec2(11.0, 4.0);
         style.spacing.interact_size.y = CONTROL_H;
         style.spacing.combo_height = 360.0;
         style.spacing.combo_width = 165.0;
@@ -274,15 +285,6 @@ pub fn primary_button<'a>(pal: &Palette, label: impl Into<String>) -> Button<'a>
         .min_size(vec2(0.0, CONTROL_H))
 }
 
-/// High-contrast action button for primary Sync triggers.
-pub fn shutter_button<'a>(pal: &Palette, label: impl Into<String>) -> Button<'a> {
-    Button::new(RichText::new(label.into()).strong().color(pal.on_shutter))
-        .fill(pal.shutter)
-        .stroke(Stroke::new(1.0, pal.shutter))
-        .corner_radius(CornerRadius::same(7))
-        .min_size(vec2(0.0, CONTROL_H))
-}
-
 /// Destructive solid action button with high-contrast white label.
 pub fn danger_button<'a>(pal: &Palette, label: impl Into<String>) -> Button<'a> {
     Button::new(RichText::new(label.into()).strong().color(Color32::WHITE))
@@ -319,7 +321,7 @@ pub fn tone_badge(ui: &mut Ui, pal: &Palette, tone: Tone, text: &str) {
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).color(fg).strong());
+            ui.label(RichText::new(text).small().color(fg).strong());
         });
 }
 
@@ -380,18 +382,13 @@ pub fn segmented_track(ui: &mut Ui, pal: &Palette, add_contents: impl FnOnce(&mu
 #[must_use]
 pub fn segmented_tab(ui: &mut Ui, pal: &Palette, active: bool, label: &str) -> bool {
     let btn = if active {
-        Button::new(
-            RichText::new(label)
-                .strong()
-                .size(12.5)
-                .color(pal.on_accent),
-        )
-        .fill(pal.accent)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(6))
-        .min_size(vec2(0.0, SEG_TAB_H))
+        Button::new(RichText::new(label).strong().small().color(pal.on_accent))
+            .fill(pal.accent)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(6))
+            .min_size(vec2(0.0, SEG_TAB_H))
     } else {
-        Button::new(RichText::new(label).size(12.5).color(pal.ink_2))
+        Button::new(RichText::new(label).small().color(pal.ink_2))
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(6))
@@ -402,27 +399,21 @@ pub fn segmented_tab(ui: &mut Ui, pal: &Palette, active: bool, label: &str) -> b
 
 /// Render a subtle uppercase section eyebrow label.
 pub fn eyebrow_label(ui: &mut Ui, pal: &Palette, text: &str) {
-    ui.label(RichText::new(text).size(10.5).strong().color(pal.ink_3));
+    ui.label(RichText::new(text).small().strong().color(pal.ink_3));
 }
 
 /// Render a consistent form field label above an input control.
 pub fn field_label(ui: &mut Ui, pal: &Palette, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(pal.ink_2).strong());
-}
-
-/// Display font (IBM Plex Serif) for editorial headings and KPI hero values.
-#[must_use]
-pub fn display_font(size: f32) -> FontId {
-    FontId::new(size, display_family())
+    ui.label(RichText::new(text).small().color(pal.ink_2).strong());
 }
 
 /// Render a clean card section header with optional muted subtitle stacked vertically.
 pub fn card_header(ui: &mut Ui, pal: &Palette, title: &str, subtitle: Option<&str>) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(RichText::new(title).font(display_font(16.0)).color(pal.ink));
+        ui.label(RichText::new(title).heading().color(pal.ink));
         if let Some(sub) = subtitle {
-            ui.label(RichText::new(sub).size(12.0).color(pal.ink_3));
+            ui.label(RichText::new(sub).small().color(pal.ink_3));
         }
     });
 }
@@ -552,13 +543,13 @@ pub fn render_empty_state(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             icon,
-            FontId::proportional(28.0),
+            fonts::title(),
             pal.accent,
         );
         ui.add_space(4.0);
-        ui.label(RichText::new(title).font(display_font(16.0)).color(pal.ink));
+        ui.label(RichText::new(title).heading().color(pal.ink));
         if let Some(sub) = subtitle {
-            ui.label(RichText::new(sub).size(12.5).color(pal.ink_3));
+            ui.label(RichText::new(sub).small().color(pal.ink_3));
         }
         action(ui);
     });
@@ -652,14 +643,21 @@ mod tests {
             ] {
                 let (text, bg) = p.tone_colors(tone);
                 assert!(contrast_ratio(text, bg) >= MIN, "{tone:?} on badge");
-                assert!(contrast_ratio(text, p.surface) >= MIN, "{tone:?} on panel");
+                for surface in [p.canvas, p.surface, p.surface_2, p.surface_hover] {
+                    assert!(
+                        contrast_ratio(text, surface) >= MIN,
+                        "{tone:?} on {surface:?}"
+                    );
+                }
             }
             for (text, bg) in [
                 (p.ink_3, p.surface_2),
                 (p.ink_3, p.surface),
                 (p.ink_3, p.canvas),
+                (p.ink_3, p.surface_hover),
+                (p.ink_3, p.accent_soft),
+                (p.on_ok, p.ok),
                 (p.on_accent, p.accent),
-                (p.on_shutter, p.shutter),
                 (Color32::WHITE, p.danger_fill),
             ] {
                 assert!(contrast_ratio(text, bg) >= MIN, "{text:?} on {bg:?}");
@@ -668,20 +666,20 @@ mod tests {
     }
 
     #[test]
-    fn line_strong_meets_wcag_non_text_contrast() {
-        const MIN: f32 = 3.0;
-        let dark = Palette::dark();
-        assert!(contrast_ratio(dark.line_strong, dark.surface) >= MIN);
-        assert!(contrast_ratio(dark.line_strong, dark.surface_2) >= MIN);
-        let light = Palette::light();
-        assert!(contrast_ratio(light.line_strong, light.surface) >= MIN);
-        assert!(contrast_ratio(light.line_strong, light.surface_2) >= MIN);
+    fn control_and_chart_colors_meet_non_text_contrast() {
+        for p in [Palette::dark(), Palette::light()] {
+            for color in [p.line_strong, p.chart_duplicate, p.chart_invalid_ratio] {
+                for bg in [p.surface, p.surface_2, p.surface_hover] {
+                    assert!(contrast_ratio(color, bg) >= 3.0, "{color:?} on {bg:?}");
+                }
+            }
+        }
     }
 
     #[test]
     fn elide_to_width_handles_ascii_vietnamese_cjk_and_tiny_widths() {
         let ctx = Context::default();
-        let font = FontId::monospace(11.0);
+        let font = fonts::MONO;
         let cursor =
             "1000000001:1000000000000001_1000000000000001|1034:1000000000000001_20220114_-1";
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -711,10 +709,10 @@ mod tests {
             );
 
             // Multi-byte Vietnamese and CJK strings truncate cleanly on char boundaries.
-            let vn = elide_to_width(painter, "Album Mẫu", &FontId::proportional(11.5), 45.0);
+            let vn = elide_to_width(painter, "Album Mẫu", &fonts::CAPTION, 45.0);
             assert!(vn.ends_with('…'));
             assert!(vn.chars().count() >= 2);
-            let cjk = elide_to_width(painter, "示例艺人工作室", &FontId::proportional(11.5), 40.0);
+            let cjk = elide_to_width(painter, "示例艺人工作室", &fonts::CAPTION, 40.0);
             assert!(cjk.ends_with('…'));
             assert!(cjk.chars().count() >= 2);
 
