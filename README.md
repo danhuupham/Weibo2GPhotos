@@ -245,7 +245,7 @@ git config core.hooksPath .githooks
 ```
 
 Run `cargo check-docs` for Markdown or `cargo gate --fast` while developing.
-Before pushing, run `cargo check-versions` and then `cargo gate`.
+Before pushing, run `cargo gate`.
 See [development tools](CONTRIBUTING.md#development-tools) and the [quality gate](docs/design/architecture.md#quality-gate).
 
 ## Documentation
