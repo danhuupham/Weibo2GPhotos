@@ -1,14 +1,16 @@
 //! Shared media-tile frame and texture-slot painting for Studio workspaces.
 
+use std::time::Duration;
+
 use egui::emath::GuiRounding;
 use egui::{
     Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureHandle,
-    Vec2, vec2,
+    Ui, Vec2, vec2,
 };
 
 use crate::desktop::ui::texture_cache::{StudioTextureCache, TextureSlot};
 use crate::desktop::ui::theme::Palette;
-use crate::desktop::ui::thumb_loader::{ThumbJobSource, ThumbRequest};
+use crate::desktop::ui::thumb_loader::{ThumbJobSource, ThumbPriority, ThumbRequest};
 use crate::desktop::ui::worker::StudioWorker;
 
 pub(super) const TILE_GAP: f32 = 10.0;
@@ -47,7 +49,9 @@ impl TileGrid {
 }
 
 pub(crate) enum TextureMode {
-    Fit,
+    Loupe {
+        grid_key: String,
+    },
     /// Fill the slot around a normalized focal point, or the image center when absent.
     Cover(Option<Pos2>),
 }
@@ -57,7 +61,8 @@ pub(crate) struct TextureSlotCtx<'a> {
     pub(crate) painter: &'a Painter,
     pub(crate) draw_rect: Rect,
     pub(crate) tex_key: String,
-    pub(crate) loading: (&'a str, FontId, Color32),
+    pub(super) priority: ThumbPriority,
+    pub(super) pal: &'a Palette,
     pub(crate) failed: (&'a str, FontId, Color32),
     pub(crate) textures: &'a mut StudioTextureCache,
     pub(crate) worker: &'a StudioWorker,
@@ -66,6 +71,41 @@ pub(crate) struct TextureSlotCtx<'a> {
 
 pub(super) fn media_image_rect(rect: Rect, footer_h: f32) -> Rect {
     Rect::from_min_max(rect.min + vec2(3.0, 3.0), rect.max - vec2(3.0, footer_h))
+}
+
+pub(super) fn paint_skeleton(painter: &Painter, pal: &Palette, rect: Rect) {
+    if !rect.is_positive() || !rect.intersects(painter.clip_rect()) {
+        return;
+    }
+    let ctx = painter.ctx();
+    let mut fill = pal.surface_2;
+    if ctx.global_style().animation_time > 0.0 {
+        let phase = ctx.input(|i| i.time * 3.0) - f64::from(rect.left() + rect.top()) * 0.003;
+        fill = fill.lerp_to_gamma(pal.line, (0.5 + 0.5 * phase.sin()) as f32);
+        ctx.request_repaint_after(Duration::from_millis(66));
+    }
+    painter.rect_filled(rect, CornerRadius::same(7), fill);
+}
+
+pub(super) fn paint_grid_skeleton(
+    ui: &Ui,
+    pal: &Palette,
+    grid: TileGrid,
+    area: Rect,
+    footer_h: f32,
+) {
+    for index in 0..grid.capacity() {
+        let tile = grid.tile(area, index, ui.pixels_per_point());
+        let image = media_image_rect(tile, footer_h);
+        paint_skeleton(ui.painter(), pal, image);
+        if footer_h > 3.0 {
+            let caption = Rect::from_min_size(
+                image.left_bottom() + vec2(5.0, 9.0),
+                vec2(image.width() * 0.55, 9.0),
+            );
+            paint_skeleton(ui.painter(), pal, caption);
+        }
+    }
 }
 
 pub(crate) fn paint_media_tile_frame(
@@ -91,6 +131,19 @@ pub(crate) fn paint_media_tile_frame(
     img_rect
 }
 
+pub(super) fn prefetch_thumbnails(
+    requests: impl Iterator<Item = ThumbRequest>,
+    textures: &mut StudioTextureCache,
+    worker: &StudioWorker,
+) {
+    let missing = requests
+        .filter(|req| textures.mark_loading(&req.key))
+        .collect();
+    for key in worker.replace_thumb_prefetch(missing) {
+        textures.clear_in_flight(&key);
+    }
+}
+
 pub(crate) fn render_texture_slot(
     ctx: TextureSlotCtx<'_>,
     source: impl FnOnce() -> ThumbJobSource,
@@ -99,43 +152,53 @@ pub(crate) fn render_texture_slot(
         painter,
         draw_rect,
         tex_key,
-        loading,
+        pal,
+        priority,
         failed,
         textures,
         worker,
         mode,
     } = ctx;
-    match textures.probe(&tex_key) {
-        TextureSlot::Ready(tex) => match mode {
+    let slot = textures.probe(&tex_key);
+    if let TextureSlot::Ready(tex) = slot {
+        match mode {
             TextureMode::Cover(focal) => paint_cover_texture(painter, draw_rect, &tex, focal),
-            TextureMode::Fit => paint_fitted_texture(painter, draw_rect, &tex),
-        },
-        TextureSlot::Loading => {
-            painter.text(
-                draw_rect.center(),
-                Align2::CENTER_CENTER,
-                loading.0,
-                loading.1,
-                loading.2,
+            TextureMode::Loupe { .. } => paint_fitted_texture(painter, draw_rect, &tex),
+        }
+        return;
+    }
+    if matches!(slot, TextureSlot::Missing) && textures.mark_loading(&tex_key) {
+        worker.request_thumb(ThumbRequest {
+            priority,
+            key: tex_key,
+            source: source(),
+        });
+    }
+    if let TextureMode::Loupe { grid_key } = mode
+        && let TextureSlot::Ready(thumb) = textures.probe(&grid_key)
+    {
+        paint_fitted_texture(painter, draw_rect, &thumb);
+        if matches!(slot, TextureSlot::Failed) {
+            let label =
+                painter.layout_no_wrap("Thumbnail only".to_owned(), failed.1, Color32::WHITE);
+            let pos = draw_rect.left_bottom() + vec2(9.0, -label.size().y - 9.0);
+            painter.rect_filled(
+                Rect::from_min_size(pos, label.size()).expand(4.0),
+                4,
+                Color32::from_black_alpha(205),
             );
+            painter.galley(pos, label, Color32::WHITE);
         }
-        TextureSlot::Failed => {
-            painter.text(
-                draw_rect.center(),
-                Align2::CENTER_CENTER,
-                failed.0,
-                failed.1,
-                failed.2,
-            );
-        }
-        TextureSlot::Missing => {
-            if textures.mark_loading(&tex_key) {
-                worker.request_thumb(ThumbRequest {
-                    key: tex_key,
-                    source: source(),
-                });
-            }
-        }
+    } else if matches!(slot, TextureSlot::Failed) {
+        painter.text(
+            draw_rect.center(),
+            Align2::CENTER_CENTER,
+            failed.0,
+            failed.1,
+            failed.2,
+        );
+    } else {
+        paint_skeleton(painter, pal, draw_rect);
     }
 }
 
@@ -178,6 +241,37 @@ fn paint_fitted_texture(painter: &Painter, bounds: Rect, tex: &TextureHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skeletons_reserve_the_image_slots_with_captions_only_on_photos() {
+        use crate::desktop::ui::{fonts, theme};
+
+        let grid = TileGrid { cols: 2, rows: 1 };
+        for (pal, footer, count) in [(Palette::light(), 28.0, 4), (Palette::dark(), 3.0, 2)] {
+            let area = Rect::from_min_size(Pos2::ZERO, vec2(222.0, 103.0 + footer));
+            let harness = egui_kittest::Harness::builder()
+                .with_size(vec2(250.0, 160.0))
+                .with_context_setup(|ctx| {
+                    fonts::install_windows_fonts(ctx);
+                    theme::configure_studio_style(ctx);
+                    ctx.global_style_mut(|s| s.animation_time = 0.0);
+                })
+                .build_ui(|ui| paint_grid_skeleton(ui, &pal, grid, area, footer));
+            let rects: Vec<_> = harness
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(r) if r.fill == pal.surface_2 => Some(r.rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rects.len(), count);
+            for index in 0..grid.capacity() {
+                assert!(rects.contains(&media_image_rect(grid.tile(area, index, 1.0), footer)));
+            }
+        }
+    }
 
     #[test]
     fn cover_window_clamps_to_image_edges_without_changing_scale() {

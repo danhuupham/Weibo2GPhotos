@@ -19,16 +19,16 @@ use crate::desktop::types::AlbumConfigDto;
 use crate::desktop::ui::fonts::{CARET_LEFT, CARET_RIGHT, CHECK, SKIP_BACK, SKIP_FORWARD};
 use crate::desktop::ui::formatters::{KNOWN_PHOTO_STATUSES, format_int, status_meta};
 use crate::desktop::ui::media_tile::{
-    TILE_GAP, TextureMode, TextureSlotCtx, TileGrid, media_image_rect, paint_media_tile_frame,
-    render_texture_slot,
+    TILE_GAP, TextureMode, TextureSlotCtx, TileGrid, media_image_rect, paint_grid_skeleton,
+    paint_media_tile_frame, paint_skeleton, prefetch_thumbnails, render_texture_slot,
 };
 use crate::desktop::ui::state::{ContactFilters, ContactSort};
-use crate::desktop::ui::texture_cache::{StudioTextureCache, grid_key};
+use crate::desktop::ui::texture_cache::{StudioTextureCache, TextureSlot, grid_key};
 use crate::desktop::ui::theme::{
     CONTROL_H, Palette, danger_button, elide_to_width, primary_button, render_empty_state,
     std_button, subtle_divider, toolbar_card_frame,
 };
-use crate::desktop::ui::thumb_loader::ThumbJobSource;
+use crate::desktop::ui::thumb_loader::{ThumbJobSource, ThumbPriority, ThumbRequest};
 use crate::desktop::ui::worker::{GridPreview, StudioWorker};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(260);
@@ -50,6 +50,8 @@ fn photo_grid(width: f32, height: f32) -> TileGrid {
 #[derive(Debug)]
 pub(crate) struct PhotosViewState {
     pub(crate) filters: ContactFilters,
+    pub(super) loaded_filters: ContactFilters,
+    grid_cols: usize,
     pub(crate) search_draft: String,
     pub(crate) search_edited_at: Option<Instant>,
     /// Set by `Ctrl+F`; consumed by the note search field to take keyboard focus.
@@ -59,6 +61,7 @@ pub(crate) struct PhotosViewState {
     pub(crate) uid_draft: String,
     pub(crate) uid_picker_open: bool,
     pub(crate) page_jump_input: String,
+    pub(super) prefetched_cols: Option<usize>,
     /// Keep the same photo in view across successive resize thresholds.
     resize_anchor: i64,
     pub(crate) selected: BTreeMap<(String, String), String>,
@@ -74,6 +77,8 @@ impl Default for PhotosViewState {
     fn default() -> Self {
         Self {
             filters: ContactFilters::default(),
+            loaded_filters: ContactFilters::default(),
+            grid_cols: 0,
             search_draft: String::new(),
             search_edited_at: None,
             focus_search: false,
@@ -82,6 +87,7 @@ impl Default for PhotosViewState {
             uid_draft: "All Accounts".to_owned(),
             uid_picker_open: false,
             page_jump_input: "1".to_owned(),
+            prefetched_cols: None,
             resize_anchor: 0,
             selected: BTreeMap::new(),
             last_selected: None,
@@ -95,6 +101,13 @@ impl Default for PhotosViewState {
 }
 
 impl PhotosViewState {
+    pub(super) fn cancel_grid(&mut self, textures: &mut StudioTextureCache, worker: &StudioWorker) {
+        for key in worker.cancel_queued(ThumbSize::Grid) {
+            textures.clear_in_flight(&key);
+        }
+        self.prefetched_cols = None;
+    }
+
     fn fit_page(&mut self, grid: TileGrid) -> bool {
         let filters = &mut self.filters;
         if self.resize_anchor / filters.per_page + 1 != filters.page {
@@ -435,6 +448,7 @@ fn render_contact_picker(
 #[derive(Debug)]
 pub(crate) enum PhotosEvent {
     ReloadPhotos,
+    PrefetchRow(usize),
     OpenLoupe {
         uid: String,
         pid: String,
@@ -504,12 +518,19 @@ pub(crate) fn render_photos_workspace(
         state.resize_anchor = 0;
     }
     let resized = state.fit_page(grid);
+    // A 6x3 to 9x2 resize changes the first row without changing the database page.
+    if !resized && state.grid_cols != 0 && state.grid_cols != grid.cols {
+        state.cancel_grid(textures, worker);
+    }
+    state.grid_cols = grid.cols;
     needs_reload |= resized;
     let loading = loading || resized;
     let total = photos.map_or(0, |p| p.total);
     let photos = photos.filter(|page| page.per_page == state.filters.per_page);
     let pages = photos.map_or(1, |p| p.pages.max(1));
-    let displayed = photos.map_or(&[][..], |p| p.items.as_slice());
+    let displayed = photos
+        .filter(|_| state.loaded_filters == state.filters)
+        .map_or(&[][..], |p| p.items.as_slice());
 
     if !state.selected.is_empty() {
         ui.add_space(6.0);
@@ -525,16 +546,7 @@ pub(crate) fn render_photos_workspace(
 
     ui.allocate_ui(vec2(grid_w, grid_h), |ui| {
         ui.set_min_height(grid_h);
-        if photos.is_none() && loading {
-            ui.add_space(grid_h * 0.4);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new("Loading photos...")
-                        .size(13.5)
-                        .color(pal.ink_3),
-                );
-            });
-        } else if displayed.is_empty() {
+        if displayed.is_empty() && !loading && !needs_reload {
             render_empty_contact_state(ui, &pal, state, grid_h, &mut needs_reload);
         } else if let Some(ev) = render_photo_grid(
             ui,
@@ -542,6 +554,7 @@ pub(crate) fn render_photos_workspace(
             PhotoGridCtx {
                 pal: &pal,
                 items: displayed,
+                loading: loading || needs_reload,
                 backfill: backfill.filter(|_| !loading && !needs_reload),
                 grid,
                 textures,
@@ -559,6 +572,15 @@ pub(crate) fn render_photos_workspace(
 
     if needs_reload {
         events.insert(0, PhotosEvent::ReloadPhotos);
+    } else if !loading
+        && state.prefetched_cols != Some(grid.cols)
+        && photos.is_some_and(|p| p.page < p.pages && !p.items.is_empty())
+        && displayed
+            .iter()
+            .all(|item| textures.is_settled(&grid_key(&item.uid, &item.pid)))
+    {
+        state.prefetched_cols = Some(grid.cols);
+        events.push(PhotosEvent::PrefetchRow(grid.cols));
     }
     events
 }
@@ -874,10 +896,32 @@ enum TileClickAction {
     RangeSelect,
 }
 
+fn grid_source(item: &PhotoItem) -> ThumbJobSource {
+    ThumbJobSource {
+        size: ThumbSize::Grid,
+        pid: item.pid.clone(),
+        ext: Some(item.ext.clone()),
+    }
+}
+
+pub(super) fn prefetch_row(
+    items: &[PhotoItem],
+    textures: &mut StudioTextureCache,
+    worker: &StudioWorker,
+) {
+    let requests = items.iter().map(|item| ThumbRequest {
+        priority: ThumbPriority::Prefetch,
+        key: grid_key(&item.uid, &item.pid),
+        source: grid_source(item),
+    });
+    prefetch_thumbnails(requests, textures, worker);
+}
+
 /// Grid geometry plus the shared thumb cache/worker for one photo page.
 struct PhotoGridCtx<'a> {
     pal: &'a Palette,
     items: &'a [PhotoItem],
+    loading: bool,
     backfill: Option<&'a [AlbumConfigDto]>,
     grid: TileGrid,
     textures: &'a mut StudioTextureCache,
@@ -892,6 +936,7 @@ fn render_photo_grid(
     let PhotoGridCtx {
         pal,
         items,
+        loading,
         backfill,
         grid,
         textures,
@@ -902,6 +947,10 @@ fn render_photo_grid(
     let captions = vec2(0.0, (TILE_FOOTER_H - 3.0) * grid.rows as f32);
     let size = grid.square_size(available.size() - captions, ui.pixels_per_point()) + captions;
     let area = Rect::from_center_size(available.center(), size);
+    if loading && items.is_empty() {
+        paint_grid_skeleton(ui, pal, grid, area, TILE_FOOTER_H);
+        return None;
+    }
     let any_selected = !state.selected.is_empty();
     let mut clicked = None;
     let mut previews = Vec::new();
@@ -909,6 +958,11 @@ fn render_photo_grid(
     for (index, item) in items.iter().enumerate() {
         let rect = grid.tile(area, index, ui.pixels_per_point());
         let tex_key = grid_key(&item.uid, &item.pid);
+        // The previous page stays on screen while the new query runs.
+        if loading && matches!(textures.probe(&tex_key), TextureSlot::Missing) {
+            paint_skeleton(ui.painter(), pal, media_image_rect(rect, TILE_FOOTER_H));
+            continue;
+        }
         if !item.has_faces || item.face_box_norm.is_some() {
             textures.take_grid_image(&tex_key);
         } else if let Some(albums) = backfill
@@ -938,6 +992,7 @@ fn render_photo_grid(
                 rect,
                 is_selected,
                 any_selected,
+                first_row: index < grid.cols,
             },
             tex_key,
             textures,
@@ -975,6 +1030,7 @@ struct PhotoTileLayout<'a> {
     rect: Rect,
     is_selected: bool,
     any_selected: bool,
+    first_row: bool,
 }
 
 fn render_photo_tile(
@@ -990,6 +1046,7 @@ fn render_photo_tile(
         rect,
         is_selected,
         any_selected,
+        first_row,
     } = layout;
     let img_rect = media_image_rect(rect, TILE_FOOTER_H);
     let cb_rect = Rect::from_min_size(
@@ -1027,7 +1084,12 @@ fn render_photo_tile(
             painter: &painter,
             draw_rect: img_rect,
             tex_key,
-            loading: ("...", FontId::monospace(13.0), pal.ink_3),
+            pal,
+            priority: if first_row {
+                ThumbPriority::FirstRow
+            } else {
+                ThumbPriority::Tile
+            },
             failed: (
                 "No preview",
                 FontId::proportional(11.5),
@@ -1040,11 +1102,7 @@ fn render_photo_tile(
                     .map(|(x, y, w, h)| Pos2::new((x + w * 0.5) as f32, (y + h * 0.5) as f32)),
             ),
         },
-        || ThumbJobSource {
-            size: ThumbSize::Grid,
-            pid: item.pid.clone(),
-            ext: Some(item.ext.clone()),
-        },
+        || grid_source(item),
     );
 
     paint_tile_overlays(&painter, img_rect, item);
@@ -1477,6 +1535,91 @@ mod tests {
     }
 
     #[test]
+    fn loupe_shows_full_thumbnail_before_metadata_then_replaces_it_in_place() {
+        use crate::desktop::ui::{
+            fonts, photo_loupe::render_photo_loupe, tests::test_studio_app,
+            texture_cache::TextureSlot, theme,
+        };
+        use egui::{Color32, ColorImage, Context, Rect, Shape, TextureId, vec2};
+
+        let (_tmp, mut app, runtime) = test_studio_app();
+        let ctx = Context::default();
+        fonts::install_windows_fonts(&ctx);
+        theme::configure_studio_style(&ctx);
+        let mut item = mock_photo_item("u", "portrait", "uploaded");
+        item.width = Some(400);
+        item.height = Some(800);
+        let items = [item];
+        app.loupe
+            .open_photo("u".to_owned(), "portrait".to_owned(), &app.worker);
+        let preview = "preview:u:portrait";
+        assert!(app.textures.mark_loading(preview));
+        let render = |app: &mut crate::desktop::ui::StudioUiApp| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1366.0, 768.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    render_photo_loupe(
+                        ui.ctx(),
+                        &mut app.loupe,
+                        &items,
+                        &mut app.textures,
+                        &app.worker,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let store = |textures: &mut super::StudioTextureCache, key: &str, size| {
+            textures.store_decoded(
+                &ctx,
+                key.to_owned(),
+                ColorImage::filled(size, Color32::WHITE),
+            );
+            let TextureSlot::Ready(tex) = textures.probe(key) else {
+                panic!("missing texture")
+            };
+            tex.id()
+        };
+        let image = |frame: &egui::FullOutput, id: TextureId| {
+            frame.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Mesh(mesh) if mesh.texture_id == id => {
+                    let uv =
+                        Rect::from_points(&mesh.vertices.iter().map(|v| v.uv).collect::<Vec<_>>());
+                    assert_eq!(uv, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)));
+                    Some(mesh.calc_bounds())
+                }
+                _ => None,
+            })
+        };
+        let _ = render(&mut app);
+        let skeleton = render(&mut app);
+        let thumb = store(&mut app.textures, "small:u:portrait", [4, 8]);
+        let low = image(&render(&mut app), thumb).unwrap();
+        assert!(app.loupe.loading);
+        assert!(skeleton.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Rect(r) if r.fill != Color32::TRANSPARENT && r.rect.contains_rect(low)
+                && low.expand(1.0).contains_rect(r.rect)
+        )));
+        app.textures
+            .store_failed(preview.to_owned(), "offline".to_owned());
+        let failed = render(&mut app);
+        assert_eq!(image(&failed, thumb), Some(low));
+        assert!(failed.shapes.iter().any(|shape| matches!(&shape.shape,
+            Shape::Text(t) if t.galley.text() == "Thumbnail only"
+        )));
+        let high = store(&mut app.textures, preview, [16, 32]);
+        let ready = render(&mut app);
+        assert_eq!(image(&ready, high), Some(low));
+        assert_eq!(image(&ready, thumb), None);
+        app.shutdown();
+        runtime.shutdown_blocking();
+    }
+
+    #[test]
     fn photo_grid_fills_square_tiles_with_cropped_previews() {
         use crate::desktop::ui::{fonts, tests::test_studio_app, theme};
         use egui::{Color32, ColorImage, Rect, Shape, vec2};
@@ -1505,6 +1648,7 @@ mod tests {
                     super::PhotoGridCtx {
                         pal: &super::Palette::for_ui(ui),
                         items: &items,
+                        loading: false,
                         backfill: Some(&[]),
                         grid: super::TileGrid { cols: 2, rows: 1 },
                         textures: &mut app.textures,
@@ -1584,6 +1728,60 @@ mod tests {
         assert!(!state.fit_page(photo_grid(855.0, 315.0)));
         assert!(state.fit_page(default_grid));
         assert_eq!(state.filters.page, 4);
+    }
+
+    #[test]
+    fn same_capacity_reflow_requeues_the_grid_and_filter_changes_hide_old_tiles() {
+        use crate::desktop::ui::{
+            WorkspaceTab, fonts,
+            tests::{render_frame, test_studio_app},
+            theme,
+        };
+        let (_tmp, mut app, runtime) = test_studio_app();
+        let ctx = egui::Context::default();
+        fonts::install_windows_fonts(&ctx);
+        theme::configure_studio_style(&ctx);
+        app.workspace = WorkspaceTab::Photos;
+        app.photos_view.filters.per_page = 18;
+        app.photos_view.filters.status = "uploaded".to_owned();
+        app.textures.store_decoded(
+            &ctx,
+            "small:Sample:p".to_owned(),
+            egui::ColorImage::filled([2, 2], egui::Color32::WHITE),
+        );
+        app.handle_photos(
+            0,
+            Ok(super::PhotosPage {
+                items: vec![mock_photo_item("Sample", "p", "uploaded")],
+                page: 1,
+                pages: 1,
+                total: 1,
+                per_page: 18,
+            }),
+        );
+        let visible = |app: &mut crate::desktop::ui::StudioUiApp, size| {
+            render_frame(app, &ctx, size, vec![])
+                .iter()
+                .any(|(text, _)| text == "Sample")
+        };
+        assert!(visible(&mut app, egui::vec2(1366.0, 900.0)));
+        assert_eq!(app.photos_view.grid_cols, 6);
+        app.photos_view.prefetched_cols = Some(6);
+        let wide = egui::vec2(1920.0, 768.0);
+        assert!(visible(&mut app, wide));
+        assert_eq!(app.photos_view.grid_cols, 9);
+        assert_eq!(app.photos_view.prefetched_cols, None);
+        assert_eq!(app.photo_seq, 0);
+        app.trigger_photos_load();
+        assert!(visible(&mut app, wide));
+        app.photos_view.filters.status = "pending".to_owned();
+        app.trigger_photos_load();
+        // Hold the DB response while several frames of the new filter are drawn.
+        for _ in 0..2 {
+            assert!(!visible(&mut app, wide));
+        }
+        app.shutdown();
+        runtime.shutdown_blocking();
     }
 
     #[test]
