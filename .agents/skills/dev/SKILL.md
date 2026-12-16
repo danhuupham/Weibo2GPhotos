@@ -52,10 +52,10 @@ Follow the Rust-first architecture and four-layer crate rules in [`architecture.
 
 ### 1. Add or modify a CLI subcommand
 
-1. Define Clap args and `--json` flag in [`cli/mod.rs`](../../../crates/weibo2gphotos/src/cli/mod.rs).
-2. Wire lock policy, logging policy (skip `setup_logging` on read-only commands), and dispatch in [`dispatch.rs`](../../../crates/weibo2gphotos/src/cli/dispatch.rs); emit `{"ok": false, "error": "..."}` on `Err` when `--json` is set.
-3. Implement handler taking `&mut dyn Write` (avoiding `println!`) in the owning commands module under [`cli/mod.rs`](../../../crates/weibo2gphotos/src/cli/mod.rs) (dispatch wiring lives in [`dispatch.rs`](../../../crates/weibo2gphotos/src/cli/dispatch.rs)).
-4. Add offline `run_with_args` tests parsing the JSON output in [`progress_maintenance_cli.rs`](../../../crates/weibo2gphotos/tests/progress_maintenance_cli.rs) or [`cli_weibo.rs` tests](../../../crates/weibo2gphotos/tests/cli_weibo.rs).
+1. Flatten `OutputArgs` into each operational command for mutually exclusive `--json` and `--toon` flags in [`cli/mod.rs`](../../../crates/weibo2gphotos/src/cli/mod.rs).
+2. Include the command in `Commands::output_format` and wire locks, logging and dispatch in [`dispatch.rs`](../../../crates/weibo2gphotos/src/cli/dispatch.rs). Skip `setup_logging` on read-only commands.
+3. Use `OutputFormat::write` with the same serializable payload for both formats. Route handler errors through `CliIo::emit_failure`.
+4. Test both encodings, stderr and exit codes offline with `run_with_args_io` in [`progress_maintenance_cli.rs`](../../../crates/weibo2gphotos/tests/progress_maintenance_cli.rs) or [`cli_weibo.rs` tests](../../../crates/weibo2gphotos/tests/cli_weibo.rs).
 5. Update the subcommand list in [`README.md`](../../../README.md#run) (enforced by offline CLI sync test) and affected skills under `.agents/skills/`.
 
 ### 2. Add a global `config.toml` key or DB-native album override

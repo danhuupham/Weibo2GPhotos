@@ -195,7 +195,11 @@ Use the same PowerShell session for the commands below. Background sync
 
 If no sync is running, `stop` targets the most recent active maintenance job.
 
-Operational commands support `--json`. The `app` launcher is the exception.
+Use `--toon` for compact [TOON](https://toonformat.dev/) reports in AI prompts,
+especially for lists such as `& $w2g photo list --toon`. Use `--json` for
+scripts that parse JSON. Both flags return the same report fields and exit
+codes. Choose one or omit both for the default output. The `app` launcher
+accepts neither flag.
 See [CLI definitions](crates/weibo2gphotos/src/cli/mod.rs) for flags or run a command with `--help`.
 
 <details>

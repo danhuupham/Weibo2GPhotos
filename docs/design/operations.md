@@ -60,7 +60,7 @@ For Google Photos, the token exchange and final authenticated RPC responses
 update the status. Transient failures leave it unchanged. The
 [status probe](../../crates/weibo2gphotos/src/desktop/auth_probe.rs) refreshes
 on these changes without starting a network request or restarting the watcher.
-`auth status --json` includes a `status` field for each service, using the
+Structured `auth status` output (`--json` or `--toon`) includes a `status` field for each service, using the
 [connection status names](../../crates/weibo2gphotos/src/desktop/types.rs) in `snake_case`.
 
 For keyring sessions, [personal cookie handling](../../crates/w2g-weibo/src/personal_session.rs)
@@ -143,7 +143,7 @@ stops new requests. Weibo may also reject a session earlier.
 
 The default level is `INFO`. Each line follows the format
 `<local stamp> <LEVEL> <key=value ...> [| <message>]`.
-The `log_tail` in `status --json` excludes `DEBUG` and continuation lines.
+The `log_tail` in both `status --json` and `status --toon` excludes `DEBUG` and continuation lines.
 
 - Record fields put `run=<id>` or `job=<name>`, `src=<module>`, optional `thread=<name>` (omitted for configured singleton threads via `LoggerInitOptions::singleton_threads`), and `event=<name>` ahead of bound context and extras. Values with whitespace or quotes are quoted to remain one token.
 - `redact_url_query` and Scotty path redaction strip `?upload_id=...` and session path segments before errors reach logs. Setting `W2G_LOG_LEVEL=DEBUG` enables debug records.
@@ -295,7 +295,7 @@ disabled. A lookup failure leaves the hash available for another attempt.
 - `weibo2gphotos sync --background` sends authenticated `sync_start` over loopback IPC, spawning internal `current_exe() app --gui-host --minimized` with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and waiting for `.weibo2gphotos.app.lock` if no Desktop Studio is active. Never pass `--gui-host` directly from a terminal, as doing so keeps the console attached.
 - `weibo2gphotos stop [--force]` skips config validation and file logging, reads `.weibo2gphotos.app.lock`, and sends authenticated `sync_stop` (`{ "force": true|false }`, plus optional `"job_id"` for Studio maintenance stops) to trigger `GracefulShutdown`.
 - `stop` polls until the job finishes, the app lock clears, or `STOP_WAIT_TIMEOUT` expires.
-- `weibo2gphotos status --json` queries authenticated `state` when `.weibo2gphotos.app.lock` is active and reports `desktop_app` alongside `state.sqlite3` lock state, counters, recent runs, and trailing log lines. The database opens before the app probe, so with a missing or stale-schema database the command returns only the error envelope.
+- `weibo2gphotos status` with `--json` or `--toon` queries authenticated `state` when `.weibo2gphotos.app.lock` is active and reports `desktop_app` alongside `state.sqlite3` lock state, counters, recent runs, and trailing log lines. The database opens before the app probe, so with a missing or stale-schema database the command returns only the error envelope.
 
 **Consequences.**
 

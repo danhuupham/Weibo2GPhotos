@@ -18,6 +18,7 @@ use w2g_weibo::weibo_follow::{
     WeiboFollowReport, WeiboFollowRequest, check_and_follow, select_uids,
 };
 
+use crate::cli::OutputFormat;
 use crate::formatting::format_u64;
 
 const NAME_COLUMN_WIDTH: usize = 24;
@@ -34,7 +35,7 @@ pub struct FindUidCliOptions {
     pub org_only: bool,
     pub post_keywords: Vec<String>,
     pub post_limit: usize,
-    pub as_json: bool,
+    pub format: Option<OutputFormat>,
 }
 
 impl Default for FindUidCliOptions {
@@ -46,7 +47,7 @@ impl Default for FindUidCliOptions {
             org_only: false,
             post_keywords: Vec::new(),
             post_limit: DEFAULT_POST_SEARCH_LIMIT,
-            as_json: false,
+            format: None,
         }
     }
 }
@@ -81,7 +82,7 @@ pub struct WeiboFollowCliOptions {
     pub albums: Vec<String>,
     pub follow: bool,
     pub limit: Option<usize>,
-    pub as_json: bool,
+    pub format: Option<OutputFormat>,
 }
 
 /// Return the terminal column width of `text`, treating CJK characters as width 2
@@ -135,9 +136,13 @@ pub fn has_empty_find_uid_input(opts: &FindUidCliOptions) -> bool {
 }
 
 /// Write the empty-input diagnostic for `find-uid` and return exit code `1`.
-pub fn write_empty_find_uid_input(as_json: bool, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+pub fn write_empty_find_uid_input(
+    format: Option<OutputFormat>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     let msg = "Give a name to search for, or a --uid to look up.";
-    if as_json {
+    if let Some(format) = format {
         let _ = writeln!(err, "{msg}");
         let report = FindUidReport {
             uids: Vec::new(),
@@ -148,9 +153,7 @@ pub fn write_empty_find_uid_input(as_json: bool, out: &mut dyn Write, err: &mut 
                 error: msg.to_owned(),
             }],
         };
-        if let Ok(json_str) = serde_json::to_string_pretty(&report) {
-            let _ = writeln!(out, "{json_str}");
-        }
+        let _ = format.write(out, &report);
     } else {
         let _ = writeln!(out, "{msg}");
     }
@@ -158,12 +161,12 @@ pub fn write_empty_find_uid_input(as_json: bool, out: &mut dyn Write, err: &mut 
 }
 
 fn write_empty_weibo_follow_selection(
-    as_json: bool,
+    format: Option<OutputFormat>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
     let msg = "No UIDs selected.";
-    if as_json {
+    if let Some(format) = format {
         let _ = writeln!(err, "{msg}");
         let report = WeiboFollowReport {
             checked: Vec::new(),
@@ -176,16 +179,14 @@ fn write_empty_weibo_follow_selection(
             deferred_follows: 0,
             limit_reached: false,
         };
-        if let Ok(json_str) = serde_json::to_string_pretty(&report) {
-            let _ = writeln!(out, "{json_str}");
-        }
+        let _ = format.write(out, &report);
     } else {
         let _ = writeln!(out, "{msg}");
     }
     1
 }
 
-/// Render a `WeiboClient::build()` initialization error for `find-uid` (preserving `--json` stdout).
+/// Render a `WeiboClient::build()` initialization error for `find-uid` (preserving structured stdout).
 pub fn render_find_uid_init_error(
     opts: &FindUidCliOptions,
     init_err: &WeiboError,
@@ -193,9 +194,9 @@ pub fn render_find_uid_init_error(
     err: &mut dyn Write,
 ) -> i32 {
     if has_empty_find_uid_input(opts) {
-        return write_empty_find_uid_input(opts.as_json, out, err);
+        return write_empty_find_uid_input(opts.format, out, err);
     }
-    if opts.as_json {
+    if let Some(format) = opts.format {
         let _ = writeln!(err, "{init_err}");
         if init_err.is_login_required() {
             let _ = writeln!(err, "{WEIBO_LOGIN_HINT}");
@@ -209,9 +210,7 @@ pub fn render_find_uid_init_error(
                 error: init_err.to_string(),
             }],
         };
-        if let Ok(json_str) = serde_json::to_string_pretty(&report) {
-            let _ = writeln!(out, "{json_str}");
-        }
+        let _ = format.write(out, &report);
     } else {
         let _ = writeln!(err, "Error: {init_err}");
         if init_err.is_login_required() {
@@ -221,7 +220,7 @@ pub fn render_find_uid_init_error(
     1
 }
 
-/// Render a `WeiboClient::build()` initialization error for `weibo-follow` (preserving `--json` stdout).
+/// Render a `WeiboClient::build()` initialization error for `weibo-follow` (preserving structured stdout).
 pub fn render_weibo_follow_init_error(
     opts: &WeiboFollowCliOptions,
     albums: &AlbumUidMap,
@@ -238,9 +237,9 @@ pub fn render_weibo_follow_init_error(
             .or_else(|| opts.follow.then_some(MAX_FOLLOWS_PER_RUN)),
     };
     if select_uids(&req, albums).is_empty() {
-        return write_empty_weibo_follow_selection(opts.as_json, out, err);
+        return write_empty_weibo_follow_selection(opts.format, out, err);
     }
-    if opts.as_json {
+    if let Some(format) = opts.format {
         let _ = writeln!(err, "followContent: {init_err}");
         if init_err.is_login_required() {
             let _ = writeln!(err, "{WEIBO_LOGIN_HINT}");
@@ -256,9 +255,7 @@ pub fn render_weibo_follow_init_error(
             deferred_follows: 0,
             limit_reached: false,
         };
-        if let Ok(json_str) = serde_json::to_string_pretty(&report) {
-            let _ = writeln!(out, "{json_str}");
-        }
+        let _ = format.write(out, &report);
     } else {
         let _ = writeln!(err, "Error: {init_err}");
         if init_err.is_login_required() {
@@ -268,7 +265,7 @@ pub fn render_weibo_follow_init_error(
     1
 }
 
-/// Run `find-uid` via [`lookup_find_uid`] and format text or JSON output to `out`/`err`.
+/// Run `find-uid` via [`lookup_find_uid`] and format text or structured output to `out`/`err`.
 ///
 /// Returns CLI exit code (`0` on success, `1` if any lookup/search failed or no input was given).
 pub fn run_find_uid_cli(
@@ -283,10 +280,10 @@ pub fn run_find_uid_cli(
     let outcome = lookup_find_uid(client, &req, sleep);
 
     if outcome.empty_input {
-        return write_empty_find_uid_input(opts.as_json, out, err);
+        return write_empty_find_uid_input(opts.format, out, err);
     }
 
-    if opts.as_json {
+    if let Some(format) = opts.format {
         for entry in &outcome.uid_entries {
             if let FindUidUidEntry::Error {
                 uid,
@@ -320,10 +317,7 @@ pub fn run_find_uid_cli(
                 let _ = writeln!(err, "{WEIBO_LOGIN_HINT}");
             }
         }
-        let report = outcome.to_report(albums);
-        if let Ok(json_str) = serde_json::to_string_pretty(&report) {
-            let _ = writeln!(out, "{json_str}");
-        }
+        let _ = format.write(out, &outcome.to_report(albums));
         return i32::from(outcome.has_failures());
     }
 
@@ -425,7 +419,7 @@ fn render_post_search_text(entries: &[FindUidPostSearchEntry], out: &mut dyn Wri
     }
 }
 
-fn write_weibo_follow_json_stderr(outcome: &WeiboFollowOutcome, err: &mut dyn Write) {
+fn write_weibo_follow_stderr(outcome: &WeiboFollowOutcome, err: &mut dyn Write) {
     let mut hinted = false;
     let mut emit_hint = |err: &mut dyn Write| {
         if !hinted {
@@ -466,7 +460,7 @@ fn write_weibo_follow_json_stderr(outcome: &WeiboFollowOutcome, err: &mut dyn Wr
     }
 }
 
-/// Run `weibo-follow` via [`check_and_follow`] and render TSV or JSON output to `out`/`err`.
+/// Run `weibo-follow` via [`check_and_follow`] and render TSV or structured output to `out`/`err`.
 ///
 /// Returns CLI exit code (`0` on success, `1` on errors or empty UID selection).
 pub fn run_weibo_follow_cli(
@@ -488,15 +482,13 @@ pub fn run_weibo_follow_cli(
     let outcome = check_and_follow(client, &req, albums, sleep);
 
     if outcome.selected_uids.is_empty() {
-        return write_empty_weibo_follow_selection(opts.as_json, out, err);
+        return write_empty_weibo_follow_selection(opts.format, out, err);
     }
 
-    if opts.as_json {
-        write_weibo_follow_json_stderr(&outcome, err);
-        let report = outcome.to_report();
-        if let Ok(json_str) = serde_json::to_string_pretty(&report) {
-            let _ = writeln!(out, "{json_str}");
-        }
+    if let Some(format) = opts.format {
+        write_weibo_follow_stderr(&outcome, err);
+        // A closed output pipe must not suggest retrying a completed follow.
+        let _ = format.write(out, &outcome.to_report());
         return i32::from(outcome.failed);
     }
 

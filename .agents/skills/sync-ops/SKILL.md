@@ -9,6 +9,8 @@ description: >-
 
 # Sync operations
 
+Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use `--json` when a script or tool parses JSON (for example, `ConvertFrom-Json`). Choose one flag per command.
+
 Run commands with `.\target\release\weibo2gphotos.exe` (or `cargo run --release -p weibo2gphotos --`). Run start/stop immediately without state pre-checks (`status`/`check-db`) unless the user asked to inspect state first.
 
 ## Start a background sync
@@ -17,10 +19,10 @@ Run commands with `.\target\release\weibo2gphotos.exe` (or `cargo run --release 
 
 ### If Desktop Studio is already running
 
-`sync --background`, `quit`, and `status --json` return promptly from any shell tool (interactive or sandboxed); `stop` instead waits up to 180s for the job to drain — give it the 240s timeout below:
+`sync --background`, `quit`, and `status --toon` return promptly from any shell tool (interactive or sandboxed); `stop` instead waits up to 180s for the job to drain — give it the 240s timeout below:
 
 ```powershell
-if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe sync --background } else { cargo run --release -p weibo2gphotos -- sync --background }
+if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe sync --background --toon } else { cargo run --release -p weibo2gphotos -- sync --background --toon }
 ```
 
 ### Cold-starting Desktop Studio in the background (Windows)
@@ -32,7 +34,7 @@ Start-Process -FilePath "$PWD\target\release\weibo2gphotos-studio.exe" `
   -ArgumentList @('--home', "$PWD", '--config', "$PWD\config.toml", '--db', "$PWD\state.sqlite3", '--minimized') `
   -WorkingDirectory "$PWD"
 Start-Sleep -Seconds 2
-.\target\release\weibo2gphotos.exe sync --background --json
+.\target\release\weibo2gphotos.exe sync --background --toon
 ```
 
 > **Windows pitfalls:**
@@ -40,14 +42,14 @@ Start-Sleep -Seconds 2
 > - **Never cold-start from a sandboxed / job-object shell** (`run_command`): isolated desktops hide GUI windows and terminate spawned background processes when the command exits.
 > - **Prefer `Start-Process weibo2gphotos-studio.exe`**: it clears handle inheritance (`bInheritHandles = FALSE`) and spawns `weibo2gphotos.exe` with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and null stdio, so the terminal returns immediately and closing it never kills Desktop Studio.
 
-Forward scope flags as requested: `--album "Name"` — select a configured album, or name the destination album with `--uids`; `--uids "1000000001,1000000002"` — sync specific UIDs into `--album` (defaults to `Weibo Photos`; inherits an album profile only when `--album` matches a configured album in `state.sqlite3`); `--wall-pages N` — cap image-wall pages per account (`0` = unlimited; saves the interrupted page and cursor before stopping); `--dry-run` — run without uploading or mutating Google Photos; `--json` — structured JSON on `sync` and `stop`; `--home`/`--config`/`--db` — override app home, `config.toml`, or `state.sqlite3`.
+Forward scope flags as requested: `--album "Name"` — select a configured album, or name the destination album with `--uids`; `--uids "1000000001,1000000002"` — sync specific UIDs into `--album` (defaults to `Weibo Photos`; inherits an album profile only when `--album` matches a configured album in `state.sqlite3`); `--wall-pages N` — cap image-wall pages per account (`0` = unlimited; saves the interrupted page and cursor before stopping); `--dry-run` — run without uploading or mutating Google Photos; `--toon` — structured TOON on `sync` and `stop`; `--home`/`--config`/`--db` — override app home, `config.toml`, or `state.sqlite3`.
 
 Report the Desktop Studio IPC status, log path (`logs/weibo2gphotos.log`), and any forwarded flags. On non-zero exit (conflict if a job or external lock is active, or startup/IPC failure), report the exact message and exit code.
 
 For a foreground CLI run (e.g. testing `GP_AUTH_DATA` on one page), omit `--background`:
 
 ```powershell
-cargo run --release -p weibo2gphotos -- sync --wall-pages 1
+cargo run --release -p weibo2gphotos -- sync --wall-pages 1 --toon
 ```
 
 ## Stop an active sync
@@ -55,7 +57,7 @@ cargo run --release -p weibo2gphotos -- sync --wall-pages 1
 Give the command at least a `240000` ms timeout (graceful stop drains and commits the in-flight batch and its metadata):
 
 ```powershell
-if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe stop } else { cargo run --release -p weibo2gphotos -- stop }
+if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe stop --toon } else { cargo run --release -p weibo2gphotos -- stop --toon }
 ```
 
 Add `--force` only when the user asks for an immediate or forced abort (cuts remaining post-detail fetches and post-batch metadata calls short; also upgrades an active graceful stop). `stop` sends the authenticated `sync_stop` NDJSON command to the running Desktop Studio. Report the exact IPC response and exit code (`0` when stopped or stop accepted — without a `job_id`, `stop` targets the active sync job or, when none is running, the newest maintenance job — and `1` if no Desktop Studio is running or if still stopping).
@@ -65,15 +67,15 @@ Add `--force` only when the user asks for an immediate or forced abort (cuts rem
 Use `quit` to close Desktop Studio gracefully (same IPC port/token as `stop`); it waits up to 15 s for the process and lock to be released. Prefer this over killing the process; stop an active sync first if you want the in-flight batch committed. Exit `0` means the app exited, `1` means no app was running or the exit timed out.
 
 ```powershell
-if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe quit --json } else { cargo run --release -p weibo2gphotos -- quit --json }
+if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe quit --toon } else { cargo run --release -p weibo2gphotos -- quit --toon }
 ```
 
 ## Check live status and logs
 
-Prefer a single read-only JSON status call (takes no run lock, never creates a missing database, and includes live `desktop_app` state alongside `state.sqlite3` when Desktop Studio is active; the database opens before the app probe, so a missing or stale-schema database returns only the error envelope). Use `stats --json` when only database totals are needed:
+Prefer a single read-only TOON status call (takes no run lock, never creates a missing database, and includes live `desktop_app` state alongside `state.sqlite3` when Desktop Studio is active; the database opens before the app probe, so a missing or stale-schema database returns only the error envelope). Use `stats --toon` when only database totals are needed:
 
 ```powershell
-cargo run --release -p weibo2gphotos -- status --json
+cargo run --release -p weibo2gphotos -- status --toon
 ```
 
 For detailed log history, inspect `logs/weibo2gphotos.log` (single-line structured records at `INFO` by default with local `YYYY-MM-DD HH:MM:SS` stamps, `run=<id>` or `job=<name>`, `src=<module>`, optional pool `thread=<name>`, `event=<name>` ahead of worker context `uid`/`album`/`batch`/`post`/`pid`, and `err_type`/`http_status`/`err` on failures; set `W2G_LOG_LEVEL=DEBUG` for debug chatter; rotates at local midnight with 14 `.gz` backups):
@@ -88,9 +90,9 @@ Select-String -Path logs/weibo2gphotos.log -SimpleMatch ' job=search-and-trash '
 
 ## Diagnose a slow or stalled sync
 
-When `uploaded` in `progress`/`status --json` stops moving while the run is still `running`, work in this order:
+When `uploaded` in `progress`/`status --toon` stops moving while the run is still `running`, work in this order:
 
-1. `status --json` twice ~60 s apart: a flat counter means stall, not completion.
+1. `status --toon` twice ~60 s apart: a flat counter means stall, not completion.
 2. Last `pipeline_snapshot`: read `path=`.
 3. `album_lock_wait` lines: which album, how long.
 4. That album's row in `album_repair_jobs` (SQL below).

@@ -13,6 +13,7 @@ use serde_json::json;
 use w2g_core::config::AlbumUidMap;
 use w2g_weibo::find_uid::FIND_UID_PACE;
 use w2g_weibo::{User, VerificationKind, WeiboClient, WeiboError};
+use weibo2gphotos::cli::OutputFormat;
 use weibo2gphotos::cli::weibo::{
     FindUidCliOptions, WeiboFollowCliOptions, display_width, format_user,
     render_find_uid_init_error, render_weibo_follow_init_error, resolve_post_limit,
@@ -245,7 +246,7 @@ fn run_find_uid_cli_handles_visitor_restricted_without_aborting_remaining_target
         org_only: false,
         post_keywords: Vec::new(),
         post_limit: 10,
-        as_json: true,
+        format: Some(OutputFormat::Json),
     };
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -282,7 +283,7 @@ fn run_find_uid_cli_post_search_requires_uid_and_resolve_post_limit() {
         org_only: false,
         post_keywords: vec!["名字".into()],
         post_limit: 10,
-        as_json: true,
+        format: Some(OutputFormat::Json),
     };
 
     let mut out = Vec::new();
@@ -339,7 +340,7 @@ fn run_find_uid_cli_renders_json_text_and_login_hints() {
         org_only: false,
         post_keywords: Vec::new(),
         post_limit: 10,
-        as_json: true,
+        format: Some(OutputFormat::Json),
     };
 
     let albums = AlbumUidMap::from([("111".into(), "Album One".into())]);
@@ -390,7 +391,7 @@ fn run_find_uid_cli_renders_json_text_and_login_hints() {
         org_only: true,
         post_keywords: Vec::new(),
         post_limit: 10,
-        as_json: false,
+        format: None,
     };
     let mut org_out = Vec::new();
     let mut org_err = Vec::new();
@@ -511,8 +512,30 @@ fn run_weibo_follow_cli_renders_tsv_json_and_failure_details() {
 }
 
 #[test]
+fn weibo_follow_keeps_success_exit_code_when_stdout_is_closed() {
+    for format in [OutputFormat::Json, OutputFormat::Toon] {
+        let server = MockServer::start(vec![MockResp::json(json!({
+            "ok": 1, "data": {"user": {"idstr": "100", "screen_name": "Alice", "following": true}}
+        }))]);
+        let mut closed: &mut [u8] = &mut [];
+        let code = run_weibo_follow_cli(
+            &client_for(&server),
+            &WeiboFollowCliOptions {
+                format: Some(format),
+                ..Default::default()
+            },
+            &make_album_map(&[("A1", &["100"])]),
+            &mut closed,
+            &mut Vec::new(),
+            &mut |_| {},
+        );
+        assert_eq!(code, 0, "{format:?}");
+    }
+}
+
+#[test]
 fn run_weibo_follow_cli_reports_followed_and_not_attempted_after_failure() {
-    for as_json in [false, true] {
+    for format in [None, Some(OutputFormat::Json), Some(OutputFormat::Toon)] {
         let server = MockServer::start(vec![
             MockResp::json(
                 json!({"ok": 1, "data": {"user": {"idstr": "100", "screen_name": "Alice", "following": false}}}),
@@ -532,7 +555,7 @@ fn run_weibo_follow_cli_reports_followed_and_not_attempted_after_failure() {
             &client,
             &WeiboFollowCliOptions {
                 follow: true,
-                as_json,
+                format,
                 ..Default::default()
             },
             &albums,
@@ -542,8 +565,11 @@ fn run_weibo_follow_cli_reports_followed_and_not_attempted_after_failure() {
         );
         assert_eq!(code, 1);
         let text = String::from_utf8(out).unwrap();
-        if as_json {
-            let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        if let Some(format) = format {
+            let report: serde_json::Value = match format {
+                OutputFormat::Json => serde_json::from_str(&text).unwrap(),
+                OutputFormat::Toon => toon_format::decode_strict(&text).unwrap(),
+            };
             assert_eq!(report["follow_attempts"], 1);
             assert_eq!(report["deferred_follows"], 1);
             assert_eq!(report["followed"].as_array().unwrap().len(), 1);
@@ -564,8 +590,8 @@ fn run_weibo_follow_cli_reports_followed_and_not_attempted_after_failure() {
 fn run_weibo_follow_cli_emits_login_hint_on_per_uid_csrf_and_json_errors() {
     let small_albums = make_album_map(&[("A1", &["100"])]);
 
-    // Per-UID LoginRequired emits WEIBO_LOGIN_HINT in both text and --json stderr.
-    for as_json in [false, true] {
+    // Per-UID LoginRequired emits WEIBO_LOGIN_HINT in text output or on stderr for structured reports.
+    for format in [None, Some(OutputFormat::Json), Some(OutputFormat::Toon)] {
         let server = MockServer::start(vec![MockResp::json(
             json!({"ok": -100, "url": "https://weibo.com/login.php"}),
         )]);
@@ -579,7 +605,7 @@ fn run_weibo_follow_cli_emits_login_hint_on_per_uid_csrf_and_json_errors() {
         let code = run_weibo_follow_cli(
             &client,
             &WeiboFollowCliOptions {
-                as_json,
+                format,
                 ..Default::default()
             },
             &small_albums,
@@ -588,8 +614,13 @@ fn run_weibo_follow_cli_emits_login_hint_on_per_uid_csrf_and_json_errors() {
             &mut |_| {},
         );
         assert_eq!(code, 1);
-        let hint_stream = if as_json {
-            let report: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let hint_stream = if let Some(format) = format {
+            let report: serde_json::Value = match format {
+                OutputFormat::Json => serde_json::from_slice(&out).unwrap(),
+                OutputFormat::Toon => {
+                    toon_format::decode_strict(std::str::from_utf8(&out).unwrap()).unwrap()
+                }
+            };
             assert!(
                 report["errors"][0]["error"]
                     .as_str()
@@ -602,7 +633,7 @@ fn run_weibo_follow_cli_emits_login_hint_on_per_uid_csrf_and_json_errors() {
         };
         assert!(
             hint_stream.contains("Configure WEIBO_COOKIE in Settings -> Connections"),
-            "missing login hint for as_json={as_json}: {hint_stream}"
+            "missing login hint for {format:?}: {hint_stream}"
         );
         assert!(hint_stream.contains("WEIBO_COOKIE may have expired"));
         assert!(!hint_stream.contains("synthetic"));
@@ -622,7 +653,7 @@ fn run_weibo_follow_cli_emits_login_hint_on_per_uid_csrf_and_json_errors() {
         &csrf_client,
         &WeiboFollowCliOptions {
             follow: true,
-            as_json: true,
+            format: Some(OutputFormat::Json),
             ..Default::default()
         },
         &small_albums,
@@ -649,7 +680,7 @@ fn init_errors_emit_valid_json_reports_and_preserve_empty_input_checks() {
     let code = render_weibo_follow_init_error(
         &WeiboFollowCliOptions {
             uids: vec!["100".into()],
-            as_json: true,
+            format: Some(OutputFormat::Json),
             ..Default::default()
         },
         &albums,
@@ -686,7 +717,7 @@ fn init_errors_emit_valid_json_reports_and_preserve_empty_input_checks() {
     let mut empty_json_err = Vec::new();
     let empty_json_code = render_weibo_follow_init_error(
         &WeiboFollowCliOptions {
-            as_json: true,
+            format: Some(OutputFormat::Json),
             ..Default::default()
         },
         &AlbumUidMap::new(),
@@ -713,7 +744,7 @@ fn init_errors_emit_valid_json_reports_and_preserve_empty_input_checks() {
     let mut empty_find_err = Vec::new();
     let empty_find_code = render_find_uid_init_error(
         &FindUidCliOptions {
-            as_json: true,
+            format: Some(OutputFormat::Json),
             ..Default::default()
         },
         &login_err,
@@ -742,7 +773,7 @@ fn init_errors_emit_valid_json_reports_and_preserve_empty_input_checks() {
     let f_code = render_find_uid_init_error(
         &FindUidCliOptions {
             uids: vec!["100".into()],
-            as_json: true,
+            format: Some(OutputFormat::Json),
             ..Default::default()
         },
         &bad_cookie_err,

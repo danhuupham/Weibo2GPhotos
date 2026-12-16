@@ -88,17 +88,17 @@ pub enum Commands {
     /// Request the running Desktop Studio to stop its active sync job (or immediately with --force).
     Stop(StopArgs),
     /// Ask the running Desktop Studio to shut down gracefully.
-    Quit(JsonFlagArgs),
+    Quit(OutputArgs),
     /// Show live lock status, Desktop Studio state, DB counters, recent runs, and logs.
-    Status(JsonFlagArgs),
+    Status(OutputArgs),
     /// Print database statistics.
-    Stats(JsonFlagArgs),
+    Stats(OutputArgs),
     /// Run state.sqlite3 integrity and cross-table consistency checks.
-    CheckDb(JsonFlagArgs),
+    CheckDb(OutputArgs),
     /// Compact state.sqlite3 in place.
-    Vacuum(JsonFlagArgs),
+    Vacuum(OutputArgs),
     /// Recreate missing secondary indexes, then run REINDEX and ANALYZE on state.sqlite3.
-    RebuildIndexes(JsonFlagArgs),
+    RebuildIndexes(OutputArgs),
     /// Reset discovery state or wipe local history for one or more UIDs.
     ResetAccount(ResetAccountArgs),
     /// Search Weibo accounts by name/pinyin or look up UIDs directly.
@@ -128,51 +128,52 @@ pub enum Commands {
 }
 
 impl Commands {
-    /// Return `true` when the parsed subcommand requested `--json` output.
-    #[must_use]
-    pub(crate) const fn wants_json(&self) -> bool {
+    const fn output_format(&self) -> Option<OutputFormat> {
         match self {
-            Self::App(_) => false,
-            Self::Sync(args) => args.json,
-            Self::Stop(args) => args.json,
+            Self::App(_) => return None,
+            Self::Sync(args) => &args.output,
+            Self::Stop(args) => &args.output,
             Self::Quit(args)
             | Self::Status(args)
             | Self::Stats(args)
             | Self::CheckDb(args)
             | Self::Vacuum(args)
-            | Self::RebuildIndexes(args) => args.json,
-            Self::ResetAccount(args) => args.json,
-            Self::FindUid(args) => args.json,
-            Self::WeiboFollow(args) => args.json,
-            Self::SinoVietnamese(args) => args.json,
-            Self::SetCovers(args) => args.json,
-            Self::SetSortOrder(args) => args.json,
-            Self::SearchAndTrash(args) | Self::SearchAndArchive(args) => args.json,
-            Self::ArchiveToTrash(args) => args.json,
-            Self::RestoreTrash(args) => args.json,
+            | Self::RebuildIndexes(args) => args,
+            Self::ResetAccount(args) => &args.output,
+            Self::FindUid(args) => &args.output,
+            Self::WeiboFollow(args) => &args.output,
+            Self::SinoVietnamese(args) => &args.output,
+            Self::SetCovers(args) => &args.output,
+            Self::SetSortOrder(args) => &args.output,
+            Self::SearchAndTrash(args) | Self::SearchAndArchive(args) => &args.output,
+            Self::ArchiveToTrash(args) => &args.output,
+            Self::RestoreTrash(args) => &args.output,
             Self::Album(cmd) => match &cmd.action {
-                AlbumSubcommand::List(args) => args.json,
-                AlbumSubcommand::Set(args) => args.json,
-                AlbumSubcommand::Remove(args) => args.json,
-                AlbumSubcommand::Shards(args) => args.json,
-                AlbumSubcommand::Split(args) => args.json,
-                AlbumSubcommand::PruneShells(args) => args.json,
-                AlbumSubcommand::RemoveItems(args) => args.json,
+                AlbumSubcommand::List(args) => &args.output,
+                AlbumSubcommand::Set(args) => &args.output,
+                AlbumSubcommand::Remove(args) => &args.output,
+                AlbumSubcommand::Shards(args) => &args.output,
+                AlbumSubcommand::Split(args) => &args.output,
+                AlbumSubcommand::PruneShells(args) => &args.output,
+                AlbumSubcommand::RemoveItems(args) => &args.output,
             },
             Self::Auth(cmd) => match &cmd.action {
-                AuthSubcommand::Status(args) => args.json,
-                AuthSubcommand::Set(args) => args.json,
-                AuthSubcommand::Clear(args) => args.json,
+                AuthSubcommand::Status(args) => args,
+                AuthSubcommand::Set(args) => &args.output,
+                AuthSubcommand::Clear(args) => &args.output,
             },
             Self::Photo(cmd) => match &cmd.action {
-                PhotoSubcommand::List(args) => args.json,
-                PhotoSubcommand::Show(args) => args.json,
-                PhotoSubcommand::SetCover(args) => args.json,
-                PhotoSubcommand::Trash(args) | PhotoSubcommand::Archive(args) => args.targets.json,
-                PhotoSubcommand::Unarchive(args) | PhotoSubcommand::Restore(args) => args.json,
-                PhotoSubcommand::Requeue(args) => args.json,
+                PhotoSubcommand::List(args) => &args.output,
+                PhotoSubcommand::Show(args) => &args.output,
+                PhotoSubcommand::SetCover(args) => &args.output,
+                PhotoSubcommand::Trash(args) | PhotoSubcommand::Archive(args) => {
+                    &args.targets.output
+                }
+                PhotoSubcommand::Unarchive(args) | PhotoSubcommand::Restore(args) => &args.output,
+                PhotoSubcommand::Requeue(args) => &args.output,
             },
         }
+        .format()
     }
 }
 
@@ -199,8 +200,8 @@ pub struct SyncArgs {
     pub background: bool,
     #[arg(long, help = "Run without uploading or mutating remote Google Photos")]
     pub dry_run: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -210,14 +211,51 @@ pub struct StopArgs {
         help = "Cut remaining post details and post-batch metadata calls short instead of letting them drain"
     )]
     pub force: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args, Default)]
-pub struct JsonFlagArgs {
+#[group(multiple = false)]
+pub struct OutputArgs {
     #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    json: bool,
+    #[arg(long, help = "Emit compact TOON output for AI agents")]
+    toon: bool,
+}
+
+impl OutputArgs {
+    const fn format(&self) -> Option<OutputFormat> {
+        if self.toon {
+            Some(OutputFormat::Toon)
+        } else if self.json {
+            Some(OutputFormat::Json)
+        } else {
+            None
+        }
+    }
+}
+
+/// Structured CLI encodings share the same serializable reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat {
+    Json,
+    Toon,
+}
+
+impl OutputFormat {
+    fn write(
+        self,
+        out: &mut dyn Write,
+        report: &impl serde::Serialize,
+    ) -> Result<(), crate::error::AppError> {
+        let text = match self {
+            Self::Json => serde_json::to_string_pretty(report)?,
+            Self::Toon => toon_format::encode_default(report)?,
+        };
+        writeln!(out, "{text}")?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Args)]
@@ -228,8 +266,8 @@ pub struct ResetAccountArgs {
     pub mode: ResetAccountModeArg,
     #[arg(long, help = "Preview affected counts without modifying state.sqlite3")]
     pub dry_run: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -252,8 +290,8 @@ pub struct FindUidArgs {
         help = "Max own posts scanned per UID for --search-posts (default 200, max 1000)"
     )]
     pub post_limit: Option<usize>,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -266,8 +304,8 @@ pub struct WeiboFollowArgs {
     pub follow: bool,
     #[arg(long)]
     pub limit: Option<usize>,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -277,8 +315,8 @@ pub struct SinoVietnameseArgs {
     pub reverse: bool,
     #[arg(long, value_enum, default_value_t = HanModeArg::Traditional)]
     pub han_mode: HanModeArg,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -289,8 +327,8 @@ pub struct SetCoversArgs {
     pub dry_run: bool,
     #[arg(long, help = "Re-apply covers even when already applied")]
     pub force: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -299,16 +337,16 @@ pub struct SetSortOrderArgs {
     pub album: Vec<String>,
     #[arg(long)]
     pub dry_run: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
 pub struct DryRunArgs {
     #[arg(long)]
     pub dry_run: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args, Default)]
@@ -327,8 +365,8 @@ pub struct SearchTrashArgs {
     pub exclude_album: Vec<String>,
     #[arg(long)]
     pub dry_run: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -342,8 +380,8 @@ pub struct RestoreTrashArgs {
     pub keyword: Vec<String>,
     #[arg(long)]
     pub dry_run: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -381,11 +419,11 @@ pub struct AlbumListArgs {
     #[arg(
         long,
         value_name = "N",
-        help = "Show at most N albums; JSON still reports the full matched total"
+        help = "Show at most N albums (JSON and TOON include the full matched total)"
     )]
     pub limit: Option<usize>,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -403,8 +441,8 @@ pub struct AlbumShardsArgs {
     pub min_uploaded: Option<usize>,
     #[arg(long, help = "Include per-year uploaded photo breakdown")]
     pub by_year: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -436,8 +474,8 @@ pub struct AlbumSplitArgs {
         help = "Preview planned shards without mutating Google Photos or state.sqlite3"
     )]
     pub dry_run: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -453,8 +491,8 @@ pub struct AlbumPruneShellsArgs {
         help = "Delete the stale Google Photos albums (default: preview only)"
     )]
     pub apply: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -472,8 +510,8 @@ pub struct AlbumSetArgs {
     pub uids: Vec<String>,
     #[arg(long, help = "Existing album name to rename from")]
     pub rename_from: Option<String>,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -493,16 +531,16 @@ pub struct AlbumRemoveItemsArgs {
         help = "Actually remove the items from the Google Photos album (default: preview only)"
     )]
     pub apply: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
 pub struct AlbumRemoveArgs {
     #[arg(long, required = true, help = "Exact album name to remove")]
     pub name: String,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -576,8 +614,8 @@ pub struct PhotoListArgs {
         help = "Items per page (1..=200)"
     )]
     pub per_page: i64,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -589,8 +627,8 @@ pub struct PhotoShowArgs {
         help = "Weibo account UID (needed only if PID exists under multiple UIDs)"
     )]
     pub uid: Option<String>,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -607,8 +645,8 @@ pub struct PhotoSetCoverArgs {
         help = "Preview the resolved album and media key without writing the pick"
     )]
     pub dry_run: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -628,8 +666,8 @@ pub struct PhotoTargetArgs {
         help = "Preview eligibility without mutating Google Photos or state.sqlite3"
     )]
     pub dry_run: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -660,8 +698,8 @@ pub struct PhotoRequeueArgs {
         help = "Preview matched photo/account counts without mutating state.sqlite3"
     )]
     pub dry_run: bool,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -691,7 +729,7 @@ pub struct AuthCmdArgs {
 #[derive(Debug, Subcommand)]
 pub enum AuthSubcommand {
     /// Show local credential readiness and source (OS keyring).
-    Status(JsonFlagArgs),
+    Status(OutputArgs),
     /// Read a credential from stdin, normalize essential fields/cookies, and save to the OS keyring.
     Set(AuthSetArgs),
     /// Remove stored credentials from the OS keyring.
@@ -702,8 +740,8 @@ pub enum AuthSubcommand {
 pub struct AuthSetArgs {
     #[arg(value_enum, help = "Credential to store (gp-auth or weibo-cookie)")]
     pub target: AuthTargetArg,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -713,8 +751,8 @@ pub struct AuthClearArgs {
         help = "Credential to remove (gp-auth, weibo-cookie, or all)"
     )]
     pub target: AuthClearTargetArg,
-    #[arg(long, help = "Emit machine-readable JSON output")]
-    pub json: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 /// Parse an explicit argv slice and dispatch it with injectable stdout/stderr streams (used by tests).
@@ -723,8 +761,17 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    run_with_args_io_and_sync(args, out, err, w2g_sync::sync_run::run_sync)
+}
+
+fn run_with_args_io_and_sync(
+    args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    run_sync: dispatch::SyncRunner,
+) -> i32 {
     match Cli::try_parse_from(args) {
-        Ok(cli) => dispatch_with_io(&cli, out, err),
+        Ok(cli) => dispatch_with_io(&cli, out, err, run_sync),
         Err(parse_err) => {
             let code = parse_err.exit_code();
             if parse_err.use_stderr() {
