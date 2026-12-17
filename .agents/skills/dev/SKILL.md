@@ -23,7 +23,7 @@ Run the full `cargo gate` before pushing.
 
 For manual verification, confirm the running process uses the intended build and data paths. If a restart is needed, check for active work beforehand and verify the application state afterward.
 
-When upgrading Rust or Cargo dependencies locally, run [`cargo check-versions`](../../../docs/design/architecture.md#local-version-check) online. For outdated crates, review `cargo update --dry-run -v`, adjust workspace requirements for breaking releases, run `cargo update` and review the lockfile diff. Rerun the version check and full `cargo gate` after the upgrade.
+For dependency updates, follow the [version policy](../../../docs/design/architecture.md#technology-and-version-policy). Use [`cargo check-versions`](../../../docs/design/architecture.md#local-version-check) only when its online diagnostics are useful.
 
 Set `$crate` to the affected package name and check it before running the workspace gate.
 

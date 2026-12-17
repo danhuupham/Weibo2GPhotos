@@ -56,18 +56,18 @@ and `commit-msg`). It runs independently of the application crates.
 - Check direct dependencies for newer releases outside those ranges. Keep transitive dependencies at the latest versions Cargo can resolve together. Different parent requirements can legitimately select multiple versions of one crate.
 - Handle breaking changes in the same upgrade. Update callers and tests, replace deprecated APIs and remove obsolete compatibility code.
 - Use a prerelease only when a required capability lacks a stable release. Document the reason and exit condition beside the requirement. The only current exception is the `ort` release candidate for DirectML. It must still track updates and move to stable when available.
-- If an upgrade is blocked, document the blocker and retry condition beside the constraint. A comment cannot waive the version check.
-- Run the full [`cargo gate`](#quality-gate) before pushing. For local Rust or Cargo dependency upgrades, run [`cargo check-versions`](#local-version-check) first.
+- If an upgrade is blocked, document the blocker and retry condition beside the constraint.
+- Run the full [`cargo gate`](#quality-gate) before pushing.
 
-[Dependabot](../../.github/dependabot.yml) groups minor and patch version updates into one pull request per ecosystem (Cargo and GitHub Actions). Each major update gets a separate pull request. CI tests the committed versions so a new release alone cannot block an unrelated pull request.
+[Dependabot](../../.github/dependabot.yml) is the primary way to propose routine Cargo and GitHub Actions version updates. Its configuration groups minor and patch updates by ecosystem and leaves major updates outside the groups. Review update PRs with the existing CI, tests and dependency security checks. CI tests committed versions, so a new release alone does not block an unrelated pull request.
 
 ### Local version check
 
-[`cargo check-versions`](../../crates/xtask/src/check_versions.rs) is optional outside local Rust or Cargo dependency upgrades. It fails if rustup cannot confirm the active stable toolchain, Cargo would change the lockfile, or Cargo reports a newer direct dependency. The direct check covers normal, build and test dependencies on the Windows target with all features enabled.
+[`cargo check-versions`](../../crates/xtask/src/check_versions.rs) is an optional diagnostic for checking a newly installed stable toolchain, investigating a direct dependency version, or troubleshooting a stale or blocked lockfile. It checks whether rustup can confirm the current stable toolchain, whether Cargo can keep the lockfile unchanged, and whether Cargo reports a newer direct dependency. It is not required for Dependabot PRs or manual upgrades.
 
 The check needs network access and leaves the lockfile untouched. Keep it separate from local offline tests and Git hooks.
 
-To fix a failure, run `rustup update stable` if the toolchain is behind. For dependencies, inspect `cargo update --dry-run -v`, adjust workspace requirements where needed, then run `cargo update` and both checks. If the registry or rustup is unavailable, retry the check when connectivity returns.
+If the toolchain is behind, run `rustup update stable`. To investigate dependencies, inspect `cargo update --dry-run -v`; if you choose to upgrade, adjust workspace requirements as needed, run `cargo update` and review the lockfile diff. Then run the full quality gate. An unavailable registry or rustup server need not block unrelated work.
 
 ## Four-layer crate topology
 
