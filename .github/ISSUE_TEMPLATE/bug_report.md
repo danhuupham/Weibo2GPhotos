@@ -10,9 +10,9 @@ your database, config, photos or full logs. -->
 
 ### Environment
 
-- Windows version
-- Git commit
-- Studio screen or CLI command with sample values
+- Operating system and version (Windows or Linux)
+- App version or Git commit
+- Studio screen or CLI command with synthetic values
 
 ### Steps to reproduce
 

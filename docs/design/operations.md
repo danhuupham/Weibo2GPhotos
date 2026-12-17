@@ -6,7 +6,8 @@ Use this page to trace a running sync, interpret its logs or understand how Stud
 
 ## Pacing and session verification
 
-**Decision.** Pace every Weibo request through a named retry policy, mint Sina Visitor cookies automatically by default, and store optional personal `WEIBO_COOKIE` (normalized to essential auth cookies) and `GP_AUTH_DATA` credentials in the OS keyring.
+Use paced requests and automatic Visitor sessions for public posts. The host
+reads personal `WEIBO_COOKIE` and `GP_AUTH_DATA` through its [credential backend](#session-modes).
 
 **Context.** Weibo throttles aggressive callers and gates desktop AJAX endpoints behind `SUB` cookies. Minting Visitor cookies automatically removes interactive browser setup for public crawls, while an expired personal `WEIBO_COOKIE` must still abort the run instead of silently skipping accounts.
 
@@ -21,7 +22,7 @@ Use this page to trace a running sync, interpret its logs or understand how Stud
 
 ### Session modes
 
-`WeiboClient` selects the session from `WEIBO_COOKIE` in the host credential backend (Windows Credential Manager via [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), or a mounted file on Linux). The host binary installs the backend, so offline tests never touch live credentials. On Windows, saving via Studio or `weibo2gphotos auth set` retains only the essential Weibo auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) as raw UTF-8 secret blobs within the 2,560-byte OS keyring limit.
+`WeiboClient` selects the session from `WEIBO_COOKIE` in the host credential backend (Windows Credential Manager via [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), or an [owner-only mounted file on Linux](../../README.md#set-up-linux-sync)). The host binary installs the backend, so offline tests never touch live credentials. On Windows, saving via Studio or `weibo2gphotos auth set` retains only the essential Weibo auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) as raw UTF-8 secret blobs within the 2,560-byte OS keyring limit.
 [`WeiboCookieJar`](../../crates/w2g-weibo/src/session.rs) marks imported and server-issued
 cookies as `Secure`. Use HTTPS for remote endpoints. The cookie store also accepts
 loopback HTTP for offline tests.
@@ -43,8 +44,6 @@ Callers check this error with `WeiboError::is_login_required`.
 
 #### Personal cookie updates
 
-[Issue #10](https://github.com/danhuupham/Weibo2GPhotos/issues/10) reports that a personal
-`WEIBO_COOKIE` stopped working after about 7 days. A fixed lifetime is unconfirmed.
 Studio and `auth status` show **Configured** for a personal cookie that passes
 local checks and **Expired** when the stored login has a known past expiry.
 If Weibo challenges the session, Studio shows **Login Required** and directs
@@ -74,8 +73,8 @@ saves persistent, root-path updates to essential cookies from successful
 `https://weibo.com` JSON responses (`ok: 1`). It preserves the server's domain and
 expiry in the same keyring entry and checks that the stored entry still matches
 the one loaded by this client before writing. A failed save leaves the current
-session running. Session-only updates stay in memory. Explicitly injected
-credentials never write back to the keyring.
+session running. Session-only updates stay in memory. Mounted files and
+explicitly injected credentials never receive write-back.
 
 Studio and the CLI serialize keyring writes using an empty lock file in
 `%LOCALAPPDATA%` so an old session cannot overwrite a manual change.
@@ -92,14 +91,14 @@ stops new requests. Weibo may also reject a session earlier.
 #### Retry exceptions and follows
 
 - Post details stop retrying missing or visitor-restricted posts (`WeiboError::Parse`, `WeiboError::VisitorRestricted`, HTTP 404/410), while statuses 418, 429, and 5xx still back off.
-- `weibo-follow` requires a personal `WEIBO_COOKIE` in the OS keyring (`require_personal_cookie`) and warms up `XSRF-TOKEN` via `followContent` (falling back to desktop `GET /`) before `friendships/create`. It caps `friendships/create` at `MAX_FOLLOWS_PER_RUN` per invocation, spaces profile checks by `FOLLOW_PROFILE_PACE`, and follow POSTs by jittered delays, and reports deferred UIDs so a later run can continue.
+- `weibo-follow` requires a personal `WEIBO_COOKIE` from the configured credential backend (`require_personal_cookie`) and warms up `XSRF-TOKEN` via `followContent` (falling back to desktop `GET /`) before `friendships/create`. It caps `friendships/create` at `MAX_FOLLOWS_PER_RUN` per invocation, spaces profile checks by `FOLLOW_PROFILE_PACE`, and follow POSTs by jittered delays, and reports deferred UIDs so a later run can continue.
 - The uploader's album creation and attachment, its newest-first sort application, caption retries, favorite retries, displaced-photo trash, and bounded shell deletion in album repair pass `first_attempt_always_runs = true`, so work already inside the retry still starts its first attempt after a stop. Caption and single-favorite entry points check the stop event before invoking their retry. Standalone `set-sort-order` and the split shard-sort use the non-finalizing retry helper and do not set the flag.
 
 **Tuning.**
 
 | Key | Default | Effect |
 | :--- | :--- | :--- |
-| `WEIBO_COOKIE` (OS keyring) | `""` (Visitor mode) | Optional personal `SUB` value or full `Cookie` header (stored as essential `SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) for `weibo-follow`, Live Feed Watch and logged-in crawling |
+| `WEIBO_COOKIE` (host credential backend) | `""` (Visitor mode) | Optional personal `SUB` value or full `Cookie` header (stored as essential `SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) for `weibo-follow`, Live Feed Watch and logged-in crawling |
 | `VISITOR_CACHE_TTL_SECS` | `31536000` (`365` d) | Lifetime of cached Visitor `SUB`/`SUBP` tokens in `.weibo_visitor_cache.json` |
 | `DEFAULT_VISITOR_REMINT_COOLDOWN` | `300` s | Minimum interval between automatic `genvisitor2` refreshes |
 | `wall_page_delay` | `3.0` s | Base delay for `AdaptivePacer` wall page fetches (±10% jitter) |
@@ -185,9 +184,11 @@ the `sync_stop` loopback command or tray menu.
 | First interrupt or graceful stop | `stop_event` | Stop scheduling work and let the active commit finish. |
 | Second interrupt, `stop --force` or **Force Stop Sync** | `force_event` | Cut short remaining post-detail requests and displaced-photo trash calls; a second foreground signal exits with code `130`. |
 
-A second foreground `SIGINT` terminates immediately via `std::process::exit(130)`.
-
-**Windows shutdown/logoff.** Console handlers never see `CTRL_LOGOFF_EVENT`/`CTRL_SHUTDOWN_EVENT` in this binary (it loads `user32`/`gdi32` via winit/tray, so Windows treats it as a GUI process). [`session.rs`](../../crates/weibo2gphotos/src/platform/session.rs) therefore owns a hidden top-level window on a dedicated pump thread (`w2g-session-end`): `WM_QUERYENDSESSION` is answered `TRUE` immediately (the handler never waits for the drain itself), and only `WM_ENDSESSION` with `wParam != 0` fires once — Studio routes it to `request_quit`, foreground jobs to a quiet graceful-stop request (`request_stop_quiet`, no synchronous logging on the pump thread). A canceled shutdown (`wParam == 0`) is a no-op. This is best-effort by construction: the session can end immediately after applications return from `WM_ENDSESSION`, with no guaranteed drain interval, so a slow drain may be cut off by hard termination (`TerminateProcess`, rolling back to `pending`) and never reach the app's own force-stop path. Database safety does not depend on it (see [run safety](storage-and-run-safety.md#run-safety)); the handler only gives the in-flight batch its chance to commit before the session ends — if the session ends first, the batch rolls back to `pending` like any forced stop.
+**Windows shutdown/logoff.** The [session handler](../../crates/weibo2gphotos/src/platform/session.rs)
+requests graceful shutdown on an actual session end, not a canceled sign-out.
+It replies to Windows without waiting for the drain. Windows may terminate the
+process before a commit finishes; restart with [the same database](#completion-and-recovery).
+The handler does not guarantee a drain interval.
 
 ### In-flight work on stop
 
@@ -271,20 +272,17 @@ disabled. A lookup failure leaves the hash available for another attempt.
 
 ## Desktop Studio lifecycle and IPC control
 
-**Decision.** Run `weibo2gphotos.exe` as a console CLI + native `egui` Desktop Studio host paired with a windowless launcher (`weibo2gphotos-studio.exe`) and an in-process pure-`std` loopback NDJSON IPC server (`127.0.0.1:0`) authenticated by a per-launch `session_token`.
-
-**Context.** Calling synchronous `DashboardState`, `PickerState`, and `DesktopRuntime` methods directly keeps the native GUI fast and allocation-light. Hosting authenticated loopback IPC inside the same resident runtime lets CLI scripts and agents start, stop, and inspect background syncs without port conflicts or Task Scheduler wrappers.
+The Windows CLI and launcher share one resident Studio runtime. CLI control
+uses an authenticated loopback connection, not a separate worker service.
 
 ### Runtime, telemetry caches, and loopback IPC
 
-- `IpcServer::bind` in [`desktop/ipc_server.rs`](../../crates/weibo2gphotos/src/desktop/ipc_server.rs) listens on `127.0.0.1:0`, handles only the NDJSON control commands (`state`, `sync_start`, `sync_stop`, `show`, `quit`), and verifies `token` in constant time.
-- Native `egui` worker threads call `DashboardState::*_blocking`, `PickerState::{albums,pick_cover}_blocking`, and synchronous `DesktopRuntime` methods directly in-process over shared version-keyed caches and `std::sync::Mutex` locks.
-- Read-only telemetry shares one `w2g_db::ReadOnlyPool` (bounded pool of read-only WAL connections, opened lazily on checkout) inside `DashboardState` so Studio and IPC reads never block a live writer; `ext_cache` memoizes `pid -> ext` lookups.
-- When `state.sqlite3` is missing on day-one launch, Desktop Studio state sets `db_version` to `"missing"` and read helpers return empty payloads without creating `state.sqlite3`.
-- `overview_blocking` caches responses keyed by window minutes and `db_version_token`; `albums_blocking`, `users_blocking`, and `failures_blocking` cache by `db_version_token`, and `force = true` bypasses caches immediately.
-- `resolve_thumb_url_with_ext_blocking` builds `wx1` Sina CDN URLs from stored `pid` and `ext` using the [Studio thumbnail sizes](../reference/sina-cdn.md#where-the-sizes-are-set). `CdnClient::fetch_bytes` sends `Referer: https://weibo.com/` and rotates `wx1`–`wx4`.
-- `DesktopRuntime` caches `config.toml` by file stamp and `AuthProbe` by `credential_generation()`, visitor-cache stamp, and TTL (invalidated on Refresh), emits monotonic `rev` and `db_version` in `AppStateDto`, and serves sync, config/album CRUD, `update_credentials_sync`, schedules, `trigger_watch_check_sync`, maintenance jobs, `sino-vietnamese`, `find-uid`, log tailing, and window focus.
-- Native Studio pauses active-job polling and DB refreshes while hidden or minimized (deferring `--minimized` startup hydration until first show), throttles visible active-job DB refreshes, and coalesces superseded `LoadAppState`/`LoadSlices` worker commands.
+[`IpcServer`](../../crates/weibo2gphotos/src/desktop/ipc_server.rs) binds a dynamic
+port on `127.0.0.1` and verifies the per-launch token. Studio workers call the
+in-process runtime directly. [Dashboard telemetry](../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs)
+caches results by database version and uses a bounded read-only WAL pool.
+A missing database yields empty telemetry without creating it. Hidden or
+minimized windows defer UI refreshes, not background jobs.
 
 ### Window, tray, and job lanes
 
@@ -294,7 +292,7 @@ disabled. A lookup failure leaves the hash available for another attempt.
 - When `[desktop].close_to_tray` is true, closing the window cancels close and hides to the system tray.
 - Selecting **Quit Weibo2GPhotos** shuts down `DesktopRuntime` (escalating to force-stop, joining workers, then detaching stuck handles), stops IPC, drops the tray icon, releases `.weibo2gphotos.app.lock`, and closes the viewport.
 - `DesktopRuntime` runs a dedicated sync lane (`active_job`) plus independent per-operation maintenance lanes, each with its own `GracefulShutdown`.
-- Long-held OS `ProcessLock` guards stay scoped to `.weibo2gphotos.lock` (foreground `sync`, `vacuum`, `rebuild-indexes`, live `album split`, live `reset_account --mode wipe`, and the paired CLI maintenance passes) and `.gphotos_maint.lock` (the paired passes plus live Google Photos maintenance lanes); see the lock table in [Run safety](storage-and-run-safety.md#run-safety). Some Studio maintenance lanes hold only `.gphotos_maint.lock`. Studio shard repair and live search actions take both locks, always taking the run lock first. This prevents a shard binding from changing while Sync or Watch is attaching photos. The CLI exits `2` while another run holds that lock.
+- Long-held OS `ProcessLock` guards stay scoped to `.weibo2gphotos.lock` (foreground `sync`, `vacuum`, `rebuild-indexes`, live `album split`, live `reset-account --mode wipe`, and the paired CLI maintenance passes) and `.gphotos_maint.lock` (the paired passes plus live Google Photos maintenance lanes); see the lock table in [Run safety](storage-and-run-safety.md#run-safety). Some Studio maintenance lanes hold only `.gphotos_maint.lock`. Studio shard repair and live search actions take both locks, always taking the run lock first. This prevents a shard binding from changing while Sync or Watch is attaching photos. The CLI exits `2` while another run holds that lock.
 
 ### CLI IPC control
 
@@ -314,37 +312,28 @@ disabled. A lookup failure leaves the hash available for another attempt.
 
 - `stop` exits with code `1` when no Desktop Studio is running, or when an active run is still draining. Without a `job_id`, `stop` targets the active sync job, or the newest maintenance job when no sync is running, so exit `0` can mean a maintenance job was stopped. Callers chaining `weibo2gphotos stop && <next step>` must respect a non-zero exit.
 
-**Where it lives.**
-
-- [`desktop/ipc_server.rs`](../../crates/weibo2gphotos/src/desktop/ipc_server.rs), [`desktop/ipc.rs`](../../crates/weibo2gphotos/src/desktop/ipc.rs), and [`desktop/types.rs`](../../crates/weibo2gphotos/src/desktop/types.rs) — `AppBackend`, DTOs, `.weibo2gphotos.app.lock` probing, and the loopback `IpcServer`.
-- [`desktop/dashboard_cache.rs`](../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs) and [`cover_picker.rs`](../../crates/w2g-sync/src/maint/cover_picker.rs) — version-cached `DashboardState` telemetry, thumbnail resolution, and atomic `PickerState` cover picks.
-- [`desktop/runtime.rs`](../../crates/weibo2gphotos/src/desktop/runtime.rs), [`desktop/jobs.rs`](../../crates/weibo2gphotos/src/desktop/jobs.rs), [`desktop/jobs_maintenance.rs`](../../crates/weibo2gphotos/src/desktop/jobs_maintenance.rs), [`desktop/config_service.rs`](../../crates/weibo2gphotos/src/desktop/config_service.rs), and [`desktop/auth_probe.rs`](../../crates/weibo2gphotos/src/desktop/auth_probe.rs) — `DesktopRuntime`, job lanes, and `GracefulShutdown` control.
-- [`desktop/mod.rs`](../../crates/weibo2gphotos/src/desktop/mod.rs), [`desktop/shell/window.rs`](../../crates/weibo2gphotos/src/desktop/shell/window.rs), [`desktop/shell/tray.rs`](../../crates/weibo2gphotos/src/desktop/shell/tray.rs), and [`desktop/ui/mod.rs`](../../crates/weibo2gphotos/src/desktop/ui/mod.rs) — native `eframe` window, tray badges, and [Desktop Studio UI](./desktop-studio-ui.md#desktop-studio-design-system).
-- [`paths.rs`](../../crates/w2g-core/src/paths.rs), [`assets.rs`](../../crates/weibo2gphotos/src/platform/assets.rs), [`cli/mod.rs`](../../crates/weibo2gphotos/src/cli/mod.rs), [`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs), [`main.rs`](../../crates/weibo2gphotos/src/main.rs), and [`weibo2gphotos-studio.rs`](../../crates/weibo2gphotos/src/bin/weibo2gphotos-studio.rs) — workspace home resolution, launcher, and CLI IPC commands.
+See [CLI dispatch](../../crates/weibo2gphotos/src/cli/dispatch.rs),
+[IPC client](../../crates/weibo2gphotos/src/desktop/ipc.rs) and
+[DesktopRuntime](../../crates/weibo2gphotos/src/desktop/runtime.rs) for the
+implementation.
 
 ## Built-in scheduler and Windows startup
 
-**Decision.** Run recurring syncs and recurring search-and-trash passes on independent schedules inside `DesktopRuntime`, paired with `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` login startup.
-
-**Context.** Using the resident Desktop Studio's in-process scheduler and per-user Windows `Run` key avoids external Task Scheduler XML registration while surviving restarts and keeping all logs and state in one process. Decoupling `auto_trash_*` from `auto_sync_*` lets sync and search-and-trash run on separate cadences without blocking each other.
+Studio and the foreground `schedule run` service run recurring sync and
+cleanup on separate clocks. Windows login startup can launch Studio in the
+tray. The standalone `watch run` service does not start scheduled cleanup.
 
 ### Schedule settings
 
-Scheduled runs and live watch start disabled: `[desktop].auto_sync_enabled`, `[desktop].auto_trash_enabled`, and `[desktop].live_watch_enabled` all default to `false`, so setting times or intervals alone never fires a run. Studio and the CLI require a fixed time or a nonzero interval when enabling a scheduled job. Editing schedule settings preserves comments and leaves unrelated TOML settings unchanged. For defaults and bounds, see
-[`config.example.toml`](../../config.example.toml) and [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs).
-
-| Trigger | Accepted format | Disabled by |
-| :--- | :--- | :--- |
-| Enabled gate | Boolean | `auto_sync_enabled` / `auto_trash_enabled` / `live_watch_enabled` = `false` (the default) |
-| Clock time | 24-hour `HH:MM` (`00:00`–`23:59`) | Empty list |
-| Interval | Whole hours (`0` to max limit) | `0` |
-
-Keys and validators in [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs):
-
-- **Enabled gates.** `[desktop].auto_sync_enabled`, `[desktop].auto_trash_enabled`, and `[desktop].live_watch_enabled`, each defaulting to `false`.
-- **Clock time.** `[desktop].auto_sync_times` and `[desktop].auto_trash_times`, validated by `config_profiles::validate_hhmm`.
-- **Interval.** `[desktop].auto_sync_interval_hours` and `[desktop].auto_trash_interval_hours`, validated by `config_profiles::validate_interval_hours` against `0..=MAX_INTERVAL_HOURS`.
-- **Live watch interval.** `[desktop].live_watch_interval_minutes`, validated by `config_profiles::validate_watch_interval_minutes` against `2..=1440` minutes. The default is `60` when the key is omitted; existing explicit values are unchanged.
+Scheduled Sync, scheduled cleanup and Live Feed Watch start disabled. Setting
+a time or interval alone does not enable them. An enabled sync or cleanup
+needs at least one local `HH:MM` time or a nonzero whole-hour interval. An
+empty list clears fixed times; zero clears the hour interval. Saving these
+settings preserves unrelated TOML and comments. See
+[`config.example.toml`](../../config.example.toml) and
+[`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) for keys
+and bounds, including the Watch interval (60 minutes when omitted; explicit
+values stay unchanged).
 
 ### Scheduled jobs
 
@@ -376,11 +365,16 @@ album repair. Sync's permission to move displaced copies to Trash is independent
 it defaults to off and requires `[safety].trash_displaced_duplicates = true`.
 An existing `trash-pending` backlog stays recorded while the policy is off.
 
-- The `DesktopRuntime` scheduler thread polls `[desktop]` via `SchedulerTracker`, checking fixed `HH:MM` slots (`due_schedule_slot`, at most once per `"YYYY-MM-DD HH:MM"`) and repeating hour intervals (`interval_anchor`, resetting on fire or skip).
-- `LiveWatchLoop` (`w2g-desktop-watcher`) checks for new posts and [retries pending photos](./discovery-and-queue.md#two-phase-live-feed-watch) on `[desktop].live_watch_interval_minutes`. When Live Feed Watch is enabled, `trigger_watch_check_sync` triggers an immediate poll. Otherwise it returns a conflict.
-- `next_interval_run` and `next_combined_run` compute the earliest upcoming timestamp across configured clock times and active hour intervals for Studio UI previews (`next_sync_at`, `next_trash_at`).
-- Scheduled syncs use the sync lane. Scheduled cleanup runs on `GphotosSearch` with both the database run lock and the Google Photos maintenance lock, from target selection through the final write. It waits for Sync or Watch using the same database; when both are due while idle, the scheduler attempts Sync first. These locks do not prevent changes made directly in Google Photos.
-- Before dispatching, `ScheduleLoop` checks in-app lanes and external OS locks (`.weibo2gphotos.lock` / `.gphotos_maint.lock`), queueing a due action until free. Cleanup skips when `state.sqlite3` is absent or the selected passes have no authorized work.
+- The [scheduler](../../crates/weibo2gphotos/src/desktop/scheduler.rs) runs a
+  fixed time at most once per minute slot and resets interval timing on fire
+  or skip. Next-run previews combine fixed times and active intervals.
+- [Live Watch](discovery-and-queue.md#two-phase-live-feed-watch) checks for new
+  posts and retries pending photos. Studio can request an immediate poll only
+  while Watch is enabled.
+- Scheduled cleanup uses the DB run lock before the Google Photos maintenance
+  lock and waits for Sync or Watch using the same DB. When both are due while
+  idle, Sync goes first. Cleanup skips a missing database or unauthorized work.
+  These locks do not prevent changes made directly in Google Photos.
 
 ### Windows startup
 
@@ -388,15 +382,7 @@ An existing `trash-pending` backlog stays recorded while the policy is off.
 - `startup::set_run_at_login_with_home` manages the `Weibo2GPhotos` value under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. It registers `"<exe>" --home "<app_home>" --minimized`, preferring the sibling `weibo2gphotos-studio.exe` when present.
 - Tray icons reflect live engine state and expose `Live Feed Watch` and `Launch at Windows Login` check states directly in the tray menu.
 
-**Consequences.**
-
-- Scheduled sync and search-and-trash runs fire only while `weibo2gphotos.exe` is running in the user session. Enabling startup keeps the scheduler available after sign-in.
-
-**Where it lives.**
-
-- [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) — `DesktopSettings`, `MAX_INTERVAL_HOURS`, `validate_hhmm`, and `validate_interval_hours`.
-- [`desktop_config.rs`](../../crates/weibo2gphotos/src/platform/desktop_config.rs) — `save_desktop_settings` (reads go through `load_config_doc`); the pure schedule math (`next_scheduled_run`, `next_interval_run`, `next_combined_run`, `due_schedule_slot`) lives in [`desktop/scheduler.rs`](../../crates/weibo2gphotos/src/desktop/scheduler.rs).
-- [`startup.rs`](../../crates/weibo2gphotos/src/platform/startup.rs) — `HKCU\...\Run` registry read/write/delete helpers via `winreg`.
-- [`desktop/scheduler.rs`](../../crates/weibo2gphotos/src/desktop/scheduler.rs) — 15-second independent sync and search-and-trash scheduler loop.
-- [`desktop/watcher.rs`](../../crates/weibo2gphotos/src/desktop/watcher.rs) — `LiveWatchLoop` Two-Phase Live Feed Watcher thread and backoff scheduling.
-- [`desktop/shell/tray.rs`](../../crates/weibo2gphotos/src/desktop/shell/tray.rs) — tray status badges (`Idle`/`Watching`/`Running`/`Stopping`/`Error`), `Live Feed Watch`, and startup check menu items.
+Windows login startup keeps the Studio scheduler available after sign-in.
+A foreground scheduler must be running separately to trigger schedules without
+Studio. See [schedule settings persistence](../../crates/weibo2gphotos/src/platform/desktop_config.rs)
+and [Windows startup registration](../../crates/weibo2gphotos/src/platform/startup.rs).
