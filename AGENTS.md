@@ -4,7 +4,7 @@ Personal Windows (MSVC) Rust-first desktop app and sync pipeline (edition 2024, 
 
 **Preserve `state.sqlite3`.** Never delete or mutate `state.sqlite3` externally, expose live credentials, or force-push git. Read [the state database](docs/design/storage-and-run-safety.md#the-state-database) before any reset.
 
-**Follow [GitHub flow](CONTRIBUTING.md).** Branch from the latest public `main` and follow the [branch naming rules](CONTRIBUTING.md#branch-names). Never use the `codex/` prefix. Keep archived history separate. Submit changes through pull requests.
+**Follow [GitHub flow](CONTRIBUTING.md).** Branch from the latest public `main` and follow the [branch naming rules](CONTRIBUTING.md#branch-names). Keep archived history separate. Submit changes through pull requests.
 
 **Use test data during development.** Use synthetic fixtures, mock services and temporary databases. Keep live operations separate from development and CI. Follow the [security policy](SECURITY.md) before running code or hooks from a fork.
 
