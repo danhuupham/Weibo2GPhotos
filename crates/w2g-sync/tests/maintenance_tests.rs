@@ -29,7 +29,8 @@ mod tests {
         search_and_archive_pass_with_sleep, search_and_trash_pass_with_sleep,
     };
     use w2g_sync::maint::set_covers::{
-        set_covers_with_client, set_covers_with_client_and_progress,
+        ExactCoverScope, set_covers_with_client, set_covers_with_client_and_progress,
+        set_exact_covers_with_client_and_progress,
     };
     use w2g_sync::maint::set_sort_order::set_sort_order_with_client;
 
@@ -65,6 +66,7 @@ mod tests {
         fail_trash_calls: Mutex<bool>,
         restore_calls: AtomicUsize,
         collection_pages: AtomicUsize,
+        cover_collection_reads: Mutex<Vec<String>>,
         auth_fail_cover_album: Mutex<Option<String>>,
         gated_collection_album: Mutex<Option<String>>,
         bin_keys: Mutex<Vec<String>>,
@@ -199,6 +201,10 @@ mod tests {
         }
         fn get_collection_page(&self, album_id: &str, _: &str) -> Result<Value, RpcError> {
             self.collection_pages.fetch_add(1, Ordering::SeqCst);
+            self.cover_collection_reads
+                .lock()
+                .unwrap()
+                .push(album_id.to_owned());
             if self.gated_collection_album.lock().unwrap().as_deref() == Some(album_id) {
                 // Deterministic latch: hold this album's scan until the other
                 // workers have recorded their set-cover calls (30 s safety cap).
@@ -561,6 +567,224 @@ mod tests {
     fn mock_gp_client(backend: &Arc<MockFeMaintenanceBackend>) -> GPhotosClient {
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<MockFeMaintenanceBackend>::clone(backend);
         GPhotosClient::with_backend("auth=mock", dyn_backend)
+    }
+
+    const EXACT_COVER_MAIN: &str = "Fixture Album 2026";
+    const EXACT_COVER_OTHER: &str = "Fixture Album";
+
+    fn seed_exact_cover_fixture(dir: &Path) -> (Arc<SyncDatabase>, ExactCoverScope) {
+        let (_, db) = temp_settings_and_db(dir, vec![]);
+        let main = EXACT_COVER_MAIN;
+        let other = EXACT_COVER_OTHER;
+        for (name, uid, id) in [
+            (main, "123456", "selected-primary"),
+            (other, "123457", "other-primary"),
+        ] {
+            db.albums
+                .upsert_album_preserving_metadata(None, name, None, vec![uid.to_owned()])
+                .unwrap();
+            db.albums.set_album_id(name, id).unwrap();
+        }
+        let selected_num = db.albums.album_num_for_name(main).unwrap().unwrap();
+        let chosen = ExactCoverScope::LogicalAlbum {
+            name: main.to_owned(),
+            album_num: selected_num,
+        };
+        db.albums
+            .upsert_album_shard(main, 2018, 2018, "selected-shard", false)
+            .unwrap();
+        // This colliding display title appears after the UI selected the primary.
+        db.albums
+            .upsert_album_shard(other, 2026, 2026, "other-shard", false)
+            .unwrap();
+        for (name, uid, pid, post, year) in [
+            (main, "123456", "selected-photo", "p1", 2025),
+            (main, "123456", "selected-shard-photo", "p2", 2018),
+            (other, "123457", "other-shard-photo", "p3", 2026),
+        ] {
+            let mut photo = make_uploaded_dedup_photo(pid, post, "dk1");
+            photo.taken_ts =
+                Some(w2g_core::datetime::display_year_start_unix_secs(year).unwrap() as f64 + 60.0);
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    &[post.to_owned()],
+                    &[photo],
+                    Some(name),
+                    &[PostRecord::new(post)],
+                )
+                .unwrap();
+            assert!(db.albums.set_cover_pick(uid, pid).unwrap().is_some());
+        }
+        (db, chosen)
+    }
+
+    fn cover_plan_ids(summary: &w2g_sync::maint::set_covers::SetCoversSummary) -> Vec<String> {
+        let mut ids = summary
+            .planned
+            .iter()
+            .map(|item| item.album_id.clone())
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    }
+
+    #[test]
+    fn exact_cover_apply_ignores_the_other_albums_colliding_shard() {
+        let dir = TempDir::new().unwrap();
+        let (db, chosen) = seed_exact_cover_fixture(dir.path());
+        let main = EXACT_COVER_MAIN;
+        let backend = Arc::new(MockFeMaintenanceBackend::default());
+        let client = mock_gp_client(&backend);
+        let legacy = set_covers_with_client(
+            &db.db_path,
+            &[main.to_owned()],
+            true,
+            Some(&client),
+            "",
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            cover_plan_ids(&legacy),
+            ["other-shard", "selected-primary", "selected-shard"]
+        );
+
+        let run = |scope, dry_run| {
+            set_exact_covers_with_client_and_progress(
+                &db.db_path,
+                scope,
+                dry_run,
+                Some(&client),
+                "",
+                false,
+                None,
+                true,
+                None,
+            )
+        };
+        let dry_run = run(&chosen, true).unwrap();
+        assert_eq!(
+            cover_plan_ids(&dry_run),
+            ["selected-primary", "selected-shard"]
+        );
+        assert!(backend.set_covers.lock().unwrap().is_empty());
+        assert_eq!(backend.collection_pages.load(Ordering::SeqCst), 0);
+
+        let apply = run(&chosen, false).unwrap();
+        assert_eq!(cover_plan_ids(&apply), cover_plan_ids(&dry_run));
+        assert_eq!(apply.applied.len(), 2);
+        let mut mutated = backend
+            .set_covers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, _, _)| id.clone())
+            .collect::<Vec<_>>();
+        mutated.sort_unstable();
+        assert_eq!(mutated, ["selected-primary", "selected-shard"]);
+        let mut read_ids = backend.cover_collection_reads.lock().unwrap().clone();
+        read_ids.sort_unstable();
+        read_ids.dedup();
+        assert_eq!(read_ids, ["selected-primary", "selected-shard"]);
+        let other_pick = find_cover_pick(&db.db_path, "other-shard-photo");
+        assert_ne!(
+            other_pick.status("other-shard"),
+            w2g_db::CoverPickStatus::Applied
+        );
+
+        let pages_after_apply = backend.collection_pages.load(Ordering::SeqCst);
+        let retry = set_exact_covers_with_client_and_progress(
+            &db.db_path,
+            &chosen,
+            false,
+            Some(&client),
+            "",
+            false,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(cover_plan_ids(&retry), cover_plan_ids(&apply));
+        assert_eq!(retry.skipped.len(), 2);
+        assert_eq!(retry.applied, Vec::new());
+        assert_eq!(backend.set_covers.lock().unwrap().len(), 2);
+        assert_eq!(
+            backend.collection_pages.load(Ordering::SeqCst),
+            pages_after_apply
+        );
+    }
+
+    #[test]
+    fn exact_cover_collection_blocks_stale_unbound_and_shared_slots() {
+        let dir = TempDir::new().unwrap();
+        let (db, _) = seed_exact_cover_fixture(dir.path());
+        let main = EXACT_COVER_MAIN;
+        let other = EXACT_COVER_OTHER;
+        let selected_num = db.albums.album_num_for_name(main).unwrap().unwrap();
+        let backend = Arc::new(MockFeMaintenanceBackend::default());
+        let client = mock_gp_client(&backend);
+        let run = |scope, dry_run| {
+            set_exact_covers_with_client_and_progress(
+                &db.db_path,
+                scope,
+                dry_run,
+                Some(&client),
+                "",
+                false,
+                None,
+                true,
+                None,
+            )
+        };
+        let slot = ExactCoverScope::Collection {
+            name: main.to_owned(),
+            album_num: selected_num,
+            start_year: 2018,
+        };
+        assert_eq!(
+            cover_plan_ids(&run(&slot, true).unwrap()),
+            ["selected-shard"]
+        );
+        assert_eq!(
+            cover_plan_ids(&run(&slot, false).unwrap()),
+            ["selected-shard"]
+        );
+        assert_eq!(backend.set_covers.lock().unwrap()[0].0, "selected-shard");
+        assert_eq!(backend.set_covers.lock().unwrap().len(), 1);
+        assert!(
+            backend
+                .cover_collection_reads
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|id| id == "selected-shard")
+        );
+
+        backend.set_covers.lock().unwrap().clear();
+        let pages = backend.collection_pages.load(Ordering::SeqCst);
+        let stale = ExactCoverScope::LogicalAlbum {
+            name: main.to_owned(),
+            album_num: db.albums.album_num_for_name(other).unwrap().unwrap(),
+        };
+        assert!(run(&stale, false).is_err());
+        // Old state can contain a shared ID even when display titles differ.
+        db.albums
+            .upsert_album_shard(other, 2026, 2026, "selected-shard", false)
+            .unwrap();
+        assert!(run(&slot, false).is_err());
+        assert!(run(&slot, true).is_err());
+        db.albums.set_album_id(main, "").unwrap();
+        let unbound = ExactCoverScope::Collection {
+            name: main.to_owned(),
+            album_num: selected_num,
+            start_year: i32::MIN,
+        };
+        assert!(run(&unbound, false).is_err());
+        assert!(backend.set_covers.lock().unwrap().is_empty());
+        assert_eq!(backend.collection_pages.load(Ordering::SeqCst), pages);
     }
 
     #[test]

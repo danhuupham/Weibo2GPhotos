@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use egui::IconData;
 use image::imageops::FilterType;
 use muda::{CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon as TrayIconImage, TrayIcon, TrayIconBuilder};
@@ -12,7 +11,6 @@ use crate::desktop::runtime::{TrayStatusSnapshot, TrayVisualState};
 use crate::platform::assets::W2G_LOGO_PNG;
 
 const TRAY_ICON_SIZE: u32 = 32;
-const WINDOW_ICON_SIZE: u32 = 64;
 
 /// Errors raised while constructing desktop tray icons or menus.
 #[derive(Debug, thiserror::Error)]
@@ -48,22 +46,6 @@ pub(crate) fn decode_logo_rgba(size: u32) -> Vec<u8> {
     let y = i64::from(size.saturating_sub(fitted.height()) / 2);
     image::imageops::overlay(&mut canvas, &fitted, x, y);
     canvas.into_raw()
-}
-
-/// Render a `64x64` RGBA window icon from the embedded application logo.
-#[must_use]
-pub(crate) fn render_window_rgba() -> Vec<u8> {
-    decode_logo_rgba(WINDOW_ICON_SIZE)
-}
-
-/// Build the `egui::IconData` window icon from `W2G_LOGO_PNG`.
-#[must_use]
-pub(crate) fn build_window_icon() -> IconData {
-    IconData {
-        rgba: render_window_rgba(),
-        width: WINDOW_ICON_SIZE,
-        height: WINDOW_ICON_SIZE,
-    }
 }
 
 static TRAY_BASE_RGBA: OnceLock<Vec<u8>> = OnceLock::new();
@@ -249,15 +231,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_window_and_tray_icon_rendering() {
-        let win_icon = build_window_icon();
-        assert_eq!(win_icon.width, WINDOW_ICON_SIZE);
-        assert_eq!(win_icon.height, WINDOW_ICON_SIZE);
-        assert_eq!(
-            win_icon.rgba.len(),
-            (WINDOW_ICON_SIZE * WINDOW_ICON_SIZE * 4) as usize
-        );
-
+    fn test_tray_icon_rendering() {
         let idle = render_tray_rgba(TrayVisualState::Idle);
         let watching = render_tray_rgba(TrayVisualState::Watching);
         let running = render_tray_rgba(TrayVisualState::Running);

@@ -1,78 +1,145 @@
-//! Native pure-Rust `eframe` (`glow`) Desktop Studio window, tray pump, and loopback IPC host.
+//! GPUI native window host and platform lifecycle for Desktop Studio.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use egui::{ViewportBuilder, ViewportCommand};
-use muda::{MenuEvent, MenuId};
+use gpui::{
+    App, AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+};
 use rand::Rng;
-use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use w2g_core::logging::{log_error, log_info};
-use w2g_core::paths::resolve_path_from_root;
 
+use crate::desktop::gpui_ui::StudioRoot;
 use crate::desktop::ipc::{
     app_lock_path_for_db, format_app_holder_metadata, probe_or_wait_starting_app, send_app_show,
 };
 use crate::desktop::ipc_server::IpcServer;
 use crate::desktop::runtime::DesktopRuntime;
-use crate::desktop::shell::tray::{TrayAction, TrayController, build_window_icon};
-use crate::desktop::ui::StudioUiApp;
-use crate::desktop::ui::fonts::install_windows_fonts;
-use crate::desktop::ui::theme::configure_studio_style;
-use crate::platform::lock::ProcessLock;
-use crate::platform::session::install_session_end_handler;
+use crate::platform::lock::{LockError, ProcessLock};
+
+#[cfg(windows)]
+use super::tray::{TrayAction, TrayController};
 
 const WINDOW_TITLE: &str = "Weibo2GPhotos Studio";
-pub(crate) const INITIAL_SIZE: [f32; 2] = [1600.0, 900.0];
-const MIN_WIDTH: f32 = 960.0;
-const MIN_HEIGHT: f32 = 560.0;
 
-#[derive(Debug)]
-enum ShellSignal {
-    StateChanged,
-    ShowWindow,
-    TrayMenu(MenuId),
-    TrayClick,
-}
-
-/// Thread-safe bridge allowing background threads and tray handlers to wake `eframe`.
-#[derive(Default)]
-struct WakeBridge {
-    ctx: OnceLock<egui::Context>,
-}
-
-impl WakeBridge {
-    fn attach(&self, ctx: egui::Context) {
-        let _ = self.ctx.set(ctx);
-    }
-
-    fn wake(&self) {
-        if let Some(ctx) = self.ctx.get() {
-            ctx.request_repaint();
-        }
-    }
-}
-
-fn generate_csrf_token() -> String {
+fn generate_session_token() -> String {
+    use std::fmt::Write as _;
     let mut bytes = [0u8; 24];
     rand::rng().fill_bytes(&mut bytes);
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
+    let mut token = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(token, "{byte:02x}");
     }
-    out
+    token
 }
 
-fn register_tray_handlers(tx: mpsc::Sender<ShellSignal>, wake: Arc<WakeBridge>) {
-    let menu_tx = tx.clone();
-    let menu_wake = Arc::clone(&wake);
-    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        let _ = menu_tx.send(ShellSignal::TrayMenu(event.id().clone()));
-        menu_wake.wake();
-    })));
+fn claim_app_lock(db_path: &Path, minimized: bool) -> Result<Option<ProcessLock>, LockError> {
+    let path = app_lock_path_for_db(db_path);
+    #[cfg(windows)]
+    let mut lock = ProcessLock::new(&path);
+    #[cfg(unix)]
+    let mut lock = ProcessLock::new_private_app_lock(&path);
+    match lock.acquire_with_metadata("starting") {
+        Ok(()) => Ok(Some(lock)),
+        Err(err @ LockError::Contended(_)) => {
+            if let Some(ep) = probe_or_wait_starting_app(&path) {
+                if !minimized {
+                    let _ = send_app_show(&ep);
+                }
+                Ok(None)
+            } else {
+                Err(err)
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[derive(Clone)]
+struct ShellSignals {
+    wake: async_channel::Sender<()>,
+    show: Arc<AtomicBool>,
+}
+
+impl ShellSignals {
+    fn notify(&self) {
+        // One pending wake is enough: the runtime owns the state and quit flag.
+        let _ = self.wake.try_send(());
+    }
+
+    fn request_show(&self) {
+        self.show.store(true, Ordering::Release);
+        self.notify();
+    }
+}
+
+fn window_options(cx: &App, minimized: bool) -> WindowOptions {
+    let icon = image::load_from_memory(crate::platform::assets::W2G_LOGO_PNG)
+        .ok()
+        .map(|logo| Arc::new(logo.to_rgba8()));
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1600.), px(900.)),
+            cx,
+        ))),
+        window_min_size: Some(size(px(960.), px(560.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(WINDOW_TITLE.into()),
+            ..Default::default()
+        }),
+        app_id: Some("weibo2gphotos-studio".to_owned()),
+        focus: !minimized,
+        show: !minimized,
+        icon,
+        ..Default::default()
+    }
+}
+
+#[cfg(windows)]
+fn set_window_visible(window: &gpui::Window, visible: bool) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE, ShowWindow};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return false;
+    };
+    // SAFETY: GPUI's live window provides this HWND, and the call is on the UI thread.
+    unsafe {
+        ShowWindow(
+            handle.hwnd.get() as HWND,
+            if visible { SW_RESTORE } else { SW_HIDE },
+        )
+    };
+    true
+}
+
+fn show_window(window: &gpui::Window) {
+    #[cfg(windows)]
+    set_window_visible(window, true);
+    window.activate_window();
+}
+
+#[cfg(windows)]
+fn register_tray_events(signals: ShellSignals) -> std::sync::mpsc::Receiver<muda::MenuId> {
+    use muda::MenuEvent;
+    use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+
+    let (menu_tx, menu_rx) = std::sync::mpsc::channel();
+    let menu_signals = signals.clone();
+    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        let _ = menu_tx.send(event.id().clone());
+        menu_signals.notify();
+    }));
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-        let should_open = matches!(
+        if matches!(
             event,
             TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -82,376 +149,301 @@ fn register_tray_handlers(tx: mpsc::Sender<ShellSignal>, wake: Arc<WakeBridge>) 
                 button: MouseButton::Left,
                 ..
             }
-        );
-        if should_open {
-            let _ = tx.send(ShellSignal::TrayClick);
-            wake.wake();
+        ) {
+            signals.request_show();
         }
     }));
+    menu_rx
 }
 
-struct ResolvedAppLaunch {
-    home: PathBuf,
-    config: PathBuf,
-    db: PathBuf,
-    lock: ProcessLock,
-}
-
-fn acquire_single_instance_lock(
-    app_home: &Path,
-    config_path: &Path,
-    db_path: &Path,
-    minimized: bool,
-) -> Option<ResolvedAppLaunch> {
-    let resolved_home = resolve_path_from_root(
-        &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-        app_home,
-    );
-    if resolved_home.is_dir() {
-        let _ = std::env::set_current_dir(&resolved_home);
-    }
-    let resolved_config = resolve_path_from_root(&resolved_home, config_path);
-    let resolved_db = resolve_path_from_root(&resolved_home, db_path);
-    let app_lock_path = app_lock_path_for_db(&resolved_db);
-
-    if let Some(ep) = probe_or_wait_starting_app(&app_lock_path) {
-        if !minimized {
-            let _ = send_app_show(&ep);
-        }
-        return None;
-    }
-
-    let mut app_lock = ProcessLock::new(&app_lock_path);
-    if app_lock.acquire_with_metadata("starting").is_err() {
-        if let Some(ep) = probe_or_wait_starting_app(&app_lock_path)
-            && !minimized
-        {
-            let _ = send_app_show(&ep);
-        }
-        return None;
-    }
-
-    Some(ResolvedAppLaunch {
-        home: resolved_home,
-        config: resolved_config,
-        db: resolved_db,
-        lock: app_lock,
-    })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WindowVisibility {
-    StartHidden,
-    Hidden,
-    Visible,
-}
-
-struct NativeShellApp {
-    runtime: DesktopRuntime,
-    studio: StudioUiApp,
-    shell_rx: mpsc::Receiver<ShellSignal>,
-    tray_slot: Option<TrayController>,
-    ipc_server_slot: Option<IpcServer>,
-    app_lock_slot: Option<ProcessLock>,
-    visibility: WindowVisibility,
-    allow_quit: bool,
-    did_shutdown: bool,
-}
-
-impl NativeShellApp {
-    fn effective_visible(&self, ctx: &egui::Context) -> bool {
-        self.visibility == WindowVisibility::Visible
-            && !ctx.input(|i| i.viewport().minimized.unwrap_or(false))
-    }
-
-    fn show_and_focus_window(&mut self, ctx: &egui::Context) {
-        self.visibility = WindowVisibility::Visible;
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(ViewportCommand::Focus);
-        ctx.request_repaint();
-    }
-
-    fn handle_tray_menu(&mut self, ctx: &egui::Context, id: &MenuId) -> bool {
-        let action = self.tray_slot.as_ref().and_then(|t| t.action_for_id(id));
-        match action {
-            Some(TrayAction::Open) => self.show_and_focus_window(ctx),
-            Some(TrayAction::StartSync) => self.studio.trigger_default_sync(),
-            Some(TrayAction::StopGraceful) => self.studio.trigger_stop(false),
-            Some(TrayAction::ToggleLiveWatch) => self.studio.toggle_live_watch(),
-            Some(TrayAction::ToggleRunAtLogin) => self.studio.toggle_run_at_login(),
-            Some(TrayAction::Quit) => return true,
-            None => {}
-        }
-        false
-    }
-
-    fn shutdown_once(&mut self) {
-        if self.did_shutdown {
-            return;
-        }
-        self.did_shutdown = true;
-        self.studio.shutdown();
-        drop(self.tray_slot.take());
-        shutdown_shell_resources(
-            &self.runtime,
-            self.ipc_server_slot.take(),
-            self.app_lock_slot.take(),
-        );
-    }
-}
-
-fn shutdown_shell_resources(
+#[cfg(windows)]
+fn handle_tray_action(
+    action: TrayAction,
+    cx: &gpui::AsyncApp,
     runtime: &DesktopRuntime,
-    ipc_server: Option<IpcServer>,
-    app_lock: Option<ProcessLock>,
+    signals: &ShellSignals,
 ) {
-    runtime.shutdown_blocking();
-    if let Some(server) = ipc_server {
-        server.shutdown();
-    }
-    if let Some(mut lock) = app_lock {
-        lock.release();
-    }
-}
+    use crate::desktop::types::{SyncStartReq, SyncStopReq};
 
-impl Drop for NativeShellApp {
-    fn drop(&mut self) {
-        self.shutdown_once();
-    }
-}
-
-impl eframe::App for NativeShellApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.visibility == WindowVisibility::StartHidden {
-            self.visibility = WindowVisibility::Hidden;
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+    match action {
+        TrayAction::Open => signals.request_show(),
+        TrayAction::Quit => runtime.request_quit(),
+        op => {
+            let runtime = runtime.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    let result = match op {
+                        TrayAction::StartSync => runtime
+                            .start_sync_sync(&SyncStartReq::default())
+                            .map(|_| ())
+                            .map_err(|err| err.message),
+                        TrayAction::StopGraceful => runtime
+                            .stop_sync_sync(&SyncStopReq {
+                                force: false,
+                                job_id: None,
+                            })
+                            .map(|_| ())
+                            .map_err(|err| err.message),
+                        TrayAction::ToggleLiveWatch => runtime
+                            .toggle_live_watch()
+                            .map(|_| ())
+                            .map_err(|err| err.to_string()),
+                        TrayAction::ToggleRunAtLogin => runtime
+                            .toggle_run_at_login()
+                            .map(|_| ())
+                            .map_err(|err| err.to_string()),
+                        TrayAction::Open | TrayAction::Quit => Ok(()),
+                    };
+                    if let Err(err) = result {
+                        log_error("desktop.window", Some("tray_action_failed"), &[], &err);
+                    }
+                })
+                .detach();
         }
-        self.studio.set_window_visible(self.effective_visible(ctx));
+    }
+}
 
-        let mut quit_requested = self.runtime.quit_requested();
-        while let Ok(sig) = self.shell_rx.try_recv() {
-            match sig {
-                ShellSignal::ShowWindow | ShellSignal::TrayClick => {
-                    self.show_and_focus_window(ctx);
+struct NativeLaunch {
+    runtime: DesktopRuntime,
+    lock: Rc<RefCell<ProcessLock>>,
+    token: String,
+    port: u16,
+    minimized: bool,
+    signals: ShellSignals,
+    wake: async_channel::Receiver<()>,
+}
+
+impl NativeLaunch {
+    fn run(self) -> bool {
+        let started = Rc::new(Cell::new(false));
+        let window_started = Rc::clone(&started);
+        gpui_platform::application()
+            .with_quit_mode(QuitMode::LastWindowClosed)
+            .run(move |cx: &mut App| {
+                use crate::platform::assets::{DISPLAY_FONT_TTF, MONO_FONT_TTF, UI_FONT_TTF};
+                use std::borrow::Cow;
+                if let Err(err) = cx.text_system().add_fonts(vec![
+                    Cow::Borrowed(UI_FONT_TTF),
+                    Cow::Borrowed(DISPLAY_FONT_TTF),
+                    Cow::Borrowed(MONO_FONT_TTF),
+                ]) {
+                    log_error(
+                        "desktop.window",
+                        Some("studio_fonts_failed"),
+                        &[],
+                        &err.to_string(),
+                    );
                 }
-                ShellSignal::StateChanged => {
-                    if let Some(ref mut tray) = self.tray_slot {
-                        tray.update(&self.runtime.tray_snapshot());
+                let options = window_options(cx, self.minimized);
+                let runtime = self.runtime.clone();
+                let initially_visible = !self.minimized;
+                let opening = cx.open_window(options, move |window, cx| {
+                    cx.new(|cx| StudioRoot::new(runtime, initially_visible, window, cx))
+                });
+                cx.spawn(async move |cx| {
+                    let window = match opening.await {
+                        Ok(window) => window,
+                        Err(err) => {
+                            log_error(
+                                "desktop.window",
+                                Some("window_open_failed"),
+                                &[],
+                                &err.to_string(),
+                            );
+                            cx.update(|app| app.quit());
+                            return;
+                        }
+                    };
+                    let published = self
+                        .lock
+                        .borrow_mut()
+                        .publish_app_endpoint(&format_app_holder_metadata(self.port, &self.token));
+                    if let Err(err) = published {
+                        log_error(
+                            "desktop.window",
+                            Some("ipc_publish_failed"),
+                            &[],
+                            &err.to_string(),
+                        );
+                        cx.update(|app| app.quit());
+                        return;
                     }
-                    self.studio.on_runtime_state_changed();
-                }
-                ShellSignal::TrayMenu(id) => {
-                    if self.handle_tray_menu(ctx, &id) {
-                        quit_requested = true;
-                    }
+                    window_started.set(true);
+                    log_info(
+                        "desktop.window",
+                        Some("desktop_started"),
+                        &[],
+                        &format!("Desktop Studio IPC listening on 127.0.0.1:{}", self.port),
+                    );
+                    self.runtime.start_scheduler();
+                    self.run_events(window, cx).await;
+                })
+                .detach();
+            });
+        started.get()
+    }
+
+    fn start_progress_wake(&self, cx: &gpui::AsyncApp) -> gpui::Task<()> {
+        let exec = cx.background_executor().clone();
+        let timer = exec.clone();
+        let runtime = self.runtime.clone();
+        let signals = self.signals.clone();
+        exec.spawn(async move {
+            let mut current = runtime.state_revision();
+            while !signals.wake.is_closed() {
+                timer.timer(std::time::Duration::from_millis(250)).await;
+                let next = runtime.state_revision();
+                if next != current {
+                    current = next;
+                    signals.notify();
                 }
             }
-        }
+        })
+    }
 
-        if quit_requested {
-            self.allow_quit = true;
-            drop(self.tray_slot.take());
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-            ctx.request_repaint();
-            return;
-        }
+    async fn run_events(self, window: gpui::WindowHandle<StudioRoot>, cx: &mut gpui::AsyncApp) {
+        let _progress_wake = self.start_progress_wake(cx);
+        #[cfg(windows)]
+        let (mut tray, menu_rx) = {
+            let menu_rx = register_tray_events(self.signals.clone());
+            let tray = match TrayController::new(&self.runtime.tray_snapshot()) {
+                Ok(tray) => Some(tray),
+                Err(err) => {
+                    log_error(
+                        "desktop.window",
+                        Some("tray_start_failed"),
+                        &[],
+                        &err.to_string(),
+                    );
+                    None
+                }
+            };
+            let runtime = self.runtime.clone();
+            let has_tray = tray.is_some();
+            let _ = window.update(cx, |studio, window, cx| {
+                if !has_tray && self.minimized {
+                    show_window(window);
+                    studio.on_window_shown(cx);
+                }
+                window.on_window_should_close(cx, move |window, _| {
+                    !(has_tray
+                        && runtime.should_close_to_tray()
+                        && set_window_visible(window, false))
+                });
+            });
+            (tray, menu_rx)
+        };
 
-        if ctx.input(|i| i.viewport().close_requested()) {
-            // When not closing to tray, fall through to `on_exit` -> `shutdown_once`, which
-            // gracefully stops worker/runtime. We skip a modal "job active" warning (eframe has
-            // no easy close hook): tradeoff is an active job is stopped on close without a prompt.
-            if !self.allow_quit && self.runtime.should_close_to_tray() && self.tray_slot.is_some() {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            } else {
-                self.allow_quit = true;
-                drop(self.tray_slot.take());
+        while self.wake.recv().await.is_ok() {
+            if self.runtime.quit_requested() {
+                cx.update(|app| app.quit());
+                return;
             }
-            self.visibility = WindowVisibility::Hidden;
-            self.studio.set_window_visible(false);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            return;
+            #[cfg(windows)]
+            if let Some(ref mut tray) = tray {
+                for menu_id in menu_rx.try_iter() {
+                    if let Some(action) = tray.action_for_id(&menu_id) {
+                        handle_tray_action(action, cx, &self.runtime, &self.signals);
+                    }
+                }
+                tray.update(&self.runtime.tray_snapshot());
+            }
+            let show = self.signals.show.swap(false, Ordering::AcqRel);
+            if window
+                .update(cx, |studio, window, cx| {
+                    if show {
+                        show_window(window);
+                        studio.on_window_shown(cx);
+                    } else {
+                        studio.refresh_status(cx);
+                    }
+                })
+                .is_err()
+            {
+                return;
+            }
         }
-
-        self.studio.set_window_visible(self.effective_visible(ctx));
-        self.studio.poll_background(ctx);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.effective_visible(ui.ctx()) {
-            self.studio.render(ui);
-        }
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.shutdown_once();
     }
 }
 
-/// Launch the single-instance Windows native `egui` Desktop Studio + System Tray application.
+/// Run the graphical host on the main thread; IPC and background work use the existing runtime.
 pub(crate) fn run_desktop_app(
     app_home: &Path,
     config_path: &Path,
     db_path: &Path,
     minimized: bool,
 ) -> i32 {
-    let Some(launch) = acquire_single_instance_lock(app_home, config_path, db_path, minimized)
-    else {
-        return 0;
-    };
-
-    let (shell_tx, shell_rx) = mpsc::channel::<ShellSignal>();
-    let wake_bridge = Arc::new(WakeBridge::default());
-    register_tray_handlers(shell_tx.clone(), Arc::clone(&wake_bridge));
-
-    let state_tx = shell_tx.clone();
-    let state_wake = Arc::clone(&wake_bridge);
-    let show_tx = shell_tx;
-    let show_wake = Arc::clone(&wake_bridge);
-
-    let runtime = DesktopRuntime::new(
-        launch.home,
-        launch.config,
-        launch.db.clone(),
-        Arc::new(move || {
-            let _ = state_tx.send(ShellSignal::StateChanged);
-            state_wake.wake();
-        }),
-        Arc::new(move || {
-            let _ = show_tx.send(ShellSignal::ShowWindow);
-            show_wake.wake();
-        }),
-    );
-
-    let token = generate_csrf_token();
-    let server = match IpcServer::bind(&token, Arc::new(runtime.clone())) {
-        Ok(srv) => srv,
+    let lock = match claim_app_lock(db_path, minimized) {
+        Ok(Some(lock)) => Rc::new(RefCell::new(lock)),
+        Ok(None) => return 0,
         Err(err) => {
-            log_error(
-                "desktop.window",
-                None,
-                &[],
-                &format!("Failed to start loopback IPC server: {err}"),
-            );
-            shutdown_shell_resources(&runtime, None, Some(launch.lock));
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr().lock(), "Error: {err}");
             return 1;
         }
     };
-
-    // Windows shutdown/logoff: start the same graceful quit the IPC `quit` uses.
-    let session_runtime = runtime.clone();
-    let _session_guard = install_session_end_handler(Arc::new(move || {
-        session_runtime.request_quit();
-    }));
-
-    launch_native_eframe(
-        &runtime,
-        server,
-        launch.lock,
-        token,
-        shell_rx,
-        wake_bridge,
-        minimized,
-    )
-}
-
-fn launch_native_eframe(
-    runtime: &DesktopRuntime,
-    server: IpcServer,
-    app_lock: ProcessLock,
-    token: String,
-    shell_rx: mpsc::Receiver<ShellSignal>,
-    wake_bridge: Arc<WakeBridge>,
-    minimized: bool,
-) -> i32 {
-    let viewport = ViewportBuilder::default()
-        .with_title(WINDOW_TITLE)
-        .with_inner_size(INITIAL_SIZE)
-        .with_min_inner_size([MIN_WIDTH, MIN_HEIGHT])
-        .with_visible(!minimized)
-        .with_icon(Arc::new(build_window_icon()));
-    let native_options = eframe::NativeOptions {
-        viewport,
-        centered: true,
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
+    let (wake_tx, wake) = async_channel::bounded(1);
+    let signals = ShellSignals {
+        wake: wake_tx,
+        show: Arc::new(AtomicBool::new(false)),
     };
-
-    let port = server.port();
-    let server_slot = Arc::new(Mutex::new(Some(server)));
-    let lock_slot = Arc::new(Mutex::new(Some(app_lock)));
-
-    let rt_for_cc = runtime.clone();
-    let srv_for_cc = Arc::clone(&server_slot);
-    let lock_for_cc = Arc::clone(&lock_slot);
-
-    let run_res = eframe::run_native(
-        WINDOW_TITLE,
-        native_options,
-        Box::new(move |cc| {
-            install_windows_fonts(&cc.egui_ctx);
-            configure_studio_style(&cc.egui_ctx);
-            wake_bridge.attach(cc.egui_ctx.clone());
-
-            let tray_slot = match TrayController::new(&rt_for_cc.tray_snapshot()) {
-                Ok(t) => Some(t),
-                Err(err) => {
-                    log_error("desktop.window", None, &[], &err.to_string());
-                    None
-                }
-            };
-
-            let mut claimed_lock = w2g_core::lock_mutex(&lock_for_cc).take();
-            if let Some(ref mut lock) = claimed_lock {
-                lock.update_holder(&format_app_holder_metadata(port, &token));
-            }
-            log_info(
-                "desktop.window",
-                Some("desktop_started"),
-                &[],
-                &format!("Desktop Studio IPC listening on 127.0.0.1:{port}"),
-            );
-            rt_for_cc.start_scheduler();
-
-            let ctx_for_worker = cc.egui_ctx.clone();
-            let wake_fn: Arc<dyn Fn() + Send + Sync> =
-                Arc::new(move || ctx_for_worker.request_repaint());
-            let studio = StudioUiApp::new_with_visibility(rt_for_cc.clone(), &wake_fn, !minimized);
-            let visibility = if minimized {
-                WindowVisibility::StartHidden
-            } else {
-                WindowVisibility::Visible
-            };
-
-            Ok(Box::new(NativeShellApp {
-                runtime: rt_for_cc,
-                studio,
-                shell_rx,
-                tray_slot,
-                ipc_server_slot: w2g_core::lock_mutex(&srv_for_cc).take(),
-                app_lock_slot: claimed_lock,
-                visibility,
-                allow_quit: false,
-                did_shutdown: false,
-            }))
+    let runtime = DesktopRuntime::new(
+        app_home.to_path_buf(),
+        config_path.to_path_buf(),
+        db_path.to_path_buf(),
+        Arc::new({
+            let signals = signals.clone();
+            move || signals.notify()
+        }),
+        Arc::new({
+            let signals = signals.clone();
+            move || signals.request_show()
         }),
     );
-
-    if let Err(err) = run_res {
+    let token = generate_session_token();
+    let server = match IpcServer::bind(&token, Arc::new(runtime.clone())) {
+        Ok(server) => server,
+        Err(err) => {
+            log_error(
+                "desktop.window",
+                Some("ipc_start_failed"),
+                &[],
+                &err.to_string(),
+            );
+            runtime.shutdown_blocking();
+            return 1;
+        }
+    };
+    #[cfg(windows)]
+    let _session_end = crate::platform::session::install_session_end_handler({
+        let runtime = runtime.clone();
+        Arc::new(move || runtime.request_quit())
+    });
+    #[cfg(unix)]
+    if let Err(err) = ctrlc::set_handler({
+        let runtime = runtime.clone();
+        move || runtime.request_quit()
+    }) {
         log_error(
             "desktop.window",
-            None,
+            Some("signal_handler_failed"),
             &[],
-            &format!("Failed to run native eframe Studio window: {err}"),
+            &err.to_string(),
         );
-        shutdown_shell_resources(
-            runtime,
-            w2g_core::lock_mutex(&server_slot).take(),
-            w2g_core::lock_mutex(&lock_slot).take(),
-        );
-        return 1;
     }
 
-    0
+    let opened = NativeLaunch {
+        runtime: runtime.clone(),
+        lock: Rc::clone(&lock),
+        port: server.port(),
+        token,
+        minimized,
+        signals,
+        wake,
+    }
+    .run();
+    runtime.shutdown_blocking();
+    server.shutdown();
+    lock.borrow_mut().release();
+    i32::from(!opened)
 }

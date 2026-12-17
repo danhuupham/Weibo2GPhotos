@@ -1,6 +1,6 @@
 # User guide
 
-[Windows setup](../README.md#get-started) · [Linux setup](../README.md#headless-linux-x86_64) · [Settings](#check-your-settings) · [Troubleshooting](#troubleshooting) · [Album commands](#inspect-albums-and-photos) · [All docs](README.md)
+[Windows setup](../README.md#get-started) · [Linux CLI](../README.md#headless-linux-x86_64) · [Linux Studio](../README.md#build-linux-studio) · [Settings](#check-your-settings) · [Troubleshooting](#troubleshooting) · [Album commands](#inspect-albums-and-photos) · [All docs](README.md)
 
 ## Check your settings
 
@@ -8,12 +8,13 @@
   `weibo2gphotos auth` CLI use Windows Credential Manager.
 - **Linux:** Use [the headless setup](../README.md#set-up-linux-sync) and mount
   credentials as owner-only files. `weibo2gphotos auth status` can read their
-  status; `auth set` and `auth clear` cannot change the files.
+  status. Studio shows them read-only in **Connections**. Neither Studio nor
+  `auth set`/`auth clear` can change the files.
 
 - **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On Windows, when you paste a full browser `Cookie` header in **Settings** → **Connections**, Studio keeps only the essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
 - **Google Photos** — For uploads, supply `GP_AUTH_DATA` using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
 
-Studio on Windows and `weibo2gphotos auth status` on either platform [check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
+Studio and `weibo2gphotos auth status` on either platform [check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
 Opening Connections sends no requests to either service.
 
 | Status | What it means |
@@ -78,7 +79,7 @@ A later live sync can upload those photos even with `--wall-pages 1`.
 
 ### A live sync skipped photos
 
-In Windows Studio, open **Photos** and filter by album and status. Check [portrait filters](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection)
+In Studio, open **Photos** and filter by album and status. Check [portrait filters](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection)
 and [duplicates](design/screening-and-deduplication.md#visual-deduplication-via-phash) for excluded photos.
 For failed or retrying photos, open **Issues** in Studio or run `weibo2gphotos issues` in the CLI.
 [Live Feed Watch](design/discovery-and-queue.md#two-phase-live-feed-watch) retries temporary failures even when there are no new posts.
@@ -95,11 +96,12 @@ that Google Photos will allow an upload or album attachment.
 
 ### A schedule didn't run
 
-In Windows Studio **Settings** → **Schedule & startup**, enable **Scheduled Sync**, choose a time or interval and select
+In Studio **Settings**, open **Schedule & startup** on Windows or **Schedule** on
+Linux. Enable **Scheduled Sync**, choose a time or interval and select
 **Save Schedule**. An enabled Sync or Search & Trash schedule needs a fixed time or a nonzero
 interval. If an older schedule is enabled without either, add a time or disable it and save.
 The [scheduler](design/operations.md#built-in-scheduler-and-windows-startup)
-runs while Studio is open, including in the system tray. If Studio has quit,
+runs while Studio is open, including in the Windows system tray. If Studio has quit,
 open it again before the next scheduled time.
 
 For terminal or cloud use, see the [headless CLI equivalents](../README.md#use-studio-workflows-from-the-cli).

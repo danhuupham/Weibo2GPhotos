@@ -1,6 +1,6 @@
 # Weibo2GPhotos agent guide
 
-Rust-first sync app: Windows x64 (MSVC) Desktop Studio and CLI, plus a headless Linux x86_64 CLI (edition 2024, `rusqlite` bundled in `w2g-db`, YuNet ONNX via `ort` with DirectML or CPU on Windows and CPU on Linux, `prost` Google Photos RPCs, native `egui`/`eframe` Studio). Do not add backward-compatibility config/DB migration guards, shims, or deprecation paths for other machines.
+Rust-first sync app: Windows x64 (MSVC) Desktop Studio and CLI, plus a headless Linux x86_64 CLI (edition 2024, `rusqlite` bundled in `w2g-db`, YuNet ONNX via `ort` with DirectML or CPU on Windows and CPU on Linux, `prost` Google Photos RPCs, native GPUI Studio, with an opt-in `gpui-studio` feature on Linux). Do not add backward-compatibility config/DB migration guards, shims, or deprecation paths for other machines.
 
 **Preserve `state.sqlite3`.** Never delete or mutate `state.sqlite3` externally, expose live credentials, or force-push git. Read [the state database](docs/design/storage-and-run-safety.md#the-state-database) before any reset.
 

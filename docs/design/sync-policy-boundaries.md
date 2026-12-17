@@ -8,7 +8,7 @@ The rollout below distinguishes shipped safeguards from remaining work.
 ## Run policy
 
 **Context.** Weibo supplies the posts and Google Photos stores the imports.
-Windows Studio and the Windows/Linux CLI share the same local state and sync
+Desktop Studio and the Windows/Linux CLI share the same local state and sync
 engine. Today, a [local album](configuration-and-profiles.md#per-album-profiles)
 owns its UIDs, and upload retries depend on saved
 [Google album IDs](uploading-and-albums.md#google-photos-album-deduplication) and

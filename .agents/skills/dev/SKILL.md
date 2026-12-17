@@ -66,7 +66,7 @@ When updating a skill, keep the decisions and safeguards that apply across tasks
 
 1. Define defaults and validation in [`config_profiles.rs`](../../../crates/w2g-core/src/config_profiles.rs). For global settings, update [`config.example.toml`](../../../config.example.toml) and load the setting in [`config.rs`](../../../crates/w2g-core/src/config.rs) or [`desktop_config.rs`](../../../crates/weibo2gphotos/src/platform/desktop_config.rs) for `[desktop]`.
 2. Trace album overrides through [`StoredAlbum`](../../../crates/w2g-db/src/rows.rs) and [`albums.rs`](../../../crates/w2g-db/src/albums.rs). The overrides use a JSON column, so a new field alone needs no schema change.
-3. For settings editable in Studio, update the [draft](../../../crates/weibo2gphotos/src/desktop/ui/state.rs), [editor](../../../crates/weibo2gphotos/src/desktop/ui/curate_tools.rs), [DTOs](../../../crates/weibo2gphotos/src/desktop/types.rs) and [persistence](../../../crates/weibo2gphotos/src/desktop/config_service.rs) as needed.
+3. For settings editable in Studio, update the [album draft](../../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/draft.rs), [settings editor](../../../crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs), [DTOs](../../../crates/weibo2gphotos/src/desktop/types.rs) and [persistence](../../../crates/weibo2gphotos/src/desktop/config_service.rs) as needed.
 4. Keep [profile documentation](../../../docs/design/configuration-and-profiles.md#per-album-profiles) aligned with setting ownership. Link to the [canonical defaults](../../../config.example.toml).
 5. Add round-trip and validation tests in [`config_and_sort_tests.rs`](../../../crates/w2g-core/tests/config_and_sort_tests.rs) and [`db_tests.rs`](../../../crates/w2g-db/tests/db_tests.rs).
 
@@ -76,14 +76,14 @@ When updating a skill, keep the decisions and safeguards that apply across tasks
 2. Never full-scan `photos` for routine queries: add any needed index in [`schema.rs`](../../../crates/w2g-db/src/schema.rs) (SQLite maintains it transactionally); bump `PRAGMA user_version` handling only via `SCHEMA_VERSION`.
 3. Re-export public types and methods from [`crates/w2g-db/src/lib.rs`](../../../crates/w2g-db/src/lib.rs) and add offline `TempDir` tests in [`db_tests.rs`](../../../crates/w2g-db/tests/db_tests.rs).
 
-### 4. Change the native `egui` Desktop Studio UI or IPC
+### 4. Change the native GPUI Desktop Studio UI or IPC
 
 For layout or interaction fixes, use [w2g-test-quality](../w2g-test-quality/SKILL.md#test-studio-layout-and-interactions) to reproduce the bug with Studio's style before changing the UI. Follow the backend steps below only when the feature needs them.
 
 1. Define DTOs in [`desktop/types.rs`](../../../crates/weibo2gphotos/src/desktop/types.rs) and add any CLI-facing `AppBackend` trait method + pure-`std` loopback IPC command in [`desktop/ipc_server.rs`](../../../crates/weibo2gphotos/src/desktop/ipc_server.rs) (or a version-cached `*_blocking` helper on `DashboardState` in [`desktop/dashboard_cache.rs`](../../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs) for read-only telemetry). Every loopback IPC command requires the per-launch `session_token`.
 2. Implement synchronous `*_sync` methods (and `impl AppBackend` delegation) on `DesktopRuntime` in [`desktop/runtime.rs`](../../../crates/weibo2gphotos/src/desktop/runtime.rs) (plus [`desktop/jobs.rs`](../../../crates/weibo2gphotos/src/desktop/jobs.rs) / [`desktop/jobs_maintenance.rs`](../../../crates/weibo2gphotos/src/desktop/jobs_maintenance.rs) for background jobs).
-3. Run blocking DB, network, or config operations on background worker threads in [`desktop/ui/worker.rs`](../../../crates/weibo2gphotos/src/desktop/ui/worker.rs) communicating back to `egui` via `mpsc` channels and `egui::Context::request_repaint()` so the 60 fps GUI thread never stalls.
-4. Render the UI in the owning native `egui` workspace (`Dashboard`, `Issues`, `Photos`, `Albums`, `Settings`, or `Ctrl+K` Quick Launcher) under [`desktop/ui/mod.rs`](../../../crates/weibo2gphotos/src/desktop/ui/mod.rs) and [`desktop/ui/state.rs`](../../../crates/weibo2gphotos/src/desktop/ui/state.rs), respecting `is_dirty` confirmation guards, `<= 120` lines per function, and zero `println!`/`eprintln!`.
+3. Run blocking DB, network or config operations through GPUI's background executor. Apply results through the owning UI entity; do not block the window thread or publish stale results.
+4. Update the owning workspace under [`desktop/gpui_ui`](../../../crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs). Preserve typed routes, unsaved-edit confirmation and keyboard focus.
 5. Test UI interactions in the owning module without opening live OS windows. For backend changes, extend the relevant offline suite, such as [`dashboard_cache_tests.rs`](../../../crates/weibo2gphotos/tests/dashboard_cache_tests.rs), [`cover_picker_tests.rs`](../../../crates/w2g-sync/tests/cover_picker_tests.rs) or [`desktop_tests.rs`](../../../crates/weibo2gphotos/tests/desktop_tests.rs).
 
 ### 5. Add a Google Photos first-party RPC

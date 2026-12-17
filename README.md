@@ -5,7 +5,7 @@
 
 <p align="center">
   <strong>Sync photos and Live Photos from Weibo to Google Photos albums.</strong><br>
-  Desktop Studio and CLI for Windows x64. Headless CLI for Linux x86_64.
+  Desktop Studio and CLI for Windows x64. Linux x86_64 CLI and an optional native Studio build.
 </p>
 
 <p align="center">
@@ -17,9 +17,10 @@
 
 <p align="center">
   <a href="#get-started"><strong>Get started</strong></a> &nbsp;·&nbsp;
-  <a href="#desktop-studio">Windows Studio</a> &nbsp;·&nbsp;
+  <a href="#desktop-studio">Desktop Studio</a> &nbsp;·&nbsp;
   <a href="#command-line">Windows CLI</a> &nbsp;·&nbsp;
   <a href="#headless-linux-x86_64">Linux CLI</a> &nbsp;·&nbsp;
+  <a href="#build-linux-studio">Linux Studio</a> &nbsp;·&nbsp;
   <a href="#manage-albums">Albums</a> &nbsp;·&nbsp;
   <a href="docs/README.md">Docs</a>
 </p>
@@ -29,7 +30,7 @@
   <img src="docs/assets/studio-light.png" width="100%" alt="Desktop Studio dashboard showing upload activity, pending photos, and a breakdown of photos by status">
 </picture>
 <p align="center">
-  <sub>Windows Desktop Studio with sample data · <a href="docs/assets/studio-light.png">Light</a> / <a href="docs/assets/studio-dark.png">Dark</a></sub>
+  <sub>Earlier Windows Studio interface with sample data · <a href="docs/assets/studio-light.png">Light</a> / <a href="docs/assets/studio-dark.png">Dark</a></sub>
 </p>
 
 > [!IMPORTANT]
@@ -62,7 +63,7 @@ Choose a setup for your platform:
 - **Windows x64:** [Build](#build) Studio and the CLI. The setup examples
   below use PowerShell.
 - **Linux x86_64:** [Install and configure the headless CLI](#headless-linux-x86_64)
-  and run the equivalent commands in your shell.
+  or [build Desktop Studio](#build-linux-studio) for a graphical session.
 
 For a first import, choose [screening](#choose-a-photo-screening-mode) and
 [metadata](#choose-a-photo-metadata-mode), [save the Weibo sources](#create-your-first-album),
@@ -231,12 +232,14 @@ summary, `uploaded` counts photos that would be uploaded.
 
 ### Desktop Studio
 
-1. [Open Studio](#open-desktop-studio) and check **Settings** → **Connections**. Look for **Visitor** or **Configured** for Weibo and **Configured** for Google Photos. [Check your settings](docs/user-guide.md#check-your-settings) explains each status.
-2. Select **Sync Now** to sync **all configured albums**. To limit new uploads to one album, use the [command line](#command-line).
+1. Open Studio on [Windows](#open-desktop-studio) or [Linux](#build-linux-studio) and check **Settings** → **Connections**. Look for **Visitor** or **Configured** for Weibo and **Configured** for Google Photos. [Check your settings](docs/user-guide.md#check-your-settings) explains each status.
+2. Select **Sync Now** to sync **all configured albums**, or **Sync Album** in **Albums** to sync the selected saved album. Use the [CLI preview](#preview-one-album) before your first upload.
 3. Follow progress in **Dashboard**, inspect photos in **Photos** and review retries in **Issues**.
 
-In **Settings** → **Schedule & startup**, enable [Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
-choose a time or interval and select **Save Schedule**. Leave Studio running in the tray.
+In **Settings**, open **Schedule & startup** on Windows or **Schedule** on Linux. Enable [Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
+choose a time or interval and select **Save Schedule**. Keep Studio running
+for its schedules and Watch. On Windows, it can stay in the system tray; on
+Linux, closing its window exits Studio.
 
 > [!WARNING]
 > Scheduled cleanup defaults to Search & Trash only. Searching all tracked
@@ -246,7 +249,7 @@ choose a time or interval and select **Save Schedule**. Leave Studio running in 
 Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to find an album or command. See [keyboard shortcuts](docs/design/desktop-studio-ui.md#shell-layout-and-shortcuts) for more.
 
 <details>
-<summary>Launch in the system tray</summary>
+<summary>Launch in the Windows system tray</summary>
 
 The launcher opens Studio or focuses the existing window. You can close PowerShell
 after launch. To start minimized, run the following command.
@@ -356,8 +359,8 @@ that every tracked owner of each item is in scope.
 
 The CLI runs without a display server. Ubuntu 24.04 x86_64 is the CI-tested
 target for the prebuilt archive. Other distributions and ARM64 are not
-covered by that check. Desktop Studio, its tray/startup integration, and
-`sync --background` remain Windows-only.
+covered by that check. The archive does not contain Studio. Windows tray,
+login startup and `sync --background` are not available on Linux.
 
 ### Install or build the Linux CLI
 
@@ -446,6 +449,45 @@ starting a live sync:
 Run live sync in the foreground or under a service manager. Stop it with
 Ctrl+C or SIGTERM. For recurring jobs, use [the schedule CLI](#configure-schedules-and-windows-startup-from-the-cli).
 Give the service the same app home and runtime environment as your shell.
+
+### Build Linux Studio
+
+Linux Studio is a separate source build with the `gpui-studio` feature. It
+needs a graphical session and a working Vulkan driver. On Ubuntu 24.04
+x86_64, install a stable Rust toolchain and these packages:
+
+```bash
+sudo apt-get install git build-essential pkg-config libssl-dev libfontconfig1-dev \
+  libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libvulkan1 mesa-vulkan-drivers
+git clone https://github.com/danhuupham/Weibo2GPhotos.git
+cd Weibo2GPhotos
+cargo build --locked -p weibo2gphotos --features gpui-studio --bins
+```
+
+Use the same app home, configuration and [read-only credential files](#set-up-linux-sync)
+as the Linux CLI. Set `W2G_HOME` to the existing app home, or follow the
+[new library setup](#install-or-build-the-linux-cli) with
+`w2g="$PWD/target/debug/weibo2gphotos"`. Run Studio in the foreground:
+
+```bash
+./target/debug/weibo2gphotos --home "$W2G_HOME" app
+```
+
+The sibling `weibo2gphotos-studio` takes the same `--home` option without
+`app`. **Settings** → **Connections** shows mounted credential status; rotate
+the files outside the app and restart. Do not run Studio, the foreground
+scheduler and a standalone watcher on the same state at the same time.
+
+From a second terminal, with the same app-home path, `status --json` (after
+the database has been initialized) shows Studio state and `quit --json`
+closes Studio. There is no Linux tray, `--minimized`, Windows login
+startup, or `sync --background`; use the foreground CLI on headless hosts.
+
+The [native Linux smoke](.github/scripts/smoke-linux-studio.sh) checks a
+visible X11 window under Xvfb with software Vulkan, authenticated local
+status, and clean shutdown. That smoke does not verify Wayland, every
+Studio operation, or native Windows behavior. There is no macOS build.
 
 ### Use Studio workflows from the CLI
 

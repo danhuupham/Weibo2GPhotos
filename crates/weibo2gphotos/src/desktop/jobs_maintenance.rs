@@ -14,7 +14,9 @@ use w2g_sync::maint::search_trash::{
     archive_to_trash_pass, auto_trash_pass, restore_trash_pass, search_and_archive_pass,
     search_and_trash_pass,
 };
-use w2g_sync::maint::set_covers::set_covers_with_stop_and_progress;
+use w2g_sync::maint::set_covers::{
+    ExactCoverScope, set_covers_with_stop_and_progress, set_exact_covers_with_client_and_progress,
+};
 use w2g_sync::maint::set_sort_order::set_sort_order_with_stop;
 
 use crate::desktop::jobs::{
@@ -92,9 +94,14 @@ fn format_dry_or_live(
     }
 }
 
+enum CoverJobScope {
+    Legacy(Option<String>),
+    Exact(ExactCoverScope),
+}
+
 enum MaintJobReq {
     SetCovers {
-        album: Option<String>,
+        scope: CoverJobScope,
         dry_run: bool,
         force: bool,
     },
@@ -278,7 +285,7 @@ impl JobRunner {
                 dry_run,
                 force,
             } => MaintJobReq::SetCovers {
-                album,
+                scope: CoverJobScope::Legacy(album),
                 dry_run,
                 force,
             },
@@ -298,12 +305,43 @@ impl JobRunner {
             }
         };
 
+        self.start_maintenance_job(maint_req, job_kind, dry_run)
+    }
+
+    pub(crate) fn start_exact_cover_job(
+        self: &Arc<Self>,
+        scope: ExactCoverScope,
+        dry_run: bool,
+        force: bool,
+    ) -> Result<ActionRespDto, BackendError> {
+        self.start_maintenance_job(
+            MaintJobReq::SetCovers {
+                scope: CoverJobScope::Exact(scope),
+                dry_run,
+                force,
+            },
+            JobKind::SetCovers,
+            dry_run,
+        )
+    }
+
+    fn start_maintenance_job(
+        self: &Arc<Self>,
+        maint_req: MaintJobReq,
+        job_kind: JobKind,
+        dry_run: bool,
+    ) -> Result<ActionRespDto, BackendError> {
         // Keep Sync/Watch from changing tracked ownership between the scope check and the RPC.
         // Acquire the DB lock before the maintenance lock, as for scheduled cleanup.
         let db_run = matches!(
             maint_req,
             MaintJobReq::SearchAndTrash { dry_run: false }
                 | MaintJobReq::SearchAndArchive { dry_run: false }
+                | MaintJobReq::SetCovers {
+                    scope: CoverJobScope::Exact(_),
+                    dry_run: false,
+                    ..
+                }
         )
         .then(|| self.config.acquire_run_lock())
         .transpose()?;
@@ -483,7 +521,7 @@ impl JobRunner {
 
     fn run_set_covers_job(
         &self,
-        album: Option<&String>,
+        scope: &CoverJobScope,
         dry_run: bool,
         force: bool,
         shutdown: &Arc<GracefulShutdown>,
@@ -495,7 +533,6 @@ impl JobRunner {
             "Applying selected album covers...",
         );
         let gp_auth_data = self.load_gp_auth_if_live(dry_run)?;
-        let albums: Vec<String> = album.cloned().into_iter().collect();
         let progress_report = {
             let progress = Arc::clone(progress);
             let notify_ui = Arc::clone(&self.notify_ui);
@@ -507,15 +544,28 @@ impl JobRunner {
                 notify_ui();
             }
         };
-        let summary = set_covers_with_stop_and_progress(
-            &gp_auth_data,
-            &self.db_path,
-            &albums,
-            dry_run,
-            Some(&shutdown.stop_event),
-            force,
-            Some(&progress_report),
-        )?;
+        let summary = match scope {
+            CoverJobScope::Legacy(album) => set_covers_with_stop_and_progress(
+                &gp_auth_data,
+                &self.db_path,
+                album.as_slice(),
+                dry_run,
+                Some(&shutdown.stop_event),
+                force,
+                Some(&progress_report),
+            ),
+            CoverJobScope::Exact(scope) => set_exact_covers_with_client_and_progress(
+                &self.db_path,
+                scope,
+                dry_run,
+                None,
+                &gp_auth_data,
+                true,
+                Some(&shutdown.stop_event),
+                force,
+                Some(&progress_report),
+            ),
+        }?;
         if summary.has_failures() {
             Err(DesktopJobError::SetCoversFailed)
         } else {
@@ -844,10 +894,10 @@ impl JobRunner {
     ) -> Result<String, DesktopJobError> {
         match req {
             MaintJobReq::SetCovers {
-                album,
+                scope,
                 dry_run,
                 force,
-            } => self.run_set_covers_job(album.as_ref(), *dry_run, *force, shutdown, progress),
+            } => self.run_set_covers_job(scope, *dry_run, *force, shutdown, progress),
             MaintJobReq::SetSortOrder { album, dry_run } => {
                 self.run_set_sort_order_job(album.as_ref(), *dry_run, shutdown, progress)
             }

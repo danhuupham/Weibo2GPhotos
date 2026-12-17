@@ -6,7 +6,7 @@
 
 | I want to… | Start here |
 | :--- | :--- |
-| Set up the app | [Windows x64 Studio and CLI](../README.md#build) · [Linux x86_64 CLI](../README.md#headless-linux-x86_64) · [Check credentials](user-guide.md#check-your-settings) |
+| Set up the app | [Windows x64 Studio and CLI](../README.md#build) · [Linux x86_64 CLI](../README.md#headless-linux-x86_64) · [Linux Studio](../README.md#build-linux-studio) · [Check credentials](user-guide.md#check-your-settings) |
 | Run a sync | [Preview on Windows](../README.md#preview-one-album) · [Preview on Linux](../README.md#set-up-linux-sync) · [Schedules](../README.md#configure-schedules-and-windows-startup-from-the-cli) |
 | Fix a problem | [Check settings](user-guide.md#check-your-settings) · [Troubleshooting](user-guide.md#troubleshooting) |
 | Manage a library | [Album commands](user-guide.md#inspect-albums-and-photos) · [Preview changes](user-guide.md#preview-album-and-photo-changes) · [State database](design/storage-and-run-safety.md#the-state-database) |
@@ -69,7 +69,7 @@ Antigravity, Codex and OpenCode discover these workflows in [`.agents/skills/`](
 | [auth-and-verify](../.agents/skills/auth-and-verify/SKILL.md) | Verify access and set up credentials in the Windows keyring or as mounted files on Linux. |
 | [sync-ops](../.agents/skills/sync-ops/SKILL.md) | Run or scope a sync, inspect status and logs, and stop a run on Windows or Linux. |
 | [library-ops](../.agents/skills/library-ops/SKILL.md) | Verify names, choose UIDs, curate covers, maintain the database and manage trash or restores. |
-| [dev](../.agents/skills/dev/SKILL.md) | Run checks and hooks or change the CLI, settings, database queries, `egui` Studio or RPCs. |
+| [dev](../.agents/skills/dev/SKILL.md) | Run checks and hooks or change the CLI, settings, database queries, GPUI Studio or RPCs. |
 | [w2g-impact-review](../.agents/skills/w2g-impact-review/SKILL.md) | Trace a proposed change through callers, mocks, tests and documentation. |
 | [w2g-test-quality](../.agents/skills/w2g-test-quality/SKILL.md) | Assess test gaps, scope mutations and test pHash, Studio and CLI behavior offline. |
 

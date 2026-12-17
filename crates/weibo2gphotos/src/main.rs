@@ -1,4 +1,4 @@
-//! Headless CLI and Windows Desktop Studio host binary.
+//! Headless CLI and native Desktop Studio host binary.
 
 use std::process::ExitCode;
 
