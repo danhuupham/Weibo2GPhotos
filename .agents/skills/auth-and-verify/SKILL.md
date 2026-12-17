@@ -25,7 +25,7 @@ Never copy credentials into the repository or read/print secret values in shell 
 ## Configure via Studio or CLI
 
 - **Desktop Studio:** Open **Settings** → **Connections**, paste into the **Weibo** or **Google Photos** masked field, and select **Save Cookie** / **Save Token** (or **Clear** to delete the keyring entry).
-- **CLI (reads from stdin so secrets stay out of command arguments):**
+- **Windows CLI (reads from stdin so secrets stay out of command arguments):**
 
 ```powershell
 # Inspect local credential status and source (never prints secrets)
@@ -40,6 +40,9 @@ cargo run --release -p weibo2gphotos -- auth clear weibo-cookie --toon
 cargo run --release -p weibo2gphotos -- auth clear gp-auth --toon
 cargo run --release -p weibo2gphotos -- auth clear all --toon
 ```
+
+On Linux, use `auth status --toon` to check the [read-only credential backend](../../../README.md#headless-linux-x86_64).
+Rotate or remove mounted files at their source, not with `auth set` or `auth clear`.
 
 ## `GP_AUTH_DATA` format
 

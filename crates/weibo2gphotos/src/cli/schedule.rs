@@ -7,16 +7,17 @@ use std::time::Duration;
 use chrono::Local;
 use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
-use w2g_core::config::{load_config_doc, save_config_doc};
-use w2g_core::config_profiles::{ConfigDocument, DesktopSettings, validate_config_doc};
+use w2g_core::config::load_config_doc;
+use w2g_core::config_profiles::{ConfigError, DesktopSettings, validate_config_doc};
 use w2g_core::shutdown::GracefulShutdown;
 
 use super::dispatch::CliIo;
-use super::foreground::{lock_foreground_app, write_job_failures};
+use super::foreground::{ForegroundMode, lock_foreground_app, write_job_failures};
 use super::{OutputArgs, OutputFormat};
-use crate::desktop::config_service::normalize_schedule_times;
+use crate::desktop::config_service::{normalize_schedule_times, validate_schedule_trigger};
 use crate::desktop::runtime::{DesktopRuntime, build_schedule_dto};
 use crate::error::AppError;
+use crate::platform::desktop_config::edit_desktop_settings;
 use crate::platform::lock::acquire_config_lock;
 use crate::platform::signal::install_signal_handler;
 use crate::platform::startup::{is_run_at_login_enabled, set_run_at_login_with_home};
@@ -86,12 +87,15 @@ struct ScheduleSetArgs {
 
 #[derive(Debug, Args)]
 struct ScheduleRunArgs {
-    #[arg(long, help = "Explicitly permit configured sync jobs to upload")]
+    #[arg(
+        long,
+        help = "Permit configured sync jobs to upload and retry moving older duplicates to Trash across albums"
+    )]
     apply: bool,
     #[arg(
         long,
         requires = "apply",
-        help = "Also allow configured search-and-trash and queued album repairs"
+        help = "Enable separate scheduled Search & Trash and queued album repairs; does not control sync's duplicate-to-Trash retries"
     )]
     allow_maintenance: bool,
     #[arg(
@@ -132,21 +136,20 @@ pub(super) fn schedule(
     }
 }
 
-fn times(raw: Option<&str>, old: &[String]) -> Result<Vec<String>, AppError> {
+fn times(raw: Option<&str>, old: &[String]) -> Result<Vec<String>, ConfigError> {
     match raw {
         Some(list) => {
             normalize_schedule_times(&list.split(',').map(str::to_owned).collect::<Vec<_>>())
-                .map_err(AppError::InvalidInput)
+                .map_err(ConfigError::Validation)
         }
         None => Ok(old.to_vec()),
     }
 }
 
 fn apply_schedule_edits(
-    doc: &mut ConfigDocument,
+    old: &DesktopSettings,
     args: &ScheduleSetArgs,
-) -> Result<bool, AppError> {
-    let old = &doc.desktop;
+) -> Result<DesktopSettings, ConfigError> {
     let next = DesktopSettings {
         auto_sync_enabled: args.sync.map_or(old.auto_sync_enabled, Toggle::enabled),
         auto_sync_times: times(args.sync_at.as_deref(), &old.auto_sync_times)?,
@@ -166,10 +169,23 @@ fn apply_schedule_edits(
             .close_to_tray
             .map_or(old.close_to_tray, Toggle::enabled),
     };
-    let changed = *old != next;
-    doc.desktop = next;
-    validate_config_doc(doc)?;
-    Ok(changed)
+    if args.sync.is_some() || args.sync_at.is_some() || args.sync_every_hours.is_some() {
+        validate_schedule_trigger(
+            "Sync",
+            next.auto_sync_enabled,
+            &next.auto_sync_times,
+            next.auto_sync_interval_hours,
+        )?;
+    }
+    if args.trash.is_some() || args.trash_at.is_some() || args.trash_every_hours.is_some() {
+        validate_schedule_trigger(
+            "Search & Trash",
+            next.auto_trash_enabled,
+            &next.auto_trash_times,
+            next.auto_trash_interval_hours,
+        )?;
+    }
+    Ok(next)
 }
 
 fn set_schedule(
@@ -182,12 +198,10 @@ fn set_schedule(
     } else {
         Some(acquire_config_lock(config_path)?)
     };
-    let mut doc = load_config_doc(config_path)?;
-    let changed = apply_schedule_edits(&mut doc, args)?;
-    if changed && !args.dry_run {
-        save_config_doc(config_path, &doc)?;
-    }
-    show_schedule(&doc.desktop, args.dry_run, changed, io)
+    let (desktop, changed) = edit_desktop_settings(config_path, args.dry_run, |old| {
+        apply_schedule_edits(old, args)
+    })?;
+    show_schedule(&desktop, args.dry_run, changed, io)
 }
 
 fn show_schedule(
@@ -258,7 +272,7 @@ fn run_schedule(
         ));
     }
     validate_config_doc(&load_config_doc(config_path)?)?;
-    let _lock = lock_foreground_app(db_path)?;
+    let _lock = lock_foreground_app(db_path, ForegroundMode::Scheduler)?;
     let shutdown = Arc::new(GracefulShutdown::new());
     let _signal = install_signal_handler(&shutdown);
     let runtime = DesktopRuntime::new(
@@ -292,6 +306,7 @@ struct ScheduleEvent<'a> {
     ok: bool,
     event: &'a str,
     allow_maintenance: bool,
+    sync_may_retry_duplicate_trash_across_albums: bool,
     with_watch: bool,
 }
 
@@ -304,16 +319,25 @@ fn emit_schedule_event(
         ok: true,
         event,
         allow_maintenance: args.allow_maintenance,
+        sync_may_retry_duplicate_trash_across_albums: true,
         with_watch: args.with_watch,
     };
     match io.format {
         Some(OutputFormat::Json) => writeln!(io.out, "{}", serde_json::to_string(&data)?)?,
         Some(OutputFormat::Toon) => OutputFormat::Toon.write(io.out, &data)?,
-        None => writeln!(
-            io.out,
-            "Foreground scheduler: {event} (maintenance: {}, watch: {})",
-            args.allow_maintenance, args.with_watch
-        )?,
+        None => {
+            writeln!(
+                io.out,
+                "Foreground scheduler: {event} (separate maintenance jobs: {}, watch: {})",
+                args.allow_maintenance, args.with_watch
+            )?;
+            if event == "started" {
+                writeln!(
+                    io.out,
+                    "Normal sync can retry moving older duplicates to Trash across albums, even with separate maintenance off."
+                )?;
+            }
+        }
     }
     io.out.flush()?;
     Ok(())
@@ -386,4 +410,42 @@ pub(super) fn startup(
         writeln!(io.out, "Run at login registration is Windows-only.")?;
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scheduler_start_reports_trash_retries_with_maintenance_off() {
+        let args = ScheduleRunArgs {
+            apply: true,
+            allow_maintenance: false,
+            with_watch: false,
+            output: OutputArgs::default(),
+        };
+        for format in [None, Some(OutputFormat::Json), Some(OutputFormat::Toon)] {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let mut io = CliIo {
+                format,
+                out: &mut out,
+                err: &mut err,
+            };
+            emit_schedule_event("started", &args, &mut io).unwrap();
+            let text = std::str::from_utf8(&out).unwrap();
+            let report: serde_json::Value = match format {
+                Some(OutputFormat::Json) => serde_json::from_str(text).unwrap(),
+                Some(OutputFormat::Toon) => toon_format::decode_strict(text).unwrap(),
+                None => {
+                    assert!(text.contains("separate maintenance jobs: false"));
+                    assert!(text.contains("moving older duplicates to Trash across albums"));
+                    continue;
+                }
+            };
+            assert_eq!(report["event"], "started");
+            assert_eq!(report["allow_maintenance"], false);
+            assert_eq!(report["sync_may_retry_duplicate_trash_across_albums"], true);
+        }
+    }
 }

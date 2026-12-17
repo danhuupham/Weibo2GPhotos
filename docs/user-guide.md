@@ -78,7 +78,9 @@ For failed or retrying photos, open **Issues** and expand the examples.
 ### A schedule didn't run
 
 In **Settings** → **Schedule & startup**, enable **Scheduled Sync**, choose a time or interval and select
-**Save Schedule**. The [scheduler](design/operations.md#built-in-scheduler-and-windows-startup)
+**Save Schedule**. An enabled Sync or Search & Trash schedule needs a fixed time or a nonzero
+interval. If an older schedule is enabled without either, add a time or disable it and save.
+The [scheduler](design/operations.md#built-in-scheduler-and-windows-startup)
 runs while Studio is open, including in the system tray. If Studio has quit,
 open it again before the next scheduled time.
 

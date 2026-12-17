@@ -28,7 +28,7 @@ struct CachedAuthMeta {
     auth: AuthStatusDto,
 }
 
-/// Probes local credential readiness from the OS keyring.
+/// Probes local credential readiness from the configured backend.
 pub(crate) struct AuthProbe {
     app_home: PathBuf,
     credentials: Arc<dyn CredentialStore>,
@@ -156,17 +156,19 @@ fn probe_single_credential(
     key: CredentialKey,
     store: &dyn CredentialStore,
 ) -> (Result<ResolvedCredential, CredentialError>, bool) {
-    let keyring_read = store.get(key);
-    let keyring_configured = match &keyring_read {
-        Ok(Some(raw)) => !raw.is_empty(),
-        Ok(None) | Err(CredentialError::StoreUnavailable(_)) => false,
-        Err(CredentialError::Backend { .. } | CredentialError::TooLarge { .. }) => true,
-    };
+    let read = store.get(key);
+    let source = store.source();
+    let keyring_configured = source == CredentialSource::Keyring
+        && match &read {
+            Ok(Some(raw)) => !raw.is_empty(),
+            Ok(None) | Err(CredentialError::StoreUnavailable(_)) => false,
+            Err(CredentialError::Backend { .. } | CredentialError::TooLarge { .. }) => true,
+        };
 
-    let resolved = keyring_read.map(|opt| match opt {
+    let resolved = read.map(|opt| match opt {
         Some(raw) if !raw.is_empty() => ResolvedCredential {
             value: Some(raw),
-            source: CredentialSource::Keyring,
+            source,
         },
         Some(_) | None => ResolvedCredential {
             value: None,

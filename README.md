@@ -305,21 +305,31 @@ weibo2gphotos schedule run --apply --json
 weibo2gphotos startup status --json
 ```
 
-Only the selected settings change. Use an empty `--sync-at` or `--trash-at`
-value to clear fixed times, and use `0` to turn off an hourly interval. Times
-use the host's local time zone. On a cloud host, set the process time zone if
+Only the selected settings change; surrounding TOML comments are kept.
+Enabling Sync or Search & Trash requires at least one fixed time or a nonzero
+hourly interval, even in a dry run. If a saved schedule has neither, add a time
+or turn it off with `schedule set --sync off` or `schedule set --trash off`.
+Use an empty `--sync-at` or `--trash-at` to clear fixed times, and use `0`
+to turn off an hourly interval. Times use the host's local time zone. On a cloud host, set the process time zone if
 it should not use the host default. The next-run values from `schedule show`
 are estimates for a fresh scheduler, not the state of an already-running one.
 
-Run `schedule run --apply` in the foreground under your service manager. It
-can perform configured sync uploads; it does not run automatic Search & Trash
-or album repairs without `--allow-maintenance`. Add `--with-watch` to run
-configured Live Feed Watch in the same process. Do not run the scheduler,
-standalone watcher, and Studio simultaneously against the same database.
+Run `schedule run --apply` in the foreground under your service manager.
+`--allow-maintenance` only enables the separate Search & Trash and album
+repair jobs. A [normal sync](#command-line) can retry moving older duplicates
+to Trash **across all albums** even when that flag is omitted. The startup report
+shows these separately (`allow_maintenance` and
+`sync_may_retry_duplicate_trash_across_albums` in JSON and TOON).
+Add `--with-watch` to run configured Live Feed Watch in the same process.
+Do not run the scheduler, standalone watcher, and Studio simultaneously
+against the same database.
 The scheduler and standalone watcher report each failed background job in the
 log and on the terminal (a `job_failed` record for JSON or TOON), without
 printing raw job errors. A failed job does not stop the service.
-Use Ctrl+C or SIGTERM for a graceful stop.
+With an initialized database, `status` shows the active foreground service and
+its PID; structured output uses `foreground_service`. The `stop` command
+controls Studio jobs only. For a graceful foreground stop, use Ctrl+C in its
+terminal, SIGTERM on Linux, or stop it through your service manager.
 
 On Windows, `startup enable` opens Studio minimized at login, and
 `startup disable` removes the registration. Use `--home` to select its state

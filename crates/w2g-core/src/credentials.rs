@@ -101,11 +101,13 @@ impl LoginId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CredentialSource {
-    /// The OS keyring contains no non-empty value.
+    /// No non-empty credential value is available.
     #[default]
     Unset,
     /// Loaded from the OS keyring.
     Keyring,
+    /// Loaded from a read-only mounted credential file.
+    CredentialFile,
     /// Explicitly injected in-memory credential (never resolved; no keyring write-back).
     Explicit,
 }
@@ -117,6 +119,7 @@ impl CredentialSource {
         match self {
             Self::Unset => "Unset",
             Self::Keyring => "Keyring",
+            Self::CredentialFile => "Credential file",
             Self::Explicit => "Explicit",
         }
     }
@@ -149,13 +152,13 @@ pub enum CredentialError {
         bytes: usize,
         max_bytes: usize,
     },
-    #[error("OS keyring error for {key}: {detail}")]
+    #[error("Credential backend error for {key}: {detail}")]
     Backend { key: &'static str, detail: String },
-    #[error("OS keyring store unavailable: {0}")]
+    #[error("Credential store unavailable: {0}")]
     StoreUnavailable(String),
 }
 
-/// Thread-safe backend storing and retrieving secrets in the host OS keyring (or test memory).
+/// Thread-safe backend for credentials supplied by the host.
 pub trait CredentialStore: Send + Sync + fmt::Debug {
     /// Hold the shared backend's interprocess lock across a read-modify-write.
     fn lock_writes(&self) -> Result<Option<std::fs::File>, CredentialError> {
@@ -173,6 +176,11 @@ pub trait CredentialStore: Send + Sync + fmt::Debug {
 
     /// Human-readable backend description shown in Desktop Studio and `auth status`.
     fn backend_label(&self) -> &'static str;
+
+    /// Source reported for non-empty values read from this backend.
+    fn source(&self) -> CredentialSource {
+        CredentialSource::Keyring
+    }
 }
 
 /// Safe default store used when the host binary has not installed an OS keyring adapter
@@ -199,6 +207,10 @@ impl CredentialStore for NullCredentialStore {
 
     fn backend_label(&self) -> &'static str {
         "Unavailable"
+    }
+
+    fn source(&self) -> CredentialSource {
+        CredentialSource::Unset
     }
 }
 
@@ -290,7 +302,7 @@ pub fn validate_secret_size(key: CredentialKey, value: &str) -> Result<(), Crede
     Ok(())
 }
 
-/// Resolve `key` from `store`: a non-empty stored value yields [`CredentialSource::Keyring`].
+/// Resolve `key` from `store` and include its source when the value is non-empty.
 pub fn resolve_credential_with(
     key: CredentialKey,
     store: &dyn CredentialStore,
@@ -298,7 +310,7 @@ pub fn resolve_credential_with(
     match store.get(key)? {
         Some(raw) if !raw.is_empty() => Ok(ResolvedCredential {
             value: Some(raw),
-            source: CredentialSource::Keyring,
+            source: store.source(),
         }),
         Some(_) | None => Ok(ResolvedCredential {
             value: None,

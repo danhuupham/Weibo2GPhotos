@@ -4349,6 +4349,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -5070,6 +5071,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "toml_edit",
  "toon-format",
  "tray-icon",
  "unicode-width",
