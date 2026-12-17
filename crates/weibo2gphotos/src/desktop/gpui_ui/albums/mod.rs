@@ -355,7 +355,14 @@ impl AlbumsPane {
         let name = req.name.clone();
         let runtime = self.runtime.clone();
         self.set_writing(true, cx);
-        let task = cx.background_spawn(async move { runtime.upsert_album_sync(req) });
+        let creating = self.creating;
+        let task = cx.background_spawn(async move {
+            if creating {
+                runtime.create_album_sync(req)
+            } else {
+                runtime.upsert_album_sync(req)
+            }
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _result = this.update(cx, |pane, cx| {
@@ -553,16 +560,12 @@ impl AlbumsPane {
                             .font_weight(gpui::FontWeight::BOLD)
                             .child("Album roster"),
                     )
-                    .child(button(
-                        "add-album",
-                        "New",
-                        !self.writing,
-                        false,
-                        cx,
-                        |pane, cx| {
+                    .child(
+                        button("add-album", "New", !self.writing, false, cx, |pane, cx| {
                             pane.request_destination(Destination::New, cx);
-                        },
-                    )),
+                        })
+                        .debug_selector(|| "add-album".into()),
+                    ),
             )
             .child(self.search.clone())
             .child(div().text_xs().text_color(rgb(0x00aa_b9c7)).child(format!(
@@ -617,7 +620,11 @@ impl AlbumsPane {
         let content = div().flex().flex_col().gap_3()
             .child(if self.creating { "Create local profile" } else { "Edit local profile" })
             .child(div().text_sm().text_color(rgb(0x00aa_b9c7)).child(
-                "Saving edits only the local profile. The UID list replaces all current Weibo sources; verify every UID before saving.",
+                if self.creating {
+                    "Choose an unused title. Creating this profile does not change Google Photos."
+                } else {
+                    "Saving edits only the local profile. The UID list replaces all current Weibo sources; verify every UID before saving."
+                },
             ))
             .child(self.field(Field::Name)).child(self.field(Field::Han)).child(self.field(Field::Uids))
             .child(div().text_sm().child("Screening and favorite overrides"))
@@ -681,19 +688,22 @@ impl AlbumsPane {
     }
 
     fn profile_buttons(&self, cx: &mut Context<'_, Self>) -> Div {
+        let save = button(
+            "save-profile",
+            "Save profile",
+            !self.writing && self.config_error.is_none() && (self.is_dirty() || self.creating),
+            true,
+            cx,
+            Self::save,
+        );
+        #[cfg(all(test, feature = "gpui-ui-test"))]
+        let save = save.debug_selector(|| "save-profile".into());
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(button(
-                "save-profile",
-                "Save profile",
-                !self.writing && self.config_error.is_none() && (self.is_dirty() || self.creating),
-                true,
-                cx,
-                Self::save,
-            ))
+            .child(save)
             .child(button(
                 "revert-profile",
                 if self.creating {
@@ -1131,6 +1141,80 @@ mod gpui_tests {
             .ok_or_else(|| "Sync Album button was not rendered".to_owned())?;
         cx.simulate_click(target.center(), gpui::Modifiers::none());
         cx.run_until_parked();
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn clicked_new_preserves_bound_profile_on_title_conflict(cx: &mut TestAppContext) {
+        let result = check_new_title_conflict(cx).await;
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    async fn check_new_title_conflict(
+        cx: &mut TestAppContext,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let cfg = tmp.path().join("config.toml");
+        let path = tmp.path().join("state.sqlite3");
+        save_config_doc(&cfg, &ConfigDocument::default())?;
+        let db = w2g_db::SyncDatabase::open(&path)?;
+        let original =
+            w2g_core::config_profiles::AlbumEntry::new("Fixture", vec!["1000000001".to_owned()]);
+        db.albums.create_album_entry(&original)?;
+        db.albums.set_album_id("Fixture", "fixture-binding")?;
+        let runtime = DesktopRuntime::with_credential_store(
+            tmp.path().to_path_buf(),
+            cfg,
+            path,
+            Arc::new(MemoryCredentialStore::new()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        // Keep the footer inside this synthetic window without depending on a display or scroll offset.
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                gpui::Point::default(),
+                gpui::size(px(1280.), px(1200.)),
+            ))),
+            ..Default::default()
+        };
+        let window = cx
+            .update(|cx| {
+                cx.open_window(options, |window, cx| {
+                    cx.new(|cx| AlbumsPane::new(runtime, window, cx))
+                })
+            })
+            .await?;
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let new_button = cx
+            .debug_bounds("add-album")
+            .ok_or("New button not rendered")?;
+        cx.simulate_click(new_button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        window.update(&mut cx, |pane, _, cx| {
+            assert!(pane.creating);
+            pane.set_field(Field::Name, "Fixture", cx);
+            pane.set_field(Field::Uids, "1000000002", cx);
+        })?;
+        cx.run_until_parked();
+        let save_button = cx
+            .debug_bounds("save-profile")
+            .ok_or("Save profile button not rendered")?;
+        cx.simulate_click(save_button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        window.read_with(&cx, |pane, _| {
+            assert!(!pane.writing && pane.creating && pane.is_dirty());
+            assert_eq!(pane.draft.uids_text, "1000000002");
+            assert!(
+                matches!(&pane.notice, Some(Err(message)) if message.contains("already exists"))
+            );
+        })?;
+        assert_eq!(db.albums.list_configured_albums()?, vec![original]);
+        assert_eq!(
+            db.albums.get_album_id("Fixture")?.as_deref(),
+            Some("fixture-binding")
+        );
         Ok(())
     }
 

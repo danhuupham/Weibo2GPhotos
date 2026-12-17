@@ -3424,6 +3424,55 @@ fn reset_accounts_validates_upfront_and_commits_in_one_transaction() {
 }
 
 #[test]
+fn create_profile_refuses_existing_titles_without_changing_sources_or_binding() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap();
+    let original = AlbumEntry::new("Fixture", vec!["1000000001".to_owned()]);
+    db.albums.create_album_entry(&original).unwrap();
+    db.albums
+        .set_album_id("Fixture", "fixture-binding")
+        .unwrap();
+    // Runtime-only rows may already own a remote binding despite being absent from the roster.
+    db.albums
+        .set_album_id("Runtime", "runtime-binding")
+        .unwrap();
+    for title in ["  Fixture  ", "Runtime"] {
+        let other = AlbumEntry::new(title, vec!["1000000002".to_owned()]);
+        assert!(matches!(
+            db.albums.create_album_entry(&other),
+            Err(DbError::InvalidInput(msg)) if msg.contains("already exists")
+        ));
+    }
+    assert_eq!(db.albums.list_configured_albums().unwrap(), vec![original]);
+    assert!(
+        db.discovery
+            .summarize_account("1000000002")
+            .unwrap()
+            .is_none()
+    );
+    for (title, binding) in [
+        ("Fixture", "fixture-binding"),
+        ("Runtime", "runtime-binding"),
+    ] {
+        assert_eq!(
+            db.albums.get_album_id(title).unwrap().as_deref(),
+            Some(binding)
+        );
+    }
+
+    // Explicit set is still allowed to replace sources on the same album.
+    db.albums
+        .upsert_album_preserving_metadata(None, "Fixture", None, vec!["1000000002".to_owned()])
+        .unwrap();
+    let sources = db.albums.uid_to_album_map().unwrap();
+    assert_eq!(
+        sources.get("1000000002").map(String::as_str),
+        Some("Fixture")
+    );
+    assert!(!sources.contains_key("1000000001"));
+}
+
+#[test]
 fn dropped_uid_moves_between_albums_and_placeholder_rows_are_deleted() {
     let dir = TempDir::new().unwrap();
     let db = SyncDatabase::open(dir.path().join("uid_move.sqlite3")).unwrap();

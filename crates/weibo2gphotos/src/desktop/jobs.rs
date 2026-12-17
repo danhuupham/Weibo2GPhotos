@@ -749,6 +749,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::desktop::config_service::AlbumSave;
     use crate::desktop::types::{AlbumUpsertReq, BackendErrorKind, SyncStartReq};
     use crate::platform::lock::acquire_config_lock;
     use chrono::DateTime;
@@ -1135,7 +1136,14 @@ mod tests {
             overrides: w2g_core::config_profiles::AlbumOverrides::default(),
         };
         for err in [
-            runner.config.upsert_album(edit).unwrap_err(),
+            runner
+                .config
+                .save_album(edit.clone(), AlbumSave::Create)
+                .unwrap_err(),
+            runner
+                .config
+                .save_album(edit, AlbumSave::Upsert)
+                .unwrap_err(),
             runner.config.delete_album("Album").unwrap_err(),
             runner.start_sync(&SyncStartReq::default()).unwrap_err(),
             runner
@@ -1162,7 +1170,10 @@ mod tests {
             uids: vec!["100".to_owned()],
             overrides: w2g_core::config_profiles::AlbumOverrides::default(),
         };
-        runner.config.upsert_album(album.clone()).unwrap();
+        runner
+            .config
+            .save_album(album.clone(), AlbumSave::Upsert)
+            .unwrap();
         // Simulate polling/hydration before the rename: the cheap configured
         // UID set and the hydrated post are captured under the old name.
         let polled_uids: HashSet<String> = album.uids.iter().cloned().collect();
@@ -1171,11 +1182,14 @@ mod tests {
         post.photos.clear(); // Commit without spawning a network worker.
         runner
             .config
-            .upsert_album(AlbumUpsertReq {
-                original_name: Some(album.name),
-                name: "After".to_owned(),
-                ..album
-            })
+            .save_album(
+                AlbumUpsertReq {
+                    original_name: Some(album.name),
+                    name: "After".to_owned(),
+                    ..album
+                },
+                AlbumSave::Upsert,
+            )
             .unwrap();
 
         let _config = acquire_config_lock(&dir.path().join("config.toml")).unwrap();

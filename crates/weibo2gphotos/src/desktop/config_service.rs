@@ -27,6 +27,12 @@ use crate::platform::desktop_config::{
 };
 use crate::platform::lock::{ProcessLock, acquire_config_lock, acquire_run_lock_for_db};
 
+#[derive(Clone, Copy)]
+pub(crate) enum AlbumSave {
+    Create,
+    Upsert,
+}
+
 fn db_err_to_backend(err: DbError) -> BackendError {
     match err {
         DbError::InvalidInput(msg) => BackendError::bad_request(msg),
@@ -258,7 +264,11 @@ impl ConfigService {
         config_doc_to_view(config_path_str, cfg_err.or(db_err), &albums)
     }
 
-    pub(crate) fn upsert_album(&self, req: AlbumUpsertReq) -> Result<ConfigViewDto, BackendError> {
+    pub(crate) fn save_album(
+        &self,
+        req: AlbumUpsertReq,
+        mode: AlbumSave,
+    ) -> Result<ConfigViewDto, BackendError> {
         let entry = AlbumEntry {
             name: req.name,
             han: req.han,
@@ -270,16 +280,25 @@ impl ConfigService {
         let _run_lock = self.acquire_run_lock()?;
         self.preload_config()?;
         let db = SyncDatabase::open(&self.db_path).map_err(db_err_to_backend)?;
-        let saved = db
-            .albums
-            .upsert_album_entry(req.original_name.as_deref(), entry)
-            .map_err(db_err_to_backend)?;
-        if let Err(err) = sync_search_trash_after_album_rename(
-            &self.config_path,
-            req.original_name.as_deref(),
-            &saved.name,
-        ) {
-            warn_config_sync_failed("desktop.config", "album rename", err);
+        match mode {
+            AlbumSave::Create => {
+                db.albums
+                    .create_album_entry(&entry)
+                    .map_err(db_err_to_backend)?;
+            }
+            AlbumSave::Upsert => {
+                let saved = db
+                    .albums
+                    .upsert_album_entry(req.original_name.as_deref(), entry)
+                    .map_err(db_err_to_backend)?;
+                if let Err(err) = sync_search_trash_after_album_rename(
+                    &self.config_path,
+                    req.original_name.as_deref(),
+                    &saved.name,
+                ) {
+                    warn_config_sync_failed("desktop.config", "album rename", err);
+                }
+            }
         }
         self.invalidate_cache();
         drop(db);
