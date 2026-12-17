@@ -497,7 +497,7 @@ mod interaction_tests {
             Arc::new(|| {}),
         );
         let title = "Ảnh Đà Lạt, 2026";
-        for (name, uid) in [(title, "1000000001"), ("Ảnh Hà Nội", "2000000001")] {
+        for (name, uid) in [(title, "1000000001"), ("Ảnh Hà Nội", "1000000002")] {
             runtime
                 .upsert_album_sync(AlbumUpsertReq {
                     original_name: None,
