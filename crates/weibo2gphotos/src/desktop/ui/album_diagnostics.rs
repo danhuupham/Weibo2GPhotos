@@ -5,7 +5,11 @@
 use std::collections::HashMap;
 
 use crate::desktop::types::AlbumConfigDto;
-use egui::{Color32, FontId, Grid, RichText, ScrollArea, Ui};
+use egui::scroll_area::ScrollAreaOutput;
+use egui::{
+    Align, Label, Layout, Link, Rect, Response, RichText, ScrollArea, Sense, TextWrapMode, Ui,
+    UiBuilder, pos2, vec2,
+};
 use w2g_db::queries::UserRow;
 
 use crate::desktop::ui::albums::{
@@ -15,8 +19,7 @@ use crate::desktop::ui::fonts;
 use crate::desktop::ui::formatters::{Tone, format_db_stamp, format_int};
 use crate::desktop::ui::state::PendingNavAction;
 use crate::desktop::ui::theme::{
-    Palette, card_frame, card_header, elide_to_width, render_empty_state, subtle_divider,
-    tone_badge,
+    Palette, card_frame, card_header, render_empty_state, subtle_divider,
 };
 
 const ALBUM_STATUS_COLUMNS: [&str; 11] = [
@@ -33,12 +36,103 @@ const ALBUM_STATUS_COLUMNS: [&str; 11] = [
     "Overrides",
 ];
 
-fn render_elided_label(ui: &mut Ui, text: &str, font: &FontId, max_width: f32, color: Color32) {
-    let short = elide_to_width(ui.painter(), text, font, max_width);
-    let resp = ui.label(RichText::new(&short).font(font.clone()).color(color));
-    if short != text {
-        resp.on_hover_text(text);
+const COLUMN_GAP: f32 = 6.0;
+const COLUMN_MIN_WIDTHS: [f32; 11] = [
+    96.0, 40.0, 72.0, 58.0, 54.0, 44.0, 86.0, 47.0, 102.0, 76.0, 59.0,
+];
+const COLUMN_GROWTH: [f32; 11] = [4.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 4.0, 1.0, 1.0, 0.0];
+
+struct StatusLayout {
+    widths: [f32; 11],
+    row_height: f32,
+}
+
+impl StatusLayout {
+    fn for_viewport(width: f32, row_height: f32) -> Self {
+        let minimum = status_width(&COLUMN_MIN_WIDTHS);
+        let spare = (width.floor() - minimum).max(0.0);
+        let weight: f32 = COLUMN_GROWTH.iter().sum();
+        Self {
+            widths: std::array::from_fn(|i| {
+                COLUMN_MIN_WIDTHS[i] + (spare * COLUMN_GROWTH[i] / weight).floor()
+            }),
+            row_height,
+        }
     }
+}
+
+fn status_width(widths: &[f32; 11]) -> f32 {
+    widths.iter().sum::<f32>() + COLUMN_GAP * (widths.len() - 1) as f32
+}
+
+fn show_status_rows(
+    ui: &mut Ui,
+    scroll: ScrollArea,
+    row_count: usize,
+    mut render: impl FnMut(&mut Ui, &StatusLayout, usize),
+) -> ScrollAreaOutput<()> {
+    let row_height = (ui.fonts_mut(|fonts| fonts.row_height(&fonts::BODY)).ceil() + 6.0).max(24.0);
+    scroll.show_rows(ui, row_height, row_count, |ui, rows| {
+        // ScrollArea already accounts for the vertical scrollbar in its content rectangle.
+        let width = ui.max_rect().width().min(ui.clip_rect().width());
+        let layout = StatusLayout::for_viewport(width, row_height);
+        for row in rows {
+            render(ui, &layout, row);
+        }
+    })
+}
+
+fn render_status_row(
+    ui: &mut Ui,
+    pal: &Palette,
+    layout: &StatusLayout,
+    row: usize,
+    cells: [RichText; 11],
+    album_name: Option<&str>,
+) -> Option<Response> {
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(status_width(&layout.widths), layout.row_height),
+        Sense::hover(),
+    );
+    if row.is_multiple_of(2) {
+        ui.painter().rect_filled(rect, 2.0, pal.surface_2);
+    }
+    let mut album_link = None;
+    let mut x = rect.left();
+    for (col, (width, text)) in layout.widths.into_iter().zip(cells).enumerate() {
+        let cell_rect =
+            Rect::from_min_size(pos2(x + 2.0, rect.top()), vec2(width - 4.0, rect.height()));
+        x += width + COLUMN_GAP;
+        // The row owns the size. Text (including CJK fallbacks) must not grow its columns.
+        let cell_id = ui.make_persistent_id(("album_status_cell", album_name, col));
+        let mut cell = ui.new_child(
+            UiBuilder::new()
+                .scope_id(cell_id)
+                .max_rect(cell_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        cell.set_clip_rect(cell_rect.intersect(ui.clip_rect()));
+        if col == 0
+            && let Some(name) = album_name
+        {
+            cell.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+            let response = cell
+                .add(Link::new(text))
+                .accessible_name(name)
+                .on_hover_text(name);
+            if response.gained_focus() {
+                let keyboard = matches!(
+                    response.focused_via(),
+                    Some(egui::FocusDirection::Next | egui::FocusDirection::Previous)
+                );
+                response.scroll_to_me(keyboard.then_some(Align::Center));
+            }
+            album_link = Some(response);
+        } else {
+            cell.add(Label::new(text).truncate());
+        }
+    }
+    album_link
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -141,113 +235,98 @@ pub(super) fn render_album_status_table(
         }
         let user_by_uid: HashMap<&str, &UserRow> =
             users.iter().map(|u| (u.uid.as_str(), u)).collect();
-        ScrollArea::both()
+        let scroll = ScrollArea::both()
             .id_salt("album_status_table_scroll")
             .max_height((stage_h - 90.0).max(180.0))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                Grid::new("album_status_grid")
-                    .num_columns(ALBUM_STATUS_COLUMNS.len())
-                    .striped(true)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        for label in ALBUM_STATUS_COLUMNS {
-                            ui.label(RichText::new(label).strong().small().color(pal.ink_3));
-                        }
-                        ui.end_row();
-                        for alb in albums {
-                            let short_name =
-                                elide_to_width(ui.painter(), &alb.name, &fonts::BODY, 150.0);
-                            let mut link_resp =
-                                ui.link(RichText::new(&short_name).color(pal.accent));
-                            if short_name != alb.name {
-                                link_resp = link_resp.on_hover_text(&alb.name);
-                            }
-                            if link_resp.clicked() {
-                                state.stage_tab = AlbumsStageTab::CoverSheet;
-                                nav = Some(AlbumsEvent::Navigate(PendingNavAction::SelectAlbum(
-                                    alb.name.clone(),
-                                )));
-                            }
-                            let han = alb
-                                .han
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("—");
-                            render_elided_label(ui, han, &fonts::CAPTION, 90.0, pal.ink_2);
-                            let uids = alb.uids.join(", ");
-                            render_elided_label(ui, &uids, &fonts::MONO, 150.0, pal.ink_2);
-                            let uploaded =
-                                uploaded_map.get(alb.name.as_str()).copied().unwrap_or(0);
-                            ui.label(
-                                RichText::new(format_int(uploaded))
-                                    .monospace()
-                                    .color(pal.accent),
-                            );
-                            render_album_diagnostic_cells(ui, pal, alb, &user_by_uid);
-                            let group = cover_group(cover_groups, &alb.name);
-                            let all_picked = !group.is_empty() && group.iter().all(|p| p.picked);
-                            let candidates: usize = group.iter().map(|p| p.cells.len()).sum();
-                            if all_picked {
-                                tone_badge(ui, pal, Tone::Ok, "Picked");
-                            } else if candidates > 0 {
-                                tone_badge(
-                                    ui,
-                                    pal,
-                                    Tone::Warn,
-                                    &format!("{candidates} candidates"),
-                                );
-                            } else {
-                                ui.label(RichText::new("—").color(pal.ink_3));
-                            }
-                            let has_overrides = alb.overrides.has_overrides();
-                            ui.label(
-                                RichText::new(if has_overrides { "Yes" } else { "—" })
-                                    .small()
-                                    .color(if has_overrides { pal.accent } else { pal.ink_3 }),
-                            );
-                            ui.end_row();
-                        }
-                    });
-            });
+            .auto_shrink([false, false]);
+        show_status_rows(ui, scroll, albums.len() + 1, |ui, layout, row| {
+            if row == 0 {
+                let cells = ALBUM_STATUS_COLUMNS.map(|label| {
+                    RichText::new(label)
+                        .font(fonts::CAPTION)
+                        .strong()
+                        .color(pal.ink_3)
+                });
+                let _ = render_status_row(ui, pal, layout, row, cells, None);
+                return;
+            }
+            let alb = &albums[row - 1];
+            let uploaded = uploaded_map.get(alb.name.as_str()).copied().unwrap_or(0);
+            let diag = summarize_album_diagnostics(&alb.uids, &user_by_uid);
+            let group = cover_group(cover_groups, &alb.name);
+            let cells = album_status_cells(pal, alb, uploaded, diag, group);
+            if render_status_row(ui, pal, layout, row, cells, Some(&alb.name))
+                .is_some_and(|response| response.clicked())
+            {
+                state.stage_tab = AlbumsStageTab::CoverSheet;
+                nav = Some(AlbumsEvent::Navigate(PendingNavAction::SelectAlbum(
+                    alb.name.clone(),
+                )));
+            }
+        });
     });
     nav
 }
 
-/// Aggregated per-account discovery cells for one album (cursor lives on `users`, not albums).
-fn render_album_diagnostic_cells(
-    ui: &mut Ui,
+fn album_status_cells(
     pal: &Palette,
     alb: &AlbumConfigDto,
-    user_by_uid: &HashMap<&str, &UserRow>,
-) {
-    let diag = summarize_album_diagnostics(&alb.uids, user_by_uid);
-    ui.label(
+    uploaded: i64,
+    diag: AlbumDiagnostics<'_>,
+    group: &[&w2g_sync::maint::cover_picker::PickerAlbum],
+) -> [RichText; 11] {
+    let han = alb
+        .han
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("—");
+    let discovery = diag.discovery.map_or_else(
+        || RichText::new("—").color(pal.ink_3),
+        |(label, tone)| RichText::new(label).strong().color(pal.tone_colors(tone).0),
+    );
+    let cover = if !group.is_empty() && group.iter().all(|p| p.picked) {
+        RichText::new("Picked").strong().color(pal.ok)
+    } else {
+        let candidates: usize = group.iter().map(|p| p.cells.len()).sum();
+        if candidates > 0 {
+            RichText::new(format!("{candidates} candidates"))
+                .strong()
+                .color(pal.warn)
+        } else {
+            RichText::new("—").color(pal.ink_3)
+        }
+    };
+    let overrides = if alb.overrides.has_overrides() {
+        RichText::new("Yes").color(pal.accent)
+    } else {
+        RichText::new("—").color(pal.ink_3)
+    };
+    [
+        RichText::new(&alb.name).font(fonts::BODY),
+        RichText::new(han).font(fonts::CAPTION).color(pal.ink_2),
+        RichText::new(alb.uids.join(", "))
+            .font(fonts::MONO)
+            .color(pal.ink_2),
+        RichText::new(format_int(uploaded))
+            .font(fonts::MONO)
+            .color(pal.accent),
         RichText::new(format_int(diag.pending))
-            .monospace()
+            .font(fonts::MONO)
             .color(pal.ink_2),
-    );
-    ui.label(
         RichText::new(format_int(diag.posts))
-            .monospace()
+            .font(fonts::MONO)
             .color(pal.ink_2),
-    );
-    if let Some((label, tone)) = diag.discovery {
-        tone_badge(ui, pal, tone, label);
-    } else {
-        ui.label(RichText::new("—").color(pal.ink_3));
-    }
-    if let Some(ref cursor) = diag.cursor {
-        render_elided_label(ui, cursor, &fonts::MONO, 180.0, pal.ink_2);
-    } else {
-        ui.label(RichText::new("—").color(pal.ink_3));
-    }
-    ui.label(
+        discovery.font(fonts::CAPTION),
+        RichText::new(diag.cursor.unwrap_or_else(|| "—".to_owned()))
+            .font(fonts::MONO)
+            .color(pal.ink_2),
         RichText::new(format_db_stamp(diag.last_full_sync))
-            .monospace()
+            .font(fonts::MONO)
             .color(pal.ink_3),
-    );
+        cover.font(fonts::CAPTION),
+        overrides.font(fonts::CAPTION),
+    ]
 }
 
 #[cfg(test)]
@@ -257,6 +336,95 @@ mod tests {
 
     use super::super::albums::cover_groups;
     use super::*;
+
+    #[test]
+    fn status_width_includes_gaps_without_overflow_at_ordinary_sizes() {
+        let minimum = status_width(&COLUMN_MIN_WIDTHS);
+        let narrow = StatusLayout::for_viewport(minimum - 40.0, 24.0);
+        assert_eq!(narrow.widths, COLUMN_MIN_WIDTHS);
+        for width in [minimum, minimum + 0.7, 900.0, 1_325.4] {
+            let layout = StatusLayout::for_viewport(width, 24.0);
+            let used = status_width(&layout.widths);
+            assert!(used <= width && width - used < 8.0, "{used} of {width}");
+        }
+    }
+
+    fn synthetic_scroll(
+        width: f32,
+        offset: f32,
+        focus: Option<egui::Id>,
+    ) -> (Vec<(usize, egui::Id)>, ScrollAreaOutput<()>) {
+        let ctx = egui::Context::default();
+        let mut visible = Vec::new();
+        let mut snapshot = None;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 300.0))),
+            ..egui::RawInput::default()
+        };
+        let mut frame = ctx.run_ui(input, |ui| {
+            visible.clear();
+            if let Some(id) = focus {
+                ui.memory_mut(|memory| memory.request_focus(id));
+            }
+            let pal = Palette::for_ui(ui);
+            let scroll = ScrollArea::both()
+                .animated(false)
+                .max_height(240.0)
+                .vertical_scroll_offset(offset);
+            let out = show_status_rows(ui, scroll, 560, |ui, layout, row| {
+                let name = format!("Ảnh sự kiện {row}");
+                let cells = std::array::from_fn(|_| {
+                    RichText::new("Ảnh sự kiện · 活動照片 · A very long album status value")
+                        .font(fonts::BODY)
+                });
+                if let Some(link) = render_status_row(ui, &pal, layout, row, cells, Some(&name)) {
+                    visible.push((row, link.id));
+                }
+            });
+            snapshot = Some(out);
+        });
+        frame.textures_delta.clear();
+        (visible, snapshot.unwrap())
+    }
+
+    #[test]
+    fn status_scroll_builds_only_visible_rows_and_preserves_narrow_scroll() {
+        let (top, wide) = synthetic_scroll(920.0, 0.0, None);
+        assert_eq!(top.first().map(|&(row, _)| row), Some(0));
+        assert!(top.len() < 20, "built {top:?} out of 560 rows");
+        let content = wide.content_size.x;
+        let viewport = wide.inner_rect.width();
+        assert!(content <= viewport + 0.5, "{content} over {viewport}");
+
+        let (scrolled, _) = synthetic_scroll(920.0, 10_000.0, None);
+        assert!(scrolled.first().is_some_and(|&(row, _)| row > 200));
+        assert!(scrolled.len() < 20, "built {scrolled:?} out of 560 rows");
+
+        let (_, narrow) = synthetic_scroll(620.0, 0.0, None);
+        let content = narrow.content_size.x;
+        let viewport = narrow.inner_rect.width();
+        assert!(content > viewport + 100.0, "{content} within {viewport}");
+    }
+
+    #[test]
+    fn status_album_link_identity_survives_scrolling() {
+        let (top, _) = synthetic_scroll(920.0, 0.0, None);
+        let (scrolled, _) = synthetic_scroll(920.0, 90.0, None);
+        let &(first_row, first_id) = scrolled.first().unwrap();
+        assert!(first_row > 0);
+        assert!(
+            top.contains(&(first_row, first_id)),
+            "link ID changed for row {first_row}"
+        );
+    }
+
+    #[test]
+    fn status_focus_reveals_the_album_at_the_viewport_edge() {
+        let (top, _) = synthetic_scroll(920.0, 0.0, None);
+        let &(_, id) = top.last().unwrap();
+        let (_, focused) = synthetic_scroll(920.0, 0.0, Some(id));
+        assert!(focused.state.clamped_offset().y > 0.0);
+    }
 
     fn sample_user(
         uid: &str,
