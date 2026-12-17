@@ -130,7 +130,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 ### Cover Sheet page
 
-- [`cover_picker.rs`](../../crates/w2g-sync/src/maint/cover_picker.rs) exposes in-process helpers (`PickerState::albums_blocking`, `PickerState::pick_cover_blocking`) for the native GPUI Studio and the CLI.
+- [`cover_picker.rs`](../../crates/w2g-sync/src/maint/cover_picker.rs) loads cover candidates and saves local picks for Studio and the CLI.
 - A split album shows one chip per Google Photos album (`Main`, then each year range) above the grid.
 - Selecting a tile writes the pick to `state.sqlite3`; on success the sheet advances to the next unpicked chip of the group, then to the next unpicked album below the current one in the roster, and stops at the end. A failed pick stays put.
 - The Cover Sheet requests fresh cells when the workspace opens, the selection changes or the user refreshes. It skips superseded requests.
@@ -138,7 +138,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 ### Making a pick
 
 - In **Albums** → **Covers**, inspect the thumbnails and click the chosen cover.
-- In the `Photo Loupe` of `Photos`, **Set as cover** accepts any uploaded photo, including photos outside the shortlist. The worker resolves `(uid, pid)` in `state.sqlite3`, routes the pick by [Weibo calendar year](uploading-and-albums.md#year-sharded-overflow-albums) and writes it through `PickerState::pick_cover_target_blocking`.
+- In the **Photo Loupe**, **Set as cover** accepts uploaded photos with a cover target, including photos outside the shortlist. Both Studio entry points save only if the photo still belongs to the album and year slot shown when it was loaded. If the destination changed, refresh or reopen the photo before picking again. Slots follow the [Weibo calendar year](uploading-and-albums.md#year-sharded-overflow-albums).
 - A loupe pick also requests a `SetCovers` job only for the resolved collection slot (main or shard), not every target with its display title. An unresolved or shared saved binding cannot be applied. A Cover Sheet pick only updates the database and waits for **Apply Covers**.
 - `weibo2gphotos photo set-cover --pid <PID> [--uid <UID>] [--dry-run] [--json | --toon]` is the CLI form of the same pick: it resolves the photo in `state.sqlite3` (the UID is required only when the PID exists under several accounts), prints the album title and media key, and writes the pick; `--dry-run` only resolves. Apply it with `set-covers --album <TITLE>`.
 - A pick returns the resolved title and updated roster without re-ranking the source album. Studio keeps cells for unchanged targets and requests the next album directly, without refreshing library-wide statistics on each pick.

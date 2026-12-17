@@ -14,7 +14,9 @@ use gpui::{
 };
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_core::shutdown::StopEvent;
+use w2g_db::ReadOnlyPool;
 use w2g_db::queries::{AlbumRow, PhotoDetail, PhotoItem, PhotosPage, UserRow};
+use w2g_db::records::CoverSlotKey;
 use w2g_sync::maint::photo_actions::{PhotoActionKind, PhotoActionOutcome, PhotoActionSummary};
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
@@ -38,6 +40,7 @@ struct TrashConfirmation {
 struct Loupe {
     target: Option<PhotoKey>,
     detail: Option<PhotoDetail>,
+    cover_slot: Option<CoverSlotKey>,
     preview: Option<ThumbResult>,
     error: Option<String>,
     cover_result: Option<String>,
@@ -48,6 +51,7 @@ struct Loupe {
 pub(crate) struct PhotosPane {
     runtime: DesktopRuntime,
     data: Arc<DashboardState>,
+    loupe_reader: ReadOnlyPool,
     filters: Filters,
     page: Option<PhotosPage>,
     loading: bool,
@@ -100,9 +104,11 @@ impl PhotosPane {
             runtime.db_path().to_path_buf(),
             cdn_fetcher(),
         ));
+        let loupe_reader = ReadOnlyPool::with_actor(runtime.db_path(), "studio-loupe");
         let mut photos = Self {
             runtime,
             data,
+            loupe_reader,
             filters: Filters::default(),
             page: None,
             loading: false,
@@ -424,9 +430,14 @@ impl PhotosPane {
         self.loupe.target = Some((uid.clone(), pid.clone()));
         self.focus_loupe = true;
         let version = self.loupe.version;
-        let data = Arc::clone(&self.data);
+        let reader = self.loupe_reader.clone();
+        let db_path = self.runtime.db_path().to_path_buf();
         let task = cx.background_spawn(async move {
-            data.photo_detail_blocking(&uid, &pid)
+            if uid.is_empty() || pid.is_empty() || !db_path.is_file() {
+                return Ok(None);
+            }
+            reader
+                .query_photo_detail_with_cover_slot(&uid, &pid)
                 .map_err(|err| err.to_string())
         });
         cx.spawn(async move |this, cx| {
@@ -436,9 +447,10 @@ impl PhotosPane {
                     return;
                 }
                 match result {
-                    Ok(Some(detail)) => {
+                    Ok(Some((detail, cover_slot))) => {
                         this.load_preview(&detail.item, version, cx);
                         this.loupe.detail = Some(detail);
+                        this.loupe.cover_slot = cover_slot;
                     }
                     Ok(None) => {
                         this.loupe.error = Some("Photo not found in local state.".to_owned());
@@ -506,19 +518,15 @@ impl PhotosPane {
     }
 
     fn pick_cover(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(detail) = self.loupe.detail.as_ref() else {
+        let (Some(detail), Some(expected_slot)) =
+            (self.loupe.detail.as_ref(), self.loupe.cover_slot)
+        else {
             return;
         };
         let Some(expected_album) = detail.item.album_name.clone() else {
             return;
         };
-        if self.loupe.cover_busy
-            || detail.item.status != "uploaded"
-            || detail
-                .media_key
-                .as_deref()
-                .is_none_or(|key| key.trim().is_empty())
-        {
+        if self.loupe.cover_busy {
             return;
         }
         self.loupe.cover_busy = true;
@@ -529,7 +537,7 @@ impl PhotosPane {
         let task = cx.background_spawn(async move {
             let (target, _) = runtime
                 .picker()
-                .pick_cover_target_blocking(&uid, &pid)
+                .pick_cover_target_if_current_blocking(&uid, &pid, expected_slot)
                 .map_err(|err| err.to_string())?;
             if target.logical_album != expected_album {
                 return Ok(

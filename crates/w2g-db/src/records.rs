@@ -268,6 +268,14 @@ pub enum CoverPickStatus {
     Failed,
 }
 
+/// Identity of a cover target shown by Studio, independent of its title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoverSlotKey {
+    pub album_num: u32,
+    /// `i32::MIN` for the primary album or the first year of a shard.
+    pub start_year: i32,
+}
+
 /// One cover pick for a Google Photos album target (primary album or year shard).
 ///
 /// The `(album_num, start_year)` key names the target: `start_year == i32::MIN` is the primary

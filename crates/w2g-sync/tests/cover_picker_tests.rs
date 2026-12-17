@@ -4,8 +4,8 @@
 use tempfile::TempDir;
 use w2g_core::datetime::display_year_start_unix_secs;
 use w2g_core::models::PhotoStatus;
-use w2g_db::SyncDatabase;
-use w2g_db::records::{PhotoRecord, PostRecord};
+use w2g_db::records::{AlbumShardRecord, CoverSlotKey, PhotoRecord, PostRecord};
+use w2g_db::{DbError, ReadOnlyPool, SyncDatabase};
 use w2g_sync::maint::cover_picker::{COVER_CELL_LIMIT, CoverError, PickerState};
 
 fn uploaded_photo(pid: &str, media_key: &str, taken_ts: f64) -> PhotoRecord {
@@ -139,6 +139,175 @@ fn pick_cover_blocking_writes_the_target_row_and_rejects_ineligible_photos() {
     assert_eq!(title, "Album A");
     assert_eq!(payload.picked, 2);
     assert_eq!(payload.albums[0].cover.as_deref(), Some("mk-main"));
+}
+
+fn displayed_slot(path: &std::path::Path, pid: &str) -> CoverSlotKey {
+    let (detail, slot) = ReadOnlyPool::with_actor(path, "cover-picker-test")
+        .query_photo_detail_with_cover_slot("u1", pid)
+        .expect("read photo and cover slot together")
+        .expect("photo exists");
+    assert_eq!(detail.item.pid, pid);
+    slot.expect("eligible for a cover")
+}
+
+fn assert_stale_cover(picker: &PickerState, pid: &str, slot: CoverSlotKey) {
+    assert!(matches!(
+        picker.pick_cover_target_if_current_blocking("u1", pid, slot),
+        Err(CoverError::Db(DbError::InvalidInput(message))) if message.contains("destination changed")
+    ));
+}
+
+#[test]
+fn stale_cover_after_uid_moves_preserves_both_albums() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = seed_db(&dir);
+    let picker = PickerState::new(path.clone());
+    let db = SyncDatabase::open(&path).expect("open temp db");
+    let stale = displayed_slot(&path, "pid-main");
+
+    db.albums
+        .upsert_album_preserving_metadata(None, "Album B", None, vec!["u2".to_owned()])
+        .expect("configure destination profile");
+    db.albums.set_album_id("Album B", "gp-b").expect("bind B");
+    let ts = display_year_start_unix_secs(2025).expect("year start") as f64;
+    db.photos
+        .record_batch_sync(
+            "u2",
+            1,
+            &["p1".to_owned()],
+            &[uploaded_photo("pid-b", "mk-b", ts)],
+            Some("Album B"),
+            &[PostRecord::new("p1")],
+        )
+        .expect("store B's existing photo");
+    let b_pick = db
+        .albums
+        .set_cover_pick("u2", "pid-b")
+        .expect("pick B's existing cover")
+        .expect("eligible B cover");
+    assert!(
+        db.albums
+            .mark_cover_applied(&b_pick, "gp-b", "fixture-cover-b")
+            .expect("mark B's existing cover applied")
+    );
+    assert!(
+        db.albums
+            .set_cover_pick("u1", "pid-shard")
+            .expect("pick a cover for A")
+            .is_some()
+    );
+
+    db.albums
+        .upsert_album_preserving_metadata(None, "Album A", None, vec!["u_keep".to_owned()])
+        .expect("remove u1 from A while keeping A configured");
+    db.albums
+        .upsert_album_preserving_metadata(
+            None,
+            "Album B",
+            None,
+            vec!["u2".to_owned(), "u1".to_owned()],
+        )
+        .expect("move u1 into B");
+    let current = displayed_slot(&path, "pid-main");
+    assert_ne!(stale.album_num, current.album_num);
+    assert_eq!(stale.start_year, current.start_year);
+    let before_click = db
+        .albums
+        .list_covers(None)
+        .expect("snapshot A and B after move");
+
+    assert_stale_cover(&picker, "pid-main", stale);
+    assert_eq!(
+        db.albums.list_covers(None).expect("read retained covers"),
+        before_click
+    );
+    assert!(before_click.iter().any(
+        |row| row.pid == "pid-b" && row.applied_cover_id.as_deref() == Some("fixture-cover-b")
+    ));
+}
+
+#[test]
+fn stale_cover_after_shard_remap_preserves_picks_and_fresh_click_uses_new_shard() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = seed_db(&dir);
+    let picker = PickerState::new(path.clone());
+    let db = SyncDatabase::open(&path).expect("open temp db");
+    let stale = displayed_slot(&path, "pid-main");
+    assert_eq!(stale.start_year, i32::MIN);
+    let shard_cover = db
+        .albums
+        .set_cover_pick("u1", "pid-shard")
+        .expect("pick existing shard cover")
+        .expect("eligible shard cover");
+    assert!(
+        db.albums
+            .mark_cover_applied(&shard_cover, "gp-a-2015", "fixture-shard-cover")
+            .expect("mark shard cover applied")
+    );
+
+    db.albums
+        .replace_album_shards_and_primary(
+            "Album A",
+            "gp-a",
+            false,
+            &[AlbumShardRecord {
+                start_year: 2015,
+                end_year: 2024,
+                album_id: "gp-a-2015".to_owned(),
+                sort_synced: false,
+            }],
+        )
+        .expect("move 2024 from primary to year shard");
+    let current = displayed_slot(&path, "pid-main");
+    assert_eq!(current.album_num, stale.album_num);
+    assert_eq!(current.start_year, 2015);
+    let before_click = db
+        .albums
+        .list_covers(None)
+        .expect("snapshot covers after remap");
+    assert!(before_click.iter().any(|row| row.pid == "pid-shard"));
+
+    assert_stale_cover(&picker, "pid-main", stale);
+    assert_eq!(
+        db.albums.list_covers(None).expect("read retained covers"),
+        before_click
+    );
+    let (committed, _) = picker
+        .pick_cover_target_if_current_blocking("u1", "pid-main", current)
+        .expect("pick from the refreshed cover slot");
+    assert_eq!(committed.album_num, current.album_num);
+    assert_eq!(committed.start_year, current.start_year);
+    let pick = db
+        .albums
+        .get_cover(current.album_num, current.start_year)
+        .expect("read new pick")
+        .expect("pick exists");
+    assert_eq!(pick.pid, "pid-main");
+    assert!(pick.applied_cover_id.is_none());
+}
+
+#[test]
+fn loupe_reader_keeps_detail_when_the_photo_is_not_eligible_for_a_cover() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = seed_db(&dir);
+    let db = SyncDatabase::open(&path).expect("open temp db");
+    db.photos
+        .record_batch_sync(
+            "u1",
+            1,
+            &["p1".to_owned()],
+            &[PhotoRecord::new("pid-pending", "p1", PhotoStatus::Pending)],
+            Some("Album A"),
+            &[PostRecord::new("p1")],
+        )
+        .expect("store a pending photo");
+    let reader = ReadOnlyPool::with_actor(&path, "cover-picker-test");
+    let (detail, slot) = reader
+        .query_photo_detail_with_cover_slot("u1", "pid-pending")
+        .expect("read photo detail")
+        .expect("pending photo is still visible");
+    assert_eq!(detail.item.pid, "pid-pending");
+    assert!(slot.is_none());
 }
 
 #[test]

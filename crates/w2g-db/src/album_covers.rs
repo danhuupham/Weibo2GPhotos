@@ -6,12 +6,15 @@ use rusqlite::{Connection, params};
 use w2g_core::datetime::format_album_shard_title;
 use w2g_core::models::PhotoStatus;
 
-use crate::album_shards::effective_photo_year;
+use crate::album_shards::{
+    effective_photo_year, effective_year_from_fields, get_album_shards_by_num_tx,
+};
+use crate::albums::album_num_for_name_tx;
 use crate::error::DbError;
-use crate::records::{AlbumCoverRecord, AlbumShardRecord};
+use crate::queries::PhotoDetail;
+use crate::records::{AlbumCoverRecord, AlbumShardRecord, CoverSlotKey};
 use crate::rows::{
-    COVER_COLUMNS, StoredPhoto, cover_from_row, get_album_by_num, get_photo, insert_cover,
-    query_one,
+    COVER_COLUMNS, cover_from_row, get_album_by_num, get_photo, insert_cover, query_one,
 };
 use crate::values::{now_utc_sql, truncate_error};
 
@@ -232,6 +235,13 @@ pub(crate) struct CoverSlot {
 }
 
 impl CoverSlot {
+    pub(crate) fn key(&self) -> CoverSlotKey {
+        CoverSlotKey {
+            album_num: self.album_num,
+            start_year: self.start_year,
+        }
+    }
+
     /// Google Photos title of the target (`<Name>` for the primary, `<Name> <Start>–<End>` for a shard).
     pub(crate) fn title(&self) -> String {
         if self.start_year == PRIMARY_START_YEAR {
@@ -248,11 +258,14 @@ struct CoverTarget {
     album_id: String,
 }
 
-fn target_for_year(shards: &[AlbumShardRecord], primary_album_id: &str, year: i32) -> CoverTarget {
-    if let Some(shard) = shards
+fn shard_for_year(shards: &[AlbumShardRecord], year: i32) -> Option<&AlbumShardRecord> {
+    shards
         .iter()
         .find(|shard| year >= shard.start_year && year <= shard.end_year)
-    {
+}
+
+fn target_for_year(shards: &[AlbumShardRecord], primary_album_id: &str, year: i32) -> CoverTarget {
+    if let Some(shard) = shard_for_year(shards, year) {
         return CoverTarget {
             start_year: shard.start_year,
             end_year: shard.end_year,
@@ -274,13 +287,39 @@ fn target_title(album_name: &str, target: &CoverTarget) -> String {
     }
 }
 
-fn clean_media_key(photo: &StoredPhoto) -> Option<String> {
-    photo
-        .media_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(str::to_owned)
+fn clean_media_key(media_key: Option<&str>) -> Option<&str> {
+    media_key.map(str::trim).filter(|key| !key.is_empty())
+}
+
+/// Resolve the slot from a detail loaded on the same read transaction.
+pub(crate) fn cover_slot_from_detail_tx(
+    conn: &Connection,
+    detail: &PhotoDetail,
+) -> Result<Option<CoverSlotKey>, DbError> {
+    let item = &detail.item;
+    if item.status != PhotoStatus::Uploaded.as_str()
+        || clean_media_key(detail.media_key.as_deref()).is_none()
+    {
+        return Ok(None);
+    }
+    let Some(name) = item.album_name.as_deref() else {
+        return Ok(None);
+    };
+    let Some(album_num) = album_num_for_name_tx(conn, name)? else {
+        return Ok(None);
+    };
+    let shards = get_album_shards_by_num_tx(conn, album_num)?;
+    let year = effective_year_from_fields(
+        item.taken_ts,
+        item.taken_at.as_deref(),
+        &detail.discovered_at,
+    );
+    let start_year =
+        shard_for_year(&shards, year).map_or(PRIMARY_START_YEAR, |shard| shard.start_year);
+    Ok(Some(CoverSlotKey {
+        album_num,
+        start_year,
+    }))
 }
 
 fn build_slot(
@@ -316,7 +355,7 @@ pub(crate) fn resolve_photo_cover_slot_tx(
     if photo.status != PhotoStatus::Uploaded {
         return Ok(None);
     }
-    let Some(media_key) = clean_media_key(&photo) else {
+    let Some(media_key) = clean_media_key(photo.media_key.as_deref()).map(str::to_owned) else {
         return Ok(None);
     };
     let Some(user) = crate::rows::get_user(conn, uid)? else {
@@ -328,7 +367,7 @@ pub(crate) fn resolve_photo_cover_slot_tx(
     let Some(album) = get_album_by_num(conn, album_num)? else {
         return Ok(None);
     };
-    let shards = crate::album_shards::get_album_shards_by_num_tx(conn, album_num)?;
+    let shards = get_album_shards_by_num_tx(conn, album_num)?;
     Ok(Some(build_slot(
         album_num,
         &album.name,

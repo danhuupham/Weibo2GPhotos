@@ -13,7 +13,7 @@ use blake2::{Blake2b, Digest};
 use w2g_core::config_profiles::AlbumEntry;
 use w2g_core::paths::resolve_path;
 
-use crate::album_covers::{get_cover_tx, list_covers_tx};
+use crate::album_covers::{cover_slot_from_detail_tx, get_cover_tx, list_covers_tx};
 use crate::album_shards::{
     count_primary_uploaded_tx, get_album_shards_tx, list_album_uploaded_items_tx,
     resolve_photo_cover_target_tx, resolve_shard_cover_target_tx, unsorted_album_shards_tx,
@@ -32,8 +32,9 @@ use crate::queries::{
     PhotoFilterParams, PhotoItem, PhotosPage, PhotosPageWithBoundary, UploadSeries, UserRow,
 };
 use crate::records::{
-    AccountSummary, AlbumCoverRecord, AlbumShardRecord, AlbumUploadedItem, CoverCandidate, DbStats,
-    FeedWatermark, ProgressCounters, SyncRunRecord, TopFailure, UploadedMediaRow,
+    AccountSummary, AlbumCoverRecord, AlbumShardRecord, AlbumUploadedItem, CoverCandidate,
+    CoverSlotKey, DbStats, FeedWatermark, ProgressCounters, SyncRunRecord, TopFailure,
+    UploadedMediaRow,
 };
 use crate::runs::RunsStore;
 use crate::schema::{open_reader, verify_sqlite_schema};
@@ -685,6 +686,21 @@ impl ReadOnlyPool {
         F: FnOnce(&rusqlite::Connection) -> Result<T, DbError>,
     {
         self.handle.with_read(f)
+    }
+
+    /// Read a Loupe photo and its eligible cover slot in one SQLite snapshot.
+    pub fn query_photo_detail_with_cover_slot(
+        &self,
+        uid: &str,
+        pid: &str,
+    ) -> Result<Option<(PhotoDetail, Option<CoverSlotKey>)>, DbError> {
+        self.with_read(|conn| {
+            let Some(detail) = queries::photos::query_photo_detail(conn, uid, pid)? else {
+                return Ok(None);
+            };
+            let slot = cover_slot_from_detail_tx(conn, &detail)?;
+            Ok(Some((detail, slot)))
+        })
     }
 
     /// Fetch optional overview summary plus upload series using a single read transaction.

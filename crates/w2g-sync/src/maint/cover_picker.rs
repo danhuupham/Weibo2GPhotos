@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use w2g_core::datetime::format_album_shard_title;
+use w2g_db::records::CoverSlotKey;
 use w2g_db::{DbAccess, DbError, ReadOnlyDb};
 
 /// Primary Google Photos album target sentinel matching `w2g-db`'s `album_covers` key.
@@ -98,13 +99,36 @@ impl PickerState {
         uid: &str,
         pid: &str,
     ) -> Result<(PickedCoverTarget, PickerAlbumsPayload), CoverError> {
+        self.pick_cover_inner(uid, pid, None)
+    }
+
+    /// Save a Studio pick only if it still belongs to the displayed target.
+    pub fn pick_cover_target_if_current_blocking(
+        &self,
+        uid: &str,
+        pid: &str,
+        expected: CoverSlotKey,
+    ) -> Result<(PickedCoverTarget, PickerAlbumsPayload), CoverError> {
+        self.pick_cover_inner(uid, pid, Some(expected))
+    }
+
+    fn pick_cover_inner(
+        &self,
+        uid: &str,
+        pid: &str,
+        expected: Option<CoverSlotKey>,
+    ) -> Result<(PickedCoverTarget, PickerAlbumsPayload), CoverError> {
         let db = DbAccess::open_existing(&self.db_path, false)?;
         let Some(writer) = db.writer() else {
             return Err(CoverError::Validation(
                 "read-write database access is unavailable".to_owned(),
             ));
         };
-        let Some(record) = writer.albums.set_cover_pick(uid, pid)? else {
+        let record = match expected {
+            Some(slot) => writer.albums.set_cover_pick_if_current(uid, pid, slot)?,
+            None => writer.albums.set_cover_pick(uid, pid)?,
+        };
+        let Some(record) = record else {
             return Err(CoverError::Validation(format!(
                 "photo {uid}:{pid} cannot be a cover: it must be uploaded, belong to an album, and have a media key"
             )));
