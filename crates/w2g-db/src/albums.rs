@@ -21,7 +21,9 @@ use crate::album_shards::{
 };
 use crate::core::DbHandle;
 use crate::error::DbError;
-use crate::records::{AlbumCoverRecord, AlbumShardRecord, AlbumUploadedItem, UploadedPhotoMatch};
+use crate::records::{
+    AlbumCoverRecord, AlbumShardRecord, AlbumUploadedItem, CoverSlotKey, UploadedPhotoMatch,
+};
 use crate::rows::{
     ALBUM_COLUMNS, StoredAlbum, StoredUser, USER_COLUMNS, album_from_row, get_album_by_num,
     get_photo, get_post, get_user, insert_album, insert_user, query_one, user_from_row,
@@ -621,10 +623,36 @@ impl AlbumsStore {
         uid: &str,
         pid: &str,
     ) -> Result<Option<AlbumCoverRecord>, DbError> {
+        self.set_cover_pick_inner(uid, pid, None)
+    }
+
+    /// Pick only if the photo still resolves to the Studio slot the user saw.
+    pub fn set_cover_pick_if_current(
+        &self,
+        uid: &str,
+        pid: &str,
+        expected: CoverSlotKey,
+    ) -> Result<Option<AlbumCoverRecord>, DbError> {
+        self.set_cover_pick_inner(uid, pid, Some(expected))
+    }
+
+    fn set_cover_pick_inner(
+        &self,
+        uid: &str,
+        pid: &str,
+        expected: Option<CoverSlotKey>,
+    ) -> Result<Option<AlbumCoverRecord>, DbError> {
         self.handle.with_write(|conn| {
-            let Some(slot) = resolve_photo_cover_slot_tx(conn, uid, pid)? else {
-                return Ok(None);
-            };
+            let slot = resolve_photo_cover_slot_tx(conn, uid, pid)?;
+            if let Some(expected) = expected
+                && slot.as_ref().is_none_or(|slot| slot.key() != expected)
+            {
+                return Err(DbError::InvalidInput(
+                    "The photo's cover destination changed. Refresh or reopen the photo and choose again."
+                        .to_owned(),
+                ));
+            }
+            let Some(slot) = slot else { return Ok(None) };
             let existing = list_covers_tx(conn, Some(slot.album_num))?;
             for row in existing {
                 if row.uid == uid && row.pid == pid && row.start_year != slot.start_year {

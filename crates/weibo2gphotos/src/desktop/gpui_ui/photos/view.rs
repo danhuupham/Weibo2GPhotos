@@ -753,13 +753,7 @@ impl PhotosPane {
                     .into_any_element()
             },
         );
-        let can_pick = !self.loupe.cover_busy
-            && photo.status == "uploaded"
-            && photo.album_name.is_some()
-            && detail
-                .media_key
-                .as_deref()
-                .is_some_and(|key| !key.trim().is_empty());
+        let can_pick = !self.loupe.cover_busy && self.loupe.cover_slot.is_some();
         let weibo_url = crate::cli::photo::format_weibo_url(detail);
         div()
             .flex()

@@ -8,6 +8,7 @@ use crate::desktop::gpui_ui::theme::rgb;
 use gpui::{ClipboardItem, Context, Div, ObjectFit, RenderImage, div, img, prelude::*, px};
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_db::ReadOnlyDb;
+use w2g_db::records::CoverSlotKey;
 use w2g_sync::maint::cover_picker::{PickerAlbum, PickerAlbumsPayload, PickerCell};
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
@@ -228,7 +229,12 @@ impl AlbumsPane {
         .detach();
     }
 
-    fn pick_cover(&mut self, cell: PickerCell, cx: &mut Context<'_, Self>) {
+    fn pick_cover(
+        &mut self,
+        cell: PickerCell,
+        expected_slot: CoverSlotKey,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.covers.picking || self.covers.loading || self.covers.applying {
             return;
         }
@@ -236,21 +242,23 @@ impl AlbumsPane {
         let focus_at_pick = self.covers.focus_name.clone();
         let target_at_pick = self.covers.target;
         let picker = self.runtime.picker();
-        let task =
-            cx.background_spawn(async move { picker.pick_cover_blocking(&cell.uid, &cell.pid) });
+        let task = cx.background_spawn(async move {
+            picker.pick_cover_target_if_current_blocking(&cell.uid, &cell.pid, expected_slot)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _result = this.update(cx, |pane, cx| {
                 pane.covers.picking = false;
                 match result {
-                    Ok((title, roster)) => {
+                    Ok((target, roster)) => {
                         pane.covers.roster = roster;
                         if pane.covers.focus_name == focus_at_pick
                             && pane.covers.target == target_at_pick
                         {
                             pane.advance_cover(cx);
                         }
-                        pane.notice = Some(Ok(format!("Picked a cover locally for {title}.")));
+                        pane.notice =
+                            Some(Ok(format!("Picked a cover locally for {}.", target.title)));
                         pane.load_covers(cx);
                     }
                     Err(error) => pane.notice = Some(Err(error.to_string())),
@@ -460,6 +468,10 @@ impl AlbumsPane {
     }
 
     fn render_cover_grid(&self, album: &PickerAlbum, cx: &mut Context<'_, Self>) -> Div {
+        let expected_slot = CoverSlotKey {
+            album_num: album.album_num,
+            start_year: album.start_year,
+        };
         div()
             .flex()
             .flex_wrap()
@@ -507,7 +519,7 @@ impl AlbumsPane {
                         can_pick,
                         picked,
                         cx,
-                        move |pane, cx| pane.pick_cover(item.clone(), cx),
+                        move |pane, cx| pane.pick_cover(item.clone(), expected_slot, cx),
                     ))
             }))
     }
