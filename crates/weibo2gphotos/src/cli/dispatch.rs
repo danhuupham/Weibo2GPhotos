@@ -635,17 +635,52 @@ fn launch_desktop_studio(
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(all(feature = "gpui-studio", target_os = "linux"))]
+fn launch_desktop_studio(
+    paths: &CliPaths,
+    minimized: bool,
+    _gui_host: bool,
+    err_out: &mut dyn Write,
+) -> i32 {
+    if minimized {
+        let _ = writeln!(
+            err_out,
+            "Error: Linux Studio has no tray. Run app without --minimized."
+        );
+        return 1;
+    }
+    #[cfg(target_os = "linux")]
+    if !["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .into_iter()
+        .any(|var| std::env::var_os(var).is_some_and(|value| !value.is_empty()))
+    {
+        let _ = writeln!(
+            err_out,
+            "Error: Linux Studio needs a graphical X11 or Wayland session. Use the CLI on headless hosts."
+        );
+        return 1;
+    }
+    crate::desktop::shell::window::run_desktop_app(
+        &paths.app_home,
+        &paths.config_path,
+        &paths.db_path,
+        false,
+    )
+}
+
+#[cfg(not(any(windows, all(feature = "gpui-studio", target_os = "linux"))))]
 fn launch_desktop_studio(
     _paths: &CliPaths,
     _minimized: bool,
     _gui_host: bool,
     err_out: &mut dyn Write,
 ) -> i32 {
-    let _ = writeln!(
-        err_out,
-        "Error: Desktop Studio requires Windows. Use the headless CLI or --help."
-    );
+    let message = if cfg!(target_os = "linux") {
+        "Error: this Linux build does not include Studio. Build with --features gpui-studio or use the headless CLI."
+    } else {
+        "Error: Desktop Studio is unavailable on this platform. Use the headless CLI."
+    };
+    let _ = writeln!(err_out, "{message}");
     1
 }
 

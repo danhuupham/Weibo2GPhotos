@@ -1,6 +1,6 @@
 ---
 name: w2g-test-quality
-description: Reproduce and verify Desktop Studio UI bugs in Weibo2GPhotos, including misaligned controls, clipping and layout shifts during egui interactions. Also use for offline regression tests, coverage gaps, mutation analysis, pHash properties, CLI JSON snapshots and TOON reports.
+description: Reproduce and verify Desktop Studio UI bugs in Weibo2GPhotos, including misaligned controls, clipping and layout shifts during GPUI interactions. Also use for offline regression tests, coverage gaps, mutation analysis, pHash properties, CLI JSON snapshots and TOON reports.
 ---
 
 # Offline regression testing
@@ -17,9 +17,9 @@ Identify what would be visible to the user if the change were wrong. Select the 
 
 ## Test Studio layout and interactions
 
-1. Reproduce the reported behavior in `egui_kittest` before applying the fix. In `with_context_setup`, call `fonts::install_windows_fonts` and `theme::configure_studio_style` as [Studio does at launch](../../../crates/weibo2gphotos/src/desktop/shell/window.rs). The default egui button padding can hide overflow.
-2. Render the affected workspace or card with its actual spacing and scroll constraints. Use synthetic content that exercises the reported width, wrapping or display scale.
-3. Click controls by accessible label and run the harness after each action. Check the application state and visible result. For independent controls, include mixed states. Compare widget rectangles before and after each click for unexpected movement, clipping or overlap.
+1. Reproduce the reported behavior in a GPUI test window. Run the focused tests with `cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui` on a supported Studio build. Use `-D unused-must-use` and unit-returning async `#[gpui::test]` functions so setup errors cannot disappear as ignored results.
+2. Drive the actual control with synthetic data. Check the exact typed request or blocked action, then also assert the visible result if it matters.
+3. For layout reports, exercise the reported viewport, wrapping or display scale. Do not use the [native Linux launch smoke](../../../.github/scripts/smoke-linux-studio.sh) as proof that a workflow or layout works.
 
 ## Measure the gap
 

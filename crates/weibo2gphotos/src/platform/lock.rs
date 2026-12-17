@@ -196,6 +196,8 @@ impl HolderFile for File {
 pub struct ProcessLock {
     path: PathBuf,
     resource: Option<&'static str>,
+    #[cfg(all(feature = "gpui-studio", target_os = "linux"))]
+    private: bool,
     file: Option<File>,
     held: bool,
 }
@@ -207,6 +209,8 @@ impl ProcessLock {
         Self {
             path: resolve_path(path.as_ref()),
             resource: None,
+            #[cfg(all(feature = "gpui-studio", target_os = "linux"))]
+            private: false,
             file: None,
             held: false,
         }
@@ -218,9 +222,60 @@ impl ProcessLock {
         Self {
             path: resolve_path(path.as_ref()),
             resource: Some(resource),
+            #[cfg(all(feature = "gpui-studio", target_os = "linux"))]
+            private: false,
             file: None,
             held: false,
         }
+    }
+
+    /// A Unix Studio lock contains an IPC session token, unlike ordinary run locks.
+    #[cfg(all(feature = "gpui-studio", target_os = "linux"))]
+    pub(crate) fn new_private_app_lock(path: &Path) -> Self {
+        // Resolve the containing directory, never the leaf: open must reject a symlink.
+        let parent = resolve_path(path.parent().unwrap_or_else(|| Path::new(".")));
+        Self {
+            path: path
+                .file_name()
+                .map_or_else(|| path.to_path_buf(), |name| parent.join(name)),
+            resource: Some("Studio or foreground service"),
+            private: true,
+            file: None,
+            held: false,
+        }
+    }
+
+    fn open_for_acquire(&self) -> io::Result<File> {
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true).create(true).truncate(false);
+        #[cfg(all(feature = "gpui-studio", target_os = "linux"))]
+        if self.private {
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+            let file = opts
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&self.path)?;
+            let meta = file.metadata()?;
+            // SAFETY: geteuid takes no arguments and does not access memory.
+            let owner = unsafe { libc::geteuid() };
+            if !meta.is_file() || meta.uid() != owner || meta.nlink() != 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Studio requires a regular app lock file owned by your user with no hardlinks. Choose a private application home.",
+                ));
+            }
+            if meta.mode() & 0o077 != 0 {
+                let message = if lock_byte(&file).is_ok() {
+                    let _ = unlock_byte(&file);
+                    "Studio will not put a session token in an existing public lock. After confirming no Studio, scheduler or watcher is running, rename the unused app lock aside or choose a private application home."
+                } else {
+                    "An existing app lock is in use and is not private. Stop Studio, the scheduler or the watcher before launching Studio."
+                };
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, message));
+            }
+            return Ok(file);
+        }
+        opts.open(&self.path)
     }
 
     /// Return the resolved lock file path.
@@ -252,6 +307,16 @@ impl ProcessLock {
         }
     }
 
+    /// Publish the native app endpoint, failing rather than silently running without IPC.
+    #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+    pub(crate) fn publish_app_endpoint(&mut self, metadata: &str) -> io::Result<()> {
+        let file = self.file.as_mut().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotConnected, "Studio app lock is not held")
+        })?;
+        let payload = format!("pid={} {metadata}\n", std::process::id());
+        Self::write_holder_payload(file, &payload)
+    }
+
     fn acquire_inner(&mut self, metadata: Option<&str>) -> Result<(), LockError> {
         if let Some(parent) = self.path.parent()
             && !parent.as_os_str().is_empty()
@@ -271,16 +336,10 @@ impl ProcessLock {
         }
         drop(held);
 
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&self.path)
-            .map_err(|source| LockError::Io {
-                path: self.path.clone(),
-                source,
-            })?;
+        let mut file = self.open_for_acquire().map_err(|source| LockError::Io {
+            path: self.path.clone(),
+            source,
+        })?;
 
         let mut locked = false;
         for attempt in 0..=3 {
@@ -412,6 +471,18 @@ impl ProcessLock {
     }
 
     fn contention_message_with_holder(&self, holder: &str) -> String {
+        // Application locks can contain the local IPC bearer token. Never echo it.
+        let redacted;
+        let holder = if holder.contains("token=") {
+            redacted = holder
+                .split_whitespace()
+                .filter(|field| !field.starts_with("token="))
+                .collect::<Vec<_>>()
+                .join(" ");
+            redacted.as_str()
+        } else {
+            holder
+        };
         let details = if holder.is_empty() {
             String::new()
         } else {
@@ -444,6 +515,46 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    #[cfg(all(feature = "gpui-studio", target_os = "linux"))]
+    #[test]
+    fn private_studio_lock_refuses_public_files_and_link_aliases() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("app.lock");
+        let mut lock = ProcessLock::new_private_app_lock(&path);
+        lock.acquire_with_metadata("starting").unwrap();
+        lock.publish_app_endpoint("port=9 token=synthetic_secret")
+            .unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(!lock.contention_message().contains("synthetic_secret"));
+        lock.release();
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let err = lock.acquire().unwrap_err().to_string();
+        assert!(err.contains("unused app lock"), "{err}");
+        let mut other = ProcessLock::new(&path);
+        other.acquire().unwrap();
+        let err = lock.acquire().unwrap_err().to_string();
+        assert!(
+            err.contains("already active") || err.contains("in use"),
+            "{err}"
+        );
+        other.release();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let link = home.path().join("link.lock");
+        symlink(&path, &link).unwrap();
+        assert!(ProcessLock::new_private_app_lock(&link).acquire().is_err());
+        fs::remove_file(&link).unwrap();
+        fs::hard_link(&path, link).unwrap();
+        assert!(lock.acquire().is_err());
+        assert_eq!(fs::read(&path).unwrap(), Vec::<u8>::new());
+    }
 
     struct OrderRecordingWriter {
         inner: Cursor<Vec<u8>>,

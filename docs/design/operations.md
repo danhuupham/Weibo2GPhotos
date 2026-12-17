@@ -272,8 +272,10 @@ disabled. A lookup failure leaves the hash available for another attempt.
 
 ## Desktop Studio lifecycle and IPC control
 
-The Windows CLI and launcher share one resident Studio runtime. CLI control
-uses an authenticated loopback connection, not a separate worker service.
+Windows ships native GPUI Studio and a windowless launcher. The Linux CLI is
+headless by default; the [opt-in GPUI build](../../README.md#build-linux-studio)
+runs Studio in a graphical session. The CLI controls the resident Studio over
+authenticated loopback IPC, not a separate worker service.
 
 ### Runtime, telemetry caches, and loopback IPC
 
@@ -281,16 +283,17 @@ uses an authenticated loopback connection, not a separate worker service.
 port on `127.0.0.1` and verifies the per-launch token. Studio workers call the
 in-process runtime directly. [Dashboard telemetry](../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs)
 caches results by database version and uses a bounded read-only WAL pool.
-A missing database yields empty telemetry without creating it. Hidden or
-minimized windows defer UI refreshes, not background jobs.
+A missing database yields empty telemetry without creating it. A Windows
+`--minimized` launch defers the first dashboard read until the window is
+shown; IPC and scheduled jobs can still start.
 
 ### Window, tray, and job lanes
 
 - `resolve_app_home` ([`paths.rs`](../../crates/w2g-core/src/paths.rs)) resolves workspace home in strict precedence: `--home`, `W2G_HOME`, CWD (if containing `config.toml` or `state.sqlite3`), up to 3 ancestors of `current_exe()` (only ancestors that themselves contain `config.toml` or `state.sqlite3` count), then `%LOCALAPPDATA%\Weibo2GPhotos` when `LOCALAPPDATA` is set, otherwise the CWD.
-- Running `weibo2gphotos-studio.exe` (or `weibo2gphotos.exe` with no subcommand / `app [--minimized]`) launches the native `egui`/`eframe` Studio (`glow`, hidden when `--minimized`) and Windows System Tray (`tray-icon` + `muda`) via internal `app --gui-host` with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and null stdio so closing a calling terminal never terminates the host.
-- A single-instance `.weibo2gphotos.app.lock` next to `db_path` stores `pid=<pid> port=<port> token=<hex>` under `ProcessLock`. A second non-minimized launch waits briefly if `"starting"`, sends authenticated `show` with `AllowSetForegroundWindow`, and exits `0`.
-- When `[desktop].close_to_tray` is true, closing the window cancels close and hides to the system tray.
-- Selecting **Quit Weibo2GPhotos** shuts down `DesktopRuntime` (escalating to force-stop, joining workers, then detaching stuck handles), stops IPC, drops the tray icon, releases `.weibo2gphotos.app.lock`, and closes the viewport.
+- On Windows, `weibo2gphotos-studio.exe` or `weibo2gphotos.exe app [--minimized]` starts the native host with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and null stdio. Closing the terminal does not kill that Windows host. When the tray initializes and `[desktop].close_to_tray` is true, closing the window hides it to the tray.
+- On Linux with `gpui-studio`, `weibo2gphotos app` and `weibo2gphotos-studio` run in the foreground. Linux has no tray, minimized launch, or login launcher. Close the window or send authenticated `quit` with the same app home to stop Studio.
+- The single-instance `.weibo2gphotos.app.lock` stores the local IPC endpoint and token next to the database while Studio runs. Linux creates it owner-only and rejects an insecure or linked lock; do not print or share its contents. A second interactive launch asks the existing window to show rather than starting another Studio.
+- Quit shuts down `DesktopRuntime`, stops IPC and releases the app lock. On Windows the tray icon is dropped too.
 - `DesktopRuntime` runs a dedicated sync lane (`active_job`) plus independent per-operation maintenance lanes, each with its own `GracefulShutdown`.
 - Long-held OS `ProcessLock` guards stay scoped to `.weibo2gphotos.lock` (foreground `sync`, `vacuum`, `rebuild-indexes`, live `album split`, live `reset-account --mode wipe`, and the paired CLI maintenance passes) and `.gphotos_maint.lock` (the paired passes plus live Google Photos maintenance lanes); see the lock table in [Run safety](storage-and-run-safety.md#run-safety). Some Studio maintenance lanes hold only `.gphotos_maint.lock`. Studio shard repair and live search actions take both locks, always taking the run lock first. This prevents a shard binding from changing while Sync or Watch is attaching photos. The CLI exits `2` while another run holds that lock.
 
@@ -302,7 +305,7 @@ minimized windows defer UI refreshes, not background jobs.
 > A running Studio keeps its own home, config and database paths. Use foreground
 > `sync` if you need different paths.
 
-- `weibo2gphotos sync --background` sends authenticated `sync_start` over loopback IPC, spawning internal `current_exe() app --gui-host --minimized` with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and waiting for `.weibo2gphotos.app.lock` if no Desktop Studio is active. Never pass `--gui-host` directly from a terminal, as doing so keeps the console attached.
+- On Windows only, `weibo2gphotos sync --background` sends authenticated `sync_start` over loopback IPC, spawning internal `current_exe() app --gui-host --minimized` with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and waiting for `.weibo2gphotos.app.lock` if no Desktop Studio is active. Never pass `--gui-host` directly from a terminal, as doing so keeps the console attached.
 - The [CLI](../../crates/weibo2gphotos/src/cli/dispatch.rs) validates the requested settings locally and passes `--home`, `--config` and `--db` when launching Studio. The [`sync_start` request](../../crates/weibo2gphotos/src/desktop/types.rs) carries only `album`, `uids`, `wall_pages` and `dry_run`.
 - `weibo2gphotos stop [--force]` skips config validation and file logging, reads `.weibo2gphotos.app.lock`, and sends authenticated `sync_stop` (`{ "force": true|false }`, plus optional `"job_id"` for Studio maintenance stops) to trigger `GracefulShutdown`.
 - `stop` polls until the job finishes, the app lock clears, or `STOP_WAIT_TIMEOUT` expires. For a foreground scheduler or watcher, it exits with guidance to use Ctrl+C, SIGTERM on Linux, or a service manager; it sends no signal.
@@ -313,8 +316,9 @@ minimized windows defer UI refreshes, not background jobs.
 - `stop` exits with code `1` when no Desktop Studio is running, or when an active run is still draining. Without a `job_id`, `stop` targets the active sync job, or the newest maintenance job when no sync is running, so exit `0` can mean a maintenance job was stopped. Callers chaining `weibo2gphotos stop && <next step>` must respect a non-zero exit.
 
 See [CLI dispatch](../../crates/weibo2gphotos/src/cli/dispatch.rs),
-[IPC client](../../crates/weibo2gphotos/src/desktop/ipc.rs) and
-[DesktopRuntime](../../crates/weibo2gphotos/src/desktop/runtime.rs) for the
+[IPC client](../../crates/weibo2gphotos/src/desktop/ipc.rs),
+[DesktopRuntime](../../crates/weibo2gphotos/src/desktop/runtime.rs) and the
+[GPUI shell](../../crates/weibo2gphotos/src/desktop/shell/window.rs) for the
 implementation.
 
 ## Built-in scheduler and Windows startup

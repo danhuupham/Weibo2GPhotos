@@ -1,0 +1,1204 @@
+//! GPUI Albums: browse profiles, edit local sources, and curate covers.
+
+use std::sync::Arc;
+
+use crate::desktop::gpui_ui::theme::{paint_scope, rgb};
+use gpui::{
+    Context, Div, EventEmitter, Render, Role, Stateful, Subscription, Window, div, prelude::*, px,
+    uniform_list,
+};
+use w2g_core::text::vietnamese_fold;
+use w2g_sync::maint::set_covers::ExactCoverScope;
+
+use crate::desktop::runtime::DesktopRuntime;
+use crate::desktop::types::{AlbumConfigDto, AlbumDeleteReq, ConfigViewDto, SyncStartReq};
+
+use super::StudioRoute;
+use super::input::{Input, InputChanged};
+
+mod cover;
+mod draft;
+mod lookups;
+
+use cover::CoverSheet;
+use draft::{AlbumDraft, TriBool};
+use lookups::LookupTools;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RailFilter {
+    #[default]
+    All,
+    NeedsCover,
+    Overrides,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stage {
+    #[default]
+    Covers,
+    Profile,
+    Lookups,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Destination {
+    Existing(String),
+    New,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Confirmation {
+    Discard(Destination),
+    Remove(String),
+    ApplyCovers {
+        scope: Option<ExactCoverScope>,
+        force: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Name,
+    Han,
+    Uids,
+    Face,
+    Ratio,
+    Multi,
+    Favorite,
+    Aspects,
+}
+
+impl Field {
+    const ALL: [Self; 8] = [
+        Self::Name,
+        Self::Han,
+        Self::Uids,
+        Self::Face,
+        Self::Ratio,
+        Self::Multi,
+        Self::Favorite,
+        Self::Aspects,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Album name",
+            Self::Han => "Han name (optional)",
+            Self::Uids => "Weibo UIDs (comma-separated, primary first)",
+            Self::Face => "Face confidence (0–1)",
+            Self::Ratio => "Minimum face ratio (0–1)",
+            Self::Multi => "Multi-face confidence (0–1)",
+            Self::Favorite => "Favorite minimum score (0–100)",
+            Self::Aspects => "Aspect ratios (e.g. 2:3, 3:4)",
+        }
+    }
+
+    const fn hint(self) -> &'static str {
+        match self {
+            Self::Name => "Event Archive",
+            Self::Han => "Optional original name",
+            Self::Uids => "One or more Weibo UIDs",
+            _ => "Inherit global settings",
+        }
+    }
+
+    fn value(self, draft: &mut AlbumDraft) -> &mut String {
+        match self {
+            Self::Name => &mut draft.name,
+            Self::Han => &mut draft.han,
+            Self::Uids => &mut draft.uids_text,
+            Self::Face => &mut draft.face_confidence,
+            Self::Ratio => &mut draft.min_face_ratio,
+            Self::Multi => &mut draft.multi_face_confidence,
+            Self::Favorite => &mut draft.favorite_min_score,
+            Self::Aspects => &mut draft.aspect_ratios,
+        }
+    }
+}
+
+type StartScopedSync = Arc<dyn Fn(SyncStartReq) -> Result<String, String> + Send + Sync>;
+
+pub(crate) struct AlbumsPane {
+    runtime: DesktopRuntime,
+    start_sync: StartScopedSync,
+    sync_starting: bool,
+    albums: Vec<AlbumConfigDto>,
+    filter: RailFilter,
+    stage: Stage,
+    selected: Option<String>,
+    creating: bool,
+    loading: bool,
+    writing: bool,
+    confirmation: Option<Confirmation>,
+    notice: Option<Result<String, String>>,
+    config_error: Option<String>,
+    search: gpui::Entity<Input>,
+    fields: [gpui::Entity<Input>; 8],
+    baseline: AlbumDraft,
+    draft: AlbumDraft,
+    covers: CoverSheet,
+    lookups: LookupTools,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<StudioRoute> for AlbumsPane {}
+
+impl AlbumsPane {
+    pub(crate) fn new(
+        runtime: DesktopRuntime,
+        _window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let sync_runtime = runtime.clone();
+        Self::with_sync_starter(
+            runtime,
+            Arc::new(move |req| {
+                sync_runtime
+                    .start_sync_sync(&req)
+                    .map(|response| response.message)
+                    .map_err(|error| error.message)
+            }),
+            cx,
+        )
+    }
+
+    fn with_sync_starter(
+        runtime: DesktopRuntime,
+        start_sync: StartScopedSync,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let search = cx.new(|cx| Input::new("", "Search titles, Han or Weibo UID", false, cx));
+        let mut subscriptions = vec![cx.subscribe(&search, |_, _, _: &InputChanged, cx| {
+            cx.notify();
+        })];
+        let fields = Field::ALL.map(|kind| {
+            let field = cx.new(|cx| Input::new("", kind.hint(), false, cx));
+            subscriptions.push(
+                cx.subscribe(&field, move |pane, field, _: &InputChanged, cx| {
+                    field
+                        .read(cx)
+                        .text()
+                        .clone_into(kind.value(&mut pane.draft));
+                    cx.notify();
+                }),
+            );
+            field
+        });
+        let covers = CoverSheet::new(runtime.db_path());
+        let lookups = LookupTools::new(cx, &mut subscriptions);
+        let mut this = Self {
+            runtime,
+            start_sync,
+            sync_starting: false,
+            albums: Vec::new(),
+            filter: RailFilter::All,
+            stage: Stage::Covers,
+            selected: None,
+            creating: false,
+            loading: false,
+            writing: false,
+            confirmation: None,
+            notice: None,
+            config_error: None,
+            search,
+            fields,
+            baseline: AlbumDraft::default(),
+            draft: AlbumDraft::default(),
+            covers,
+            lookups,
+            _subscriptions: subscriptions,
+        };
+        this.refresh(cx);
+        this
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.draft != self.baseline
+    }
+
+    pub(crate) fn revert(&mut self, cx: &mut Context<'_, Self>) {
+        self.draft = self.baseline.clone();
+        self.sync_fields(cx);
+        self.confirmation = None;
+        cx.notify();
+    }
+
+    pub(crate) fn show_album(&mut self, name: String, cx: &mut Context<'_, Self>) {
+        if self.selected.as_ref() == Some(&name) && !self.creating {
+            return;
+        }
+        self.request_destination(Destination::Existing(name), cx);
+    }
+
+    pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
+        if self.loading || self.writing {
+            return;
+        }
+        self.loading = true;
+        let runtime = self.runtime.clone();
+        let task = cx.background_spawn(async move {
+            let view = runtime.get_config_sync();
+            let covers = runtime
+                .picker()
+                .albums_blocking(None)
+                .map_err(|err| err.to_string());
+            (view, covers)
+        });
+        cx.spawn(async move |this, cx| {
+            let (view, covers) = task.await;
+            let _result = this.update(cx, |pane, cx| {
+                pane.loading = false;
+                if pane.writing {
+                    return;
+                }
+                pane.set_roster(view, None, cx);
+                match covers {
+                    Ok(covers) => pane.covers.roster = covers,
+                    Err(err) => pane.notice = Some(Err(err)),
+                }
+                pane.load_covers(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_roster(
+        &mut self,
+        view: ConfigViewDto,
+        preferred: Option<String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.config_error = view.error;
+        self.albums = view.albums;
+        if self.creating && preferred.is_none() {
+            return;
+        }
+        let selected = preferred
+            .or_else(|| self.selected.clone())
+            .filter(|name| self.albums.iter().any(|album| album.name == *name))
+            .or_else(|| self.albums.first().map(|album| album.name.clone()));
+        if !self.is_dirty() {
+            self.select(selected, cx);
+        }
+    }
+
+    fn select(&mut self, name: Option<String>, cx: &mut Context<'_, Self>) {
+        self.selected = name;
+        self.creating = false;
+        let current = self
+            .selected
+            .as_deref()
+            .and_then(|name| self.albums.iter().find(|album| album.name == name));
+        self.baseline = AlbumDraft::from_album(current);
+        self.revert(cx);
+    }
+
+    fn sync_fields(&mut self, cx: &mut Context<'_, Self>) {
+        for (kind, field) in Field::ALL.into_iter().zip(&self.fields) {
+            let value = kind.value(&mut self.draft);
+            field.update(cx, |input, cx| input.set_text(value, cx));
+        }
+    }
+
+    fn set_field(&mut self, kind: Field, value: &str, cx: &mut Context<'_, Self>) {
+        value.clone_into(kind.value(&mut self.draft));
+        self.fields[kind as usize].update(cx, |field, cx| field.set_text(value, cx));
+        cx.notify();
+    }
+
+    fn append_uid(&mut self, uid: &str, cx: &mut Context<'_, Self>) {
+        self.draft.append_uid(uid);
+        let uids = self.draft.uids_text.clone();
+        self.set_field(Field::Uids, &uids, cx);
+    }
+
+    fn request_destination(&mut self, dest: Destination, cx: &mut Context<'_, Self>) {
+        if self.writing {
+            return;
+        }
+        if self.is_dirty() {
+            self.confirmation = Some(Confirmation::Discard(dest));
+        } else {
+            self.go(dest, cx);
+        }
+        cx.notify();
+    }
+
+    fn go(&mut self, dest: Destination, cx: &mut Context<'_, Self>) {
+        self.notice = None;
+        self.confirmation = None;
+        match dest {
+            Destination::Existing(name) => self.select(Some(name), cx),
+            Destination::New => {
+                self.creating = true;
+                self.stage = Stage::Profile;
+                self.baseline = AlbumDraft::default();
+                self.revert(cx);
+            }
+        }
+        self.load_covers(cx);
+    }
+
+    pub(super) fn save(&mut self, cx: &mut Context<'_, Self>) {
+        if self.writing || self.config_error.is_some() || (!self.is_dirty() && !self.creating) {
+            return;
+        }
+        let req = match self.draft.to_upsert_req() {
+            Ok(req) => req,
+            Err(error) => {
+                self.notice = Some(Err(error));
+                cx.notify();
+                return;
+            }
+        };
+        let name = req.name.clone();
+        let runtime = self.runtime.clone();
+        self.set_writing(true, cx);
+        let task = cx.background_spawn(async move { runtime.upsert_album_sync(req) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _result = this.update(cx, |pane, cx| {
+                pane.set_writing(false, cx);
+                match result {
+                    Ok(view) => {
+                        pane.revert(cx);
+                        pane.set_roster(view, Some(name), cx);
+                        pane.notice = Some(Ok("Saved local album profile.".to_owned()));
+                        pane.refresh(cx);
+                    }
+                    Err(err) => pane.notice = Some(Err(err.message)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remove(&mut self, name: String, cx: &mut Context<'_, Self>) {
+        let runtime = self.runtime.clone();
+        self.set_writing(true, cx);
+        let task =
+            cx.background_spawn(async move { runtime.delete_album_sync(&AlbumDeleteReq { name }) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _result = this.update(cx, |pane, cx| {
+                pane.set_writing(false, cx);
+                match result {
+                    Ok(view) => {
+                        pane.revert(cx);
+                        pane.set_roster(view, None, cx);
+                        pane.notice = Some(Ok(
+                            "Removed local profile. Google Photos was not changed.".to_owned(),
+                        ));
+                        pane.refresh(cx);
+                    }
+                    Err(err) => pane.notice = Some(Err(err.message)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_writing(&mut self, writing: bool, cx: &mut Context<'_, Self>) {
+        self.writing = writing;
+        for field in &self.fields {
+            field.update(cx, |field, cx| field.set_disabled(writing, cx));
+        }
+        cx.notify();
+    }
+
+    fn answer(&mut self, accepted: bool, cx: &mut Context<'_, Self>) {
+        let confirmation = self.confirmation.take();
+        if accepted && !self.writing {
+            match confirmation {
+                Some(Confirmation::Discard(dest)) => self.go(dest, cx),
+                Some(Confirmation::Remove(name)) => self.remove(name, cx),
+                Some(Confirmation::ApplyCovers { scope, force }) => {
+                    self.start_cover_job(scope, false, force, cx);
+                }
+                None => {}
+            }
+        }
+        cx.notify();
+    }
+
+    fn can_start_selected_sync(&self) -> bool {
+        !self.creating
+            && !self.writing
+            && !self.sync_starting
+            && self.config_error.is_none()
+            && self
+                .selected
+                .as_deref()
+                .is_some_and(|name| self.albums.iter().any(|album| album.name == name))
+    }
+
+    fn start_selected_sync(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.can_start_selected_sync() {
+            return;
+        }
+        let Some(name) = self.selected.as_deref() else {
+            return;
+        };
+        let request = match scoped_sync_request(name) {
+            Ok(req) => req,
+            Err(error) => {
+                self.notice = Some(Err(error.to_owned()));
+                cx.notify();
+                return;
+            }
+        };
+        self.sync_starting = true;
+        let start = Arc::clone(&self.start_sync);
+        let task = cx.background_spawn(async move { start(request) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _result = this.update(cx, |pane, cx| {
+                pane.sync_starting = false;
+                pane.notice = Some(result);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn relay_photos(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(name) = self.selected.clone() {
+            cx.emit(StudioRoute::PhotosAlbum(name));
+        }
+    }
+
+    fn render_roster(&self, cx: &mut Context<'_, Self>) -> Div {
+        let q = vietnamese_fold(self.search.read(cx).text().trim());
+        let all_picked =
+            (self.filter == RailFilter::NeedsCover).then(|| self.covers.picked_album_titles());
+        let items = self
+            .albums
+            .iter()
+            .enumerate()
+            .filter(|(_, album)| matches_query(album, &q))
+            .filter(|(_, album)| match self.filter {
+                RailFilter::All => true,
+                RailFilter::NeedsCover => all_picked
+                    .as_ref()
+                    .is_none_or(|picked| !picked.contains(album.name.as_str())),
+                RailFilter::Overrides => album.overrides.has_overrides(),
+            })
+            .map(|(idx, _)| idx)
+            .collect::<Vec<_>>();
+        let list = uniform_list(
+            "album-roster",
+            items.len(),
+            cx.processor(move |pane, range: std::ops::Range<usize>, _, cx| {
+                let _palette = paint_scope(cx);
+                range
+                    .filter_map(|row| {
+                        let idx = *items.get(row)?;
+                        let album = pane.albums.get(idx)?;
+                        Some(pane.render_roster_row(idx, album, cx))
+                    })
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .min_h_0();
+        let tabs = [
+            RailFilter::All,
+            RailFilter::NeedsCover,
+            RailFilter::Overrides,
+        ];
+        let filters = tabs
+            .into_iter()
+            .enumerate()
+            .map(|(idx, filter)| {
+                let label = match filter {
+                    RailFilter::All => "All",
+                    RailFilter::NeedsCover => "Needs cover",
+                    RailFilter::Overrides => "Overrides",
+                };
+                button(
+                    ("album-filter", idx),
+                    label,
+                    true,
+                    self.filter == filter,
+                    cx,
+                    move |pane, cx| {
+                        pane.filter = filter;
+                        cx.notify();
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        div()
+            .w(px(276.))
+            .h_full()
+            .min_h_0()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .border_r_1()
+            .border_color(rgb(0x0034_4250))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("Album roster"),
+                    )
+                    .child(button(
+                        "add-album",
+                        "New",
+                        !self.writing,
+                        false,
+                        cx,
+                        |pane, cx| {
+                            pane.request_destination(Destination::New, cx);
+                        },
+                    )),
+            )
+            .child(self.search.clone())
+            .child(div().text_xs().text_color(rgb(0x00aa_b9c7)).child(format!(
+                "{} / {} covers picked",
+                self.covers.roster.picked, self.covers.roster.total,
+            )))
+            .child(div().flex().flex_wrap().gap_1().children(filters))
+            .child(list)
+    }
+
+    fn render_roster_row(
+        &self,
+        idx: usize,
+        album: &AlbumConfigDto,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let name = album.name.clone();
+        let detail = album.han.as_ref().map_or_else(
+            || format!("{} Weibo source(s)", album.uids.len()),
+            |han| format!("{han} · {} source(s)", album.uids.len()),
+        );
+        let current = self.selected.as_ref() == Some(&name) && !self.creating;
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .h(px(48.))
+            .child(
+                button(
+                    ("select-album", idx),
+                    name.clone(),
+                    !self.writing,
+                    current,
+                    cx,
+                    move |pane, cx| pane.show_album(name.clone(), cx),
+                )
+                .truncate(),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .text_xs()
+                    .text_color(rgb(0x00aa_b9c7))
+                    .truncate()
+                    .child(detail),
+            )
+    }
+
+    fn render_profile(&self, cx: &mut Context<'_, Self>) -> Div {
+        let overrides = Field::ALL.into_iter().skip(3).map(|kind| self.field(kind));
+        let can_edit = self.creating || self.draft.original_name.is_some();
+        let content = div().flex().flex_col().gap_3()
+            .child(if self.creating { "Create local profile" } else { "Edit local profile" })
+            .child(div().text_sm().text_color(rgb(0x00aa_b9c7)).child(
+                "Saving edits only the local profile. The UID list replaces all current Weibo sources; verify every UID before saving.",
+            ))
+            .child(self.field(Field::Name)).child(self.field(Field::Han)).child(self.field(Field::Uids))
+            .child(div().text_sm().child("Screening and favorite overrides"))
+            .child(self.render_choice("solo", "Solo portraits only", self.draft.solo_only, |draft, value| draft.solo_only = value, cx))
+            .child(self.render_choice("favorite", "Favorite best photos", self.draft.favorite_best_photos, |draft, value| draft.favorite_best_photos = value, cx))
+            .children(overrides)
+            .child(self.profile_buttons(cx));
+        div()
+            .when(can_edit, |this| this.child(content))
+            .when(!can_edit, |this| {
+                this.child("Select an album, or choose New.")
+            })
+            .when(self.selected.is_some() && !self.creating, |this| {
+                this.child(self.render_binding(cx))
+            })
+    }
+
+    fn field(&self, kind: Field) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_sm()
+            .child(kind.label())
+            .child(self.fields[kind as usize].clone())
+    }
+
+    fn render_choice(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        current: TriBool,
+        update: fn(&mut AlbumDraft, TriBool),
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .child(label)
+            .children(
+                [TriBool::Inherit, TriBool::True, TriBool::False]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, value)| {
+                        button(
+                            (id, idx),
+                            value.label(),
+                            !self.writing,
+                            current == value,
+                            cx,
+                            move |pane, cx| {
+                                update(&mut pane.draft, value);
+                                cx.notify();
+                            },
+                        )
+                    }),
+            )
+    }
+
+    fn profile_buttons(&self, cx: &mut Context<'_, Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(button(
+                "save-profile",
+                "Save profile",
+                !self.writing && self.config_error.is_none() && (self.is_dirty() || self.creating),
+                true,
+                cx,
+                Self::save,
+            ))
+            .child(button(
+                "revert-profile",
+                if self.creating {
+                    "Cancel new profile"
+                } else {
+                    "Revert"
+                },
+                !self.writing && (self.is_dirty() || self.creating),
+                false,
+                cx,
+                |pane, cx| {
+                    if pane.creating {
+                        pane.select(pane.selected.clone(), cx);
+                        pane.load_covers(cx);
+                    } else {
+                        pane.revert(cx);
+                    }
+                },
+            ))
+            .when_some(self.draft.original_name.clone(), |this, name| {
+                this.child(button(
+                    "remove-profile",
+                    "Remove local profile…",
+                    !self.writing,
+                    false,
+                    cx,
+                    move |pane, cx| {
+                        pane.confirmation = Some(Confirmation::Remove(name.clone()));
+                        cx.notify();
+                    },
+                ))
+            })
+    }
+
+    fn render_header(&self, cx: &mut Context<'_, Self>) -> Div {
+        let title = if self.creating {
+            "New album profile"
+        } else {
+            self.selected.as_deref().unwrap_or("Albums")
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_none()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(title.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(button(
+                                "album-refresh",
+                                "Refresh",
+                                !self.loading && !self.writing,
+                                false,
+                                cx,
+                                Self::refresh,
+                            ))
+                            .child(
+                                button(
+                                    "sync-selected-album",
+                                    "Sync Album",
+                                    self.can_start_selected_sync(),
+                                    false,
+                                    cx,
+                                    Self::start_selected_sync,
+                                )
+                                .debug_selector(|| "sync-selected-album".into()),
+                            )
+                            .child(button(
+                                "view-album-photos",
+                                "View Photos",
+                                self.selected.is_some() && !self.creating,
+                                false,
+                                cx,
+                                Self::relay_photos,
+                            )),
+                    ),
+            )
+            .child(
+                div().flex().flex_wrap().gap_2().children(
+                    [
+                        (Stage::Covers, "Cover Sheet"),
+                        (Stage::Profile, "Album profile"),
+                        (Stage::Lookups, "Name and UID tools"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, (stage, label))| {
+                        button(
+                            ("album-stage", idx),
+                            label,
+                            true,
+                            self.stage == stage,
+                            cx,
+                            move |pane, cx| {
+                                pane.stage = stage;
+                                pane.resume_cover_thumbnails(cx);
+                                cx.notify();
+                            },
+                        )
+                    }),
+                ),
+            )
+            .when(self.is_dirty(), |this| {
+                this.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0x00f8_d37e))
+                        .child("Unsaved profile changes. Sync Album uses the saved profile."),
+                )
+            })
+    }
+
+    fn render_confirmation(&self, cx: &mut Context<'_, Self>) -> Option<Div> {
+        let detail = match self.confirmation.as_ref()? {
+            Confirmation::Discard(_) => "Discard unsaved profile changes?".to_owned(),
+            Confirmation::Remove(name) => format!(
+                "Remove local profile “{name}”? Uploaded history and Google Photos items stay unchanged."
+            ),
+            Confirmation::ApplyCovers {
+                scope: Some(scope), ..
+            } => format!(
+                "Apply queued cover picks to saved Google Photos destinations for “{}”?",
+                scope.name(),
+            ),
+            Confirmation::ApplyCovers { scope: None, .. } => {
+                "Apply queued cover picks across ALL saved Google Photos destinations?".to_owned()
+            }
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .border_1()
+                .border_color(rgb(0x00f8_d37e))
+                .child(detail)
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button(
+                            "album-confirm-cancel",
+                            "Cancel",
+                            true,
+                            false,
+                            cx,
+                            |pane, cx| pane.answer(false, cx),
+                        ))
+                        .child(button(
+                            "album-confirm",
+                            "Confirm",
+                            true,
+                            false,
+                            cx,
+                            |pane, cx| pane.answer(true, cx),
+                        )),
+                ),
+        )
+    }
+}
+
+impl Render for AlbumsPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = paint_scope(cx);
+        let content = match self.stage {
+            Stage::Covers => self.render_covers(cx),
+            Stage::Profile => self.render_profile(cx),
+            Stage::Lookups => self.render_lookups(cx),
+        };
+        div()
+            .size_full()
+            .flex()
+            .min_h_0()
+            .child(self.render_roster(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .child(self.render_header(cx))
+                    .when_some(self.render_confirmation(cx), |this, prompt| {
+                        this.child(prompt)
+                    })
+                    .when_some(self.config_error.clone(), |this, err| {
+                        this.child(div().text_color(rgb(0x00ff_a7a7)).child(err))
+                    })
+                    .when_some(self.notice.clone(), |this, text| {
+                        let (color, label) = match text {
+                            Ok(label) => (0x0095_d6a3, label),
+                            Err(label) => (0x00ff_a7a7, label),
+                        };
+                        this.child(div().text_sm().text_color(rgb(color)).child(label))
+                    })
+                    .child(
+                        div()
+                            .id("album-stage-content")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(content),
+                    ),
+            )
+    }
+}
+
+fn button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    enabled: bool,
+    active: bool,
+    cx: &mut Context<'_, AlbumsPane>,
+    action: impl Fn(&mut AlbumsPane, &mut Context<'_, AlbumsPane>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .min_h(px(27.))
+        .rounded_md()
+        .text_sm()
+        .bg(rgb(if active { 0x0024_5c81 } else { 0x0026_3644 }))
+        .text_color(rgb(if enabled { 0x00f0_f5fa } else { 0x00aa_b0b6 }))
+        .role(Role::Button)
+        .child(label.into())
+        .when(enabled, |this| {
+            this.tab_index(0)
+                .cursor_pointer()
+                .focus(|style| style.bg(rgb(0x0032_5e7d)))
+                .hover(|style| style.bg(rgb(0x0032_5e7d)))
+                .on_click(cx.listener(move |pane, _, _, cx| action(pane, cx)))
+        })
+}
+
+fn scoped_sync_request(saved_name: &str) -> Result<SyncStartReq, &'static str> {
+    // The shared sync resolver treats its album input as a comma-separated
+    // list. A literal comma (or discarded whitespace) cannot name this exact profile.
+    if saved_name.is_empty() || saved_name.contains(',') || saved_name != saved_name.trim() {
+        return Err(
+            "This exact saved title cannot be used for a single-album sync. No sync was started.",
+        );
+    }
+    Ok(SyncStartReq {
+        album: Some(saved_name.to_owned()),
+        ..SyncStartReq::default()
+    })
+}
+
+fn matches_query(album: &AlbumConfigDto, folded_query: &str) -> bool {
+    folded_query.is_empty()
+        || vietnamese_fold(&album.name).contains(folded_query)
+        || album
+            .han
+            .as_ref()
+            .is_some_and(|han| vietnamese_fold(han).contains(folded_query))
+        || album.uids.iter().any(|uid| uid.contains(folded_query))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{matches_query, scoped_sync_request, vietnamese_fold};
+    use crate::desktop::types::{AlbumConfigDto, AlbumOverrides};
+
+    #[test]
+    fn selected_request_resolves_one_exact_album_but_a_global_request_does_not() {
+        let configured = vec![
+            ("Ảnh".to_owned(), vec!["123456".to_owned()]),
+            ("Archive".to_owned(), vec!["123457".to_owned()]),
+            ("Ảnh,Archive".to_owned(), vec!["123458".to_owned()]),
+        ];
+        for invalid in ["Ảnh,Archive", "", " Ảnh"] {
+            assert!(scoped_sync_request(invalid).is_err());
+        }
+        let request = scoped_sync_request("Ảnh").expect("select one exact configured album");
+        assert_eq!(request.album.as_deref(), Some("Ảnh"));
+        assert_eq!(
+            w2g_core::config::resolve_albums(
+                &configured,
+                request.album.as_deref(),
+                request.uids.as_deref()
+            )
+            .expect("resolve exactly one album"),
+            vec![("Ảnh".to_owned(), vec!["123456".to_owned()])],
+        );
+        assert_eq!(
+            w2g_core::config::resolve_albums(&configured, None, None)
+                .expect("resolve all configured albums"),
+            configured
+        );
+    }
+
+    #[test]
+    fn roster_matches_accented_title_han_and_uid_without_changing_name() {
+        let album = AlbumConfigDto {
+            name: "Ảnh sự kiện".to_owned(),
+            han: Some("示例".to_owned()),
+            uids: vec!["123456".to_owned()],
+            overrides: AlbumOverrides::default(),
+        };
+        for input in ["ANH SU KIEN", "sự kiện", "示例", "3456"] {
+            assert!(matches_query(&album, &vietnamese_fold(input)));
+        }
+        assert!(!matches_query(&album, "absent"));
+        assert_eq!(album.name, "Ảnh sự kiện");
+    }
+}
+
+#[cfg(all(test, feature = "gpui-ui-test"))]
+mod gpui_tests {
+    use std::sync::Arc;
+
+    use gpui::{Focusable, TestAppContext, VisualTestContext};
+    use w2g_core::config::save_config_doc;
+    use w2g_core::config_profiles::ConfigDocument;
+    use w2g_core::credentials::MemoryCredentialStore;
+
+    use super::*;
+
+    #[gpui::test]
+    async fn clicked_sync_album_uses_only_the_exact_saved_title(cx: &mut TestAppContext) {
+        let result = check_sync_album_action(cx).await;
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    async fn check_sync_album_action(
+        cx: &mut TestAppContext,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let cfg = tmp.path().join("config.toml");
+        let db = tmp.path().join("state.sqlite3");
+        save_config_doc(&cfg, &ConfigDocument::default())?;
+        let runtime = DesktopRuntime::with_credential_store(
+            tmp.path().to_path_buf(),
+            cfg,
+            db,
+            Arc::new(MemoryCredentialStore::new()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        for (name, uid) in [
+            ("Ảnh", "123456"),
+            ("Archive", "123457"),
+            ("Ảnh,Archive", "123458"),
+        ] {
+            let draft = AlbumDraft {
+                name: name.to_owned(),
+                uids_text: uid.to_owned(),
+                ..AlbumDraft::default()
+            };
+            runtime.upsert_album_sync(draft.to_upsert_req()?)?;
+        }
+        let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&received);
+        let fake_runtime = runtime.clone();
+        let fake: StartScopedSync = Arc::new(move |req| {
+            let albums = fake_runtime
+                .get_config_sync()
+                .albums
+                .into_iter()
+                .map(|album| (album.name, album.uids))
+                .collect::<Vec<_>>();
+            let outcome = w2g_core::config::resolve_albums(
+                &albums,
+                req.album.as_deref(),
+                req.uids.as_deref(),
+            )
+            .map_err(|error| error.to_string())?;
+            w2g_core::lock_mutex(&seen).push((req, outcome));
+            Ok("Synthetic scoped job".to_owned())
+        });
+        let window = cx
+            .update(|cx| {
+                cx.open_window(gpui::WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| AlbumsPane::with_sync_starter(runtime, fake, cx))
+                })
+            })
+            .await?;
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        window.update(&mut cx, |pane, _, cx| {
+            pane.show_album("Ảnh,Archive".to_owned(), cx);
+        })?;
+        click_sync_album(&mut cx)?;
+        assert_eq!(
+            w2g_core::lock_mutex(&received).as_slice(),
+            &[],
+            "an ambiguous title must not dispatch"
+        );
+        assert!(window.read_with(&cx, |pane, _| matches!(pane.notice, Some(Err(_))))?);
+
+        window.update(&mut cx, |pane, _, cx| {
+            pane.show_album("Ảnh".to_owned(), cx);
+            pane.set_field(Field::Name, "Archive", cx);
+        })?;
+        click_sync_album(&mut cx)?;
+        let seen = w2g_core::lock_mutex(&received);
+        assert_eq!(
+            seen.as_slice(),
+            &[(
+                SyncStartReq {
+                    album: Some("Ảnh".to_owned()),
+                    dry_run: false,
+                    uids: None,
+                    wall_pages: None
+                },
+                vec![("Ảnh".to_owned(), vec!["123456".to_owned()])],
+            )]
+        );
+        Ok(())
+    }
+
+    fn click_sync_album(cx: &mut VisualTestContext) -> Result<(), String> {
+        cx.run_until_parked();
+        let target = cx
+            .debug_bounds("sync-selected-album")
+            .ok_or_else(|| "Sync Album button was not rendered".to_owned())?;
+        cx.simulate_click(target.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        Ok(())
+    }
+
+    #[gpui::test]
+    async fn typed_album_edits_guard_navigation_and_preserve_original_values(
+        cx: &mut TestAppContext,
+    ) {
+        let result = check_edit_navigation(cx).await;
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    async fn check_edit_navigation(
+        cx: &mut TestAppContext,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let cfg = tmp.path().join("config.toml");
+        let db = tmp.path().join("state.sqlite3");
+        save_config_doc(&cfg, &ConfigDocument::default())?;
+        let runtime = DesktopRuntime::with_credential_store(
+            tmp.path().to_path_buf(),
+            cfg,
+            db,
+            Arc::new(MemoryCredentialStore::new()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        for (name, uid) in [("Ảnh sự kiện", "123456"), ("Ảnh du lịch", "987654")] {
+            let draft = AlbumDraft {
+                name: name.to_owned(),
+                uids_text: uid.to_owned(),
+                ..AlbumDraft::default()
+            };
+            runtime.upsert_album_sync(draft.to_upsert_req()?)?;
+        }
+        let window = cx
+            .update(|cx| {
+                cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                    cx.new(|cx| AlbumsPane::new(runtime, window, cx))
+                })
+            })
+            .await?;
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let view = window.root(&mut cx)?;
+        window.update(&mut cx, |pane, window, cx| {
+            pane.show_album("Ảnh sự kiện".to_owned(), cx);
+            pane.stage = Stage::Profile;
+            pane.fields[Field::Name as usize]
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        })?;
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end x");
+        assert!(view.read_with(&cx, |pane, _| pane.is_dirty()));
+        window.update(&mut cx, |pane, _, cx| {
+            pane.show_album("Ảnh du lịch".to_owned(), cx);
+            assert_eq!(pane.selected.as_deref(), Some("Ảnh sự kiện"));
+            assert!(matches!(pane.confirmation, Some(Confirmation::Discard(_))));
+            pane.answer(false, cx);
+            assert!(pane.is_dirty());
+            pane.show_album("Ảnh du lịch".to_owned(), cx);
+            pane.answer(true, cx);
+            assert_eq!(pane.selected.as_deref(), Some("Ảnh du lịch"));
+            assert!(!pane.is_dirty());
+            pane.show_album("Ảnh sự kiện".to_owned(), cx);
+            assert_eq!(pane.draft.name, "Ảnh sự kiện");
+        })?;
+        Ok(())
+    }
+}

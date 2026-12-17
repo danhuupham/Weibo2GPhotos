@@ -20,6 +20,36 @@ use w2g_gphotos::rpc::client::GPhotosClient;
 
 use crate::maint::error::MaintError;
 
+/// Studio scope expressed as a logical database identity, not a display-title filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExactCoverScope {
+    /// The currently configured profile and its own stored cover targets.
+    LogicalAlbum { name: String, album_num: u32 },
+    /// Only the persisted primary or shard slot that the photo picker actually wrote.
+    Collection {
+        name: String,
+        album_num: u32,
+        start_year: i32,
+    },
+}
+
+impl ExactCoverScope {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::LogicalAlbum { name, .. } | Self::Collection { name, .. } => name,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CoverScope<'a> {
+    Legacy(&'a [String]),
+    Exact(&'a ExactCoverScope),
+}
+
+type CoverResolution = (Vec<ResolvedCover>, Vec<String>, bool);
+
 /// One resolved album cover update planned from `album_covers` and `state.sqlite3`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoverPlanItem {
@@ -119,10 +149,10 @@ fn resolve_target(targets: &[AlbumTargets], record: &AlbumCoverRecord) -> Option
     })
 }
 
-fn resolve_picks(
+fn resolve_legacy_picks(
     db: &ReadOnlyDb,
     album_filters: &[String],
-) -> Result<(Vec<ResolvedCover>, Vec<String>, bool), DbError> {
+) -> Result<CoverResolution, DbError> {
     let targets = load_album_targets(db)?;
     let wanted: Option<HashSet<String>> =
         (!album_filters.is_empty()).then(|| parse_csv_values(album_filters).into_iter().collect());
@@ -146,6 +176,65 @@ fn resolve_picks(
     }
     let no_matching = wanted.is_some() && resolved.is_empty();
     Ok((resolved, unresolved, no_matching))
+}
+
+fn resolve_exact_picks(
+    db: &ReadOnlyDb,
+    scope: &ExactCoverScope,
+) -> Result<CoverResolution, MaintError> {
+    let (album_num, selected_year) = match scope {
+        ExactCoverScope::LogicalAlbum { album_num, .. } => (*album_num, None),
+        ExactCoverScope::Collection {
+            album_num,
+            start_year,
+            ..
+        } => (*album_num, Some(*start_year)),
+    };
+    let name = scope.name();
+    if db.album_num_for_name(name)? != Some(album_num)
+        || (selected_year.is_none()
+            && !db
+                .list_configured_albums()?
+                .iter()
+                .any(|album| album.name == name))
+    {
+        return Err(MaintError::Validation(format!(
+            "Local album “{name}” changed or is no longer configured."
+        )));
+    }
+    let targets = [AlbumTargets {
+        album_num,
+        name: name.to_owned(),
+        primary_album_id: db.get_album_id(name)?.unwrap_or_default(),
+        shards: db.get_album_shards(name)?,
+    }];
+    let mut resolved = Vec::new();
+    for record in db.query_album_covers(Some(album_num))? {
+        if selected_year.is_some_and(|year| year != record.start_year) {
+            continue;
+        }
+        let cover = resolve_target(&targets, &record).ok_or_else(|| {
+            MaintError::Validation(format!(
+                "A selected cover for “{name}” has no saved Google Photos destination."
+            ))
+        })?;
+        let year = (!cover.primary).then_some(record.start_year);
+        if let Some(owner) = db.conflicting_album_binding(&cover.album_id, Some((name, year)))? {
+            return Err(MaintError::Validation(format!(
+                "A saved destination for “{name}” is also bound to {owner:?}; no covers were applied."
+            )));
+        }
+        resolved.push(cover);
+    }
+    let no_matching = resolved.is_empty();
+    Ok((resolved, Vec::new(), no_matching))
+}
+
+fn resolve_picks(db: &ReadOnlyDb, scope: CoverScope<'_>) -> Result<CoverResolution, MaintError> {
+    match scope {
+        CoverScope::Legacy(filters) => Ok(resolve_legacy_picks(db, filters)?),
+        CoverScope::Exact(scope) => resolve_exact_picks(db, scope),
+    }
 }
 
 fn build_cover_plan(
@@ -221,7 +310,7 @@ pub fn set_covers_with_stop_and_progress(
 ) -> Result<SetCoversSummary, MaintError> {
     set_covers_with_client_and_stop(
         db_path,
-        album_filters,
+        CoverScope::Legacy(album_filters),
         dry_run,
         None,
         gp_auth_data,
@@ -324,7 +413,35 @@ pub fn set_covers_with_client_and_progress(
 ) -> Result<SetCoversSummary, MaintError> {
     set_covers_with_client_and_stop(
         db_path,
-        album_filters,
+        CoverScope::Legacy(album_filters),
+        dry_run,
+        gp_client,
+        gp_auth_data,
+        RunOpts {
+            sleep_enabled,
+            stop_event,
+            force,
+            progress,
+        },
+    )
+}
+
+/// Preview or apply only the selected Studio album/slot. An injected client
+/// supports offline workflow tests; neither mode uses legacy display-title matching.
+pub fn set_exact_covers_with_client_and_progress(
+    db_path: &Path,
+    scope: &ExactCoverScope,
+    dry_run: bool,
+    gp_client: Option<&GPhotosClient>,
+    gp_auth_data: &str,
+    sleep_enabled: bool,
+    stop_event: Option<&StopEvent>,
+    force: bool,
+    progress: Option<CoverProgress<'_>>,
+) -> Result<SetCoversSummary, MaintError> {
+    set_covers_with_client_and_stop(
+        db_path,
+        CoverScope::Exact(scope),
         dry_run,
         gp_client,
         gp_auth_data,
@@ -527,7 +644,7 @@ fn cover_abort_error(err: RpcError) -> MaintError {
 
 fn set_covers_with_client_and_stop(
     db_path: &Path,
-    album_filters: &[String],
+    scope: CoverScope<'_>,
     dry_run: bool,
     gp_client: Option<&GPhotosClient>,
     gp_auth_data: &str,
@@ -535,7 +652,7 @@ fn set_covers_with_client_and_stop(
 ) -> Result<SetCoversSummary, MaintError> {
     if dry_run {
         let db = DbAccess::open_existing(db_path, true)?;
-        let (resolved, mut unresolved, no_matching) = resolve_picks(db.reader(), album_filters)?;
+        let (resolved, mut unresolved, no_matching) = resolve_picks(db.reader(), scope)?;
         if no_matching {
             return Ok(SetCoversSummary {
                 no_matching_albums: true,
@@ -556,7 +673,7 @@ fn set_covers_with_client_and_stop(
     }
 
     let db = DbAccess::open_existing(db_path, false)?;
-    let (resolved, mut unresolved, no_matching) = resolve_picks(db.reader(), album_filters)?;
+    let (resolved, mut unresolved, no_matching) = resolve_picks(db.reader(), scope)?;
     if no_matching {
         return Ok(SetCoversSummary {
             no_matching_albums: true,

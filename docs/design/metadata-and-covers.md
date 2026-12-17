@@ -57,7 +57,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 - [`photo_scorer.rs`](../../crates/w2g-media/src/photo_scorer.rs) — computes `photo_score`.
 - [`face_filter.rs`](../../crates/w2g-media/src/face_filter.rs) — enforces the resolution and monochrome gates and calls `compute_photo_score`.
-- [`media_tile.rs`](../../crates/weibo2gphotos/src/desktop/ui/media_tile.rs) — crops grid previews and fits the full frame in Photo Loupe.
+- [`photos/faces.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/photos/faces.rs) and [`photos/view.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/photos/view.rs) — crop grid previews and render the photo viewer.
 - [`metadata.rs`](../../crates/w2g-db/src/metadata.rs) — ranks album favorites by `photo_score`.
 
 ## The cover list
@@ -84,6 +84,11 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 ### Applying a cover
 
+- In GPUI Studio, **Selected album only** previews or applies picks for the
+  exact saved logical album and its own persisted shards. A different album's
+  shard with the same title is never selected by the typed planner. Missing
+  or shared saved bindings block the scoped pass before remote requests.
+  **All albums** is separate; the public CLI keeps its existing title-filter semantics.
 - `w2g_gphotos::collections::find_album_item` queries `PhotosGetCollection` with `GP_AUTH_DATA`, returning each photo's item id, thumbnail URL, and deduplication key across paginated responses (capped at 200 pages by `collections::DEFAULT_MAX_PAGES`), stopping once the target photo appears.
 - The target photo is matched by its `dedup_key` from `state.sqlite3`, avoiding guesses about capture time or display time zone.
 - The same response reports the album's current cover id (`arr[3][40]`), avoiding a separate library-state sync before checking.
@@ -121,20 +126,20 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 - The candidates of a target are its uploaded photos, ordered by highest photo score, then newest capture time, then `pid`. The main album shortlist leaves out photos archived into shards; each shard shortlist holds only its own year range.
 - A photo without a media key is left out, because a pick names its photo by that key.
 - `total` counts targets and `picked` counts targets with a cover row, so an album with a pick but no shortlist still leaves `Needs Cover` and counts in the progress meter.
-- Candidate tiles use square, center-cropped Sina CDN thumbnails keyed `cover:{pid}`. The [cover sheet](../../crates/weibo2gphotos/src/desktop/ui/albums_covers.rs) keeps each preview square as the window resizes and scrolls when needed. Studio reuses decoded and in-flight thumbnails across album changes. The bounded texture cache stays in memory and a manual refresh clears cover textures.
+- The [Cover Sheet](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/cover.rs) loads previews for the selected target with limited concurrency. It discards results for earlier selections and releases replaced GPU images.
 
 ### Cover Sheet page
 
-- [`cover_picker.rs`](../../crates/w2g-sync/src/maint/cover_picker.rs) exposes in-process helpers (`PickerState::albums_blocking`, `PickerState::pick_cover_blocking`) for the native `egui` Studio and the CLI.
+- [`cover_picker.rs`](../../crates/w2g-sync/src/maint/cover_picker.rs) exposes in-process helpers (`PickerState::albums_blocking`, `PickerState::pick_cover_blocking`) for the native GPUI Studio and the CLI.
 - A split album shows one chip per Google Photos album (`Main`, then each year range) above the grid.
 - Selecting a tile writes the pick to `state.sqlite3`; on success the sheet advances to the next unpicked chip of the group, then to the next unpicked album below the current one in the roster, and stops at the end. A failed pick stays put.
-- The Cover Sheet requests fresh cells when the workspace opens, the selection changes or the user refreshes. It skips superseded requests. Visible tiles take priority over a small batch of thumbnails for the next chip or album in the filtered roster. A failed speculative fetch can retry when the tile becomes visible.
+- The Cover Sheet requests fresh cells when the workspace opens, the selection changes or the user refreshes. It skips superseded requests.
 
 ### Making a pick
 
 - In **Albums** → **Covers**, inspect the thumbnails and click the chosen cover.
-- In the `Photo Loupe` of `Photos`, **Set as cover** accepts any uploaded photo, including photos outside the shortlist. The worker resolves `(uid, pid)` in `state.sqlite3`, routes the pick by [Weibo calendar year](uploading-and-albums.md#year-sharded-overflow-albums) and writes it through `PickerState::pick_cover_blocking`.
-- A successful loupe pick is one explicit photo action, so it also starts a `SetCovers` job scoped to the picked title and applies that album's cover to Google Photos immediately. A `Cover Sheet` pick only updates the database and waits for **Apply Covers**.
+- In the `Photo Loupe` of `Photos`, **Set as cover** accepts any uploaded photo, including photos outside the shortlist. The worker resolves `(uid, pid)` in `state.sqlite3`, routes the pick by [Weibo calendar year](uploading-and-albums.md#year-sharded-overflow-albums) and writes it through `PickerState::pick_cover_target_blocking`.
+- A loupe pick also requests a `SetCovers` job only for the resolved collection slot (main or shard), not every target with its display title. An unresolved or shared saved binding cannot be applied. A Cover Sheet pick only updates the database and waits for **Apply Covers**.
 - `weibo2gphotos photo set-cover --pid <PID> [--uid <UID>] [--dry-run] [--json | --toon]` is the CLI form of the same pick: it resolves the photo in `state.sqlite3` (the UID is required only when the PID exists under several accounts), prints the album title and media key, and writes the pick; `--dry-run` only resolves. Apply it with `set-covers --album <TITLE>`.
 - A pick returns the resolved title and updated roster without re-ranking the source album. Studio keeps cells for unchanged targets and requests the next album directly, without refreshing library-wide statistics on each pick.
 
@@ -146,7 +151,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 - [`cover_picker.rs`](../../crates/w2g-sync/src/maint/cover_picker.rs) — DB-backed roster and pick.
 - [`album_shards.rs`](../../crates/w2g-db/src/album_shards.rs) — resolves one uploaded photo to its cover album title (main album or year shard) and media key.
-- [`desktop/ui/albums.rs`](../../crates/weibo2gphotos/src/desktop/ui/albums.rs), [`desktop/ui/albums_covers.rs`](../../crates/weibo2gphotos/src/desktop/ui/albums_covers.rs), and [`desktop/ui/thumb_loader.rs`](../../crates/weibo2gphotos/src/desktop/ui/thumb_loader.rs) — render **Albums** → **Covers** and fetch Sina CDN thumbnails.
+- [`albums/cover.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/cover.rs) and [`thumbnails.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/thumbnails.rs) — render **Albums** → **Covers** and fetch Sina CDN thumbnails.
 - [`queries/covers.rs`](../../crates/w2g-db/src/queries/covers.rs) — reads the roster and ranks photos for the picker and the individual queries in [`photos.rs`](../../crates/w2g-db/src/photos.rs).
 - [`library-ops`](../../.agents/skills/library-ops/SKILL.md) — covers the review and picker workflow.
 

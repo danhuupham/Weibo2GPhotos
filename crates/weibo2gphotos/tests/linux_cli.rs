@@ -15,6 +15,9 @@ fn cli(home: &Path, args: &[&str]) -> Output {
         .arg(home)
         .env("W2G_CREDENTIALS_DIR", home)
         .env_remove("CREDENTIALS_DIRECTORY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("DISPLAY")
         .args(args)
         .output()
         .unwrap()
@@ -31,11 +34,24 @@ fn linux_cli_reads_local_state_and_refuses_desktop_jobs() {
 
     let app = cli(home.path(), &["app"]);
     assert!(!app.status.success());
-    assert!(String::from_utf8_lossy(&app.stderr).contains("Desktop Studio requires Windows"));
+    #[cfg(not(feature = "gpui-studio"))]
+    let desktop_error = "this Linux build does not include Studio";
+    #[cfg(feature = "gpui-studio")]
+    let desktop_error = "needs a graphical X11 or Wayland session";
+    assert!(String::from_utf8_lossy(&app.stderr).contains(desktop_error));
 
     let background = cli(home.path(), &["sync", "--background", "--json"]);
     assert!(!background.status.success());
     assert!(String::from_utf8_lossy(&background.stdout).contains("without --background"));
+}
+
+#[cfg(feature = "gpui-studio")]
+#[test]
+fn linux_studio_refuses_tray_only_launch() {
+    let home = tempfile::tempdir().unwrap();
+    let minimized = cli(home.path(), &["app", "--minimized"]);
+    assert!(!minimized.status.success());
+    assert!(String::from_utf8_lossy(&minimized.stderr).contains("Linux Studio has no tray"));
 }
 
 #[test]

@@ -47,6 +47,15 @@ pub struct PickerAlbumsPayload {
     pub albums: Vec<PickerAlbum>,
 }
 
+/// The numeric database slot actually written by a local cover pick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedCoverTarget {
+    pub logical_album: String,
+    pub title: String,
+    pub album_num: u32,
+    pub start_year: i32,
+}
+
 #[derive(Debug, Clone)]
 pub struct PickerState {
     pub db_path: PathBuf,
@@ -79,6 +88,16 @@ impl PickerState {
         uid: &str,
         pid: &str,
     ) -> Result<(String, PickerAlbumsPayload), CoverError> {
+        self.pick_cover_target_blocking(uid, pid)
+            .map(|(target, payload)| (target.title, payload))
+    }
+
+    /// Pick locally and return the exact persisted slot for a separate apply action.
+    pub fn pick_cover_target_blocking(
+        &self,
+        uid: &str,
+        pid: &str,
+    ) -> Result<(PickedCoverTarget, PickerAlbumsPayload), CoverError> {
         let db = DbAccess::open_existing(&self.db_path, false)?;
         let Some(writer) = db.writer() else {
             return Err(CoverError::Validation(
@@ -99,7 +118,15 @@ impl PickerState {
             })?;
         let title = target_title(reader, &album_name, record.start_year)?;
         let payload = albums_payload(reader, None)?;
-        Ok((title, payload))
+        Ok((
+            PickedCoverTarget {
+                logical_album: album_name,
+                title,
+                album_num: record.album_num,
+                start_year: record.start_year,
+            },
+            payload,
+        ))
     }
 }
 

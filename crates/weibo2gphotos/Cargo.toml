@@ -15,6 +15,11 @@ path = "src/main.rs"
 name = "weibo2gphotos-studio"
 path = "src/bin/weibo2gphotos-studio.rs"
 
+[features]
+# Linux headless installs do not link GPUI.
+gpui-studio = ["dep:async-channel", "dep:gpui", "dep:gpui_platform", "dep:unicode-segmentation"]
+gpui-ui-test = ["gpui-studio", "gpui/test-support"]
+
 [dependencies]
 w2g-core = { path = "../w2g-core", features = ["net"] }
 w2g-db = { path = "../w2g-db" }
@@ -38,13 +43,17 @@ unicode-width.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+async-channel = { version = "2.5", optional = true }
+unicode-segmentation = { version = "1", optional = true }
+gpui = { version = "=0.3.0", default-features = false, optional = true }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-eframe.workspace = true
-webbrowser.workspace = true
-read-fonts.workspace = true
-egui-phosphor.workspace = true
-egui.workspace = true
+async-channel = "2.5"
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
+raw-window-handle = "0.6"
+unicode-segmentation = "1"
 muda.workspace = true
 tray-icon.workspace = true
 winreg.workspace = true
@@ -64,9 +73,6 @@ winresource.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-
-[target.'cfg(windows)'.dev-dependencies]
-egui_kittest.workspace = true
 
 [lints]
 workspace = true

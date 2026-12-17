@@ -111,10 +111,13 @@ fn pick_cover_blocking_writes_the_target_row_and_rejects_ineligible_photos() {
     let db_path = seed_db(&dir);
     let state = PickerState::new(db_path);
 
-    let (title, payload) = state
-        .pick_cover_blocking("u1", "pid-shard")
+    let (target, payload) = state
+        .pick_cover_target_blocking("u1", "pid-shard")
         .expect("pick shard");
-    assert_eq!(title, "Album A 2015–2020");
+    assert_eq!(target.title, "Album A 2015–2020");
+    assert_eq!(target.logical_album, "Album A");
+    assert_eq!(target.start_year, 2015);
+    assert_eq!(target.album_num, payload.albums[1].album_num);
     assert_eq!(payload.picked, 1);
     assert_eq!(payload.albums[1].cover.as_deref(), Some("mk-shard"));
     assert!(payload.albums[1].picked);

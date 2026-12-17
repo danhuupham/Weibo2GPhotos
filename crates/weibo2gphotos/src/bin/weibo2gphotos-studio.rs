@@ -5,12 +5,12 @@
 //! `weibo2gphotos.exe` host with `CREATE_NO_WINDOW`.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, all(feature = "gpui-studio", target_os = "linux"))))]
 fn main() -> std::process::ExitCode {
     use std::io::Write;
     let _ = writeln!(
         std::io::stderr().lock(),
-        "Desktop Studio requires Windows. Use the weibo2gphotos CLI instead."
+        "This build does not include Desktop Studio. Use the weibo2gphotos CLI instead."
     );
     std::process::ExitCode::FAILURE
 }
@@ -22,4 +22,13 @@ mod windows;
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
     windows::run()
+}
+
+#[cfg(all(feature = "gpui-studio", target_os = "linux"))]
+fn main() -> std::process::ExitCode {
+    weibo2gphotos::platform::cpu::install_sync_thread_priority_hook();
+    weibo2gphotos::platform::keyring::install_os_keyring_store();
+    let mut args: Vec<_> = std::env::args_os().collect();
+    args.insert(1, "app".into());
+    weibo2gphotos::cli::cli_entrypoint_with_args(args)
 }

@@ -1,4 +1,5 @@
-//! Windows-only OS shell: native pure-Rust `eframe` window and system tray integration.
+//! GPUI native window host and Windows tray integration.
 
+#[cfg(windows)]
 pub(crate) mod tray;
 pub(crate) mod window;

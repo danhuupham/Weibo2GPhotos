@@ -85,7 +85,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Launch the Desktop Studio window and system tray app (Windows only).
+    /// Launch Desktop Studio (Windows, or a Linux build with gpui-studio).
     #[cfg_attr(windows, doc = " This is the default command on Windows.")]
     App(AppArgs),
     /// Discover Weibo posts, screen photos, and upload to Google Photos.

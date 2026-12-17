@@ -1,4 +1,4 @@
-//! Thin Windows Desktop Studio, headless CLI dispatch, platform integration, and tooling crate
+//! Native Desktop Studio, headless CLI dispatch, platform integration, and tooling crate
 //! built on top of the headless [`w2g_sync`] engine.
 
 pub(crate) mod app_ops;

@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use chrono::{Local, NaiveDateTime};
-#[cfg(windows)]
+#[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 use w2g_core::config::Settings;
-#[cfg(windows)]
+#[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 use w2g_core::config_profiles::ScreeningConfig;
 use w2g_core::config_profiles::SearchTrashConfig;
 use w2g_core::credentials::{
@@ -16,7 +16,7 @@ use w2g_core::credentials::{
 };
 use w2g_core::logging::{LoggerInitOptions, setup_logging, shutdown_logging};
 use w2g_core::pacing::sleep_with_stop;
-#[cfg(windows)]
+#[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 use w2g_core::paths::YUNET_DEFAULT_REL_PATH;
 use w2g_core::shutdown::StopEvent;
 use w2g_db::db_version_token;
@@ -26,9 +26,9 @@ use w2g_sync::maint::cover_picker::PickerState;
 use w2g_sync::maint::photo_actions::{
     PhotoActionKind, PhotoActionSummary, PhotoTargetSpec, apply_photo_action_pass,
 };
-#[cfg(windows)]
+#[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 use w2g_sync::ports::FaceAnalyzer;
-#[cfg(windows)]
+#[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 use w2g_sync::sync_run::FaceFilterError;
 use w2g_weibo::client::WeiboClient;
 use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
@@ -56,7 +56,7 @@ use crate::services::sino_vietnamese::{HanMode, han_to_sino_vietnamese, sino_vie
 /// Maximum number of search results returned by desktop find-uid.
 const MAX_FIND_UID_LIMIT: usize = 50;
 
-#[cfg(windows)]
+#[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 type PreviewFaceFilter = (Arc<dyn FaceAnalyzer>, ScreeningConfig);
 
 struct RuntimeInner {
@@ -197,7 +197,7 @@ impl DesktopRuntime {
     }
 
     /// Use the shared detector without loading credentials or downloading a model while browsing.
-    #[cfg(windows)]
+    #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
     pub(super) fn preview_face_filter(
         &self,
     ) -> Result<Option<PreviewFaceFilter>, w2g_sync::SyncError> {
@@ -223,13 +223,6 @@ impl DesktopRuntime {
                 ))
             })?;
         Ok(detector.map(|detector| (detector, settings.screening)))
-    }
-
-    #[cfg(all(test, windows))]
-    pub(super) fn set_test_face_filter(&self, filter: Arc<dyn FaceAnalyzer>) {
-        let model_path = self.inner.app_home.join(YUNET_DEFAULT_REL_PATH);
-        *w2g_core::lock_mutex(&self.inner.jobs.cached_face_filter) =
-            Some(crate::desktop::jobs::CachedFaceFilter { model_path, filter });
     }
 
     /// Snapshot current state for tray icon & menu updates.
@@ -352,6 +345,12 @@ impl DesktopRuntime {
         self.inner.watcher.stop_and_join();
         self.inner.jobs.drain_worker_blocking();
         shutdown_logging();
+    }
+
+    /// Cheap refresh signal for GUI hosts; also advances on in-flight job progress.
+    #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+    pub(crate) fn state_revision(&self) -> u64 {
+        self.inner.state_rev.load(Ordering::Relaxed)
     }
 
     /// Snapshot live [`AppStateDto`] synchronously without spawning a Tokio blocking task.
@@ -508,6 +507,16 @@ impl DesktopRuntime {
     /// Request graceful or force stop on an active sync or maintenance job synchronously.
     pub fn stop_sync_sync(&self, req: &SyncStopReq) -> Result<ActionRespDto, BackendError> {
         self.inner.jobs.stop_sync(req)
+    }
+
+    /// Preview or apply covers to one exact local album or persisted shard slot.
+    pub fn start_exact_cover_job(
+        &self,
+        scope: w2g_sync::maint::set_covers::ExactCoverScope,
+        dry_run: bool,
+        force: bool,
+    ) -> Result<ActionRespDto, BackendError> {
+        self.inner.jobs.start_exact_cover_job(scope, dry_run, force)
     }
 
     /// Start a background maintenance (or scoped sync) job synchronously.

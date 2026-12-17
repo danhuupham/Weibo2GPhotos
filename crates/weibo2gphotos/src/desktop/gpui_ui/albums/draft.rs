@@ -1,0 +1,223 @@
+//! Album form draft and validation, carried forward from the previous Studio editor.
+
+use crate::desktop::types::{AlbumConfigDto, AlbumOverrides, AlbumUpsertReq};
+use w2g_core::config_profiles::{
+    normalize_aspect_ratio_list, parse_aspect_ratio_item, parse_uid_list_str, split_comma_tokens,
+    validate_float,
+};
+
+/// Three-state selector for optional boolean album overrides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum TriBool {
+    #[default]
+    Inherit,
+    True,
+    False,
+}
+
+impl TriBool {
+    #[must_use]
+    pub(super) const fn from_opt(opt: Option<bool>) -> Self {
+        match opt {
+            None => Self::Inherit,
+            Some(true) => Self::True,
+            Some(false) => Self::False,
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn to_opt(self) -> Option<bool> {
+        match self {
+            Self::Inherit => None,
+            Self::True => Some(true),
+            Self::False => Some(false),
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Inherit => "Inherit",
+            Self::True => "On",
+            Self::False => "Off",
+        }
+    }
+}
+
+/// Editable draft for `Albums -> Album Studio`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(super) struct AlbumDraft {
+    pub(super) original_name: Option<String>,
+    pub(super) name: String,
+    pub(super) han: String,
+    pub(super) uids_text: String,
+    pub(super) solo_only: TriBool,
+    pub(super) favorite_best_photos: TriBool,
+    pub(super) face_confidence: String,
+    pub(super) min_face_ratio: String,
+    pub(super) multi_face_confidence: String,
+    pub(super) favorite_min_score: String,
+    pub(super) aspect_ratios: String,
+}
+
+fn parse_opt_float_field(raw: &str, key: &str, ctx: &str) -> Result<Option<f64>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let val: f64 = trimmed
+        .parse()
+        .map_err(|err| format!("'{key}' must be a valid number: {err}"))?;
+    validate_float(key, val, ctx).map_err(|e| e.to_string())?;
+    Ok(Some(val))
+}
+
+impl AlbumDraft {
+    #[must_use]
+    pub(super) fn from_album(album: Option<&AlbumConfigDto>) -> Self {
+        let Some(alb) = album else {
+            return Self::default();
+        };
+        let ov = &alb.overrides;
+        Self {
+            original_name: Some(alb.name.clone()),
+            name: alb.name.clone(),
+            han: alb.han.clone().unwrap_or_default(),
+            uids_text: alb.uids.join(", "),
+            solo_only: TriBool::from_opt(ov.solo_only),
+            favorite_best_photos: TriBool::from_opt(ov.favorite_best_photos),
+            face_confidence: ov
+                .face_confidence_threshold
+                .map_or_else(String::new, |v| v.to_string()),
+            min_face_ratio: ov
+                .min_face_ratio
+                .map_or_else(String::new, |v| v.to_string()),
+            multi_face_confidence: ov
+                .multi_face_confidence_threshold
+                .map_or_else(String::new, |v| v.to_string()),
+            favorite_min_score: ov
+                .favorite_min_score
+                .map_or_else(String::new, |v| v.to_string()),
+            aspect_ratios: ov
+                .aspect_ratios
+                .as_ref()
+                .map_or_else(String::new, |r| r.join(", ")),
+        }
+    }
+
+    pub(super) fn append_uid(&mut self, uid: &str) {
+        let trimmed = uid.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut list = split_comma_tokens(&self.uids_text);
+        if !list.iter().any(|u| u == trimmed) {
+            list.push(trimmed.to_owned());
+            self.uids_text = list.join(", ");
+        }
+    }
+
+    pub(super) fn to_upsert_req(&self) -> Result<AlbumUpsertReq, String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err("Album name must not be empty.".to_owned());
+        }
+        let uids = parse_uid_list_str(&self.uids_text).map_err(|e| e.to_string())?;
+        if uids.is_empty() {
+            return Err("At least one Weibo UID is required.".to_owned());
+        }
+        let ctx = format!("for album '{name}'");
+        let fc = parse_opt_float_field(&self.face_confidence, "face_confidence_threshold", &ctx)?;
+        let fr = parse_opt_float_field(&self.min_face_ratio, "min_face_ratio", &ctx)?;
+        let mfc = parse_opt_float_field(
+            &self.multi_face_confidence,
+            "multi_face_confidence_threshold",
+            &ctx,
+        )?;
+        let fscore = parse_opt_float_field(&self.favorite_min_score, "favorite_min_score", &ctx)?;
+        let ratios_trimmed = self.aspect_ratios.trim();
+        let aspect_ratios = if ratios_trimmed.is_empty() {
+            None
+        } else {
+            let parsed = normalize_aspect_ratio_list(&[ratios_trimmed.to_owned()]);
+            if parsed.is_empty() {
+                return Err("Aspect ratios override yielded no valid entries.".to_owned());
+            }
+            for item in &parsed {
+                parse_aspect_ratio_item(item).map_err(|reason| {
+                    format!("Invalid aspect ratio '{item}' for album '{name}': {reason}.")
+                })?;
+            }
+            Some(parsed)
+        };
+        let han = (!self.han.trim().is_empty()).then(|| self.han.trim().to_owned());
+        Ok(AlbumUpsertReq {
+            original_name: self.original_name.clone(),
+            name: name.to_owned(),
+            han,
+            uids,
+            overrides: AlbumOverrides {
+                solo_only: self.solo_only.to_opt(),
+                face_confidence_threshold: fc,
+                min_face_ratio: fr,
+                multi_face_confidence_threshold: mfc,
+                aspect_ratios,
+                favorite_min_score: fscore,
+                favorite_best_photos: self.favorite_best_photos.to_opt(),
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::desktop::types::{AlbumConfigDto, AlbumOverrides};
+
+    use super::AlbumDraft;
+
+    #[test]
+    fn editing_a_name_preserves_han_uids_and_every_override() {
+        let existing = AlbumConfigDto {
+            name: "Ảnh sự kiện".to_owned(),
+            han: Some("示例".to_owned()),
+            uids: vec!["123456".to_owned(), "654321".to_owned()],
+            overrides: AlbumOverrides {
+                solo_only: Some(false),
+                favorite_best_photos: Some(true),
+                face_confidence_threshold: Some(0.8),
+                min_face_ratio: Some(0.13),
+                multi_face_confidence_threshold: Some(0.9),
+                favorite_min_score: Some(88.0),
+                aspect_ratios: Some(vec!["4:5".to_owned()]),
+            },
+        };
+        let mut draft = AlbumDraft::from_album(Some(&existing));
+        draft.name = "Ảnh sự kiện mới".to_owned();
+        draft.append_uid("654321");
+        let req = draft
+            .to_upsert_req()
+            .expect("rename the saved album fixture");
+        assert_eq!(req.original_name.as_deref(), Some(existing.name.as_str()));
+        assert_eq!(req.name, "Ảnh sự kiện mới");
+        assert_eq!(req.han, existing.han);
+        assert_eq!(req.uids, existing.uids);
+        assert_eq!(req.overrides, existing.overrides);
+
+        draft.append_uid("100001");
+        let edited = draft.to_upsert_req().expect("append a valid source");
+        assert_eq!(edited.uids, ["123456", "654321", "100001"]);
+        draft.face_confidence = "1.5".to_owned();
+        assert!(draft.to_upsert_req().is_err());
+    }
+
+    #[test]
+    fn missing_and_invalid_source_uids_are_rejected_without_saving() {
+        let mut draft = AlbumDraft {
+            name: "Synthetic album".to_owned(),
+            ..AlbumDraft::default()
+        };
+        assert!(draft.to_upsert_req().is_err());
+        draft.uids_text = "not a UID".to_owned();
+        assert!(draft.to_upsert_req().is_err());
+    }
+}

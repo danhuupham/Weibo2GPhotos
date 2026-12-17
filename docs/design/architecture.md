@@ -19,7 +19,7 @@ sync. Windows DirectML handles inference on the GPU when available.
 | Storage | Only `w2g-db` uses bundled `rusqlite`. Other crates use its Rust API for the current `state.sqlite3` schema in WAL mode. |
 | Google Photos | `w2g-gphotos` handles the first-party RPCs. It uses `prost` derives and encoding helpers for Protobuf and encodes JSPB directly in Rust. |
 | Inference | `w2g-media` runs YuNet through `ort` with DirectML acceleration and CPU fallback on Windows, or a separately installed CPU runtime on Linux. |
-| Desktop Studio | `eframe` and `egui` work with in-process Rust types. Blocking work runs off the UI thread. |
+| Desktop Studio | Native GPUI works with in-process Rust types. Blocking work runs off the UI thread. |
 
 ### Developer tooling
 
@@ -36,13 +36,14 @@ and `commit-msg`). It runs independently of the application crates.
   ONNX Runtime archive. The `copy-dylibs` feature puts `DirectML.dll` beside
   the executable, with the Windows system DLL as fallback.
 - The [headless Linux build](../../README.md#headless-linux-x86_64) builds the
-  CLI and loads the system's ONNX Runtime CPU library only when needed.
+  CLI and loads the system's ONNX Runtime CPU library only when needed. A
+  [Linux Studio source build](../../README.md#build-linux-studio) opts in to GPUI.
 
 ## Technology and version policy
 
 **Decision.** Use current stable Rust and the latest stable releases of direct dependencies, including major releases. Adopt a new technology when it clearly improves correctness, performance or maintainability.
 
-**Context.** The app targets Windows x64 MSVC and a headless Linux x86_64 CLI. We can adapt callers to new APIs while keeping builds reproducible and protecting [local state](storage-and-run-safety.md#the-state-database).
+**Context.** The app targets Windows x64 MSVC and Linux x86_64, with a headless Linux CLI by default. We can adapt callers to new APIs while keeping builds reproducible and protecting [local state](storage-and-run-safety.md#the-state-database).
 
 **Rules.**
 
@@ -102,7 +103,7 @@ Each crate name links to its manifest. The responsibility links open the module 
 | 1 | [`w2g-weibo`](../../crates/w2g-weibo/Cargo.toml) | 0 with `net` | [Weibo client](../../crates/w2g-weibo/src/lib.rs), sessions, discovery and media fetch |
 | 1 | [`w2g-gphotos`](../../crates/w2g-gphotos/Cargo.toml) | 0 with `net` | [Google Photos RPCs](../../crates/w2g-gphotos/src/lib.rs), authentication, uploads and library operations |
 | 2 | [`w2g-sync`](../../crates/w2g-sync/Cargo.toml) | 0–1 | [Headless pipeline](../../crates/w2g-sync/src/lib.rs), discovery, screening, commits and maintenance |
-| 3 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–2 with `net` | [Application host](../../crates/weibo2gphotos/src/lib.rs), CLI, platform credentials and Studio shell |
+| 3 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–2 with `net` | [Application host](../../crates/weibo2gphotos/src/lib.rs), CLI, platform credentials and GPUI Studio |
 
 The developer crates sit outside `default-members`.
 
@@ -141,20 +142,41 @@ including the new squash commit on `main`. The [docs classifier](../../.github/s
 uses the PR merge base or the pre-push commit to verify additions and edits
 to allowlisted Markdown. Unknown diffs, deletions, renames, and manual runs
 take the full path. Docs-only runs always check Markdown and fixture data;
-PRs skip binary builds and tests. Other PRs and manual runs use the full gate
-and Linux CLI job. The Windows release job checks the release profile on
-these PRs and builds the binaries on manual runs.
+PRs skip binary builds and tests. Other PRs and manual runs use the full gate,
+the Linux CLI job, and a separate native Linux Studio smoke under Xvfb and
+software Vulkan. Windows runs the GPUI interaction tests with synthetic state;
+the release job checks the release profile on full PRs and builds on manual
+runs. Windows interaction tests use a test window, not the native tray/login
+startup path. The Linux smoke checks X11, not Wayland or macOS.
 
 Every push to `main` still builds the release binaries and packages the Linux CLI.
 The branch requires an up-to-date pull request with passing checks, so CI skips
-the Windows gate after merging, and docs-only pushes also skip Linux lint and
-test steps. A manual run on `main` can refresh the separate Cargo caches.
+the Windows gate after merging, and docs-only pushes skip Linux lint, test
+and Studio smoke steps. A manual run on `main` can refresh the separate Cargo caches.
 
 The [merge workflow](../../CONTRIBUTING.md#review-and-merge) relies on the GitHub
 ruleset for `main`. Keep required check names in sync with the workflow when
 renaming jobs. The `Lints, docs and dependencies (Windows MSVC)` check reports
 the selected validation path, including Linux failures on the full path. On
 PRs, the required Windows test and release checks skip only the docs-only path.
+
+A green launch is not evidence that a sync or maintenance workflow behaves
+correctly. Keep these checks distinct:
+
+| Layer | What the fixture must prove |
+| :--- | :--- |
+| CLI and native smoke | The packaged headless CLI runs independently of the GUI. [Native Linux smoke](../../.github/scripts/smoke-linux-studio.sh) shows a mapped X11 window from the launched PID, reads a synthetic album through authenticated IPC, and shuts down cleanly. Neither signs in or syncs. |
+| GPUI interaction | Drive a real control (click, key, edit, or confirm) in the test window. Assert the exact request and selected scope or the blocked action, not just a title, a widget, or a success toast. Capture the typed intent at an injected edge; never send it to a live service. |
+| Workflow behavior | Invoke the real CLI command handler or job entry point against temporary SQLite and a stateful fake for external calls. Assert the selected and untouched items, stored database state, number and order of side effects, and the result of a safe retry after a partial failure. [Destination binding](../../crates/w2g-sync/tests/destination_bindings.rs) and [repair fencing](../../crates/w2g-sync/tests/repair_fencing.rs) are examples of workflow fixtures, not startup checks. |
+
+For risky rules, pair the blocked outcome with a valid action that must
+succeed. For example, a conflicting album must send no writes while a valid
+bound album may proceed. A correctly formed negative test fails on the
+wrong behavior, not on a compile error, missing driver, or unrelated setup
+fault. Prove that by temporarily removing the guard or injecting the
+wrong outcome in an isolated test copy, observing the assertion fail, then
+restoring the source and rerunning. Do not retry failed assertions in CI
+to make a flaky result green.
 
 To reproduce a single gate job locally, run the matching command.
 
