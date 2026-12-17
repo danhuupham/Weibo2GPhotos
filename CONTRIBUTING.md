@@ -8,13 +8,28 @@ choose the [bug report](.github/ISSUE_TEMPLATE/bug_report.md) or
 [feature request](.github/ISSUE_TEMPLATE/feature_request.md) template.
 Use sample data and redact personal details.
 
+## Branch names
+
+Follow [GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow#create-a-branch)
+and [Microsoft's Git branching guidance](https://learn.microsoft.com/en-us/azure/devops/repos/git/git-branching-guidance#keep-your-branch-strategy-simple):
+start from the latest upstream `main`, give each change a short, descriptive
+branch name, and use separate branches for unrelated work.
+
+Use [simple names that work well in shells](https://docs.github.com/en/get-started/using-git/dealing-with-special-characters-in-branch-and-tag-names),
+such as `fix-weibo-timezone` or `fix/weibo-timezone`. Prefixes such as `fix/`
+and `docs/` are optional. Check names against
+[Git's reference syntax](https://git-scm.com/docs/git-check-ref-format).
+
+Keep each pull request focused on one logical change, as described in
+[Google's code review guidance](https://google.github.io/eng-practices/review/developer/small-cls.html).
+Follow the [review and merge process](#review-and-merge) for CI and branch cleanup.
+
 ## Prepare a change
 
 1. Follow the [Windows build instructions](README.md#build). If you don't have
    write access, [create a fork](https://docs.github.com/en/get-started/exploring-projects-on-github/contributing-to-a-project)
    and use its clone URL. Enable [Git hooks](README.md#run-checks) in a trusted checkout.
-2. Create a branch from the latest upstream `main`. Give it a short, descriptive
-   name and use a separate branch for each unrelated change.
+2. Create a branch following the [branch naming guidance](#branch-names).
 3. Use synthetic names, account IDs and media. Run tests with mocks and
    temporary databases. Keep real accounts and library data out of development and CI.
 4. Run `cargo gate --fast` while iterating. For behavior changes, add an offline
