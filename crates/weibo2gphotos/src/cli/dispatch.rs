@@ -1461,6 +1461,62 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_search_apply_retains_scan_status_and_reports_remaining_work() {
+        use std::num::NonZeroUsize;
+
+        let trash = SearchTrashSummary {
+            matched: 51,
+            trashed: 50,
+            not_completed: NonZeroUsize::new(1),
+            ..Default::default()
+        };
+        let archive = SearchArchiveSummary {
+            matched: 51,
+            archived: 50,
+            not_completed: NonZeroUsize::new(1),
+            ..Default::default()
+        };
+        for format in [OutputFormat::Json, OutputFormat::Toon] {
+            let mut trash_out = Vec::new();
+            let mut archive_out = Vec::new();
+            format
+                .write(
+                    &mut trash_out,
+                    &SearchTrashJson {
+                        ok: trash.is_successful(),
+                        dry_run: false,
+                        summary: &trash,
+                    },
+                )
+                .unwrap();
+            format
+                .write(
+                    &mut archive_out,
+                    &SearchArchiveJson {
+                        ok: archive.is_successful(),
+                        dry_run: false,
+                        summary: &archive,
+                    },
+                )
+                .unwrap();
+            for (raw, metric) in [(trash_out, "trashed"), (archive_out, "archived")] {
+                let report: serde_json::Value = match format {
+                    OutputFormat::Json => serde_json::from_slice(&raw).unwrap(),
+                    OutputFormat::Toon => {
+                        toon_format::decode_strict(std::str::from_utf8(&raw).unwrap()).unwrap()
+                    }
+                };
+                assert_eq!(report["ok"], false);
+                assert_eq!(report["status"], "complete");
+                assert_eq!(report["matched"], 51);
+                assert_eq!(report[metric], 50);
+                assert_eq!(report["failed"], 0);
+                assert_eq!(report["not_completed"], 1);
+            }
+        }
+    }
+
+    #[test]
     fn resolve_cli_paths_absolutizes_relative_home() {
         let cli = Cli::parse_from([
             "weibo2gphotos",

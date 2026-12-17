@@ -1670,6 +1670,7 @@ mod tests {
         RepeatedCursor,
         AdvancingDuplicate,
         AdvancingEmpty,
+        BulkMatches,
     }
 
     struct MultiItemSearchBackend {
@@ -1677,6 +1678,19 @@ mod tests {
         keyword_fixture: KeywordFixture,
         trashed: Mutex<Vec<String>>,
         archived: Mutex<Vec<String>>,
+        stop_after_mutation: Mutex<Option<Arc<StopEvent>>>,
+    }
+
+    impl MultiItemSearchBackend {
+        fn request_fixture_stop(&self) {
+            if let Some(stop) = self.stop_after_mutation.lock().unwrap().take() {
+                stop.set();
+            }
+        }
+    }
+
+    fn bulk_search_key(index: usize) -> String {
+        format!("dk-bulk-{index:02}")
     }
 
     impl RpcBackend for MultiItemSearchBackend {
@@ -1732,6 +1746,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .extend(dedup_keys.iter().cloned());
+            self.request_fixture_stop();
             Ok(())
         }
         fn search_items_jspb(&self, args: &Value) -> Result<Value, RpcError> {
@@ -1768,6 +1783,12 @@ mod tests {
                 });
             }
             if args[6].as_i64() == Some(1) {
+                if self.keyword_fixture == KeywordFixture::BulkMatches {
+                    let items = (0..51)
+                        .map(|i| json!(["fixture", null, null, bulk_search_key(i)]))
+                        .collect::<Vec<_>>();
+                    return Ok(json!([items, null]));
+                }
                 let token = (self.keyword_fixture == KeywordFixture::RepeatedCursor)
                     .then_some("fixture-next");
                 Ok(json!([
@@ -1804,6 +1825,7 @@ mod tests {
                 ));
             }
             self.archived.lock().unwrap().extend_from_slice(keys);
+            self.request_fixture_stop();
             Ok(())
         }
         fn get_user_archive_page(&self, _: Option<&str>, _: usize) -> Result<Value, RpcError> {
@@ -1863,6 +1885,7 @@ mod tests {
             keyword_fixture,
             trashed: Mutex::default(),
             archived: Mutex::default(),
+            stop_after_mutation: Mutex::default(),
         });
         let rpc: Arc<dyn RpcBackend> = Arc::<MultiItemSearchBackend>::clone(&backend);
         let client = GPhotosClient::with_backend("auth=mock", rpc).with_retry_sleeps(false);
@@ -1877,6 +1900,122 @@ mod tests {
         assert_eq!(pass.status, expected);
         assert_eq!((pass.sources_checked, pass.matched, pass.trashed), counters);
         assert_eq!(pass.is_successful(), expected.is_complete());
+    }
+
+    #[test]
+    fn search_apply_stop_keeps_committed_batches_and_retries_only_the_remaining_key() {
+        use w2g_gphotos::search::{RpcBudget, SEARCH_RPC_LIMIT};
+
+        for archive in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+            settings.search_trash.keywords = vec!["poster".to_owned()];
+            let keys = (0..51).map(bulk_search_key).collect::<Vec<_>>();
+            for key in &keys {
+                record_budget_fixture(&db, key, key);
+            }
+            let (backend, client) = search_fixture_backend(KeywordFixture::BulkMatches);
+            let stop = Arc::new(StopEvent::new());
+            *backend.stop_after_mutation.lock().unwrap() = Some(Arc::clone(&stop));
+            let ledger = if archive {
+                &backend.archived
+            } else {
+                &backend.trashed
+            };
+
+            let run = |event: &StopEvent| {
+                let (success, report) = if archive {
+                    let summary = search_and_archive_pass_with_sleep(
+                        &settings,
+                        &db.db_path,
+                        Some(&client),
+                        false,
+                        Some(event),
+                        false,
+                    )
+                    .unwrap();
+                    (summary.is_successful(), serde_json::to_value(summary))
+                } else {
+                    let summary = search_and_trash_pass_with_sleep(
+                        &settings,
+                        &db.db_path,
+                        Some(&client),
+                        false,
+                        Some(event),
+                        false,
+                    )
+                    .unwrap();
+                    (summary.is_successful(), serde_json::to_value(summary))
+                };
+                (success, report.unwrap())
+            };
+            let metric = if archive { "archived" } else { "trashed" };
+
+            // This plan needs two search pages. The first mutation starts
+            // with no search quota left, then requests a stop between batches.
+            set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 2);
+            let (successful, stopped) = run(&stop);
+            let mut budget =
+                RpcBudget::default_at(Some(dir.path().join(".search_rpc_budget.json")));
+            assert_eq!(budget.remaining(), 0);
+            assert!(stop.is_set());
+            assert_eq!(stopped["status"], "complete");
+            assert_eq!(stopped["matched"], 51);
+            assert_eq!(stopped[metric], 50);
+            assert_eq!(stopped["failed"], 0);
+            assert_eq!(ledger.lock().unwrap().as_slice(), &keys[..50]);
+            assert_search_apply_notes(&db, &keys, 50, archive);
+            assert!(!successful, "the apply did not complete: {stopped}");
+            assert_eq!(stopped["not_completed"], 1);
+
+            // Model enough earlier search calls aging out for the next plan.
+            set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 2);
+            ledger.lock().unwrap().clear();
+            let retry_stop = Arc::new(StopEvent::new());
+            *backend.stop_after_mutation.lock().unwrap() = Some(Arc::clone(&retry_stop));
+            let (successful, retried) = run(&retry_stop);
+            // The fresh run settled its only target, so a simultaneous stop is not a partial apply.
+            assert!(retry_stop.is_set());
+            assert!(successful, "the retry completed: {retried}");
+            assert_eq!(retried["status"], "complete");
+            assert_eq!(retried["matched"], 1);
+            assert_eq!(retried[metric], 1);
+            assert!(retried.get("not_completed").is_none());
+            assert_eq!(ledger.lock().unwrap().as_slice(), &keys[50..]);
+            assert_search_apply_notes(&db, &keys, 51, archive);
+            assert!(if archive {
+                backend.trashed.lock().unwrap().is_empty()
+            } else {
+                backend.archived.lock().unwrap().is_empty()
+            });
+        }
+    }
+
+    fn assert_search_apply_notes(
+        db: &SyncDatabase,
+        keys: &[String],
+        applied: usize,
+        archive: bool,
+    ) {
+        let ro = db.read_view();
+        let notes = ro.uploaded_notes_for_dedup_keys(keys).unwrap();
+        if archive {
+            let note = r#"cleanup:archive:v1:["search:poster"]"#;
+            assert_eq!(notes.len(), keys.len());
+            for key in &keys[..applied] {
+                assert_eq!(notes[key].as_deref(), Some(note));
+            }
+        } else {
+            let mut trashed = ro
+                .trashed_dedup_keys_with_note(&format_trash_note("poster"))
+                .unwrap();
+            trashed.sort_unstable();
+            assert_eq!(trashed, keys[..applied]);
+            assert_eq!(notes.len(), keys.len() - applied);
+        }
+        for key in &keys[applied..] {
+            assert_eq!(notes[key], None);
+        }
     }
 
     #[test]
@@ -2196,6 +2335,7 @@ mod tests {
             keyword_fixture: KeywordFixture::Normal,
             trashed: Mutex::new(Vec::new()),
             archived: Mutex::new(Vec::new()),
+            stop_after_mutation: Mutex::default(),
         });
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<MultiItemSearchBackend>::clone(&backend);
         let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
@@ -2273,6 +2413,7 @@ mod tests {
                 keyword_fixture: KeywordFixture::Normal,
                 trashed: Mutex::new(Vec::new()),
                 archived: Mutex::new(Vec::new()),
+                stop_after_mutation: Mutex::default(),
             });
             let gp = GPhotosClient::with_backend(
                 "auth=mock",

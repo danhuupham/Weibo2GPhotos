@@ -1,5 +1,6 @@
 //! Maintenance job lanes, resource locking, and execution handlers for [`JobRunner`].
 
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use crate::desktop::types::{
@@ -11,8 +12,8 @@ use w2g_db::{ReadOnlyDb, ResetMode, SyncDatabase};
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_sync::maint::album_split::run_pending_repairs;
 use w2g_sync::maint::search_trash::{
-    archive_to_trash_pass, auto_trash_pass, restore_trash_pass, search_and_archive_pass,
-    search_and_trash_pass,
+    SearchArchiveSummary, SearchTrashSummary, archive_to_trash_pass, auto_trash_pass,
+    restore_trash_pass, search_and_archive_pass, search_and_trash_pass,
 };
 use w2g_sync::maint::set_covers::{
     ExactCoverScope, set_covers_with_stop_and_progress, set_exact_covers_with_client_and_progress,
@@ -92,6 +93,17 @@ fn format_dry_or_live(
     } else {
         live()
     }
+}
+
+fn search_apply_stopped_message(
+    action: &str,
+    applied: usize,
+    failed: usize,
+    not_completed: NonZeroUsize,
+) -> String {
+    format!(
+        "Search apply stopped: {applied} {action}, {failed} failed, {not_completed} not completed."
+    )
 }
 
 enum CoverJobScope {
@@ -414,7 +426,14 @@ impl JobRunner {
         let mut results = Vec::new();
         if mode.includes_search() {
             let search = &sum.search;
-            results.push(if search.status.is_complete() {
+            results.push(if let Some(not_completed) = search.not_completed {
+                search_apply_stopped_message(
+                    "trashed",
+                    search.trashed,
+                    search.failed,
+                    not_completed,
+                )
+            } else if search.status.is_complete() {
                 format!(
                     "Search: {}/{} trashed ({} failed)",
                     search.trashed, search.matched, search.failed
@@ -650,11 +669,26 @@ impl JobRunner {
             dry_run,
             Some(&shutdown.stop_event),
         )?;
+        Self::search_trash_job_result(&sum, dry_run)
+    }
+
+    pub(super) fn search_trash_job_result(
+        sum: &SearchTrashSummary,
+        dry_run: bool,
+    ) -> Result<String, DesktopJobError> {
         if !sum.status.is_complete() {
             return Err(DesktopJobError::Message(
                 sum.status
                     .no_mutation_message(sum.matched, &sum.unavailable_collections),
             ));
+        }
+        if let Some(not_completed) = sum.not_completed {
+            return Err(DesktopJobError::Message(search_apply_stopped_message(
+                "trashed",
+                sum.trashed,
+                sum.failed,
+                not_completed,
+            )));
         }
         if sum.has_failures() {
             return Err(DesktopJobError::Message(format!(
@@ -696,11 +730,26 @@ impl JobRunner {
             dry_run,
             Some(&shutdown.stop_event),
         )?;
+        Self::search_archive_job_result(&sum, dry_run)
+    }
+
+    pub(super) fn search_archive_job_result(
+        sum: &SearchArchiveSummary,
+        dry_run: bool,
+    ) -> Result<String, DesktopJobError> {
         if !sum.status.is_complete() {
             return Err(DesktopJobError::Message(
                 sum.status
                     .no_mutation_message(sum.matched, &sum.unavailable_collections),
             ));
+        }
+        if let Some(not_completed) = sum.not_completed {
+            return Err(DesktopJobError::Message(search_apply_stopped_message(
+                "archived",
+                sum.archived,
+                sum.failed,
+                not_completed,
+            )));
         }
         if sum.has_failures() {
             return Err(DesktopJobError::Message(format!(

@@ -173,6 +173,15 @@ even if it observed candidates. A failed remote mutation batch after a
 complete scan also exits with code `1`; earlier successful batches stay applied.
 A dry run reports the observed count on an incomplete scan, not an exhaustive total.
 Ordinary configured page limits and optional keyword deepening are not errors.
+
+If the user stops while applying a complete Search plan, the scan status
+stays `complete`. The result exits with code `1` and reports
+`not_completed` for the remaining work, separately from confirmed changes and
+remote failures. Already confirmed changes stay applied. A request sent before
+the stop may have changed Google Photos even if its outcome was not confirmed.
+A rerun searches again and retries items that still match and were not marked
+as applied locally.
+
 Retry after the rolling quota allows the required scan, or correct a missing
 collection. If the required source set regularly exceeds a full quota window,
 run smaller groups of sources. In scheduled `both` mode, separately authorized

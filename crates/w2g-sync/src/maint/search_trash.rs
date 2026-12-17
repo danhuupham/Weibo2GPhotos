@@ -1,12 +1,13 @@
 //! Headless Google Photos search-and-trash, search-and-archive, archive-to-trash, and trash-restore maintenance services via `GP_AUTH_DATA`.
 
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use w2g_core::cleanup_notes::is_archive_note;
 use w2g_core::config::Settings;
-use w2g_core::logging::{LogFieldValue, log_error, log_info, log_warn};
+use w2g_core::logging::{LogFieldValue, LogLevel, log_error, log_info, log_record, log_warn};
 use w2g_core::pacing::{RETRY_MUTATION, retry_with_sleeper, sleep_with_stop};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::{DbAccess, DbError, ReadOnlyDb, SyncDatabase};
@@ -110,6 +111,9 @@ pub struct SearchTrashSummary {
     pub trashed: usize,
     pub skipped_excluded: usize,
     pub failed: usize,
+    /// Targets not completed because live application stopped; absent for previews and finished applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_completed: Option<NonZeroUsize>,
     #[serde(default)]
     pub status: SearchScanStatus,
     /// Count of required pages actually read; optional deepening is not included.
@@ -126,10 +130,10 @@ impl SearchTrashSummary {
         self.failed > 0
     }
 
-    /// Incomplete scans cannot be reported as a successful action or a true empty result.
+    /// A successful result requires a complete scan and, if applying, no unfinished work.
     #[must_use]
     pub const fn is_successful(&self) -> bool {
-        self.status.is_complete() && !self.has_failures()
+        self.status.is_complete() && self.not_completed.is_none() && !self.has_failures()
     }
 }
 
@@ -141,6 +145,9 @@ pub struct SearchArchiveSummary {
     pub archived: usize,
     pub skipped_excluded: usize,
     pub failed: usize,
+    /// Targets not completed because live application stopped; absent for previews and finished applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_completed: Option<NonZeroUsize>,
     #[serde(default)]
     pub status: SearchScanStatus,
     /// Count of required pages actually read; optional deepening is not included.
@@ -157,10 +164,10 @@ impl SearchArchiveSummary {
         self.failed > 0
     }
 
-    /// Incomplete scans cannot be reported as a successful action or a true empty result.
+    /// A successful result requires a complete scan and, if applying, no unfinished work.
     #[must_use]
     pub const fn is_successful(&self) -> bool {
-        self.status.is_complete() && !self.has_failures()
+        self.status.is_complete() && self.not_completed.is_none() && !self.has_failures()
     }
 }
 
@@ -549,6 +556,7 @@ struct SearchPassCounts {
     applied: usize,
     skipped_excluded: usize,
     failed: usize,
+    not_completed: Option<NonZeroUsize>,
     status: SearchScanStatus,
     required_pages_read: usize,
     unavailable_collections: Vec<String>,
@@ -562,6 +570,7 @@ impl SearchPassCounts {
             trashed: self.applied,
             skipped_excluded: self.skipped_excluded,
             failed: self.failed,
+            not_completed: self.not_completed,
             status: self.status,
             required_pages_read: self.required_pages_read,
             unavailable_collections: self.unavailable_collections,
@@ -657,19 +666,54 @@ fn run_search_action_pass(
 
     (result.applied, result.failed) =
         execute_key_batches(client, rw_db, &targets, action, stop_event, sleep_enabled)?;
-    let applied = result.applied;
-    let failed = result.failed;
-    log_info(
-        "maintenance.search_trash",
-        Some(done_event),
-        &[
-            ("matched", LogFieldValue::Int(matched as i64)),
-            (metric, LogFieldValue::Int(applied as i64)),
-            ("failed", LogFieldValue::Int(failed as i64)),
-        ],
-        &format!("{verb_past} {applied} of {matched} matched photo(s) ({failed} failed)."),
-    );
+    // A stopped mutation loop preserves settled batches and leaves the rest unconfirmed.
+    result.not_completed = NonZeroUsize::new(matched - result.applied - result.failed);
+    log_search_apply_result(done_event, metric, verb_past, &result);
     Ok(result)
+}
+
+fn log_search_apply_result(
+    done_event: &str,
+    metric: &str,
+    verb_past: &str,
+    result: &SearchPassCounts,
+) {
+    let SearchPassCounts {
+        matched,
+        applied,
+        failed,
+        not_completed,
+        ..
+    } = *result;
+    let mut fields = vec![
+        ("matched", LogFieldValue::from(matched)),
+        (metric, LogFieldValue::from(applied)),
+        ("failed", LogFieldValue::from(failed)),
+    ];
+    let (level, event, message) = if let Some(not_completed) = not_completed {
+        fields.push(("not_completed", LogFieldValue::from(not_completed.get())));
+        (
+            LogLevel::Warning,
+            "search_apply_stopped",
+            format!(
+                "Search apply stopped: {verb_past} {applied} of {matched} matched photo(s); {failed} failed, {not_completed} not completed."
+            ),
+        )
+    } else {
+        (
+            LogLevel::Info,
+            done_event,
+            format!("{verb_past} {applied} of {matched} matched photo(s) ({failed} failed)."),
+        )
+    };
+    log_record(
+        level,
+        "maintenance.search_trash",
+        Some(event),
+        &fields,
+        &message,
+        false,
+    );
 }
 
 fn log_incomplete_search(result: &SearchPassCounts) {
@@ -755,6 +799,7 @@ pub fn search_and_archive_pass_with_sleep(
         archived: counts.applied,
         skipped_excluded: counts.skipped_excluded,
         failed: counts.failed,
+        not_completed: counts.not_completed,
         status: counts.status,
         required_pages_read: counts.required_pages_read,
         unavailable_collections: counts.unavailable_collections,
