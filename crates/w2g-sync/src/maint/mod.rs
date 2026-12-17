@@ -2,6 +2,7 @@
 //! single-photo actions, and year-sharded album splits.
 
 pub mod album_split;
+mod cleanup_provenance;
 pub mod cover_picker;
 pub mod error;
 pub mod photo_actions;

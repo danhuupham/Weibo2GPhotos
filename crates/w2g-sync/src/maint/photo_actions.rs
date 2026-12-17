@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use w2g_core::cleanup_notes::{MANUAL_ARCHIVE_PREFIX, TRASH_SOURCES_PREFIX};
 use w2g_core::logging::{LogFieldValue, log_error, log_info, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::{DbAccess, DbError, PhotoDetail, ReadOnlyDb, SyncDatabase};
@@ -17,7 +18,7 @@ use super::search_trash::resolve_client;
 use crate::maint::error::{MaintError, split_non_auth_rpc};
 
 pub const MANUAL_TRASH_NOTE: &str = "manual";
-pub const MANUAL_ARCHIVE_NOTE: &str = "archive:manual";
+pub const MANUAL_ARCHIVE_NOTE: &str = MANUAL_ARCHIVE_PREFIX;
 pub const PHOTO_ACTION_BATCH_SIZE: usize = 50;
 
 /// Supported remote + database lifecycle mutations for selected library photos.
@@ -120,10 +121,24 @@ impl PhotoActionSummary {
 fn normalize_action_note(action: PhotoActionKind, raw_note: Option<&str>) -> Option<String> {
     let custom = raw_note.map(str::trim).filter(|s| !s.is_empty());
     match action {
-        PhotoActionKind::Trash => Some(custom.unwrap_or(MANUAL_TRASH_NOTE).to_owned()),
+        PhotoActionKind::Trash => Some(match custom {
+            Some(note)
+                if note.starts_with("search:")
+                    || note.starts_with("collection:")
+                    || note.starts_with(TRASH_SOURCES_PREFIX)
+                    || note == "archive" =>
+            {
+                format!("manual:{note}")
+            }
+            Some(note) => note.to_owned(),
+            None => MANUAL_TRASH_NOTE.to_owned(),
+        }),
         PhotoActionKind::Archive => Some(match custom {
-            Some(n) if n.starts_with("archive:") => n.to_owned(),
-            Some(n) => format!("archive:{n}"),
+            Some(n) if n.starts_with(MANUAL_ARCHIVE_PREFIX) => n.to_owned(),
+            Some(n) => {
+                let label = n.strip_prefix("archive:").unwrap_or(n);
+                format!("{MANUAL_ARCHIVE_PREFIX}{label}")
+            }
             None => MANUAL_ARCHIVE_NOTE.to_owned(),
         }),
         PhotoActionKind::Unarchive | PhotoActionKind::Restore => None,

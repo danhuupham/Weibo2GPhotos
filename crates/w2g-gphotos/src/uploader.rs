@@ -16,8 +16,8 @@ use w2g_core::shutdown::StopEvent;
 use crate::collections::AlbumSortOrder;
 use crate::dedup::{calculate_sha1_hash, sha1_bytes_to_dedup_key};
 use crate::error::{
-    RpcError, compact_error, google_http_status, is_fatal_google_error, normalize_auth_error,
-    redact_error_urls,
+    RpcError, compact_error, google_http_status, is_auth_failure, is_fatal_google_error,
+    normalize_auth_error, redact_error_urls,
 };
 use crate::pagination::retry_google_rpc_with;
 use crate::rpc::client::{
@@ -599,14 +599,11 @@ fn attach_to_slot_retried(
     gp_client: &Client,
     slot: &TargetSlot<'_>,
     media_keys: &[String],
-    target_id: &str,
+    album_id: &str,
     stop_event: Option<&StopEvent>,
-) -> Result<String, RpcError> {
+) -> Result<(), RpcError> {
     let album_name = slot.remote_title();
-    let mut current_id = target_id.to_owned();
-    let adopted = AtomicBool::new(false);
     let label = format!("Attaching items to album '{album_name}'");
-    let retry_adopted = AtomicBool::new(false);
 
     retry_google_rpc_with(
         RETRY_MUTATION,
@@ -614,63 +611,45 @@ fn attach_to_slot_retried(
         stop_event,
         true,
         || {
-            retry_adopted.store(false, Ordering::SeqCst);
             log_debug(
                 "uploader",
                 Some("album_attach"),
                 &[
                     ("album", LogFieldValue::from(album_name)),
-                    ("album_id", LogFieldValue::from(current_id.as_str())),
+                    ("album_id", LogFieldValue::from(album_id)),
                     ("items", LogFieldValue::from(media_keys.len())),
                 ],
                 &format!(
-                    "Adding {} items to existing album '{album_name}' ({current_id})...",
+                    "Adding {} items to existing album '{album_name}' ({album_id})...",
                     media_keys.len()
                 ),
             );
-            match gp_client.add_to_existing_album(media_keys, &current_id) {
-                Ok(_) => Ok(()),
-                Err(err) => {
-                    let err = normalize_auth_error(err);
-                    if matches!(err, RpcError::GoogleAuthExpired { .. }) {
-                        return Err(err);
-                    }
-                    let status = google_http_status(&err);
-                    if !status.is_some_and(|s| DEAD_ALBUM_STATUSES.contains(&s))
-                        || adopted.load(Ordering::SeqCst)
-                    {
-                        return Err(err);
-                    }
-                    let recovered = gp_client.find_album_id(album_name, true)?;
-                    adopted.store(true, Ordering::SeqCst);
-                    let Some(new_id) = recovered else {
-                        return Err(err);
-                    };
-                    log_warn(
-                        "uploader",
-                        Some("album_id_adopted"),
-                        &[
-                            ("album", LogFieldValue::from(album_name)),
-                            ("old_id", LogFieldValue::from(current_id.as_str())),
-                            ("new_id", LogFieldValue::from(new_id.as_str())),
-                        ],
-                        &format!(
-                            "Album '{album_name}' (id {current_id}) refused the attach with HTTP {}; adopting the album found by title ({new_id}) — the saved id is deleted or replaced.",
-                            status.unwrap_or(0)
-                        ),
-                    );
-                    slot.save_album_id(&new_id)?;
-                    current_id = new_id;
-                    retry_adopted.store(true, Ordering::SeqCst);
-                    Err(err)
+            if let Err(error) = gp_client.add_to_existing_album(media_keys, album_id) {
+                let err = normalize_auth_error(error);
+                if is_auth_failure(&err) {
+                    return Err(err);
                 }
+                let status = google_http_status(&err);
+                // 404 can mean a pending photo is gone rather than the album. Only
+                // permit photo-level recovery if the exact destination remains readable.
+                if status == Some(404) {
+                    match gp_client.verify_album_destination(album_id) {
+                        Ok(()) => return Err(err),
+                        Err(check) if is_auth_failure(&check) => return Err(check),
+                        Err(_) => {}
+                    }
+                } else if !status.is_some_and(|status| DEAD_ALBUM_STATUSES.contains(&status)) {
+                    return Err(err);
+                }
+                return Err(RpcError::AlbumBindingBlocked(format!(
+                    "Google Photos refused the saved destination for {album_name:?} ({album_id}). Its binding was not changed. Check access or use album bind to choose a replacement."
+                )));
             }
+            Ok(())
         },
-        |err| !retry_adopted.load(Ordering::SeqCst) && is_fatal_google_error(err),
+        |err| is_fatal_google_error(err) || google_http_status(err) == Some(404),
         |delay, stop| sleep_for_client(gp_client, delay, stop),
-    )?;
-
-    Ok(current_id)
+    )
 }
 
 fn create_or_adopt_album(
@@ -894,12 +873,19 @@ fn attach_to_slot(
     media_keys: &[String],
     stop_event: Option<&StopEvent>,
 ) -> Result<(), RpcError> {
+    let (local_album, shard_start) = match slot {
+        TargetSlot::Primary { album_name, .. } => (*album_name, None),
+        TargetSlot::Shard {
+            logical_album,
+            start_year,
+            ..
+        } => (*logical_album, Some(*start_year)),
+    };
+    gp_client.check_album_binding(local_album, shard_start, stored_album_id)?;
     if let Some(stored_id) = stored_album_id.filter(|s| !s.is_empty()) {
         let exact_before = guard_and_bump_collection(slot, stored_id, media_keys.len())?;
-        let final_id = attach_to_slot_retried(gp_client, slot, media_keys, stored_id, stop_event)?;
-        if final_id == stored_id
-            && let Some(before) = exact_before
-        {
+        attach_to_slot_retried(gp_client, slot, media_keys, stored_id, stop_event)?;
+        if let Some(before) = exact_before {
             // The bump was the only uncertainty: confirm the exact count clean.
             confirm_physical_count(slot, stored_id, before, media_keys.len());
         }
@@ -907,11 +893,11 @@ fn attach_to_slot(
     }
 
     let remote_name = slot.remote_title();
-    let (mut album_id, append_needed) =
+    let (album_id, append_needed) =
         create_or_adopt_album(gp_client, remote_name, media_keys, stop_event)?;
     if append_needed {
         let exact_before = guard_and_bump_collection(slot, &album_id, media_keys.len())?;
-        album_id = attach_to_slot_retried(gp_client, slot, media_keys, &album_id, stop_event)?;
+        attach_to_slot_retried(gp_client, slot, media_keys, &album_id, stop_event)?;
         if let Some(before) = exact_before {
             confirm_physical_count(slot, &album_id, before, media_keys.len());
         }

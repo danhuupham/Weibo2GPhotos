@@ -35,7 +35,7 @@ Use `config.toml` for global preferences and `state.sqlite3` for album membershi
 
 #### TOML sections
 
-Find each section's keys and defaults in [`config.example.toml`](../../config.example.toml).
+Find each section's keys and recommended setup in [`config.example.toml`](../../config.example.toml).
 
 | Section | Purpose |
 | :--- | :--- |
@@ -44,7 +44,8 @@ Find each section's keys and defaults in [`config.example.toml`](../../config.ex
 | `[screening]` | Choose `all_photos` or `portrait` mode and tune the portrait filters |
 | `[phash]` | Perceptual deduplication distances and UID overrides |
 | `[favorites]` | Aesthetic scoring and favorite threshold |
-| `[safety]` | Remote duplicate lookup switch |
+| `[metadata]` | Preserve camera time or opt in to automatic remote captions/favorites and post-time normalization |
+| `[safety]` | Remote duplicate lookup and explicit displaced-copy Trash consent |
 | `[desktop]` | Tray close behavior, independent built-in schedules, and Live Feed Watch polling |
 | `[search_trash]` | Utility collections, search keywords, and pass-wide or per-keyword album scopes |
 
@@ -68,16 +69,14 @@ remain saved and take effect again when the mode returns to `portrait`.
 - `load_settings_with_albums` resolves `Settings.albums` and `Settings.album_configs` from configured `state.sqlite3` entries (`AlbumsStore::list_configured_albums`) plus CLI `--album` and `--uids` selections (the no-database path passes `&[]`).
 - `Settings::settings_for_album(album)` overlays declared overrides onto run-wide settings (`Cow<Settings>`), borrowing unchanged settings when an album has no overrides.
 - `--album` and `--uids` select targets at runtime without mutating `state.sqlite3` profiles; `--uids` targets `--album` (default `Weibo Photos`) and inherits overrides only when that name matches a configured album.
-- `weibo2gphotos album list [--filter <TEXT>] [--limit <N>] [--json | --toon]` shows albums whose name, Han name, or UID contains `TEXT` (case-insensitive); `--limit` bounds output while both structured formats report the full matched `total` alongside the shown `count`.
+- `weibo2gphotos album list [--filter <TEXT>] [--limit <N>] [--json | --toon]` shows albums whose name, Han name, or UID contains `TEXT`, ignoring case and Vietnamese accents. `--limit` bounds output while both structured formats report the full matched `total` alongside the shown `count`.
 - `weibo2gphotos album set --name <NAME> [--han <HAN>] --uids <UIDS> [--rename-from <OLD>] [--json | --toon]` and `weibo2gphotos album remove --name <NAME> [--json | --toon]` provide atomic CRUD on `state.sqlite3` alongside Desktop Studio (`Albums` -> `Edit Album`).
 - `album set --rename-from <OLD>` performs an O(1) rename in `state.sqlite3` by updating one `albums` row. `sync_search_trash_album_rename` updates album references in `config.toml`.
-- Removing an album in Studio or with `album remove` calls [`sync_search_trash_album_remove`](../../crates/w2g-core/src/config.rs). It removes the name from pass-wide and per-keyword include and exclude lists.
+- Removing an album in Studio or with `album remove` calls [`sync_search_trash_album_remove`](../../crates/w2g-core/src/config.rs). It removes the name from include lists and preserves exclusions because the removed album can still have tracked uploads.
 
-> [!WARNING]
-> Removing the last name from `include_albums` lifts the pass-wide restriction.
-> Removing the last name from a `keyword_includes` entry drops that rule, so the
-> keyword uses the remaining pass-wide and exclusion rules. Review the new scope
-> with `search-and-trash --dry-run` before resuming cleanup.
+Removing the last name from an include list leaves an explicit empty list, so
+scheduled cleanup never expands to other albums. To broaden the scope,
+edit it intentionally and preview with `search-and-trash --dry-run` first.
 
 ### Album identity
 
@@ -159,27 +158,34 @@ the descriptor in `field 4`.
 - Album scoping resolves membership in `state.sqlite3` via the users→photos join (`dedup_keys_for_albums`) because `PhotosSearchItems` cannot combine `collection_predicate` (`16`) with text or entity predicates ([Search query schema](../reference/gphotos-rpc.md#search-query-schema-and-server-behavior)).
 - `maintenance::search_trash::search_and_trash_pass` filters collected keys against `uploaded_notes_for_dedup_keys` (`PhotosStore::uploaded_notes_for_dedup_keys` / `ReadOnlyDb::uploaded_notes_for_dedup_keys`) and trashes them in batches of `TRASH_BATCH_SIZE` via `Client::move_remote_media_to_trash`.
 - `--dry-run` skips `move_remote_media_to_trash` and `state.sqlite3` updates, counting matched uploaded photos after search collection completes.
-- Live `search-and-trash` takes `.gphotos_maint.lock` under `app_home` to serialize Google Photos maintenance across CLI and Studio. It skips the DB run lock and can run alongside `sync`.
-- [Scheduled Search & Trash](operations.md#scheduled-jobs) follows the filtered search with an Archive cleanup that ignores all search filters, including album exclusions.
+- For a scoped Search & Trash or Search & Archive, every tracked owner of the library item must satisfy the same search source's album filters. Copies shared with an out-of-scope album, including aliases known only by media key, are skipped.
+- Live `search-and-trash` and `search-and-archive` take the DB run lock before `.gphotos_maint.lock` in the CLI and Studio. Sync and Watch using that DB cannot change ownership between target selection and the remote write. Preview takes neither lock.
+- [Scheduled cleanup](operations.md#scheduled-jobs) defaults to `search_and_trash` only. Its Search step needs a nonempty album scope for each source, or explicit `allow_all_albums = true` when the pass-wide list is omitted. For a restricted scope, library items with any tracked owner outside that scope are skipped, including shared media-key aliases.
+- To automate Archive, set `scheduled_cleanup` to `archive_to_trash` or `both` and separately set `scheduled_archive_allow_all_albums = true`. Archive targets tracked uploads currently in Google Photos Archive across all albums, independently of Search album filters. Without this separate consent, configuration validation fails and no scheduled Archive request runs.
+
+If an older configuration used `include_albums = []` for scheduled search
+across all albums, that list now matches nothing. Leave it empty to keep
+cleanup disabled, or replace it with named albums. To intentionally recover
+the old all-album Search scope, remove that key and set `allow_all_albums = true`.
 
 ### Archive staging and manual archive cleanup
 
 - **`search_and_archive_pass` (`weibo2gphotos search-and-archive`)** reuses the `[search_trash]` walk, album scopes, CLI `--album` / `--exclude-album` flags, and `.search_rpc_budget.json`. It archives matched `uploaded` items in `ARCHIVE_BATCH_SIZE` batches via `PhotosSetArchiveState`.
-- Archived rows record `archive:<keyword>` or `archive:collection:<label>` in `photos.last_error` while keeping `status = 'uploaded'`. `uploaded_notes_for_dedup_keys` skips rows already carrying an `archive:*` note so manually unarchived false positives are not re-archived.
-- **`archive_to_trash_pass` (`weibo2gphotos archive-to-trash`)** lists every item currently in Google Photos Archive via `PhotosGetUserItems` (`sourceCode = 2`), intersects with `uploaded` rows in `state.sqlite3`, trashes them in batches of `TRASH_BATCH_SIZE`, and transitions matching rows to `trashed` (`search:<keyword>`, `collection:<label>`, or `"archive"` for photos manually archived in Google Photos).
-- `restore-trash --keyword archive` falls back to rows marked `"archive"` when no `search:archive` rows exist.
+- Archived rows retain exact keyword and collection provenance in `photos.last_error` while keeping `status = 'uploaded'`. Search & Archive skips rows already carrying a local archive note, so manually unarchived false positives are not re-archived.
+- **`archive_to_trash_pass` (`weibo2gphotos archive-to-trash`)** lists every item currently in Google Photos Archive via `PhotosGetUserItems` (`sourceCode = 2`), intersects with `uploaded` rows in `state.sqlite3`, trashes them in batches of `TRASH_BATCH_SIZE`, and transitions matching rows to `trashed`. It carries forward known source labels or records `archive` for manually archived items.
+- `restore-trash --keyword archive` falls back to rows marked `"archive"` when no keyword or collection actually named `archive` is recorded.
 
 ### Recording trashed rows
 
 - Remote trash runs before the `state.sqlite3` update so a remote failure leaves the row `uploaded`.
-- `photos::mark_trashed_by_dedup_keys` marks matching `uploaded` rows `trashed`, recording `search:<keyword>`, `collection:<label>`, or `archive` in `last_error` and preserving `uploaded_at`.
+- `photos::mark_trashed_by_dedup_keys` marks matching `uploaded` rows `trashed`, recording the source in `last_error` and preserving `uploaded_at`. A structured source list is stored without truncation when a single note cannot represent exact labels.
 
 ### Recovery
 
 - `maintenance::search_trash::restore_trash_sources_pass` (and single-source `restore_trash_pass`) reverses one or more keywords or utility collection labels (repeatable `--keyword`) while leaving unrelated matches trashed.
-- `photos::trashed_dedup_keys_with_note` selects `trashed` rows whose `last_error` matches `collection:<label>` or `search:<keyword>` (or `"archive"` for manual archive).
+- Pass a label as written, or prefix it with `search:` or `collection:` to limit the source type. A photo matched by several sources can be restored by any one of them. Older comma-joined notes and legacy Archive notes with prefixes shared by keywords, collections, or manual actions can be ambiguous. Old manually entered notes that imitate a reserved source label cannot be distinguished from source records. If an older note is ambiguous, preview and use `photo restore --target UID:PID` instead of guessing a source.
 - `w2g_gphotos::trash::list_trash_dedup_keys` enumerates the Google Photos bin once via `PhotosGetUserTrash` up to `MAX_TRASH_PAGES`, and `w2g_gphotos::trash::restore_trash_batch` restores eligible items in `RESTORE_BATCH_SIZE` batches via `PhotosDeleteItems` action `3`.
-- `restore_trash_sources_pass` resets restored rows to `uploaded` via `photos::restore_trashed_by_dedup_keys`, clearing `last_error` and preserving `uploaded_at`.
+- `restore_trash_sources_pass` resets all trashed local rows sharing the exact key from a successful restore batch to `uploaded`, clearing `last_error` and preserving `uploaded_at`. A remote failure leaves those rows unchanged.
 - `weibo2gphotos restore-trash --dry-run` reads `state.sqlite3` only without `GP_AUTH_DATA`. Live runs take the paired DB-then-maint locks, authenticate with `GP_AUTH_DATA`, and update `state.sqlite3`.
 
 **Tuning.** Search RPC budget and retry defaults live in [Where limits and pacing are set](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set) and [Pacing and session verification](./operations.md#pacing-and-session-verification).
@@ -188,9 +194,12 @@ the descriptor in `field 4`.
 | :--- | :--- | :--- |
 | `search_trash.collections` | `[]` | Utility collection names (e.g. `"Identity"`, `"Screenshots & recordings"`) or `/documents/` URLs to search for matching uploads. |
 | `search_trash.keywords` | `[]` | Free-text Google Photos searches whose matches get trashed (`"phrase"` for exact phrase; unquoted `-term` rejected). |
-| `search_trash.include_albums` | `[]` | Restricts keywords and collections to these albums. An empty list allows all tracked uploads, including those from albums removed from sync, subject to other filters. |
+| `search_trash.include_albums` | Omitted | An explicit empty list matches nothing. Omission allows manual search across tracked uploads, subject to other filters. Scheduled searches also need explicit scope. |
+| `search_trash.allow_all_albums` | `false` | Opts into scheduled Search without an include list. Cannot be combined with `include_albums`; per-keyword includes and exclusions still apply. |
+| `search_trash.scheduled_cleanup` | `search_and_trash` | Selects Search only, `archive_to_trash`, or `both` on the existing cleanup clock. |
+| `search_trash.scheduled_archive_allow_all_albums` | `false` | Explicitly authorizes the scheduled Archive step across tracked albums. Has no effect unless Archive is selected. |
 | `search_trash.exclude_albums` | `[]` | Pass-wide album blocklist whose uploaded photos are skipped across all keywords and collections. |
-| `search_trash.keyword_includes` | `{}` | Maps a keyword to album names eligible for that keyword (intersected with `include_albums`). |
+| `search_trash.keyword_includes` | `{}` | Maps a keyword to album names eligible for that keyword (intersected with `include_albums`). An explicit empty entry disables its search. |
 | `search_trash.keyword_excludes` | `{}` | Maps a keyword to album names skipped for that keyword (unioned with `exclude_albums`). |
 | `search::DEFAULT_MAX_PAGES` | `1` | Initial pages per result class for an unscoped keyword, before [extra pages](#page-limits). |
 | `SCOPED_KEYWORD_MAX_PAGES` | `5` | Initial pages per result class for an album-scoped keyword, before [extra pages](#page-limits). |
@@ -204,7 +213,7 @@ the descriptor in `field 4`.
 
 - Without album filters, the pass runs library-wide across all uploaded Weibo items, while album include and exclude filters scope mutations via local `state.sqlite3` membership.
 - Restoring an item from the bin places it back in its Google Photos album without re-uploading.
-- `weibo2gphotos restore-trash` flips verified single-keyword rows back to `uploaded` so pHash deduplication and cover candidates see them again.
+- `weibo2gphotos restore-trash` flips verified matching rows back to `uploaded` so pHash deduplication and cover candidates see them again.
 - All search, trash, and bin-restore operations share the single `GP_AUTH_DATA` credential with uploads.
 
 **Where it lives.**

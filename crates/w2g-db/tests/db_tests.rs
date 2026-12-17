@@ -2881,7 +2881,7 @@ fn pending_head_sees_new_work_and_drain_on_a_sibling_uid() {
         .unwrap();
     let peek = || {
         db.discovery
-            .peek_album_pending_head_filtered(album, &[], None)
+            .peek_album_pending_head_filtered(album, &[], None, None)
             .unwrap()
     };
     assert!(peek().is_none());
@@ -2894,6 +2894,21 @@ fn pending_head_sees_new_work_and_drain_on_a_sibling_uid() {
             &[PostRecord::new("post")],
         )
         .unwrap();
+    let allowed = ["u1".to_owned()];
+    for scope in [allowed.as_slice(), &[]] {
+        assert!(
+            db.discovery
+                .peek_album_pending_head_filtered(album, &[], None, Some(scope))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            db.discovery
+                .collect_album_pending_chunk_filtered(album, 10, &[], None, Some(scope))
+                .unwrap(),
+            []
+        );
+    }
     let head = peek().unwrap();
     assert_eq!(head.uid, "u2");
     assert_eq!(head.post_id, "post");
@@ -2902,7 +2917,7 @@ fn pending_head_sees_new_work_and_drain_on_a_sibling_uid() {
     let in_flight = HashSet::from([(head.uid, head.post_id)]);
     assert!(
         db.discovery
-            .peek_album_pending_head_filtered(album, &[&in_flight], None)
+            .peek_album_pending_head_filtered(album, &[&in_flight], None, None)
             .unwrap()
             .is_none()
     );
@@ -2973,13 +2988,13 @@ fn filtered_pending_queue_uses_the_same_attempt_ranges_for_ranking_and_selection
 
     let head = |filter: Option<&w2g_db::PendingAttemptsByUid>| {
         db.discovery
-            .peek_album_pending_head_filtered(album_num, &[], filter)
+            .peek_album_pending_head_filtered(album_num, &[], filter, None)
             .unwrap()
             .unwrap()
     };
     let pids = |filter: &w2g_db::PendingAttemptsByUid| {
         db.discovery
-            .collect_album_pending_chunk_filtered(album_num, 10, &[], Some(filter))
+            .collect_album_pending_chunk_filtered(album_num, 10, &[], Some(filter), None)
             .unwrap()
             .into_iter()
             .flat_map(|(_, photos)| photos.into_iter().map(|p| p.pid))

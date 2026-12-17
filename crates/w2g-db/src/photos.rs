@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use rusqlite::{Connection, params};
 use serde::Serialize;
+use w2g_core::cleanup_notes::{is_archive_note, is_structured_cleanup_note};
 use w2g_core::models::{CaptionStatus, NormalizedFaceBox, PhotoStatus};
 
 use crate::album_covers::PRIMARY_START_YEAR;
@@ -96,6 +97,14 @@ pub struct PhotoFaceBox {
     pub uid: String,
     pub pid: String,
     pub bounds: NormalizedFaceBox,
+}
+
+fn stored_cleanup_note(note: &str) -> String {
+    if is_structured_cleanup_note(note) {
+        note.to_owned()
+    } else {
+        truncate_error(note)
+    }
 }
 
 impl PhotosStore {
@@ -524,7 +533,7 @@ impl PhotosStore {
                         return false;
                     };
                     ph.status = PhotoStatus::Trashed;
-                    ph.last_error = Some(truncate_error(raw_note));
+                    ph.last_error = Some(stored_cleanup_note(raw_note));
                     true
                 },
             )?;
@@ -568,7 +577,7 @@ impl PhotosStore {
                     && ph.media_key.as_deref().is_some_and(|k| !k.is_empty())
                 {
                     ph.status = PhotoStatus::Trashed;
-                    ph.last_error = Some(truncate_error(raw_note));
+                    ph.last_error = Some(stored_cleanup_note(raw_note));
                     ph.updated_at.clone_from(&now.to_owned());
                     let post_id = ph.post_id.clone();
                     put_photo(conn, &uid, &pid, &ph)?;
@@ -594,14 +603,28 @@ impl PhotosStore {
             let Some(raw_note) = notes_by_dedup_key.get(dk) else {
                 return false;
             };
-            ph.last_error = Some(truncate_error(raw_note));
+            ph.last_error = Some(stored_cleanup_note(raw_note));
             true
+        })
+    }
+
+    /// Read distinct non-empty library keys and their notes for trashed rows.
+    pub fn trashed_key_notes(&self) -> Result<Vec<(String, String)>, DbError> {
+        self.handle.with_read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT dedup_key, last_error FROM photos WHERE status = 'trashed' \
+                 AND dedup_key IS NOT NULL AND dedup_key <> '' AND last_error IS NOT NULL",
+            )?;
+            let notes = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(notes)
         })
     }
 
     /// Return distinct non-empty dedup keys of trashed rows matching `note` exactly.
     pub fn trashed_dedup_keys_with_note(&self, note: &str) -> Result<Vec<String>, DbError> {
-        let expected = truncate_error(note);
+        let expected = stored_cleanup_note(note);
         self.handle.with_read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT DISTINCT dedup_key FROM photos WHERE status = 'trashed' \
@@ -621,7 +644,7 @@ impl PhotosStore {
         dedup_keys: &[impl AsRef<str>],
         expected_note: &str,
     ) -> Result<usize, DbError> {
-        let expected = truncate_error(expected_note);
+        let expected = stored_cleanup_note(expected_note);
         self.mutate_by_dedup_keys(dedup_keys, PhotoStatus::Trashed, false, |_, ph| {
             if ph.last_error.as_deref() == Some(expected.as_str()) {
                 ph.status = PhotoStatus::Uploaded;
@@ -639,11 +662,7 @@ impl PhotosStore {
         dedup_keys: &[impl AsRef<str>],
     ) -> Result<usize, DbError> {
         self.mutate_by_dedup_keys(dedup_keys, PhotoStatus::Uploaded, false, |_, ph| {
-            if ph
-                .last_error
-                .as_deref()
-                .is_some_and(|n| n.starts_with("archive:"))
-            {
+            if ph.last_error.as_deref().is_some_and(is_archive_note) {
                 ph.last_error = None;
                 true
             } else {
@@ -695,15 +714,37 @@ impl PhotosStore {
         keys: &HashSet<&str>,
         selected_albums_by_uid: &HashMap<&str, &str>,
     ) -> Result<HashSet<String>, DbError> {
-        if keys.is_empty() || selected_albums_by_uid.is_empty() {
+        self.filter_dedup_keys_by_owner(keys, |uid, album| {
+            selected_albums_by_uid
+                .get(uid)
+                .is_some_and(|name| Some(*name) == album)
+        })
+    }
+
+    /// Return keys with all tracked owners in one of the included albums and none excluded.
+    pub fn dedup_keys_owned_by_albums(
+        &self,
+        keys: &HashSet<&str>,
+        included: Option<&[String]>,
+        excluded: &[String],
+    ) -> Result<HashSet<String>, DbError> {
+        self.filter_dedup_keys_by_owner(keys, |_, album| {
+            album.is_some_and(|name| {
+                included.is_none_or(|names| names.iter().any(|n| n == name))
+                    && !excluded.iter().any(|n| n == name)
+            })
+        })
+    }
+
+    fn filter_dedup_keys_by_owner(
+        &self,
+        keys: &HashSet<&str>,
+        is_selected: impl Fn(&str, Option<&str>) -> bool,
+    ) -> Result<HashSet<String>, DbError> {
+        if keys.is_empty() {
             return Ok(HashSet::new());
         }
         self.handle.with_read(|conn| {
-            let is_selected = |uid: &str, album: Option<&str>| {
-                selected_albums_by_uid
-                    .get(uid)
-                    .is_some_and(|name| Some(*name) == album)
-            };
             let mut stmt = conn.prepare(
                 "SELECT DISTINCT p.uid, a.name, p.media_key FROM photos p \
                  LEFT JOIN users u ON u.uid = p.uid LEFT JOIN albums a ON a.album_num = u.album_num \
@@ -956,8 +997,8 @@ impl PhotosStore {
                 while let Some(row) = rows.next()? {
                     let note: Option<String> = row.get(0)?;
                     let entry = found.entry(dk.clone()).or_insert_with(|| note.clone());
-                    let prefer_new = note.as_deref().is_some_and(|n| n.starts_with("archive:"))
-                        && !entry.as_deref().is_some_and(|n| n.starts_with("archive:"));
+                    let prefer_new = note.as_deref().is_some_and(is_archive_note)
+                        && !entry.as_deref().is_some_and(is_archive_note);
                     if prefer_new {
                         *entry = note;
                     }

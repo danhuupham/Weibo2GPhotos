@@ -11,21 +11,149 @@ mod tests {
     use std::time::Duration;
 
     use tempfile::TempDir;
+    use w2g_core::models::PhotoStatus;
     use w2g_core::shutdown::GracefulShutdown;
     use w2g_db::DISPLACED_TRASH_PENDING_PREFIX;
-    use w2g_db::records::PostRecord;
+    use w2g_db::records::{PendingPhoto, PostRecord};
     use w2g_media::phash::compute_phash_from_bytes;
     use w2g_media::phash_index::AlbumHashIndex;
     use w2g_sync::commit::batch::{CommitBatchInput, commit_batch};
-    use w2g_sync::dedup::retire::{TrashTarget, trash_displaced_targets};
+    use w2g_sync::dedup::retire::{TrashTarget, retire_displaced_items, trash_displaced_targets};
     use w2g_sync::models::{DisplacedPhoto, SyncStats};
     use w2g_sync::post_batch::PostBatchWorker;
-    use w2g_sync::sync_run::{SyncDeps, run_sync_with_deps, sync_missing_metadata};
+    use w2g_sync::sync_run::{
+        SyncDeps, SyncRunOptions, run_sync_with_deps, run_sync_with_deps_options,
+        sync_missing_metadata,
+    };
 
     use crate::support::{
         MockFaceAnalyzer, MockMedia, MockMobileBackend, MockWeibo, make_committer,
         make_matched_result, make_patterned_jpeg, make_uploaded_record, temp_settings_and_db,
     };
+
+    #[test]
+    fn scoped_quality_replacement_keeps_an_unselected_siblings_uploaded_copy() {
+        for sibling_selected in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let album = "Scoped replacement";
+            let mut selected = vec!["100".to_owned()];
+            if sibling_selected {
+                selected.push("200".to_owned());
+            }
+            let (mut settings, db) =
+                temp_settings_and_db(dir.path(), vec![(album.to_owned(), selected)]);
+            settings.scoped = true;
+            settings.safety.trash_displaced_duplicates = true;
+            settings.metadata_mode = w2g_core::config_profiles::MetadataMode::Preserve;
+            db.albums
+                .upsert_album_preserving_metadata(
+                    None,
+                    album,
+                    None,
+                    vec!["100".to_owned(), "200".to_owned()],
+                )
+                .unwrap();
+            crate::support::bind_test_destinations(&settings, &db);
+
+            let pattern =
+                image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(320, 320, |x, y| {
+                    let bx = x / 64;
+                    let by = y / 64;
+                    let luma = (((bx * 3 + by * 5 + (bx ^ by)) % 5) * 55 + 20) as u8;
+                    image::Rgb([luma, luma.wrapping_add(30), 255 - luma])
+                }));
+            let big = crate::support::encode_resized_jpeg(&pattern, 320);
+            let small = crate::support::encode_resized_jpeg(&pattern, 160);
+            let small_hash = compute_phash_from_bytes(&small).unwrap();
+            let big_hash = compute_phash_from_bytes(&big).unwrap();
+            assert!(
+                w2g_media::phash_index::hamming_distance(small_hash, big_hash)
+                    <= settings.phash.cross_uid_threshold
+            );
+            let small_record = make_uploaded_record(
+                "scoped_old",
+                "scoped_old_post",
+                "scoped_old_media",
+                "scoped_old_dedup",
+                Some(small_hash),
+                Some(small.len() as i64),
+            );
+            db.photos
+                .record_batch_sync(
+                    "200",
+                    1,
+                    &["scoped_old_post"],
+                    &[small_record],
+                    Some(album),
+                    &[],
+                )
+                .unwrap();
+            let new_post = "scoped_new_post";
+            db.discovery
+                .add_pending(
+                    "100",
+                    &[new_post],
+                    &[PendingPhoto::new("scoped_new", new_post, None, 1, 1)],
+                    &[PostRecord::new(new_post)],
+                )
+                .unwrap();
+            let media = Arc::new(MockMedia::default());
+            media.previews.lock().unwrap().insert(
+                "https://wx1.sinaimg.cn/mw1024/scoped_new.jpg".to_owned(),
+                big.clone(),
+            );
+            media.originals.lock().unwrap().insert(
+                "https://wx1.sinaimg.cn/large/scoped_new.jpg".to_owned(),
+                Ok(Some(big)),
+            );
+            let backend = Arc::new(MockMobileBackend::default());
+            let stats = run_sync_with_deps_options(
+                &settings,
+                SyncDeps {
+                    db: Arc::clone(&db),
+                    weibo: Arc::new(MockWeibo::default()),
+                    gp_client: MockMobileBackend::client(Arc::clone(&backend)),
+                    media,
+                    face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
+                    shutdown: Arc::new(GracefulShutdown::new()),
+                    report_interval_secs: None,
+                    batch_progress: None,
+                    activity: None,
+                },
+                None,
+                true,
+                SyncRunOptions {
+                    skip_discovery: true,
+                    skip_startup_metadata: true,
+                    ..SyncRunOptions::default()
+                },
+            )
+            .unwrap();
+            let old = db.query_photo_detail("200", "scoped_old").unwrap().unwrap();
+            let trash = backend.trashed_keys.lock().unwrap();
+            assert_eq!(db.photos.pending_displaced_trash_targets().unwrap(), []);
+            if sibling_selected {
+                assert_eq!(stats.uploaded, 1);
+                assert_eq!(old.item.status, PhotoStatus::Duplicate.as_str());
+                assert_eq!(trash.as_slice(), &["scoped_old_dedup"]);
+            } else {
+                assert_eq!(stats.uploaded, 0);
+                assert_eq!(stats.duplicates, 1);
+                assert_eq!(old.item.status, PhotoStatus::Uploaded.as_str());
+                assert_eq!(old.media_key.as_deref(), Some("scoped_old_media"));
+                assert_eq!(old.dedup_key.as_deref(), Some("scoped_old_dedup"));
+                assert_eq!(*trash, Vec::<String>::new());
+                assert_eq!(
+                    *backend.committed_items.lock().unwrap(),
+                    Vec::<(String, Option<String>)>::new()
+                );
+                assert_eq!(
+                    *backend.added_to_album.lock().unwrap(),
+                    Vec::<(String, Vec<String>)>::new()
+                );
+            }
+        }
+    }
 
     #[test]
     fn commit_batch_handles_identical_media_key_reupload_and_post_batch_trash() {
@@ -523,10 +651,11 @@ mod tests {
     #[test]
     fn displaced_trash_failure_persists_pending_note_and_retries_on_startup() {
         let dir = TempDir::new().unwrap();
-        let (settings, db) = temp_settings_and_db(
+        let (mut settings, db) = temp_settings_and_db(
             dir.path(),
             vec![("Alb".to_owned(), vec!["100".to_owned(), "200".to_owned()])],
         );
+        settings.safety.trash_displaced_duplicates = true;
 
         let old_rec =
             make_uploaded_record("old_p", "old_post", "MK_OLD", "dk_old", Some(42), Some(500));
@@ -632,6 +761,62 @@ mod tests {
     }
 
     #[test]
+    fn displaced_photo_keeps_a_pending_record_without_remote_trash_consent() {
+        let dir = TempDir::new().unwrap();
+        let (settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        db.photos
+            .record_batch_sync(
+                "100",
+                1,
+                &["post"],
+                &[make_uploaded_record(
+                    "old", "post", "mk_old", "dk_old", None, None,
+                )],
+                Some("Alb"),
+                &[PostRecord::new("post")],
+            )
+            .unwrap();
+        let backend = Arc::new(MockMobileBackend::default());
+        let gp = MockMobileBackend::client(Arc::clone(&backend));
+        let worker = PostBatchWorker::start(Arc::clone(&gp), Arc::clone(&db), None);
+        retire_displaced_items(
+            &gp,
+            &db,
+            &[DisplacedPhoto {
+                uid: "100".to_owned(),
+                pid: "old".to_owned(),
+                dedup_key: "dk_old".to_owned(),
+                media_key: "mk_old".to_owned(),
+            }],
+            "Alb",
+            None,
+            Some(&worker),
+            None,
+            false,
+        )
+        .unwrap();
+        worker.close(Duration::from_secs(5));
+        assert_eq!(*backend.trashed_keys.lock().unwrap(), Vec::<String>::new());
+        assert_eq!(
+            db.query_photo_detail("100", "old")
+                .unwrap()
+                .unwrap()
+                .item
+                .status,
+            "duplicate"
+        );
+        assert!(
+            sync_missing_metadata(&settings, &db, &gp, None, 10, true)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            db.photos.pending_displaced_trash_targets().unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
     fn scoped_sync_leaves_outside_and_shared_startup_work_for_full_sync() {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(
@@ -639,6 +824,7 @@ mod tests {
             vec![("Selected album".to_owned(), vec!["100".to_owned()])],
         );
         settings.scoped = true;
+        settings.safety.trash_displaced_duplicates = true;
         settings.favorites.min_score = 65.0;
         let insert = |uid, album, pid, key| {
             let mut post = PostRecord::new(pid);
@@ -690,6 +876,7 @@ mod tests {
 
         let backend = Arc::new(MockMobileBackend::default());
         let run = |settings: &w2g_core::config::Settings| {
+            crate::support::bind_test_destinations(settings, &db);
             let stats = run_sync_with_deps(
                 settings,
                 SyncDeps {

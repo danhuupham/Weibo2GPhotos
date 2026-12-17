@@ -112,6 +112,7 @@ fn same_image_uses_each_albums_face_policy_on_preview_and_original() {
         settings.screening.solo_only,
         settings.screening.multi_face_confidence_threshold as f32,
     );
+    support::bind_test_destinations(&settings, &db);
     run_sync_with_deps_options(
         &settings,
         SyncDeps {
@@ -180,6 +181,7 @@ fn all_photos_accepts_unrated_images_and_retains_format_checks() {
         );
     }
     let face_filter = ClearFaceFilter::with_detector(TwoFaces, 0.8, 0.05, true, 0.85);
+    support::bind_test_destinations(&settings, &db);
     run_sync_with_deps_options(
         &settings,
         SyncDeps {

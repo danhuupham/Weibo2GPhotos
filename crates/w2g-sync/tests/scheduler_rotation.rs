@@ -285,6 +285,7 @@ mod tests {
             scoped_run: false,
             feed_discovery: FeedDiscoveryConfig::default(),
             force_upload: false,
+            trash_displaced_duplicates: false,
             dry_run: false,
             pipeline_depth: 1,
             run_id: None,
@@ -430,6 +431,7 @@ mod tests {
         let face_filter = Arc::new(MockFaceAnalyzer::default());
         let shutdown = Arc::new(GracefulShutdown::new());
 
+        crate::support::bind_test_destinations(&settings, &db);
         let stats = run_sync_with_deps(
             &settings,
             SyncDeps {
@@ -449,7 +451,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(stats.uploaded, 1);
-        assert_eq!(backend.created_albums.lock().unwrap().len(), 1);
+        assert!(backend.created_albums.lock().unwrap().is_empty());
+        assert_eq!(backend.added_to_album.lock().unwrap().len(), 1);
         assert_eq!(db.get_stats().unwrap().uploaded_photos, 1);
         assert!(
             db.discovery
@@ -509,6 +512,7 @@ mod tests {
         let face_filter = Arc::new(MockFaceAnalyzer::default());
         let shutdown = Arc::new(GracefulShutdown::new());
 
+        crate::support::bind_test_destinations(&settings, &db);
         let stats = run_sync_with_deps(
             &settings,
             SyncDeps {
@@ -601,6 +605,7 @@ mod tests {
         let backend = Arc::new(MockMobileBackend::default());
         let gp_client = MockMobileBackend::client(Arc::clone(&backend));
         let weibo_ops: Arc<dyn WeiboClientOps> = Arc::<MockWeibo>::clone(&weibo);
+        crate::support::bind_test_destinations(&settings, &db);
         let stats = run_sync_with_deps(
             &settings,
             SyncDeps {
@@ -687,6 +692,7 @@ mod tests {
             scoped_run: false,
             feed_discovery: FeedDiscoveryConfig::default(),
             force_upload: false,
+            trash_displaced_duplicates: false,
             dry_run: false,
             pipeline_depth: 1,
             run_id: None,
@@ -825,6 +831,7 @@ mod tests {
         let backend = Arc::new(MockMobileBackend::default());
         let gp_client = MockMobileBackend::client(backend);
         let weibo_ops: Arc<dyn WeiboClientOps> = Arc::<OrderedWeibo>::clone(&weibo);
+        crate::support::bind_test_destinations(&settings, &db);
         run_sync_with_deps(
             &settings,
             SyncDeps {
@@ -933,6 +940,7 @@ mod tests {
             scoped_run: false,
             feed_discovery: FeedDiscoveryConfig::default(),
             force_upload: false,
+            trash_displaced_duplicates: false,
             dry_run: false,
             pipeline_depth: 1,
             run_id: None,
@@ -1115,6 +1123,7 @@ mod tests {
             scoped_run,
             feed_discovery,
             force_upload: false,
+            trash_displaced_duplicates: false,
             dry_run: false,
             pipeline_depth: 1,
             run_id: None,
@@ -2137,6 +2146,7 @@ mod tests {
             scoped_run: false,
             feed_discovery: FeedDiscoveryConfig::default(),
             force_upload: true,
+            trash_displaced_duplicates: false,
             dry_run: false,
             pipeline_depth: 3,
             run_id: None,
@@ -2828,6 +2838,7 @@ mod tests {
             scoped_run: false,
             feed_discovery: FeedDiscoveryConfig::default(),
             force_upload: true,
+            trash_displaced_duplicates: false,
             dry_run: false,
             pipeline_depth: 3,
             run_id: None,
@@ -2926,6 +2937,7 @@ mod tests {
             scoped_run: false,
             feed_discovery: FeedDiscoveryConfig::default(),
             force_upload: true,
+            trash_displaced_duplicates: false,
             dry_run: false,
             pipeline_depth: 3,
             run_id: None,
@@ -3156,6 +3168,7 @@ mod tests {
             scoped_run: false,
             feed_discovery: FeedDiscoveryConfig::default(),
             force_upload: true,
+            trash_displaced_duplicates: false,
             dry_run: false,
             pipeline_depth: 3,
             run_id: None,

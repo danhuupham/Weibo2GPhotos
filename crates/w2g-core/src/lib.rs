@@ -9,6 +9,7 @@
 
 mod invariants;
 
+pub mod cleanup_notes;
 pub mod config;
 pub mod config_profiles;
 pub mod constants;

@@ -16,30 +16,6 @@ use super::exec::{FenceCheck, check_fence, check_stop, cleanup_incomplete_collec
 use super::{AlbumShardView, AlbumSplitPlan};
 use crate::maint::error::{MaintError, split_non_auth_rpc};
 
-/// Collection ids the DB currently references (primary + shards). A stale
-/// pre-swap journal must never delete a live collection, so every resume or
-/// cleanup decision excludes these.
-fn referenced_collection_ids(
-    db: &SyncDatabase,
-    album_name: &str,
-) -> Result<HashSet<String>, MaintError> {
-    let mut referenced = HashSet::new();
-    if let Some(id) = db
-        .albums
-        .get_album_id(album_name)?
-        .filter(|id| !id.trim().is_empty())
-    {
-        referenced.insert(id);
-    }
-    referenced.extend(
-        db.albums
-            .get_album_shards(album_name)?
-            .into_iter()
-            .map(|s| s.album_id),
-    );
-    Ok(referenced)
-}
-
 /// Verify fully-built shard shells journaled by an aborted attempt for reuse:
 /// reachable, not DB-referenced, range not already covered by a DB shard (or a
 /// previously kept entry), and clean tracked physical count equal to the
@@ -55,7 +31,6 @@ fn verify_resumed_shells(
     if journal.created_shard_shells.is_empty() {
         return Ok(Vec::new());
     }
-    let referenced = referenced_collection_ids(db, album_name)?;
     let existing_ranges: HashSet<(i32, i32)> = db
         .albums
         .get_album_shards(album_name)?
@@ -71,7 +46,10 @@ fn verify_resumed_shells(
     let mut seen_ranges: HashSet<(i32, i32)> = HashSet::new();
     for shell in &journal.created_shard_shells {
         let range = (shell.start_year, shell.end_year);
-        if referenced.contains(&shell.album_id)
+        if db
+            .albums
+            .conflicting_album_binding(&shell.album_id, None)?
+            .is_some()
             || existing_ranges.contains(&range)
             || !seen_ranges.insert(range)
         {
@@ -122,7 +100,6 @@ pub(super) fn prune_resumed_journal(
         .iter()
         .map(|shell| shell.album_id.clone())
         .collect();
-    let referenced = referenced_collection_ids(db, album_name)?;
     let mut delete_ids: Vec<String> = Vec::new();
     for album_id in journal
         .created_shells
@@ -130,7 +107,10 @@ pub(super) fn prune_resumed_journal(
         .chain(journal.created_shard_shells.iter().map(|s| &s.album_id))
     {
         if !kept_ids.contains(album_id)
-            && !referenced.contains(album_id)
+            && db
+                .albums
+                .conflicting_album_binding(album_id, None)?
+                .is_none()
             && !delete_ids.contains(album_id)
         {
             delete_ids.push(album_id.clone());

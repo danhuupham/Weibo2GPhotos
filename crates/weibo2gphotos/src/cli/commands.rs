@@ -7,6 +7,7 @@ use serde::Serialize;
 use w2g_core::config::{AlbumUidMap, load_config_doc};
 use w2g_core::config_profiles::{AlbumEntry, validate_config_doc};
 use w2g_core::datetime::format_album_shard_title;
+use w2g_core::text::vietnamese_fold;
 use w2g_db::{ReadOnlyDb, SyncDatabase};
 use w2g_gphotos::collections::reconcile_album_titles;
 use w2g_gphotos::rpc::client::GPhotosClient;
@@ -260,19 +261,16 @@ pub(crate) fn cmd_album_list(
     limit: Option<usize>,
     out: &mut dyn Write,
 ) -> Result<i32, AppError> {
-    let needle = filter.map(str::to_lowercase);
+    let needle = filter.map(vietnamese_fold);
     let albums = load_configured_albums_for_settings(db_path)?;
     let mut albums: Vec<AlbumEntry> = albums
         .into_iter()
         .filter(|album| {
-            needle.as_ref().is_none_or(|f| {
-                let f = f.as_str();
-                album.name.to_lowercase().contains(f)
-                    || album
-                        .han
-                        .as_deref()
-                        .is_some_and(|han| han.to_lowercase().contains(f))
-                    || album.uids.iter().any(|uid| uid.to_lowercase().contains(f))
+            needle.as_deref().is_none_or(|f| {
+                let matches = |value: &str| vietnamese_fold(value).contains(f);
+                matches(&album.name)
+                    || album.han.as_deref().is_some_and(matches)
+                    || album.uids.iter().any(|uid| matches(uid))
             })
         })
         .collect();

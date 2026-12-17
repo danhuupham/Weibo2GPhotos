@@ -243,13 +243,23 @@ pub fn prune_album_shells_with_client(
                 album_name,
                 kind,
                 recorded,
-            } => summary.stale.push(StaleAlbumShell {
-                album_name: album_name.to_owned(),
-                title: item.title,
-                album_id: item.album_id,
-                kind,
-                recorded,
-            }),
+            } => {
+                if db
+                    .reader()
+                    .conflicting_album_binding(&item.album_id, None)?
+                    .is_some()
+                {
+                    summary.kept.push(item.title);
+                } else {
+                    summary.stale.push(StaleAlbumShell {
+                        album_name: album_name.to_owned(),
+                        title: item.title,
+                        album_id: item.album_id,
+                        kind,
+                        recorded,
+                    });
+                }
+            }
         }
     }
 

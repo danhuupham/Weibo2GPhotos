@@ -979,6 +979,59 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_cleanup_holds_both_locks_until_worker_exits() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let mut maint = ProcessLock::for_resource(
+            resolve_gphotos_maint_lock_path(dir.path()),
+            GPHOTOS_MAINT_RESOURCE,
+        );
+        let db = ProcessLock::new(runner.config.lock_path_default());
+        let sync = runner.config.acquire_run_lock().unwrap();
+        assert_eq!(
+            runner.start_auto_trash().unwrap_err().kind,
+            BackendErrorKind::Conflict
+        );
+        assert!(!maint.probe());
+        drop(sync);
+
+        maint.acquire().unwrap();
+        assert_eq!(
+            runner.start_auto_trash().unwrap_err().kind,
+            BackendErrorKind::Conflict
+        );
+        assert!(!db.probe());
+        let maint_path = resolve_gphotos_maint_lock_path(dir.path());
+        drop(maint);
+        let maint = ProcessLock::for_resource(maint_path, GPHOTOS_MAINT_RESOURCE);
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        runner
+            .start_scheduled_cleanup(move |_, _, _| {
+                started_tx
+                    .send(())
+                    .map_err(|e| DesktopJobError::Message(e.to_string()))?;
+                finish_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .map_err(|e| DesktopJobError::Message(e.to_string()))?;
+                Ok("offline scheduled cleanup finished".to_owned())
+            })
+            .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(db.probe());
+        assert!(maint.probe());
+        assert!(runner.config.acquire_run_lock().is_err());
+        finish_tx.send(()).unwrap();
+        let workers = std::mem::take(&mut *w2g_core::lock_mutex(&runner.maint_workers));
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert!(!db.probe());
+        assert!(!maint.probe());
+    }
+
+    #[test]
     fn worker_failure_before_sync_reports_one_safe_event() {
         let dir = TempDir::new().unwrap();
         let runner = make_test_runner(dir.path());

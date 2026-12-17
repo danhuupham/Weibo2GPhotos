@@ -1,5 +1,6 @@
 //! Unified Clap CLI parser and process entrypoints.
 
+mod album_binding;
 pub(crate) mod album_shards;
 pub(crate) mod auth;
 pub(crate) mod commands;
@@ -87,7 +88,9 @@ pub enum Commands {
     /// Launch the Desktop Studio window and system tray app (Windows only).
     #[cfg_attr(windows, doc = " This is the default command on Windows.")]
     App(AppArgs),
-    /// Discover Weibo posts, screen faces, and upload originals to Google Photos.
+    /// Discover Weibo posts, screen photos, and upload to Google Photos.
+    ///
+    /// Moving displaced duplicates to Trash requires `safety.trash_displaced_duplicates`.
     Sync(SyncArgs),
     /// Request Desktop Studio to stop its active job. Stop foreground services via their terminal or service manager.
     Stop(StopArgs),
@@ -171,6 +174,7 @@ impl Commands {
                 AlbumSubcommand::List(args) => &args.output,
                 AlbumSubcommand::CoverCandidates(args) => &args.output,
                 AlbumSubcommand::Set(args) => &args.output,
+                AlbumSubcommand::Bind(args) => &args.output,
                 AlbumSubcommand::Remove(args) => &args.output,
                 AlbumSubcommand::Shards(args) => &args.output,
                 AlbumSubcommand::Split(args) => &args.output,
@@ -396,7 +400,7 @@ pub struct RestoreTrashArgs {
         long,
         required = true,
         action = clap::ArgAction::Append,
-        help = "Search keyword or collection label to restore (repeatable)"
+        help = "Exact search keyword or collection label to restore (repeatable; search: or collection: selects the source type)"
     )]
     pub keyword: Vec<String>,
     #[arg(long)]
@@ -419,6 +423,8 @@ pub enum AlbumSubcommand {
     CoverCandidates(headless::CoverCandidatesArgs),
     /// Add, update, or rename a configured album entry in `state.sqlite3`.
     Set(AlbumSetArgs),
+    /// Preview or explicitly bind a Google Photos destination by ID.
+    Bind(album_binding::AlbumBindArgs),
     /// Remove a configured album entry from `state.sqlite3`.
     Remove(AlbumRemoveArgs),
     /// Inspect uploaded photo counts, per-year distribution, and overflow shards.
@@ -436,7 +442,7 @@ pub struct AlbumListArgs {
     #[arg(
         long,
         value_name = "TEXT",
-        help = "Only show albums whose name, Han name, or UID contains this text (case-insensitive)"
+        help = "Match album titles, Han names, or UIDs, ignoring case and Vietnamese diacritics"
     )]
     pub filter: Option<String>,
     #[arg(
@@ -712,7 +718,7 @@ pub struct PhotoNoteActionArgs {
     pub targets: PhotoTargetArgs,
     #[arg(
         long,
-        help = "Optional audit note recorded in state.sqlite3 (default: manual / archive:manual)"
+        help = "Optional audit note recorded in state.sqlite3 (defaults to the manual action label)"
     )]
     pub note: Option<String>,
 }

@@ -76,9 +76,15 @@ pub struct RepairJournal {
     /// Dedup keys still to remove from the primary collection post-swap.
     #[serde(default)]
     pub pending_removals: Vec<String>,
+    /// Exact primary ID that owned the pending removals when the swap was committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_primary_id: Option<String>,
     /// Superseded shard shells still to delete post-swap.
     #[serde(default)]
     pub superseded_shells: Vec<String>,
+    /// True when superseded IDs were taken only from previously owned slots.
+    #[serde(default)]
+    pub superseded_shells_verified: bool,
     /// DB swap already committed; remaining work is cleanup only.
     #[serde(default)]
     pub swap_done: bool,

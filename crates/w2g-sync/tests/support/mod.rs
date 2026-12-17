@@ -293,6 +293,9 @@ pub(crate) struct MockRpcBackend {
     pub(crate) existing_by_hash: Mutex<HashMap<Vec<u8>, String>>,
     pub(crate) fixed_media_key: Mutex<Option<String>>,
     pub(crate) created_albums: Mutex<Vec<(String, String)>>,
+    pub(crate) inaccessible_album_ids: Mutex<HashSet<String>>,
+    pub(crate) checked_album_ids: Mutex<Vec<String>>,
+    pub(crate) stage_upload_calls: AtomicUsize,
     pub(crate) added_to_album: Mutex<Vec<(String, Vec<String>)>>,
     pub(crate) reordered_albums: Mutex<Vec<(String, bool)>>,
     pub(crate) trashed_keys: Mutex<Vec<String>>,
@@ -302,6 +305,7 @@ pub(crate) struct MockRpcBackend {
     pub(crate) trash_error: Mutex<Option<String>>,
     pub(crate) auth_expire_on_trash: AtomicBool,
     pub(crate) fail_album_attach: AtomicBool,
+    pub(crate) fail_album_attach_from_call: AtomicUsize,
     pub(crate) fail_album_attach_404: AtomicBool,
     pub(crate) fail_attach_404_keys: Mutex<HashSet<String>>,
     pub(crate) auth_expire_on_attach_from_call: AtomicUsize,
@@ -346,6 +350,7 @@ impl RpcBackend for MockRpcBackend {
         _sha_hash_b64: &str,
         _file_size: usize,
     ) -> Result<ScottyTicket, RpcError> {
+        self.stage_upload_calls.fetch_add(1, Ordering::SeqCst);
         let mut queue = self.upload_results.lock().expect("upload results mutex");
         if queue.is_empty() {
             Ok(ScottyTicket::default())
@@ -458,7 +463,10 @@ impl RpcBackend for MockRpcBackend {
                 retry_after: None,
             });
         }
-        if self.fail_album_attach.load(Ordering::SeqCst) {
+        let fail_from = self.fail_album_attach_from_call.load(Ordering::SeqCst);
+        if self.fail_album_attach.load(Ordering::SeqCst)
+            || (fail_from > 0 && attach_call >= fail_from)
+        {
             return Err(RpcError::HttpStatus {
                 status: 503,
                 url: "https://photosdata-pa.googleapis.com/add".to_owned(),
@@ -479,6 +487,31 @@ impl RpcBackend for MockRpcBackend {
 
     fn get_library_page_init(&self, _resume_token: &str) -> Result<LibraryPage, RpcError> {
         Ok(LibraryPage::default())
+    }
+
+    fn get_collection_page(
+        &self,
+        album_id: &str,
+        _page_token: &str,
+    ) -> Result<serde_json::Value, RpcError> {
+        self.checked_album_ids
+            .lock()
+            .unwrap()
+            .push(album_id.to_owned());
+        if self
+            .inaccessible_album_ids
+            .lock()
+            .unwrap()
+            .contains(album_id)
+        {
+            return Err(RpcError::HttpStatus {
+                status: 404,
+                url: String::new(),
+                body: String::new(),
+                retry_after: None,
+            });
+        }
+        Ok(serde_json::json!([null, []]))
     }
 
     fn set_item_caption(&self, dedup_key: &str, caption: &str) -> Result<(), RpcError> {
@@ -547,6 +580,19 @@ pub(crate) fn temp_settings_and_db(
     settings.screening.enable_aspect_ratio_filter = false;
     let db = Arc::new(SyncDatabase::open(&db_path).expect("open temp db"));
     (settings, db)
+}
+
+/// Set synthetic explicit bindings for tests of the live entry point.
+pub(crate) fn bind_test_destinations(settings: &Settings, db: &SyncDatabase) {
+    if !settings.dry_run {
+        for (name, _) in &settings.albums {
+            if db.albums.get_album_id(name).unwrap().is_none() {
+                db.albums
+                    .set_album_id(name, &format!("mock-destination-{name}"))
+                    .unwrap();
+            }
+        }
+    }
 }
 
 /// Build an uploaded [`PhotoRecord`] fixture for dedup/commit tests.
@@ -643,7 +689,9 @@ pub(crate) fn make_committer<'a>(
         hash_index,
         post_batch,
         stop_event: None,
+        trash_displaced_duplicates: true,
         split_threshold: w2g_core::constants::ALBUM_SPLIT_THRESHOLD,
+        curate_metadata: true,
     }
 }
 
@@ -669,11 +717,13 @@ pub(crate) fn screening_ctx<'a>(
         uid_rank: 0,
         album_num: None,
         album_name: "Album A",
+        scoped_run: false,
         album_uids: &[],
         db,
         media,
         face_filter: Some(face_filter),
         face_policy: FacePolicy::default(),
+        metadata_mode: w2g_core::config_profiles::MetadataMode::default(),
         aspect_ratio_filter,
         gif_filter,
         hash_index,

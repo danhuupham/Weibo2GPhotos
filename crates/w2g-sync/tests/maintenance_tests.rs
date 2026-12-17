@@ -25,7 +25,7 @@ mod tests {
     };
     use w2g_sync::maint::search_trash::{
         MANUAL_ARCHIVE_TRASH_NOTE, archive_to_trash_pass_with_sleep, auto_trash_pass_with_sleep,
-        format_archive_note, format_trash_note, has_search_targets, restore_trash_pass_with_sleep,
+        format_trash_note, has_search_targets, restore_trash_pass_with_sleep,
         search_and_archive_pass_with_sleep, search_and_trash_pass_with_sleep,
     };
     use w2g_sync::maint::set_covers::{
@@ -869,7 +869,6 @@ mod tests {
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<MockFeMaintenanceBackend>::clone(&backend);
         let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
 
-        assert_eq!(format_archive_note("poster"), "archive:poster");
         let arch_dry =
             search_and_archive_pass_with_sleep(&settings, &db_path, Some(&gp), true, None, false)
                 .unwrap();
@@ -877,7 +876,7 @@ mod tests {
         assert_eq!(arch_dry.archived, 0);
         assert!(backend.archived.lock().unwrap().is_empty());
 
-        // Live search-and-archive marks archive:poster without flipping status off uploaded.
+        // Live search-and-archive records provenance without flipping status off uploaded.
         let arch_live =
             search_and_archive_pass_with_sleep(&settings, &db_path, Some(&gp), false, None, false)
                 .unwrap();
@@ -889,7 +888,8 @@ mod tests {
         );
         let ro = w2g_db::ReadOnlyDb::open(&db_path).unwrap();
         let notes = ro.uploaded_notes_for_dedup_keys(&["dk1"]).unwrap();
-        assert_eq!(notes["dk1"].as_deref(), Some("archive:poster"));
+        let stored = r#"cleanup:archive:v1:["search:poster"]"#;
+        assert_eq!(notes["dk1"].as_deref(), Some(stored));
         drop(ro);
 
         // Second search-and-archive run skips dk1 even if user later unarchived it.
@@ -1092,14 +1092,18 @@ mod tests {
         drop(db);
 
         let backend = Arc::new(MockFeMaintenanceBackend {
-            bin_keys: Mutex::new(vec!["dk-old-col".to_owned(), "dk-new-col".to_owned()]),
+            bin_keys: Mutex::new(vec![
+                "dk-old-col".to_owned(),
+                "dk-new-col".to_owned(),
+                "dk-arch-col".to_owned(),
+            ]),
             archive_keys: Mutex::new(vec!["dk-arch-col".to_owned()]),
             ..MockFeMaintenanceBackend::default()
         });
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<MockFeMaintenanceBackend>::clone(&backend);
         let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
 
-        // archive-to-trash transitions archive:collection:<label> -> collection:<label>.
+        // A legacy Archive note could represent either a literal keyword or a Collection.
         let arch_trashed = archive_to_trash_pass_with_sleep(
             &settings.gp_auth_data,
             &db_path,
@@ -1110,13 +1114,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(arch_trashed.trashed, 1);
-        let ro = w2g_db::ReadOnlyDb::open(&db_path).unwrap();
         assert_eq!(
-            ro.trashed_dedup_keys_with_note("collection:Social")
-                .unwrap(),
-            vec!["dk-arch-col".to_owned()]
+            restore_test_source(&settings, &gp, "collection:Social", false).unwrap(),
+            0
         );
-        drop(ro);
+        assert_eq!(
+            restore_test_source(&settings, &gp, "archive", false).unwrap(),
+            0
+        );
 
         // Multi-source restore recovers both legacy `search:Identity` and `collection:Books & magazines`.
         let dry_count = restore_trash_sources_pass_with_sleep(
@@ -1151,97 +1156,167 @@ mod tests {
         let ro = w2g_db::ReadOnlyDb::open(&db_path).unwrap();
         assert!(ro.has_uploaded_dedup_key("dk-old-col").unwrap());
         assert!(ro.has_uploaded_dedup_key("dk-new-col").unwrap());
-        assert_eq!(
-            ro.trashed_dedup_keys_with_note("collection:Social")
-                .unwrap(),
-            vec!["dk-arch-col".to_owned()]
-        );
+        assert!(!ro.has_uploaded_dedup_key("dk-arch-col").unwrap());
     }
 
-    #[test]
-    fn multi_source_guard_preserves_joined_notes() {
-        use w2g_sync::maint::search_trash::{
-            format_archive_note, format_collection_archive_note,
-            restore_trash_sources_pass_with_sleep,
-        };
+    fn restore_test_source(
+        settings: &Settings,
+        gp: &GPhotosClient,
+        source: &str,
+        dry_run: bool,
+    ) -> Result<usize, w2g_sync::maint::MaintError> {
+        restore_trash_pass_with_sleep(
+            &settings.gp_auth_data,
+            &settings.db_path,
+            Some(gp),
+            source,
+            dry_run,
+            None,
+            false,
+        )
+    }
 
-        let dir = TempDir::new().unwrap();
-        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        let db_path = db.db_path.clone();
-
+    fn seed_restore_provenance_fixture(db: &SyncDatabase) {
+        let mut alias = make_uploaded_dedup_photo("same_key", "alias", "dk1");
+        alias.status = PhotoStatus::Trashed;
+        alias.last_error = Some("manual".to_owned());
         db.photos
             .record_batch_sync(
                 "u1",
                 1,
-                &["p1".to_owned(), "p2".to_owned()],
+                &["target", "alias", "legacy", "missing", "single"],
                 &[
-                    make_uploaded_dedup_photo("pid1", "p1", "dk-multi"),
-                    make_uploaded_dedup_photo("pid2", "p2", "dk1"),
+                    make_uploaded_dedup_photo("target", "target", "dk1"),
+                    alias,
+                    make_uploaded_dedup_photo("legacy", "legacy", "dk-legacy"),
+                    make_uploaded_dedup_photo("missing", "missing", "dk-missing"),
+                    make_uploaded_dedup_photo("single", "single", "dk-single"),
                 ],
                 Some("Alb"),
-                &[PostRecord::new("p1"), PostRecord::new("p2")],
+                &["target", "alias", "legacy", "missing", "single"].map(PostRecord::new),
             )
             .unwrap();
         db.photos
-            .mark_archived_notes_by_dedup_keys(&HashMap::from([(
-                "dk-multi".to_owned(),
-                format!(
-                    "{}, {}",
-                    format_archive_note("poster"),
-                    format_collection_archive_note("Screenshots & recordings")
+            .mark_trashed_by_dedup_keys(&HashMap::from([
+                (
+                    "dk-legacy".to_owned(),
+                    "search:poster, collection:Distraction".to_owned(),
                 ),
-            )]))
+                (
+                    "dk-missing".to_owned(),
+                    "collection:Screenshots & recordings".to_owned(),
+                ),
+                (
+                    "dk-single".to_owned(),
+                    "search:confident, older label".to_owned(),
+                ),
+            ]))
             .unwrap();
-        drop(db);
+    }
 
-        settings.search_trash.keywords = vec!["poster".to_owned()];
-        settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
+    fn check_combined_restore(archive_first: bool) {
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        seed_restore_provenance_fixture(&db);
+        let literal_keyword = format!("{}, collection:Distraction", "genuine label ".repeat(40));
+        let collection = "Screenshots & recordings";
+        settings.search_trash.keywords = vec![literal_keyword.clone()];
+        settings.search_trash.collections = vec![collection.to_owned()];
         let backend = Arc::new(MockFeMaintenanceBackend {
-            archive_keys: Mutex::new(vec!["dk-multi".to_owned()]),
-            bin_keys: Mutex::new(vec!["dk-multi".to_owned(), "dk1".to_owned()]),
+            bin_keys: Mutex::new(vec![
+                "dk1".to_owned(),
+                "dk-legacy".to_owned(),
+                "dk-single".to_owned(),
+            ]),
             proto_search_dk: Mutex::new(Some("dk1".to_owned())),
             ..MockFeMaintenanceBackend::default()
         });
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<MockFeMaintenanceBackend>::clone(&backend);
-        let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
+        let gp = GPhotosClient::with_backend("auth=mock", dyn_backend).with_retry_sleeps(false);
 
-        // search-and-trash matching both keyword and collection records joined notes so single-source restore skips it.
-        let trashed =
-            search_and_trash_pass_with_sleep(&settings, &db_path, Some(&gp), false, None, false)
-                .unwrap();
-        assert_eq!(trashed.trashed, 1);
-
-        // archive-to-trash converts joined archive notes to joined trash notes, blocking single-keyword restore.
-        let arch = archive_to_trash_pass_with_sleep(
-            &settings.gp_auth_data,
-            &db_path,
-            Some(&gp),
-            false,
-            None,
-            false,
-        )
-        .unwrap();
-        assert_eq!(arch.trashed, 1);
-        let ro = w2g_db::ReadOnlyDb::open(&db_path).unwrap();
-        assert_eq!(
-            ro.trashed_dedup_keys_with_note("search:poster, collection:Screenshots & recordings")
-                .unwrap(),
-            vec!["dk-multi".to_owned(), "dk1".to_owned()]
-        );
-        drop(ro);
-        assert_eq!(
-            restore_trash_sources_pass_with_sleep(
-                &settings.gp_auth_data,
-                &db_path,
+        let selected = if archive_first {
+            let sum = search_and_archive_pass_with_sleep(
+                &settings,
+                &db.db_path,
                 Some(&gp),
-                &["poster".to_owned()],
                 false,
                 None,
                 false,
             )
+            .unwrap();
+            assert_eq!(sum.archived, 1);
+            let sum = archive_to_trash_pass_with_sleep(
+                &settings.gp_auth_data,
+                &db.db_path,
+                Some(&gp),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(sum.trashed, 1);
+            format!("search:{literal_keyword}")
+        } else {
+            let sum = search_and_trash_pass_with_sleep(
+                &settings,
+                &db.db_path,
+                Some(&gp),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(sum.trashed, 1);
+            format!("collection:{collection}")
+        };
+
+        assert_eq!(
+            restore_test_source(&settings, &gp, "collection:Distraction", false).unwrap(),
+            0
+        );
+        assert_eq!(
+            restore_test_source(&settings, &gp, "search:poster", false).unwrap(),
+            0
+        );
+        assert_eq!(
+            restore_test_source(
+                &settings,
+                &gp,
+                "search:poster, collection:Distraction",
+                false
+            )
             .unwrap(),
             0
         );
+        assert!(backend.restored.lock().unwrap().is_empty());
+        assert!(restore_test_source(&settings, &gp, &selected, true).unwrap() >= 1);
+
+        *backend.fail_restore_on_call.lock().unwrap() = Some(1);
+        assert!(restore_test_source(&settings, &gp, &selected, false).is_err());
+        assert!(!db.read_view().has_uploaded_dedup_key("dk1").unwrap());
+        *backend.fail_restore_on_call.lock().unwrap() = None;
+        assert_eq!(
+            restore_test_source(&settings, &gp, &selected, false).unwrap(),
+            2
+        );
+        assert_eq!(*backend.restored.lock().unwrap(), vec!["dk1".to_owned()]);
+        assert!(db.read_view().has_uploaded_dedup_key("dk1").unwrap());
+        assert!(!db.read_view().has_uploaded_dedup_key("dk-legacy").unwrap());
+        assert!(!db.read_view().has_uploaded_dedup_key("dk-missing").unwrap());
+        assert_eq!(
+            restore_test_source(&settings, &gp, "confident, older label", false).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn search_trash_restores_shared_key_by_exact_collection_source() {
+        check_combined_restore(false);
+    }
+
+    #[test]
+    fn archive_sweep_preserves_exact_keyword_including_punctuation_and_long_labels() {
+        check_combined_restore(true);
     }
 
     #[test]
@@ -1365,6 +1440,7 @@ mod tests {
     struct MultiItemSearchBackend {
         search_calls: AtomicUsize,
         trashed: Mutex<Vec<String>>,
+        archived: Mutex<Vec<String>>,
     }
 
     impl RpcBackend for MultiItemSearchBackend {
@@ -1452,7 +1528,13 @@ mod tests {
         fn restore_remote_media_from_trash(&self, _: &[String]) -> Result<(), RpcError> {
             Ok(())
         }
-        fn set_archived(&self, _: &[String], _: bool) -> Result<(), RpcError> {
+        fn set_archived(&self, keys: &[String], archive: bool) -> Result<(), RpcError> {
+            if !archive {
+                return Err(RpcError::Other(
+                    "unexpected unarchive in search mock".to_owned(),
+                ));
+            }
+            self.archived.lock().unwrap().extend_from_slice(keys);
             Ok(())
         }
         fn get_user_archive_page(&self, _: Option<&str>, _: usize) -> Result<Value, RpcError> {
@@ -1492,7 +1574,7 @@ mod tests {
                     uid,
                     1,
                     &["p1".to_owned()],
-                    &[make_uploaded_dedup_photo("pid1", "p1", dk)],
+                    &[make_uploaded_dedup_photo(&format!("pid-{uid}"), "p1", dk)],
                     Some(alb),
                     &[PostRecord::new("p1")],
                 )
@@ -1503,13 +1585,14 @@ mod tests {
         let backend = Arc::new(MultiItemSearchBackend {
             search_calls: AtomicUsize::new(0),
             trashed: Mutex::new(Vec::new()),
+            archived: Mutex::new(Vec::new()),
         });
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<MultiItemSearchBackend>::clone(&backend);
         let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
 
         // 1. Disjoint `include_albums = ["AlbA"]` and `keyword_includes["couple"] = ["AlbC"]` makes 0 RPC calls.
         settings.search_trash.keywords = vec!["couple".to_owned()];
-        settings.search_trash.include_albums = vec!["AlbA".to_owned()];
+        settings.search_trash.include_albums = Some(vec!["AlbA".to_owned()]);
         settings
             .search_trash
             .keyword_includes
@@ -1525,7 +1608,7 @@ mod tests {
         settings.search_trash.keyword_includes.clear();
         settings.search_trash.keywords = vec!["poster".to_owned()];
         settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
-        settings.search_trash.include_albums = vec!["AlbA".to_owned(), "AlbB".to_owned()];
+        settings.search_trash.include_albums = Some(vec!["AlbA".to_owned(), "AlbB".to_owned()]);
         settings.search_trash.exclude_albums = vec!["AlbB".to_owned()];
         let sum =
             search_and_trash_pass_with_sleep(&settings, &db_path, Some(&gp), false, None, false)
@@ -1536,6 +1619,116 @@ mod tests {
         // `dk-b` (excluded) and `dk-c` (not in include_albums) are counted per source; `dk-foreign` is ignored.
         assert_eq!(sum.skipped_excluded, 4);
         assert_eq!(*backend.trashed.lock().unwrap(), vec!["dk-a".to_owned()]);
+    }
+
+    fn seed_shared_search_keys(db: &SyncDatabase) {
+        for (uid, pid, album, key, media_key) in [
+            ("u1", "only-a", "AlbA", Some("dk-a"), "mk-a"),
+            ("u1", "shared-a", "AlbA", Some("dk-b"), "mk-b"),
+            ("u2", "shared-b", "AlbB", Some("dk-b"), "mk-b"),
+            ("u1", "alias-a", "AlbA", Some("dk-c"), "mk-c"),
+            ("u2", "alias-b", "AlbB", None, "mk-c"),
+        ] {
+            let mut photo = PhotoRecord::new(pid, pid, PhotoStatus::Uploaded);
+            photo.media_key = Some(media_key.to_owned());
+            photo.dedup_key = key.map(str::to_owned);
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    &[pid],
+                    &[photo],
+                    Some(album),
+                    &[PostRecord::new(pid)],
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn manual_scoped_search_actions_skip_shared_items_and_media_key_aliases() {
+        for archive in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+            settings.search_trash.keywords = vec!["poster".to_owned()];
+            settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
+            if archive {
+                settings.search_trash.exclude_albums = vec!["AlbB".to_owned()];
+            } else {
+                settings.search_trash.include_albums = Some(vec!["AlbA".to_owned()]);
+            }
+            seed_shared_search_keys(&db);
+            let backend = Arc::new(MultiItemSearchBackend {
+                search_calls: AtomicUsize::new(0),
+                trashed: Mutex::new(Vec::new()),
+                archived: Mutex::new(Vec::new()),
+            });
+            let gp = GPhotosClient::with_backend(
+                "auth=mock",
+                Arc::<MultiItemSearchBackend>::clone(&backend),
+            );
+            if archive {
+                let preview = search_and_archive_pass_with_sleep(
+                    &settings,
+                    &db.db_path,
+                    Some(&gp),
+                    true,
+                    None,
+                    false,
+                )
+                .unwrap();
+                let applied = search_and_archive_pass_with_sleep(
+                    &settings,
+                    &db.db_path,
+                    Some(&gp),
+                    false,
+                    None,
+                    false,
+                )
+                .unwrap();
+                assert_eq!((preview.matched, preview.archived), (1, 0));
+                assert_eq!(
+                    (applied.matched, applied.archived, applied.skipped_excluded),
+                    (1, 1, 4)
+                );
+                assert_eq!(*backend.archived.lock().unwrap(), ["dk-a"]);
+            } else {
+                let preview = search_and_trash_pass_with_sleep(
+                    &settings,
+                    &db.db_path,
+                    Some(&gp),
+                    true,
+                    None,
+                    false,
+                )
+                .unwrap();
+                let applied = search_and_trash_pass_with_sleep(
+                    &settings,
+                    &db.db_path,
+                    Some(&gp),
+                    false,
+                    None,
+                    false,
+                )
+                .unwrap();
+                assert_eq!((preview.matched, preview.trashed), (1, 0));
+                assert_eq!(
+                    (applied.matched, applied.trashed, applied.skipped_excluded),
+                    (1, 1, 4)
+                );
+                assert_eq!(*backend.trashed.lock().unwrap(), ["dk-a"]);
+            }
+            for (uid, pid) in [
+                ("u1", "shared-a"),
+                ("u2", "shared-b"),
+                ("u1", "alias-a"),
+                ("u2", "alias-b"),
+            ] {
+                let row = db.query_photo_detail(uid, pid).unwrap().unwrap().item;
+                assert_eq!(row.status, "uploaded");
+                assert_eq!(row.last_error, None);
+            }
+        }
     }
 
     struct PaginatedAutoTrashBackend {
@@ -1648,7 +1841,7 @@ mod tests {
     }
 
     #[test]
-    fn scoped_keywords_paginate_past_page_one_and_auto_trash_chains_archive_sweep() {
+    fn scheduled_search_requires_scope_and_never_sweeps_archive() {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.app_home = dir.path().to_path_buf();
@@ -1700,12 +1893,24 @@ mod tests {
         assert_eq!(scoped_inc.skipped_excluded, 1);
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
 
-        // Scoped via `keyword_excludes` also walks page 2, then `auto_trash_pass_with_sleep` chains `archive_to_trash_pass`.
+        // An exclusion alone does not authorize scheduled Trash.
         settings.search_trash.keyword_includes.clear();
         settings
             .search_trash
             .keyword_excludes
             .insert("\"MENU\"".to_owned(), vec!["AlbProtected".to_owned()]);
+        let unconfirmed =
+            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
+        assert_eq!(unconfirmed.search.trashed, 0);
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
+
+        settings.search_trash.include_albums = Some(Vec::new());
+        let empty =
+            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
+        assert_eq!(empty.search.trashed, 0);
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
+
+        settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
 
         let stop = StopEvent::new();
         stop.set();
@@ -1720,12 +1925,101 @@ mod tests {
         assert_eq!(auto_sum.search.matched, 1);
         assert_eq!(auto_sum.search.trashed, 1);
         assert_eq!(auto_sum.search.skipped_excluded, 1);
-        assert_eq!(auto_sum.archive.archived_remote, 1);
-        assert_eq!(auto_sum.archive.matched_uploaded, 1);
-        assert_eq!(auto_sum.archive.trashed, 1);
+        assert_eq!(auto_sum.archive.trashed, 0);
+        assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-target"]);
+
+        let archive = archive_to_trash_pass_with_sleep(
+            &settings.gp_auth_data,
+            &db_path,
+            Some(&gp),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(archive.trashed, 1);
+        assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             *backend.trashed.lock().unwrap(),
             vec!["dk-target".to_owned(), "dk-arch".to_owned()]
+        );
+    }
+
+    #[test]
+    fn scheduled_archive_needs_separate_library_wide_consent_and_both_reports_totals() {
+        use w2g_core::config_profiles::ScheduledCleanup;
+
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        settings.app_home = dir.path().to_path_buf();
+        let db_path = db.db_path.clone();
+        for (pid, key) in [("target", "dk-target"), ("archive", "dk-arch")] {
+            db.photos
+                .record_batch_sync(
+                    "u1",
+                    1,
+                    &[pid],
+                    &[make_uploaded_dedup_photo(pid, pid, key)],
+                    Some("AlbTarget"),
+                    &[PostRecord::new(pid)],
+                )
+                .unwrap();
+        }
+        drop(db);
+        let backend = Arc::new(PaginatedAutoTrashBackend {
+            search_calls: AtomicUsize::new(0),
+            archive_calls: AtomicUsize::new(0),
+            trashed: Mutex::new(Vec::new()),
+        });
+        let rpc: Arc<dyn RpcBackend> = Arc::<PaginatedAutoTrashBackend>::clone(&backend);
+        let gp = GPhotosClient::with_backend("auth=mock", rpc);
+        settings.search_trash.keywords = vec!["\"MENU\"".to_owned()];
+        settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
+        settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
+        assert!(auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).is_err());
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 0);
+
+        settings.search_trash.scheduled_archive_allow_all_albums = true;
+        let report =
+            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
+        assert_eq!((report.search.trashed, report.archive.trashed), (1, 1));
+        assert_eq!(
+            backend.trashed.lock().unwrap().as_slice(),
+            &["dk-target", "dk-arch"]
+        );
+        let searches = backend.search_calls.load(Ordering::SeqCst);
+
+        settings.search_trash.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
+        let report =
+            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
+        assert_eq!(report.search.sources_checked, 0);
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), searches);
+        assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 2);
+
+        let db = SyncDatabase::open(&db_path).unwrap();
+        db.photos
+            .restore_trashed_by_dedup_keys_any_note(&["dk-target"])
+            .unwrap();
+        db.photos
+            .record_batch_sync(
+                "u2",
+                1,
+                &["shared"],
+                &[make_uploaded_dedup_photo("shared", "shared", "dk-target")],
+                Some("Outside scope"),
+                &[PostRecord::new("shared")],
+            )
+            .unwrap();
+        drop(db);
+        settings.search_trash.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
+        let protected =
+            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
+        assert_eq!(protected.search.trashed, 0);
+        assert_eq!(
+            backend.trashed.lock().unwrap().as_slice(),
+            &["dk-target", "dk-arch"]
         );
     }
 
@@ -2232,6 +2526,152 @@ mod tests {
                 ],
             );
             (db_path, backend)
+        }
+
+        #[test]
+        fn repair_refuses_aliased_stored_ids_before_remote_writes() {
+            let dir = TempDir::new().unwrap();
+            let (db_path, backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open(&db_path).unwrap();
+            db.albums
+                .upsert_album_shard("Archived", 2012, 2012, "old-primary", true)
+                .unwrap();
+            let gp =
+                GPhotosClient::with_backend("auth=mock", Arc::<SplitMockBackend>::clone(&backend))
+                    .with_retry_sleeps(false);
+            let err = repair_album_now(
+                &RepairRunCtx {
+                    gp_client: &gp,
+                    db: &db,
+                    owner: "test-owner",
+                    stop_event: None,
+                    threshold: 4,
+                    force_rebalance: false,
+                    force_rebuild: false,
+                },
+                "Album Mẫu",
+                "test",
+            )
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("already bound") || err.to_string().contains("also bound"),
+                "{err}"
+            );
+            assert_eq!(
+                *backend.created.lock().unwrap(),
+                Vec::<(String, String, Vec<String>)>::new()
+            );
+            assert_eq!(
+                *backend.add_media_calls.lock().unwrap(),
+                Vec::<(String, usize)>::new()
+            );
+            assert_eq!(
+                *backend.reordered.lock().unwrap(),
+                Vec::<(String, bool)>::new()
+            );
+            assert_eq!(*backend.removed.lock().unwrap(), Vec::<Vec<String>>::new());
+            assert_eq!(*backend.removed_items.lock().unwrap(), Vec::<String>::new());
+            assert_eq!(
+                db.albums.get_album_id("Album Mẫu").unwrap().as_deref(),
+                Some("old-primary")
+            );
+        }
+
+        #[test]
+        fn repair_leaves_a_title_match_that_was_never_bound() {
+            let dir = TempDir::new().unwrap();
+            let (db_path, backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open(&db_path).unwrap();
+            let dry = plan_album_split_ro(&db.read_view(), "Album Mẫu", 4, false)
+                .unwrap()
+                .unwrap();
+            let title = dry.new_shards[0].title.clone();
+            backend
+                .library_albums
+                .lock()
+                .unwrap()
+                .push(w2g_gphotos::rpc::protocol::AlbumItem {
+                    album_id: "unowned-match".to_owned(),
+                    title,
+                    cover_photo_id: None,
+                });
+            let gp =
+                GPhotosClient::with_backend("auth=mock", Arc::<SplitMockBackend>::clone(&backend))
+                    .with_retry_sleeps(false);
+            let summary = split_albums_pass_with_client(
+                &db_path,
+                &[],
+                4,
+                false,
+                false,
+                false,
+                Some(&gp),
+                "",
+                false,
+                None,
+            )
+            .unwrap();
+            assert_eq!(summary.split_count, 1);
+            assert_eq!(*backend.removed.lock().unwrap(), Vec::<Vec<String>>::new());
+        }
+
+        #[test]
+        fn resumed_repair_deletes_only_verified_and_unbound_shells() {
+            for verified in [false, true] {
+                let dir = TempDir::new().unwrap();
+                let (db_path, backend) = seed_split_album_fixture(dir.path());
+                let db = SyncDatabase::open(&db_path).unwrap();
+                db.albums.set_album_id("Archived", "now-bound").unwrap();
+                let jobs = &db.repair_jobs;
+                let job = jobs.enqueue("Album Mẫu", "test").unwrap();
+                jobs.claim(job.job_id, job.generation, "seed")
+                    .unwrap()
+                    .unwrap();
+                let journal = w2g_db::repair_jobs::RepairJournal {
+                    swap_done: true,
+                    superseded_shells: vec!["now-bound".to_owned(), "old-shard".to_owned()],
+                    superseded_shells_verified: verified,
+                    pending_primary_id: verified.then(|| "previous-binding".to_owned()),
+                    pending_removals: vec!["dk-2018".to_owned()],
+                    ..Default::default()
+                };
+                assert!(
+                    jobs.set_journal(job.job_id, "seed", job.generation, &journal)
+                        .unwrap()
+                );
+                assert!(
+                    jobs.fail(job.job_id, "seed", job.generation, "resume")
+                        .unwrap()
+                );
+                let gp = GPhotosClient::with_backend(
+                    "auth=mock",
+                    Arc::<SplitMockBackend>::clone(&backend),
+                )
+                .with_retry_sleeps(false);
+                let result = repair_album_now(
+                    &RepairRunCtx {
+                        gp_client: &gp,
+                        db: &db,
+                        owner: "run",
+                        stop_event: None,
+                        threshold: 4,
+                        force_rebalance: false,
+                        force_rebuild: false,
+                    },
+                    "Album Mẫu",
+                    "resume",
+                )
+                .unwrap();
+                assert!(result.is_none());
+                let removed = backend.removed.lock().unwrap();
+                let expected = if verified {
+                    vec![vec!["old-shard".to_owned()]]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(*removed, expected);
+                assert_eq!(*backend.removed_items.lock().unwrap(), Vec::<String>::new());
+            }
         }
 
         #[test]
@@ -3673,17 +4113,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn prune_shells_keeps_recorded_ids_and_removes_stale_titles() {
-        use w2g_gphotos::rpc::protocol::AlbumItem;
-        use w2g_sync::maint::prune_shells::prune_album_shells_with_client;
-
-        let dir = TempDir::new().unwrap();
-        let (_settings, db) = temp_settings_and_db(
-            dir.path(),
-            vec![("Album Mẫu".to_owned(), vec!["u1".to_owned()])],
-        );
-        let db_path = db.db_path.clone();
+    fn seed_prune_bindings(dir: &Path) -> std::path::PathBuf {
+        let (_settings, db) =
+            temp_settings_and_db(dir, vec![("Album Mẫu".to_owned(), vec!["u1".to_owned()])]);
         db.albums
             .upsert_album_entry(
                 None,
@@ -3714,12 +4146,24 @@ mod tests {
                 w2g_core::config_profiles::AlbumEntry::new("Không ID", vec!["u3".to_owned()]),
             )
             .unwrap();
-        drop(db);
+        db.albums
+            .set_album_id("Archived", "retained-primary")
+            .unwrap();
+        db.db_path.clone()
+    }
 
+    #[test]
+    fn prune_shells_keeps_recorded_ids_and_removes_stale_titles() {
+        use w2g_gphotos::rpc::protocol::AlbumItem;
+        use w2g_sync::maint::prune_shells::prune_album_shells_with_client;
+
+        let dir = TempDir::new().unwrap();
+        let db_path = seed_prune_bindings(dir.path());
         let backend = Arc::new(split_repair::SplitMockBackend::new());
         *backend.library_albums.lock().unwrap() = [
             ("cur-primary", "Album Mẫu"),
             ("old-primary", "Album Mẫu"),
+            ("retained-primary", "Album Mẫu"),
             // Duplicate pagination entry of the same remote album.
             ("old-primary", "Album Mẫu"),
             ("cur-shard", "Album Mẫu 2020\u{2013}2022"),
@@ -3904,7 +4348,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(arch.applied, 2);
-        assert_eq!(arch.note.as_deref(), Some("archive:curator"));
+        assert_eq!(
+            arch.note.as_deref(),
+            Some("cleanup:manual-archive:v1:curator")
+        );
         assert_eq!(
             backend.archived.lock().unwrap().as_slice(),
             &[(vec!["dk_1".to_owned(), "dk_2".to_owned()], true)]
@@ -3917,7 +4364,7 @@ mod tests {
                 .item
                 .last_error
                 .as_deref(),
-            Some("archive:curator")
+            Some("cleanup:manual-archive:v1:curator")
         );
         drop(ro);
 

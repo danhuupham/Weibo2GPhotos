@@ -82,6 +82,9 @@ pub enum RpcError {
         "Multiple Google Photos albums have the exact title {title:?}. Rename the other matching albums so only the intended destination has that title, then retry."
     )]
     AmbiguousAlbumTitle { title: String },
+    /// The verified destination is missing, inaccessible, changed, or rejected.
+    #[error("{0}")]
+    AlbumBindingBlocked(String),
     /// Rolling 45-minute search RPC budget exhausted.
     #[error("{0}")]
     SearchBudgetExhausted(String),
@@ -148,6 +151,7 @@ impl RetryErrorInfo for RpcError {
             Self::WireDecode(_) => "WireDecode",
             Self::BatchCommitCountMismatch { .. } => "BatchCommitCountMismatch",
             Self::AmbiguousAlbumTitle { .. } => "AmbiguousAlbumTitle",
+            Self::AlbumBindingBlocked(_) => "AlbumBindingBlocked",
             Self::SearchBudgetExhausted(_) => "SearchBudgetExhausted",
             Self::CoverNotAccepted(_) => "CoverNotAccepted",
             Self::Aborted(_) => "Aborted",
@@ -280,6 +284,7 @@ pub fn is_fatal_google_error(err: &RpcError) -> bool {
         err,
         RpcError::GoogleAuthExpired { .. }
             | RpcError::AmbiguousAlbumTitle { .. }
+            | RpcError::AlbumBindingBlocked(_)
             | RpcError::SearchBudgetExhausted(_)
     ) {
         return true;

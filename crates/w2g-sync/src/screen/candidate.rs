@@ -4,6 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use w2g_core::config_profiles::MetadataMode;
 use w2g_core::constants::SCREEN_VERSION;
 use w2g_core::logging::{log_debug, log_warn};
 use w2g_core::models::PhotoStatus;
@@ -112,12 +113,14 @@ pub struct ScreeningContext<'a> {
     pub uid_rank: usize,
     pub album_num: Option<u32>,
     pub album_name: &'a str,
+    pub scoped_run: bool,
     pub album_uids: &'a [String],
     pub db: &'a SyncDatabase,
     pub media: &'a dyn MediaDownloader,
     pub face_filter: Option<&'a dyn FaceAnalyzer>,
     /// Resolved per-album face thresholds for the one shared detector.
     pub face_policy: FacePolicy,
+    pub metadata_mode: MetadataMode,
     pub aspect_ratio_filter: &'a AspectRatioFilter,
     pub gif_filter: &'a GifFilter,
     pub hash_index: Option<&'a AlbumHashIndex>,
@@ -186,6 +189,7 @@ fn check_pre_large_phash_duplicate(
     let collision_ctx = AlbumCollisionCtx {
         db: ctx.db,
         album_name: ctx.album_name,
+        scoped_run: ctx.scoped_run,
         album_uids: ctx.album_uids,
         hash_index: index,
         batch_qualities: None,
@@ -577,6 +581,7 @@ fn reserve_or_arbitrate_phash(
     let collision_ctx = AlbumCollisionCtx {
         db: ctx.db,
         album_name: ctx.album_name,
+        scoped_run: ctx.scoped_run,
         album_uids: ctx.album_uids,
         hash_index: index,
         batch_qualities: None,
@@ -780,21 +785,28 @@ pub(crate) fn prefilter_candidate_meta(
 }
 
 pub(crate) fn finalize_screened_original(
-    cand: Candidate,
+    mut cand: Candidate,
     cand_uid: &str,
     cand_uid_rank: usize,
     filename: String,
-    original: ScreenedOriginal,
+    mut original: ScreenedOriginal,
     prefetched_live: Option<MediaByteFetch>,
     ctx: &ScreeningContext<'_>,
     mut bytes_downloaded: u64,
 ) -> ProcessedCandidate {
     let stop_flag: Option<&AtomicBool> = ctx.stop_event.map(StopEvent::flag);
 
-    // Pin the Weibo offset before Live Photo muxing so the clip layout stays valid.
-    let pinned_bytes = pin_jpeg_exif_time(&original.large_bytes);
+    let mut image = std::mem::take(&mut original.large_bytes);
+    if ctx.metadata_mode.curates() {
+        // Pin the Weibo offset before Live Photo muxing so the clip layout stays valid.
+        image = pin_jpeg_exif_time(&image);
+    }
+    if ctx.scoped_run || !ctx.metadata_mode.curates() {
+        // Scoped curation waits until tracked ownership can be checked after attachment.
+        cand.caption = None;
+    }
     let mux = mux_live_photo_with_prefetched(
-        pinned_bytes,
+        image,
         &filename,
         &cand,
         prefetched_live,

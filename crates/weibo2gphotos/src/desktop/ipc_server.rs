@@ -427,11 +427,16 @@ mod tests {
         let err = fetch_app_state(&bad_ep).expect_err("wrong token must fail");
         assert!(matches!(err, IpcError::Api(msg) if msg.contains("session token")));
 
-        // Oversized frame must be rejected cleanly.
+        // Send exactly one byte over the limit, leaving no unread bytes when the server closes.
         let mut raw = TcpStream::connect(("127.0.0.1", ep.port)).expect("raw connect");
-        let big = "a".repeat((MAX_IPC_REQUEST_BYTES as usize) + 64);
-        raw.write_all(big.as_bytes()).expect("write big");
-        raw.write_all(b"\n").expect("write nl");
+        let mut oversized = serde_json::to_vec(&IpcRequest {
+            token: ep.token,
+            command: IpcCommand::State,
+        })
+        .expect("encode oversized request");
+        oversized.resize(MAX_IPC_REQUEST_BYTES as usize, b' ');
+        oversized.push(b'\n');
+        raw.write_all(&oversized).expect("write oversized request");
         let mut expected = serde_json::to_vec(&IpcResponse::Err {
             kind: BackendErrorKind::BadRequest,
             error: "IPC request exceeds size limit".to_owned(),

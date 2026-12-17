@@ -47,7 +47,9 @@ pub struct BatchCommitter<'a> {
     pub hash_index: Option<&'a AlbumHashIndex>,
     pub post_batch: Option<&'a PostBatchWorker>,
     pub stop_event: Option<&'a StopEvent>,
+    pub trash_displaced_duplicates: bool,
     pub split_threshold: usize,
+    pub curate_metadata: bool,
 }
 
 impl fmt::Debug for BatchCommitter<'_> {
@@ -174,6 +176,12 @@ fn dispatch_uid_metadata(
     uid_matched: &[CandidateResult],
     uid_records: &[PhotoRecord],
 ) -> usize {
+    if !committer.curate_metadata {
+        return uid_records
+            .iter()
+            .filter(|rec| rec.status == PhotoStatus::Uploaded)
+            .count();
+    }
     let mut uploaded_filenames = HashSet::new();
     let mut dedup_keys_by_filename = HashMap::new();
     let mut applied_caption_pids = HashSet::new();
@@ -785,6 +793,7 @@ fn finish_commit_batch(
             committer.hash_index,
             committer.post_batch,
             committer.stop_event,
+            committer.trash_displaced_duplicates,
         )
     };
 
@@ -1223,7 +1232,9 @@ mod tests {
             hash_index: None,
             post_batch: None,
             stop_event: None,
+            trash_displaced_duplicates: true,
             split_threshold: ALBUM_SPLIT_THRESHOLD,
+            curate_metadata: true,
         };
         let input = CommitAlbumBatchInput {
             album_name: "Alb",

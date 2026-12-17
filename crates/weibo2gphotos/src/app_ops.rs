@@ -129,7 +129,7 @@ mod tests {
         let config_path = dir.path().join("config.toml");
         let doc = ConfigDocument {
             search_trash: SearchTrashConfig {
-                include_albums: vec!["Old".to_owned(), "Keep".to_owned()],
+                include_albums: Some(vec!["Old".to_owned(), "Keep".to_owned()]),
                 keywords: vec!["kw".to_owned()],
                 keyword_includes: BTreeMap::from([("kw".to_owned(), vec!["Old".to_owned()])]),
                 ..SearchTrashConfig::default()
@@ -144,14 +144,16 @@ mod tests {
             load_config_doc(&config_path)
                 .unwrap()
                 .search_trash
-                .include_albums,
+                .include_albums
+                .as_deref()
+                .unwrap(),
             vec!["Old".to_owned(), "Keep".to_owned()]
         );
 
         sync_search_trash_after_album_rename(&config_path, Some(" Old "), "New").unwrap();
         let synced = load_config_doc(&config_path).unwrap();
         assert_eq!(
-            synced.search_trash.include_albums,
+            synced.search_trash.include_albums.as_deref().unwrap(),
             vec!["New".to_owned(), "Keep".to_owned()]
         );
         assert_eq!(
@@ -165,13 +167,21 @@ mod tests {
             load_config_doc(&config_path)
                 .unwrap()
                 .search_trash
-                .include_albums,
+                .include_albums
+                .as_deref()
+                .unwrap(),
             vec!["New".to_owned(), "Keep".to_owned()]
         );
 
         sync_search_trash_after_album_remove(&config_path, "New", true).unwrap();
         let synced = load_config_doc(&config_path).unwrap();
-        assert_eq!(synced.search_trash.include_albums, vec!["Keep".to_owned()]);
-        assert!(synced.search_trash.keyword_includes.is_empty());
+        assert_eq!(
+            synced.search_trash.include_albums.as_deref().unwrap(),
+            vec!["Keep".to_owned()]
+        );
+        assert_eq!(
+            synced.search_trash.keyword_includes["kw"],
+            Vec::<String>::new()
+        );
     }
 }

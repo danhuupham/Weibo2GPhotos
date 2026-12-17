@@ -27,6 +27,109 @@ mod tests {
         make_test_jpeg, temp_settings_and_db,
     };
 
+    #[test]
+    fn explicit_uid_scope_drains_only_selected_pending_photos() {
+        let dir = TempDir::new().unwrap();
+        let album = "Scoped import";
+        let uids = vec!["u_chosen".to_owned(), "u_sibling".to_owned()];
+        let (mut settings, db) =
+            temp_settings_and_db(dir.path(), vec![(album.to_owned(), vec![uids[0].clone()])]);
+        settings.scoped = true;
+        db.albums
+            .upsert_album_preserving_metadata(None, album, None, uids.clone())
+            .unwrap();
+        db.albums.set_album_id(album, "scope-mock-album").unwrap();
+
+        let media = Arc::new(MockMedia::default());
+        for (uid, pid, ts, seed) in [
+            ("u_chosen", "scoped_chosen", 100.0, 11),
+            ("u_sibling", "scoped_sibling", 200.0, 79),
+        ] {
+            let jpg = make_patterned_jpeg(200, 200, seed);
+            media.previews.lock().unwrap().insert(
+                format!("https://wx1.sinaimg.cn/mw1024/{pid}.jpg"),
+                jpg.clone(),
+            );
+            media.originals.lock().unwrap().insert(
+                format!("https://wx1.sinaimg.cn/large/{pid}.jpg"),
+                Ok(Some(jpg)),
+            );
+            let post_id = format!("post_{pid}");
+            let mut post = PostRecord::new(&post_id);
+            post.posted_ts = Some(ts);
+            db.discovery
+                .add_pending(
+                    uid,
+                    &[post_id.as_str()],
+                    &[PendingPhoto::new(pid, &post_id, None, 1, 1)],
+                    &[post],
+                )
+                .unwrap();
+        }
+        let backend = Arc::new(MockMobileBackend::default());
+        let run = |settings: &w2g_core::config::Settings| {
+            run_sync_with_deps_options(
+                settings,
+                SyncDeps {
+                    db: Arc::clone(&db),
+                    weibo: Arc::new(MockWeibo::default()),
+                    gp_client: MockMobileBackend::client(Arc::clone(&backend)),
+                    media: Arc::<MockMedia>::clone(&media),
+                    face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
+                    shutdown: Arc::new(GracefulShutdown::new()),
+                    report_interval_secs: None,
+                    batch_progress: None,
+                    activity: None,
+                },
+                None,
+                true,
+                SyncRunOptions {
+                    skip_discovery: true,
+                    skip_startup_metadata: true,
+                    ..SyncRunOptions::default()
+                },
+            )
+            .unwrap()
+        };
+
+        assert_eq!(run(&settings).uploaded, 1);
+        assert_eq!(
+            db.discovery
+                .count_pending_photos(Some("u_sibling"))
+                .unwrap(),
+            1,
+            "a newer pending photo from the unselected UID must remain untouched"
+        );
+        assert_eq!(
+            db.discovery.count_pending_photos(Some("u_chosen")).unwrap(),
+            0
+        );
+        assert_eq!(run(&settings).uploaded, 0);
+        assert_eq!(backend.committed_items.lock().unwrap().len(), 1);
+        let attached = {
+            let added = backend.added_to_album.lock().unwrap();
+            assert_eq!(added.len(), 1);
+            assert_eq!(added[0].0, "scope-mock-album");
+            added[0].1.clone()
+        };
+        let selected = db
+            .query_photo_detail("u_chosen", "scoped_chosen")
+            .unwrap()
+            .unwrap();
+        assert_eq!(attached, vec![selected.media_key.unwrap()]);
+
+        settings.scoped = false;
+        settings.albums[0].1 = uids;
+        assert_eq!(run(&settings).uploaded, 1);
+        assert_eq!(
+            db.discovery
+                .count_pending_photos(Some("u_sibling"))
+                .unwrap(),
+            0
+        );
+        assert_eq!(backend.committed_items.lock().unwrap().len(), 2);
+    }
+
     struct SignalGate {
         released: Mutex<bool>,
         cv: Condvar,
@@ -160,6 +263,14 @@ mod tests {
             self.inner.get_library_page_init(resume_token)
         }
 
+        fn get_collection_page(
+            &self,
+            album_id: &str,
+            token: &str,
+        ) -> Result<serde_json::Value, RpcError> {
+            self.inner.get_collection_page(album_id, token)
+        }
+
         fn set_item_caption(&self, dedup_key: &str, caption: &str) -> Result<(), RpcError> {
             self.inner.set_item_caption(dedup_key, caption)
         }
@@ -271,6 +382,7 @@ mod tests {
             GPhotosClient::with_backend("auth=mock", backend_dyn).with_retry_sleeps(false),
         );
 
+        crate::support::bind_test_destinations(&settings, &db);
         let stats = run_sync_with_deps_options(
             &settings,
             SyncDeps {
@@ -386,6 +498,7 @@ mod tests {
         let backend = Arc::new(MockMobileBackend::default());
         let gp_client = MockMobileBackend::client(Arc::clone(&backend));
 
+        crate::support::bind_test_destinations(&settings, &db);
         let stats = run_sync_with_deps_options(
             &settings,
             SyncDeps {
@@ -512,6 +625,14 @@ mod tests {
             self.inner.get_library_page_init(resume_token)
         }
 
+        fn get_collection_page(
+            &self,
+            album_id: &str,
+            token: &str,
+        ) -> Result<serde_json::Value, RpcError> {
+            self.inner.get_collection_page(album_id, token)
+        }
+
         fn set_item_caption(&self, dedup_key: &str, caption: &str) -> Result<(), RpcError> {
             self.inner.set_item_caption(dedup_key, caption)
         }
@@ -592,6 +713,7 @@ mod tests {
         let media_dyn: Arc<dyn MediaDownloader> = Arc::<MockMedia>::clone(&media);
 
         let t0 = Instant::now();
+        crate::support::bind_test_destinations(&settings, &db);
         let _ = run_sync_with_deps_options(
             &settings,
             SyncDeps {
@@ -628,13 +750,12 @@ mod tests {
         );
 
         // Resume run completes every remaining item cleanly.
-        let gp_client2 = MockMobileBackend::client(Arc::new(MockMobileBackend::default()));
         let stats2 = run_sync_with_deps_options(
             &settings,
             SyncDeps {
                 db: Arc::clone(&db),
                 weibo: Arc::new(MockWeibo::default()),
-                gp_client: gp_client2,
+                gp_client: MockMobileBackend::client(Arc::new(MockMobileBackend::default())),
                 media,
                 face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
                 shutdown: Arc::new(GracefulShutdown::new()),
@@ -758,6 +879,7 @@ mod tests {
             GPhotosClient::with_backend("auth=mock", backend_dyn).with_retry_sleeps(false),
         );
 
+        crate::support::bind_test_destinations(&settings, &db);
         let stats = run_sync_with_deps_options(
             &settings,
             SyncDeps {
@@ -878,6 +1000,7 @@ mod tests {
             GPhotosClient::with_backend("auth=mock", backend_dyn).with_retry_sleeps(false),
         );
 
+        crate::support::bind_test_destinations(&settings, &db);
         let stats = run_sync_with_deps_options(
             &settings,
             SyncDeps {

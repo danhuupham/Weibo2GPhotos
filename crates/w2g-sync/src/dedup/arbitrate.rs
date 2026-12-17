@@ -28,6 +28,7 @@ pub struct CollisionProbe<'a> {
 pub struct AlbumCollisionCtx<'a> {
     pub db: &'a SyncDatabase,
     pub album_name: &'a str,
+    pub scoped_run: bool,
     pub album_uids: &'a [String],
     pub hash_index: &'a AlbumHashIndex,
     pub batch_qualities: Option<&'a HashMap<UidPidKey, PhotoQuality>>,
@@ -126,11 +127,12 @@ fn collect_collision_competitors(
             continue;
         }
         if let Some(u) = uploaded_by_key.get(key) {
-            let uid_rank = ctx
-                .album_uids
-                .iter()
-                .position(|id| id == &u.uid)
-                .unwrap_or(usize::MAX);
+            let uid_rank = ctx.album_uids.iter().position(|id| id == &u.uid);
+            // A scoped run can detect a sibling's copy without permission to replace it.
+            if ctx.scoped_run && uid_rank.is_none() {
+                return None;
+            }
+            let uid_rank = uid_rank.unwrap_or(usize::MAX);
             competitors.candidates_to_beat.push(PhotoQuality {
                 uid: u.uid.clone(),
                 pid: u.pid.clone(),
@@ -434,6 +436,8 @@ fn resolve_deferred_collisions(
             let ctx = AlbumCollisionCtx {
                 db,
                 album_name,
+                // The stand-alone batch helper is unscoped; scoped sync uses streaming arbitration.
+                scoped_run: false,
                 album_uids,
                 hash_index,
                 batch_qualities: Some(&state.batch_qualities),

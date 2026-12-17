@@ -294,7 +294,7 @@ disabled. A lookup failure leaves the hash available for another attempt.
 - When `[desktop].close_to_tray` is true, closing the window cancels close and hides to the system tray.
 - Selecting **Quit Weibo2GPhotos** shuts down `DesktopRuntime` (escalating to force-stop, joining workers, then detaching stuck handles), stops IPC, drops the tray icon, releases `.weibo2gphotos.app.lock`, and closes the viewport.
 - `DesktopRuntime` runs a dedicated sync lane (`active_job`) plus independent per-operation maintenance lanes, each with its own `GracefulShutdown`.
-- Long-held OS `ProcessLock` guards stay scoped to `.weibo2gphotos.lock` (foreground `sync`, `vacuum`, `rebuild-indexes`, live `album split`, live `reset_account --mode wipe`, and the paired CLI maintenance passes) and `.gphotos_maint.lock` (the paired passes plus live Google Photos maintenance lanes); see the lock table in [Run safety](storage-and-run-safety.md#run-safety). Only Studio maintenance lanes (including shard repair) and live search hold `.gphotos_maint.lock` alone and never block on `sync`; paired CLI passes take the run lock first, so they exit `2` while a sync runs instead of running beside it.
+- Long-held OS `ProcessLock` guards stay scoped to `.weibo2gphotos.lock` (foreground `sync`, `vacuum`, `rebuild-indexes`, live `album split`, live `reset_account --mode wipe`, and the paired CLI maintenance passes) and `.gphotos_maint.lock` (the paired passes plus live Google Photos maintenance lanes); see the lock table in [Run safety](storage-and-run-safety.md#run-safety). Studio maintenance lanes such as shard repair can hold only `.gphotos_maint.lock`. Live search actions in Studio and the CLI take both locks, always taking the run lock first. The CLI exits `2` while another run holds that lock.
 
 ### CLI IPC control
 
@@ -348,18 +348,39 @@ Keys and validators in [`config_profiles.rs`](../../crates/w2g-core/src/config_p
 
 ### Scheduled jobs
 
-> [!WARNING]
-> **Scheduled Search & Trash** applies album filters only to its search step.
-> It then [moves archived photos to Trash](configuration-and-profiles.md#archive-staging-and-manual-archive-cleanup)
-> if `state.sqlite3` marks them as uploaded, including manually archived photos
-> and photos in excluded albums. Preview the two steps separately with
-> `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
+The existing cleanup clock uses `[desktop].auto_trash_enabled` and its times or
+interval. Set `[search_trash].scheduled_cleanup` to choose what that clock may do:
+
+| Mode | What runs |
+| :--- | :--- |
+| `search_and_trash` (default) | Search & Trash only. It does not sweep Archive. |
+| `archive_to_trash` | Archive cleanup only. |
+| `both` | Search & Trash, then Archive cleanup. |
+
+Give enabled searches an album scope, or allow all tracked albums explicitly
+with `[search_trash].allow_all_albums = true` and no global include list.
+An explicitly empty include list matches nothing. Preview with
+`search-and-trash --dry-run`.
+
+`archive_to_trash` reads the existing Google Photos Archive without querying
+keywords or Collections, so it can process a deliberately designated personal
+Archive queue. Both modes that sweep Archive also require
+`[search_trash].scheduled_archive_allow_all_albums = true`.
+It can move manually archived, tracked uploads to Trash across the library.
+Preview with `archive-to-trash --dry-run`. The
+[manual command](configuration-and-profiles.md#archive-staging-and-manual-archive-cleanup)
+remains separate.
+
+The foreground scheduler's `--allow-maintenance` allows scheduled cleanup and
+album repair. Sync's permission to move displaced copies to Trash is independent:
+it defaults to off and requires `[safety].trash_displaced_duplicates = true`.
+An existing `trash-pending` backlog stays recorded while the policy is off.
 
 - The `DesktopRuntime` scheduler thread polls `[desktop]` via `SchedulerTracker`, checking fixed `HH:MM` slots (`due_schedule_slot`, at most once per `"YYYY-MM-DD HH:MM"`) and repeating hour intervals (`interval_anchor`, resetting on fire or skip).
 - `LiveWatchLoop` (`w2g-desktop-watcher`) checks for new posts and [retries pending photos](./discovery-and-queue.md#two-phase-live-feed-watch) on `[desktop].live_watch_interval_minutes`. When Live Feed Watch is enabled, `trigger_watch_check_sync` triggers an immediate poll. Otherwise it returns a conflict.
 - `next_interval_run` and `next_combined_run` compute the earliest upcoming timestamp across configured clock times and active hour intervals for Studio UI previews (`next_sync_at`, `next_trash_at`).
-- Scheduled syncs use the sync lane and scheduled search-and-trash dispatches `auto_trash_pass` (`search_and_trash_pass` then `archive_to_trash_pass`) on `GphotosSearch`, so active syncs and due auto-trash never block each other.
-- Before dispatching, `ScheduleLoop` checks in-app lanes and external OS locks (`.weibo2gphotos.lock` / `.gphotos_maint.lock`), queueing a due action until free; scheduled search-and-trash skips when `state.sqlite3` is absent or `[search_trash]` has no targets.
+- Scheduled syncs use the sync lane. Scheduled cleanup runs on `GphotosSearch` with both the database run lock and the Google Photos maintenance lock, from target selection through the final write. It waits for Sync or Watch using the same database; when both are due while idle, the scheduler attempts Sync first. These locks do not prevent changes made directly in Google Photos.
+- Before dispatching, `ScheduleLoop` checks in-app lanes and external OS locks (`.weibo2gphotos.lock` / `.gphotos_maint.lock`), queueing a due action until free. Cleanup skips when `state.sqlite3` is absent or the selected passes have no authorized work.
 
 ### Windows startup
 

@@ -204,6 +204,7 @@ pub fn retire_displaced_items(
     hash_index: Option<&AlbumHashIndex>,
     post_batch: Option<&PostBatchWorker>,
     stop_event: Option<&StopEvent>,
+    allow_remote_trash: bool,
 ) -> Result<(), SyncError> {
     if displaced_items.is_empty() {
         return Ok(());
@@ -241,7 +242,7 @@ pub fn retire_displaced_items(
         db.photos
             .mark_replaced_batch(&settled_pairs, &replaced_note)?;
     }
-    if trash_targets.is_empty() {
+    if !allow_remote_trash || trash_targets.is_empty() {
         return Ok(());
     }
 

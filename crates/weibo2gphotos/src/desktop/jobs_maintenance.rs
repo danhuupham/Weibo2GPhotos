@@ -298,6 +298,15 @@ impl JobRunner {
             }
         };
 
+        // Keep Sync/Watch from changing tracked ownership between the scope check and the RPC.
+        // Acquire the DB lock before the maintenance lock, as for scheduled cleanup.
+        let db_run = matches!(
+            maint_req,
+            MaintJobReq::SearchAndTrash { dry_run: false }
+                | MaintJobReq::SearchAndArchive { dry_run: false }
+        )
+        .then(|| self.config.acquire_run_lock())
+        .transpose()?;
         let (lane, maybe_lock) = self.classify_and_lock_maint_job(&maint_req, job_kind)?;
         self.spawn_maint_lane_job(
             lane,
@@ -305,12 +314,29 @@ impl JobRunner {
             dry_run,
             maybe_lock,
             move |runner, shutdown, progress| {
+                let _db_run = db_run;
                 runner.execute_maintenance_job(&maint_req, shutdown, progress)
             },
         )
     }
 
     pub(crate) fn start_auto_trash(self: &Arc<Self>) -> Result<ActionRespDto, BackendError> {
+        self.start_scheduled_cleanup(Self::run_auto_trash_job)
+    }
+
+    pub(super) fn start_scheduled_cleanup(
+        self: &Arc<Self>,
+        work: impl FnOnce(
+            &Self,
+            &Arc<GracefulShutdown>,
+            &Arc<Mutex<JobProgressDto>>,
+        ) -> Result<String, DesktopJobError>
+        + Send
+        + 'static,
+    ) -> Result<ActionRespDto, BackendError> {
+        // Match the CLI's lock order and keep Sync/Watch from changing ownership
+        // between selecting cleanup targets and sending them to Trash.
+        let db_run = self.config.acquire_run_lock()?;
         let mut lock = ProcessLock::for_resource(
             resolve_gphotos_maint_lock_path(&self.app_home),
             GPHOTOS_MAINT_RESOURCE,
@@ -319,10 +345,14 @@ impl JobRunner {
             .map_err(|e| BackendError::conflict(e.to_string()))?;
         self.spawn_maint_lane_job(
             MaintLane::GphotosSearch,
+            // The scheduler uses this kind to avoid requeueing its own cleanup clock.
             JobKind::SearchAndTrash,
             false,
             Some(lock),
-            Self::run_auto_trash_job,
+            move |runner, shutdown, progress| {
+                let _db_run = db_run;
+                work(runner, shutdown, progress)
+            },
         )
     }
 
@@ -331,41 +361,38 @@ impl JobRunner {
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
     ) -> Result<String, DesktopJobError> {
-        self.set_job_progress(
-            progress,
-            JobPhase::SearchAndTrash,
-            "Searching Google Photos matches and sweeping Archive...",
-        );
         let settings = self
             .config
             .load_runtime_settings(None, None, None, false, true)
             .map_err(|e| DesktopJobError::Settings(e.message))?;
+        let mode = settings.search_trash.scheduled_cleanup;
+        let phase = if mode.includes_search() {
+            JobPhase::SearchAndTrash
+        } else {
+            JobPhase::ArchiveToTrash
+        };
+        self.set_job_progress(progress, phase, "Running authorized scheduled cleanup...");
         let sum = auto_trash_pass(&settings, &self.db_path, None, Some(&shutdown.stop_event))?;
+        let mut results = Vec::new();
+        if mode.includes_search() {
+            results.push(format!(
+                "Search: {}/{} trashed ({} failed)",
+                sum.search.trashed, sum.search.matched, sum.search.failed
+            ));
+        }
+        if mode.includes_archive() {
+            results.push(format!(
+                "Archive: {}/{} trashed ({} failed)",
+                sum.archive.trashed, sum.archive.matched_uploaded, sum.archive.failed
+            ));
+        }
+        let message = results.join("; ");
         if sum.has_failures() {
             return Err(DesktopJobError::Message(format!(
-                "Auto-trash completed with failures: search {}/{} trashed ({} failed), archive {}/{} trashed ({} failed)",
-                sum.search.trashed,
-                sum.search.matched,
-                sum.search.failed,
-                sum.archive.trashed,
-                sum.archive.matched_uploaded,
-                sum.archive.failed
+                "Scheduled cleanup completed with failures: {message}"
             )));
         }
-        if sum.archive.matched_uploaded > 0 || sum.archive.trashed > 0 {
-            Ok(format!(
-                "Trashed {} of {} matched item(s), plus {} of {} Archive item(s)",
-                sum.search.trashed,
-                sum.search.matched,
-                sum.archive.trashed,
-                sum.archive.matched_uploaded
-            ))
-        } else {
-            Ok(format!(
-                "Trashed {} of {} matched item(s)",
-                sum.search.trashed, sum.search.matched
-            ))
-        }
+        Ok(message)
     }
 
     /// Whether any album repair job is currently due (scheduled drain check).

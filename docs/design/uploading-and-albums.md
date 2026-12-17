@@ -6,29 +6,25 @@ Follow a batch from memory to its Google Photos album. The stored album ID deter
 
 ## Google Photos album deduplication
 
-**Decision.** Store the album ID after the first successful attachment. Reuse it for every UID in the album.
-
-**Context.** `add_to_album` creates an album even if another album has the same title.
-Retrying a create without checking the title can leave duplicate albums.
+**Decision.** Bind each local album to one explicit Google Photos ID before running a live sync. Verify that ID without writing to Google Photos, and use it for every UID in the album. Titles are for display and optional lookup, not authority to write.
 
 ### Album membership and creation
 
-Before every append, `albums::get_album_id` looks up the saved ID.
-
 | Situation | Action |
 | :--- | :--- |
-| A saved ID exists | Append with `add_to_existing_album`. |
-| No saved ID or an unconfirmed create | `create_or_adopt_album` checks the exact title before each attempt. Adopt a unique match or call `add_to_album` if there is no match. |
-| Attachment returns a non-authentication HTTP 400 or 403 | `attach_to_slot_retried` checks the exact title and retries the attachment only if it finds one distinct ID. |
+| Only preview requested | Show the saved ID and exact-title candidates with `album bind --name "Local album"`. No Google Photos or binding writes. |
+| Choose an existing album | Pass the exact remote ID with `album bind --name "Local album" --id <ID> --apply`. A changed saved binding also requires `--replace`. The ID cannot belong to any other primary or shard, including an unconfigured album. |
+| Create an empty album | Use `album bind --name "Local album" --create --apply`. An existing exact-title match blocks creation; select an ID explicitly. |
+| Live sync begins | Read-check the saved primary and each tracked shard by exact ID before staging bytes for that local album. Skip a missing or inaccessible destination; other verified albums may continue. |
+| A saved ID changes or Google rejects it during sync | Stop the affected attachment, keep the saved ID and any committed photo keys, and do not look up another album by title. |
 
-If two or more Google Photos albums have the exact title, attachment stops rather than choosing or creating an album. A stale saved ID is not replaced in this case. Rename the other matches in Google Photos so only the intended destination has that exact title, then retry. Photos may already be staged or committed to the library by the time attachment checks the destination; confirmed keys are kept for the next run without using up the photo retry budget.
+An existing tracked shard can be targeted by its start year using `--shard-start`, without changing the primary or any other shard. Verification proves the album is readable now; Google Photos still decides whether an attachment can be written when it arrives. Binding an existing album never reorders it. [Explicit sort](./metadata-and-covers.md#album-sort-order) remains separate.
 
-### Stored ID and title cache
+### Checkpoints
 
-- `attach_to_slot_retried` returns the ID where the batch landed. Persist it immediately so later failures resume in the same album.
-- When this upload creates a new album, it applies [newest-first ordering](./metadata-and-covers.md#album-sort-order) once. Adopting or recovering an existing album preserves its ordering. A sorting failure leaves the committed batch intact.
-- `find_album_id` caches titles per `Client` so creating multiple albums needs one library listing. The cache distinguishes an ambiguous title from a missing title; repeated copies of the same ID do not count as separate albums. `remember_remote_album` updates an existing cache on creation.
-- Retries, create failures and stale-ID recovery request `refresh = true`. A failed listing leaves the cache intact.
+- A live run snapshots the verified IDs and checks them again against the saved IDs at attachment time. A blocked destination does not use up per-photo retry attempts or cause fallback to a different album.
+- A library commit can still land just before attachment fails. The confirmed keys stay pending without reupload, and can be attached after access is restored or the user explicitly binds a replacement.
+- An attachment HTTP 404 can mean either the photo or the album was removed. Reconcile a photo only if the exact saved album still answers a read; otherwise block the destination and preserve the checkpoint.
 
 ### Credential expiry
 
@@ -40,11 +36,12 @@ Terminal sync failure is reserved for confirmed credential expiry — when token
 2. Sync receives `SyncError::GoogleAuthExpired`. `sync_run::run_sync` records `status='failed'` with `event=run_failed`.
 3. The CLI exits with code `1`.
 
-**Consequences.** A retry can adopt a uniquely named album even when Google created it before the client received confirmation.
+**Consequences.** If an explicit creation is not confirmed, preview before retrying. A candidate title does not replace a saved ID automatically.
 
 **Where it lives.**
 
-- [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) — create, adoption, attach retry, and stored id.
+- [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) — checked attachment and pending-photo recovery.
+- [`album_bindings.rs`](../../crates/w2g-sync/src/album_bindings.rs) and [`album_binding.rs`](../../crates/weibo2gphotos/src/cli/album_binding.rs) — live-run preflight and the explicit binding command.
 - [`albums.rs`](../../crates/w2g-db/src/albums.rs) — album id and sort marker.
 - [`rpc/transport.rs`](../../crates/w2g-gphotos/src/rpc/transport.rs) — `RpcApi::create_album` and HTTP transport.
 - [`rpc/client.rs`](../../crates/w2g-gphotos/src/rpc/client.rs) — `add_to_album` and `add_to_existing_album`.
@@ -182,8 +179,8 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 
 - `PostBatchWorker` starts one channel-driven coordinator thread (`w2g-metadata`) backed by `crossbeam-channel` and a lock-free MPMC `MetadataPool` capped at `MAX_METADATA_WORKERS` when the discovery-first scheduler starts.
 - Live batches queue `submit_metadata` (bounded lookahead via `METADATA_JOBS_IN_FLIGHT`) and `submit_trash` (`trash_displaced_targets`) onto `PostBatchWorker`. Entries with `caption_applied = true` skip `get_post_metadata`, `set_caption`, and `count_pending_captions`, and queued pure-favorite jobs coalesce across UIDs per `Client::set_favorites` RPC so background favorites stay caught up under sustained commit traffic.
-- `--album` limits discovery and new uploads to the selected albums. `--uids` narrows discovery, but the [pending queue](../../crates/w2g-sync/src/scheduler/queue.rs) can still supply photos from other accounts in the same album.
-- At the start of a live sync, [`sync_missing_metadata`](../../crates/w2g-sync/src/sync_run.rs) collects pending captions, favorites, and displaced-copy Trash retries. A full sync processes the existing backlog across all albums. With `--album` or `--uids`, a startup repair runs only if all tracked owners of that library item belong to the selected logical albums and UIDs. Outside or shared items stay pending for a full sync, as does library-wide recovery of missing keys. Dry runs and Live Feed Watch skip startup work.
+- `--album` limits discovery and new uploads to the selected albums. `--uids` narrows discovery and [pending uploads](../../crates/w2g-sync/src/scheduler/queue.rs) to the selected accounts, leaving other accounts' pending photos untouched.
+- At the start of a live sync, [`sync_missing_metadata`](../../crates/w2g-sync/src/sync_run.rs) collects pending metadata. Displaced-copy Trash retries run only when `[safety].trash_displaced_duplicates = true`. With `--album` or `--uids`, all tracked owners of an eligible library item must belong to the selected logical albums and UIDs. Other items stay pending for a full sync, as does library-wide recovery of missing keys. Dry runs and Live Feed Watch skip startup work.
 - When idle between live batches (and not stopping), `PostBatchWorker` drains `StartupMetadataBacklog` slices (pending `displaced_trash` retries, captions bounded by `STARTUP_CAPTION_SLICE`, then pending favorites).
 - Live batch metadata and startup backlog slices watch both `stop_event` and `force_event`, halting immediately on graceful stop while unapplied captions and favorites stay durable in `state.sqlite3`. Displaced-photo trash watches only `force_event` so committed duplicate retirements finish cleaning up.
 - On shutdown, `PostBatchWorker::close` waits up to `METADATA_JOIN_TIMEOUT` on normal completion, `GRACEFUL_STOP_METADATA_TIMEOUT` on graceful stop, or a short grace after a zero timeout on force stop (no `metadata_timeout` event on immediate abort), clearing unstarted pool items on immediate abort.
@@ -237,7 +234,7 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
   - It reuses a shard only when its range is unchanged, the tracked count is clean and matches the database, and the actual `dedup_key` set matches the photos in that range. It reads additional pages only for the primary and eligible reuse candidates during this check.
   - It builds the remaining shards and adds missing items to the primary before retiring old albums. In one transaction, `commit_shard_swap` updates routing in `state.sqlite3` and records `swap_done`, pending removals and superseded shells in the fenced journal.
   - A lost or expired lease makes the swap and every `set_journal`/`complete` refuse instead of reporting success. The new owner resumes cleanup from the persisted journal.
-  - After the swap it removes strays from the primary via `PhotosRemoveItems` and deletes superseded shells via `remove_collections`.
+  - Repair stops if a stored remote ID also belongs to another local destination. After the swap it removes strays only from the primary ID recorded in the journal. It deletes superseded shells only when their prior ownership is known and the ID is no longer bound anywhere. Matching titles and older journals without ownership evidence do not authorize automatic deletion.
   - A crash resume journal (`RepairJournal` in the job row) records created shells pre-swap and pending removals/shell deletions post-swap (finished on resume).
   - A failed pass keeps its fully built shard shells. The next pass checks the journaled ranges and IDs and applies the same membership check before reuse.
   - Unverified, duplicate-range, and old-format (ids-only) journal entries keep the delete path, DB-referenced ids are excluded from deletion, and the created primary shell is deleted on abort.

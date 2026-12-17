@@ -49,7 +49,8 @@ impl PendingAttempts {
 /// budget break stops the scan instead of aggregating the whole album.
 const PENDING_POSTS_SQL: &str = "SELECT po.uid, po.post_id, po.posted_ts \
     FROM posts po JOIN users u ON u.uid = po.uid \
-    WHERE u.album_num = ?1 AND EXISTS (\
+    WHERE u.album_num = ?1 AND (?2 IS NULL OR po.uid IN (SELECT value FROM json_each(?2))) \
+    AND EXISTS (\
         SELECT 1 FROM photos ph \
         WHERE ph.uid = po.uid AND ph.post_id = po.post_id AND ph.status = 'pending') \
     ORDER BY po.posted_ts DESC, po.uid ASC, po.post_id ASC";
@@ -192,12 +193,15 @@ impl DiscoveryStore {
     }
 
     /// Peek the newest post with at least one pending photo eligible for this drain.
+    /// A supplied UID scope further limits the drain; an empty scope matches nothing.
     pub fn peek_album_pending_head_filtered(
         &self,
         album_num: u32,
         skip_posts: &[&HashSet<(String, String)>],
         attempts_by_uid: Option<&PendingAttemptsByUid>,
+        allowed_uids: Option<&[String]>,
     ) -> Result<Option<AlbumPendingPost>, DbError> {
+        let uid_filter = allowed_uids.map(|uids| serde_json::json!(uids).to_string());
         self.handle.with_read(|conn| {
             // CROSS JOIN keeps the album's UIDs first so we can probe the UID/status
             // index and skip the post history of drained albums in the same snapshot.
@@ -205,14 +209,15 @@ impl DiscoveryStore {
             let has_pending: bool = conn
                 .prepare_cached(
                     "SELECT EXISTS(SELECT 1 FROM users u CROSS JOIN photos ph ON ph.uid = u.uid \
-                     WHERE u.album_num = ?1 AND ph.status = 'pending')",
+                     WHERE u.album_num = ?1 AND ph.status = 'pending' \
+                     AND (?2 IS NULL OR u.uid IN (SELECT value FROM json_each(?2))))",
                 )?
-                .query_row([album], |row| row.get(0))?;
+                .query_row(params![album, uid_filter], |row| row.get(0))?;
             if !has_pending {
                 return Ok(None);
             }
             let mut stmt = conn.prepare_cached(PENDING_POSTS_SQL)?;
-            let mut rows = stmt.query([album])?;
+            let mut rows = stmt.query(params![album, uid_filter])?;
             while let Some(row) = rows.next()? {
                 let uid: String = row.get(0)?;
                 let post_id: String = row.get(1)?;
@@ -265,22 +270,25 @@ impl DiscoveryStore {
         photo_budget: usize,
         skip_posts: &[&HashSet<(String, String)>],
     ) -> Result<Vec<(AlbumPendingPost, Vec<PendingPhoto>)>, DbError> {
-        self.collect_album_pending_chunk_filtered(album_num, photo_budget, skip_posts, None)
+        self.collect_album_pending_chunk_filtered(album_num, photo_budget, skip_posts, None, None)
     }
 
     /// Collect the next coherent chunk of pending posts and eligible pending photos
     /// for `album_num` fitting inside `photo_budget` (oversized single posts stay whole).
+    /// A supplied UID scope further limits the drain; an empty scope matches nothing.
     pub fn collect_album_pending_chunk_filtered(
         &self,
         album_num: u32,
         photo_budget: usize,
         skip_posts: &[&HashSet<(String, String)>],
         attempts_by_uid: Option<&PendingAttemptsByUid>,
+        allowed_uids: Option<&[String]>,
     ) -> Result<Vec<(AlbumPendingPost, Vec<PendingPhoto>)>, DbError> {
+        let uid_filter = allowed_uids.map(|uids| serde_json::json!(uids).to_string());
         let budget = photo_budget.max(1);
         self.handle.with_read(|conn| {
             let mut stmt = conn.prepare(PENDING_POSTS_SQL)?;
-            let mut rows = stmt.query(params![i64::from(album_num)])?;
+            let mut rows = stmt.query(params![i64::from(album_num), uid_filter])?;
             let mut out: Vec<(AlbumPendingPost, Vec<PendingPhoto>)> = Vec::new();
             let mut collected_photos = 0_usize;
             while let Some(row) = rows.next()? {

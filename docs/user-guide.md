@@ -85,10 +85,13 @@ For failed or retrying photos, open **Issues** in Studio or run `weibo2gphotos i
 
 ### Two Google Photos albums have the same title
 
-If a destination cannot be found by its saved ID and more than one album has the exact title,
-the app does not pick one. Rename the other matches in Google Photos so only the intended
-album has that title, then retry. Previously uploaded items may already be in the library,
-but the ambiguous destination is not changed.
+Live sync uses the saved destination ID, not the title. If the saved
+destination is missing or unreadable, or if the album has not been bound,
+sync skips its uploads rather than choosing an album by title. Use
+[`album bind`](../README.md#bind-a-google-photos-destination) to inspect the
+candidates and explicitly bind the correct ID. When replacing a saved ID,
+verify the destination first and use `--replace`. Read access does not guarantee
+that Google Photos will allow an upload or album attachment.
 
 ### A schedule didn't run
 
@@ -104,6 +107,24 @@ The foreground watcher does not use Studio's scheduler or run-at-login setting.
 Use the [schedule and startup CLI](../README.md#configure-schedules-and-windows-startup-from-the-cli)
 to configure or run them without opening the settings panel.
 
+## Set up an album with an agent
+
+Tell the agent how you want albums named and which Weibo sources to group.
+For example, ask it to keep Vietnamese accents and not add related accounts
+without checking with you. Put standing preferences in your own agent or
+Project instructions, or point to a private local note you choose. Keep
+cookies and credential values out of those instructions. There is no new
+app setting for agent prompts.
+
+1. Use `find-uid` to find candidates and verify the source and UID against
+   the requested account. Optional Hán–Việt lookup and `--han` can help with
+   names; they are not needed to add an album.
+2. Use `album set` to save the local title and sources. Setting an existing
+   title replaces the source list, so review existing sources before changing it.
+3. Inspect and [explicitly bind](../README.md#bind-a-google-photos-destination)
+   the chosen Google Photos destination with `album bind`, then
+   [preview the sync](../README.md#preview-one-album) before uploading.
+
 ## Inspect albums and photos
 
 Run these examples in PowerShell from the repository root. Set `$w2g` once per
@@ -116,6 +137,9 @@ $w2g = '.\target\release\weibo2gphotos.exe'
     --min-uploaded 10000 --json
 & $w2g photo list --status uploaded --toon
 ```
+
+`album list --filter` ignores case and Vietnamese accents. It shows the saved
+titles unchanged; use the exact title when updating an album.
 
 Choose `--toon` for AI agents. A list of matching photo records can share one
 header with the field names. Use `--json` with PowerShell's `ConvertFrom-Json`.
@@ -178,9 +202,9 @@ the status of the Google Photos titles.
 
 > [!WARNING]
 > Check the exact name with `album list` and review the [search filters](design/configuration-and-profiles.md#resolution-and-cli-management)
-> before removing an album. Removing the last name from `include_albums` can let
-> the next cleanup trash matching photos across the library. If scheduled cleanup
-> is enabled, pause it until you have reviewed the updated rules.
+> before removing an album. If this removes the last entry in an include list,
+> the empty list stays in the config and matches nothing. Check the remaining
+> scopes before resuming scheduled cleanup.
 
 `album remove` stops syncing the album and preserves upload history and Google Photos
 items. It also removes the album name from search filters in `config.toml`.

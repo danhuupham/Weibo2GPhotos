@@ -229,7 +229,11 @@ fn commit_inputs<'a>(
         hash_index: batch.hash_index.as_ref(),
         post_batch: Some(&ctx.post_batch),
         stop_event: Some(ctx.abort.stop_event()),
+        trash_displaced_duplicates: ctx.trash_displaced_duplicates,
         split_threshold: ctx.split_threshold,
+        // A batch may attach a library item shared with an out-of-scope account.
+        // Leave automatic metadata to the next run's ownership-filtered startup.
+        curate_metadata: !ctx.scoped_run && ctx.default_filters.metadata_mode.curates(),
     };
     let input = CommitAlbumBatchInput {
         album_name: &batch.album_name,
