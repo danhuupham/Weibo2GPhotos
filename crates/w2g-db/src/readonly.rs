@@ -405,6 +405,15 @@ impl ReadOnlyDb {
         })
     }
 
+    /// Find a conflicting binding across all saved album and shard slots.
+    pub fn conflicting_album_binding(
+        &self,
+        album_id: &str,
+        expected: Option<(&str, Option<i32>)>,
+    ) -> Result<Option<String>, DbError> {
+        self.albums.conflicting_album_binding(album_id, expected)
+    }
+
     /// Return the stored Google Photos album ID, or `None` when unknown/empty.
     pub fn get_album_id(&self, album_name: &str) -> Result<Option<String>, DbError> {
         self.albums.get_album_id(album_name)
@@ -461,6 +470,17 @@ impl ReadOnlyDb {
         self.photos.dedup_keys_for_albums(album_names)
     }
 
+    /// Return candidate keys whose tracked album owners stay inside the supplied scope.
+    pub fn dedup_keys_owned_by_albums(
+        &self,
+        keys: &HashSet<&str>,
+        included: Option<&[String]>,
+        excluded: &[String],
+    ) -> Result<HashSet<String>, DbError> {
+        self.photos
+            .dedup_keys_owned_by_albums(keys, included, excluded)
+    }
+
     /// Return true when any currently uploaded photo still references `dedup_key`.
     pub fn has_uploaded_dedup_key(&self, dedup_key: &str) -> Result<bool, DbError> {
         self.photos.has_uploaded_dedup_key(dedup_key)
@@ -472,6 +492,11 @@ impl ReadOnlyDb {
         dedup_keys: &[impl AsRef<str>],
     ) -> Result<HashMap<String, Option<String>>, DbError> {
         self.photos.uploaded_notes_for_dedup_keys(dedup_keys)
+    }
+
+    /// Read distinct non-empty library keys and their notes for trashed rows.
+    pub fn trashed_key_notes(&self) -> Result<Vec<(String, String)>, DbError> {
+        self.photos.trashed_key_notes()
     }
 
     /// Return distinct non-empty dedup keys of trashed rows matching `note` exactly.

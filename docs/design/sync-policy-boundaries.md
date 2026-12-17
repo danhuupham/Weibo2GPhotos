@@ -2,7 +2,8 @@
 
 [Documentation](../README.md#design-decisions) · [Run policy](#run-policy)
 
-**Status: Proposed.** This note does not add commands, settings, or providers.
+**Status: Partially implemented.** The table records the intended design.
+The rollout below distinguishes shipped safeguards from remaining work.
 
 ## Run policy
 
@@ -24,22 +25,27 @@ Keep Weibo and Google Photos as the only providers.
 | :--- | :--- |
 | Sources | Distinguish all configured accounts, a named local album, and selected UIDs. An empty scope is not all accounts. A feed event can trigger a run but cannot widen the selected scope. Keep one configured album per UID. |
 | Destinations | Keep the local album number and its verified Google album ID distinct from the display title. Before uploading, stop on an ambiguous or inaccessible destination. Do not silently rebind by title. Require an explicit choice to create, adopt, or replace a binding. |
-| Writes | A normal import can upload and attach its selected items and apply their own captions. Repairs to previously synced items, changes to existing album settings, and moving items to Trash are separate actions. Check permissions and scope at the write itself. Empty cleanup scopes never widen to the whole library; leave unapproved backlog entries pending. |
+| Writes | A normal import can upload and attach its selected items. A full curate run can also add captions as it uploads. A scoped curate run leaves caption and favorite work for newly attached items pending for a later ownership check, including when an unverified destination forces partial scope. Repairs to previously synced items, changes to existing album settings, and moving items to Trash are separate actions. Check permissions and scope at the write itself. Empty cleanup scopes never widen to the whole library; leave unapproved backlog entries pending. |
 
-**Rollout.**
+**Implemented safeguards.**
 
-1. Keep existing configuration defaults and destination bindings. Offer a neutral
-   import preset for new setups that choose it explicitly. A missing config
-   file alone does not make a library new. Do not enable scheduled cleanup or
-   replay previously skipped photos when changing a preset.
-2. Enforce the shared policy using the existing
-   [sync entry point](../../crates/w2g-sync/src/sync_run.rs) and
-   [test interfaces](../../crates/w2g-sync/src/ports.rs). In offline tests,
-   verify that ambiguous or inaccessible destinations do not upload and that
-   scoped runs do not write outside their selection. Test interrupted runs too:
-   if an upload succeeds but album attachment fails, the retry must attach
-   the existing item without uploading another copy.
-3. Keep `state.sqlite3`, album and shard IDs, discovery cursors, and pending
-   work intact. Test a synthetic existing library on Windows and Linux before
-   changing defaults or exposing new binding controls. This proposal requires
-   no schema change or automatic rewrite of existing configuration.
+- Existing libraries keep configured sources, saved album IDs and discovery
+  state. An omitted screening or metadata mode keeps its previous behavior;
+  the example config explicitly selects the broader, metadata-preserving modes.
+  Changing modes does not replay previously skipped photos.
+- [Album binding](../../README.md#bind-a-google-photos-destination) identifies
+  a destination by ID, and a live run checks it before that album's uploads.
+  The read check is not a guarantee of mutation permission. Replacing a saved
+  ID is explicit.
+- Scoped sync limits startup repair work to the selected owners. Moving
+  displaced duplicates to Trash now requires a separate setting, even for
+  older configs that omit it. Unapproved retries stay pending.
+  [Scheduled cleanup](operations.md#scheduled-jobs) has separate scope and
+  permissions for Search & Trash and Archive.
+
+**Remaining work.** Keep working toward one run plan that reports every
+requested action, scope, and destination before it runs. Preserve existing
+checkpoints, including interrupted album attachment, and validate changes
+with [offline test interfaces](../../crates/w2g-sync/src/ports.rs) before
+testing live libraries. Other album or photo mutations still have their
+existing controls; this is not a general write-authorization interface.

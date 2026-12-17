@@ -518,6 +518,31 @@ impl AlbumsStore {
             .with_write(|conn| ensure_runtime_album_for_uids_tx(conn, album_name, uids))
     }
 
+    /// Find an exact remote ID in any stored slot other than `expected`.
+    /// An absent expected slot checks for any binding, including unconfigured rows.
+    pub fn conflicting_album_binding(
+        &self,
+        album_id: &str,
+        expected: Option<(&str, Option<i32>)>,
+    ) -> Result<Option<String>, DbError> {
+        let (album, shard_start) = expected.unzip();
+        self.handle.with_read(|conn| {
+            query_one(
+                conn,
+                "SELECT owner FROM (
+                    SELECT name AS owner, name, NULL AS start_year FROM albums WHERE album_id = ?1
+                    UNION ALL
+                    SELECT printf('%s (shard starting in %d)', COALESCE(a.name,
+                        printf('album #%d', s.album_num)), s.start_year) AS owner, a.name, s.start_year
+                    FROM album_shards s LEFT JOIN albums a USING (album_num) WHERE s.album_id = ?1
+                ) WHERE ?1 <> '' AND NOT (name IS ?2 AND start_year IS ?3 AND ?2 IS NOT NULL)
+                ORDER BY owner LIMIT 1",
+                params![album_id, album, shard_start.flatten()],
+                |row| Ok(row.get::<_, String>(0)?),
+            )
+        })
+    }
+
     /// Return the stored Google Photos album ID, or `None` when unknown/empty.
     pub fn get_album_id(&self, album_name: &str) -> Result<Option<String>, DbError> {
         self.handle.with_read(|conn| {

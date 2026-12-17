@@ -248,17 +248,7 @@ impl ConfigService {
     }
 
     pub(crate) fn has_trash_targets(&self, doc: &ConfigDocument) -> bool {
-        self.db_path.is_file()
-            && (doc
-                .search_trash
-                .keywords
-                .iter()
-                .any(|k| !k.trim().is_empty())
-                || doc
-                    .search_trash
-                    .collections
-                    .iter()
-                    .any(|c| !c.trim().is_empty()))
+        self.db_path.is_file() && doc.search_trash.has_scheduled_targets()
     }
 
     pub(crate) fn build_config_view(&self) -> ConfigViewDto {

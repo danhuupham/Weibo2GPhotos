@@ -7,6 +7,7 @@
 #   [screening]    photo selection mode and portrait filters
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
+#   [metadata]     preserve camera time or curate photo metadata
 #   [safety]       remote duplicate guard
 #   [desktop]      tray behavior, built-in schedules, and Live Feed Watch
 #   [search_trash] Google Photos utility collections and keyword trash rules
@@ -48,15 +49,22 @@ cross_uid_threshold = 6
 best_photos = true # Used in portrait mode only
 min_score = 75.0
 
+[metadata]
+# New setups keep camera timestamps and do not automatically set captions or favorites.
+# Use "curate" for the legacy post-time normalization and remote caption/favorite backfill.
+mode = "preserve"
+
 [safety]
 check_remote_duplicates = false
+# Keep displaced duplicates in Google Photos unless explicitly opted in; queued retries stay local.
+trash_displaced_duplicates = false
 
 [desktop]
 close_to_tray = true
 auto_sync_enabled = false
 auto_sync_times = []
 auto_sync_interval_hours = 0
-# Scheduled Search & Trash also trashes tracked uploads in Archive, even in excluded albums.
+# The cleanup clock defaults to Search & Trash only. Choose scope below.
 auto_trash_enabled = false
 auto_trash_times = []
 auto_trash_interval_hours = 0
@@ -66,7 +74,10 @@ live_watch_interval_minutes = 10
 [search_trash]
 collections = []
 keywords = [] # e.g. ["poster", "meme", "cartoon"]
-include_albums = [] # Empty allows all tracked uploads. Removing the last listed album lifts this restriction.
+# include_albums = ["Example Album"] # An explicit [] matches no albums.
+allow_all_albums = false # Set true only to allow scheduled searches with no include list.
+scheduled_cleanup = "search_and_trash" # Or "archive_to_trash" / "both".
+scheduled_archive_allow_all_albums = false # Explicit consent for Archive across tracked albums.
 exclude_albums = []
 
 [search_trash.keyword_includes]

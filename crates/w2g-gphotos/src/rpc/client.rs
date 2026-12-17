@@ -87,6 +87,7 @@ pub struct Client {
     retry_sleeps_enabled: bool,
     upload_gate: UploadConcurrencyGate,
     remote_albums_cache: Mutex<Option<AlbumTitleCatalog>>,
+    verified_album_bindings: Mutex<Option<VerifiedAlbumBindings>>,
     cluster_filters_cache: Mutex<Option<HashMap<String, DocumentCluster>>>,
 }
 
@@ -128,6 +129,19 @@ fn album_id_in_catalog(
     }
 }
 
+/// Exact remote IDs verified for a live run, keyed by local album and optional shard start year.
+pub type VerifiedAlbumBindings = HashMap<(String, Option<i32>), String>;
+
+/// Holds a live run's attachment guard until its workers finish.
+#[derive(Debug)]
+pub struct AlbumBindingGuard<'a>(&'a Client);
+
+impl Drop for AlbumBindingGuard<'_> {
+    fn drop(&mut self) {
+        *w2g_core::lock_mutex(&self.0.verified_album_bindings) = None;
+    }
+}
+
 impl Client {
     /// Construct a client from `auth_data`.
     pub fn new(
@@ -163,6 +177,7 @@ impl Client {
             retry_sleeps_enabled: true,
             upload_gate: UploadConcurrencyGate::default(),
             remote_albums_cache: Mutex::new(None),
+            verified_album_bindings: Mutex::new(None),
             cluster_filters_cache: Mutex::new(None),
         })
     }
@@ -186,6 +201,7 @@ impl Client {
             retry_sleeps_enabled: true,
             upload_gate: UploadConcurrencyGate::default(),
             remote_albums_cache: Mutex::new(None),
+            verified_album_bindings: Mutex::new(None),
             cluster_filters_cache: Mutex::new(None),
         }
     }
@@ -244,6 +260,75 @@ impl Client {
                 }
             }
         }
+    }
+
+    /// Check an exact Google Photos album ID using a read-only collection request.
+    ///
+    /// This verifies readability, not ongoing write permission on a shared album.
+    pub fn verify_album_destination(&self, album_id: &str) -> Result<(), RpcError> {
+        if album_id.trim().is_empty() {
+            return Err(RpcError::AlbumBindingBlocked(
+                "The Google Photos album ID is empty.".to_owned(),
+            ));
+        }
+        let payload = self
+            .get_collection_page(album_id, "")
+            .map_err(normalize_auth_error)?;
+        let items = payload.get(1);
+        if items.is_some_and(serde_json::Value::is_array)
+            || (items.is_none_or(serde_json::Value::is_null)
+                && payload
+                    .get(3)
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|info| !info.is_empty()))
+        {
+            return Ok(());
+        }
+        Err(RpcError::WireDecode(
+            "Google Photos did not return album data for this ID".to_owned(),
+        ))
+    }
+
+    /// Restrict attachments to the exact preflight IDs for this run.
+    pub fn enforce_album_bindings(
+        &self,
+        bindings: VerifiedAlbumBindings,
+    ) -> Result<AlbumBindingGuard<'_>, RpcError> {
+        let mut current = w2g_core::lock_mutex(&self.verified_album_bindings);
+        if current.is_some() {
+            return Err(RpcError::AlbumBindingBlocked(
+                "A destination-verified run is already using this Google Photos client.".to_owned(),
+            ));
+        }
+        *current = Some(bindings);
+        Ok(AlbumBindingGuard(self))
+    }
+
+    pub(crate) fn check_album_binding(
+        &self,
+        local_album: &str,
+        shard_start: Option<i32>,
+        album_id: Option<&str>,
+    ) -> Result<(), RpcError> {
+        let current = w2g_core::lock_mutex(&self.verified_album_bindings);
+        let Some(bindings) = current.as_ref() else {
+            return Ok(());
+        };
+        let Some(album_id) = album_id.filter(|id| !id.is_empty()) else {
+            return Err(RpcError::AlbumBindingBlocked(format!(
+                "No Google Photos destination is bound to {local_album:?}. Run album bind before syncing."
+            )));
+        };
+        if bindings
+            .get(&(local_album.to_owned(), shard_start))
+            .map(String::as_str)
+            != Some(album_id)
+        {
+            return Err(RpcError::AlbumBindingBlocked(format!(
+                "The Google Photos binding for {local_album:?} changed after verification. Start a new sync to use the current binding."
+            )));
+        }
+        Ok(())
     }
 
     /// Resolve only titles that identify exactly one remote album.

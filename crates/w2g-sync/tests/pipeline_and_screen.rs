@@ -1349,6 +1349,7 @@ mod tests {
         let shutdown = Arc::new(GracefulShutdown::new());
 
         let weibo_ops: Arc<dyn WeiboClientOps> = Arc::<WatchMockWeibo>::clone(weibo);
+        crate::support::bind_test_destinations(settings, db);
         let stats = run_sync_with_deps_options(
             settings,
             SyncDeps {
@@ -1603,6 +1604,7 @@ mod tests {
         let shutdown = Arc::new(GracefulShutdown::new());
 
         let weibo_ops: Arc<dyn WeiboClientOps> = weibo;
+        crate::support::bind_test_destinations(&settings, &db);
         let stats = run_sync_with_deps_options(
             &settings,
             SyncDeps {
@@ -1696,6 +1698,7 @@ mod tests {
         let gp_client = MockRpcBackend::client(Arc::clone(&backend));
         let face_filter = Arc::new(MockFaceAnalyzer::default());
         let weibo_ops: Arc<dyn WeiboClientOps> = weibo;
+        crate::support::bind_test_destinations(&settings, &db);
         run_sync_with_deps_options(
             &settings,
             SyncDeps {
@@ -1802,6 +1805,7 @@ mod tests {
         let shutdown = Arc::new(GracefulShutdown::new());
         let media_dl: Arc<dyn MediaDownloader> = media;
 
+        crate::support::bind_test_destinations(&settings, &db);
         let stats = run_sync_with_deps_options(
             &settings,
             SyncDeps {
@@ -1895,6 +1899,7 @@ mod tests {
         }
 
         let drain = |fresh_posts| {
+            crate::support::bind_test_destinations(&settings, &db);
             run_sync_with_deps_options(
                 &settings,
                 SyncDeps {

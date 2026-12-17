@@ -9,6 +9,7 @@ use chrono::{Local, NaiveDateTime};
 use w2g_core::config::Settings;
 #[cfg(windows)]
 use w2g_core::config_profiles::ScreeningConfig;
+use w2g_core::config_profiles::SearchTrashConfig;
 use w2g_core::credentials::{
     CredentialKey, CredentialStore, default_credential_store, delete_credential_from,
     save_credential_to,
@@ -40,9 +41,9 @@ pub use crate::desktop::jobs::{DesktopJobError, TrayStatusSnapshot, TrayVisualSt
 use crate::desktop::jobs::{JobFailure, JobRunner};
 use crate::desktop::scheduler::{ScheduleLoop, next_combined_run};
 use crate::desktop::types::{
-    ActionRespDto, AlbumDeleteReq, AlbumUpsertReq, AppStateDto, BackendError, ConfigViewDto,
-    CredentialsUpdateReq, CredentialsUpdateResp, FindUidErrorDto, FindUidReq, FindUidRespDto,
-    FindUidUserDto, JobStartReq, LiveWatchState, LiveWatchStatusDto, ScheduleDto,
+    ActionRespDto, AlbumDeleteReq, AlbumUpsertReq, AppStateDto, BackendError, CleanupScopeDto,
+    ConfigViewDto, CredentialsUpdateReq, CredentialsUpdateResp, FindUidErrorDto, FindUidReq,
+    FindUidRespDto, FindUidUserDto, JobStartReq, LiveWatchState, LiveWatchStatusDto, ScheduleDto,
     ScheduleUpdateReq, SinoLookupReq, SinoLookupRespDto, SyncStartReq, SyncStopReq,
 };
 use crate::desktop::watcher::LiveWatchLoop;
@@ -405,13 +406,14 @@ impl DesktopRuntime {
             desktop.live_watch_enabled,
             desktop.live_watch_interval_minutes,
         );
+        let (doc, config_error) = self.inner.config.load_cached();
         (self.inner.notify_ui)();
-        Ok(build_schedule_dto(
-            &desktop,
-            req.run_at_login,
-            sync_anchor,
-            trash_anchor,
-            now,
+        let schedule =
+            build_schedule_dto(&desktop, req.run_at_login, sync_anchor, trash_anchor, now);
+        Ok(with_cleanup_scope(
+            schedule,
+            config_error.is_none().then_some(&doc.search_trash),
+            self.inner.db_path.is_file(),
         ))
     }
 
@@ -629,6 +631,7 @@ impl DesktopRuntime {
         let now = Local::now().naive_local();
         let (sync_anchor, trash_anchor) = self.inner.scheduler.sync_and_anchors(&doc.desktop, now);
         let job_snap = self.inner.jobs.snapshot_for_app_state();
+        let db_exists = self.inner.db_path.is_file();
 
         let schedule = build_schedule_dto(
             &doc.desktop,
@@ -636,6 +639,11 @@ impl DesktopRuntime {
             sync_anchor,
             trash_anchor,
             now,
+        );
+        let schedule = with_cleanup_scope(
+            schedule,
+            config_error.is_none().then_some(&doc.search_trash),
+            db_exists,
         );
 
         let external_lock_holder = if job_snap.holds_process_lock {
@@ -654,7 +662,6 @@ impl DesktopRuntime {
             }
         };
 
-        let db_exists = self.inner.db_path.is_file();
         let db_version = if db_exists {
             db_version_token(&self.inner.db_path)
         } else {
@@ -679,6 +686,28 @@ impl DesktopRuntime {
             db_version,
         }
     }
+}
+
+fn with_cleanup_scope(
+    mut schedule: ScheduleDto,
+    config: Option<&SearchTrashConfig>,
+    db_exists: bool,
+) -> ScheduleDto {
+    schedule.cleanup_scope = config.map(|config| CleanupScopeDto {
+        configured_mode: config.scheduled_cleanup,
+        allowed_mode: if db_exists {
+            config.effective_scheduled_cleanup()
+        } else {
+            None
+        },
+    });
+    if schedule
+        .cleanup_scope
+        .is_none_or(|scope| scope.allowed_mode.is_none())
+    {
+        schedule.next_trash_at = None;
+    }
+    schedule
 }
 
 pub(crate) fn build_schedule_dto(
@@ -723,6 +752,7 @@ pub(crate) fn build_schedule_dto(
         close_to_tray: desktop.close_to_tray,
         next_sync_at,
         next_trash_at,
+        cleanup_scope: None,
     }
 }
 
@@ -753,5 +783,81 @@ impl AppBackend for DesktopRuntime {
             ok: true,
             message: "Quit requested".to_owned(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::types::ScheduledCleanup;
+
+    #[test]
+    fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
+        let schedule = ScheduleDto {
+            auto_trash_enabled: true,
+            next_trash_at: Some("2026-12-18 03:00".to_owned()),
+            ..ScheduleDto::default()
+        };
+        let mut config = SearchTrashConfig {
+            scheduled_cleanup: ScheduledCleanup::Both,
+            scheduled_archive_allow_all_albums: true,
+            keywords: vec!["fixture".to_owned()],
+            ..SearchTrashConfig::default()
+        };
+        let one_pass = with_cleanup_scope(schedule.clone(), Some(&config), true);
+        assert_eq!(one_pass.next_trash_at, schedule.next_trash_at);
+        assert_eq!(
+            one_pass.cleanup_scope,
+            Some(CleanupScopeDto {
+                configured_mode: ScheduledCleanup::Both,
+                allowed_mode: Some(ScheduledCleanup::ArchiveToTrash),
+            })
+        );
+
+        config.allow_all_albums = true;
+        let both = with_cleanup_scope(schedule.clone(), Some(&config), true);
+        assert_eq!(
+            both.cleanup_scope.unwrap().allowed_mode,
+            Some(ScheduledCleanup::Both)
+        );
+
+        let no_db = with_cleanup_scope(schedule.clone(), Some(&config), false);
+        assert_eq!(no_db.cleanup_scope.unwrap().allowed_mode, None);
+        assert!(no_db.next_trash_at.is_none());
+
+        let invalid = with_cleanup_scope(schedule.clone(), None, true);
+        assert!(invalid.cleanup_scope.is_none());
+        assert!(invalid.next_trash_at.is_none());
+
+        config.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
+        config.allow_all_albums = false;
+        let no_scope = with_cleanup_scope(schedule, Some(&config), true);
+        assert!(no_scope.auto_trash_enabled);
+        assert_eq!(no_scope.cleanup_scope.unwrap().allowed_mode, None);
+        assert!(no_scope.next_trash_at.is_none());
+    }
+
+    #[test]
+    fn disabled_cleanup_clock_does_not_hide_the_saved_scope() {
+        let config = SearchTrashConfig {
+            scheduled_cleanup: ScheduledCleanup::ArchiveToTrash,
+            scheduled_archive_allow_all_albums: true,
+            ..SearchTrashConfig::default()
+        };
+        let schedule = with_cleanup_scope(ScheduleDto::default(), Some(&config), true);
+        assert!(!schedule.auto_trash_enabled);
+        assert!(schedule.next_trash_at.is_none());
+        assert_eq!(
+            schedule.cleanup_scope.unwrap().allowed_mode,
+            Some(ScheduledCleanup::ArchiveToTrash)
+        );
+        let bare = serde_json::to_value(ScheduleDto::default()).unwrap();
+        assert!(bare.get("cleanup_scope").is_none());
+        assert!(
+            serde_json::from_value::<ScheduleDto>(bare)
+                .unwrap()
+                .cleanup_scope
+                .is_none()
+        );
     }
 }

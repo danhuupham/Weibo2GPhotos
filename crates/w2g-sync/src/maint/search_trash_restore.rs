@@ -1,6 +1,6 @@
 //! Archive-to-trash and bin-restore maintenance passes re-exported through [`crate::maint::search_trash`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,7 @@ use w2g_gphotos::trash::{
     restore_trash_batch,
 };
 
+use super::cleanup_provenance::{trash_note_from_archive, trash_sources};
 use crate::maint::error::MaintError;
 use crate::maint::search_trash::{
     MANUAL_ARCHIVE_TRASH_NOTE, SearchAction, execute_key_batches, format_collection_trash_note,
@@ -35,34 +36,6 @@ impl ArchiveTrashSummary {
     #[must_use]
     pub const fn has_failures(&self) -> bool {
         self.failed > 0
-    }
-}
-
-fn trash_note_for_archived_row(existing_note: Option<&str>) -> String {
-    let Some(raw) = existing_note else {
-        return MANUAL_ARCHIVE_TRASH_NOTE.to_owned();
-    };
-    let mut mapped = Vec::new();
-    for part in raw.split(", ").map(str::trim) {
-        let note = if let Some(col) = part.strip_prefix("archive:collection:")
-            && !col.is_empty()
-        {
-            format_collection_trash_note(col)
-        } else if let Some(src) = part.strip_prefix("archive:")
-            && !src.is_empty()
-        {
-            format_trash_note(src)
-        } else {
-            continue;
-        };
-        if !mapped.contains(&note) {
-            mapped.push(note);
-        }
-    }
-    if mapped.is_empty() {
-        MANUAL_ARCHIVE_TRASH_NOTE.to_owned()
-    } else {
-        mapped.join(", ")
     }
 }
 
@@ -210,7 +183,7 @@ impl TrashPassSpec for ArchiveTrashPass {
             .filter_map(|key| {
                 uploaded_notes
                     .get(&key)
-                    .map(|note| (key, trash_note_for_archived_row(note.as_deref())))
+                    .map(|note| (key, trash_note_from_archive(note.as_deref())))
             })
             .collect();
         summary.matched_uploaded = targets.len();
@@ -343,66 +316,45 @@ fn normalize_restore_sources(sources: &[String]) -> Vec<String> {
     out
 }
 
-fn record_restore_note_keys(
-    db: &ReadOnlyDb,
-    note: &str,
-    seen_notes: &mut HashSet<String>,
-    candidates: &mut BTreeMap<String, Vec<String>>,
-) -> Result<usize, DbError> {
-    if !seen_notes.insert(note.to_owned()) {
-        return Ok(0);
-    }
-    let keys = db.trashed_dedup_keys_with_note(note)?;
-    if keys.is_empty() {
-        return Ok(0);
-    }
-    log_info(
-        "maintenance.search_trash",
-        None,
-        &[],
-        &format!(
-            "Matched {} trashed photo(s) under note '{note}'.",
-            keys.len()
-        ),
-    );
-    let count = keys.len();
-    for key in keys {
-        let notes = candidates.entry(key).or_default();
-        if !notes.iter().any(|existing| existing == note) {
-            notes.push(note.to_owned());
-        }
-    }
-    Ok(count)
-}
-
 fn collect_restore_candidates(
     db: &ReadOnlyDb,
     sources: &[String],
-) -> Result<BTreeMap<String, Vec<String>>, DbError> {
-    let mut seen_notes = HashSet::new();
-    let mut candidates = BTreeMap::new();
+) -> Result<BTreeSet<String>, DbError> {
+    let mut exact_sources = HashSet::new();
+    let mut archive_sources = HashSet::new();
     for source in sources {
-        let primary_notes = if source.starts_with("collection:") || source.starts_with("search:") {
-            vec![source.clone()]
+        if source.starts_with("collection:") || source.starts_with("search:") {
+            exact_sources.insert(source.clone());
         } else {
-            vec![
-                format_collection_trash_note(source),
-                format_trash_note(source),
-            ]
-        };
-        let mut matched_for_source = 0usize;
-        for note in &primary_notes {
-            matched_for_source +=
-                record_restore_note_keys(db, note, &mut seen_notes, &mut candidates)?;
+            let targets = if source.eq_ignore_ascii_case(MANUAL_ARCHIVE_TRASH_NOTE) {
+                &mut archive_sources
+            } else {
+                &mut exact_sources
+            };
+            targets.insert(format_collection_trash_note(source));
+            targets.insert(format_trash_note(source));
         }
-        if matched_for_source == 0 && source.eq_ignore_ascii_case(MANUAL_ARCHIVE_TRASH_NOTE) {
-            record_restore_note_keys(
-                db,
-                MANUAL_ARCHIVE_TRASH_NOTE,
-                &mut seen_notes,
-                &mut candidates,
-            )?;
+    }
+
+    let mut candidates = BTreeSet::new();
+    let mut fallback_archive = BTreeSet::new();
+    let mut found_archive_source = false;
+    for (key, note) in db.trashed_key_notes()? {
+        if note == MANUAL_ARCHIVE_TRASH_NOTE && !archive_sources.is_empty() {
+            fallback_archive.insert(key);
+            continue;
         }
+        let recorded = trash_sources(&note);
+        let archive_match = recorded
+            .iter()
+            .any(|source| archive_sources.contains(source));
+        found_archive_source |= archive_match;
+        if archive_match || recorded.iter().any(|source| exact_sources.contains(source)) {
+            candidates.insert(key);
+        }
+    }
+    if !found_archive_source {
+        candidates.extend(fallback_archive);
     }
     Ok(candidates)
 }
@@ -477,7 +429,7 @@ pub fn restore_trash_sources_pass(
 }
 
 struct RestoreTrashPrepared {
-    candidates: BTreeMap<String, Vec<String>>,
+    candidates: BTreeSet<String>,
     label: String,
 }
 
@@ -546,10 +498,10 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
             return Ok(0);
         };
 
-        let to_restore: Vec<(String, Vec<String>)> = prepared
+        let to_restore: Vec<String> = prepared
             .candidates
             .into_iter()
-            .filter(|(k, _)| bin_keys.contains(k))
+            .filter(|key| bin_keys.contains(key))
             .collect();
         if to_restore.is_empty() {
             log_info(
@@ -572,38 +524,27 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
             if stop_event.is_some_and(StopEvent::is_set) {
                 break;
             }
-            let batch_keys: Vec<String> = chunk.iter().map(|(k, _)| k.clone()).collect();
-            match restore_trash_batch(client_ref, &batch_keys, sleep_enabled, stop_event) {
-                Ok(()) => {
-                    let mut by_note: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-                    for (k, notes) in chunk {
-                        for note in notes {
-                            by_note.entry(note.as_str()).or_default().push(k.clone());
-                        }
+            match restore_trash_batch(client_ref, chunk, sleep_enabled, stop_event) {
+                Ok(()) => match rw_db.photos.restore_trashed_by_dedup_keys_any_note(chunk) {
+                    Ok(count) => updated += count,
+                    Err(db_err) => {
+                        log_error(
+                            "maintenance.search_trash",
+                            Some("restore_db_persist_failed"),
+                            &[
+                                ("action", LogFieldValue::from("restore")),
+                                ("persisted", LogFieldValue::from(updated)),
+                                ("remote_keys", LogFieldValue::from(chunk.join(", "))),
+                                ("error", LogFieldValue::from(db_err.to_string())),
+                            ],
+                            &format!(
+                                "Google Photos restored {} item(s) but state.sqlite3 persistence failed; those rows still look trashed locally.",
+                                chunk.len()
+                            ),
+                        );
+                        return Err(MaintError::from(db_err));
                     }
-                    for (note, note_keys) in by_note {
-                        match rw_db.photos.restore_trashed_by_dedup_keys(&note_keys, note) {
-                            Ok(count) => updated += count,
-                            Err(db_err) => {
-                                log_error(
-                                    "maintenance.search_trash",
-                                    Some("restore_db_persist_failed"),
-                                    &[
-                                        ("action", LogFieldValue::from("restore")),
-                                        ("persisted", LogFieldValue::from(updated)),
-                                        ("remote_keys", LogFieldValue::from(batch_keys.join(", "))),
-                                        ("error", LogFieldValue::from(db_err.to_string())),
-                                    ],
-                                    &format!(
-                                        "Google Photos restored {} item(s) but state.sqlite3 persistence failed; those rows still look trashed locally.",
-                                        batch_keys.len()
-                                    ),
-                                );
-                                return Err(MaintError::from(db_err));
-                            }
-                        }
-                    }
-                }
+                },
                 Err(RpcError::Aborted(_)) => break,
                 Err(err) => return Err(err.into()),
             }

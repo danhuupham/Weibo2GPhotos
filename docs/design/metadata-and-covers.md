@@ -173,6 +173,16 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 ## Captions and favorites
 
+**Policy.** `[metadata].mode = "preserve"` skips inline captions, later
+caption/favorite writes, and their startup repair, including when the upload
+reuses an existing Google Photos item. Local source metadata and pending repair
+state remain. `"curate"` (the default when omitted) applies the behavior below.
+Scoped runs, including partial runs with blocked destinations, still normalize
+JPEG time in curate mode but omit inline and immediate caption and favorite
+writes. A new attachment may reuse a library item also tracked outside the
+scope. Their caption and favorite work stays pending for a future curate run.
+Scoped startup only edits pending items if all their tracked owners are in scope.
+
 **Decision.** Set native Google Photos descriptions directly in the Stage 2 commit RPC (`COMMIT_UPLOAD` field `20`, sent for single and batch commits) for every fresh commit with a non-empty caption, and run fallback captions and favorites asynchronously after each batch commit. Only the `caption_applied` bookkeeping is gated by `force_upload` (`!check_remote_duplicates`).
 
 **Context.** The crawler knows more about a photo than its pixels. The post text, the device, and the timestamp are indexed in `posts`, but without a caption an album photo is searchable by nothing but its file name.

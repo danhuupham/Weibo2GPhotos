@@ -14,20 +14,26 @@ Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use
 
 Use the Windows or Linux CLI from the [setup guide](../../../README.md#get-started),
 or run the commands below from a source checkout with Cargo. An album in
-`state.sqlite3` maps a Google Photos title to the Weibo accounts that feed it.
+`state.sqlite3` records the selected Weibo accounts and a separate Google Photos album ID.
 A source UID can belong to only one configured album. Global settings live in
 `config.toml` (see [the example](../../../config.example.toml)).
 
 ## Albums: titles and source accounts
 
-Use the title and accounts the user selected. Do not infer a personal name,
-change the title's language or spelling, or add related accounts without a
-request. If the destination has no stored ID, live sync can
-[adopt a same-title Google Photos album](../../../docs/design/uploading-and-albums.md#album-membership-and-creation).
-If several destinations are plausible, confirm which one the user wants. If
-multiple remote albums share that title, do not start live sync until the
-intended album has a unique title. The CLI cannot select a remote album by ID.
-For a separate destination, choose a title that isn't already in the library.
+Use the title and accounts the user selected, including preferences from their
+own agent instructions or a private note they explicitly point to. Do not
+open unrelated files for rules or put cookies and credentials in instructions.
+Do not infer a personal name, change the title's spelling or language, or
+add related accounts without a request. Find and verify UIDs, save the local
+album, bind the remote destination, then preview the sync.
+
+Before live sync, check the destination with
+[`album bind --name "<name>" --json`](../../../README.md#bind-a-google-photos-destination).
+To verify a saved ID, use `--id` without `--apply`. A valid saved ID needs no
+change. Confirm an exact remote ID if the match is
+ambiguous. Use `--id … --apply` or `--create --apply` only for an explicit
+destination choice; changing an existing binding also requires `--replace`.
+The read-only check does not grant upload or attachment permission.
 
 ### Find and verify accounts
 
@@ -47,7 +53,9 @@ to save an album.
 Preserve the requested account order, or put an explicitly preferred source
 first. [UID order](../../../docs/design/configuration-and-profiles.md#album-identity)
 breaks ties after photo quality; no account type takes precedence by default.
-Supply the complete UID list when editing or renaming an album.
+Supply the complete UID list when editing or renaming an album. Saving an
+existing title replaces its source list; keep existing sources unless the
+user requests a change, and ask before dropping any unrequested source.
 
 Use the `album` CLI to manage albums in `state.sqlite3`. Renames also update
 `[search_trash]` references in `config.toml`. Check `remote_rename` for Google Photos
@@ -55,8 +63,8 @@ title changes and repeat `album set` to retry mismatches.
 
 > [!WARNING]
 > Review [search filters](../../../docs/design/configuration-and-profiles.md#resolution-and-cli-management) before `album remove`.
-> Removing the only album in `include_albums` or a `keyword_includes` entry can widen
-> the next cleanup to all tracked uploads.
+> Removing the only album in `include_albums` or a `keyword_includes` entry leaves
+> an explicit empty scope that matches nothing.
 
 ```powershell
 cargo run --release -p weibo2gphotos -- album list --toon --filter "<name>"
@@ -120,8 +128,8 @@ cargo run --release -p weibo2gphotos -- reset-account --uid "<uid>" --mode "<mod
 
 ### Google Photos album sort order (`Newest first`)
 
-Live sync tries to apply `Newest first` when it first creates or adopts an album.
-Use `set-sort-order` when the user requests this setting or wants to reapply
+Binding a destination does not reorder it. Use `set-sort-order` when the user
+requests `Newest first` or wants to reapply
 it. Live runs need `GP_AUTH_DATA` and both operation locks, and exit `2` on
 contention. A dry run does not acquire the locks:
 
@@ -150,7 +158,7 @@ Use `--rebuild` to skip shard reuse on eligible splits. To merge shards back int
 Follow the [Studio launch guidance](../sync-ops/SKILL.md#cold-starting-desktop-studio-in-the-background-windows) for the interactive Windows session. Opening Studio can start scheduled work or Live Feed Watch.
 
 - Configure recurring sync, Live Feed Watch and scheduled cleanup in **Settings** → **Schedule & startup** or under `[desktop]` in [`config.toml`](../../../config.example.toml).
-- **Scheduled Search & Trash** also [moves tracked uploads in Archive to Trash](../../../docs/design/operations.md#scheduled-jobs), even for excluded albums. Preview both steps with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
+- [Scheduled cleanup](../../../docs/design/operations.md#scheduled-jobs) defaults to Search & Trash only. Archive scheduling requires an explicit mode and all-albums permission. Preview search and Archive separately with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
 - For [Windows startup](../../../docs/design/operations.md#windows-startup), select **Start in the tray when I sign in to Windows**, then **Save Schedule**.
 - Closing the window hides to the system tray when `close_to_tray = true`; quit cleanly via the tray menu.
 
@@ -174,13 +182,13 @@ Operational rules:
 - `[search_trash]` accepts keywords and utility collections by name or `/documents/` URL. Pass-wide album filters apply to both. Use `keyword_includes` and `keyword_excludes` to refine individual keywords.
 - With an active include filter, search skips sources that have no eligible albums left after filtering. After the [initial keyword pages](../../../docs/design/configuration-and-profiles.md#page-limits), it spends leftover budget on more keyword pages while reserving calls for eligible collections.
 - Avoid unquoted `-term` tokens. Google returns HTTP 500 and config validation rejects them. Use quoted phrases or album filters instead.
-- Real runs move matches to the Google Photos bin and mark matching `uploaded` rows `trashed` with `last_error` recording the matched source note (`search:<keyword>` or `collection:<label>`), returning exit code `1` if any batch fails remotely. Pass `--toon` to `search-and-trash`, `search-and-archive`, `archive-to-trash`, or `restore-trash` for structured output.
+- Real runs move matches to the Google Photos bin and mark matching `uploaded` rows `trashed` with `last_error` recording the matched source labels, returning exit code `1` if any batch fails remotely. Pass `--toon` to `search-and-trash`, `search-and-archive`, `archive-to-trash`, or `restore-trash` for structured output.
 
 Report the scope, matches, skipped items, changes and failures from the structured result or logs. Distinguish a preview or an empty result from a failed search. Include any authentication, quota or configuration error without exposing secrets.
 
 ### Run search-and-archive (review in Archive before trashing)
 
-Walks `[search_trash]` `keywords` and `collections` using the same `.search_rpc_budget.json` quota, pass-wide/per-keyword album scopes, and `--album` / `--exclude-album` CLI flags, but moves matched uploaded items to Google Photos **Archive** instead of Trash (`PhotosSetArchiveState`, `archive:<source>` audit note in `state.sqlite3`). Photos already marked `archive:*` are skipped on future runs so any false positives you manually unarchive in Google Photos stay unarchived.
+Walks `[search_trash]` `keywords` and `collections` using the same `.search_rpc_budget.json` quota, pass-wide/per-keyword album scopes, and `--album` / `--exclude-album` CLI flags, but moves matched uploaded items to Google Photos **Archive** instead of Trash (`PhotosSetArchiveState`, source provenance in `state.sqlite3`). Photos already marked archived are skipped on future runs so any false positives you manually unarchive in Google Photos stay unarchived.
 
 ```powershell
 cargo run --release -p weibo2gphotos -- search-and-archive --album "<name>" --dry-run
@@ -189,7 +197,7 @@ cargo run --release -p weibo2gphotos -- search-and-archive --album "<name>"
 
 ### Move reviewed / manual Archive items to Trash (`archive-to-trash`)
 
-Enumerates every item currently in Google Photos **Archive** via `GP_AUTH_DATA` (`PhotosGetUserItems`, `sourceCode = 2`), intersects with `uploaded` rows in `state.sqlite3` (covering both `search-and-archive` matches left in Archive and photos you manually archived in Google Photos), moves them to Trash in batches of 50, and marks them `trashed` (`collection:<label>` if archived from a collection, `search:<source>` if archived by keyword search, or `archive` if manually archived). Needs only `GP_AUTH_DATA` + `state.sqlite3` (`config.toml` is not required).
+Enumerates every item currently in Google Photos **Archive** via `GP_AUTH_DATA` (`PhotosGetUserItems`, `sourceCode = 2`), intersects with `uploaded` rows in `state.sqlite3` (covering both `search-and-archive` matches left in Archive and photos you manually archived in Google Photos), moves them to Trash in batches of 50, and marks them `trashed` with their known source labels or `archive` if manually archived. Needs only `GP_AUTH_DATA` + `state.sqlite3` (`config.toml` is not required).
 
 ```powershell
 cargo run --release -p weibo2gphotos -- archive-to-trash --dry-run
@@ -208,8 +216,9 @@ cargo run --release -p weibo2gphotos -- restore-trash --keyword "<keyword>"
 Rules:
 
 - `--dry-run` reads `state.sqlite3` only (no `GP_AUTH_DATA`, `config.toml`, or lock); live runs use `GP_AUTH_DATA` (`PhotosGetUserTrash` + `PhotosDeleteItems`) without requiring `config.toml`, acquire `.weibo2gphotos.lock` then `.gphotos_maint.lock` (exit `2` on contention), and walk the bin once across all `--keyword` arguments.
-- Restores items whose `last_error` matches `collection:<label>` or `search:<keyword>` (or `archive` for manually archived items when neither note matches); multi-source or already-purged bin items are skipped.
-- Resets restored `trashed` rows back to `uploaded` and clears `last_error`.
+- Matches complete source labels, including any match from a recorded multi-source list. Use an explicit `search:` or `collection:` prefix to select a source type. The bare `archive` falls back to manually archived items only when no keyword or collection of that name is recorded.
+- For ambiguous older comma-joined or manual Archive notes, inspect the target and use `photo restore --target UID:PID --dry-run`, then use the exact target only after approval. Bulk restore never guesses sub-labels. Items no longer in the Google Photos bin are skipped.
+- After a successful Google Photos restore batch, resets all trashed local rows with that exact key back to `uploaded` and clears `last_error`.
 
 ### Per-photo and post operations (`photo {list, show, set-cover, trash, archive, unarchive, restore, requeue}`)
 

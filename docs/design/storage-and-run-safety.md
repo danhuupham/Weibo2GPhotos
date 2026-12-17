@@ -125,7 +125,7 @@ maintenance follows `classify_and_lock_maint_job` in
 | Album writes (`album set` / `album remove`, Studio album edit) | Yes, after the config OS lock | No |
 | CLI `album split` (live) | Yes | No |
 | Database maintenance such as `vacuum` and `rebuild-indexes` | Yes | No |
-| Live search pass | No | Yes |
+| Live search pass (CLI or Studio) | First | Second |
 | Studio maint lanes (`archive-to-trash`, `restore-trash`, `set-covers`, `set-sort-order`) | No | Yes |
 | Studio shard repair | No | Yes |
 | Maintenance preview (`--dry-run` or `prune-shells` / `remove-items` without `--apply`) | No | No |
@@ -133,7 +133,7 @@ maintenance follows `classify_and_lock_maint_job` in
 - **Lock order.** `.weibo2gphotos.lock` before `.gphotos_maint.lock`, released in reverse; if the second acquire fails, the first is released immediately. Album writes: config mutex (Studio) → config OS lock → run lock. Sync/watch: run lock alone, never the config OS lock under it.
 - **Snapshot under the lock.** Foreground sync and Studio `start_sync` / `start_watch_sync` take the run lock before loading settings and albums. The worker holds the lock through the run. Album writes hold it through the mutation. Watch commits and retries use the current UID-to-album map, so a rename during polling routes work to the current album.
 - **Contention.** Run lock: exit `2` (text/JSON) / Studio `Conflict`, with holder and lock path. Config OS lock: exit `1`.
-- **Search.** A live search can run alongside foreground sync. Maintenance lock holders serialize their work.
+- **Search.** Live Search & Trash and Search & Archive hold both locks through target selection and the remote write; previews hold neither.
 - **Search budget.** [`RpcBudget`](../../crates/w2g-gphotos/src/search.rs) uses `File::try_lock()` on `.search_rpc_budget.lock` while reserving a call. It saves timestamps atomically in `.search_rpc_budget.json` under `app_home`. Search previews share this budget.
 
 #### Account resets and reports
@@ -168,4 +168,4 @@ maintenance follows `classify_and_lock_maint_job` in
 - [`core.rs`](../../crates/w2g-db/src/core.rs) — schema gate and SQLite handle management.
 - [`maintenance.rs`](../../crates/weibo2gphotos/src/cli/maintenance.rs) — database maintenance subcommands (`stats`, `status`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`).
 - [`desktop/ipc.rs`](../../crates/weibo2gphotos/src/desktop/ipc.rs) — `.weibo2gphotos.app.lock` endpoint discovery and `stop` IPC, running without opening `state.sqlite3`.
-- [`search_trash.rs`](../../crates/w2g-sync/src/maint/search_trash.rs) — keyword and collection searches that share the [RPC budget](../../crates/w2g-gphotos/src/search.rs). The CLI takes the maintenance lock for live searches and skips the DB run lock.
+- [`search_trash.rs`](../../crates/w2g-sync/src/maint/search_trash.rs) — keyword and collection searches that share the [RPC budget](../../crates/w2g-gphotos/src/search.rs). Live searches acquire the DB run lock before the maintenance lock.

@@ -89,13 +89,13 @@ struct ScheduleSetArgs {
 struct ScheduleRunArgs {
     #[arg(
         long,
-        help = "Permit configured sync jobs to upload and retry moving older duplicates to Trash across albums"
+        help = "Permit configured sync jobs to upload; duplicate Trash requires safety.trash_displaced_duplicates"
     )]
     apply: bool,
     #[arg(
         long,
         requires = "apply",
-        help = "Enable separate scheduled Search & Trash and queued album repairs; does not control sync's duplicate-to-Trash retries"
+        help = "Enable the configured cleanup schedule and queued album repairs; Archive and sync duplicate Trash require separate consent"
     )]
     allow_maintenance: bool,
     #[arg(
@@ -271,7 +271,9 @@ fn run_schedule(
             "schedule run requires --apply; use schedule show for a read-only preview".to_owned(),
         ));
     }
-    validate_config_doc(&load_config_doc(config_path)?)?;
+    let doc = load_config_doc(config_path)?;
+    validate_config_doc(&doc)?;
+    let duplicate_trash_at_start = doc.safety.trash_displaced_duplicates;
     let _lock = lock_foreground_app(db_path, ForegroundMode::Scheduler)?;
     let shutdown = Arc::new(GracefulShutdown::new());
     let _signal = install_signal_handler(&shutdown);
@@ -288,7 +290,7 @@ fn run_schedule(
         if args.with_watch {
             runtime.start_live_watcher(None)?;
         }
-        emit_schedule_event("started", args, io)?;
+        emit_schedule_event("started", args, duplicate_trash_at_start, io)?;
         while !shutdown.stop_event.wait_timeout(Duration::from_millis(200)) {
             write_job_failures(io, &failures)?;
         }
@@ -297,7 +299,7 @@ fn run_schedule(
     runtime.shutdown_blocking();
     result?;
     write_job_failures(io, &failures)?;
-    emit_schedule_event("stopping", args, io)?;
+    emit_schedule_event("stopping", args, duplicate_trash_at_start, io)?;
     Ok(0)
 }
 
@@ -313,13 +315,14 @@ struct ScheduleEvent<'a> {
 fn emit_schedule_event(
     event: &str,
     args: &ScheduleRunArgs,
+    duplicate_trash_at_start: bool,
     io: &mut CliIo<'_>,
 ) -> Result<(), AppError> {
     let data = ScheduleEvent {
         ok: true,
         event,
         allow_maintenance: args.allow_maintenance,
-        sync_may_retry_duplicate_trash_across_albums: true,
+        sync_may_retry_duplicate_trash_across_albums: duplicate_trash_at_start,
         with_watch: args.with_watch,
     };
     match io.format {
@@ -334,7 +337,7 @@ fn emit_schedule_event(
             if event == "started" {
                 writeln!(
                     io.out,
-                    "Normal sync can retry moving older duplicates to Trash across albums, even with separate maintenance off."
+                    "Sync duplicate Trash at startup: {duplicate_trash_at_start} (safety.trash_displaced_duplicates)."
                 )?;
             }
         }
@@ -417,14 +420,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scheduler_start_reports_trash_retries_with_maintenance_off() {
+    fn scheduler_start_reports_trash_policy_independently_of_maintenance() {
         let args = ScheduleRunArgs {
             apply: true,
             allow_maintenance: false,
             with_watch: false,
             output: OutputArgs::default(),
         };
-        for format in [None, Some(OutputFormat::Json), Some(OutputFormat::Toon)] {
+        for (format, duplicate_trash) in [None, Some(OutputFormat::Json), Some(OutputFormat::Toon)]
+            .into_iter()
+            .flat_map(|format| [false, true].map(|enabled| (format, enabled)))
+        {
             let mut out = Vec::new();
             let mut err = Vec::new();
             let mut io = CliIo {
@@ -432,20 +438,25 @@ mod tests {
                 out: &mut out,
                 err: &mut err,
             };
-            emit_schedule_event("started", &args, &mut io).unwrap();
+            emit_schedule_event("started", &args, duplicate_trash, &mut io).unwrap();
             let text = std::str::from_utf8(&out).unwrap();
             let report: serde_json::Value = match format {
                 Some(OutputFormat::Json) => serde_json::from_str(text).unwrap(),
                 Some(OutputFormat::Toon) => toon_format::decode_strict(text).unwrap(),
                 None => {
                     assert!(text.contains("separate maintenance jobs: false"));
-                    assert!(text.contains("moving older duplicates to Trash across albums"));
+                    assert!(text.contains(&format!(
+                        "Sync duplicate Trash at startup: {duplicate_trash}"
+                    )));
                     continue;
                 }
             };
             assert_eq!(report["event"], "started");
             assert_eq!(report["allow_maintenance"], false);
-            assert_eq!(report["sync_may_retry_duplicate_trash_across_albums"], true);
+            assert_eq!(
+                report["sync_may_retry_duplicate_trash_across_albums"],
+                duplicate_trash
+            );
         }
     }
 }

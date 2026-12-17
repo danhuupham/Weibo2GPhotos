@@ -59,17 +59,32 @@ favoring Live Photos and higher resolutions.
 
 Choose a setup for your platform:
 
-- **Windows x64:** [Build](#build) Studio and the CLI, add an album in
-  Studio or PowerShell, then [preview the sync](#preview-one-album).
-- **Linux x86_64:** Follow [the headless CLI setup](#headless-linux-x86_64)
-  to install the CLI, then create an album and preview it from your shell.
+- **Windows x64:** [Build](#build) Studio and the CLI. The setup examples
+  below use PowerShell.
+- **Linux x86_64:** [Install and configure the headless CLI](#headless-linux-x86_64)
+  and run the equivalent commands in your shell.
 
-The Build, Configure and first-album examples below are for Windows.
+For a first import, choose [screening](#choose-a-photo-screening-mode) and
+[metadata](#choose-a-photo-metadata-mode), [save the Weibo sources](#create-your-first-album),
+[bind a Google Photos destination](#bind-a-google-photos-destination), and
+[preview one album](#preview-one-album). The example config explicitly chooses
+`all_photos` and `preserve`. Copy it only for a new setup; review and edit your
+existing config instead of replacing it. Cover selection and cleanup are not
+prerequisites for syncing.
 
-Before a live sync, preview one album and review [what sync changes](#run).
-A preview leaves Google Photos unchanged but can save discovery progress
-and pending photos locally. Cover selection and Search & Trash are separate
-workflows, not prerequisites for syncing.
+### Keep your existing curation setup
+
+Keep your `config.toml` and [state database](#state-database). Existing titles,
+source order and valid Google Photos IDs are retained. Leave the mode keys
+unset, or choose `portrait` screening and `curate` metadata explicitly, to keep
+the existing curation behavior. Nothing requires changing how you name albums.
+
+One safety default changes: ordinary sync will not move displaced duplicates
+to Trash without an explicit setting. Older queued moves stay pending.
+A previously enabled cleanup clock still uses its saved schedule, but it no
+longer sweeps Archive or searches every album without permission. To keep
+those actions, choose the [cleanup mode and scope](docs/design/operations.md#scheduled-jobs)
+explicitly rather than replacing your config.
 
 ### Build
 
@@ -87,10 +102,12 @@ Run the remaining PowerShell commands from the repository root.
 
 ### Configure
 
-Create `config.toml` once if you want to customize global defaults. This command preserves existing settings.
+For a new library in the repository root, copy the example config to select
+its import modes. If you already have a library, use its existing app home
+and config instead.
 
 ```powershell
-if (-not (Test-Path config.toml)) {
+if (-not (Test-Path config.toml) -and -not (Test-Path state.sqlite3)) {
   Copy-Item config.example.toml config.toml
 }
 ```
@@ -98,20 +115,17 @@ if (-not (Test-Path config.toml)) {
 - **Credentials (OS keyring)** — Store credentials in **Settings** → **Connections** inside Desktop Studio (or via `weibo2gphotos auth set`), backed by Windows Credential Manager.
 - **Weibo** — Leave `WEIBO_COOKIE` unset for public posts and account search (automatic Visitor mode). [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch), `weibo-follow` and restricted posts require a personal session.
 - **Personal session** — Expiry after about 7 days has been reported, but a fixed lifetime is unconfirmed. The app saves eligible updates from Weibo to the keyring automatically.
-- **Google Photos** — You can preview a sync without `GP_AUTH_DATA`. Before uploading, [configure Google Photos](docs/user-guide.md#check-your-settings) in **Settings** → **Connections** or via `weibo2gphotos auth set gp-auth`.
+- **Google Photos** — You can preview Weibo screening without `GP_AUTH_DATA`. To inspect or bind a destination and upload, [configure Google Photos](docs/user-guide.md#check-your-settings) in **Settings** → **Connections** or via `weibo2gphotos auth set gp-auth`.
 - **Global settings** — Review [the defaults](config.example.toml) in `config.toml`. Album assignments live in the [state database](#state-database).
 
 If Weibo asks you to sign in again, [replace the cookie](docs/user-guide.md#weibo-asks-me-to-sign-in-again).
 
 ### Create your first album
 
-Choose a title and the Weibo accounts you want to copy. One album can have
-several source accounts, but each Weibo account ID (UID) can belong to only one
-configured album. Without a saved destination, live sync can
-[reuse a Google Photos album with the same title](docs/design/uploading-and-albums.md#album-membership-and-creation)
-and try to set it to newest-first. If several existing albums share the title,
-make the intended title unique before syncing. For a separate destination,
-pick a title that is not already in your library.
+Choose a local title and the Weibo accounts you want to copy. One local album
+can have several source accounts, but each account ID (UID) can belong to only
+one configured album. Saving sources in Studio or with `album set` does not
+choose a Google Photos destination.
 
 #### Open Desktop Studio
 
@@ -145,6 +159,50 @@ local title with `album set` replaces its UID list.
 
 </details>
 
+Vietnamese titles keep their accents. For example, use `Ảnh sự kiện` in place
+of `Event Archive`. Search `anh su kien` in Studio's **Albums** view or run
+`weibo2gphotos album list --filter "anh su kien"` to find it without typing
+the accents. Use the exact saved title when changing a specific album.
+**Sino-Vietnamese Lookup** (Hán–Việt) and the optional `--han` field can help
+when you want to look up or record Chinese names.
+If you use an AI agent, see [setting up an album with an agent](docs/user-guide.md#set-up-an-album-with-an-agent).
+
+### Bind a Google Photos destination
+
+Keep the same app home and album name for the following steps. In PowerShell,
+`$w2g` points to `weibo2gphotos.exe`; on Linux, use `"$w2g"` in place of `& $w2g`.
+
+1. Inspect the saved binding and exact-title candidates in Google Photos
+   without changing them:
+
+   ```powershell
+   $w2g = '.\target\release\weibo2gphotos.exe'
+   & $w2g album bind --name "Event Archive" --json
+   ```
+
+   To verify a saved ID without saving anything, pass that ID with `--id`
+   and omit `--apply`.
+
+2. Choose **one** action. To use an existing album, replace the placeholder
+   with its exact ID. Run the command without `--apply` first to check that
+   the ID is readable. Add `--apply` to save the binding:
+
+   ```powershell
+   & $w2g album bind --name "Event Archive" --id "GOOGLE_ALBUM_ID" --apply
+   ```
+
+   To create and bind a new empty Google Photos album instead:
+
+   ```powershell
+   & $w2g album bind --name "Event Archive" --create --apply
+   ```
+
+   Creation uses the local title and refuses an existing exact-title match.
+   An existing remote album can have a different title if you know its exact
+   ID. Keep any valid saved ID; changing it requires `--replace` and an
+   explicit choice of where future
+   uploads should go. A successful read check does not grant write access.
+
 ### Preview one album
 
 In PowerShell, replace `Event Archive` with the name you saved in Studio or the CLI.
@@ -155,20 +213,21 @@ $w2g = '.\target\release\weibo2gphotos.exe'
     --album "Event Archive"
 ```
 
-The preview contacts Weibo and reads up to one image-wall page per account.
-**Keep `--dry-run` to leave Google Photos unchanged.** The preview still saves
-discovery progress and [pending photos](docs/design/storage-and-run-safety.md#the-queue)
-in `state.sqlite3`. A later live sync can upload them. In the preview summary,
-`uploaded` counts photos that would be uploaded.
+This preview contacts Weibo, reads up to one image-wall page per account and
+checks which photos pass the selected screening mode. It does not check Google
+Photos write access or change the remote library. It can save discovery progress
+and [pending photos](docs/design/storage-and-run-safety.md#the-queue) in
+`state.sqlite3`. A later live sync can upload those photos. In the preview
+summary, `uploaded` counts photos that would be uploaded.
 
 ## Run
 
 > [!IMPORTANT]
-> A live sync is not a byte-for-byte backup. It uses
-> [Weibo post time for uploaded JPEGs](docs/design/media-formats.md#exif-timestamps-and-the-display-time-zone)
-> and can move an older copy to Google Photos Trash after uploading
-> a [better copy](docs/design/screening-and-deduplication.md#quality-first-replacement).
-> [Preview one album](#preview-one-album) first.
+> A live sync is not a byte-for-byte backup, even in
+> [metadata preserve mode](#choose-a-photo-metadata-mode). Sync does not move
+> displaced duplicates to Trash unless you explicitly turn on
+> `[safety].trash_displaced_duplicates`. Review [one album](#preview-one-album)
+> before uploading.
 
 ### Desktop Studio
 
@@ -180,8 +239,9 @@ In **Settings** → **Schedule & startup**, enable [Scheduled Sync](docs/design/
 choose a time or interval and select **Save Schedule**. Leave Studio running in the tray.
 
 > [!WARNING]
-> **Scheduled Search & Trash** also [moves archived photos to Trash](docs/design/operations.md#scheduled-jobs)
-> if the local database marks them as uploaded, even in albums excluded from search.
+> Scheduled cleanup defaults to Search & Trash only. Searching all tracked
+> albums or sweeping Archive requires separate explicit permission. Review
+> [the schedule rules](docs/design/operations.md#scheduled-jobs) before enabling it.
 
 Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to find an album or command. See [keyboard shortcuts](docs/design/desktop-studio-ui.md#shell-layout-and-shortcuts) for more.
 
@@ -202,11 +262,19 @@ Use the launcher for shortcuts and [Windows startup](docs/design/operations.md#w
 
 ### Command line
 
-[Preview the album](#preview-one-album) first. `--album` limits discovery, new uploads,
-and [startup repairs](docs/design/uploading-and-albums.md#post-batch-background-work)
-to the selected albums. Startup captions, favorites, and older duplicate-to-Trash
-retries also respect selected accounts and skip library items tracked outside
-that scope. A full live sync can retry pending work across all albums.
+[Bind the destination](#bind-a-google-photos-destination) and
+[preview the album](#preview-one-album) first. During live sync, the app checks
+saved destinations before sending an album's uploads. A missing or unreadable
+binding blocks that album; sync does not silently pick another ID by title.
+
+`--album` limits discovery, new uploads, and
+[startup repairs](docs/design/uploading-and-albums.md#post-batch-background-work)
+to the selected albums. Startup maintenance also respects selected accounts
+and skips items tracked outside that scope. Keep
+`[safety].trash_displaced_duplicates` off unless you want sync to move displaced
+copies to Trash. This is now off even for older configs that omit the key.
+Pending Trash retries are retained, not discarded; enabling it also permits
+eligible old retries in the selected scope.
 
 ```powershell
 $w2g = '.\target\release\weibo2gphotos.exe'
@@ -266,6 +334,24 @@ preserve original bytes. Old screening results stay in the database. To review
 old exclusions, use `photo requeue --dry-run` with a specific status and album
 before requeuing.
 
+## Choose a photo metadata mode
+
+The example config selects `[metadata].mode = "preserve"`. It leaves camera
+timestamps in the source JPEG, does not automatically add Google Photos
+captions or favorites, and keeps post information in the local state. The
+upload still carries Weibo post time as a fallback when Google Photos has no
+camera time to display.
+
+Missing `mode` retains the previous behavior, `"curate"`: normalize the JPEG
+time to the post, add descriptions and qualifying favorites, and retry pending
+metadata edits on tracked items. Switching modes does not revisit old uploads
+or consume pending caption/favorite work while in preserve mode. It does not
+disable Motion Photo muxing, deduplication or other library policies and is
+not a byte-for-byte archival guarantee. A scoped curate run (including a
+run that skips unverified album destinations) leaves new caption and favorite
+edits pending. A later curate run can apply them; a later scoped run checks
+that every tracked owner of each item is in scope.
+
 ## Headless Linux (x86_64)
 
 The CLI runs without a display server. Ubuntu 24.04 x86_64 is the CI-tested
@@ -301,10 +387,18 @@ w2g="$PWD/target/release/weibo2gphotos"
 Keep the database, configuration and logs in a writable directory that persists
 between runs. Do not share one state directory between active Windows and Linux
 processes. Commands such as help and local auth status do not load face screening.
+For a new library, run the block below from the source checkout or the
+directory where you extracted the archive. If you already have a library,
+use its app home and leave its config in place.
 
 ```bash
 export W2G_HOME="$HOME/.local/share/weibo2gphotos"
 mkdir -p -- "$W2G_HOME"
+if [ ! -e "$W2G_HOME/config.toml" ] && [ ! -e "$W2G_HOME/state.sqlite3" ]; then
+  example="$(dirname -- "$w2g")/config.example.toml"
+  [ -f "$example" ] || example="./config.example.toml"
+  cp -- "$example" "$W2G_HOME/config.toml"
+fi
 "$w2g" --help
 "$w2g" auth status
 ```
@@ -337,11 +431,16 @@ The CLI reads these files without writing back. Check readiness with
 that mounted them, not through `auth set` or `auth clear`. Never put the files
 in the repository or the app configuration.
 
-Create an album with your Weibo UID, then preview it without uploading:
+Choose [screening](#choose-a-photo-screening-mode) and
+[metadata](#choose-a-photo-metadata-mode) in the app home's `config.toml`.
+Save the source accounts, inspect the Google Photos destination, then
+[explicitly bind the destination](#bind-a-google-photos-destination) before
+starting a live sync:
 
 ```bash
-"$w2g" album set --name "Album Name" --uids 123456
-"$w2g" sync --dry-run --wall-pages 1 --album "Album Name"
+"$w2g" album set --name "Event Archive" --uids 123456
+"$w2g" album bind --name "Event Archive" --json
+"$w2g" sync --dry-run --wall-pages 1 --album "Event Archive"
 ```
 
 Run live sync in the foreground or under a service manager. Stop it with
@@ -398,11 +497,12 @@ it should not use the host default. The next-run values from `schedule show`
 are estimates for a fresh scheduler, not the state of an already-running one.
 
 Run `schedule run --apply` in the foreground under your service manager.
-`--allow-maintenance` only enables the separate Search & Trash and album
-repair jobs. A [normal sync](#command-line) can retry moving older duplicates
-to Trash **across all albums** even when that flag is omitted. The startup report
-shows these separately (`allow_maintenance` and
-`sync_may_retry_duplicate_trash_across_albums` in JSON and TOON).
+`--allow-maintenance` allows the separate scheduled Search & Trash and album
+repair jobs. It does not opt sync in to moving displaced duplicates to Trash;
+that requires `[safety].trash_displaced_duplicates = true` and can act across
+all albums on an unscoped run. The startup report shows these separately
+(`allow_maintenance` and `sync_may_retry_duplicate_trash_across_albums` in JSON
+and TOON).
 Add `--with-watch` to run configured Live Feed Watch in the same process.
 Do not run the scheduler, standalone watcher, and Studio simultaneously
 against the same database.

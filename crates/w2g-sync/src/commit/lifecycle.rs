@@ -60,6 +60,7 @@ impl<'a> AlbumGroup<'a> {
                 RpcError::Aborted(_)
                     | RpcError::InvalidAuthData(_)
                     | RpcError::AmbiguousAlbumTitle { .. }
+                    | RpcError::AlbumBindingBlocked(_)
             )
             || stop_event.is_some_and(StopEvent::is_set)
         {

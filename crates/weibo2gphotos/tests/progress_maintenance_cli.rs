@@ -802,7 +802,7 @@ fn assert_album_cli_roundtrip(dir: &std::path::Path) {
     let album_db = dir.join("albums.sqlite3");
     let mut initial_doc = w2g_core::config_profiles::ConfigDocument::default();
     initial_doc.search_trash.keywords = vec!["meme".to_owned()];
-    initial_doc.search_trash.include_albums = vec!["Album Mẫu".to_owned(), "Keep".to_owned()];
+    initial_doc.search_trash.include_albums = Some(vec!["Album Mẫu".to_owned(), "Keep".to_owned()]);
     initial_doc
         .search_trash
         .keyword_excludes
@@ -974,7 +974,7 @@ fn assert_album_cli_rename_remove_and_preserve(
     assert_eq!(rename_json["album"]["han"], "示例艺人");
     let renamed_doc = w2g_core::config::load_config_doc(album_cfg).unwrap();
     assert_eq!(
-        renamed_doc.search_trash.include_albums,
+        renamed_doc.search_trash.include_albums.as_deref().unwrap(),
         vec!["Album Mẫu Mới", "Keep"]
     );
     assert_eq!(
@@ -1004,12 +1004,13 @@ fn assert_album_cli_rename_remove_and_preserve(
     assert_eq!(rem_json["name"], "Album Mẫu Mới");
     assert_eq!(rem_json["count"], 0);
     let cleaned_doc = w2g_core::config::load_config_doc(album_cfg).unwrap();
-    assert_eq!(cleaned_doc.search_trash.include_albums, vec!["Keep"]);
-    assert!(
-        !cleaned_doc
-            .search_trash
-            .keyword_excludes
-            .contains_key("meme")
+    assert_eq!(
+        cleaned_doc.search_trash.include_albums.as_deref().unwrap(),
+        vec!["Keep"]
+    );
+    assert_eq!(
+        cleaned_doc.search_trash.keyword_excludes["meme"],
+        vec!["Album Mẫu Mới"]
     );
 
     let (miss_code, miss_json, _) = run_json_cli([
@@ -1168,7 +1169,7 @@ fn run_json_cli_with_paths(
 }
 
 #[test]
-fn cli_search_and_trash_runs_beside_sync_but_set_sort_order_needs_db_lock() {
+fn cli_live_search_and_sort_order_need_both_locks() {
     let _log_guard = w2g_core::lock_mutex(&LOG_TEST_LOCK);
     let dir = TempDir::new().unwrap();
     let cfg_path = dir.path().join("config.toml");
@@ -1200,12 +1201,13 @@ fn cli_search_and_trash_runs_beside_sync_but_set_sort_order_needs_db_lock() {
     let mut sync_lock = weibo2gphotos::platform::lock::ProcessLock::new(&lock_path);
     sync_lock.acquire().unwrap();
 
-    // Exclusive DB maintenance commands (`vacuum`, live `reset-account --mode wipe`)
-    // and live `set-sort-order` (DB + maint locks) return lock contention (2).
+    // Exclusive DB maintenance and live paired maintenance return lock contention (2).
     for blocked in [
         &["vacuum", "--json"][..],
         &["reset-account", "--uid", "100", "--mode", "wipe", "--json"][..],
         &["set-sort-order", "--json"][..],
+        &["search-and-trash", "--json"][..],
+        &["search-and-archive", "--json"][..],
     ] {
         let (code, payload) = run_json_cli_with_paths(dir.path(), &cfg_path, &db_path, blocked);
         assert_eq!(code, 2);
@@ -1213,10 +1215,11 @@ fn cli_search_and_trash_runs_beside_sync_but_set_sort_order_needs_db_lock() {
         assert!(payload["error"].as_str().is_some_and(|s| !s.is_empty()));
     }
 
-    // `reset-account --mode discovery` and `search-and-trash` run beside sync (0).
+    // Discovery reset and search previews stay independent of the foreground run.
     for allowed in [
         &["reset-account", "--uid", "100", "--mode", "discovery"][..],
-        &["search-and-trash"][..],
+        &["search-and-trash", "--dry-run"][..],
+        &["search-and-archive", "--dry-run"][..],
     ] {
         assert_eq!(
             run_cli_with_paths(dir.path(), &cfg_path, &db_path, allowed),
@@ -2159,6 +2162,37 @@ fn cli_album_list_emit_agent_friendly_filter_and_limit() {
         assert_eq!(code, 0);
         assert_eq!(json["total"], 1, "filter {filter}");
         assert_eq!(json["count"], 1, "filter {filter}");
+    }
+}
+
+#[test]
+fn cli_album_list_folds_vietnamese_without_rewriting_saved_title() {
+    let (dir, cfg_path, db_path) = seed_operational_json_workspace();
+    let title = "Ảnh sự kiện";
+    let han = "活動照片";
+    let (code, saved) = run_json_cli_with_paths(
+        dir.path(),
+        &cfg_path,
+        &db_path,
+        &[
+            "album", "set", "--name", title, "--han", han, "--uids", "300", "--json",
+        ],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(saved["album"]["name"], title);
+    assert_eq!(saved["album"]["han"], han);
+
+    for filter in ["anh su kien", "ẢNH SỰ KIỆN", "活動"] {
+        let (code, listed) = run_json_cli_with_paths(
+            dir.path(),
+            &cfg_path,
+            &db_path,
+            &["album", "list", "--filter", filter, "--json"],
+        );
+        assert_eq!(code, 0);
+        assert_eq!(listed["count"], 1, "filter {filter}");
+        assert_eq!(listed["albums"][0]["name"], title);
+        assert_eq!(listed["albums"][0]["han"], han);
     }
 }
 

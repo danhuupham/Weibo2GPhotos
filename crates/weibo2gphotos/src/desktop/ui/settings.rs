@@ -4,7 +4,7 @@ use std::fmt;
 
 use crate::desktop::types::{
     AppStateDto, AuthStatusDto, ConnectionStatus, CredentialSource, CredentialsUpdateReq,
-    LiveWatchState, LiveWatchStatusDto, ScheduleDto,
+    LiveWatchState, LiveWatchStatusDto, ScheduleDto, ScheduledCleanup,
 };
 use egui::{
     CornerRadius, DragValue, Frame, Grid, Margin, RichText, ScrollArea, Stroke, TextEdit, Ui,
@@ -473,7 +473,7 @@ fn render_schedule_card(
                     pal,
                     ScheduleRuleBox {
                         grid_id: "sys_sched_trash_grid",
-                        title: "Scheduled Search & Trash",
+                        title: "Scheduled Cleanup",
                         hint: "03:00",
                         badge_tone: Tone::Info,
                         next_at: app_state.and_then(|s| s.schedule.next_trash_at.as_deref()),
@@ -482,6 +482,7 @@ fn render_schedule_card(
                         interval_hours: &mut state.schedule.draft.auto_trash_interval_hours,
                     },
                 );
+                render_cleanup_scope(ui, pal, app_state);
 
                 ui.add_space(8.0);
                 ui.checkbox(
@@ -529,6 +530,77 @@ fn render_schedule_card(
             }
         });
     });
+}
+
+fn cleanup_mode_label(mode: ScheduledCleanup) -> &'static str {
+    match mode {
+        ScheduledCleanup::SearchAndTrash => "Search & Trash",
+        ScheduledCleanup::ArchiveToTrash => "Archive to Trash",
+        ScheduledCleanup::Both => "Search & Trash + Archive to Trash",
+    }
+}
+
+fn render_cleanup_scope(ui: &mut Ui, pal: &Palette, app: Option<&AppStateDto>) {
+    let Some(app) = app else {
+        ui.label(
+            RichText::new("Checking saved cleanup scope…")
+                .small()
+                .color(pal.ink_3),
+        );
+        return;
+    };
+    let Some(scope) = app.schedule.cleanup_scope else {
+        let message = if app.config_error.is_some() {
+            "Cleanup blocked: fix the errors in config.toml."
+        } else {
+            "The saved cleanup scope is not available."
+        };
+        ui.label(RichText::new(message).small().color(pal.warn));
+        return;
+    };
+    let mode = cleanup_mode_label(scope.configured_mode);
+    ui.label(
+        RichText::new(format!("Saved mode: {mode} (config.toml)"))
+            .small()
+            .color(pal.ink_2),
+    );
+
+    if !app.schedule.auto_trash_enabled {
+        ui.label(
+            RichText::new("Saved schedule: Off")
+                .small()
+                .color(pal.ink_3),
+        );
+    } else if !app.db_exists {
+        ui.label(
+            RichText::new("Cleanup blocked: no local library database.")
+                .small()
+                .color(pal.warn),
+        );
+    } else if let Some(allowed) = scope.allowed_mode {
+        if allowed != scope.configured_mode {
+            let label = cleanup_mode_label(allowed);
+            ui.label(
+                RichText::new(format!(
+                    "Effective scope: {label} only. No Search & Trash source has an allowed album scope."
+                ))
+                .small()
+                .color(pal.warn),
+            );
+        } else if allowed.includes_search() {
+            ui.label(
+                RichText::new("Search & Trash uses the sources and album scopes in config.toml.")
+                    .small()
+                    .color(pal.ink_3),
+            );
+        }
+    } else {
+        ui.label(RichText::new("Cleanup blocked: configure a keyword or collection with an allowed album scope in config.toml.").small().color(pal.warn));
+    }
+
+    if scope.configured_mode.includes_archive() {
+        ui.label(RichText::new("Archive to Trash covers all tracked uploads in Archive, including ones you archived manually. Search album exclusions do not limit it.").small().color(pal.warn));
+    }
 }
 
 fn watch_badge_tone(state: LiveWatchState) -> Tone {

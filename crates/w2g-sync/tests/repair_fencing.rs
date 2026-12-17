@@ -205,6 +205,7 @@ mod tests {
         let journal = RepairJournal {
             swap_done: true,
             pending_removals: vec!["dedup".to_owned()],
+            pending_primary_id: Some("primary".to_owned()),
             ..RepairJournal::default()
         };
         assert!(

@@ -178,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn uploader_adopts_dead_album_id_and_caches_remote_catalog() {
+    fn uploader_does_not_replace_a_rejected_saved_id_by_title() {
         let backend = MockRpcBackend::new();
         backend
             .add_media_results
@@ -211,7 +211,7 @@ mod tests {
             Some(vec![1; 20]),
             None,
         )];
-        let res = upload_batch_to_album(
+        let err = upload_batch_to_album(
             &client,
             BatchUploadRequest {
                 items: &items,
@@ -225,18 +225,15 @@ mod tests {
                 staged: None,
             },
         )
-        .unwrap();
-        assert_eq!(res.count, 1);
+        .unwrap_err();
+        assert!(matches!(err, RpcError::AlbumBindingBlocked(_)));
         assert_eq!(
             db.get_album_id("Test Album").unwrap().as_deref(),
-            Some("real_id")
+            Some("dead_id")
         );
         assert_eq!(
             *backend.add_media_calls.lock().unwrap(),
-            vec![
-                ("dead_id".to_owned(), vec!["mk_1".to_owned()]),
-                ("real_id".to_owned(), vec!["mk_1".to_owned()]),
-            ]
+            vec![("dead_id".to_owned(), vec!["mk_1".to_owned()])]
         );
         assert!(backend.reorder_calls.lock().unwrap().is_empty());
         assert!(db.sorted_albums.lock().unwrap().is_empty());
@@ -306,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_title_after_stale_id_keeps_the_saved_id_and_never_falls_back() {
+    fn stale_id_never_looks_up_same_title_fallbacks() {
         let backend = MockRpcBackend::new();
         backend
             .add_media_results
@@ -355,18 +352,64 @@ mod tests {
         )
         .unwrap_err();
 
-        assert!(matches!(err, RpcError::AmbiguousAlbumTitle { .. }));
+        assert!(matches!(err, RpcError::AlbumBindingBlocked(_)));
         assert_eq!(
             db.get_album_id("Album A").unwrap().as_deref(),
             Some("stale_id")
         );
         assert_eq!(db.set_calls.lock().unwrap().len(), 1);
+        assert_eq!(backend.library_pages.lock().unwrap().len(), 1);
         assert_eq!(
             backend.add_media_calls.lock().unwrap().as_slice(),
             &[("stale_id".to_owned(), vec!["media_id".to_owned()])]
         );
         assert!(backend.create_album_calls.lock().unwrap().is_empty());
         assert!(backend.reorder_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_live_run_does_not_attach_to_an_id_that_changed_after_preflight() {
+        let backend = MockRpcBackend::new();
+        let client =
+            Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false);
+        let _bindings = client
+            .enforce_album_bindings(
+                [(("Album A".to_owned(), None), "verified_id".to_owned())].into(),
+            )
+            .unwrap();
+        let db = MemoryAlbumStore::default();
+        db.set_album_id("Album A", "changed_id").unwrap();
+        let items = [UploadItem::new(
+            "img.jpg",
+            b"bytes".to_vec(),
+            None,
+            None,
+            None,
+        )];
+        let library = UploadResult {
+            media_keys: [("img.jpg".to_owned(), "media_id".to_owned())].into(),
+            ..UploadResult::default()
+        };
+        let err = attach_uploaded_items_to_album(
+            &client,
+            AttachAlbumRequest {
+                items: &items,
+                album_name: "Album A",
+                db: &db,
+                batch: 1,
+                stop_event: None,
+                started_at: std::time::Instant::now(),
+            },
+            &library,
+        )
+        .unwrap_err();
+        assert!(matches!(err, RpcError::AlbumBindingBlocked(_)));
+        assert!(backend.add_media_calls.lock().unwrap().is_empty());
+        assert!(backend.create_album_calls.lock().unwrap().is_empty());
+        assert_eq!(
+            db.get_album_id("Album A").unwrap().as_deref(),
+            Some("changed_id")
+        );
     }
 
     #[test]
@@ -795,31 +838,11 @@ mod tests {
     }
 
     #[test]
-    fn uploader_routes_mixed_years_to_shard_and_primary_with_dead_shard_recovery() {
+    fn uploader_routes_mixed_years_to_the_saved_shard_and_primary() {
         use w2g_core::datetime::display_year_start_unix_secs;
         use w2g_gphotos::uploader::StoredShardTarget;
 
         let backend = MockRpcBackend::new();
-        // First add_media_to_album (shard attach) returns 400 -> dead shard recovery by title.
-        backend
-            .add_media_results
-            .lock()
-            .unwrap()
-            .push(Err(RpcError::HttpStatus {
-                status: 400,
-                url: String::new(),
-                body: String::new(),
-                retry_after: None,
-            }));
-        backend
-            .library_pages
-            .lock()
-            .unwrap()
-            .push(Ok(page_with_albums(&[
-                ("recovered_shard_id", "Artist 2015\u{2013}2022"),
-                ("primary_id", "Artist"),
-            ])));
-
         let client =
             Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false);
         let store = MemoryAlbumStore::default();
@@ -833,7 +856,7 @@ mod tests {
             vec![StoredShardTarget {
                 start_year: 2015,
                 end_year: 2022,
-                album_id: "stale_shard_id".to_owned(),
+                album_id: "tracked_shard_id".to_owned(),
             }],
         );
 
@@ -874,8 +897,7 @@ mod tests {
         assert_eq!(
             add_calls,
             vec![
-                ("stale_shard_id".to_owned(), vec!["mk_1".to_owned()]),
-                ("recovered_shard_id".to_owned(), vec!["mk_1".to_owned()]),
+                ("tracked_shard_id".to_owned(), vec!["mk_1".to_owned()]),
                 (
                     "primary_id".to_owned(),
                     vec!["mk_2".to_owned(), "mk_3".to_owned()],
@@ -883,7 +905,7 @@ mod tests {
             ]
         );
         let updated_shards = store.get_album_shards("Artist").unwrap();
-        assert_eq!(updated_shards[0].album_id, "recovered_shard_id");
+        assert_eq!(updated_shards[0].album_id, "tracked_shard_id");
         assert!(backend.reorder_calls.lock().unwrap().is_empty());
         assert!(store.sorted_shards.lock().unwrap().is_empty());
     }
@@ -1465,7 +1487,7 @@ mod tests {
     }
 
     #[test]
-    fn listing_failure_during_adoption_retries_instead_of_marking_it_done() {
+    fn transient_attach_failure_retries_only_the_saved_id() {
         let backend = MockRpcBackend::new();
         for _ in 0..2 {
             backend
@@ -1473,32 +1495,17 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(Err(RpcError::HttpStatus {
-                    status: 403,
+                    status: 503,
                     url: String::new(),
                     body: String::new(),
                     retry_after: None,
                 }));
         }
         backend.add_media_results.lock().unwrap().push(Ok(()));
-        backend
-            .library_pages
-            .lock()
-            .unwrap()
-            .push(Err(RpcError::HttpStatus {
-                status: 500,
-                url: String::new(),
-                body: String::new(),
-                retry_after: None,
-            }));
-        backend
-            .library_pages
-            .lock()
-            .unwrap()
-            .push(Ok(page_with_albums(&[("real_id", "Album A")])));
         let client =
             Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false);
         let db = MemoryAlbumStore::default();
-        db.set_album_id("Album A", "dead_id").unwrap();
+        db.set_album_id("Album A", "saved_id").unwrap();
         let items = vec![UploadItem::new(
             "img.jpg",
             b"bytes".to_vec(),
@@ -1525,15 +1532,15 @@ mod tests {
 
         assert_eq!(
             db.get_album_id("Album A").unwrap().as_deref(),
-            Some("real_id")
+            Some("saved_id")
         );
         let calls = backend.add_media_calls.lock().unwrap();
         assert_eq!(
             *calls,
             vec![
-                ("dead_id".to_owned(), vec!["mk_1".to_owned()]),
-                ("dead_id".to_owned(), vec!["mk_1".to_owned()]),
-                ("real_id".to_owned(), vec!["mk_1".to_owned()]),
+                ("saved_id".to_owned(), vec!["mk_1".to_owned()]),
+                ("saved_id".to_owned(), vec!["mk_1".to_owned()]),
+                ("saved_id".to_owned(), vec!["mk_1".to_owned()]),
             ]
         );
     }

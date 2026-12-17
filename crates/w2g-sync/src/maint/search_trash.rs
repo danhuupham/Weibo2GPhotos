@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use w2g_core::cleanup_notes::is_archive_note;
 use w2g_core::config::Settings;
 use w2g_core::logging::{LogFieldValue, log_error, log_info, log_warn};
 use w2g_core::pacing::{RETRY_MUTATION, retry_with_sleeper, sleep_with_stop};
@@ -17,6 +18,7 @@ use w2g_gphotos::search::{
     SearchOptions, collect_collection_dedup_keys, collect_keyword_dedup_keys,
 };
 
+use super::cleanup_provenance::{self, ARCHIVED_WITHOUT_SOURCE};
 use crate::maint::error::{MaintError, split_non_auth_rpc};
 pub use crate::maint::search_trash_restore::{
     ArchiveTrashSummary, archive_to_trash_pass, archive_to_trash_pass_with_sleep,
@@ -28,7 +30,7 @@ const TRASH_BATCH_SIZE: usize = 50;
 const RPC_BUDGET_FILENAME: &str = ".search_rpc_budget.json";
 
 /// Audit note written on `photos.last_error` when a manually archived photo is trashed.
-pub const MANUAL_ARCHIVE_TRASH_NOTE: &str = "archive";
+pub const MANUAL_ARCHIVE_TRASH_NOTE: &str = ARCHIVED_WITHOUT_SOURCE;
 
 /// Summary counters returned by [`search_and_trash_pass`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,11 +157,21 @@ fn collect_configured_search_matches(
     client_ref: &GPhotosClient,
     sleep_enabled: bool,
     stop_event: Option<&StopEvent>,
+    scheduled: bool,
 ) -> Result<Vec<SearchSourceMatches>, MaintError> {
     let mut budget = RpcBudget::default_at(Some(budget_path_for(&settings.app_home)));
     let (col_inc, col_exc) = settings.search_trash.effective_collection_albums();
-    let collections_eligible = !settings.search_trash.collections.is_empty()
-        && scope_has_eligible_albums(col_inc.as_deref(), &col_exc);
+    let eligible = |included: Option<&[String]>, excluded: &[String]| {
+        if scheduled {
+            settings
+                .search_trash
+                .permits_scheduled_scope(included, excluded)
+        } else {
+            scope_has_eligible_albums(included, excluded)
+        }
+    };
+    let collections_eligible =
+        !settings.search_trash.collections.is_empty() && eligible(col_inc.as_deref(), &col_exc);
     // Keyword deepening must leave the collections' guaranteed pages funded.
     let keyword_reserve = if collections_eligible {
         settings.search_trash.collections.len() * DEFAULT_COLLECTION_MAX_PAGES
@@ -172,7 +184,7 @@ fn collect_configured_search_matches(
     let mut keyword_depths = HashMap::new();
     for kw in &settings.search_trash.keywords {
         let (inc, exc) = settings.search_trash.effective_keyword_albums(kw);
-        if !scope_has_eligible_albums(inc.as_deref(), &exc) {
+        if !eligible(inc.as_deref(), &exc) {
             continue;
         }
         if inc.is_some() || !exc.is_empty() {
@@ -234,17 +246,6 @@ fn collect_configured_search_matches(
     Ok(matched_by_source)
 }
 
-fn format_source_note(action: SearchAction, kind: SearchSourceKind, label: &str) -> String {
-    match (action, kind) {
-        (SearchAction::Trash, SearchSourceKind::Keyword) => format_trash_note(label),
-        (SearchAction::Trash, SearchSourceKind::Collection) => format_collection_trash_note(label),
-        (SearchAction::Archive, SearchSourceKind::Keyword) => format_archive_note(label),
-        (SearchAction::Archive, SearchSourceKind::Collection) => {
-            format_collection_archive_note(label)
-        }
-    }
-}
-
 fn build_search_targets(
     db: &ReadOnlyDb,
     matched_by_source: Vec<SearchSourceMatches>,
@@ -267,28 +268,33 @@ fn build_search_targets(
 
     for source in matched_by_source {
         sources_checked += 1;
-        let included_keys: Option<HashSet<String>> = source
-            .included_albums
-            .as_ref()
-            .map(|albums| db.dedup_keys_for_albums(albums))
-            .transpose()?;
-        let excluded_keys: HashSet<String> = if source.excluded_albums.is_empty() {
-            HashSet::new()
+        let allowed_keys = if source.included_albums.is_some() || !source.excluded_albums.is_empty()
+        {
+            let candidates = source
+                .keys
+                .iter()
+                .filter(|key| uploaded_notes.contains_key(*key))
+                .map(String::as_str)
+                .collect();
+            Some(db.dedup_keys_owned_by_albums(
+                &candidates,
+                source.included_albums.as_deref(),
+                &source.excluded_albums,
+            )?)
         } else {
-            db.dedup_keys_for_albums(&source.excluded_albums)?
+            None
         };
-        let note = format_source_note(action, source.kind, &source.label);
+        let note = match source.kind {
+            SearchSourceKind::Keyword => format_trash_note(&source.label),
+            SearchSourceKind::Collection => format_collection_trash_note(&source.label),
+        };
         let mut kept = Vec::new();
         for key in source.keys {
             if key.is_empty() {
                 continue;
             }
-            if excluded_keys.contains(&key) {
-                skipped_excluded += 1;
-                continue;
-            }
-            if let Some(ref inc_set) = included_keys
-                && !inc_set.contains(&key)
+            if let Some(ref allowed) = allowed_keys
+                && !allowed.contains(&key)
             {
                 if uploaded_notes.contains_key(&key) {
                     skipped_excluded += 1;
@@ -300,32 +306,41 @@ fn build_search_targets(
         filtered_sources.push((note, kept));
     }
 
-    let mut targets: Vec<(String, String)> = Vec::new();
+    let mut targets: Vec<(String, Vec<String>)> = Vec::new();
     let mut target_idx: HashMap<String, usize> = HashMap::new();
     for (note, keys) in filtered_sources {
         for key in keys {
             let eligible = match (action, uploaded_notes.get(&key)) {
                 (SearchAction::Trash, Some(_)) => true,
-                (SearchAction::Archive, Some(existing_note)) => !existing_note
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with("archive:")),
+                (SearchAction::Archive, Some(existing_note)) => {
+                    !existing_note.as_deref().is_some_and(is_archive_note)
+                }
                 (_, None) => false,
             };
             if !eligible {
                 continue;
             }
             if let Some(&idx) = target_idx.get(&key) {
-                if !targets[idx].1.split(", ").any(|part| part == note) {
-                    targets[idx].1.push_str(", ");
-                    targets[idx].1.push_str(&note);
+                if !targets[idx].1.contains(&note) {
+                    targets[idx].1.push(note.clone());
                 }
             } else {
                 target_idx.insert(key.clone(), targets.len());
-                targets.push((key, note.clone()));
+                targets.push((key, vec![note.clone()]));
             }
         }
     }
 
+    let targets = targets
+        .into_iter()
+        .map(|(key, sources)| {
+            let note = match action {
+                SearchAction::Trash => cleanup_provenance::trash_note(sources),
+                SearchAction::Archive => cleanup_provenance::archive_note(sources),
+            };
+            (key, note)
+        })
+        .collect();
     Ok(BuiltSearchTargets {
         targets,
         sources_checked,
@@ -438,6 +453,18 @@ struct SearchPassCounts {
     failed: usize,
 }
 
+impl SearchPassCounts {
+    fn trash_summary(self) -> SearchTrashSummary {
+        SearchTrashSummary {
+            sources_checked: self.sources_checked,
+            matched: self.matched,
+            trashed: self.applied,
+            skipped_excluded: self.skipped_excluded,
+            failed: self.failed,
+        }
+    }
+}
+
 fn run_search_action_pass(
     settings: &Settings,
     db_path: &Path,
@@ -446,6 +473,7 @@ fn run_search_action_pass(
     stop_event: Option<&StopEvent>,
     sleep_enabled: bool,
     action: SearchAction,
+    scheduled: bool,
 ) -> Result<SearchPassCounts, MaintError> {
     let db = DbAccess::open_existing(db_path, dry_run)?;
     if !has_search_targets(settings) {
@@ -466,8 +494,13 @@ fn run_search_action_pass(
 
     let mut owned_client = None;
     let client_ref = resolve_client(gp_client, &settings.gp_auth_data, &mut owned_client)?;
-    let matched_by_source =
-        collect_configured_search_matches(settings, client_ref, sleep_enabled, stop_event)?;
+    let matched_by_source = collect_configured_search_matches(
+        settings,
+        client_ref,
+        sleep_enabled,
+        stop_event,
+        scheduled,
+    )?;
     let BuiltSearchTargets {
         targets,
         sources_checked,
@@ -579,7 +612,7 @@ pub fn search_and_trash_pass_with_sleep(
     stop_event: Option<&StopEvent>,
     sleep_enabled: bool,
 ) -> Result<SearchTrashSummary, MaintError> {
-    let counts = run_search_action_pass(
+    run_search_action_pass(
         settings,
         db_path,
         gp_client,
@@ -587,14 +620,9 @@ pub fn search_and_trash_pass_with_sleep(
         stop_event,
         sleep_enabled,
         SearchAction::Trash,
-    )?;
-    Ok(SearchTrashSummary {
-        sources_checked: counts.sources_checked,
-        matched: counts.matched,
-        trashed: counts.applied,
-        skipped_excluded: counts.skipped_excluded,
-        failed: counts.failed,
-    })
+        false,
+    )
+    .map(SearchPassCounts::trash_summary)
 }
 
 /// Walk configured `search_keywords` and `search_collections` via `GP_AUTH_DATA`, and archive matching library photos for review.
@@ -625,6 +653,7 @@ pub fn search_and_archive_pass_with_sleep(
         stop_event,
         sleep_enabled,
         SearchAction::Archive,
+        false,
     )?;
     Ok(SearchArchiveSummary {
         sources_checked: counts.sources_checked,
@@ -635,7 +664,7 @@ pub fn search_and_archive_pass_with_sleep(
     })
 }
 
-/// Combined summary returned by [`auto_trash_pass`].
+/// Combined scheduled result: counters stay zero for any step not explicitly requested.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutoTrashSummary {
     pub search: SearchTrashSummary,
@@ -643,14 +672,13 @@ pub struct AutoTrashSummary {
 }
 
 impl AutoTrashSummary {
-    /// Return `true` when either the search-and-trash or archive-to-trash phase had batch failures.
     #[must_use]
     pub const fn has_failures(&self) -> bool {
         self.search.has_failures() || self.archive.has_failures()
     }
 }
 
-/// Run [`search_and_trash_pass`] followed immediately by [`archive_to_trash_pass`] on one shared client.
+/// Run only the requested scheduled cleanup jobs with independent authorization for each.
 pub fn auto_trash_pass(
     settings: &Settings,
     db_path: &Path,
@@ -668,36 +696,45 @@ pub fn auto_trash_pass_with_sleep(
     stop_event: Option<&StopEvent>,
     sleep_enabled: bool,
 ) -> Result<AutoTrashSummary, MaintError> {
-    if !has_search_targets(settings)
-        && gp_client.is_none()
-        && settings.gp_auth_data.trim().is_empty()
-    {
+    let config = &settings.search_trash;
+    let archive_allowed = config.scheduled_cleanup.includes_archive();
+    if archive_allowed && !config.scheduled_archive_allow_all_albums {
+        return Err(MaintError::Validation(
+            "Scheduled Archive-to-Trash requires search_trash.scheduled_archive_allow_all_albums = true".to_owned(),
+        ));
+    }
+    if !config.has_scheduled_targets() || stop_event.is_some_and(StopEvent::is_set) {
         return Ok(AutoTrashSummary::default());
     }
-
     let mut owned_client = None;
-    let client_ref = resolve_client(gp_client, &settings.gp_auth_data, &mut owned_client)?;
-    let search = search_and_trash_pass_with_sleep(
-        settings,
-        db_path,
-        Some(client_ref),
-        false,
-        stop_event,
-        sleep_enabled,
-    )?;
-    if stop_event.is_some_and(StopEvent::is_set) {
-        return Ok(AutoTrashSummary {
-            search,
-            archive: ArchiveTrashSummary::default(),
-        });
-    }
-    let archive = archive_to_trash_pass_with_sleep(
-        &settings.gp_auth_data,
-        db_path,
-        Some(client_ref),
-        false,
-        stop_event,
-        sleep_enabled,
-    )?;
+    let client = resolve_client(gp_client, &settings.gp_auth_data, &mut owned_client)?;
+    let search =
+        if config.scheduled_cleanup.includes_search() && config.has_scheduled_search_targets() {
+            run_search_action_pass(
+                settings,
+                db_path,
+                Some(client),
+                false,
+                stop_event,
+                sleep_enabled,
+                SearchAction::Trash,
+                true,
+            )?
+            .trash_summary()
+        } else {
+            SearchTrashSummary::default()
+        };
+    let archive = if archive_allowed && !stop_event.is_some_and(StopEvent::is_set) {
+        archive_to_trash_pass_with_sleep(
+            &settings.gp_auth_data,
+            db_path,
+            Some(client),
+            false,
+            stop_event,
+            sleep_enabled,
+        )?
+    } else {
+        ArchiveTrashSummary::default()
+    };
     Ok(AutoTrashSummary { search, archive })
 }

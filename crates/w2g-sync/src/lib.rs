@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod album_bindings;
 pub mod commit;
 pub mod cpu;
 pub mod dedup;

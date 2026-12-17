@@ -45,7 +45,10 @@ enum WatchAction {
 
 #[derive(Debug, Args)]
 struct WatchRunArgs {
-    #[arg(long, help = "Allow the watcher to enqueue posts and sync photos")]
+    #[arg(
+        long,
+        help = "Allow the watcher to enqueue posts and sync photos; duplicate Trash requires safety.trash_displaced_duplicates"
+    )]
     apply: bool,
     #[arg(long, value_parser = clap::value_parser!(u32).range(i64::from(MIN_WATCH_INTERVAL_MINUTES)..=i64::from(MAX_WATCH_INTERVAL_MINUTES)))]
     interval_minutes: Option<u32>,

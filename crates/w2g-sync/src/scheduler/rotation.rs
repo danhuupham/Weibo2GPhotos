@@ -172,6 +172,7 @@ fn select_next_album_ranked(
             st.album_num,
             &[&st.attempted_posts, &st.in_flight_posts],
             ctx.pending_attempts_by_uid.as_ref(),
+            ctx.scoped_run.then_some(st.uids.as_slice()),
         ) {
             Ok(Some(head)) => head,
             Ok(None) => continue,

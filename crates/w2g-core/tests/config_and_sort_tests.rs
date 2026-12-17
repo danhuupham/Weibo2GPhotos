@@ -9,7 +9,7 @@ use w2g_core::config::{
     sync_search_trash_album_rename,
 };
 use w2g_core::config_profiles::{
-    AlbumEntry, AlbumOverrides, ConfigDocument, MAX_INTERVAL_HOURS, ScreeningMode,
+    AlbumEntry, AlbumOverrides, ConfigDocument, MAX_INTERVAL_HOURS, MetadataMode, ScreeningMode,
     parse_csv_values, parse_uid_list_str, validate_album_entry, validate_hhmm,
 };
 use w2g_core::credentials::{CredentialKey, MemoryCredentialStore, save_credential_to};
@@ -48,6 +48,12 @@ fn load_with_configured_albums(
 }
 
 #[test]
+fn missing_metadata_settings_keep_legacy_curation() {
+    let legacy = parse_config_doc_str("[favorites]\nbest_photos = true").unwrap();
+    assert_eq!(legacy.metadata.mode, MetadataMode::Curate);
+}
+
+#[test]
 fn test_shipped_config_toml_loading() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let example_path = repo_root.join("config.example.toml");
@@ -63,9 +69,10 @@ fn test_shipped_config_toml_loading() {
     let mut expected = ConfigDocument::default();
     assert_eq!(expected.screening.mode, ScreeningMode::Portrait);
     expected.screening.mode = ScreeningMode::AllPhotos;
+    expected.metadata.mode = MetadataMode::Preserve;
     assert_eq!(
         doc, expected,
-        "config.example.toml should select all_photos and keep all other defaults"
+        "config.example.toml should select all_photos and preserve metadata, keeping all other defaults"
     );
     let example_table: toml::Table = raw_example
         .parse()
@@ -330,7 +337,10 @@ fn test_search_keywords_and_album_scopes_normalization() {
         ex.search_trash.keywords,
         vec!["kid", "mask", "t-shirt", "\"-literal\""]
     );
-    assert_eq!(ex.search_trash.include_albums, vec!["Album"]);
+    assert_eq!(
+        ex.search_trash.include_albums.as_deref().unwrap(),
+        vec!["Album"]
+    );
     assert_eq!(ex.search_trash.exclude_albums, vec!["Other"]);
     assert_eq!(ex.search_trash.keyword_includes["kid"], vec!["Album"]);
     assert_eq!(ex.search_trash.keyword_excludes["kid"], vec!["Album"]);
@@ -605,7 +615,7 @@ fn test_config_search_trash_sync_and_atomic_save() {
     sync_search_trash_album_rename(&cfg_path, "Album A", "Album Alpha").unwrap();
     let after_rename = load_config_doc(&cfg_path).unwrap();
     assert_eq!(
-        after_rename.search_trash.include_albums,
+        after_rename.search_trash.include_albums.as_deref().unwrap(),
         vec!["Album Alpha", "Album B"]
     );
     assert_eq!(
@@ -623,13 +633,27 @@ fn test_config_search_trash_sync_and_atomic_save() {
 
     sync_search_trash_album_remove(&cfg_path, " Album Alpha ").unwrap();
     let after_remove = load_config_doc(&cfg_path).unwrap();
-    assert_eq!(after_remove.search_trash.include_albums, vec!["Album B"]);
+    assert_eq!(
+        after_remove.search_trash.include_albums.as_deref().unwrap(),
+        vec!["Album B"]
+    );
     assert_eq!(
         after_remove.search_trash.exclude_albums,
+        vec!["Album Alpha"]
+    );
+    assert_eq!(
+        after_remove.search_trash.keyword_includes["poster"],
         Vec::<String>::new()
     );
-    assert!(after_remove.search_trash.keyword_includes.is_empty());
-    assert!(after_remove.search_trash.keyword_excludes.is_empty());
+    assert_eq!(
+        after_remove.search_trash.keyword_excludes["poster"],
+        vec!["Album Alpha"]
+    );
+
+    sync_search_trash_album_remove(&cfg_path, "Album B").unwrap();
+    let no_albums = load_config_doc(&cfg_path).unwrap();
+    assert_eq!(no_albums.search_trash.include_albums, Some(Vec::new()));
+    assert!(!no_albums.search_trash.has_scheduled_targets());
 
     // Atomic save leaves no sibling temp files behind.
     save_config_doc(&cfg_path, &ConfigDocument::default()).unwrap();
@@ -639,6 +663,28 @@ fn test_config_search_trash_sync_and_atomic_save() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(dir_entries, vec!["config.toml".to_owned()]);
+}
+
+#[test]
+fn scheduled_cleanup_requires_explicit_scope_and_independent_archive_consent() {
+    use w2g_core::config_profiles::{ScheduledCleanup, validate_config_doc};
+
+    let mut doc = ConfigDocument::default();
+    doc.search_trash.keywords.push("poster".to_owned());
+    assert!(!doc.search_trash.has_scheduled_targets());
+    doc.search_trash.allow_all_albums = true;
+    assert!(doc.search_trash.has_scheduled_targets());
+    doc.search_trash.include_albums = Some(Vec::new());
+    assert!(validate_config_doc(&doc).is_err());
+    doc.search_trash.allow_all_albums = false;
+    assert!(!doc.search_trash.has_scheduled_targets());
+    assert!(validate_config_doc(&doc).is_ok());
+
+    doc.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
+    assert!(validate_config_doc(&doc).is_err());
+    doc.search_trash.scheduled_archive_allow_all_albums = true;
+    assert!(validate_config_doc(&doc).is_ok());
+    assert!(doc.search_trash.has_scheduled_targets());
 }
 
 #[test]

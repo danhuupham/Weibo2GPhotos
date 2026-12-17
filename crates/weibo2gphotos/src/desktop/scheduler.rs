@@ -268,12 +268,13 @@ impl SchedulerTracker {
         } else {
             false
         };
-        let search_and_trash = if !slots.trash.is_busy() && self.trash.pending {
-            self.trash.pending = false;
-            true
-        } else {
-            false
-        };
+        let search_and_trash =
+            if !slots.sync.is_busy() && !slots.trash.is_busy() && self.trash.pending {
+                self.trash.pending = false;
+                true
+            } else {
+                false
+            };
         DueActions {
             sync,
             search_and_trash,
@@ -549,6 +550,43 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_cleanup_retries_when_sync_finishes() {
+        let scheduler = ScheduleLoop::new();
+        let cfg = settings(true, &["16:35"], 0, true, &["16:35"], 0);
+        let poll = |sec, slots| {
+            w2g_core::lock_mutex(&scheduler.tracker).poll(
+                &cfg,
+                true,
+                dt(2026, 5, 1, 16, 35, sec),
+                slots,
+            )
+        };
+        let due = poll(0, IDLE);
+        assert_eq!(due, BOTH_DUE);
+        let mut checks = Some(Instant::now());
+        let mut attempts = Vec::new();
+        scheduler.dispatch_due(due, IDLE, true, &mut checks, |job| {
+            attempts.push(job);
+            match job {
+                ScheduledJob::SearchAndTrash => Err(BackendError::conflict("Sync owns the DB")),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(attempts, [ScheduledJob::Sync, ScheduledJob::SearchAndTrash]);
+        assert_eq!(poll(5, SYNC_RUNNING), NONE_DUE);
+        assert_eq!(poll(10, SYNC_BLOCKED), NONE_DUE);
+        let due = poll(15, IDLE);
+        assert_eq!(due, TRASH_DUE);
+        let mut started = Vec::new();
+        scheduler.dispatch_due(due, IDLE, true, &mut checks, |job| {
+            started.push(job);
+            Ok(())
+        });
+        assert_eq!(started, [ScheduledJob::SearchAndTrash]);
+        assert_eq!(poll(20, IDLE), NONE_DUE);
+    }
+
+    #[test]
     fn test_sync_only_enabled_fires_sync_and_never_trash() {
         let mut tracker = SchedulerTracker::default();
         let cfg = settings(true, &["16:35"], 0, false, &["16:35"], 0);
@@ -630,45 +668,50 @@ mod tests {
     }
 
     #[test]
-    fn test_sync_and_trash_run_concurrently_without_blocking_each_other() {
+    fn test_scheduled_trash_waits_until_both_lanes_are_idle() {
         let mut tracker = SchedulerTracker::default();
         let cfg = settings(true, &["16:35"], 0, true, &["20:00"], 0);
 
-        // Trash due while Sync is running -> fires immediately on maintenance lane!
         assert_eq!(
             tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 0, 15), SYNC_RUNNING),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 1, 0), GPHOTOS_BUSY),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 1, 20, 1, 15), IDLE),
             TRASH_DUE
         );
 
-        // Sync due while SearchAndTrash is running -> fires immediately on sync lane!
+        // A scheduled cleanup holds the database lock; a due Sync waits too.
+        let scheduled_trash_running = ActiveSlots {
+            sync: LaneOccupancy::BlockedOther,
+            ..TRASH_RUNNING
+        };
         assert_eq!(
-            tracker.poll(&cfg, true, dt(2026, 5, 2, 16, 35, 10), TRASH_RUNNING),
+            tracker.poll(
+                &cfg,
+                true,
+                dt(2026, 5, 2, 16, 35, 10),
+                scheduled_trash_running
+            ),
+            NONE_DUE
+        );
+        assert_eq!(
+            tracker.poll(&cfg, true, dt(2026, 5, 2, 16, 36, 0), IDLE),
             SYNC_DUE
         );
-
-        // Trash due while another Google Photos maintenance job/CLI holds the lock -> defers until idle.
+        // Other maintenance that does not hold the DB lock keeps its separate lane.
         assert_eq!(
-            tracker.poll(&cfg, true, dt(2026, 5, 2, 20, 0, 15), GPHOTOS_BUSY),
-            NONE_DUE
-        );
-        assert_eq!(
-            tracker.poll(&cfg, true, dt(2026, 5, 2, 20, 1, 15), SYNC_RUNNING),
-            TRASH_DUE
-        );
-
-        // Sync due while Vacuum blocks sync -> defers until clear.
-        assert_eq!(
-            tracker.poll(&cfg, true, dt(2026, 5, 3, 16, 35, 10), SYNC_BLOCKED),
-            NONE_DUE
-        );
-        assert_eq!(
-            tracker.poll(&cfg, true, dt(2026, 5, 3, 16, 36, 0), IDLE),
+            tracker.poll(&cfg, true, dt(2026, 5, 3, 16, 35, 10), GPHOTOS_BUSY),
             SYNC_DUE
         );
     }
 
     #[test]
-    fn test_same_minute_for_both_dispatches_both_concurrently() {
+    fn test_same_minute_marks_both_jobs_due_once() {
         let mut tracker = SchedulerTracker::default();
         let cfg = settings(true, &["20:00"], 0, true, &["20:00"], 0);
 

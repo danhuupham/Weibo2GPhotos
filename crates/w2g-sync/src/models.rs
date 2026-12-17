@@ -9,7 +9,9 @@ use std::sync::Arc;
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use w2g_core::config::Settings;
-use w2g_core::config_profiles::{FavoritesConfig, PhashConfig, RuntimeConfig, ScreeningConfig};
+use w2g_core::config_profiles::{
+    FavoritesConfig, MetadataMode, PhashConfig, RuntimeConfig, ScreeningConfig,
+};
 use w2g_core::constants::{
     PHOTO_DUPLICATE, PHOTO_FAILED, PHOTO_GIF, PHOTO_INVALID_RATIO, PHOTO_MULTI_FACE, PHOTO_NO_FACE,
     PHOTO_TRASHED,
@@ -309,6 +311,7 @@ impl CandidateResult {
 pub struct AlbumFilters {
     pub screening: ScreeningConfig,
     pub favorites: FavoritesConfig,
+    pub metadata_mode: MetadataMode,
     pub phash: Arc<PhashConfig>,
     pub photos_per_batch: usize,
     pub pipeline_depth: usize,
@@ -326,7 +329,7 @@ impl AlbumFilters {
         if let Some(cfg) = album_name.and_then(|name| settings.album_configs.get(name)) {
             cfg.overrides.apply_to(&mut screening, &mut favorites);
         }
-        if !screening.uses_face_screening() {
+        if !screening.uses_face_screening() || !settings.metadata_mode.curates() {
             favorites.best_photos = false;
         }
         (screening, favorites)
@@ -347,6 +350,7 @@ impl AlbumFilters {
         Self {
             screening,
             favorites,
+            metadata_mode: settings.metadata_mode,
             phash,
             photos_per_batch: settings.photos_per_batch,
             pipeline_depth: settings.pipeline_depth,

@@ -252,11 +252,38 @@ impl Default for FavoritesConfig {
     }
 }
 
+/// How sync handles source photo dates and optional Google Photos metadata.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataMode {
+    /// Use Weibo post time and apply captions and qualifying favorites.
+    #[default]
+    Curate,
+    /// Leave source camera time intact and skip automatic captions and favorites.
+    Preserve,
+}
+
+impl MetadataMode {
+    /// Whether to apply automatic photo metadata and repair older tracked items.
+    #[must_use]
+    pub const fn curates(self) -> bool {
+        matches!(self, Self::Curate)
+    }
+}
+
+/// `[metadata]` defaults preserve legacy behavior when omitted.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetadataConfig {
+    pub mode: MetadataMode,
+}
+
 /// `[safety]` remote duplicate guard settings.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SafetyConfig {
     pub check_remote_duplicates: bool,
+    pub trash_displaced_duplicates: bool,
 }
 
 /// `[desktop]` persistent desktop app preferences stored in `config.toml`.
@@ -290,14 +317,39 @@ impl Default for DesktopSettings {
     }
 }
 
-/// `[search_trash]` Google Photos search-and-trash collections, keywords, and album scope rules.
+/// Which explicitly authorized jobs the existing cleanup clock runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledCleanup {
+    #[default]
+    SearchAndTrash,
+    ArchiveToTrash,
+    Both,
+}
+
+impl ScheduledCleanup {
+    #[must_use]
+    pub const fn includes_search(self) -> bool {
+        matches!(self, Self::SearchAndTrash | Self::Both)
+    }
+
+    #[must_use]
+    pub const fn includes_archive(self) -> bool {
+        matches!(self, Self::ArchiveToTrash | Self::Both)
+    }
+}
+
+/// `[search_trash]` Google Photos cleanup sources, explicit scope, and schedule mode.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SearchTrashConfig {
     pub collections: Vec<String>,
     pub keywords: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub include_albums: Vec<String>,
+    pub allow_all_albums: bool,
+    pub scheduled_cleanup: ScheduledCleanup,
+    pub scheduled_archive_allow_all_albums: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_albums: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_albums: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -310,17 +362,16 @@ impl SearchTrashConfig {
     /// Resolve `(included_albums, excluded_albums)` for `keyword` by combining pass-wide and per-keyword rules.
     #[must_use]
     pub fn effective_keyword_albums(&self, keyword: &str) -> (Option<Vec<String>>, Vec<String>) {
-        let kw_inc = self.keyword_includes.get(keyword).filter(|v| !v.is_empty());
-        let included = match (self.include_albums.is_empty(), kw_inc) {
-            (true, None) => None,
-            (false, None) => Some(self.include_albums.clone()),
-            (true, Some(list)) => Some(list.clone()),
-            (false, Some(list)) => {
-                let allow: HashSet<&str> = list.iter().map(String::as_str).collect();
+        let kw_inc = keyword_scope(&self.keyword_includes, keyword);
+        let included = match (&self.include_albums, kw_inc) {
+            (global, None) => global.clone(),
+            (None, Some(list)) => Some(list.clone()),
+            (Some(global), Some(list)) => {
+                let allow: HashSet<&str> = list.iter().map(|album| album.trim()).collect();
                 Some(
-                    self.include_albums
+                    global
                         .iter()
-                        .filter(|a| allow.contains(a.as_str()))
+                        .filter(|a| allow.contains(a.trim()))
                         .cloned()
                         .collect(),
                 )
@@ -328,11 +379,11 @@ impl SearchTrashConfig {
         };
         let mut excluded = Vec::new();
         let mut seen = HashSet::new();
-        for album in self
-            .exclude_albums
-            .iter()
-            .chain(self.keyword_excludes.get(keyword).into_iter().flatten())
-        {
+        for album in self.exclude_albums.iter().chain(
+            keyword_scope(&self.keyword_excludes, keyword)
+                .into_iter()
+                .flatten(),
+        ) {
             if seen.insert(album.as_str()) {
                 excluded.push(album.clone());
             }
@@ -343,9 +394,67 @@ impl SearchTrashConfig {
     /// Resolve `(included_albums, excluded_albums)` for utility collections from pass-wide rules.
     #[must_use]
     pub fn effective_collection_albums(&self) -> (Option<Vec<String>>, Vec<String>) {
-        let included = (!self.include_albums.is_empty()).then(|| self.include_albums.clone());
-        (included, self.exclude_albums.clone())
+        (self.include_albums.clone(), self.exclude_albums.clone())
     }
+
+    /// Scheduled destructive jobs require an explicit scope. An empty list always matches nothing.
+    #[must_use]
+    pub fn permits_scheduled_scope(
+        &self,
+        included: Option<&[String]>,
+        excluded: &[String],
+    ) -> bool {
+        included.map_or(self.allow_all_albums, |albums| {
+            albums.iter().map(|album| album.trim()).any(|album| {
+                !album.is_empty() && !excluded.iter().any(|excluded| excluded.trim() == album)
+            })
+        })
+    }
+
+    #[must_use]
+    pub fn has_scheduled_search_targets(&self) -> bool {
+        let (included, excluded) = self.effective_collection_albums();
+        (self
+            .collections
+            .iter()
+            .any(|source| !source.trim().is_empty())
+            && self.permits_scheduled_scope(included.as_deref(), &excluded))
+            || self.keywords.iter().any(|keyword| {
+                let (included, excluded) = self.effective_keyword_albums(keyword.trim());
+                !keyword.trim().is_empty()
+                    && self.permits_scheduled_scope(included.as_deref(), &excluded)
+            })
+    }
+
+    #[must_use]
+    pub fn has_scheduled_targets(&self) -> bool {
+        self.effective_scheduled_cleanup().is_some()
+    }
+
+    /// Which cleanup passes have an authorized scope in a validated configuration.
+    #[must_use]
+    pub fn effective_scheduled_cleanup(&self) -> Option<ScheduledCleanup> {
+        let search =
+            self.scheduled_cleanup.includes_search() && self.has_scheduled_search_targets();
+        let archive =
+            self.scheduled_cleanup.includes_archive() && self.scheduled_archive_allow_all_albums;
+        match (search, archive) {
+            (true, true) => Some(ScheduledCleanup::Both),
+            (true, false) => Some(ScheduledCleanup::SearchAndTrash),
+            (false, true) => Some(ScheduledCleanup::ArchiveToTrash),
+            (false, false) => None,
+        }
+    }
+}
+
+fn keyword_scope<'a>(
+    rules: &'a BTreeMap<String, Vec<String>>,
+    keyword: &str,
+) -> Option<&'a Vec<String>> {
+    rules
+        .iter()
+        .rev()
+        .find_map(|(key, scope)| (key.trim() == keyword.trim()).then_some(scope))
 }
 
 /// Validate a 24-hour `HH:MM` clock string (`00:00`..=`23:59`).
@@ -535,6 +644,7 @@ pub struct ConfigDocument {
     pub screening: ScreeningConfig,
     pub phash: PhashTomlConfig,
     pub favorites: FavoritesConfig,
+    pub metadata: MetadataConfig,
     pub safety: SafetyConfig,
     pub desktop: DesktopSettings,
     pub search_trash: SearchTrashConfig,
@@ -560,7 +670,7 @@ pub struct ValidatedConfig {
     pub aspect_ratios: Vec<String>,
     pub phash_same_uid_overrides: BTreeMap<String, u32>,
     pub search_keywords: Vec<String>,
-    pub search_include_albums: Vec<String>,
+    pub search_include_albums: Option<Vec<String>>,
     pub search_exclude_albums: Vec<String>,
     pub search_keyword_includes: BTreeMap<String, Vec<String>>,
     pub search_keyword_excludes: BTreeMap<String, Vec<String>>,
@@ -1080,12 +1190,13 @@ fn validate_keyword_album_map(
     field_label: &str,
     raw_map: &BTreeMap<String, Vec<String>>,
     kw_seen: &HashSet<String>,
+    keep_empty: bool,
 ) -> Result<BTreeMap<String, Vec<String>>, ConfigError> {
     let mut normalized = BTreeMap::new();
     for (raw_kw, albums) in raw_map {
         let kw_name = raw_kw.trim();
         let kept = dedup_trimmed_strings(albums);
-        if !kw_name.is_empty() && !kept.is_empty() {
+        if !kw_name.is_empty() && (keep_empty || !kept.is_empty()) {
             normalized.insert(kw_name.to_owned(), kept);
         }
     }
@@ -1108,7 +1219,7 @@ fn validate_keyword_album_map(
 
 struct ValidatedSearchTrash {
     keywords: Vec<String>,
-    include_albums: Vec<String>,
+    include_albums: Option<Vec<String>>,
     exclude_albums: Vec<String>,
     keyword_includes: BTreeMap<String, Vec<String>>,
     keyword_excludes: BTreeMap<String, Vec<String>>,
@@ -1128,18 +1239,37 @@ fn validate_search_trash_section(
     }
     let kw_seen: HashSet<String> = search_keywords.iter().cloned().collect();
 
-    let include_albums = dedup_trimmed_strings(&doc.search_trash.include_albums);
+    let include_albums = doc
+        .search_trash
+        .include_albums
+        .as_deref()
+        .map(dedup_trimmed_strings);
+    if doc.search_trash.allow_all_albums && include_albums.is_some() {
+        return Err(ConfigError::Validation(
+            "search_trash.allow_all_albums and search_trash.include_albums cannot both be set"
+                .to_owned(),
+        ));
+    }
+    if doc.search_trash.scheduled_cleanup.includes_archive()
+        && !doc.search_trash.scheduled_archive_allow_all_albums
+    {
+        return Err(ConfigError::Validation(
+            "Scheduled Archive-to-Trash requires search_trash.scheduled_archive_allow_all_albums = true".to_owned(),
+        ));
+    }
     let exclude_albums = dedup_trimmed_strings(&doc.search_trash.exclude_albums);
 
     let keyword_includes = validate_keyword_album_map(
         "search_trash.keyword_includes",
         &doc.search_trash.keyword_includes,
         &kw_seen,
+        true,
     )?;
     let keyword_excludes = validate_keyword_album_map(
         "search_trash.keyword_excludes",
         &doc.search_trash.keyword_excludes,
         &kw_seen,
+        false,
     )?;
 
     let mut search_collections = Vec::new();

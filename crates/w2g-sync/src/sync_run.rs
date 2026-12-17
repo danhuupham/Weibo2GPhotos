@@ -24,6 +24,7 @@ use w2g_media::phash_index::AlbumHashIndex;
 use w2g_weibo::cdn::ReqwestTransport;
 use w2g_weibo::client::WeiboClient;
 
+use crate::album_bindings::{self, DestinationPlan};
 use crate::commit::caption_format::{
     apply_captions_for_photos, caption_entries_from_rows, sync_missing_captions,
 };
@@ -134,16 +135,19 @@ pub fn sync_missing_metadata(
     } else {
         backfill_dedup_keys(gp_client, &meta_store, 0, max_pages)?
     };
-    let displaced_trash: Vec<TrashTarget> = db
-        .photos
-        .pending_displaced_trash_targets()?
-        .into_iter()
-        .map(|(uid, pid, dedup_key)| TrashTarget {
-            uid,
-            pid,
-            dedup_key,
-        })
-        .collect();
+    let displaced_trash = if settings.safety.trash_displaced_duplicates {
+        db.photos
+            .pending_displaced_trash_targets()?
+            .into_iter()
+            .map(|(uid, pid, dedup_key)| TrashTarget {
+                uid,
+                pid,
+                dedup_key,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let mut album_min_scores: HashMap<String, f64> = HashMap::new();
     for (album_name, _) in &settings.albums {
@@ -154,10 +158,14 @@ pub fn sync_missing_metadata(
     }
 
     if defer_backlog || settings.scoped {
-        let caption_rows = meta_store
-            .get_photos_needing_caption(0)
-            .map_err(SyncError::from_gphotos)?;
-        let captions = caption_entries_from_rows(&caption_rows);
+        let captions = if settings.metadata_mode.curates() {
+            let rows = meta_store
+                .get_photos_needing_caption(0)
+                .map_err(SyncError::from_gphotos)?;
+            caption_entries_from_rows(&rows)
+        } else {
+            Vec::new()
+        };
         let favorites = if album_min_scores.is_empty() {
             Vec::new()
         } else {
@@ -216,20 +224,20 @@ pub fn sync_missing_metadata(
 
     retry_displaced_trash(gp_client, db, &displaced_trash, stop_event)?;
 
-    let _captioned = sync_missing_captions(gp_client, &meta_store, 0, stop_event, CAPTION_WORKERS)?;
-
-    if !album_min_scores.is_empty() {
-        apply_favorites(
-            gp_client,
-            &meta_store,
-            settings.favorites.min_score,
-            None,
-            stop_event,
-            Some(&album_min_scores),
-        )?;
+    if settings.metadata_mode.curates() {
+        sync_missing_captions(gp_client, &meta_store, 0, stop_event, CAPTION_WORKERS)?;
+        if !album_min_scores.is_empty() {
+            apply_favorites(
+                gp_client,
+                &meta_store,
+                settings.favorites.min_score,
+                None,
+                stop_event,
+                Some(&album_min_scores),
+            )?;
+        }
+        report_pending_metadata(db);
     }
-
-    report_pending_metadata(db);
     Ok(None)
 }
 
@@ -500,6 +508,16 @@ pub fn run_sync_with_deps_options(
     };
     set_log_run_id(run_id);
     let _log_run_guard = LogRunIdGuard;
+    let (destinations, _binding_guard) = prepare_run_destinations(
+        settings,
+        &deps.db,
+        &deps.gp_client,
+        &deps.shutdown,
+        run_id,
+        started_at,
+    )?;
+    let filtered_destinations = !destinations.blocked.is_empty();
+    let effective_scoped = settings.scoped || filtered_destinations;
     let batch_progress = deps.batch_progress.clone().unwrap_or_default();
     let activity = deps.activity.clone().unwrap_or_default();
     let reporter = deps.report_interval_secs.map(|interval| {
@@ -513,7 +531,7 @@ pub fn run_sync_with_deps_options(
         r
     });
 
-    let startup_metadata = if options.skip_startup_metadata {
+    let startup_metadata = if options.skip_startup_metadata || filtered_destinations {
         None
     } else {
         match prepare_startup_metadata(settings, &deps) {
@@ -538,7 +556,7 @@ pub fn run_sync_with_deps_options(
     let (default_filters, profile_filters) = build_run_filters(settings);
 
     let (stats, sched_res) = sync_all_albums_discovery_first(SchedulerConfig {
-        albums: settings.albums.clone(),
+        albums: destinations.albums,
         db: Arc::clone(&deps.db),
         weibo: deps.weibo,
         gp_client: Arc::clone(&deps.gp_client),
@@ -552,9 +570,10 @@ pub fn run_sync_with_deps_options(
         batch_progress,
         activity,
         max_wall_pages,
-        scoped_run: settings.scoped,
+        scoped_run: effective_scoped,
         feed_discovery: FeedDiscoveryConfig::from_discovery_config(&settings.discovery),
         force_upload,
+        trash_displaced_duplicates: settings.safety.trash_displaced_duplicates,
         dry_run: settings.dry_run,
         startup_metadata,
         run_id,
@@ -570,21 +589,73 @@ pub fn run_sync_with_deps_options(
 
     if sched_res.is_ok()
         && !settings.dry_run
+        && !effective_scoped
         && !deps.shutdown.stop_event.is_set()
         && !options.skip_discovery
     {
         rebalance_shards_best_effort(&deps.db, &deps.shutdown.stop_event);
     }
 
+    let sched_res =
+        sched_res.and_then(|()| album_bindings::blocked_destination_result(&destinations.blocked));
     let (run_status, err_text) = finalize_run_status(
         &deps.db,
         deps.shutdown.is_stopping(),
-        settings.dry_run,
+        !settings.dry_run && settings.metadata_mode.curates(),
         &stats,
         &sched_res,
     );
     finish_recorded_run(&deps.db, run_id, started_at, run_status, &stats, err_text);
     sched_res.map(|()| stats)
+}
+
+fn prepare_run_destinations<'a>(
+    settings: &Settings,
+    db: &SyncDatabase,
+    client: &'a GPhotosClient,
+    shutdown: &GracefulShutdown,
+    run_id: Option<i64>,
+    started_at: std::time::Instant,
+) -> Result<
+    (
+        DestinationPlan,
+        Option<w2g_gphotos::rpc::client::AlbumBindingGuard<'a>>,
+    ),
+    SyncError,
+> {
+    let result = (|| {
+        let mut plan = DestinationPlan::prepare(
+            &settings.albums,
+            db,
+            client,
+            settings.dry_run,
+            &shutdown.stop_event,
+        )?;
+        if plan.albums.is_empty() {
+            album_bindings::blocked_destination_result(&plan.blocked)?;
+        }
+        let guard = plan
+            .bindings
+            .take()
+            .map(|bindings| client.enforce_album_bindings(bindings))
+            .transpose()
+            .map_err(SyncError::from_gphotos)?;
+        Ok((plan, guard))
+    })();
+    result.inspect_err(|err: &SyncError| {
+        finish_recorded_run(
+            db,
+            run_id,
+            started_at,
+            if shutdown.is_stopping() {
+                RunStatus::Interrupted
+            } else {
+                RunStatus::Failed
+            },
+            &SyncStats::default(),
+            Some(err.to_string()),
+        );
+    })
 }
 
 fn rebalance_shards_best_effort(db: &SyncDatabase, stop_event: &StopEvent) {
@@ -614,14 +685,14 @@ fn rebalance_shards_best_effort(db: &SyncDatabase, stop_event: &StopEvent) {
 fn finalize_run_status(
     db: &SyncDatabase,
     is_stopping: bool,
-    dry_run: bool,
+    report_captions: bool,
     stats: &SyncStats,
     sched_res: &Result<(), SyncError>,
 ) -> (RunStatus, Option<String>) {
     match sched_res {
         Ok(()) => {
             log_screening_summary(stats);
-            if !dry_run {
+            if report_captions {
                 report_pending_metadata(db);
             }
             let terminal = if is_stopping {
@@ -643,7 +714,7 @@ fn finalize_run_status(
     }
 }
 
-/// Return `true` when uploads should skip pre-PUT remote hash lookups and send descriptions inline.
+/// Return `true` when uploads should skip remote hash lookups before transferring bytes.
 #[must_use]
 pub const fn should_force_upload(settings: &Settings) -> bool {
     !settings.safety.check_remote_duplicates

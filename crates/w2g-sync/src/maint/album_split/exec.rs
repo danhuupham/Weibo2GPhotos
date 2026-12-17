@@ -493,6 +493,7 @@ pub(super) fn cleanup_incomplete_collection(
 
 fn create_collection_sorted(
     gp_client: &GPhotosClient,
+    db: &SyncDatabase,
     title: &str,
     media_keys: &[String],
     stop_event: Option<&StopEvent>,
@@ -516,6 +517,12 @@ fn create_collection_sorted(
     if album_id.trim().is_empty() {
         return Err(MaintError::Other(format!(
             "Google Photos returned no album id for '{title}'."
+        )));
+    }
+
+    if let Some(owner) = db.albums.conflicting_album_binding(&album_id, None)? {
+        return Err(MaintError::Validation(format!(
+            "Google Photos returned album ID {album_id:?} which is already bound to {owner:?}; repair stopped."
         )));
     }
 
@@ -599,29 +606,6 @@ fn create_collection_sorted(
     Ok((album_id, sort_synced))
 }
 
-fn collect_orphan_shard_ids(
-    gp_client: &GPhotosClient,
-    new_shards: &[PlannedShard],
-    kept_ids: &HashSet<String>,
-) -> Result<Vec<String>, MaintError> {
-    let titles: HashSet<&str> = new_shards.iter().map(|s| s.title.as_str()).collect();
-    if titles.is_empty() {
-        return Ok(Vec::new());
-    }
-    let albums = match gp_client.list_albums() {
-        Ok(list) => list,
-        Err(err) => {
-            let _ = split_non_auth_rpc(err)?;
-            return Ok(Vec::new());
-        }
-    };
-    Ok(albums
-        .into_iter()
-        .filter(|a| titles.contains(a.title.as_str()) && !kept_ids.contains(&a.album_id))
-        .map(|a| a.album_id)
-        .collect())
-}
-
 /// Execution context shared by the split executor steps.
 struct SplitExecCtx<'a> {
     gp_client: &'a GPhotosClient,
@@ -669,13 +653,6 @@ fn execute_album_split_plan_inner(
             .backfill_uploaded_media_keys(&payloads.backfills)?;
     }
 
-    let kept_ids: HashSet<String> = payloads
-        .verified_kept
-        .iter()
-        .map(|s| s.album_id.clone())
-        .collect();
-    let orphan_ids = collect_orphan_shard_ids(gp_client, &plan.new_shards, &kept_ids)?;
-
     // Verified-kept shards are reused untouched; every other planned range is
     // (re)created below and its previous shell (if any) deleted after the swap.
     let mut final_shards: Vec<AlbumShardRecord> = payloads
@@ -701,8 +678,7 @@ fn execute_album_split_plan_inner(
     create_rebuild_shards(ctx, &mut plan, &payloads, journal, &mut final_shards)?;
     final_shards.sort_by_key(|s| s.start_year);
 
-    let new_primary_id =
-        reconcile_primary(ctx, &plan, &payloads, &final_shards, &orphan_ids, journal)?;
+    let new_primary_id = reconcile_primary(ctx, &plan, &payloads, &final_shards, journal)?;
     if !new_primary_id.is_empty() {
         plan.new_primary_album_id = Some(new_primary_id.clone());
         gp_client.remember_remote_album(&plan.album_name, &new_primary_id);
@@ -715,11 +691,7 @@ fn execute_album_split_plan_inner(
 
     let mut to_remove = Vec::new();
     let mut seen_remove = HashSet::new();
-    for id in payloads
-        .superseded_existing_ids
-        .into_iter()
-        .chain(orphan_ids)
-    {
+    for id in payloads.superseded_existing_ids {
         if id != new_primary_id
             && !final_shards.iter().any(|s| s.album_id == id)
             && seen_remove.insert(id.clone())
@@ -728,8 +700,14 @@ fn execute_album_split_plan_inner(
         }
     }
     check_fence(fence)?;
-    plan.removed_album_ids =
-        remove_superseded_shells(gp_client, &plan.album_name, to_remove, stop_event, fence)?;
+    plan.removed_album_ids = remove_superseded_shells(
+        gp_client,
+        db,
+        &plan.album_name,
+        to_remove,
+        stop_event,
+        fence,
+    )?;
 
     log_info(
         "maintenance.album_split",
@@ -782,8 +760,14 @@ fn create_rebuild_shards(
             continue;
         }
         check_fence(ctx.fence)?;
-        let (album_id, sort_synced) =
-            create_collection_sorted(ctx.gp_client, &range.title, keys, ctx.stop_event, ctx.fence)?;
+        let (album_id, sort_synced) = create_collection_sorted(
+            ctx.gp_client,
+            ctx.db,
+            &range.title,
+            keys,
+            ctx.stop_event,
+            ctx.fence,
+        )?;
         journal.created_shells.push(album_id.clone());
         journal.created_shard_shells.push(CreatedShardShell {
             start_year: range.start_year,
@@ -990,7 +974,6 @@ fn swap_primary_under_lock(
     plan: &AlbumSplitPlan,
     payloads: &ResolvedSplitPayloads,
     final_shards: &[AlbumShardRecord],
-    orphan_ids: &[String],
     journal: &mut RepairJournal,
     primary_id: &str,
 ) -> Result<Vec<String>, MaintError> {
@@ -998,7 +981,7 @@ fn swap_primary_under_lock(
     let album_lock = ctx.gp_client.album_lock(&plan.album_name);
     let _guard = lock_album_for_repair(&album_lock, &plan.album_name, ctx.stop_event)?;
     check_fence(ctx.fence)?;
-    let superseded = superseded_shard_ids(plan, final_shards, orphan_ids);
+    let superseded = superseded_shard_ids(plan, final_shards);
     let mut relist_ids = vec![primary_id.to_owned()];
     relist_ids.extend(superseded.iter().cloned());
     let relist = relist_late_items(
@@ -1023,7 +1006,9 @@ fn swap_primary_under_lock(
     removals.sort_unstable();
     removals.dedup();
     journal.pending_removals.clone_from(&removals);
+    journal.pending_primary_id = Some(primary_id.to_owned());
     journal.superseded_shells = superseded;
+    journal.superseded_shells_verified = true;
     // A restart after this point resumes cleanup of the superseded shells.
     commit_swap_or_fenced(ctx, plan, final_shards, None, journal)?;
     let _ = db
@@ -1063,7 +1048,6 @@ fn reconcile_primary(
     plan: &AlbumSplitPlan,
     payloads: &ResolvedSplitPayloads,
     final_shards: &[AlbumShardRecord],
-    orphan_ids: &[String],
     journal: &mut RepairJournal,
 ) -> Result<String, MaintError> {
     let gp_client = ctx.gp_client;
@@ -1080,18 +1064,20 @@ fn reconcile_primary(
             let album_lock = gp_client.album_lock(&plan.album_name);
             let _guard = lock_album_for_repair(&album_lock, &plan.album_name, stop_event)?;
             check_fence(ctx.fence)?;
-            let superseded = superseded_shard_ids(plan, final_shards, orphan_ids);
+            let superseded = superseded_shard_ids(plan, final_shards);
             let relist = relist_late_items(ctx, plan, payloads, final_shards, None, &superseded)?;
             let _copies_in = execute_late_copies(ctx, plan, &relist.copies)?;
             check_fence(ctx.fence)?;
             journal.pending_removals.clear();
             journal.superseded_shells = superseded;
+            journal.superseded_shells_verified = true;
             commit_swap_or_fenced(ctx, plan, final_shards, Some(("", false)), journal)?;
             return Ok(String::new());
         }
         check_fence(ctx.fence)?;
         let (created_id, primary_sort_synced) = create_collection_sorted(
             gp_client,
+            db,
             &plan.album_name,
             &payloads.primary_keys,
             stop_event,
@@ -1103,7 +1089,7 @@ fn reconcile_primary(
             let album_lock = gp_client.album_lock(&plan.album_name);
             let _guard = lock_album_for_repair(&album_lock, &plan.album_name, stop_event)?;
             check_fence(ctx.fence)?;
-            let superseded = superseded_shard_ids(plan, final_shards, orphan_ids);
+            let superseded = superseded_shard_ids(plan, final_shards);
             let relist = relist_late_items(
                 ctx,
                 plan,
@@ -1115,6 +1101,7 @@ fn reconcile_primary(
             let late_copies_in = execute_late_copies(ctx, plan, &relist.copies)?;
             check_fence(ctx.fence)?;
             journal.superseded_shells = superseded;
+            journal.superseded_shells_verified = true;
             commit_swap_or_fenced(
                 ctx,
                 plan,
@@ -1160,15 +1147,8 @@ fn reconcile_primary(
         })
         .map_err(MaintError::from_gphotos)?;
     }
-    let pending_removals = swap_primary_under_lock(
-        ctx,
-        plan,
-        payloads,
-        final_shards,
-        orphan_ids,
-        journal,
-        &primary_id,
-    )?;
+    let pending_removals =
+        swap_primary_under_lock(ctx, plan, payloads, final_shards, journal, &primary_id)?;
     remove_primary_dedups(
         &mut RemovePrimaryCtx {
             gp_client,
@@ -1184,13 +1164,9 @@ fn reconcile_primary(
     Ok(primary_id)
 }
 
-/// Previous shard ids (plus title-matched orphans) that the final shard set no
+/// Previous shard IDs that the final shard set no
 /// longer references; the primary id is never included (in-place reconcile).
-fn superseded_shard_ids(
-    plan: &AlbumSplitPlan,
-    final_shards: &[AlbumShardRecord],
-    orphan_ids: &[String],
-) -> Vec<String> {
+fn superseded_shard_ids(plan: &AlbumSplitPlan, final_shards: &[AlbumShardRecord]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let push_new = |id: &str, out: &mut Vec<String>| {
         if !id.trim().is_empty()
@@ -1202,9 +1178,6 @@ fn superseded_shard_ids(
     };
     for shard in &plan.previous_shards {
         push_new(&shard.album_id, &mut out);
-    }
-    for id in orphan_ids {
-        push_new(id, &mut out);
     }
     out
 }
@@ -1272,6 +1245,7 @@ fn remove_primary_dedups(
 
 fn remove_superseded_shells(
     gp_client: &GPhotosClient,
+    db: &SyncDatabase,
     album_name: &str,
     to_remove: Vec<String>,
     stop_event: Option<&StopEvent>,
@@ -1292,6 +1266,9 @@ fn remove_superseded_shells(
             leftover.extend(pending);
             log_leftover_shells(album_name, &leftover);
             return Err(fence_err);
+        }
+        if id.trim().is_empty() || db.albums.conflicting_album_binding(&id, None)?.is_some() {
+            continue;
         }
         // Bounded cleanup (one delete per superseded shell): each shell gets at least one attempt
         // even after a graceful stop, because state.sqlite3 already points at the new albums and a
@@ -1546,6 +1523,80 @@ fn lock_album_for_repair<'a>(
     }
 }
 
+/// Reject ambiguous legacy bindings before an album repair sends any write.
+fn check_repair_bindings(db: &SyncDatabase, album: &str) -> Result<(), MaintError> {
+    let primary = db
+        .albums
+        .get_album_id(album)?
+        .into_iter()
+        .map(|id| (None, id));
+    let shards = db
+        .albums
+        .get_album_shards(album)?
+        .into_iter()
+        .map(|shard| (Some(shard.start_year), shard.album_id));
+    for (start, id) in primary.chain(shards) {
+        if let Some(owner) = db
+            .albums
+            .conflicting_album_binding(&id, Some((album, start)))?
+        {
+            return Err(MaintError::Validation(format!(
+                "Cannot repair {album:?}: Google Photos album ID {id:?} is also bound to {owner:?}. Rebind one destination before retrying."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Finish journal-proven cleanup only while the stored album IDs still agree.
+fn resume_post_swap_cleanup(
+    ctx: &RepairRunCtx<'_>,
+    album_name: &str,
+    journal: &mut RepairJournal,
+    fence: FenceCheck<'_>,
+    on_journal: JournalSink<'_>,
+) -> Result<(), MaintError> {
+    let db = ctx.db;
+    let gp_client = ctx.gp_client;
+    let stop_event = ctx.stop_event;
+    let primary = db.albums.get_album_id(album_name)?;
+    if (!journal.pending_removals.is_empty()
+        && (primary.is_none() || primary != journal.pending_primary_id))
+        || (!journal.superseded_shells.is_empty() && !journal.superseded_shells_verified)
+    {
+        log_warn(
+            "maintenance.album_split",
+            Some("unverified_cleanup_retained"),
+            &[("album", LogFieldValue::from(album_name))],
+            "Skipped old repair cleanup whose album ownership could not be verified.",
+        );
+    }
+    if !journal.pending_removals.is_empty()
+        && let Some(primary_id) =
+            primary.filter(|id| journal.pending_primary_id.as_ref() == Some(id))
+    {
+        let pending = journal.pending_removals.clone();
+        remove_primary_dedups(
+            &mut RemovePrimaryCtx {
+                gp_client,
+                db,
+                primary_id: &primary_id,
+                stop_event,
+                fence,
+                journal,
+                on_journal,
+            },
+            &pending,
+        )?;
+    }
+    if journal.superseded_shells_verified && !journal.superseded_shells.is_empty() {
+        check_fence(fence)?;
+        let shells = std::mem::take(&mut journal.superseded_shells);
+        remove_superseded_shells(gp_client, db, album_name, shells, stop_event, fence)?;
+    }
+    Ok(())
+}
+
 fn process_one_repair(
     ctx: &RepairRunCtx<'_>,
     job: &w2g_db::AlbumRepairJob,
@@ -1569,37 +1620,18 @@ fn process_one_repair(
     let jobs = &db.repair_jobs;
     let fence = || Ok(jobs.check_fence(job.job_id, owner, job.generation)?);
     let complete = || or_fenced(jobs.complete(job.job_id, owner, job.generation)?);
+    if let Err(err) = check_repair_bindings(db, &album_name) {
+        let message = err.to_string();
+        or_fenced(jobs.fail(job.job_id, owner, job.generation, &message)?)?;
+        return Ok(RepairOutcome::Failed(message));
+    }
     let on_journal = |journal: &RepairJournal| {
         or_fenced(jobs.set_journal(job.job_id, owner, job.generation, journal)?)
     };
     let mut journal = job.parsed_journal();
 
     if journal.swap_done {
-        if !journal.pending_removals.is_empty()
-            && let Some(primary_id) = db
-                .albums
-                .get_album_id(&album_name)?
-                .filter(|id| !id.trim().is_empty())
-        {
-            let pending = journal.pending_removals.clone();
-            remove_primary_dedups(
-                &mut RemovePrimaryCtx {
-                    gp_client,
-                    db,
-                    primary_id: &primary_id,
-                    stop_event,
-                    fence: &fence,
-                    journal: &mut journal,
-                    on_journal: &on_journal,
-                },
-                &pending,
-            )?;
-        }
-        if !journal.superseded_shells.is_empty() {
-            check_fence(&fence)?;
-            let shells = std::mem::take(&mut journal.superseded_shells);
-            remove_superseded_shells(gp_client, &album_name, shells, stop_event, &fence)?;
-        }
+        resume_post_swap_cleanup(ctx, &album_name, &mut journal, &fence, &on_journal)?;
         complete()?;
         return Ok(RepairOutcome::NoOp);
     }

@@ -220,7 +220,7 @@ fn wait_for_maint_idle(runtime: &DesktopRuntime) -> LastJobOutcomeDto {
     clippy::unwrap_used,
     reason = "integration test helper asserts concurrent maintenance jobs under sync lock"
 )]
-fn assert_trash_and_sort_order_run_while_sync_lock_held(runtime: &DesktopRuntime, db_path: &Path) {
+fn assert_search_mutations_require_run_lock(runtime: &DesktopRuntime, db_path: &Path) {
     let lock_path = db_path.parent().unwrap().join(".weibo2gphotos.lock");
     let mut sync_lock = ProcessLock::new(&lock_path);
     sync_lock
@@ -253,15 +253,20 @@ fn assert_trash_and_sort_order_run_while_sync_lock_held(runtime: &DesktopRuntime
     assert_eq!(reset_outcome.kind, JobKind::ResetAccount);
     assert!(reset_outcome.ok, "outcome={reset_outcome:?}");
 
-    // Non-dry-run SearchAndTrash and SetSortOrder run cleanly alongside sync.
+    // Live search mutations must hold the DB lock until the remote write is complete.
+    for req in [
+        JobStartReq::SearchAndTrash { dry_run: false },
+        JobStartReq::SearchAndArchive { dry_run: false },
+    ] {
+        let err = runtime.start_job_sync(req).unwrap_err();
+        assert_eq!(err.kind, BackendErrorKind::Conflict);
+    }
+    // A search preview takes neither of those locks; Sort Order is separately scoped.
     let trash_resp = runtime
-        .start_job_sync(JobStartReq::SearchAndTrash { dry_run: false })
+        .start_job_sync(JobStartReq::SearchAndTrash { dry_run: true })
         .unwrap();
-    assert!(trash_resp.ok);
     assert_eq!(trash_resp.message, "Started Search & Trash");
-    let trash_outcome = wait_for_maint_idle(runtime);
-    assert_eq!(trash_outcome.kind, JobKind::SearchAndTrash);
-    assert!(trash_outcome.ok, "outcome={trash_outcome:?}");
+    assert!(wait_for_maint_idle(runtime).ok);
 
     let sort_resp = runtime
         .start_job_sync(JobStartReq::SetSortOrder {
@@ -345,7 +350,7 @@ fn test_desktop_runtime_and_loopback_ipc_end_to_end() {
     assert_eq!(creds.get(CredentialKey::WeiboCookie).unwrap(), None);
 
     assert_runtime_config_and_check_db(&runtime);
-    assert_trash_and_sort_order_run_while_sync_lock_held(&runtime, &db_path);
+    assert_search_mutations_require_run_lock(&runtime, &db_path);
 
     let token = "testtokenhex0123456789".to_owned();
     let server = IpcServer::bind(&token, Arc::new(runtime.clone())).unwrap();
@@ -967,7 +972,7 @@ fn test_desktop_runtime_db_backed_albums_and_search_trash_sync() {
 
     let mut doc = ConfigDocument::default();
     doc.search_trash.keywords = vec!["meme".to_owned()];
-    doc.search_trash.include_albums = vec!["OldName".to_owned(), "Keep".to_owned()];
+    doc.search_trash.include_albums = Some(vec!["OldName".to_owned(), "Keep".to_owned()]);
     doc.search_trash
         .keyword_excludes
         .insert("meme".to_owned(), vec!["OldName".to_owned()]);
@@ -1013,7 +1018,7 @@ fn test_desktop_runtime_db_backed_albums_and_search_trash_sync() {
 
     let after_rename = load_config_doc(&cfg).unwrap();
     assert_eq!(
-        after_rename.search_trash.include_albums,
+        after_rename.search_trash.include_albums.as_deref().unwrap(),
         vec!["NewName", "Keep"]
     );
     assert_eq!(
@@ -1036,12 +1041,13 @@ fn test_desktop_runtime_db_backed_albums_and_search_trash_sync() {
     assert_eq!(rt.app_state_sync().album_count, 0);
 
     let after_delete = load_config_doc(&cfg).unwrap();
-    assert_eq!(after_delete.search_trash.include_albums, vec!["Keep"]);
-    assert!(
-        !after_delete
-            .search_trash
-            .keyword_excludes
-            .contains_key("meme")
+    assert_eq!(
+        after_delete.search_trash.include_albums.as_deref().unwrap(),
+        vec!["Keep"]
+    );
+    assert_eq!(
+        after_delete.search_trash.keyword_excludes["meme"],
+        vec!["NewName"]
     );
     let ro = ReadOnlyDb::open(&db).unwrap();
     assert_eq!(ro.list_configured_albums().unwrap(), []);

@@ -33,6 +33,7 @@ use w2g_sync::models::SyncStats;
 use w2g_sync::sync_run::ModelDownloader;
 
 use crate::app_ops::download_yunet_model;
+use crate::cli::album_binding::bind_album;
 use crate::cli::album_shards::{
     cmd_album_prune_shells, cmd_album_remove_items, cmd_album_shards, cmd_album_split,
 };
@@ -863,6 +864,24 @@ fn dispatch_album_command(
                 io,
             )
         }
+        AlbumSubcommand::Bind(args) => {
+            if args.apply && args.id.is_none() && !args.create {
+                return Err(AppError::InvalidInput(
+                    "--apply requires either --id or --create.".to_owned(),
+                ));
+            }
+            let run = |io: &mut CliIo<'_>| {
+                let auth = load_gp_auth_data()?;
+                let client = w2g_gphotos::rpc::client::GPhotosClient::new(&auth, "", "", None)
+                    .map_err(w2g_sync::SyncError::from_gphotos)?;
+                bind_album(db_path, args, &client, io)
+            };
+            if args.apply {
+                with_db_and_maint_locks(db_path, app_home, io, false, run)
+            } else {
+                run(io)
+            }
+        }
         AlbumSubcommand::Remove(rem) => {
             cmd_album_remove(app_home, config_path, db_path, &rem.name, io)
         }
@@ -1059,17 +1078,17 @@ fn dispatch_search_archive_command(
         db_path,
     } = paths;
     let dry_run = args.dry_run;
-    let load_args = build_load_args(cli, config_path, db_path, true);
-    let configured_albums = load_configured_albums_for_settings(db_path)?;
-    let mut settings = load_settings_with_albums(&load_args, app_home, &configured_albums)?;
-    apply_search_trash_cli_albums(
-        &mut settings.search_trash,
-        &settings.albums,
-        &args.album,
-        &args.exclude_album,
-    )?;
     let job_name = op.job_name();
     let run_pass = |io: &mut CliIo<'_>| {
+        let load_args = build_load_args(cli, config_path, db_path, true);
+        let configured_albums = load_configured_albums_for_settings(db_path)?;
+        let mut settings = load_settings_with_albums(&load_args, app_home, &configured_albums)?;
+        apply_search_trash_cli_albums(
+            &mut settings.search_trash,
+            &settings.albums,
+            &args.album,
+            &args.exclude_album,
+        )?;
         with_job_logging_and_signals(app_home, job_name, |shutdown| {
             let failed = match op {
                 SearchArchiveOp::Trash => {
@@ -1116,16 +1135,7 @@ fn dispatch_search_archive_command(
             Ok(i32::from(failed))
         })
     };
-    if dry_run {
-        run_pass(io)
-    } else {
-        let lock_path = resolve_gphotos_maint_lock_path(app_home);
-        with_lock(
-            ProcessLock::for_resource(&lock_path, GPHOTOS_MAINT_RESOURCE),
-            io,
-            run_pass,
-        )
-    }
+    with_db_and_maint_locks(db_path, app_home, io, dry_run, run_pass)
 }
 
 fn dispatch_archive_to_trash(

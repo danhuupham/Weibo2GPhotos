@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use crate::config_profiles::{
     AlbumConfig, AlbumEntry, ConfigDocument, ConfigError, DiscoveryConfig, FavoritesConfig,
-    PhashConfig, RuntimeConfig, SafetyConfig, ScreeningConfig, SearchTrashConfig, parse_csv_values,
-    parse_uid_list_str, validate_album_entry, validate_config_doc,
+    MetadataMode, PhashConfig, RuntimeConfig, SafetyConfig, ScreeningConfig, SearchTrashConfig,
+    parse_csv_values, parse_uid_list_str, validate_album_entry, validate_config_doc,
 };
 use crate::constants::{DEFAULT_PHOTOS_PER_BATCH, DEFAULT_PIPELINE_DEPTH};
 use crate::credentials::{
@@ -32,6 +32,7 @@ pub const CONFIG_TOML_HEADER: &str = "\
 #   [screening]    photo selection mode and portrait filters
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
+#   [metadata]     preserve camera time or curate photo metadata
 #   [safety]       remote duplicate guard
 #   [desktop]      tray behavior, built-in schedules, and Live Feed Watch
 #   [search_trash] Google Photos utility collections and keyword trash rules
@@ -94,6 +95,7 @@ pub struct Settings {
     pub screening: ScreeningConfig,
     pub phash: PhashConfig,
     pub favorites: FavoritesConfig,
+    pub metadata_mode: MetadataMode,
     pub safety: SafetyConfig,
     pub search_trash: SearchTrashConfig,
     pub album_configs: HashMap<String, AlbumConfig>,
@@ -121,6 +123,7 @@ impl fmt::Debug for Settings {
             .field("screening", &self.screening)
             .field("phash", &self.phash)
             .field("favorites", &self.favorites)
+            .field("metadata_mode", &self.metadata_mode)
             .field("safety", &self.safety)
             .field("search_trash", &self.search_trash)
             .field("album_configs", &self.album_configs)
@@ -150,6 +153,7 @@ impl Settings {
             screening: doc.screening,
             phash: PhashConfig::default(),
             favorites: doc.favorites,
+            metadata_mode: doc.metadata.mode,
             safety: doc.safety,
             search_trash: doc.search_trash,
             album_configs: HashMap::new(),
@@ -239,7 +243,9 @@ fn rename_album_in_list(list: &mut Vec<String>, old_name: &str, new_name: &str) 
 }
 
 fn rename_album_in_search_trash(st: &mut SearchTrashConfig, old_name: &str, new_name: &str) {
-    rename_album_in_list(&mut st.include_albums, old_name, new_name);
+    if let Some(albums) = &mut st.include_albums {
+        rename_album_in_list(albums, old_name, new_name);
+    }
     rename_album_in_list(&mut st.exclude_albums, old_name, new_name);
     for albums in st.keyword_includes.values_mut() {
         rename_album_in_list(albums, old_name, new_name);
@@ -250,16 +256,13 @@ fn rename_album_in_search_trash(st: &mut SearchTrashConfig, old_name: &str, new_
 }
 
 fn remove_album_from_search_trash(st: &mut SearchTrashConfig, target: &str) {
-    st.include_albums.retain(|a| a != target);
-    st.exclude_albums.retain(|a| a != target);
-    st.keyword_includes.retain(|_, albums| {
+    if let Some(albums) = &mut st.include_albums {
         albums.retain(|a| a != target);
-        !albums.is_empty()
-    });
-    st.keyword_excludes.retain(|_, albums| {
+    }
+    for albums in st.keyword_includes.values_mut() {
         albums.retain(|a| a != target);
-        !albums.is_empty()
-    });
+    }
+    // Removing an album from sync keeps its tracked uploads. Keep explicit exclusions.
 }
 
 /// Update `[search_trash]` album references in `config_path` after an album rename.
@@ -398,8 +401,13 @@ pub fn apply_search_trash_cli_albums(
     let exclude = parse_csv_values(exclude_raw);
     validate_list(&exclude)?;
 
-    if !include.is_empty() {
-        search_trash.include_albums = include;
+    if !include_raw.is_empty() {
+        if include.is_empty() {
+            return Err(ConfigError::Validation(
+                "--album must specify at least one album name".to_owned(),
+            ));
+        }
+        search_trash.include_albums = Some(include);
     }
     if !exclude.is_empty() {
         let mut seen: HashSet<String> = search_trash.exclude_albums.iter().cloned().collect();
@@ -530,6 +538,9 @@ pub fn load_settings_with_albums_and_store(
         same_uid_overrides: validated.phash_same_uid_overrides,
     };
     let search_trash = SearchTrashConfig {
+        allow_all_albums: doc.search_trash.allow_all_albums,
+        scheduled_cleanup: doc.search_trash.scheduled_cleanup,
+        scheduled_archive_allow_all_albums: doc.search_trash.scheduled_archive_allow_all_albums,
         collections: validated.search_collections,
         keywords: validated.search_keywords,
         include_albums: validated.search_include_albums,
@@ -555,6 +566,7 @@ pub fn load_settings_with_albums_and_store(
         screening,
         phash,
         favorites: doc.favorites,
+        metadata_mode: doc.metadata.mode,
         safety: doc.safety,
         search_trash,
         album_configs,

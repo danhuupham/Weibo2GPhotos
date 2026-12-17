@@ -5,7 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 pub use w2g_core::config_profiles::{
     AlbumOverrides, DEFAULT_WATCH_INTERVAL_MINUTES, DiscoveryConfig, FavoritesConfig,
-    RuntimeConfig, ScreeningConfig, SearchTrashConfig,
+    RuntimeConfig, ScheduledCleanup, ScreeningConfig, SearchTrashConfig,
 };
 pub use w2g_core::credentials::CredentialSource;
 use w2g_weibo::find_uid::DEFAULT_FIND_UID_LIMIT;
@@ -315,6 +315,13 @@ impl Default for LiveWatchStatusDto {
     }
 }
 
+/// Cleanup mode and scope from the saved configuration, not the timer draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupScopeDto {
+    pub configured_mode: ScheduledCleanup,
+    pub allowed_mode: Option<ScheduledCleanup>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduleDto {
     pub auto_sync_enabled: bool,
@@ -337,6 +344,8 @@ pub struct ScheduleDto {
     pub next_sync_at: Option<String>,
     #[serde(default)]
     pub next_trash_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_scope: Option<CleanupScopeDto>,
 }
 
 impl Default for ScheduleDto {
@@ -354,6 +363,7 @@ impl Default for ScheduleDto {
             close_to_tray: false,
             next_sync_at: None,
             next_trash_at: None,
+            cleanup_scope: None,
         }
     }
 }

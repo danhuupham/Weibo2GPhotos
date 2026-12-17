@@ -663,6 +663,7 @@ mod tests {
             scoped_run: false,
             feed_discovery: FeedDiscoveryConfig::default(),
             force_upload: true,
+            trash_displaced_duplicates: false,
             dry_run: false,
             pipeline_depth: 1,
             run_id: Some(run_id),
@@ -802,11 +803,12 @@ mod tests {
 
         let inner_backend = Arc::new(MockMobileBackend::default());
         inner_backend
-            .fail_album_attach
-            .store(true, Ordering::SeqCst);
+            .fail_album_attach_from_call
+            .store(2, Ordering::SeqCst);
         let gp_client = MockMobileBackend::client(Arc::clone(&inner_backend));
         let shutdown = Arc::new(GracefulShutdown::new());
 
+        crate::support::bind_test_destinations(&settings, &db);
         let err = run_sync_with_deps(
             &settings,
             SyncDeps {
@@ -1643,11 +1645,13 @@ mod tests {
             uid_rank: 0,
             album_num: db.albums.album_num_for_name("Yu Ha-ram").unwrap(),
             album_name: "Yu Ha-ram",
+            scoped_run: false,
             album_uids: &album_uids,
             db: &db,
             media: &media,
             face_filter: Some(&face),
             face_policy: w2g_media::face_filter::FacePolicy::default(),
+            metadata_mode: w2g_core::config_profiles::MetadataMode::default(),
             aspect_ratio_filter: &ratio,
             gif_filter: &gif,
             hash_index: None,
@@ -1826,6 +1830,7 @@ mod tests {
             scoped_run: false,
             feed_discovery: FeedDiscoveryConfig::default(),
             force_upload: true,
+            trash_displaced_duplicates: false,
             dry_run: false,
             pipeline_depth: 1,
             run_id: Some(run_id),
