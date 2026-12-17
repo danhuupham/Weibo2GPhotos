@@ -123,12 +123,16 @@ mod tests {
             assert_eq!(owner.mode, mode);
             assert!(owner.pid > 0);
         }
+        let max_pid = u32::MAX;
+        let max_holder = format!("pid={max_pid} mode=watch");
+        assert_eq!(parse_foreground_holder(&max_holder).unwrap().pid, max_pid);
+        let overflow_holder = format!("pid={} mode=watch", u64::from(max_pid) + 1);
         for metadata in [
             "",
             "pid=0 mode=watch",
             "pid=+1 mode=watch",
             "pid=-1 mode=watch",
-            "pid=4294967296 mode=watch",
+            overflow_holder.as_str(),
             "pid=12 mode=other",
             "pid=12",
             "pid=12 mode=watch mode=scheduler",

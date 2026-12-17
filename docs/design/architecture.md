@@ -18,7 +18,7 @@ sync. Windows DirectML handles inference on the GPU when available.
 | :--- | :--- |
 | Storage | Only `w2g-db` uses bundled `rusqlite`. Other crates use its Rust API for the current `state.sqlite3` schema in WAL mode. |
 | Google Photos | `w2g-gphotos` handles the first-party RPCs. It uses `prost` derives and encoding helpers for Protobuf and encodes JSPB directly in Rust. |
-| Inference | `w2g-media` runs YuNet through `ort` with DirectML acceleration and CPU fallback. |
+| Inference | `w2g-media` runs YuNet through `ort` with DirectML acceleration and CPU fallback on Windows, or a separately installed CPU runtime on Linux. |
 | Desktop Studio | `eframe` and `egui` work with in-process Rust types. The UI prioritizes feature completeness, responsive input, fast startup and bounded memory. |
 
 ### Developer tooling
@@ -31,8 +31,12 @@ and `commit-msg`). It runs independently of the application crates.
 
 **Consequences.**
 
-- `cargo build --release` builds the CLI and Desktop Studio in one invocation.
-- On the first build, `ort-sys` downloads and statically links a SHA-256-verified `onnxruntime` archive. The `copy-dylibs` feature copies `DirectML.dll` beside the executable, with the Windows system DLL as fallback.
+- On Windows, `cargo build --release` builds the CLI and Desktop Studio.
+  On the first build, `ort-sys` downloads and statically links a SHA-256-verified
+  ONNX Runtime archive. The `copy-dylibs` feature puts `DirectML.dll` beside
+  the executable, with the Windows system DLL as fallback.
+- The [headless Linux build](../../README.md#headless-linux-x86_64) builds the
+  CLI and loads the system's ONNX Runtime CPU library only when needed.
 
 **Where it lives.**
 
@@ -43,7 +47,7 @@ and `commit-msg`). It runs independently of the application crates.
 
 **Decision.** Use current stable Rust and the latest stable releases of direct dependencies, including major releases. Adopt a new technology when it clearly improves correctness, performance or maintainability.
 
-**Context.** The app targets one Windows MSVC environment. We can adapt callers to new APIs while keeping builds reproducible and protecting [local state](storage-and-run-safety.md#the-state-database).
+**Context.** The app targets Windows x64 MSVC and a headless Linux x86_64 CLI. We can adapt callers to new APIs while keeping builds reproducible and protecting [local state](storage-and-run-safety.md#the-state-database).
 
 **Rules.**
 
@@ -102,7 +106,7 @@ Each crate name links to its manifest. The responsibility links open the module 
 | 1 | [`w2g-weibo`](../../crates/w2g-weibo/Cargo.toml) | 0 with `net` | [Weibo client](../../crates/w2g-weibo/src/lib.rs), `cookie_store` Visitor cache, `WEIBO_COOKIE` parser, Sina CDN downloads, `LiveClipGate` and page or follow parsing |
 | 1 | [`w2g-gphotos`](../../crates/w2g-gphotos/Cargo.toml) | 0 with `net` | [Google Photos RPCs](../../crates/w2g-gphotos/src/lib.rs), authentication, SHA-1 deduplication, two-stage uploads, metadata, search, archive, trash and collections |
 | 2 | [`w2g-sync`](../../crates/w2g-sync/Cargo.toml) | 0–1 | [Headless pipeline](../../crates/w2g-sync/src/lib.rs), discovery, screening, deduplication, batch commit, scheduling, post-batch work, progress and `maint/` |
-| 3 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–2 with `net` | [Application host](../../crates/weibo2gphotos/src/lib.rs), Clap CLI (`weibo2gphotos.exe`), shared operations, OS keyring and Windows adapters, windowless launcher, Studio, loopback IPC and tray shell |
+| 3 | [`weibo2gphotos`](../../crates/weibo2gphotos/Cargo.toml) | 0–2 with `net` | [Application host](../../crates/weibo2gphotos/src/lib.rs), Clap CLI and shared operations, Windows keyring and Studio shell, Linux credential files |
 
 The developer crates sit outside `default-members`.
 
@@ -113,7 +117,7 @@ The developer crates sit outside `default-members`.
 
 ### Cross-cutting invariants
 
-- Every crate builds on Rust edition 2024 with `cargo`; the bundled components are the prebuilt `ort` runtime in `w2g-media` and SQLite (`rusqlite`) in `w2g-db`.
+- Every crate builds on Rust edition 2024 with `cargo`; SQLite (`rusqlite`) is bundled in `w2g-db`. The prebuilt `ort` runtime is bundled only on Windows.
 - All `state.sqlite3` schema checks, SQL queries, and transactions stay inside `w2g-db`. Read-only consumers use `ReadOnlyDb` or `ReadOnlyPool`, while writers use `SyncDatabase`.
 - `w2g-core` exposes `media_magic` so `w2g-media` and `w2g-weibo` share magic-byte sniffers and filename parsers without cross-layer dependencies.
 

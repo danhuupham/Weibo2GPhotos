@@ -6,8 +6,8 @@
 
 | I want to… | Start here |
 | :--- | :--- |
-| Set up the app | [Build on Windows](../README.md#build) · [Configure the app](../README.md#configure) · [Create an album](../README.md#create-your-first-album) |
-| Run a sync | [Preview one album](../README.md#preview-one-album) · [Upload photos](../README.md#run) · [Schedules](design/operations.md#built-in-scheduler-and-windows-startup) |
+| Set up the app | [Windows x64 Studio and CLI](../README.md#build) · [Linux x86_64 CLI](../README.md#headless-linux-x86_64) · [Check credentials](user-guide.md#check-your-settings) |
+| Run a sync | [Preview on Windows](../README.md#preview-one-album) · [Preview on Linux](../README.md#set-up-linux-sync) · [Schedules](../README.md#configure-schedules-and-windows-startup-from-the-cli) |
 | Fix a problem | [Check settings](user-guide.md#check-your-settings) · [Troubleshooting](user-guide.md#troubleshooting) |
 | Manage a library | [Album commands](user-guide.md#inspect-albums-and-photos) · [Preview changes](user-guide.md#preview-album-and-photo-changes) · [State database](design/storage-and-run-safety.md#the-state-database) |
 | Change the code | [Find the owning module](CODEBASE_MAP.md#task-map) · [Choose offline tests](CODEBASE_MAP.md#offline-tests) · [Run checks](../README.md#run-checks) |
@@ -65,8 +65,8 @@ Antigravity, Codex and OpenCode discover these workflows in [`.agents/skills/`](
 
 | Skill | Use it to |
 | :--- | :--- |
-| [auth-and-verify](../.agents/skills/auth-and-verify/SKILL.md) | Configure `GP_AUTH_DATA` and `WEIBO_COOKIE` (optional for Visitor access; required for personal sessions) in the OS keyring, and verify access. |
-| [sync-ops](../.agents/skills/sync-ops/SKILL.md) | Run `sync --background`, scope a sync, inspect `status --toon` and logs, or stop a run through Studio. |
+| [auth-and-verify](../.agents/skills/auth-and-verify/SKILL.md) | Verify access and set up credentials in the Windows keyring or as mounted files on Linux. |
+| [sync-ops](../.agents/skills/sync-ops/SKILL.md) | Run or scope a sync, inspect status and logs, and stop a run on Windows or Linux. |
 | [library-ops](../.agents/skills/library-ops/SKILL.md) | Verify names, choose UIDs, curate covers, maintain the database and manage trash or restores. |
 | [dev](../.agents/skills/dev/SKILL.md) | Run checks and hooks or change the CLI, settings, database queries, `egui` Studio or RPCs. |
 | [w2g-impact-review](../.agents/skills/w2g-impact-review/SKILL.md) | Trace a proposed change through callers, mocks, tests and documentation. |

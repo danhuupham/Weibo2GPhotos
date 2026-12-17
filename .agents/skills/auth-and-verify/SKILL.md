@@ -2,7 +2,7 @@
 name: auth-and-verify
 description: >-
   Configure or verify Google Photos mobile GP_AUTH_DATA and optional Weibo
-  WEIBO_COOKIE credentials in the OS keyring (Windows Credential Manager),
+  WEIBO_COOKIE credentials using the Windows keyring or Linux mounted files,
   or run offline/live checks. Use when credentials expire or auth checks fail.
 ---
 
@@ -10,19 +10,20 @@ description: >-
 
 Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use `--json` when a script or tool parses JSON (for example, `ConvertFrom-Json`). Choose one flag per command.
 
-Store credentials in the OS keyring (Windows Credential Manager) using Desktop
-Studio (**Settings** → **Connections**) or the `weibo2gphotos auth` CLI.
-Never put credentials in `config.toml` or repository files.
+On Windows, use Windows Credential Manager via Desktop Studio (**Settings** →
+**Connections**) or the `weibo2gphotos auth` CLI. On Linux, use the [read-only
+credential files](../../../README.md#set-up-linux-sync). Never put credentials
+in `config.toml` or repository files.
 
 | Service | Configuration | Used for |
 | :--- | :--- | :--- |
-| Weibo (Visitor mode) | Leave `WEIBO_COOKIE` unset in the keyring | Public wall crawling (`sync`), media downloads and `find-uid` |
-| Weibo (personal session) | `WEIBO_COOKIE` in the OS keyring | `weibo-follow`, Live Feed Watch and posts that require login |
-| Google Photos | `GP_AUTH_DATA` in the OS keyring | Uploads, captions, favorites, `set-sort-order`, `set-covers`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, live `restore-trash`, live `photo trash`/`photo archive`/`photo unarchive`/`photo restore`, `album prune-shells`, `album remove-items`, live `album split` |
+| Weibo (Visitor mode) | Leave `WEIBO_COOKIE` unset | Public wall crawling (`sync`), media downloads and `find-uid` |
+| Weibo (personal session) | Configured `WEIBO_COOKIE` | `weibo-follow`, Live Feed Watch and posts that require login |
+| Google Photos | Configured `GP_AUTH_DATA` | Uploads, captions, favorites, `set-sort-order`, `set-covers`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, live `restore-trash`, live `photo trash`/`photo archive`/`photo unarchive`/`photo restore`, `album prune-shells`, `album remove-items`, live `album split` |
 
 Never copy credentials into the repository or read/print secret values in shell commands.
 
-## Configure via Studio or CLI
+## Configure on Windows
 
 - **Desktop Studio:** Open **Settings** → **Connections**, paste into the **Weibo** or **Google Photos** masked field, and select **Save Cookie** / **Save Token** (or **Clear** to delete the keyring entry).
 - **Windows CLI (reads from stdin so secrets stay out of command arguments):**
@@ -41,8 +42,11 @@ cargo run --release -p weibo2gphotos -- auth clear gp-auth --toon
 cargo run --release -p weibo2gphotos -- auth clear all --toon
 ```
 
-On Linux, use `auth status --toon` to check the [read-only credential backend](../../../README.md#headless-linux-x86_64).
-Rotate or remove mounted files at their source, not with `auth set` or `auth clear`.
+## Configure on Linux
+
+Mount already-authorized values as [owner-only files](../../../README.md#set-up-linux-sync)
+and run `weibo2gphotos auth status --toon`. Rotate or remove mounted files
+at their source, not with `auth set` or `auth clear`.
 
 ## `GP_AUTH_DATA` format
 
@@ -79,7 +83,7 @@ Open **Settings** → **Connections** in Desktop Studio or run `weibo2gphotos au
 - **Google Photos** shows **Configured** for complete credentials, **Missing** for an empty value and **Invalid** for incomplete fields.
 - **Weibo** shows **Visitor** for public access, **Configured** for a personal cookie that passes local checks, **Invalid Cookie** for malformed input and **Expired** for a known expired login.
 - **Login Required** reflects a rejection observed in the running Studio process. **Read Error** means the credential could not be read. See [connection statuses](../../../docs/user-guide.md#check-your-settings).
-- **Source** shows `Keyring` (hidden when `Unset`). Only keyring sessions can save updates across runs; explicitly injected credentials never write back.
+- **Source** distinguishes Windows keyring and Linux credential files. A Linux credential file is read-only to the CLI; only Windows keyring sessions can save personal cookie updates across runs.
 
 ## Verify credentials
 

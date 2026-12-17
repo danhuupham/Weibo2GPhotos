@@ -265,6 +265,40 @@ fn schedule_updates_only_the_requested_value_and_preserves_toml_formatting() {
     let expected = initial.replace("'07:00'", "\"08:00\"");
     assert_eq!(fs::read_to_string(&config).unwrap(), expected);
 
+    let padded = expected.replace("\"08:00\"", "' 08:00 '");
+    fs::write(&config, padded).unwrap();
+    let appended = cli(
+        home.path(),
+        &["schedule", "set", "--sync-at", "08:00,18:00", "--json"],
+    );
+    assert!(appended.status.success(), "{appended:?}");
+    let two_times = expected.replace(
+        "  \"08:00\", # morning run\r\n",
+        "  \"08:00\", # morning run\r\n  \"18:00\",\r\n",
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), two_times);
+
+    let reordered = cli(
+        home.path(),
+        &["schedule", "set", "--sync-at", "18:00,08:00", "--json"],
+    );
+    assert!(reordered.status.success(), "{reordered:?}");
+    let reordered_text = two_times.replace(
+        "  \"08:00\", # morning run\r\n  \"18:00\",\r\n",
+        "  \"18:00\",\r\n  \"08:00\", # morning run\r\n",
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), reordered_text);
+
+    let removed = cli(
+        home.path(),
+        &["schedule", "set", "--sync-at", "18:00", "--json"],
+    );
+    assert!(removed.status.success(), "{removed:?}");
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        reordered_text.replace("  \"08:00\", # morning run\r\n", ""),
+    );
+
     let unknown = format!("{expected}unknown_key = 7\r\n");
     fs::write(&config, &unknown).unwrap();
     let edit = cli(
