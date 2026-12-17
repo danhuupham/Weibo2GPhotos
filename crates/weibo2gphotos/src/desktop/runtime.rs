@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use chrono::{Local, NaiveDateTime};
+#[cfg(windows)]
 use w2g_core::config::Settings;
+#[cfg(windows)]
 use w2g_core::config_profiles::ScreeningConfig;
 use w2g_core::credentials::{
     CredentialKey, CredentialStore, default_credential_store, delete_credential_from,
@@ -13,6 +15,7 @@ use w2g_core::credentials::{
 };
 use w2g_core::logging::{LoggerInitOptions, setup_logging, shutdown_logging};
 use w2g_core::pacing::sleep_with_stop;
+#[cfg(windows)]
 use w2g_core::paths::YUNET_DEFAULT_REL_PATH;
 use w2g_core::shutdown::StopEvent;
 use w2g_db::db_version_token;
@@ -22,7 +25,9 @@ use w2g_sync::maint::cover_picker::PickerState;
 use w2g_sync::maint::photo_actions::{
     PhotoActionKind, PhotoActionSummary, PhotoTargetSpec, apply_photo_action_pass,
 };
+#[cfg(windows)]
 use w2g_sync::ports::FaceAnalyzer;
+#[cfg(windows)]
 use w2g_sync::sync_run::FaceFilterError;
 use w2g_weibo::client::WeiboClient;
 use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
@@ -31,8 +36,8 @@ use w2g_weibo::session::normalize_weibo_cookie;
 use crate::desktop::auth_probe::AuthProbe;
 use crate::desktop::config_service::{ConfigService, validate_schedule_req};
 use crate::desktop::ipc_server::AppBackend;
-use crate::desktop::jobs::JobRunner;
 pub use crate::desktop::jobs::{DesktopJobError, TrayStatusSnapshot, TrayVisualState};
+use crate::desktop::jobs::{JobFailure, JobRunner};
 use crate::desktop::scheduler::{ScheduleLoop, next_combined_run};
 use crate::desktop::types::{
     ActionRespDto, AlbumDeleteReq, AlbumUpsertReq, AppStateDto, BackendError, ConfigViewDto,
@@ -50,6 +55,7 @@ use crate::services::sino_vietnamese::{HanMode, han_to_sino_vietnamese, sino_vie
 /// Maximum number of search results returned by desktop find-uid.
 const MAX_FIND_UID_LIMIT: usize = 50;
 
+#[cfg(windows)]
 type PreviewFaceFilter = (Arc<dyn FaceAnalyzer>, ScreeningConfig);
 
 struct RuntimeInner {
@@ -190,6 +196,7 @@ impl DesktopRuntime {
     }
 
     /// Use the shared detector without loading credentials or downloading a model while browsing.
+    #[cfg(windows)]
     pub(super) fn preview_face_filter(
         &self,
     ) -> Result<Option<PreviewFaceFilter>, w2g_sync::SyncError> {
@@ -217,7 +224,7 @@ impl DesktopRuntime {
         Ok(Some((detector, settings.screening)))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(super) fn set_test_face_filter(&self, filter: Arc<dyn FaceAnalyzer>) {
         let model_path = self.inner.app_home.join(YUNET_DEFAULT_REL_PATH);
         *w2g_core::lock_mutex(&self.inner.jobs.cached_face_filter) =
@@ -285,15 +292,55 @@ impl DesktopRuntime {
 
     /// Start the built-in background clock scheduler and live feed watcher threads (idempotent).
     pub fn start_scheduler(&self) {
-        self.inner
-            .scheduler
-            .start(Arc::clone(&self.inner.config), Arc::clone(&self.inner.jobs));
+        if let Err(err) = self.start_clock_scheduler(true) {
+            w2g_core::logging::log_warn(
+                "desktop.scheduler",
+                Some("scheduler_start_failed"),
+                &[],
+                &format!("Failed to spawn scheduler thread: {err}"),
+            );
+        }
+        if let Err(err) = self.start_live_watcher(None) {
+            w2g_core::logging::log_warn(
+                "desktop.watcher",
+                Some("watcher_start_failed"),
+                &[],
+                &format!("Failed to spawn LiveWatchLoop thread: {err}"),
+            );
+        }
+    }
+
+    /// Start the clock scheduler without launching the desktop UI or Live Feed Watch.
+    pub(crate) fn start_clock_scheduler(&self, allow_maintenance: bool) -> std::io::Result<()> {
+        self.inner.scheduler.start(
+            Arc::clone(&self.inner.config),
+            Arc::clone(&self.inner.jobs),
+            allow_maintenance,
+        )
+    }
+
+    /// Start just the Live Feed Watcher, optionally overriding the interval for this process.
+    pub(crate) fn start_live_watcher(
+        &self,
+        foreground_interval: Option<u32>,
+    ) -> std::io::Result<()> {
         self.inner.watcher.start(
             Arc::clone(&self.inner.config),
             Arc::clone(&self.inner.auth),
             Arc::clone(&self.inner.jobs),
             Arc::clone(&self.inner.notify_ui),
-        );
+            foreground_interval,
+        )
+    }
+
+    /// Subscribe before starting a foreground service so no early failures are missed.
+    pub(crate) fn subscribe_job_failures(&self) -> std::sync::mpsc::Receiver<JobFailure> {
+        self.inner.jobs.subscribe_job_failures()
+    }
+
+    /// Read watcher status without building a full dashboard snapshot.
+    pub(crate) fn live_watch_status(&self) -> LiveWatchStatusDto {
+        self.effective_watch_status()
     }
 
     /// Gracefully stop scheduler + any active worker, escalating to force-stop after 20s, and close logging.
@@ -634,7 +681,7 @@ impl DesktopRuntime {
     }
 }
 
-fn build_schedule_dto(
+pub(crate) fn build_schedule_dto(
     desktop: &DesktopSettings,
     run_at_login: bool,
     sync_anchor: Option<NaiveDateTime>,

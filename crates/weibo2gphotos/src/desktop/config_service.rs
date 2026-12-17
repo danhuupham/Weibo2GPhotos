@@ -366,7 +366,7 @@ pub(crate) fn config_doc_to_view(
     }
 }
 
-fn normalize_schedule_times(raw_times: &[String]) -> Result<Vec<String>, String> {
+pub(crate) fn normalize_schedule_times(raw_times: &[String]) -> Result<Vec<String>, String> {
     let mut valid_times = Vec::with_capacity(raw_times.len());
     let mut seen = HashSet::new();
     for raw in raw_times {

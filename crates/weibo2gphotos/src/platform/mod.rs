@@ -4,7 +4,10 @@ pub mod assets;
 pub mod cpu;
 pub mod desktop_config;
 pub mod keyring;
+#[cfg(target_os = "linux")]
+mod linux_credentials;
 pub mod lock;
+#[cfg(windows)]
 pub mod session;
 pub mod signal;
 pub mod startup;

@@ -164,6 +164,7 @@ pub fn probe_or_wait_starting_app(lock_path: &Path) -> Option<AppEndpoint> {
     None
 }
 
+#[cfg(windows)]
 pub(crate) fn allow_foreground_window(pid: u32) {
     use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
     // SAFETY: `AllowSetForegroundWindow` accepts any Win32 process ID with no pointer arguments;
@@ -217,6 +218,7 @@ fn send_command<T: DeserializeOwned>(
 
 /// Ask a running Desktop App instance to restore and focus its studio window.
 pub fn send_app_show(ep: &AppEndpoint) -> Result<(), IpcError> {
+    #[cfg(windows)]
     allow_foreground_window(ep.pid);
     let _: ActionRespDto = send_command(ep, IpcCommand::Show, "Could not reach Desktop App")?;
     Ok(())

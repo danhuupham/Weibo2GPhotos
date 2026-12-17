@@ -2,8 +2,7 @@
 //!
 //! Credentials are stored as raw UTF-8 secret blobs (`set_secret`/`get_secret`) rather than
 //! UTF-16LE passwords so Windows Credential Manager provides its full 2,560-byte capacity.
-//! To expand to macOS or Linux later, wire `apple-native-keyring-store` or a Linux Secret
-//! Service backend in [`OsKeyringStore::new_native`].
+//! The headless Linux host uses a separate read-only backend for mounted credential files.
 
 use std::fmt;
 use std::fs::File;
@@ -165,11 +164,13 @@ impl CredentialStore for OsKeyringStore {
 }
 
 /// Fallback store installed if initializing the native OS keyring fails at startup.
+#[cfg(not(target_os = "linux"))]
 #[derive(Debug)]
 struct UnavailableKeyringStore {
     reason: String,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl CredentialStore for UnavailableKeyringStore {
     fn get(&self, _key: CredentialKey) -> Result<Option<String>, CredentialError> {
         Ok(None)
@@ -188,10 +189,11 @@ impl CredentialStore for UnavailableKeyringStore {
     }
 }
 
-/// Register the native OS keyring backend as the process-wide credential store in `w2g-core`.
+/// Register the host credential backend as the process-wide store in `w2g-core`.
 ///
 /// Called once from the real host binary entrypoint (`main.rs`), leaving offline unit and
 /// integration tests completely isolated from the machine's live Credential Manager.
+#[cfg(not(target_os = "linux"))]
 pub fn install_os_keyring_store() {
     match OsKeyringStore::new_native() {
         Ok(store) => install_default_credential_store(Arc::new(store)),
@@ -199,6 +201,18 @@ pub fn install_os_keyring_store() {
             reason: err.to_string(),
         })),
     }
+}
+
+/// Register the Linux mounted-secret backend. Environment variables name only a directory.
+#[cfg(target_os = "linux")]
+pub fn install_os_keyring_store() {
+    let directory = ["W2G_CREDENTIALS_DIR", "CREDENTIALS_DIRECTORY"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let store = super::linux_credentials::LinuxCredentialFiles { directory };
+    install_default_credential_store(Arc::new(store));
 }
 
 #[cfg(test)]

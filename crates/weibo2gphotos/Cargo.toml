@@ -24,22 +24,30 @@ w2g-weibo = { path = "../w2g-weibo" }
 chrono = { workspace = true, features = ["serde"] }
 clap.workspace = true
 ctrlc.workspace = true
-eframe.workspace = true
-egui.workspace = true
-egui-phosphor.workspace = true
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
 keyring-core.workspace = true
-muda.workspace = true
 rand.workspace = true
-read-fonts.workspace = true
 reqwest = { workspace = true, features = ["blocking", "form", "json", "native-tls"] }
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 toon-format.workspace = true
-tray-icon.workspace = true
 unicode-width.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+eframe.workspace = true
 webbrowser.workspace = true
+read-fonts.workspace = true
+egui-phosphor.workspace = true
+egui.workspace = true
+muda.workspace = true
+tray-icon.workspace = true
+winreg.workspace = true
+windows-native-keyring-store.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -49,18 +57,15 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
-winreg.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows-native-keyring-store.workspace = true
 
 [build-dependencies]
 winresource.workspace = true
 
 [dev-dependencies]
-egui_kittest.workspace = true
 insta.workspace = true
-tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+egui_kittest.workspace = true
 
 [lints]
 workspace = true
