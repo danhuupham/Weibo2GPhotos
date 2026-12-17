@@ -420,8 +420,9 @@ impl ScheduleLoop {
             }
         }
 
-        // Repair checks are at most once a minute and only when the maintenance lane is idle.
-        if slots.trash == LaneOccupancy::Idle
+        // Repair holds the DB and maintenance locks, so let an active sync finish first.
+        if !slots.sync.is_busy()
+            && slots.trash == LaneOccupancy::Idle
             && last_repair_check.is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
         {
             *last_repair_check = Some(Instant::now());
@@ -547,6 +548,7 @@ mod tests {
             (vec![ScheduledJob::Repair], false)
         );
         assert_eq!(dispatch(NONE_DUE, GPHOTOS_BUSY, true, None), (vec![], true));
+        assert_eq!(dispatch(NONE_DUE, SYNC_RUNNING, true, None), (vec![], true));
     }
 
     #[test]

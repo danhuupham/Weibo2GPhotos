@@ -9,6 +9,7 @@ use w2g_core::pacing::AdaptivePacer;
 use w2g_core::shutdown::StopEvent;
 use w2g_db::core::SyncDatabase;
 use w2g_db::records::{PendingPhoto, PostRecord};
+use w2g_db::watch_rechecks::WatchRecheck;
 use w2g_db::{DbError, FeedWatermark};
 
 use crate::discovery::feed::{
@@ -78,6 +79,54 @@ pub struct HydratedWatchPost {
 pub struct WatchFetchOutcome {
     pub posts: Vec<HydratedWatchPost>,
     pub had_transient_failure: bool,
+}
+
+/// Maximum additional Weibo detail calls per healthy Live Watch tick.
+pub const WATCH_RECHECKS_PER_TICK: usize = 3;
+
+#[derive(Debug)]
+pub struct WatchRecheckUpdate {
+    ticket: WatchRecheck,
+    result: RecheckResult,
+}
+
+#[derive(Debug)]
+enum RecheckResult {
+    Photos(Vec<PendingPhoto>),
+    Unavailable,
+    Retry { delay_seconds: i64, limited: bool },
+}
+
+/// One resident Watch dispatch. Neither the standalone feed probe nor normal discovery creates this.
+#[derive(Clone, Copy, Debug)]
+pub struct WatchBatch<'a> {
+    pub discovered: &'a [HydratedWatchPost],
+    pub rechecked: &'a [WatchRecheckUpdate],
+    pub now: i64,
+}
+
+impl<'a> WatchBatch<'a> {
+    #[must_use]
+    pub fn new(discovered: &'a [HydratedWatchPost]) -> Self {
+        Self {
+            discovered,
+            rechecked: &[],
+            now: chrono::Utc::now().timestamp(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.discovered.is_empty() && self.rechecked.is_empty()
+    }
+
+    pub fn uids(self) -> impl Iterator<Item = &'a str> {
+        self.discovered.iter().map(|post| post.uid.as_str()).chain(
+            self.rechecked
+                .iter()
+                .map(|update| update.ticket.uid.as_str()),
+        )
+    }
 }
 
 /// Summary of committing hydrated watch posts into `state.sqlite3`.
@@ -191,7 +240,7 @@ pub fn fetch_watch_posts_details(
         }
 
         match fetch_post_detail_with_client(weibo, &item.post_id, stop_event, sleep_enabled) {
-            Ok(post) => {
+            Ok(mut post) => {
                 if !post.is_original {
                     continue;
                 }
@@ -203,13 +252,12 @@ pub fn fetch_watch_posts_details(
                 if resolved_uid != item.uid {
                     continue;
                 }
+                if post.id.trim().is_empty() {
+                    post.id.clone_from(&item.post_id);
+                }
                 let record = post_record_from_post(&post, PostStatus::Pending);
                 let photos = pending_from_post(&post);
-                let post_id = if post.id.trim().is_empty() {
-                    item.post_id.clone()
-                } else {
-                    post.id
-                };
+                let post_id = post.id;
                 out.posts.push(HydratedWatchPost {
                     uid: item.uid.clone(),
                     post_id,
@@ -249,6 +297,82 @@ pub fn fetch_watch_posts_details(
     Ok(out)
 }
 
+/// Use the same authenticated post-detail endpoint for only the due Watch tickets.
+pub fn fetch_watch_rechecks(
+    weibo: &dyn WeiboClientOps,
+    tickets: Vec<WatchRecheck>,
+    stop_event: Option<&StopEvent>,
+    sleep_enabled: bool,
+    mut claim: impl FnMut(&WatchRecheck) -> Result<Option<WatchRecheck>, SyncError>,
+) -> Result<Vec<WatchRecheckUpdate>, SyncError> {
+    if !tickets.is_empty() && !weibo.supports_feed_discovery() {
+        return Err(SyncError::LoginRequired(
+            "Live Watch rechecks require the personal Weibo session.".to_owned(),
+        ));
+    }
+    let mut updates = Vec::new();
+    for ticket in tickets.into_iter().take(WATCH_RECHECKS_PER_TICK) {
+        check_stopped(stop_event, "Watch recheck interrupted")?;
+        if sleep_enabled && !post_fetch_jitter(stop_event) {
+            return Err(SyncError::Interrupted(
+                "Watch recheck interrupted".to_owned(),
+            ));
+        }
+        let Some(ticket) = claim(&ticket)? else {
+            continue;
+        };
+        let result = match weibo.get_post_detail(&ticket.post_id) {
+            Ok(post)
+                if post.is_original && post.user_id == ticket.uid && post.id == ticket.post_id =>
+            {
+                RecheckResult::Photos(pending_from_post(&post))
+            }
+            Ok(_) => {
+                log_debug(
+                    "discovery.watch",
+                    Some("watch_recheck_identity_changed"),
+                    &[],
+                    &format!(
+                        "Ignoring a Watch recheck whose post or author no longer matches: {}",
+                        ticket.post_id
+                    ),
+                );
+                RecheckResult::Unavailable
+            }
+            Err(err) if err.is_login_required() || err.is_aborted() => return Err(err.into()),
+            Err(err) => {
+                let permanent = err.is_permanent_post_error();
+                log_warn(
+                    "discovery.watch",
+                    Some("watch_recheck_failed"),
+                    &[],
+                    &format!("Could not recheck Watch post {}: {err}", ticket.post_id),
+                );
+                if permanent {
+                    RecheckResult::Unavailable
+                } else {
+                    let delay_seconds = err
+                        .retry_after()
+                        .and_then(|secs| std::time::Duration::try_from_secs_f64(secs.ceil()).ok())
+                        .and_then(|duration| i64::try_from(duration.as_secs()).ok())
+                        .unwrap_or(0);
+                    RecheckResult::Retry {
+                        delay_seconds,
+                        limited: matches!(err.status_code(), Some(418 | 429)),
+                    }
+                }
+            }
+        };
+        let limited = matches!(result, RecheckResult::Retry { limited: true, .. });
+        updates.push(WatchRecheckUpdate { ticket, result });
+        if limited {
+            break;
+        }
+    }
+    check_stopped(stop_event, "Watch recheck interrupted")?;
+    Ok(updates)
+}
+
 /// UID → shared `(album name, album UIDs)` entry: one `Arc` per album, so a
 /// multi-UID album's UID list is stored once, not cloned per UID.
 pub type UidAlbumMap = HashMap<String, Arc<(String, Vec<String>)>>;
@@ -274,10 +398,20 @@ pub fn commit_watch_posts(
     uid_to_album: &UidAlbumMap,
     watermark: Option<(i64, i64, i64)>,
 ) -> Result<WatchCommitOutcome, SyncError> {
+    commit_watch_batch(db, WatchBatch::new(posts), uid_to_album, watermark)
+}
+
+/// Commit both Watch paths under the caller's existing run lock or active injection guard.
+pub fn commit_watch_batch(
+    db: &SyncDatabase,
+    batch: WatchBatch<'_>,
+    uid_to_album: &UidAlbumMap,
+    watermark: Option<(i64, i64, i64)>,
+) -> Result<WatchCommitOutcome, SyncError> {
     let mut outcome = WatchCommitOutcome::default();
     let mut ensured_albums: HashSet<&str> = HashSet::new();
 
-    for post in posts {
+    for post in batch.discovered {
         let Some(entry) = uid_to_album.get(&post.uid) else {
             continue;
         };
@@ -286,39 +420,39 @@ pub fn commit_watch_posts(
             db.albums
                 .ensure_runtime_album_for_uids(album_name, album_uids)?;
         }
-        if db.discovery.is_post_known(&post.uid, &post.post_id)? {
-            continue;
-        }
-
-        let mut seen_pids = HashSet::with_capacity(post.photos.len());
-        let mut unseen = Vec::with_capacity(post.photos.len());
-        for photo in &post.photos {
-            if seen_pids.insert(photo.pid.as_str())
-                && !db.discovery.is_pid_known(&post.uid, &photo.pid)?
-            {
-                unseen.push(photo.clone());
+        if let Some(inserted) =
+            db.discovery
+                .add_watch_discovery(&post.uid, &post.record, &post.photos, batch.now)?
+        {
+            outcome.posts_committed += 1;
+            outcome.photos_inserted += inserted;
+            if inserted > 0 {
+                outcome
+                    .fresh_posts
+                    .push((post.uid.clone(), post.post_id.clone()));
             }
         }
+    }
 
-        let inserted = db.discovery.add_pending(
-            &post.uid,
-            &[post.post_id.as_str()],
-            &unseen,
-            std::slice::from_ref(&post.record),
-        )?;
-        outcome.posts_committed += 1;
-        outcome.photos_inserted += inserted;
-        if inserted > 0 {
-            outcome
-                .fresh_posts
-                .push((post.uid.clone(), post.post_id.clone()));
+    for update in batch.rechecked {
+        let ticket = &update.ticket;
+        if !uid_to_album.contains_key(&ticket.uid) {
+            continue;
         }
+        let (photos, retry_delay) = match &update.result {
+            RecheckResult::Photos(photos) => (photos.as_slice(), None),
+            RecheckResult::Unavailable => (&[][..], None),
+            RecheckResult::Retry { delay_seconds, .. } => (&[][..], Some(*delay_seconds)),
+        };
+        let inserted = db
+            .discovery
+            .commit_watch_recheck(ticket, photos, batch.now, retry_delay)?;
+        outcome.photos_inserted += inserted;
     }
 
     if let Some((gid, wm_id, wm_ts)) = watermark {
         db.discovery.set_feed_watermark(gid, wm_id, wm_ts)?;
     }
-
     Ok(outcome)
 }
 

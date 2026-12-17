@@ -168,6 +168,142 @@ mod tests {
         assert!(backend.trashed_keys.lock().unwrap().is_empty());
     }
 
+    #[test]
+    fn watch_late_photo_attaches_without_curating_new_or_reused_media() {
+        for reuse in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let uid = "100";
+            let album = "Watch album";
+            let (mut settings, db) =
+                temp_settings_and_db(dir.path(), vec![(album.to_owned(), vec![uid.to_owned()])]);
+            settings.metadata_mode = MetadataMode::Curate;
+            settings.safety.check_remote_duplicates = true;
+            settings.safety.trash_displaced_duplicates = true;
+            settings.favorites.best_photos = true;
+            settings.favorites.min_score = 0.0;
+            db.albums
+                .upsert_album_preserving_metadata(None, album, None, vec![uid.to_owned()])
+                .unwrap();
+            bind_test_destinations(&settings, &db);
+            let album_id = db.albums.get_album_id(album).unwrap().unwrap();
+
+            let jpeg = camera_jpeg(9);
+            seed_late_metadata_fixture(&db, uid, album, &jpeg);
+            let hash = calculate_sha1_hash(&pin_jpeg_exif_time(&jpeg)).0;
+            let backend = Arc::new(MockRpcBackend::default());
+            if reuse {
+                backend
+                    .existing_by_hash
+                    .lock()
+                    .unwrap()
+                    .insert(hash, "existing-media".to_owned());
+            } else {
+                *backend.fixed_media_key.lock().unwrap() = Some("fresh-media".to_owned());
+            }
+            let media_key = if reuse {
+                "existing-media"
+            } else {
+                "fresh-media"
+            };
+            let media = Arc::new(MockMedia::default());
+            media.originals.lock().unwrap().insert(
+                "https://wx1.sinaimg.cn/large/late.jpg".to_owned(),
+                Ok(Some(jpeg)),
+            );
+
+            assert_eq!(run(&settings, &db, &media, &backend).unwrap().uploaded, 1);
+            assert_eq!(
+                backend.added_to_album.lock().unwrap().as_slice(),
+                &[(album_id, vec![media_key.to_owned()])],
+            );
+            let late = db.query_photo_detail(uid, "late").unwrap().unwrap();
+            assert_eq!(late.item.status, "uploaded");
+            assert_eq!(late.media_key.as_deref(), Some(media_key));
+            assert_eq!(late.item.is_favorite, 0);
+            assert_eq!(late.post_content.as_deref(), Some("Original post caption"));
+            let old = db.query_photo_detail(uid, "first").unwrap().unwrap();
+            assert_eq!(old.item.status, "uploaded");
+            assert_eq!(old.media_key.as_deref(), Some("original-media"));
+            assert_eq!(old.dedup_key.as_deref(), Some("original-dedup"));
+            assert_eq!(old.item.caption_status, "applied");
+            assert_eq!(old.item.is_favorite, 1);
+
+            assert_late_metadata_backlog_empty(&db);
+            assert_eq!(run(&settings, &db, &media, &backend).unwrap().uploaded, 0);
+            let commits = backend.committed_items.lock().unwrap();
+            assert_eq!(commits.len(), usize::from(!reuse));
+            assert!(commits.iter().all(|(_, caption)| caption.is_none()));
+            assert!(backend.captioned_items.lock().unwrap().is_empty());
+            assert!(backend.favorited_keys.lock().unwrap().is_empty());
+            assert!(backend.trashed_keys.lock().unwrap().is_empty());
+            assert!(backend.reordered_albums.lock().unwrap().is_empty());
+            assert!(db.repair_jobs.get_by_album_name(album).unwrap().is_none());
+        }
+    }
+
+    fn assert_late_metadata_backlog_empty(db: &SyncDatabase) {
+        assert_eq!(db.metadata.count_photos_needing_caption().unwrap(), 0);
+        assert_eq!(
+            db.metadata
+                .get_favorite_candidates(0.0, None, None)
+                .unwrap(),
+            Vec::<w2g_db::FavoritePhotoRow>::new(),
+        );
+        assert_eq!(
+            db.photos.pending_displaced_trash_targets().unwrap(),
+            Vec::<(String, String, String)>::new(),
+        );
+    }
+
+    fn seed_late_metadata_fixture(db: &SyncDatabase, uid: &str, album: &str, jpeg: &[u8]) {
+        let now = 1_800_000_000;
+        let post_id = "123456";
+        let mut post = PostRecord::new(post_id);
+        post.content = Some("Original post caption".to_owned());
+        post.posted_ts = Some(1_799_999_990.0);
+        let first = PendingPhoto::new("first", post_id, None, 1, 1);
+        assert_eq!(
+            db.discovery
+                .add_watch_discovery(uid, &post, &[first], now)
+                .unwrap(),
+            Some(1)
+        );
+
+        let old_phash = !w2g_media::phash::compute_phash_from_bytes(jpeg).unwrap();
+        let mut old = make_uploaded_record(
+            "first",
+            post_id,
+            "original-media",
+            "original-dedup",
+            Some(old_phash),
+            None,
+        );
+        old.caption_status = CaptionStatus::Applied;
+        db.photos
+            .record_batch_sync(uid, 1, &[post_id], &[old], Some(album), &[])
+            .unwrap();
+        db.metadata.set_photo_favorite(uid, "first", true).unwrap();
+
+        let due = now + 30 * 60;
+        let tickets = db
+            .read_view()
+            .due_watch_rechecks(&std::collections::HashSet::from([uid.to_owned()]), due, 1)
+            .unwrap();
+        assert_eq!(tickets.len(), 1);
+        let claim = db
+            .discovery
+            .claim_watch_recheck(&tickets[0], due)
+            .unwrap()
+            .unwrap();
+        let late = PendingPhoto::new("late", post_id, None, 2, 2);
+        assert_eq!(
+            db.discovery
+                .commit_watch_recheck(&claim, &[late], due, None)
+                .unwrap(),
+            1
+        );
+    }
+
     fn seed_scoped_reuse(db: &SyncDatabase, media: &MockMedia, backend: &MockRpcBackend) -> String {
         let image = camera_jpeg(9);
         let hash = calculate_sha1_hash(&pin_jpeg_exif_time(&image)).0;

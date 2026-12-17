@@ -18,9 +18,7 @@ use w2g_media::phash_index::{AlbumHashIndex, Reservation};
 
 use crate::cpu::CpuLimiter;
 use crate::discovery::feed::FeedDiscoveryConfig;
-use crate::discovery::watch::{
-    HydratedWatchPost, UidAlbumMap, WatchCommitOutcome, commit_watch_posts,
-};
+use crate::discovery::watch::{UidAlbumMap, WatchBatch, WatchCommitOutcome, commit_watch_batch};
 use crate::error::SyncError;
 use crate::models::{AlbumFilters, AlbumProfileFilters, Candidate, CandidateResult, SyncStats};
 use crate::ports::{FaceAnalyzer, MediaDownloader, WeiboClientOps};
@@ -395,22 +393,20 @@ impl ActiveSyncBridge {
 
     /// Return `true` when every hydrated post belongs to an album active in this run.
     #[must_use]
-    pub fn covers_all_uids(&self, posts: &[HydratedWatchPost]) -> bool {
-        posts
-            .iter()
-            .all(|post| self.uid_to_album.contains_key(&post.uid))
+    pub fn covers_all_uids(&self, batch: WatchBatch<'_>) -> bool {
+        batch.uids().all(|uid| self.uid_to_album.contains_key(uid))
     }
 
     /// Commit `posts` without touching `feed_watermark` if the run is still accepting injections.
     pub fn try_inject(
         &self,
-        posts: &[HydratedWatchPost],
+        batch: WatchBatch<'_>,
     ) -> Result<Option<WatchCommitOutcome>, SyncError> {
         let guard = lock_mutex(&self.accepting);
-        if !*guard || self.abort.should_abort() || !self.covers_all_uids(posts) {
+        if !*guard || self.abort.should_abort() || !self.covers_all_uids(batch) {
             return Ok(None);
         }
-        let outcome = commit_watch_posts(&self.db, posts, &self.uid_to_album, None)?;
+        let outcome = commit_watch_batch(&self.db, batch, &self.uid_to_album, None)?;
         (self.wake)();
         drop(guard);
         Ok(Some(outcome))

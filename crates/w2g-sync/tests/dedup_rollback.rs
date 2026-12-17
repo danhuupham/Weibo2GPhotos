@@ -32,8 +32,8 @@ mod tests {
     };
 
     #[test]
-    fn scoped_quality_replacement_keeps_an_unselected_siblings_uploaded_copy() {
-        for sibling_selected in [false, true] {
+    fn scoped_or_late_watch_replacement_keeps_existing_uploaded_copy() {
+        for (sibling_selected, late_watch) in [(false, false), (true, false), (true, true)] {
             let dir = TempDir::new().unwrap();
             let album = "Scoped replacement";
             let mut selected = vec!["100".to_owned()];
@@ -89,14 +89,14 @@ mod tests {
                 )
                 .unwrap();
             let new_post = "scoped_new_post";
-            db.discovery
-                .add_pending(
-                    "100",
-                    &[new_post],
-                    &[PendingPhoto::new("scoped_new", new_post, None, 1, 1)],
-                    &[PostRecord::new(new_post)],
-                )
-                .unwrap();
+            let pending = PendingPhoto::new("scoped_new", new_post, None, 1, 1);
+            if late_watch {
+                seed_late_duplicate(&db, album, new_post, pending);
+            } else {
+                db.discovery
+                    .add_pending("100", &[new_post], &[pending], &[PostRecord::new(new_post)])
+                    .unwrap();
+            }
             let media = Arc::new(MockMedia::default());
             media.previews.lock().unwrap().insert(
                 "https://wx1.sinaimg.cn/mw1024/scoped_new.jpg".to_owned(),
@@ -132,7 +132,7 @@ mod tests {
             let old = db.query_photo_detail("200", "scoped_old").unwrap().unwrap();
             let trash = backend.trashed_keys.lock().unwrap();
             assert_eq!(db.photos.pending_displaced_trash_targets().unwrap(), []);
-            if sibling_selected {
+            if sibling_selected && !late_watch {
                 assert_eq!(stats.uploaded, 1);
                 assert_eq!(old.item.status, PhotoStatus::Duplicate.as_str());
                 assert_eq!(trash.as_slice(), &["scoped_old_dedup"]);
@@ -153,6 +153,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn seed_late_duplicate(
+        db: &w2g_db::SyncDatabase,
+        album: &str,
+        post_id: &str,
+        late: PendingPhoto,
+    ) {
+        let now = 1_800_000_000;
+        let mut seen = PostRecord::new(post_id);
+        seen.posted_ts = Some(1_799_999_990.0);
+        let first = PendingPhoto::new("watch_initial", post_id, None, 1, 1);
+        assert_eq!(
+            db.discovery
+                .add_watch_discovery("100", &seen, &[first], now)
+                .unwrap(),
+            Some(1)
+        );
+        db.photos
+            .record_batch_sync(
+                "100",
+                1,
+                &[post_id],
+                &[w2g_db::records::PhotoRecord::new(
+                    "watch_initial",
+                    post_id,
+                    PhotoStatus::NoFace,
+                )],
+                Some(album),
+                &[],
+            )
+            .unwrap();
+        let due = now + 30 * 60;
+        let tickets = db
+            .read_view()
+            .due_watch_rechecks(&HashSet::from(["100".to_owned()]), due, 3)
+            .unwrap();
+        assert_eq!(tickets.len(), 1);
+        let claimed = db
+            .discovery
+            .claim_watch_recheck(&tickets[0], due)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            db.discovery
+                .commit_watch_recheck(&claimed, &[late], due, None)
+                .unwrap(),
+            1
+        );
     }
 
     #[test]

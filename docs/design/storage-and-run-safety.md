@@ -127,7 +127,7 @@ maintenance follows `classify_and_lock_maint_job` in
 | Database maintenance such as `vacuum` and `rebuild-indexes` | Yes | No |
 | Live search pass (CLI or Studio) | First | Second |
 | Studio maint lanes (`archive-to-trash`, `restore-trash`, `set-covers`, `set-sort-order`) | No | Yes |
-| Studio shard repair | No | Yes |
+| Studio or scheduled shard repair | First | Second |
 | Maintenance preview (`--dry-run` or `prune-shells` / `remove-items` without `--apply`) | No | No |
 
 - **Lock order.** `.weibo2gphotos.lock` before `.gphotos_maint.lock`, released in reverse; if the second acquire fails, the first is released immediately. Album writes: config mutex (Studio) → config OS lock → run lock. Sync/watch: run lock alone, never the config OS lock under it.
@@ -140,7 +140,7 @@ maintenance follows `classify_and_lock_maint_job` in
 
 - `reset-account` requires an existing database. `reset-account --dry-run` uses a read-only handle and can run alongside sync.
 - `reset-account --mode discovery` and lock-free reports skip the DB run lock. Short writes serialize against the sync writer through the busy timeout.
-- `reset-account --mode wipe` atomically deletes the UID's `posts`, `photos`, the `users` row and stale cover picks while preserving `albums`.
+- `reset-account --mode wipe` atomically deletes the UID's `posts`, `photos`, the `users` row, stale cover picks, and late-photo Watch state while preserving `albums`.
 - `stop` never opens the database.
 
 #### Process lock lifetime

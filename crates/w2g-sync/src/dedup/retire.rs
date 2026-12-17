@@ -287,7 +287,7 @@ fn plan_identical_reuploads<'a>(
     let candidates_by_name: HashMap<&str, &CandidateResult> = input
         .matched
         .iter()
-        .filter(|r| !r.displaced.is_empty())
+        .filter(|r| !r.cand.watch_add_only && !r.displaced.is_empty())
         .filter_map(|r| r.filename.as_deref().map(|fname| (fname, r)))
         .collect();
     for (idx, rec) in records.iter_mut().enumerate() {

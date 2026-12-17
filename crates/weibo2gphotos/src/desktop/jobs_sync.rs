@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use w2g_core::config::Settings;
 use w2g_core::logging::set_log_job;
+use w2g_db::watch_rechecks::WatchRecheck;
 use w2g_db::{DbError, PendingAttempts, PendingAttemptsByUid, ReadOnlyDb, SyncDatabase};
 use w2g_sync::SyncError;
 use w2g_sync::discovery::watch::{
-    HydratedWatchPost, WatchCommitOutcome, build_uid_to_album_map, commit_watch_posts,
+    WatchBatch, WatchCommitOutcome, build_uid_to_album_map, commit_watch_batch,
 };
 use w2g_sync::ports::FaceAnalyzer;
 use w2g_sync::progress::counters::{BatchProgress, RunActivity};
@@ -21,7 +22,8 @@ use crate::desktop::jobs::{
     WATCH_MAX_PENDING_ATTEMPTS, WatchSyncStart,
 };
 use crate::desktop::types::{
-    ActionRespDto, BackendError, JobKind, JobPhase, JobProgressDto, SyncStartReq, SyncStopReq,
+    ActionRespDto, BackendError, BackendErrorKind, JobKind, JobPhase, JobProgressDto, SyncStartReq,
+    SyncStopReq,
 };
 use crate::platform::lock::ProcessLock;
 
@@ -90,6 +92,7 @@ impl JobRunner {
         let mut attempts: PendingAttemptsByUid = db
             .pending_retry_uids(WATCH_MAX_PENDING_ATTEMPTS)?
             .into_iter()
+            .chain(db.pending_watch_add_only_uids()?)
             .filter(|uid| configured(uid))
             .map(|uid| (uid, PendingAttempts::retries(WATCH_MAX_PENDING_ATTEMPTS)))
             .collect();
@@ -111,12 +114,12 @@ impl JobRunner {
 
     pub(crate) fn try_inject_watch_posts(
         &self,
-        posts: &[HydratedWatchPost],
+        batch: WatchBatch<'_>,
     ) -> Result<Option<WatchCommitOutcome>, SyncError> {
         let Some(bridge) = w2g_core::lock_mutex(&self.active_sync_bridge).clone() else {
             return Ok(None);
         };
-        let commit = bridge.try_inject(posts)?;
+        let commit = bridge.try_inject(batch)?;
         if let Some(outcome) = &commit {
             self.track_watch_commit(outcome);
         }
@@ -126,7 +129,7 @@ impl JobRunner {
     pub(super) fn prepare_watch_sync_commit(
         &self,
         settings: &mut Settings,
-        posts: &[HydratedWatchPost],
+        batch: WatchBatch<'_>,
         watermark: Option<(i64, i64, i64)>,
     ) -> Result<(Arc<SyncDatabase>, WatchCommitOutcome, PendingAttemptsByUid), BackendError> {
         let db =
@@ -134,7 +137,7 @@ impl JobRunner {
                 BackendError::internal(format!("Failed to open state.sqlite3: {e}"))
             })?);
         let uid_to_album = build_uid_to_album_map(&settings.albums);
-        let commit = commit_watch_posts(&db, posts, &uid_to_album, watermark)
+        let commit = commit_watch_batch(&db, batch, &uid_to_album, watermark)
             .map_err(|e| BackendError::internal(format!("Failed to commit watch posts: {e}")))?;
         self.track_watch_commit(&commit);
         // Recheck under the run lock. A regular sync or an album edit may have won the race.
@@ -217,9 +220,26 @@ impl JobRunner {
         )
     }
 
+    /// Reserve a single optional request while holding the normal run lock, but never retain
+    /// that lock into the Weibo read or while waiting for the next regular Watch tick.
+    pub(super) fn claim_watch_recheck(
+        &self,
+        ticket: &WatchRecheck,
+    ) -> Result<Option<WatchRecheck>, SyncError> {
+        let _lock = match self.config.acquire_run_lock() {
+            Ok(lock) => lock,
+            Err(err) if err.kind == BackendErrorKind::Conflict => return Ok(None),
+            Err(err) => return Err(SyncError::Other(err.message)),
+        };
+        let db = SyncDatabase::open(&self.db_path)?;
+        Ok(db
+            .discovery
+            .claim_watch_recheck(ticket, chrono::Utc::now().timestamp())?)
+    }
+
     pub(crate) fn start_watch_sync(
         self: &Arc<Self>,
-        posts: &[HydratedWatchPost],
+        batch: WatchBatch<'_>,
         watermark: Option<(i64, i64, i64)>,
     ) -> Result<WatchSyncStart, BackendError> {
         let lock = self.config.acquire_run_lock()?;
@@ -227,7 +247,7 @@ impl JobRunner {
             .config
             .load_runtime_settings(None, None, None, false, false)?;
         let (db, commit, attempts) =
-            self.prepare_watch_sync_commit(&mut settings, posts, watermark)?;
+            self.prepare_watch_sync_commit(&mut settings, batch, watermark)?;
         if attempts.is_empty() {
             return Ok(WatchSyncStart::NoNewPhotos(commit));
         }
