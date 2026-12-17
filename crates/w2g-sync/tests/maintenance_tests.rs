@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashMap, VecDeque};
+    use std::collections::{BTreeMap, HashMap};
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -69,7 +69,7 @@ mod tests {
         set_covers: Mutex<Vec<(String, String, String)>>,
         rebind_after_cover_rpc: Mutex<Option<Arc<SyncDatabase>>>,
         cover_test_failure: Option<CoverTestFailure>,
-        scripted_cover_pages: Mutex<VecDeque<Value>>,
+        scripted_cover_pages: Mutex<std::collections::VecDeque<Value>>,
         reordered: Mutex<Vec<(String, bool)>>,
         fail_cover_album: Mutex<Option<String>>,
         fail_restore_on_call: Mutex<Option<usize>>,
@@ -932,7 +932,7 @@ mod tests {
             .push_back(misleading.clone());
         let summary = run_cover_apply(&db, &scope, &backend).unwrap();
         assert!(summary.has_failures());
-        assert!(summary.applied.is_empty());
+        assert_eq!(summary.applied.len(), 0);
         assert_eq!(backend.collection_pages.load(Ordering::SeqCst), 1);
         assert!(backend.set_covers.lock().unwrap().is_empty());
 
@@ -1065,7 +1065,7 @@ mod tests {
             *backend.rebind_after_cover_rpc.lock().unwrap() = Some(Arc::clone(&db));
             let summary = run_cover_apply(&db, &scope, &backend).unwrap();
             assert!(summary.has_failures());
-            assert!(summary.applied.is_empty());
+            assert_eq!(summary.applied.len(), 0);
             assert!(backend.rebind_after_cover_rpc.lock().unwrap().is_none());
             let calls = backend.set_covers.lock().unwrap();
             if failure.is_none() {
