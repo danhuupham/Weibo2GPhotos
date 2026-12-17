@@ -184,7 +184,7 @@ Operational rules:
 - Avoid unquoted `-term` tokens. Google returns HTTP 500 and config validation rejects them. Use quoted phrases or album filters instead.
 - Real runs move matches to the Google Photos bin and mark matching `uploaded` rows `trashed` with `last_error` recording the matched source labels, returning exit code `1` if any batch fails remotely. Pass `--toon` to `search-and-trash`, `search-and-archive`, `archive-to-trash`, or `restore-trash` for structured output.
 
-Report the scope, matches, skipped items, changes and failures from the structured result or logs. Distinguish a preview or an empty result from a failed search. Include any authentication, quota or configuration error without exposing secrets.
+Report the scope, matches, skipped items, changes and failures from the structured result or logs. Only `status: complete` with zero matches means the required scan found nothing. A deferred, partial, unavailable, stalled or stopped required scan makes no search-driven changes; any reported matches are only those observed. Keep separately reported scheduled Archive-to-Trash results distinct. Distinguish a preview or an empty result from a failed search. Include any authentication, quota or configuration error without exposing secrets.
 
 ### Run search-and-archive (review in Archive before trashing)
 

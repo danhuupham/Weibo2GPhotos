@@ -15,7 +15,8 @@ use w2g_gphotos::error::{RpcError, is_fatal_google_error};
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_gphotos::search::{
     DEFAULT_COLLECTION_MAX_PAGES, DEFAULT_MAX_PAGES, RpcBudget, SCOPED_KEYWORD_MAX_PAGES,
-    SearchOptions, collect_collection_dedup_keys, collect_keyword_dedup_keys,
+    SearchOptions, SearchWalkBlock, SearchWalkReport, collect_collection_dedup_keys,
+    collect_keyword_dedup_keys,
 };
 
 use super::cleanup_provenance::{self, ARCHIVED_WITHOUT_SOURCE};
@@ -32,6 +33,75 @@ const RPC_BUDGET_FILENAME: &str = ".search_rpc_budget.json";
 /// Audit note written on `photos.last_error` when a manually archived photo is trashed.
 pub const MANUAL_ARCHIVE_TRASH_NOTE: &str = ARCHIVED_WITHOUT_SOURCE;
 
+/// Whether the required keyword and Collection scan could safely produce a plan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchScanStatus {
+    #[default]
+    Complete,
+    Deferred,
+    Partial,
+    Unavailable,
+    Stalled,
+    Stopped,
+}
+
+impl SearchScanStatus {
+    #[must_use]
+    pub const fn is_complete(self) -> bool {
+        matches!(self, Self::Complete)
+    }
+
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Complete => "required search completed",
+            Self::Deferred => "search quota deferred the scan before any source was read",
+            Self::Partial => "search quota interrupted the scan after some required pages",
+            Self::Unavailable => "one or more configured utility collections were unavailable",
+            Self::Stalled => "required search pagination stalled",
+            Self::Stopped => "search was stopped",
+        }
+    }
+
+    /// Summarize a blocked plan without overstating the observed candidate count.
+    #[must_use]
+    pub fn no_mutation_message(self, observed_matches: usize, unavailable: &[String]) -> String {
+        let missing = if unavailable.is_empty() {
+            String::new()
+        } else {
+            format!(" Unavailable: {}.", unavailable.join(", "))
+        };
+        let retry = if matches!(self, Self::Deferred | Self::Partial) {
+            " Retry once quota is available. If it keeps happening, configure fewer sources or evaluate them separately."
+        } else {
+            ""
+        };
+        format!(
+            "{}; no search-driven changes were made. {observed_matches} matches observed in scanned sources.{missing}{retry}",
+            self.description(),
+        )
+    }
+
+    fn from_walk(report: &SearchWalkReport) -> Self {
+        if report.blocked == Some(SearchWalkBlock::Stopped) {
+            Self::Stopped
+        } else if !report.unavailable_collections.is_empty() {
+            Self::Unavailable
+        } else if report.blocked == Some(SearchWalkBlock::Stalled) {
+            Self::Stalled
+        } else if report.blocked == Some(SearchWalkBlock::Budget) {
+            if report.pages_read == 0 {
+                Self::Deferred
+            } else {
+                Self::Partial
+            }
+        } else {
+            Self::Complete
+        }
+    }
+}
+
 /// Summary counters returned by [`search_and_trash_pass`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchTrashSummary {
@@ -40,6 +110,13 @@ pub struct SearchTrashSummary {
     pub trashed: usize,
     pub skipped_excluded: usize,
     pub failed: usize,
+    #[serde(default)]
+    pub status: SearchScanStatus,
+    /// Count of required pages actually read; optional deepening is not included.
+    #[serde(default)]
+    pub required_pages_read: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_collections: Vec<String>,
 }
 
 impl SearchTrashSummary {
@@ -47,6 +124,12 @@ impl SearchTrashSummary {
     #[must_use]
     pub const fn has_failures(&self) -> bool {
         self.failed > 0
+    }
+
+    /// Incomplete scans cannot be reported as a successful action or a true empty result.
+    #[must_use]
+    pub const fn is_successful(&self) -> bool {
+        self.status.is_complete() && !self.has_failures()
     }
 }
 
@@ -58,6 +141,13 @@ pub struct SearchArchiveSummary {
     pub archived: usize,
     pub skipped_excluded: usize,
     pub failed: usize,
+    #[serde(default)]
+    pub status: SearchScanStatus,
+    /// Count of required pages actually read; optional deepening is not included.
+    #[serde(default)]
+    pub required_pages_read: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_collections: Vec<String>,
 }
 
 impl SearchArchiveSummary {
@@ -65,6 +155,12 @@ impl SearchArchiveSummary {
     #[must_use]
     pub const fn has_failures(&self) -> bool {
         self.failed > 0
+    }
+
+    /// Incomplete scans cannot be reported as a successful action or a true empty result.
+    #[must_use]
+    pub const fn is_successful(&self) -> bool {
+        self.status.is_complete() && !self.has_failures()
     }
 }
 
@@ -158,7 +254,7 @@ fn collect_configured_search_matches(
     sleep_enabled: bool,
     stop_event: Option<&StopEvent>,
     scheduled: bool,
-) -> Result<Vec<SearchSourceMatches>, MaintError> {
+) -> Result<(Vec<SearchSourceMatches>, SearchWalkReport), MaintError> {
     let mut budget = RpcBudget::default_at(Some(budget_path_for(&settings.app_home)));
     let (col_inc, col_exc) = settings.search_trash.effective_collection_albums();
     let eligible = |included: Option<&[String]>, excluded: &[String]| {
@@ -172,13 +268,14 @@ fn collect_configured_search_matches(
     };
     let collections_eligible =
         !settings.search_trash.collections.is_empty() && eligible(col_inc.as_deref(), &col_exc);
-    // Keyword deepening must leave the collections' guaranteed pages funded.
+    // Limit optional keyword deepening to preserve budget for required Collection pages.
     let keyword_reserve = if collections_eligible {
         settings.search_trash.collections.len() * DEFAULT_COLLECTION_MAX_PAGES
     } else {
         0
     };
     let mut matched_by_source: Vec<SearchSourceMatches> = Vec::new();
+    let mut scan = SearchWalkReport::default();
 
     let mut active_keywords = Vec::new();
     let mut keyword_depths = HashMap::new();
@@ -194,7 +291,7 @@ fn collect_configured_search_matches(
     }
 
     if !active_keywords.is_empty() {
-        collect_keyword_dedup_keys(
+        scan.merge(collect_keyword_dedup_keys(
             client_ref,
             &active_keywords,
             SearchOptions {
@@ -216,11 +313,11 @@ fn collect_configured_search_matches(
                     excluded_albums,
                 });
             },
-        )?;
+        )?);
     }
 
-    if collections_eligible && !stop_event.is_some_and(StopEvent::is_set) {
-        collect_collection_dedup_keys(
+    if collections_eligible {
+        scan.merge(collect_collection_dedup_keys(
             client_ref,
             &settings.search_trash.collections,
             SearchOptions {
@@ -240,10 +337,10 @@ fn collect_configured_search_matches(
                     excluded_albums: col_exc.clone(),
                 });
             },
-        )?;
+        )?);
     }
 
-    Ok(matched_by_source)
+    Ok((matched_by_source, scan))
 }
 
 fn build_search_targets(
@@ -445,12 +542,16 @@ pub(super) fn execute_key_batches(
     Ok((succeeded, failed))
 }
 
+#[derive(Default)]
 struct SearchPassCounts {
     sources_checked: usize,
     matched: usize,
     applied: usize,
     skipped_excluded: usize,
     failed: usize,
+    status: SearchScanStatus,
+    required_pages_read: usize,
+    unavailable_collections: Vec<String>,
 }
 
 impl SearchPassCounts {
@@ -461,6 +562,9 @@ impl SearchPassCounts {
             trashed: self.applied,
             skipped_excluded: self.skipped_excluded,
             failed: self.failed,
+            status: self.status,
+            required_pages_read: self.required_pages_read,
+            unavailable_collections: self.unavailable_collections,
         }
     }
 }
@@ -483,99 +587,81 @@ fn run_search_action_pass(
             &[],
             "No search_keywords or search_collections configured; nothing to do.",
         );
-        return Ok(SearchPassCounts {
-            sources_checked: 0,
-            matched: 0,
-            applied: 0,
-            skipped_excluded: 0,
-            failed: 0,
-        });
+        return Ok(SearchPassCounts::default());
     }
 
     let mut owned_client = None;
-    let client_ref = resolve_client(gp_client, &settings.gp_auth_data, &mut owned_client)?;
-    let matched_by_source = collect_configured_search_matches(
-        settings,
-        client_ref,
-        sleep_enabled,
-        stop_event,
-        scheduled,
-    )?;
+    let client = resolve_client(gp_client, &settings.gp_auth_data, &mut owned_client)?;
+    let (collected, scan) =
+        collect_configured_search_matches(settings, client, sleep_enabled, stop_event, scheduled)?;
     let BuiltSearchTargets {
         targets,
         sources_checked,
         skipped_excluded,
-    } = build_search_targets(db.reader(), matched_by_source, action)?;
-    let matched = targets.len();
+    } = build_search_targets(db.reader(), collected, action)?;
+    let mut result = SearchPassCounts {
+        sources_checked,
+        matched: targets.len(),
+        skipped_excluded,
+        status: SearchScanStatus::from_walk(&scan),
+        required_pages_read: scan.pages_read,
+        unavailable_collections: scan.unavailable_collections,
+        ..SearchPassCounts::default()
+    };
 
+    if stop_event.is_some_and(StopEvent::is_set) {
+        result.status = SearchScanStatus::Stopped;
+    }
+    if !result.status.is_complete() {
+        log_incomplete_search(&result);
+        return Ok(result);
+    }
+
+    let (dry_event, done_event, metric, verb, verb_past) = match action {
+        SearchAction::Trash => (
+            "search_trash_dry_run",
+            "search_trash_done",
+            "trashed",
+            "trash",
+            "Trashed",
+        ),
+        SearchAction::Archive => (
+            "search_archive_dry_run",
+            "search_archive_done",
+            "archived",
+            "archive",
+            "Archived",
+        ),
+    };
+    let matched = result.matched;
     let Some(rw_db) = db.writer() else {
-        let (event, verb) = match action {
-            SearchAction::Trash => ("search_trash_dry_run", "trash"),
-            SearchAction::Archive => ("search_archive_dry_run", "archive"),
-        };
         log_info(
             "maintenance.search_trash",
-            Some(event),
+            Some(dry_event),
             &[("matched", LogFieldValue::Int(matched as i64))],
             &format!(
                 "[dry-run] Would {verb} {matched} matched photo(s) across {sources_checked} source(s) (skipped {skipped_excluded} excluded)."
             ),
         );
-        return Ok(SearchPassCounts {
-            sources_checked,
-            matched,
-            applied: 0,
-            skipped_excluded,
-            failed: 0,
-        });
+        return Ok(result);
     };
-
     if targets.is_empty() {
-        let qualifier = match action {
-            SearchAction::Trash => "uploaded",
-            SearchAction::Archive => "unarchived uploaded",
-        };
         log_info(
             "maintenance.search_trash",
             None,
             &[],
-            &format!("No {qualifier} library photos matched the configured search sources."),
+            "The required search completed; no eligible tracked photos matched.",
         );
-        return Ok(SearchPassCounts {
-            sources_checked,
-            matched,
-            applied: 0,
-            skipped_excluded,
-            failed: 0,
-        });
+        return Ok(result);
     }
 
-    if stop_event.is_some_and(StopEvent::is_set) {
-        return Ok(SearchPassCounts {
-            sources_checked,
-            matched,
-            applied: 0,
-            skipped_excluded,
-            failed: 0,
-        });
-    }
-
-    let (applied, failed) = execute_key_batches(
-        client_ref,
-        rw_db,
-        &targets,
-        action,
-        stop_event,
-        sleep_enabled,
-    )?;
-
-    let (event, metric, verb_past) = match action {
-        SearchAction::Trash => ("search_trash_done", "trashed", "Trashed"),
-        SearchAction::Archive => ("search_archive_done", "archived", "Archived"),
-    };
+    (result.applied, result.failed) =
+        execute_key_batches(client, rw_db, &targets, action, stop_event, sleep_enabled)?;
+    let applied = result.applied;
+    let failed = result.failed;
     log_info(
         "maintenance.search_trash",
-        Some(event),
+        Some(done_event),
         &[
             ("matched", LogFieldValue::Int(matched as i64)),
             (metric, LogFieldValue::Int(applied as i64)),
@@ -583,13 +669,21 @@ fn run_search_action_pass(
         ],
         &format!("{verb_past} {applied} of {matched} matched photo(s) ({failed} failed)."),
     );
-    Ok(SearchPassCounts {
-        sources_checked,
-        matched,
-        applied,
-        skipped_excluded,
-        failed,
-    })
+    Ok(result)
+}
+
+fn log_incomplete_search(result: &SearchPassCounts) {
+    log_warn(
+        "maintenance.search_trash",
+        Some("required_search_incomplete"),
+        &[(
+            "observed_matches",
+            LogFieldValue::Int(result.matched as i64),
+        )],
+        &result
+            .status
+            .no_mutation_message(result.matched, &result.unavailable_collections),
+    );
 }
 
 /// Walk configured `search_keywords` and `search_collections` via `GP_AUTH_DATA`, and trash matching library photos.
@@ -661,6 +755,9 @@ pub fn search_and_archive_pass_with_sleep(
         archived: counts.applied,
         skipped_excluded: counts.skipped_excluded,
         failed: counts.failed,
+        status: counts.status,
+        required_pages_read: counts.required_pages_read,
+        unavailable_collections: counts.unavailable_collections,
     })
 }
 
@@ -674,7 +771,7 @@ pub struct AutoTrashSummary {
 impl AutoTrashSummary {
     #[must_use]
     pub const fn has_failures(&self) -> bool {
-        self.search.has_failures() || self.archive.has_failures()
+        !self.search.is_successful() || self.archive.has_failures()
     }
 }
 

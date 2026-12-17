@@ -168,6 +168,27 @@ across all albums, that list now matches nothing. Leave it empty to keep
 cleanup disabled, or replace it with named albums. To intentionally recover
 the old all-album Search scope, remove that key and set `allow_all_albums = true`.
 
+### Search completion and safe retry
+
+A search-driven Trash or Archive command applies changes only after all required
+keyword classes and utility collections finish their configured first pass. JSON
+and TOON both report `status` alongside the existing counters: `complete`,
+`deferred` (quota prevented every required search read), `partial` (quota
+interrupted an unfinished scan after some reads), `unavailable` (a named
+collection could not be found), `stalled` (required pagination could not advance), or
+`stopped`. An unavailable collection is
+named in `unavailable_collections`. `required_pages_read` records actual required
+pages read, excluding optional deepening.
+
+A blocked scan returns a nonzero exit status and makes no search-driven photo
+changes, even if some candidates were observed. A dry run also reports the
+observed count on incomplete scans but never promises that count is exhaustive.
+Ordinary configured page limits and optional keyword deepening are not errors.
+Retry after the rolling quota allows the required scan, or correct a missing
+collection. If the required source set regularly exceeds a full quota window,
+run smaller groups of sources. In scheduled `both` mode, the separately authorized Archive-to-Trash
+sweep still runs if Search is incomplete, unless the run was stopped.
+
 ### Archive staging and manual archive cleanup
 
 - **`search_and_archive_pass` (`weibo2gphotos search-and-archive`)** reuses the `[search_trash]` walk, album scopes, CLI `--album` / `--exclude-album` flags, and `.search_rpc_budget.json`. It archives matched `uploaded` items in `ARCHIVE_BATCH_SIZE` batches via `PhotosSetArchiveState`.

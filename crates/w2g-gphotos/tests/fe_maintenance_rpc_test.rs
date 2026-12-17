@@ -847,7 +847,7 @@ fn named_utility_collections_resolve_static_and_cluster_filters() {
 
     let client = mock_client(Arc::clone(&transport));
     let mut results = HashMap::new();
-    collect_collection_dedup_keys(
+    let report = collect_collection_dedup_keys(
         &client,
         &[
             "Screenshots & recordings".to_owned(),
@@ -871,7 +871,9 @@ fn named_utility_collections_resolve_static_and_cluster_filters() {
     assert_eq!(results["Screenshots & recordings"], vec!["scr-1"]);
     // Lowercase config entry resolves canonical cluster title casing "Identity".
     assert_eq!(results["Identity"], vec!["id-1"]);
-    assert_eq!(results["Missing Collection"], Vec::<String>::new());
+    assert!(!results.contains_key("Missing Collection"));
+    assert_eq!(report.unavailable_collections, ["Missing Collection"]);
+    assert_eq!(report.pages_read, 2);
 
     // `GET_LIBRARY_STATE` was called once and cached for subsequent lookups;
     // `Missing Collection` made zero `PhotosSearchItems` calls.
@@ -894,7 +896,7 @@ fn exhausted_budget_stops_before_resolving_named_collection() {
     let mut zero_budget = RpcBudget::new(1, 2700.0, None, None);
     assert!(zero_budget.try_consume());
     let mut skipped_results = HashMap::new();
-    collect_collection_dedup_keys(
+    let report = collect_collection_dedup_keys(
         &client,
         &["Identity".to_owned()],
         SearchOptions {
@@ -911,6 +913,11 @@ fn exhausted_budget_stops_before_resolving_named_collection() {
     )
     .unwrap();
     assert_eq!(skipped_results, HashMap::new());
+    assert_eq!(report.pages_read, 0);
+    assert_eq!(
+        report.blocked,
+        Some(w2g_gphotos::search::SearchWalkBlock::Budget)
+    );
     let lib_calls = transport
         .calls()
         .iter()
