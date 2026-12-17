@@ -5,6 +5,8 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use rusqlite::{Connection, params};
+use w2g_core::datetime::{display_year_from_unix_secs, parse_offset_datetime};
+use w2g_core::logging::{LogFieldValue, log_warn};
 use w2g_core::models::PostStatus;
 
 use crate::core::DbHandle;
@@ -13,13 +15,14 @@ use crate::records::{
     AccountSummary, AlbumPendingPost, FeedWatermark, PendingPhoto, PostRecord, UserState,
     WipeResult,
 };
-use crate::rows::{StoredUser, get_post, get_user, insert_user};
+use crate::rows::{StoredUser, get_photo, get_post, get_user, insert_user};
 use crate::schema::{META_FEED_WATERMARK_GID, META_FEED_WATERMARK_ID, META_FEED_WATERMARK_TS};
 use crate::tx_mutations::{
     clear_stale_album_covers, ensure_photos, ensure_user, get_meta_i64, post_has_pending_photo,
     put_post, refresh_post_statuses, set_meta_i64, stage_post_metadata, unique_ids,
 };
 use crate::values::{normalize_cursor, now_utc_sql, truncate_error};
+use crate::watch_rechecks::{IS_WATCH_ADD_ONLY, Rechecks, WatchRecheck, watch_route_eligible_sql};
 
 /// A filtered drain skips unlisted UIDs and only takes untouched photos from submitted posts.
 pub type PendingAttemptsByUid = HashMap<String, PendingAttempts>;
@@ -75,6 +78,59 @@ fn read_user_state_opt(conn: &Connection, uid: &str) -> Result<Option<UserState>
 
 fn in_placeholders(count: usize) -> String {
     vec!["?"; count].join(", ")
+}
+
+fn insert_late_watch_photos(
+    conn: &Connection,
+    ticket: &WatchRecheck,
+    photos: &mut Vec<PendingPhoto>,
+) -> Result<usize, DbError> {
+    // Use the same parsed capture timestamp and display year as candidate_from_pending + uploader.
+    let mut unbound = 0_i64;
+    let mut safe = Vec::with_capacity(photos.len());
+    for photo in std::mem::take(photos) {
+        let year = photo
+            .taken_at
+            .as_deref()
+            .and_then(parse_offset_datetime)
+            .and_then(|date| display_year_from_unix_secs(date.timestamp()));
+        if ticket.mark_add_only(conn, &photo.pid, year)? {
+            safe.push(photo);
+        } else {
+            unbound += 1;
+        }
+    }
+    if unbound > 0 {
+        log_warn(
+            "discovery.watch",
+            Some("watch_late_photo_route_unavailable"),
+            &[("photos", LogFieldValue::Int(unbound))],
+            "Skipped late photos without one existing, verified year-shard destination.",
+        );
+    }
+    *photos = safe;
+    if photos.is_empty() {
+        return Ok(0);
+    }
+    let last_slot: i32 = conn.query_row(
+        "SELECT COALESCE(MAX(pic_idx), 0) FROM photos WHERE uid = ?1 AND post_id = ?2",
+        params![ticket.uid, ticket.post_id],
+        |row| row.get(0),
+    )?;
+    let count = i32::try_from(photos.len()).ok();
+    let last_new_slot = count
+        .and_then(|n| last_slot.max(0).checked_add(n))
+        .ok_or_else(|| {
+            DbError::InvalidInput("No free local photo slot for the watched post".to_owned())
+        })?;
+    for (photo, slot) in photos
+        .iter_mut()
+        .zip(last_slot.max(0).saturating_add(1)..=last_new_slot)
+    {
+        photo.pic_idx = slot;
+        photo.total_pics = last_new_slot;
+    }
+    DiscoveryStore::insert_discovery_tx(conn, &ticket.uid, &[&ticket.post_id], photos, &[])
 }
 
 /// Persistence for user progress, discovery pages, failures, and pending work.
@@ -227,25 +283,27 @@ impl DiscoveryStore {
                 {
                     continue;
                 }
-                let photo_count: i64 = match attempts_by_uid {
-                    Some(filter) => {
+                let route_eligible = watch_route_eligible_sql();
+                let photo_count: i64 = if let Some(filter) = attempts_by_uid {
                         let Some(attempts) = filter.get(&uid) else {
                             continue;
                         };
                         let range = attempts.for_post(&post_id);
-                        conn.query_row(
-                            "SELECT COUNT(*) FROM photos WHERE uid = ?1 AND post_id = ?2 \
-                             AND status = 'pending' AND attempts BETWEEN ?3 AND ?4",
-                            params![uid, post_id, range.start(), range.end()],
-                            |row| row.get(0),
-                        )?
-                    }
-                    None => conn.query_row(
-                        "SELECT COUNT(*) FROM photos WHERE uid = ?1 AND post_id = ?2 \
-                         AND status = 'pending'",
-                        params![uid, post_id],
-                        |row| row.get(0),
-                    )?,
+                        let sql = format!(
+                            "SELECT COUNT(*) FROM photos p WHERE p.uid = ?1 AND p.post_id = ?2
+                             AND p.status = 'pending' AND {route_eligible} AND (p.attempts BETWEEN ?3 AND ?4
+                                OR (p.attempts = 0 AND ?4 >= 0 AND {IS_WATCH_ADD_ONLY}))",
+                        );
+                        conn.prepare_cached(&sql)?
+                            .query_row(params![uid, post_id, range.start(), range.end()], |row| {
+                                row.get(0)
+                            })?
+                } else {
+                        let sql = format!(
+                            "SELECT COUNT(*) FROM photos p WHERE p.uid = ?1 AND p.post_id = ?2
+                             AND p.status = 'pending' AND {route_eligible}",
+                        );
+                        conn.prepare_cached(&sql)?.query_row(params![uid, post_id], |row| row.get(0))?
                 };
                 if photo_count == 0 {
                     continue;
@@ -311,21 +369,24 @@ impl DiscoveryStore {
                 }
                 let posted_ts: Option<f64> = row.get(2)?;
 
-                let mut p_stmt = conn.prepare(
-                    "SELECT pid, post_id, taken_at, pic_idx, total_pics, ext, live_video_url, \
-                     taken_ts, attempts FROM photos \
-                     WHERE uid = ?1 AND post_id = ?2 AND status = 'pending' \
-                     ORDER BY pic_idx ASC, pid ASC",
-                )?;
+                let route_eligible = watch_route_eligible_sql();
+                let sql = format!(
+                    "SELECT p.pid, p.post_id, p.taken_at, p.pic_idx, p.total_pics, p.ext,
+                     p.live_video_url, p.taken_ts, p.attempts, {IS_WATCH_ADD_ONLY} FROM photos p
+                     WHERE p.uid = ?1 AND p.post_id = ?2 AND p.status = 'pending' AND {route_eligible}
+                     ORDER BY p.pic_idx ASC, p.pid ASC",
+                );
+                let mut p_stmt = conn.prepare_cached(&sql)?;
                 let mut post_photos = Vec::new();
                 {
                     let mut prows = p_stmt.query(params![uid, post_id])?;
                     while let Some(prow) = prows.next()? {
                         let attempts: i32 = prow.get(8)?;
-                        if range
-                            .as_ref()
-                            .is_some_and(|allowed| !allowed.contains(&attempts))
-                        {
+                        let watch_add_only = prow.get(9)?;
+                        if range.as_ref().is_some_and(|allowed| {
+                            !(allowed.contains(&attempts)
+                                || (attempts == 0 && watch_add_only && *allowed.end() >= 0))
+                        }) {
                             continue;
                         }
                         post_photos.push(PendingPhoto {
@@ -338,6 +399,7 @@ impl DiscoveryStore {
                             live_video_url: prow.get(6)?,
                             taken_ts: prow.get(7)?,
                             attempts,
+                            watch_add_only,
                         });
                     }
                 }
@@ -426,6 +488,113 @@ impl DiscoveryStore {
         self.handle.with_write(|conn| {
             ensure_user(conn, uid)?;
             Self::insert_discovery_tx(conn, uid, post_ids, photos, posts)
+        })
+    }
+
+    /// Store a new Live Watch post and arm its optional recent-photo recheck in the same transaction.
+    pub fn add_watch_discovery(
+        &self,
+        uid: &str,
+        post: &PostRecord,
+        photos: &[PendingPhoto],
+        now: i64,
+    ) -> Result<Option<usize>, DbError> {
+        self.handle.with_write(|conn| {
+            let prior = get_post(conn, uid, &post.post_id)?;
+            if prior
+                .as_ref()
+                .is_some_and(|known| known.status != PostStatus::Failed)
+            {
+                return Ok(None);
+            }
+            ensure_user(conn, uid)?;
+            let inserted = Self::insert_discovery_tx(
+                conn,
+                uid,
+                &[&post.post_id],
+                photos,
+                std::slice::from_ref(post),
+            )?;
+            if inserted > 0 && prior.is_none() {
+                let mut rechecks = Rechecks::load(conn)?;
+                if rechecks.schedule(conn, uid, &post.post_id, post.posted_ts, now)? {
+                    rechecks.save(conn)?;
+                }
+            }
+            Ok(Some(inserted))
+        })
+    }
+
+    pub(crate) fn due_watch_rechecks(
+        &self,
+        configured_uids: &HashSet<String>,
+        now: i64,
+        limit: usize,
+    ) -> Result<Vec<WatchRecheck>, DbError> {
+        self.handle
+            .with_read(|conn| Rechecks::load(conn)?.due(conn, configured_uids, now, limit))
+    }
+
+    /// Claim one exact due generation in a transaction before network activity.
+    pub fn claim_watch_recheck(
+        &self,
+        ticket: &WatchRecheck,
+        now: i64,
+    ) -> Result<Option<WatchRecheck>, DbError> {
+        self.handle.with_write(|conn| {
+            if !ticket.route_is_current(conn)?
+                || get_post(conn, &ticket.uid, &ticket.post_id)?.is_none()
+            {
+                return Ok(None);
+            }
+            let mut rechecks = Rechecks::load(conn)?;
+            let claim = rechecks.claim(ticket, now);
+            if claim.is_some() {
+                rechecks.save(conn)?;
+            }
+            Ok(claim)
+        })
+    }
+
+    /// Consume or defer one exact ticket. A successful fetch adds only unseen PIDs, without
+    /// changing existing post text, photos or the chronological feed watermark.
+    pub fn commit_watch_recheck(
+        &self,
+        ticket: &WatchRecheck,
+        photos: &[PendingPhoto],
+        now: i64,
+        retry_delay: Option<i64>,
+    ) -> Result<usize, DbError> {
+        self.handle.with_write(|conn| {
+            let mut rechecks = Rechecks::load(conn)?;
+            if !ticket.route_is_current(conn)? || !rechecks.apply(ticket, now, retry_delay) {
+                return Ok(0);
+            }
+            let inserted = if retry_delay.is_some()
+                || photos.is_empty()
+                || get_post(conn, &ticket.uid, &ticket.post_id)?.is_none()
+            {
+                0
+            } else {
+                let mut unseen = Vec::new();
+                let mut seen = HashSet::new();
+                for photo in photos {
+                    if photo.post_id == ticket.post_id
+                        && !photo.pid.is_empty()
+                        && seen.insert(photo.pid.as_str())
+                        && get_photo(conn, &ticket.uid, &photo.pid)?.is_none()
+                    {
+                        unseen.push(photo.clone());
+                    }
+                }
+                if unseen.is_empty() {
+                    0
+                } else {
+                    insert_late_watch_photos(conn, ticket, &mut unseen)?
+                }
+            };
+            rechecks.save(conn)?;
+            Ok(inserted)
         })
     }
 
@@ -822,6 +991,7 @@ pub(crate) fn wipe_account_tx(conn: &Connection, uid: &str) -> Result<Option<Wip
         i64::try_from(conn.execute("DELETE FROM posts WHERE uid = ?1", params![uid])?)
             .unwrap_or(i64::MAX);
     conn.execute("DELETE FROM users WHERE uid = ?1", params![uid])?;
+    crate::watch_rechecks::purge_watch_state(conn, uid)?;
     clear_stale_album_covers(conn)?;
     Ok(Some(WipeResult {
         posts_deleted,

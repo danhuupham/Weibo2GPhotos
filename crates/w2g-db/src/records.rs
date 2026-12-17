@@ -60,6 +60,8 @@ pub struct PendingPhoto {
     pub live_video_url: Option<String>,
     pub taken_ts: Option<f64>,
     pub attempts: i32,
+    #[serde(default)]
+    pub watch_add_only: bool,
 }
 
 impl PendingPhoto {
@@ -82,6 +84,7 @@ impl PendingPhoto {
             live_video_url: None,
             taken_ts: None,
             attempts: 0,
+            watch_add_only: false,
         }
     }
 }

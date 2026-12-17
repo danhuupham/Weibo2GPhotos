@@ -24,6 +24,7 @@ pub mod runs;
 pub mod schema;
 pub(crate) mod tx_mutations;
 pub(crate) mod values;
+pub mod watch_rechecks;
 
 pub use album_covers::CoverRemapStats;
 pub use albums::AlbumsStore;

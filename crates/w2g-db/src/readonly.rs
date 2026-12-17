@@ -519,6 +519,17 @@ impl ReadOnlyDb {
         self.discovery.get_feed_watermark()
     }
 
+    /// Load the bounded set of due Live Watch rechecks without changing queue state.
+    pub fn due_watch_rechecks(
+        &self,
+        configured_uids: &HashSet<String>,
+        now: i64,
+        limit: usize,
+    ) -> Result<Vec<crate::watch_rechecks::WatchRecheck>, DbError> {
+        self.discovery
+            .due_watch_rechecks(configured_uids, now, limit)
+    }
+
     /// Return `true` when `(uid, post_id)` is known and not in `Failed` status.
     pub fn is_post_known(&self, uid: &str, post_id: &str) -> Result<bool, DbError> {
         self.discovery.is_post_known(uid, post_id)
@@ -545,14 +556,27 @@ impl ReadOnlyDb {
     pub fn pending_retry_uids(&self, max_attempts: i32) -> Result<HashSet<String>, DbError> {
         self.with_read(|conn| {
             // Restate the partial index predicate so SQLite can use the failure index.
-            let mut stmt = conn.prepare(
-                "SELECT DISTINCT uid FROM photos INDEXED BY idx_photos_failures \
-                 WHERE status = 'pending' AND attempts BETWEEN 1 AND ?1 \
-                 AND ((status = 'pending' AND attempts > 0) OR status = 'failed')",
-            )?;
+            let route_eligible = crate::watch_rechecks::watch_route_eligible_sql();
+            let sql = format!(
+                "SELECT DISTINCT p.uid FROM photos p INDEXED BY idx_photos_failures
+                WHERE p.status = 'pending' AND p.attempts BETWEEN 1 AND ?1
+                AND ((p.status = 'pending' AND p.attempts > 0) OR p.status = 'failed')
+                AND {route_eligible}"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
             let rows = stmt.query_map([max_attempts], |row| row.get(0))?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
+    }
+
+    /// Accounts with untouched late-photo Watch rows, including those from a previous process.
+    pub fn pending_watch_add_only_uids(&self) -> Result<HashSet<String>, DbError> {
+        self.with_read(crate::watch_rechecks::pending_add_only_uids)
+    }
+
+    /// Count pending late photos blocked because their original configured binding changed.
+    pub fn count_blocked_watch_photos(&self) -> Result<i64, DbError> {
+        self.with_read(crate::watch_rechecks::count_blocked_pending)
     }
 
     /// Count queued `pending` photos for `uids`, optionally capped at `attempts <= max_attempts`

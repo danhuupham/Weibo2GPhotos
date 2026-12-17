@@ -26,7 +26,7 @@ use crate::post_batch::PostBatchWorker;
 
 pub(crate) use super::attach::{
     DbAlbumStore, can_preattach_album, log_album_attach_pending, log_attach_pending,
-    maybe_auto_split_album, upload_item_years,
+    maybe_auto_split_album,
 };
 use super::lifecycle::{
     AlbumGroup, LibraryCommitOutcome, attach_album, merge_upload_result, resolve_pending_recovery,
@@ -136,7 +136,11 @@ pub(crate) fn upload_item(r: &CandidateResult) -> Option<UploadItem> {
         data: Arc::clone(r.data.as_ref()?),
         timestamp: r.cand.created_at.as_ref().map(chrono::DateTime::timestamp),
         hash_value: r.sha1.clone(),
-        caption: r.cand.caption.clone(),
+        caption: if r.cand.watch_add_only {
+            None
+        } else {
+            r.cand.caption.clone()
+        },
     })
 }
 
@@ -339,6 +343,33 @@ struct InternalCommitOutput {
     uid_counts: UidUploadFailCounts,
 }
 
+fn maybe_split_for_ordinary_uploads(
+    committer: &BatchCommitter<'_>,
+    album_name: &str,
+    candidates: &[CandidateResult],
+    upload_items: &[UploadItem],
+) -> Result<(), SyncError> {
+    let ordinary: HashSet<&str> = candidates
+        .iter()
+        .filter(|result| !result.cand.watch_add_only && result.status == ScreenOutcome::Matched)
+        .filter_map(|result| result.filename.as_deref())
+        .collect();
+    let mut items = upload_items
+        .iter()
+        .filter(|item| ordinary.contains(item.filename.as_str()))
+        .peekable();
+    if items.peek().is_none() {
+        return Ok(());
+    }
+    let years: Vec<_> = items
+        .filter_map(|item| {
+            item.timestamp
+                .and_then(w2g_core::datetime::display_year_from_unix_secs)
+        })
+        .collect();
+    maybe_auto_split_album(committer, album_name, &years)
+}
+
 /// Attach items a grouped library upload already committed. Confirmed keys
 /// were checkpointed before preattach/attach by the shared lifecycle, so no
 /// duplicate checkpoint is needed here.
@@ -348,29 +379,25 @@ fn attach_preuploaded_batch(
     upload_items: &[UploadItem],
     library_res: &UploadResult,
 ) -> Result<UploadResult, SyncError> {
-    maybe_auto_split_album(
-        committer,
-        input.album_name,
-        &upload_item_years(upload_items),
-    )
-    .and_then(|()| {
-        attach_album(
-            committer,
-            input.album_name,
-            input.batch_num,
-            upload_items,
-            library_res,
-        )
-        .map_err(|err| input.attach_error(committer, upload_items, library_res, err))
-    })
-    .inspect_err(|err| {
-        log_album_attach_pending(
-            input.results,
-            library_res,
-            input.album_name,
-            &err.to_string(),
-        );
-    })
+    maybe_split_for_ordinary_uploads(committer, input.album_name, input.results, upload_items)
+        .and_then(|()| {
+            attach_album(
+                committer,
+                input.album_name,
+                input.batch_num,
+                upload_items,
+                library_res,
+            )
+            .map_err(|err| input.attach_error(committer, upload_items, library_res, err))
+        })
+        .inspect_err(|err| {
+            log_album_attach_pending(
+                input.results,
+                library_res,
+                input.album_name,
+                &err.to_string(),
+            );
+        })
 }
 
 fn candidate_dedup_key(r: &CandidateResult) -> Option<(String, Option<Vec<u8>>)> {
@@ -586,10 +613,11 @@ fn upload_or_attach_batch_items(
         }
         BatchUploadStage::FullUpload => {
             if split_before_upload {
-                maybe_auto_split_album(
+                maybe_split_for_ordinary_uploads(
                     committer,
                     input.album_name,
-                    &upload_item_years(upload_items),
+                    matched,
+                    upload_items,
                 )?;
             }
             full_upload_batch(
@@ -814,7 +842,9 @@ fn finish_commit_batch(
     let committed_uploaded =
         finalize_batch_metadata_and_logs(committer, input, matched, &grouped, &batches_by_uid);
 
-    if !uploaded_pids.is_empty() {
+    if matched.iter().any(|result| {
+        !result.cand.watch_add_only && uploaded_pids.contains(result.cand.pid.as_str())
+    }) {
         maybe_auto_split_album(committer, input.album_name, &[])?;
     }
 
@@ -963,11 +993,7 @@ pub(crate) fn prepare_single_album_batch(
     // enqueue is coalesced and repair runs async, so collector-time
     // placement does not change its contract. Finish tail keeps its call.
     if !upload_items.is_empty() {
-        maybe_auto_split_album(
-            committer,
-            internal.album_name,
-            &upload_item_years(&upload_items),
-        )?;
+        maybe_split_for_ordinary_uploads(committer, internal.album_name, &matched, &upload_items)?;
     }
     Ok(PreparedFullUpload {
         matched,

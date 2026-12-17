@@ -19,6 +19,7 @@ mod tests {
     use w2g_sync::discovery::candidates::{
         candidate_from_pending, collect_candidates, pending_from_candidates, post_record_from_post,
     };
+    use w2g_sync::discovery::watch::WatchBatch;
     use w2g_sync::discovery::{
         DiscoveryEnv, WALL_KNOWN_STREAK_LIMIT, discover_pages, discover_uid, open_discovery_state,
         retry_discovery_failures,
@@ -1321,6 +1322,511 @@ mod tests {
         })
     }
 
+    struct LateWatchFixture {
+        _dir: TempDir,
+        db_path: std::path::PathBuf,
+        uids: HashSet<String>,
+        albums: w2g_sync::discovery::watch::UidAlbumMap,
+        weibo: std::sync::Arc<WatchMockWeibo>,
+        now: i64,
+    }
+
+    impl LateWatchFixture {
+        fn seeded() -> Self {
+            use w2g_sync::discovery::watch::{
+                WatchPollRequest, build_uid_to_album_map, commit_watch_batch,
+                fetch_watch_posts_details, poll_watch_feed,
+            };
+
+            let dir = TempDir::new().unwrap();
+            let albums = vec![("Album A".to_owned(), vec!["u_cfg".to_owned()])];
+            let (settings, db) = temp_settings_and_db(dir.path(), albums);
+            db.albums
+                .upsert_album_preserving_metadata(None, "Album A", None, vec!["u_cfg".to_owned()])
+                .unwrap();
+            db.albums
+                .set_album_id("Album A", "fixture-bound-album")
+                .unwrap();
+            let weibo = build_watch_mock_weibo();
+            let uids = HashSet::from(["u_cfg".to_owned()]);
+            let poll = poll_watch_feed(
+                &WatchPollRequest {
+                    weibo: weibo.as_ref(),
+                    cfg: &w2g_sync::discovery::feed::FeedDiscoveryConfig::default(),
+                    configured_uids: &uids,
+                    watermark: None,
+                    stop_event: None,
+                    sleep_enabled: false,
+                    wall_page_delay: 0.0,
+                },
+                &mut None,
+                |uid, post_id| db.discovery.is_post_known(uid, post_id),
+            )
+            .unwrap()
+            .unwrap();
+            let details =
+                fetch_watch_posts_details(weibo.as_ref(), &poll.new_posts, None, false).unwrap();
+            let now = dt("2026-12-02T18:11:00+08:00").timestamp();
+            let albums = build_uid_to_album_map(&settings.albums);
+            let commit = commit_watch_batch(
+                &db,
+                WatchBatch {
+                    discovered: &details.posts,
+                    rechecked: &[],
+                    now,
+                },
+                &albums,
+                Some((110_001_234_567_890, 500_010, now - 60)),
+            )
+            .unwrap();
+            assert_eq!(commit.photos_inserted, 1);
+            Self {
+                _dir: dir,
+                db_path: db.db_path.clone(),
+                uids,
+                albums,
+                weibo,
+                now,
+            }
+        }
+
+        fn db(&self) -> w2g_db::SyncDatabase {
+            w2g_db::SyncDatabase::open(&self.db_path).unwrap()
+        }
+
+        fn due(&self, now: i64) -> Vec<w2g_db::watch_rechecks::WatchRecheck> {
+            w2g_db::ReadOnlyDb::open(&self.db_path)
+                .unwrap()
+                .due_watch_rechecks(&self.uids, now, 3)
+                .unwrap()
+        }
+
+        fn detail(&self, value: Result<Post, WeiboError>) {
+            self.weibo
+                .posts
+                .lock()
+                .unwrap()
+                .insert("500010".to_owned(), value);
+        }
+
+        fn apply(&self, now: i64) -> w2g_sync::discovery::watch::WatchCommitOutcome {
+            use w2g_sync::discovery::watch::{
+                WatchBatch, commit_watch_batch, fetch_watch_rechecks,
+            };
+
+            let updates =
+                fetch_watch_rechecks(self.weibo.as_ref(), self.due(now), None, false, |ticket| {
+                    Ok(self.db().discovery.claim_watch_recheck(ticket, now)?)
+                })
+                .unwrap();
+            commit_watch_batch(
+                &self.db(),
+                WatchBatch {
+                    discovered: &[],
+                    rechecked: &updates,
+                    now,
+                },
+                &self.albums,
+                None,
+            )
+            .unwrap()
+        }
+    }
+
+    #[test]
+    fn live_watch_recovers_only_new_photo_pids_on_add_or_replace_after_reopening() {
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::records::PhotoRecord;
+
+        for still_lists_a in [true, false] {
+            let fixture = LateWatchFixture::seeded();
+            let db = fixture.db();
+            let mut original = PhotoRecord::new("pic_watch_1", "500010", PhotoStatus::Uploaded);
+            original.media_key = Some("fixture-original-media".to_owned());
+            original.dedup_key = Some("fixture-original-key".to_owned());
+            let filtered = PhotoRecord::new("already_filtered", "500010", PhotoStatus::NoFace);
+            db.photos
+                .record_batch_sync(
+                    "u_cfg",
+                    1,
+                    &["500010"],
+                    &[original, filtered],
+                    Some("Album A"),
+                    &[],
+                )
+                .unwrap();
+            let saved_watermark = db.discovery.get_feed_watermark().unwrap();
+            let before = db
+                .query_photo_detail("u_cfg", "pic_watch_1")
+                .unwrap()
+                .unwrap();
+            drop(db);
+
+            let mut photos = vec![
+                "https://wx1.sinaimg.cn/large/pic_late_b.jpg".to_owned(),
+                "https://wx1.sinaimg.cn/large/already_filtered.jpg".to_owned(),
+            ];
+            if still_lists_a {
+                photos.push("https://wx1.sinaimg.cn/large/pic_watch_1.jpg".to_owned());
+            }
+            fixture.detail(Ok(Post {
+                id: "500010".to_owned(),
+                user_id: "u_cfg".to_owned(),
+                is_original: true,
+                text: "Edited post text must not replace the original".to_owned(),
+                pic_urls: photos,
+                ..Post::default()
+            }));
+            let due = fixture.now + 30 * 60;
+            assert_eq!(fixture.due(due - 1), Vec::new());
+            assert_eq!(fixture.apply(due).photos_inserted, 1);
+            assert_eq!(fixture.apply(due + 60).photos_inserted, 0);
+            let db = fixture.db();
+            let original = db
+                .query_photo_detail("u_cfg", "pic_watch_1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(original.item.status, "uploaded");
+            assert_eq!(original.media_key, before.media_key);
+            assert_eq!(original.post_content, before.post_content);
+            assert_eq!(
+                db.query_photo_detail("u_cfg", "already_filtered")
+                    .unwrap()
+                    .unwrap()
+                    .item
+                    .status,
+                PhotoStatus::NoFace.as_str(),
+            );
+            assert_eq!(db.discovery.get_feed_watermark().unwrap(), saved_watermark);
+            let album_num = db
+                .read_view()
+                .album_num_for_name("Album A")
+                .unwrap()
+                .unwrap();
+            let pending = db
+                .discovery
+                .collect_album_pending_chunk_filtered(
+                    album_num,
+                    10,
+                    &[],
+                    Some(&std::collections::HashMap::from([(
+                        "u_cfg".to_owned(),
+                        w2g_db::PendingAttempts::retries(3),
+                    )])),
+                    None,
+                )
+                .unwrap();
+            assert_eq!(pending[0].1.len(), 1);
+            assert_eq!(pending[0].1[0].pid, "pic_late_b");
+            assert!(pending[0].1[0].watch_add_only);
+            assert_eq!(original.item.pic_idx, 1);
+            assert_eq!(pending[0].1[0].pic_idx, 2);
+            assert_late_photo_still_subject_to_face_filter(&db, &pending[0].1[0]);
+            db.albums
+                .set_album_id("Album A", "fixture-wrong-route")
+                .unwrap();
+            assert_eq!(
+                db.read_view().pending_watch_add_only_uids().unwrap(),
+                HashSet::new()
+            );
+            assert_eq!(
+                db.discovery
+                    .collect_album_pending_chunk(album_num, 10, &[])
+                    .unwrap()
+                    .len(),
+                0,
+            );
+            db.albums
+                .set_album_id("Album A", "fixture-bound-album")
+                .unwrap();
+            assert_eq!(
+                db.read_view().pending_watch_add_only_uids().unwrap(),
+                fixture.uids
+            );
+            assert_late_alias_stays_out_of_metadata_backlog(&db, original);
+        }
+    }
+
+    fn assert_late_alias_stays_out_of_metadata_backlog(
+        db: &w2g_db::SyncDatabase,
+        original: w2g_db::PhotoDetail,
+    ) {
+        use w2g_db::records::PhotoRecord;
+        let mut uploaded = PhotoRecord::new("pic_late_b", "500010", PhotoStatus::Uploaded);
+        uploaded.media_key = original.media_key;
+        uploaded.dedup_key = original.dedup_key;
+        uploaded.photo_score = 100.0;
+        db.photos
+            .record_batch_sync("u_cfg", 2, &["500010"], &[uploaded], Some("Album A"), &[])
+            .unwrap();
+        assert_eq!(
+            db.metadata
+                .count_pending_captions("u_cfg", &["pic_late_b"])
+                .unwrap(),
+            0,
+        );
+        let captions = db.metadata.get_photos_needing_caption(0).unwrap();
+        assert_eq!(
+            captions.into_iter().map(|row| row.pid).collect::<Vec<_>>(),
+            ["pic_watch_1"]
+        );
+        let favorites = db
+            .metadata
+            .get_favorite_candidates(0.0, None, None)
+            .unwrap();
+        assert_eq!(
+            favorites.into_iter().map(|row| row.pid).collect::<Vec<_>>(),
+            ["pic_watch_1"]
+        );
+    }
+
+    fn assert_late_photo_still_subject_to_face_filter(
+        db: &w2g_db::SyncDatabase,
+        queued: &w2g_db::records::PendingPhoto,
+    ) {
+        let cand = candidate_from_pending(queued, Some("not replayed")).with_uid("u_cfg", 0);
+        assert!(cand.caption.is_none());
+        let media = MockMedia::default();
+        let preview = cand.preview_url.clone();
+        media
+            .previews
+            .lock()
+            .unwrap()
+            .insert(preview.clone(), make_test_jpeg(120, 120, 10, 20, 30));
+        let face = MockFaceAnalyzer::default();
+        face.verdict_by_width
+            .lock()
+            .unwrap()
+            .insert(120, FaceVerdict::NoFace);
+        let (ratio, gif) = default_screen_filters();
+        let context = screening_ctx(db, &media, &face, &ratio, &gif, None);
+        let result = process_candidate(cand, &context);
+        assert_eq!(result.result.status, ScreenOutcome::NoFace);
+        assert_eq!(*media.fetched_urls.lock().unwrap(), [preview]);
+    }
+
+    #[test]
+    fn live_watch_recheck_limits_retries_and_skips_unconfigured_or_unbound_route() {
+        use w2g_sync::discovery::watch::fetch_watch_rechecks;
+
+        let fixture = LateWatchFixture::seeded();
+        let due = fixture.now + 30 * 60;
+        assert_eq!(fixture.due(due + 3 * 60 * 60), Vec::new());
+        let db = fixture.db();
+        assert_eq!(
+            db.read_view()
+                .due_watch_rechecks(&HashSet::new(), due, 3)
+                .unwrap(),
+            Vec::new()
+        );
+        db.albums
+            .set_album_id("Album A", "fixture-new-binding")
+            .unwrap();
+        assert_eq!(fixture.due(due), Vec::new());
+        db.albums
+            .set_album_id("Album A", "fixture-bound-album")
+            .unwrap();
+
+        fixture.detail(Err(WeiboError::login_required("fixture login required")));
+        let tickets = fixture.due(due);
+        let err = fetch_watch_rechecks(
+            fixture.weibo.as_ref(),
+            tickets.clone(),
+            None,
+            false,
+            |ticket| Ok(db.discovery.claim_watch_recheck(ticket, due)?),
+        )
+        .unwrap_err();
+        assert!(err.is_login_required());
+        assert_eq!(
+            db.discovery.claim_watch_recheck(&tickets[0], due).unwrap(),
+            None
+        );
+        assert_eq!(fixture.due(due + 599).len(), 0);
+        assert_eq!(fixture.due(due + 600).len(), 1);
+        assert_eq!(db.discovery.count_pending_photos(Some("u_cfg")).unwrap(), 1);
+
+        for status in [418, 429] {
+            let fixture = LateWatchFixture::seeded();
+            let due = fixture.now + 30 * 60;
+            fixture.detail(Err(WeiboError::network_with(
+                "fixture rate control",
+                Some(1200.0),
+                Some(status),
+            )));
+            assert_eq!(fixture.apply(due).photos_inserted, 0);
+            assert_eq!(fixture.due(due + 1199).len(), 0);
+            assert_eq!(fixture.due(due + 1200).len(), 1);
+            assert_eq!(fixture.apply(due + 1200).photos_inserted, 0);
+            assert_eq!(fixture.due(due + 1800).len(), 0);
+        }
+    }
+
+    #[test]
+    fn live_watch_recheck_cannot_commit_after_its_album_is_removed() {
+        use w2g_sync::discovery::watch::{commit_watch_batch, fetch_watch_rechecks};
+
+        let fixture = LateWatchFixture::seeded();
+        let due = fixture.now + 30 * 60;
+        fixture.detail(Ok(Post {
+            id: "500010".to_owned(),
+            user_id: "u_cfg".to_owned(),
+            is_original: true,
+            pic_urls: vec!["https://wx1.sinaimg.cn/large/pic_late_b.jpg".to_owned()],
+            ..Post::default()
+        }));
+        let details = fetch_watch_rechecks(
+            fixture.weibo.as_ref(),
+            fixture.due(due),
+            None,
+            false,
+            |ticket| Ok(fixture.db().discovery.claim_watch_recheck(ticket, due)?),
+        )
+        .unwrap();
+        assert_eq!(details.len(), 1);
+        let db = fixture.db();
+        assert!(db.albums.remove_configured_album("Album A").unwrap());
+        let outcome = commit_watch_batch(
+            &db,
+            WatchBatch {
+                discovered: &[],
+                rechecked: &details,
+                now: due,
+            },
+            &fixture.albums,
+            None,
+        )
+        .unwrap();
+        assert_eq!(outcome.photos_inserted, 0);
+        assert!(!db.discovery.is_pid_known("u_cfg", "pic_late_b").unwrap());
+        assert_eq!(fixture.due(due), Vec::new());
+    }
+
+    #[test]
+    fn live_watch_recheck_claim_is_durable_and_removed_on_account_wipe() {
+        let fixture = LateWatchFixture::seeded();
+        let db = fixture.db();
+        let due = fixture.now + 30 * 60;
+        let initial = fixture.due(due);
+        let first_claim = db
+            .discovery
+            .claim_watch_recheck(&initial[0], due)
+            .unwrap()
+            .unwrap();
+        drop(db);
+
+        let db = fixture.db();
+        assert_eq!(
+            db.discovery.claim_watch_recheck(&initial[0], due).unwrap(),
+            None
+        );
+        // A crash after making the first request last tick cannot replay that generation.
+        let next = fixture.due(due + 600);
+        let second_claim = db
+            .discovery
+            .claim_watch_recheck(&next[0], due + 600)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fixture.due(due + 1200).len(), 0);
+        let late = w2g_db::records::PendingPhoto::new("late_then_wiped", "500010", None, 1, 1);
+        assert_eq!(
+            db.discovery
+                .commit_watch_recheck(&first_claim, std::slice::from_ref(&late), due + 600, None)
+                .unwrap(),
+            0,
+        );
+        assert_eq!(
+            db.discovery
+                .commit_watch_recheck(&second_claim, std::slice::from_ref(&late), due + 600, None)
+                .unwrap(),
+            1,
+        );
+        assert_eq!(
+            db.read_view().pending_watch_add_only_uids().unwrap(),
+            fixture.uids
+        );
+        assert!(db.discovery.wipe_account("u_cfg").unwrap().is_some());
+        db.albums
+            .upsert_album_preserving_metadata(None, "Album A", None, vec!["u_cfg".to_owned()])
+            .unwrap();
+        db.discovery
+            .add_pending("u_cfg", &["500010"], &[late], &[])
+            .unwrap();
+        assert_eq!(
+            db.read_view().pending_watch_add_only_uids().unwrap(),
+            HashSet::new()
+        );
+        assert_eq!(fixture.due(due + 1800).len(), 0);
+    }
+
+    #[test]
+    fn live_watch_recheck_waits_for_the_exact_bound_year_shard_after_restart() {
+        let fixture = LateWatchFixture::seeded();
+        let db = fixture.db();
+        db.albums
+            .upsert_album_shard("Album A", 2026, 2026, "fixture-target-shard", true)
+            .unwrap();
+        db.albums
+            .upsert_album_shard("Album A", 2025, 2025, "fixture-other-shard", true)
+            .unwrap();
+        let num = db
+            .read_view()
+            .album_num_for_name("Album A")
+            .unwrap()
+            .unwrap();
+        fixture.detail(Ok(Post {
+            id: "500010".to_owned(),
+            user_id: "u_cfg".to_owned(),
+            is_original: true,
+            created_at: Some(dt("2026-12-02T18:10:00+08:00")),
+            pic_urls: vec!["https://wx1.sinaimg.cn/large/pic_late_b.jpg".to_owned()],
+            ..Post::default()
+        }));
+        assert_eq!(fixture.apply(fixture.now + 30 * 60).photos_inserted, 1);
+        let eligible = |db: &w2g_db::SyncDatabase| {
+            db.discovery
+                .collect_album_pending_chunk(num, 10, &[])
+                .unwrap()
+        };
+        assert_eq!(
+            eligible(&db)[0]
+                .1
+                .iter()
+                .filter(|row| row.watch_add_only)
+                .count(),
+            1
+        );
+        db.albums
+            .upsert_album_shard("Album A", 2025, 2025, "fixture-other-rebound", true)
+            .unwrap();
+        assert_eq!(
+            eligible(&db)[0]
+                .1
+                .iter()
+                .filter(|row| row.watch_add_only)
+                .count(),
+            1
+        );
+        db.albums
+            .upsert_album_shard("Album A", 2026, 2026, "fixture-target-rebound", true)
+            .unwrap();
+        drop(db);
+        let db = fixture.db();
+        assert_eq!(
+            eligible(&db)[0]
+                .1
+                .iter()
+                .filter(|row| row.watch_add_only)
+                .count(),
+            0
+        );
+        assert_eq!(db.read_view().count_blocked_watch_photos().unwrap(), 1);
+        assert_eq!(
+            db.read_view().pending_watch_add_only_uids().unwrap(),
+            HashSet::new()
+        );
+    }
+
     fn run_watch_drain_check(
         settings: &w2g_core::config::Settings,
         db: &std::sync::Arc<w2g_db::SyncDatabase>,
@@ -1589,9 +2095,14 @@ mod tests {
                     record: hydrated_clone.record.clone(),
                     photos: Vec::new(),
                 };
-                assert!(bridge.try_inject(&[unowned]).unwrap().is_none());
+                assert!(
+                    bridge
+                        .try_inject(WatchBatch::new(&[unowned]))
+                        .unwrap()
+                        .is_none()
+                );
                 let res = bridge
-                    .try_inject(std::slice::from_ref(&hydrated_clone))
+                    .try_inject(WatchBatch::new(std::slice::from_ref(&hydrated_clone)))
                     .unwrap()
                     .expect("injected while open");
                 assert_eq!(res.photos_inserted, 1);
@@ -1637,7 +2148,12 @@ mod tests {
 
         // Once the run finished, the bridge is closed and rejects further injections.
         let bridge = captured_bridge.lock().unwrap().clone().expect("bridge");
-        assert!(bridge.try_inject(&[hydrated]).unwrap().is_none());
+        assert!(
+            bridge
+                .try_inject(WatchBatch::new(&[hydrated]))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1683,7 +2199,9 @@ mod tests {
         let on_bridge_ready: Arc<dyn Fn(ActiveSyncBridge) + Send + Sync> =
             Arc::new(move |bridge: ActiveSyncBridge| {
                 shutdown_cb.request_stop("test stop");
-                let res = bridge.try_inject(std::slice::from_ref(&hydrated)).unwrap();
+                let res = bridge
+                    .try_inject(WatchBatch::new(std::slice::from_ref(&hydrated)))
+                    .unwrap();
                 assert!(res.is_none());
                 assert!(
                     !db_cb

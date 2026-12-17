@@ -321,11 +321,12 @@ impl JobRunner {
     }
 
     pub(crate) fn start_auto_trash(self: &Arc<Self>) -> Result<ActionRespDto, BackendError> {
-        self.start_scheduled_cleanup(Self::run_auto_trash_job)
+        self.start_guarded_gphotos_job(JobKind::SearchAndTrash, Self::run_auto_trash_job)
     }
 
-    pub(super) fn start_scheduled_cleanup(
+    pub(super) fn start_guarded_gphotos_job(
         self: &Arc<Self>,
+        kind: JobKind,
         work: impl FnOnce(
             &Self,
             &Arc<GracefulShutdown>,
@@ -334,8 +335,8 @@ impl JobRunner {
         + Send
         + 'static,
     ) -> Result<ActionRespDto, BackendError> {
-        // Match the CLI's lock order and keep Sync/Watch from changing ownership
-        // between selecting cleanup targets and sending them to Trash.
+        // Match the CLI's DB-then-maintenance order. Sync/Watch hold the same DB lock
+        // from preparing the destination through attach, so repair cannot re-route an item.
         let db_run = self.config.acquire_run_lock()?;
         let mut lock = ProcessLock::for_resource(
             resolve_gphotos_maint_lock_path(&self.app_home),
@@ -345,8 +346,7 @@ impl JobRunner {
             .map_err(|e| BackendError::conflict(e.to_string()))?;
         self.spawn_maint_lane_job(
             MaintLane::GphotosSearch,
-            // The scheduler uses this kind to avoid requeueing its own cleanup clock.
-            JobKind::SearchAndTrash,
+            kind,
             false,
             Some(lock),
             move |runner, shutdown, progress| {
@@ -417,19 +417,7 @@ impl JobRunner {
     }
 
     pub(crate) fn start_repair_job(self: &Arc<Self>) -> Result<ActionRespDto, BackendError> {
-        let mut lock = ProcessLock::for_resource(
-            resolve_gphotos_maint_lock_path(&self.app_home),
-            GPHOTOS_MAINT_RESOURCE,
-        );
-        lock.acquire()
-            .map_err(|e| BackendError::conflict(e.to_string()))?;
-        self.spawn_maint_lane_job(
-            MaintLane::GphotosSearch,
-            JobKind::AlbumRepair,
-            false,
-            Some(lock),
-            Self::run_repair_job,
-        )
+        self.start_guarded_gphotos_job(JobKind::AlbumRepair, Self::run_repair_job)
     }
 
     fn run_repair_job(

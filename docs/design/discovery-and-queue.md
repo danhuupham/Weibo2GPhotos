@@ -93,8 +93,30 @@ while `full_sync_completed` remains false. Full completion requires all of the f
 - Otherwise `JobRunner::start_watch_sync` takes the [run lock](./storage-and-run-safety.md#run-safety) and reloads the UID-to-album mapping before committing. A rename between polling and dispatch routes the post to the current album. Both paths share one membership list per album across its UID lookups.
 - A successful poll checks the failure index for configured accounts with retryable `pending` photos, even when the feed is quiet or Studio has restarted. A targeted run can process new posts and retries together. It skips wall discovery and startup metadata and reuses the cached `FaceAnalyzer`.
 - Each photo gets at most one queue attempt per watch run. The inclusive limit on prior failures is [`WATCH_MAX_PENDING_ATTEMPTS`](../../crates/weibo2gphotos/src/desktop/jobs.rs). Photos above it stay pending for a regular sync. Terminal `failed` photos stay out of the queue.
-- Studio tracks each `(uid, post_id)` that added pending photos, including posts injected into a running sync. Only those posts can supply untouched photos to a watch run. [`JobRunner`](../../crates/weibo2gphotos/src/desktop/jobs_sync.rs) drops a post from memory once it has no unattempted photos and rechecks the queue and configured accounts under the run lock before starting a worker.
+- Studio tracks ordinary newly queued `(uid, post_id)` pairs in memory, including posts injected into a running sync. Untouched photos enter a watch run only from those posts or from the durable late-photo queue below. [`JobRunner`](../../crates/weibo2gphotos/src/desktop/jobs_sync.rs) drops a post from memory once it has no unattempted photos and rechecks the queue and configured accounts under the run lock before starting a worker.
 - A clean empty poll saves its session watermark before checking for retries, so a worker startup error cannot lose the feed baseline. `seeded_only` polls keep watermarks in memory only. DB watermarks advance only after `reached_watermark` over a same-group baseline without transient detail errors.
+
+#### Late photos on a newly watched post
+
+When Live Watch first queues photos from an original post published within the
+last two hours, it remembers that post for a one-time detail check. On a regular
+poll at least 30 minutes later, it may check up to three due posts. The default
+hourly cadence means this normally happens at the next poll, not exactly 30
+minutes later. The same author must still belong to the same valid, bound
+album. Each late photo keeps the exact saved primary or year-shard destination
+it was queued for. If that binding changes, the photo waits rather than
+moving to a different collection. A transient failure gets at most one more
+attempt, respecting the server's retry delay; unchecked tickets expire after
+three hours.
+
+This does not rescan history or change feed order, limits, or watermarks.
+`watch check` remains a read-only feed preview. A late PID is queued only if the
+account has never tracked it; existing photos and earlier screening decisions
+are kept. The new PID still goes through normal screening. It cannot replace
+or queue Trash for a duplicate, and it does not write captions or favorites
+even if Google Photos reuses an existing item. Late-only batches do not
+reorder an existing collection or start a shard repair. Pending late work
+keeps these safeguards across restarts and ordinary syncs.
 
 **Tuning.**
 

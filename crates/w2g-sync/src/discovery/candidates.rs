@@ -116,6 +116,7 @@ pub fn pending_from_candidates(candidates: &[Candidate]) -> Vec<PendingPhoto> {
             live_video_url: cand.live_video_url.clone(),
             taken_ts: cand.post_ts,
             attempts: cand.attempts,
+            watch_add_only: cand.watch_add_only,
         })
         .collect()
 }
@@ -125,14 +126,20 @@ pub fn pending_from_candidates(candidates: &[Candidate]) -> Vec<PendingPhoto> {
 pub fn candidate_from_pending(row: &PendingPhoto, caption: Option<&str>) -> Candidate {
     let large_url = sina_url(&row.pid, &row.ext, "large");
     let preview_url = sina_url(&row.pid, &row.ext, "mw1024");
-    Candidate::new(row.post_id.clone(), row.pid.clone(), large_url)
+    let mut candidate = Candidate::new(row.post_id.clone(), row.pid.clone(), large_url)
         .with_preview_url(preview_url)
         .with_position(row.pic_idx, row.total_pics)
         .with_created_at(row.taken_at.as_deref().and_then(parse_offset_datetime))
         .with_post_ts(row.taken_ts)
         .with_live_video_url(row.live_video_url.clone())
         .with_attempts(row.attempts)
-        .with_caption(caption.map(ToOwned::to_owned))
+        .with_caption(
+            caption
+                .filter(|_| !row.watch_add_only)
+                .map(ToOwned::to_owned),
+        );
+    candidate.watch_add_only = row.watch_add_only;
+    candidate
 }
 
 /// Build `PendingPhoto` records directly from parsed posts when discovering pages.

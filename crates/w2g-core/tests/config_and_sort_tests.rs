@@ -747,6 +747,19 @@ fn test_feed_discovery_config_defaults_validation_and_scoped_flag() {
 }
 
 #[test]
+fn live_watch_default_is_hourly_and_explicit_intervals_win() {
+    use w2g_core::config::parse_config_doc_str;
+
+    let omitted = parse_config_doc_str("[desktop]\nlive_watch_enabled = true\n").unwrap();
+    assert_eq!(omitted.desktop.live_watch_interval_minutes, 60);
+    for interval in [10, 60, 35] {
+        let config = format!("[desktop]\nlive_watch_interval_minutes = {interval}\n");
+        let explicit = parse_config_doc_str(&config).unwrap();
+        assert_eq!(explicit.desktop.live_watch_interval_minutes, interval);
+    }
+}
+
+#[test]
 fn test_desktop_live_watch_config_roundtrip_and_bounds() {
     use w2g_core::config::{load_config_doc, parse_config_doc_str, save_config_doc};
     use w2g_core::config_profiles::{

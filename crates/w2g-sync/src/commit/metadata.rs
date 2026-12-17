@@ -277,6 +277,9 @@ pub fn metadata_entries(
 ) -> Vec<MetadataEntry> {
     let mut photos = Vec::new();
     for result in matched_results {
+        if result.cand.watch_add_only {
+            continue;
+        }
         let Some(ref fname) = result.filename else {
             continue;
         };

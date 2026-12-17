@@ -27,8 +27,8 @@ use w2g_db::{FeedWatermark, ReadOnlyDb};
 use w2g_sync::SyncError;
 use w2g_sync::discovery::feed::FeedDiscoveryConfig;
 use w2g_sync::discovery::watch::{
-    HydratedWatchPost, WatchPollOutcome, WatchPollRequest, fetch_watch_posts_details,
-    poll_watch_feed,
+    WATCH_RECHECKS_PER_TICK, WatchBatch, WatchPollOutcome, WatchPollRequest, WatchRecheckUpdate,
+    fetch_watch_posts_details, fetch_watch_rechecks, poll_watch_feed,
 };
 use w2g_weibo::client::WeiboClient;
 
@@ -260,6 +260,7 @@ struct WatchPollCtx<'a> {
     db_watermark: Option<FeedWatermark>,
     now_stamp: String,
     interval_minutes: u32,
+    allow_rechecks: bool,
 }
 
 /// Terminal state for one watch dispatch result.
@@ -274,7 +275,7 @@ struct WatchDispatchOutcome {
 /// Hydrated watch posts plus watermark and cycle metadata for dispatch.
 struct WatchDispatchInput<'a> {
     deps: &'a WatcherDeps<'a>,
-    posts: &'a [HydratedWatchPost],
+    batch: WatchBatch<'a>,
     session_wm: Option<FeedWatermark>,
     db_wm: Option<(i64, i64, i64)>,
     now_stamp: String,
@@ -448,6 +449,27 @@ impl LiveWatchLoop {
         (stopped, forced)
     }
 
+    fn report_watch_paused(
+        &self,
+        notify_ui: &Arc<dyn Fn() + Send + Sync>,
+        enabled: bool,
+        interval: u32,
+    ) {
+        self.update_status(notify_ui, |st| {
+            st.enabled = enabled;
+            st.interval_minutes = interval;
+            st.next_check_at = None;
+            if enabled {
+                st.state = LiveWatchState::Backoff;
+                st.last_error =
+                    Some("Live Feed Watch is paused: fix the invalid config.toml.".to_owned());
+            } else {
+                st.state = LiveWatchState::Disabled;
+                st.last_error = None;
+            }
+        });
+    }
+
     fn run_loop(
         &self,
         config: &ConfigService,
@@ -464,6 +486,8 @@ impl LiveWatchLoop {
             notify_ui,
         };
         let mut session = WatcherSession::default();
+        let mut manual_wake = false;
+        let mut short_retry = false;
 
         loop {
             if self.stop_event.is_set() {
@@ -483,20 +507,7 @@ impl LiveWatchLoop {
                 session.next_due = None;
                 session.auth_expired = false;
                 session.consecutive_errors = 0;
-                self.update_status(notify_ui, |st| {
-                    st.enabled = enabled;
-                    st.interval_minutes = interval;
-                    st.next_check_at = None;
-                    if enabled {
-                        st.state = LiveWatchState::Backoff;
-                        st.last_error = Some(
-                            "Live Feed Watch is paused: fix the invalid config.toml.".to_owned(),
-                        );
-                    } else {
-                        st.state = LiveWatchState::Disabled;
-                        st.last_error = None;
-                    }
-                });
+                self.report_watch_paused(notify_ui, enabled, interval);
                 let (stopped, _) = self.wait_slice(DISABLED_IDLE_SLICE, seen_wake_seq);
                 if stopped {
                     break;
@@ -544,6 +555,7 @@ impl LiveWatchLoop {
                     break;
                 }
                 if slice_forced {
+                    manual_wake = true;
                     session.auth_expired = false;
                     session.reset_client();
                     session.next_due = Some(Instant::now());
@@ -561,13 +573,16 @@ impl LiveWatchLoop {
             }
 
             let feed_cfg = FeedDiscoveryConfig::from_discovery_config(&doc.discovery);
+            let was_manual = std::mem::take(&mut manual_wake) || forced;
             let next_delay = self.execute_watch_cycle(
                 &deps,
                 &mut session,
                 &feed_cfg,
                 doc.discovery.wall_page_delay,
                 interval,
+                !was_manual && !short_retry,
             );
+            short_retry = next_delay == DEFERRED_RETRY_DELAY;
             session.next_due = Some(Instant::now() + next_delay);
             self.update_status(notify_ui, |st| {
                 st.enabled = true;
@@ -678,6 +693,7 @@ impl LiveWatchLoop {
         feed_cfg: &FeedDiscoveryConfig,
         wall_page_delay: f64,
         interval_minutes: u32,
+        allow_rechecks: bool,
     ) -> Duration {
         if let Err(delay) = self.prepare_watch_client(deps, session, interval_minutes) {
             return delay;
@@ -782,6 +798,7 @@ impl LiveWatchLoop {
                 db_watermark,
                 now_stamp,
                 interval_minutes,
+                allow_rechecks,
             },
         )
     }
@@ -833,10 +850,6 @@ impl LiveWatchLoop {
             );
         }
 
-        if outcome.new_posts.is_empty() {
-            return self.handle_empty_poll(session, outcome, ctx);
-        }
-
         let fetch_res = {
             let Some(client) = session.client.as_ref() else {
                 return DEFERRED_RETRY_DELAY;
@@ -860,32 +873,92 @@ impl LiveWatchLoop {
             }
         };
 
-        if fetch.posts.is_empty() {
-            if fetch.had_transient_failure {
-                return self.record_backoff(
-                    deps,
-                    session,
-                    interval_minutes,
-                    Some(ctx.now_stamp),
-                    "Transient error fetching post details".to_owned(),
-                );
+        if fetch.posts.is_empty() && fetch.had_transient_failure {
+            return self.record_backoff(
+                deps,
+                session,
+                interval_minutes,
+                Some(ctx.now_stamp),
+                "Transient error fetching post details".to_owned(),
+            );
+        }
+        let rechecked = match self.fetch_due_rechecks(session, &ctx) {
+            Ok(updates) => updates,
+            Err(SyncError::LoginRequired(msg)) => {
+                return self.handle_auth_expired(deps, session, msg);
             }
+            Err(SyncError::Interrupted(_)) => return Duration::from_secs(1),
+            Err(err) => {
+                log_warn(
+                    "desktop.watcher",
+                    Some("watch_late_recheck_deferred"),
+                    &[],
+                    &format!("Optional Watch recheck could not run: {err}"),
+                );
+                Vec::new()
+            }
+        };
+        let batch = WatchBatch {
+            discovered: &fetch.posts,
+            rechecked: &rechecked,
+            now: chrono::Utc::now().timestamp(),
+        };
+        if batch.is_empty() {
             return self.handle_empty_poll(session, outcome, ctx);
         }
 
         let (session_wm, db_wm) =
             select_watch_watermarks(outcome, db_watermark, fetch.had_transient_failure);
+        // As on an ordinary empty-feed poll, a recheck alone cannot advance the DB watermark.
+        let db_wm = if batch.discovered.is_empty() {
+            None
+        } else {
+            db_wm
+        };
         self.dispatch_hydrated_posts(
             session,
             WatchDispatchInput {
                 deps,
-                posts: &fetch.posts,
+                batch,
                 session_wm,
                 db_wm,
                 now_stamp: ctx.now_stamp,
                 interval_minutes,
             },
         )
+    }
+
+    fn fetch_due_rechecks(
+        &self,
+        session: &WatcherSession,
+        ctx: &WatchPollCtx<'_>,
+    ) -> Result<Vec<WatchRecheckUpdate>, SyncError> {
+        if !ctx.allow_rechecks || ctx.deps.jobs.scheduler_slots().sync.is_busy() {
+            return Ok(Vec::new());
+        }
+        let Some(client) = session.client.as_ref() else {
+            return Ok(Vec::new());
+        };
+        // Drop the read handle before any Weibo request or pacing sleep.
+        let tickets = {
+            let db = ReadOnlyDb::open(ctx.deps.db_path)?;
+            if db.count_blocked_watch_photos()? > 0 {
+                log_warn(
+                    "desktop.watcher",
+                    Some("watch_late_photo_binding_changed"),
+                    &[],
+                    "Late photos are waiting because their original configured album binding changed.",
+                );
+            }
+            db.due_watch_rechecks(
+                ctx.configured_uids,
+                chrono::Utc::now().timestamp(),
+                WATCH_RECHECKS_PER_TICK,
+            )?
+        };
+        fetch_watch_rechecks(client, tickets, Some(&self.stop_event), true, |ticket| {
+            ctx.deps.jobs.claim_watch_recheck(ticket)
+        })
     }
 
     fn handle_empty_poll(
@@ -957,7 +1030,7 @@ impl LiveWatchLoop {
         if pending.is_empty() {
             return Ok(LiveWatchState::Watching);
         }
-        match jobs.start_watch_sync(&[], None)? {
+        match jobs.start_watch_sync(WatchBatch::new(&[]), None)? {
             WatchSyncStart::NoNewPhotos(_) => Ok(LiveWatchState::Watching),
             WatchSyncStart::Started(_) => {
                 log_info(
@@ -1044,13 +1117,20 @@ impl LiveWatchLoop {
     ) -> Duration {
         let WatchDispatchInput {
             deps,
-            posts,
+            batch,
             session_wm,
             db_wm,
             now_stamp,
             interval_minutes,
         } = input;
-        if let Ok(Some(commit)) = deps.jobs.try_inject_watch_posts(posts) {
+        let ordinary = WatchBatch {
+            rechecked: &[],
+            ..batch
+        };
+        if !ordinary.is_empty()
+            && (batch.rechecked.is_empty() || deps.jobs.scheduler_slots().sync.is_busy())
+            && let Ok(Some(commit)) = deps.jobs.try_inject_watch_posts(ordinary)
+        {
             let committed = commit.posts_committed as u64;
             log_info(
                 "desktop.watcher",
@@ -1081,11 +1161,11 @@ impl LiveWatchLoop {
             log_debug(
                 "desktop.watcher",
                 Some("watch_deferred"),
-                &[("posts", LogFieldValue::Int(posts.len() as i64))],
+                &[("posts", LogFieldValue::Int(batch.discovered.len() as i64))],
                 "Sync lane busy without injection bridge; deferring watch posts.",
             );
         } else {
-            match deps.jobs.start_watch_sync(posts, db_wm) {
+            match deps.jobs.start_watch_sync(batch, db_wm) {
                 Ok(WatchSyncStart::Started(commit)) => {
                     let committed = commit.posts_committed as u64;
                     log_info(
@@ -1303,6 +1383,7 @@ mod tests {
             db_watermark: None,
             now_stamp: format_local_now(),
             interval_minutes: DEFAULT_WATCH_INTERVAL_MINUTES,
+            allow_rechecks: true,
         };
         let poll = || LiveWatchLoop::drain_watch_retries(&ctx);
         assert_eq!(poll().unwrap(), LiveWatchState::Watching);
@@ -1534,7 +1615,7 @@ mod tests {
         let feed_cfg = FeedDiscoveryConfig::default();
 
         // 1) Without a personal cookie, watcher enters NeedsCookie and clears cached client.
-        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10, true);
         assert_eq!(watcher.snapshot().state, LiveWatchState::NeedsCookie);
         assert!(session.client.is_none());
 
@@ -1542,7 +1623,7 @@ mod tests {
         creds
             .set(CredentialKey::WeiboCookie, "SUB=_2A25external")
             .unwrap();
-        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10, true);
         assert_eq!(watcher.snapshot().state, LiveWatchState::WaitingForLibrary);
         assert!(
             session
@@ -1555,7 +1636,7 @@ mod tests {
         creds
             .set(CredentialKey::WeiboCookie, "SUB=replacement")
             .unwrap();
-        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10, true);
         assert_eq!(
             session
                 .client
@@ -1572,7 +1653,7 @@ mod tests {
         login.set_rejected(true);
         session.credential.value = Some("SUB=before_rotation".to_owned());
         watcher.handle_auth_expired(&deps, &mut session, "expired".to_owned());
-        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10, true);
         assert_eq!(watcher.snapshot().state, LiveWatchState::AuthExpired);
         assert_eq!(watcher.snapshot().state.display_label(), "Login Required");
         assert_eq!(
@@ -1581,7 +1662,7 @@ mod tests {
         );
         assert!(session.client.is_none());
         login.set_rejected(false);
-        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10, true);
         assert_eq!(watcher.snapshot().state, LiveWatchState::WaitingForLibrary);
         assert_eq!(
             auth.check_cached().weibo_status,
@@ -1593,7 +1674,7 @@ mod tests {
                 r#"[{"name":"SUB","value":"old","domain":"weibo.com","expires":1}]"#,
             )
             .unwrap();
-        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10, true);
         assert_eq!(watcher.snapshot().state, LiveWatchState::AuthExpired);
         assert_eq!(auth.check_cached().weibo_status, ConnectionStatus::Expired);
         assert!(
@@ -1604,7 +1685,7 @@ mod tests {
                 .contains("copy a fresh cookie")
         );
         creds.set(CredentialKey::WeiboCookie, "SUB=fresh").unwrap();
-        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10);
+        watcher.execute_watch_cycle(&deps, &mut session, &feed_cfg, 0.0, 10, true);
         assert_eq!(
             auth.check_cached().weibo_status,
             ConnectionStatus::Configured

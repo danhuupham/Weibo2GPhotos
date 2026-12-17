@@ -231,6 +231,9 @@ pub fn resolve_displaced_photos(
     if competitors.candidates_to_beat.is_empty() {
         return reserve_uncontested(probe, ctx);
     }
+    if probe.cand.watch_add_only {
+        return DisplacementDecision::rejected();
+    }
 
     let mut all_copies: Vec<&PhotoQuality> =
         Vec::with_capacity(1 + competitors.candidates_to_beat.len());
@@ -536,13 +539,17 @@ fn dedup_active_batch_matches(
         if group.len() <= 1 {
             continue;
         }
-        let qualities: Vec<&PhotoQuality> = group
-            .iter()
-            .filter_map(|&idx| processed[idx].quality.as_ref())
-            .collect();
-        if qualities.len() != group.len() {
+        if !group.iter().all(|&idx| processed[idx].quality.is_some()) {
             continue;
         }
+        let ordinary_exists = group
+            .iter()
+            .any(|&idx| !processed[idx].result.cand.watch_add_only);
+        let qualities: Vec<&PhotoQuality> = group
+            .iter()
+            .filter(|&&idx| !ordinary_exists || !processed[idx].result.cand.watch_add_only)
+            .filter_map(|&idx| processed[idx].quality.as_ref())
+            .collect();
         let Some(winner) = select_best_copy(&qualities) else {
             continue;
         };

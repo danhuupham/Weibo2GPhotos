@@ -294,7 +294,7 @@ disabled. A lookup failure leaves the hash available for another attempt.
 - When `[desktop].close_to_tray` is true, closing the window cancels close and hides to the system tray.
 - Selecting **Quit Weibo2GPhotos** shuts down `DesktopRuntime` (escalating to force-stop, joining workers, then detaching stuck handles), stops IPC, drops the tray icon, releases `.weibo2gphotos.app.lock`, and closes the viewport.
 - `DesktopRuntime` runs a dedicated sync lane (`active_job`) plus independent per-operation maintenance lanes, each with its own `GracefulShutdown`.
-- Long-held OS `ProcessLock` guards stay scoped to `.weibo2gphotos.lock` (foreground `sync`, `vacuum`, `rebuild-indexes`, live `album split`, live `reset_account --mode wipe`, and the paired CLI maintenance passes) and `.gphotos_maint.lock` (the paired passes plus live Google Photos maintenance lanes); see the lock table in [Run safety](storage-and-run-safety.md#run-safety). Studio maintenance lanes such as shard repair can hold only `.gphotos_maint.lock`. Live search actions in Studio and the CLI take both locks, always taking the run lock first. The CLI exits `2` while another run holds that lock.
+- Long-held OS `ProcessLock` guards stay scoped to `.weibo2gphotos.lock` (foreground `sync`, `vacuum`, `rebuild-indexes`, live `album split`, live `reset_account --mode wipe`, and the paired CLI maintenance passes) and `.gphotos_maint.lock` (the paired passes plus live Google Photos maintenance lanes); see the lock table in [Run safety](storage-and-run-safety.md#run-safety). Some Studio maintenance lanes hold only `.gphotos_maint.lock`. Studio shard repair and live search actions take both locks, always taking the run lock first. This prevents a shard binding from changing while Sync or Watch is attaching photos. The CLI exits `2` while another run holds that lock.
 
 ### CLI IPC control
 
@@ -344,7 +344,7 @@ Keys and validators in [`config_profiles.rs`](../../crates/w2g-core/src/config_p
 - **Enabled gates.** `[desktop].auto_sync_enabled`, `[desktop].auto_trash_enabled`, and `[desktop].live_watch_enabled`, each defaulting to `false`.
 - **Clock time.** `[desktop].auto_sync_times` and `[desktop].auto_trash_times`, validated by `config_profiles::validate_hhmm`.
 - **Interval.** `[desktop].auto_sync_interval_hours` and `[desktop].auto_trash_interval_hours`, validated by `config_profiles::validate_interval_hours` against `0..=MAX_INTERVAL_HOURS`.
-- **Live watch interval.** `[desktop].live_watch_interval_minutes`, validated by `config_profiles::validate_watch_interval_minutes` against `2..=1440` minutes (default `10`).
+- **Live watch interval.** `[desktop].live_watch_interval_minutes`, validated by `config_profiles::validate_watch_interval_minutes` against `2..=1440` minutes. The default is `60` when the key is omitted; existing explicit values are unchanged.
 
 ### Scheduled jobs
 

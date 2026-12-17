@@ -756,7 +756,7 @@ mod tests {
     use w2g_core::config_profiles::AlbumEntry;
     use w2g_core::models::PostStatus;
     use w2g_db::SyncDatabase;
-    use w2g_sync::discovery::watch::HydratedWatchPost;
+    use w2g_sync::discovery::watch::{HydratedWatchPost, WatchBatch};
     use w2g_sync::discovery::{pending_from_post, post_record_from_post};
     use w2g_weibo::models::Post;
 
@@ -791,7 +791,7 @@ mod tests {
         let mut scoped = settings.clone();
         let post = sample_watch_post("u_a", "500100", "pid_new_1");
         let (db, commit, attempts) = runner
-            .prepare_watch_sync_commit(&mut scoped, &[post], None)
+            .prepare_watch_sync_commit(&mut scoped, WatchBatch::new(&[post]), None)
             .unwrap();
         assert_eq!(commit.photos_inserted, 1);
         assert_eq!(
@@ -811,7 +811,7 @@ mod tests {
 
         // A failed worker start leaves the fresh photo available on an idle check.
         let (_, idle, pending) = runner
-            .prepare_watch_sync_commit(&mut settings, &[], None)
+            .prepare_watch_sync_commit(&mut settings, WatchBatch::new(&[]), None)
             .unwrap();
         assert_eq!(idle.photos_inserted, 0);
         assert_eq!(pending, attempts);
@@ -823,7 +823,7 @@ mod tests {
         let (db, commit, attempts) = restarted
             .prepare_watch_sync_commit(
                 &mut scoped,
-                &[duplicate, unowned],
+                WatchBatch::new(&[duplicate, unowned]),
                 Some((110_001_234_567_890, 500_101, 1_796_207_400)),
             )
             .unwrap();
@@ -852,7 +852,7 @@ mod tests {
         );
         let post = sample_watch_post("u_retry", "500100", "pid_retry");
         let (db, _, _) = runner
-            .prepare_watch_sync_commit(&mut settings.clone(), &[post], None)
+            .prepare_watch_sync_commit(&mut settings.clone(), WatchBatch::new(&[post]), None)
             .unwrap();
         let failure = PhotoFailureParams {
             uid: "u_retry",
@@ -881,7 +881,7 @@ mod tests {
         let restarted = make_test_runner(dir.path());
         let mut scoped = settings.clone();
         let (db, _, idle) = restarted
-            .prepare_watch_sync_commit(&mut scoped, &[], None)
+            .prepare_watch_sync_commit(&mut scoped, WatchBatch::new(&[]), None)
             .unwrap();
         assert_eq!(idle, before);
         assert_eq!(scoped.albums, settings.albums[..1]);
@@ -895,7 +895,7 @@ mod tests {
         let mut scoped = settings.clone();
         let new = sample_watch_post("u_fresh", "500101", "pid_new");
         let (_, commit, mixed) = restarted
-            .prepare_watch_sync_commit(&mut scoped, &[new], None)
+            .prepare_watch_sync_commit(&mut scoped, WatchBatch::new(&[new]), None)
             .unwrap();
         assert_eq!(commit.photos_inserted, 1);
         assert_eq!(scoped.albums, settings.albums[..2]);
@@ -935,7 +935,7 @@ mod tests {
         );
         let post = sample_watch_post("100", "500100", "picwatch");
         let (db, _, _) = runner
-            .prepare_watch_sync_commit(&mut settings, &[post], None)
+            .prepare_watch_sync_commit(&mut settings, WatchBatch::new(&[post]), None)
             .unwrap();
         let record = PhotoRecord::new("picwatch", "500100", PhotoStatus::Uploaded);
         db.photos
@@ -951,7 +951,7 @@ mod tests {
             )
             .unwrap();
         let (_, _, attempts) = runner
-            .prepare_watch_sync_commit(&mut settings, &[], None)
+            .prepare_watch_sync_commit(&mut settings, WatchBatch::new(&[]), None)
             .unwrap();
         assert!(attempts.is_empty());
         assert_eq!(settings.albums, []);
@@ -979,7 +979,7 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_cleanup_holds_both_locks_until_worker_exits() {
+    fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
         let dir = TempDir::new().unwrap();
         let runner = make_test_runner(dir.path());
         let mut maint = ProcessLock::for_resource(
@@ -988,47 +988,53 @@ mod tests {
         );
         let db = ProcessLock::new(runner.config.lock_path_default());
         let sync = runner.config.acquire_run_lock().unwrap();
-        assert_eq!(
-            runner.start_auto_trash().unwrap_err().kind,
-            BackendErrorKind::Conflict
-        );
+        for error in [
+            runner.start_auto_trash().unwrap_err(),
+            runner.start_repair_job().unwrap_err(),
+        ] {
+            assert_eq!(error.kind, BackendErrorKind::Conflict);
+        }
         assert!(!maint.probe());
         drop(sync);
 
         maint.acquire().unwrap();
-        assert_eq!(
-            runner.start_auto_trash().unwrap_err().kind,
-            BackendErrorKind::Conflict
-        );
+        for error in [
+            runner.start_auto_trash().unwrap_err(),
+            runner.start_repair_job().unwrap_err(),
+        ] {
+            assert_eq!(error.kind, BackendErrorKind::Conflict);
+        }
         assert!(!db.probe());
         let maint_path = resolve_gphotos_maint_lock_path(dir.path());
         drop(maint);
         let maint = ProcessLock::for_resource(maint_path, GPHOTOS_MAINT_RESOURCE);
 
-        let (started_tx, started_rx) = mpsc::channel();
-        let (finish_tx, finish_rx) = mpsc::channel();
-        runner
-            .start_scheduled_cleanup(move |_, _, _| {
-                started_tx
-                    .send(())
-                    .map_err(|e| DesktopJobError::Message(e.to_string()))?;
-                finish_rx
-                    .recv_timeout(Duration::from_secs(3))
-                    .map_err(|e| DesktopJobError::Message(e.to_string()))?;
-                Ok("offline scheduled cleanup finished".to_owned())
-            })
-            .unwrap();
-        started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert!(db.probe());
-        assert!(maint.probe());
-        assert!(runner.config.acquire_run_lock().is_err());
-        finish_tx.send(()).unwrap();
-        let workers = std::mem::take(&mut *w2g_core::lock_mutex(&runner.maint_workers));
-        for worker in workers {
-            worker.join().unwrap();
+        for kind in [JobKind::SearchAndTrash, JobKind::AlbumRepair] {
+            let (started_tx, started_rx) = mpsc::channel();
+            let (finish_tx, finish_rx) = mpsc::channel();
+            runner
+                .start_guarded_gphotos_job(kind, move |_, _, _| {
+                    started_tx
+                        .send(())
+                        .map_err(|e| DesktopJobError::Message(e.to_string()))?;
+                    finish_rx
+                        .recv_timeout(Duration::from_secs(3))
+                        .map_err(|e| DesktopJobError::Message(e.to_string()))?;
+                    Ok("offline guarded job finished".to_owned())
+                })
+                .unwrap();
+            started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert!(db.probe());
+            assert!(maint.probe());
+            assert!(runner.config.acquire_run_lock().is_err());
+            finish_tx.send(()).unwrap();
+            let workers = std::mem::take(&mut *w2g_core::lock_mutex(&runner.maint_workers));
+            for worker in workers {
+                worker.join().unwrap();
+            }
+            assert!(!db.probe());
+            assert!(!maint.probe());
         }
-        assert!(!db.probe());
-        assert!(!maint.probe());
     }
 
     #[test]
@@ -1083,7 +1089,10 @@ mod tests {
             runner.config.upsert_album(edit).unwrap_err(),
             runner.config.delete_album("Album").unwrap_err(),
             runner.start_sync(&SyncStartReq::default()).unwrap_err(),
-            runner.start_watch_sync(&[], None).err().unwrap(),
+            runner
+                .start_watch_sync(WatchBatch::new(&[]), None)
+                .err()
+                .unwrap(),
         ] {
             assert_eq!(err.kind, BackendErrorKind::Conflict, "{err}");
             assert!(err.message.contains(".weibo2gphotos.lock"), "{err}");
@@ -1121,7 +1130,9 @@ mod tests {
             .unwrap();
 
         let _config = acquire_config_lock(&dir.path().join("config.toml")).unwrap();
-        let WatchSyncStart::NoNewPhotos(commit) = runner.start_watch_sync(&[post], None).unwrap()
+        let WatchSyncStart::NoNewPhotos(commit) = runner
+            .start_watch_sync(WatchBatch::new(&[post]), None)
+            .unwrap()
         else {
             panic!("empty post should not start a drain");
         };

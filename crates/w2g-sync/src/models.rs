@@ -108,6 +108,8 @@ pub struct Candidate {
     pub post_ts: Option<f64>,
     pub attempts: i32,
     pub caption: Option<String>,
+    #[serde(default)]
+    pub watch_add_only: bool,
 }
 
 impl Candidate {
@@ -132,6 +134,7 @@ impl Candidate {
             post_ts: None,
             attempts: 0,
             caption: None,
+            watch_add_only: false,
         }
     }
 

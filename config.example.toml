@@ -69,7 +69,7 @@ auto_trash_enabled = false
 auto_trash_times = []
 auto_trash_interval_hours = 0
 live_watch_enabled = false
-live_watch_interval_minutes = 10
+live_watch_interval_minutes = 60
 
 [search_trash]
 collections = []
