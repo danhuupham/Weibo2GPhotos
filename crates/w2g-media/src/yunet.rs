@@ -690,14 +690,16 @@ impl YunetDetector for OrtYunetDetector {
         };
 
         let mut guard = lock_mutex(&self.state);
+        #[cfg(windows)]
         let OrtSessionState {
             session,
-            #[cfg(windows)]
             backend,
             scratch,
-            #[cfg(windows)]
             fixed,
-            ..
+        } = &mut *guard;
+        #[cfg(not(windows))]
+        let OrtSessionState {
+            session, scratch, ..
         } = &mut *guard;
         fill_bgr_nchw_padded(rgb, width, height, w_pad, h_pad, scratch);
         let tensor_data = &scratch[..needed];
