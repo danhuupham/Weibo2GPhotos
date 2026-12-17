@@ -12,7 +12,6 @@
   <a href="https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml"><img alt="CI on main" src="https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="#build"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-2563eb"></a>
   <a href="#headless-linux-x86_64"><img alt="Linux x86_64 CLI" src="https://img.shields.io/badge/Linux-x86__64_CLI-166534"></a>
-  <a href="Cargo.toml"><img alt="Rust edition 2024" src="https://img.shields.io/badge/Rust-2024-b94723?logo=rust&amp;logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -41,19 +40,20 @@
 
 ## What it does
 
-Choose which Weibo accounts feed each Google Photos album. An event organizer
-and a venue, for example, can both feed an album for the event. If the accounts
-post different versions of a photo, Weibo2GPhotos can
-[compare the copies](docs/design/screening-and-deduplication.md#visual-deduplication-via-phash),
-favoring Live Photos and higher resolutions.
+Fill one Google Photos album from several Weibo accounts, such as an event
+organizer and a venue. When they post copies of the same photo, the app can
+[compare them](docs/design/screening-and-deduplication.md#visual-deduplication-via-phash)
+and favor Live Photos or higher resolution.
 
-| Task | How it works |
-| :--- | :--- |
-| Filter photos | [YuNet](docs/design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection) checks for clear faces, not a person's identity. Review the [screening filters for each album](docs/design/configuration-and-profiles.md#per-album-profiles). |
-| Find the source | [Captions](docs/design/metadata-and-covers.md#captions-and-favorites) can include the post text and a link back to Weibo. |
-| Play Live Photos | The [still and its clip](docs/design/media-formats.md#live-photo-muxing) play as one item. |
-| Resume a sync | A [local queue](docs/design/discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue) tracks pending photos across runs. Review retries in **Issues**. |
-| Organize albums | Choose a [cover](docs/design/metadata-and-covers.md#the-cover-review), mark favorites by score, or split [large albums by year](docs/design/uploading-and-albums.md#year-sharded-overflow-albums). |
+- Import supported photos without face or aspect-ratio filtering, or use
+  [screening](docs/design/configuration-and-profiles.md#per-album-profiles)
+  to select photos with clear faces. It does not identify people.
+- Keep [Live Photos](docs/design/media-formats.md#live-photo-muxing) together and
+  optionally add [captions with links to Weibo](docs/design/metadata-and-covers.md#captions-and-favorites).
+- [Resume pending uploads](docs/design/discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue)
+  across runs and review retries in **Issues**.
+- Choose [covers](docs/design/metadata-and-covers.md#the-cover-review), mark
+  favorites by score, or split [large albums by year](docs/design/uploading-and-albums.md#year-sharded-overflow-albums).
 
 ## Get started
 
@@ -67,10 +67,7 @@ Choose a setup for your platform:
 For a first import, choose [screening](#choose-a-photo-screening-mode) and
 [metadata](#choose-a-photo-metadata-mode), [save the Weibo sources](#create-your-first-album),
 [bind a Google Photos destination](#bind-a-google-photos-destination), and
-[preview one album](#preview-one-album). The example config explicitly chooses
-`all_photos` and `preserve`. Copy it only for a new setup; review and edit your
-existing config instead of replacing it. Cover selection and cleanup are not
-prerequisites for syncing.
+[preview one album](#preview-one-album). Covers and cleanup are optional.
 
 ### Keep your existing curation setup
 
@@ -102,9 +99,9 @@ Run the remaining PowerShell commands from the repository root.
 
 ### Configure
 
-For a new library in the repository root, copy the example config to select
-its import modes. If you already have a library, use its existing app home
-and config instead.
+For a new library, the [example config](config.example.toml) selects
+`all_photos` and `preserve`. Keep an existing app home's config and database
+in place; review and edit the config rather than replacing it.
 
 ```powershell
 if (-not (Test-Path config.toml) -and -not (Test-Path state.sqlite3)) {
@@ -112,13 +109,16 @@ if (-not (Test-Path config.toml) -and -not (Test-Path state.sqlite3)) {
 }
 ```
 
-- **Credentials (OS keyring)** — Store credentials in **Settings** → **Connections** inside Desktop Studio (or via `weibo2gphotos auth set`), backed by Windows Credential Manager.
-- **Weibo** — Leave `WEIBO_COOKIE` unset for public posts and account search (automatic Visitor mode). [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch), `weibo-follow` and restricted posts require a personal session.
-- **Personal session** — Expiry after about 7 days has been reported, but a fixed lifetime is unconfirmed. The app saves eligible updates from Weibo to the keyring automatically.
-- **Google Photos** — You can preview Weibo screening without `GP_AUTH_DATA`. To inspect or bind a destination and upload, [configure Google Photos](docs/user-guide.md#check-your-settings) in **Settings** → **Connections** or via `weibo2gphotos auth set gp-auth`.
-- **Global settings** — Review [the defaults](config.example.toml) in `config.toml`. Album assignments live in the [state database](#state-database).
+On Windows, save credentials in **Settings** → **Connections** or with
+`weibo2gphotos auth set`. Both use Windows Credential Manager.
 
-If Weibo asks you to sign in again, [replace the cookie](docs/user-guide.md#weibo-asks-me-to-sign-in-again).
+- **Weibo:** Leave `WEIBO_COOKIE` unset for public posts and account search in
+  Visitor mode. [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch),
+  `weibo-follow` and restricted posts need a personal session. If it is rejected,
+  [replace the cookie](docs/user-guide.md#weibo-asks-me-to-sign-in-again).
+- **Google Photos:** A screening preview does not need `GP_AUTH_DATA`. To
+  inspect or bind a destination and upload, [configure Google Photos](docs/user-guide.md#check-your-settings)
+  in Studio or use `weibo2gphotos auth set gp-auth`.
 
 ### Create your first album
 
@@ -224,10 +224,11 @@ summary, `uploaded` counts photos that would be uploaded.
 
 > [!IMPORTANT]
 > A live sync is not a byte-for-byte backup, even in
-> [metadata preserve mode](#choose-a-photo-metadata-mode). Sync does not move
-> displaced duplicates to Trash unless you explicitly turn on
-> `[safety].trash_displaced_duplicates`. Review [one album](#preview-one-album)
-> before uploading.
+> [metadata preserve mode](#choose-a-photo-metadata-mode). Review
+> [one album](#preview-one-album) before uploading. Sync moves displaced copies
+> to Trash only when `[safety].trash_displaced_duplicates` is enabled. Separate
+> [cleanup operations](docs/design/configuration-and-profiles.md#search-based-trash)
+> can also move items to Trash.
 
 ### Desktop Studio
 
@@ -270,11 +271,9 @@ binding blocks that album; sync does not silently pick another ID by title.
 `--album` limits discovery, new uploads, and
 [startup repairs](docs/design/uploading-and-albums.md#post-batch-background-work)
 to the selected albums. Startup maintenance also respects selected accounts
-and skips items tracked outside that scope. Keep
-`[safety].trash_displaced_duplicates` off unless you want sync to move displaced
-copies to Trash. This is now off even for older configs that omit the key.
-Pending Trash retries are retained, not discarded; enabling it also permits
-eligible old retries in the selected scope.
+and skips items tracked outside that scope. Displaced-copy cleanup defaults
+to off even in older configs that omit the key. Enable it only to permit
+eligible new moves and retained retries in the selected scope.
 
 ```powershell
 $w2g = '.\target\release\weibo2gphotos.exe'
@@ -296,12 +295,9 @@ paths, run `sync` in the foreground.
 
 If no sync is running, `stop` targets the most recent active maintenance job.
 
-Use `--toon` for compact [TOON](https://toonformat.dev/) reports in AI prompts,
-especially for lists such as `& $w2g photo list --toon`. Use `--json` for
-scripts that parse JSON. Both flags return the same report fields and exit
-codes. Choose one or omit both for the default output. The `app` launcher
-accepts neither flag.
-See [CLI definitions](crates/weibo2gphotos/src/cli/mod.rs) for flags or run a command with `--help`.
+Use `--toon` for compact [TOON](https://toonformat.dev/) reports or `--json`
+for scripts that parse JSON. See [CLI help and output](docs/user-guide.md#inspect-albums-and-photos)
+or run a command with `--help`.
 
 <details>
 <summary>All commands and profile search</summary>
@@ -427,7 +423,7 @@ regular files (mode `0400` or `0600`) named `GP_AUTH_DATA` and, optionally,
 `WEIBO_COOKIE` in a private directory outside the checkout. Set
 `W2G_CREDENTIALS_DIR` to its path or use systemd's `CREDENTIALS_DIRECTORY`.
 The CLI reads these files without writing back. Check readiness with
-`weibo2gphotos auth status`; rotate or remove the files through the service
+`"$w2g" auth status`; rotate or remove the files through the service
 that mounted them, not through `auth set` or `auth clear`. Never put the files
 in the repository or the app configuration.
 
@@ -450,12 +446,12 @@ Give the service the same app home and runtime environment as your shell.
 ### Use Studio workflows from the CLI
 
 ```bash
-weibo2gphotos dashboard --hours 24 --json
-weibo2gphotos issues --json
-weibo2gphotos album cover-candidates --album "My album" --json
-weibo2gphotos photo preview --uid 1000000001 --pid PHOTO_ID --file preview.jpg --json
-weibo2gphotos watch check --json
-weibo2gphotos watch run --apply --json
+"$w2g" dashboard --hours 24 --json
+"$w2g" issues --json
+"$w2g" album cover-candidates --album "My album" --json
+"$w2g" photo preview --uid 1000000001 --pid PHOTO_ID --file preview.jpg --json
+"$w2g" watch check --json
+"$w2g" watch run --apply --json
 ```
 
 `watch check` reads the chronological Weibo feed without enqueuing, uploading,
@@ -480,11 +476,10 @@ apply it through Google Photos.
 ### Configure schedules and Windows startup from the CLI
 
 ```bash
-weibo2gphotos schedule show --json
-weibo2gphotos schedule set --sync on --sync-at 08:00,18:30 --dry-run --json
-weibo2gphotos schedule set --sync on --sync-at 08:00,18:30 --json
-weibo2gphotos schedule run --apply --json
-weibo2gphotos startup status --json
+"$w2g" schedule show --json
+"$w2g" schedule set --sync on --sync-at 08:00,18:30 --dry-run --json
+"$w2g" schedule set --sync on --sync-at 08:00,18:30 --json
+"$w2g" schedule run --apply --json
 ```
 
 Only the selected settings change; surrounding TOML comments are kept.
@@ -497,8 +492,8 @@ it should not use the host default. The next-run values from `schedule show`
 are estimates for a fresh scheduler, not the state of an already-running one.
 
 Run `schedule run --apply` in the foreground under your service manager.
-`--allow-maintenance` allows the separate scheduled Search & Trash and album
-repair jobs. It does not opt sync in to moving displaced duplicates to Trash;
+`--allow-maintenance` allows the configured [scheduled cleanup](docs/design/operations.md#scheduled-jobs)
+and album repair jobs. It does not opt sync in to moving displaced duplicates to Trash;
 that requires `[safety].trash_displaced_duplicates = true` and can act across
 all albums on an unscoped run. The startup report shows these separately
 (`allow_maintenance` and `sync_may_retry_duplicate_trash_across_albums` in JSON
@@ -514,9 +509,16 @@ its PID; structured output uses `foreground_service`. The `stop` command
 controls Studio jobs only. For a graceful foreground stop, use Ctrl+C in its
 terminal, SIGTERM on Linux, or stop it through your service manager.
 
-On Windows, `startup enable` opens Studio minimized at login, and
-`startup disable` removes the registration. Use `--home` to select its state
-directory. This does not install a service on Linux.
+On Windows only, inspect login startup from PowerShell:
+
+```powershell
+$w2g = '.\target\release\weibo2gphotos.exe'
+& $w2g startup status --json
+```
+
+`startup enable` opens Studio minimized at login; `startup disable` removes the
+registration. Use `--home` to select the state directory. Linux uses its own
+service manager, not these commands.
 
 ## Manage albums
 
@@ -540,11 +542,11 @@ before changing local state.
 ## Development
 
 Use synthetic data for development and keep live accounts out of CI.
-See the [Rust workspace architecture](docs/design/architecture.md) and [codebase map](docs/CODEBASE_MAP.md) to find the relevant source and tests.
+Use the [codebase map](docs/CODEBASE_MAP.md) to find source and offline tests.
 
 ### Run checks
 
-Enable [Git hooks](CONTRIBUTING.md#development-tools) once per trusted checkout.
+Enable Git hooks once per trusted checkout.
 
 ```powershell
 git config core.hooksPath .githooks

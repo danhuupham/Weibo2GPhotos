@@ -115,39 +115,28 @@ live pass before it changes state.
 
 ### Keyword and collection search
 
-The search helpers collect deduplication keys, and
-`w2g_sync::maint::search_trash::search_and_trash_pass` removes duplicate keys before moving items to trash.
-
-| Input | Request format |
-| :--- | :--- |
-| Keywords | `PhotosSearchItems` (JSPB) |
-| Collections | `PhotosSearchItems` `field 8` (Protobuf) |
-
-Helper mapping in [`search.rs`](../../crates/w2g-gphotos/src/search.rs):
-
-- **Keywords (`[search_trash].keywords`).** `w2g_gphotos::search::collect_keyword_dedup_keys` sends JSPB queries.
-- **Collections (`[search_trash].collections`).** `w2g_gphotos::search::collect_collection_dedup_keys` sends `application/x-protobuf` queries on `field 8`.
-
-Named collections such as `"Identity"` and `"Screenshots & recordings"` use the
-`GET_LIBRARY_STATE` descriptor at `root.10`. A `/documents/<b64>` URL supplies
-the descriptor in `field 4`.
+Keywords and utility collections share the same Google Photos search quota.
+Collections can be entered by name or as a `/documents/` URL. See the
+[search protocol reference](../reference/gphotos-rpc.md#search-query-schema-and-server-behavior)
+and [search implementation](../../crates/w2g-gphotos/src/search.rs) for wire formats.
 
 #### Page limits
 
-- A collection walks up to `DEFAULT_COLLECTION_MAX_PAGES` non-empty pages and stops at the first empty page (`MAX_EMPTY_COLLECTION_PAGES = 0` disables empty-page skipping).
-- Each keyword queries two result classes: `source = 1` is **most recent** (reverse-chronological), and `source = 2` is **most relevant** (relevance-ranked and including archived items). The walk unions both sets.
-- The first pass reads up to `search::DEFAULT_MAX_PAGES` per result class for unscoped keywords or `SCOPED_KEYWORD_MAX_PAGES` for album-scoped keywords.
-- With an `RpcBudget`, [`deepen_keywords`](../../crates/w2g-gphotos/src/search.rs) spends remaining calls on unfinished classes in round-robin order, up to [`DEEPEN_MAX_EXTRA_PAGES` per class](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set). During this step, `SearchOptions.reserve_calls` sets aside `DEFAULT_COLLECTION_MAX_PAGES` calls per eligible collection. Collections get no extra pages.
-- The keyword search waits `SEARCH_PAGE_GAP_SEC` before continuation pages. It stops a class on an empty page, a missing or repeated token, or a page with no unseen items.
+Each keyword reads two result classes: most recent and most relevant (which
+includes archived items). An advancing token can require another keyword page
+even if the current page is empty or contains only known keys. Collection
+walks stop at the nonempty-page cap or the end of results; an empty page
+with a continuation token hits the current safety guard and is not a complete
+scan. Repeated tokens before the required cap also block completion. Optional
+keyword deepening uses spare quota after reserving calls for eligible
+collections. See [Search completion and safe retry](#search-completion-and-safe-retry).
 
 ### Budget and errors
 
-- `PhotosSearchItems` shares one server quota bucket across JSPB keyword queries and Protobuf `/documents/` collection queries, isolated from upload, library, album, archive, and trash RPCs ([Google Photos RPCs](../reference/gphotos-rpc.md#quota-buckets-and-rate-limits)).
-- Google Photos enforces both a short-term burst limit and a hard rolling ceiling on `PhotosSearchItems` (observed values in [Google Photos RPCs](../reference/gphotos-rpc.md#quota-buckets-and-rate-limits)).
-- `w2g_gphotos::search::RpcBudget` enforces `SEARCH_RPC_LIMIT` calls per `SEARCH_RPC_WINDOW_SEC` across processes using the [search budget lock](storage-and-run-safety.md#the-single-instance-lock).
-- When the budget runs out, the walk stops cleanly (`GPhotosError::Rpc(RpcError::SearchBudgetExhausted)`) and `search_and_trash_pass` still trashes matches collected so far.
-- Consecutive keyword searches pause for `SEARCH_KEYWORD_GAP_SEC`, and `RETRY_SEARCH` waits out short-term `HTTP 429` bursts while consuming one `RpcBudget` slot per attempt. Exact search pacing and retry values live in [Google Photos RPCs](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set) and [Pacing and session verification](./operations.md#pacing-and-session-verification).
-- Auth or malformed RPC failures abort without guessing or mutating state.
+Preview and apply both spend the [shared rolling search budget](storage-and-run-safety.md#the-single-instance-lock).
+[RPC limits and pacing](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set)
+are documented separately. If quota runs out before required reads finish,
+[no search-driven changes are applied](#search-completion-and-safe-retry).
 
 ### Trash targets and scoping
 
@@ -156,8 +145,7 @@ the descriptor in `field 4`.
 - `[search_trash].keyword_includes` intersects with `include_albums` for one keyword, while `[search_trash].keyword_excludes` unions with `exclude_albums` for that keyword. Keywords or collections whose intersected include list becomes empty are skipped before making `PhotosSearchItems` calls; an exclude-all scope with no include list still walks and filters by dedup key.
 - CLI `--album <ALBUM>` and `--exclude-album <ALBUM>` on `search-and-trash` and `search-and-archive` override `include_albums` and extend `exclude_albums` for a single pass without modifying `config.toml`.
 - Album scoping resolves membership in `state.sqlite3` via the users→photos join (`dedup_keys_for_albums`) because `PhotosSearchItems` cannot combine `collection_predicate` (`16`) with text or entity predicates ([Search query schema](../reference/gphotos-rpc.md#search-query-schema-and-server-behavior)).
-- `maintenance::search_trash::search_and_trash_pass` filters collected keys against `uploaded_notes_for_dedup_keys` (`PhotosStore::uploaded_notes_for_dedup_keys` / `ReadOnlyDb::uploaded_notes_for_dedup_keys`) and trashes them in batches of `TRASH_BATCH_SIZE` via `Client::move_remote_media_to_trash`.
-- `--dry-run` skips `move_remote_media_to_trash` and `state.sqlite3` updates, counting matched uploaded photos after search collection completes.
+- `--dry-run` reports observed uploaded matches without changing Google Photos items or `state.sqlite3`. Check the [scan status](#search-completion-and-safe-retry) before interpreting the count.
 - For a scoped Search & Trash or Search & Archive, every tracked owner of the library item must satisfy the same search source's album filters. Copies shared with an out-of-scope album, including aliases known only by media key, are skipped.
 - Live `search-and-trash` and `search-and-archive` take the DB run lock before `.gphotos_maint.lock` in the CLI and Studio. Sync and Watch using that DB cannot change ownership between target selection and the remote write. Preview takes neither lock.
 - [Scheduled cleanup](operations.md#scheduled-jobs) defaults to `search_and_trash` only. Its Search step needs a nonempty album scope for each source, or explicit `allow_all_albums = true` when the pass-wide list is omitted. For a restricted scope, library items with any tracked owner outside that scope are skipped, including shared media-key aliases.
@@ -180,14 +168,16 @@ collection could not be found), `stalled` (required pagination could not advance
 named in `unavailable_collections`. `required_pages_read` records actual required
 pages read, excluding optional deepening.
 
-A blocked scan returns a nonzero exit status and makes no search-driven photo
-changes, even if some candidates were observed. A dry run also reports the
-observed count on incomplete scans but never promises that count is exhaustive.
+A blocked scan exits with code `1` and makes no search-driven photo changes,
+even if it observed candidates. A failed remote mutation batch after a
+complete scan also exits with code `1`; earlier successful batches stay applied.
+A dry run reports the observed count on an incomplete scan, not an exhaustive total.
 Ordinary configured page limits and optional keyword deepening are not errors.
 Retry after the rolling quota allows the required scan, or correct a missing
 collection. If the required source set regularly exceeds a full quota window,
-run smaller groups of sources. In scheduled `both` mode, the separately authorized Archive-to-Trash
-sweep still runs if Search is incomplete, unless the run was stopped.
+run smaller groups of sources. In scheduled `both` mode, separately authorized
+Archive-to-Trash can still run when Search reports an incomplete status.
+A hard Search error or a stop request prevents that sweep.
 
 ### Archive staging and manual archive cleanup
 
@@ -206,10 +196,8 @@ sweep still runs if Search is incomplete, unless the run was stopped.
 - `maintenance::search_trash::restore_trash_sources_pass` (and single-source `restore_trash_pass`) reverses one or more keywords or utility collection labels (repeatable `--keyword`) while leaving unrelated matches trashed.
 - Pass a label as written, or prefix it with `search:` or `collection:` to limit the source type. A photo matched by several sources can be restored by any one of them. Older comma-joined notes and legacy Archive notes with prefixes shared by keywords, collections, or manual actions can be ambiguous. Old manually entered notes that imitate a reserved source label cannot be distinguished from source records. If an older note is ambiguous, preview and use `photo restore --target UID:PID` instead of guessing a source.
 - `w2g_gphotos::trash::list_trash_dedup_keys` enumerates the Google Photos bin once via `PhotosGetUserTrash` up to `MAX_TRASH_PAGES`, and `w2g_gphotos::trash::restore_trash_batch` restores eligible items in `RESTORE_BATCH_SIZE` batches via `PhotosDeleteItems` action `3`.
-- `restore_trash_sources_pass` resets all trashed local rows sharing the exact key from a successful restore batch to `uploaded`, clearing `last_error` and preserving `uploaded_at`. A remote failure leaves those rows unchanged.
+- Restore acts on existing Google Photos items without re-uploading. After a successful restore batch, it resets trashed local rows sharing the exact key to `uploaded`, clears `last_error` and keeps `uploaded_at`. A remote failure leaves those rows unchanged.
 - `weibo2gphotos restore-trash --dry-run` reads `state.sqlite3` only without `GP_AUTH_DATA`. Live runs take the paired DB-then-maint locks, authenticate with `GP_AUTH_DATA`, and update `state.sqlite3`.
-
-**Tuning.** Search RPC budget and retry defaults live in [Where limits and pacing are set](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set) and [Pacing and session verification](./operations.md#pacing-and-session-verification).
 
 | Key | Default | Effect |
 | :--- | :--- | :--- |
@@ -222,28 +210,7 @@ sweep still runs if Search is incomplete, unless the run was stopped.
 | `search_trash.exclude_albums` | `[]` | Pass-wide album blocklist whose uploaded photos are skipped across all keywords and collections. |
 | `search_trash.keyword_includes` | `{}` | Maps a keyword to album names eligible for that keyword (intersected with `include_albums`). An explicit empty entry disables its search. |
 | `search_trash.keyword_excludes` | `{}` | Maps a keyword to album names skipped for that keyword (unioned with `exclude_albums`). |
-| `search::DEFAULT_MAX_PAGES` | `1` | Initial pages per result class for an unscoped keyword, before [extra pages](#page-limits). |
-| `SCOPED_KEYWORD_MAX_PAGES` | `5` | Initial pages per result class for an album-scoped keyword, before [extra pages](#page-limits). |
-| `DEFAULT_COLLECTION_MAX_PAGES` | `1` | Upper bound on the non-empty pages one utility collection walk fetches. |
-| `MAX_EMPTY_COLLECTION_PAGES` | `0` | Consecutive empty pages skipped before stopping; `0` stops at the first empty page. |
-| `TRASH_BATCH_SIZE` | `50` | Items per `move_remote_media_to_trash` call. |
-| `RESTORE_BATCH_SIZE` | `50` | Items per `PhotosDeleteItems` action `3` restore call. |
-| `MAX_TRASH_PAGES` | `2000` | Upper bound on `PhotosGetUserTrash` pages walked when listing the Google Photos bin. |
-
-**Consequences.**
-
-- Without album filters, the pass runs library-wide across all uploaded Weibo items, while album include and exclude filters scope mutations via local `state.sqlite3` membership.
-- Restoring an item from the bin places it back in its Google Photos album without re-uploading.
-- `weibo2gphotos restore-trash` flips verified matching rows back to `uploaded` so pHash deduplication and cover candidates see them again.
-- All search, trash, and bin-restore operations share the single `GP_AUTH_DATA` credential with uploads.
-
-**Where it lives.**
-
-- [`search_proto.rs`](../../crates/w2g-gphotos/src/rpc/search_proto.rs) — typed `SearchQuery`, `StructuredSearchQuery`, `SearchPredicate`, and `AutoCompleteItemsRequest` Protobuf/JSPB codecs.
-- [`search.rs`](../../crates/w2g-gphotos/src/search.rs) — `RpcBudget`, `PhotosSearchItems` keyword and `/documents/` collection walks.
-- [`archive.rs`](../../crates/w2g-gphotos/src/archive.rs) — Archive listing (`PhotosGetUserItems`, `sourceCode = 2`) and batch archive updates (`PhotosSetArchiveState`).
-- [`trash.rs`](../../crates/w2g-gphotos/src/trash.rs) — bin listing (`PhotosGetUserTrash`) and batch restore (`PhotosDeleteItems` action `3`) helpers.
-- [`search_trash.rs`](../../crates/w2g-sync/src/maint/search_trash.rs) and [`search_trash_restore.rs`](../../crates/w2g-sync/src/maint/search_trash_restore.rs) — `search_and_trash_pass`, `search_and_archive_pass`, `archive_to_trash_pass`, `restore_trash_pass`, `format_trash_note`, and `format_archive_note`.
-- [`cli/mod.rs`](../../crates/weibo2gphotos/src/cli/mod.rs) and [`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) — `search-and-trash`, `search-and-archive`, `archive-to-trash`, and `restore-trash` subcommands.
-- [`desktop/scheduler.rs`](../../crates/weibo2gphotos/src/desktop/scheduler.rs) — independent recurring search-and-trash scheduling when `[desktop].auto_trash_enabled` is enabled.
-- [`photos.rs`](../../crates/w2g-db/src/photos.rs) — `mark_trashed_by_dedup_keys`, `trashed_dedup_keys_with_note`, and `restore_trashed_by_dedup_keys`.
+See [Google Photos RPC limits](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set)
+for paging, request budget and batch sizes. The entry points are
+[`search_trash.rs`](../../crates/w2g-sync/src/maint/search_trash.rs) and
+[`search_trash_restore.rs`](../../crates/w2g-sync/src/maint/search_trash_restore.rs).

@@ -36,10 +36,9 @@ inspect a running Studio session. **Clear** removes only the keyring entry.
 
 ### Weibo asks me to sign in again
 
-A personal `WEIBO_COOKIE` has been reported to expire after about 7 days.
-There is no confirmed fixed lifetime. When Weibo sends a persistent update during
-a successful request, the app can [save it in the Windows keyring](design/operations.md#personal-cookie-updates). Linux credential files are not updated by the CLI.
-Weibo can still require a new login.
+Weibo can reject a saved session. When it sends a persistent update during a
+successful request, the app can [save it in the Windows keyring](design/operations.md#personal-cookie-updates).
+On Linux, the CLI never updates mounted credential files.
 
 1. Sign in to Weibo in your browser and copy a fresh cookie.
 2. On Windows, paste it into **Settings** → **Connections** and select
@@ -109,12 +108,9 @@ to configure or run them without opening the settings panel.
 
 ## Set up an album with an agent
 
-Tell the agent how you want albums named and which Weibo sources to group.
-For example, ask it to keep Vietnamese accents and not add related accounts
-without checking with you. Put standing preferences in your own agent or
-Project instructions, or point to a private local note you choose. Keep
-cookies and credential values out of those instructions. There is no new
-app setting for agent prompts.
+Give the agent the exact album titles and Weibo sources to group. Ask it to
+preserve Vietnamese accents and not add accounts without checking with you.
+Never include cookies or credentials in prompts.
 
 1. Use `find-uid` to find candidates and verify the source and UID against
    the requested account. Optional Hán–Việt lookup and `--han` can help with
@@ -141,10 +137,11 @@ $w2g = '.\target\release\weibo2gphotos.exe'
 `album list --filter` ignores case and Vietnamese accents. It shows the saved
 titles unchanged; use the exact title when updating an album.
 
-Choose `--toon` for AI agents. A list of matching photo records can share one
-header with the field names. Use `--json` with PowerShell's `ConvertFrom-Json`.
-Both formats put the report on stdout. Check `$LASTEXITCODE` even when you get
-a report. Argument errors such as passing both flags go to stderr.
+Use `--toon` for compact reports or `--json` for parsers such as
+PowerShell's `ConvertFrom-Json`. They have the same fields and exit codes.
+Choose one or neither; the `app` launcher takes neither option.
+Reports go to stdout, and argument errors go to stderr. Check `$LASTEXITCODE`
+even when you get a report.
 
 Photos, captions and album years use [Weibo time (UTC+8)](design/media-formats.md#exif-timestamps-and-the-display-time-zone).
 Studio shows app activity in your system time zone.
