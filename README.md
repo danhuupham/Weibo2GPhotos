@@ -4,7 +4,7 @@
 </h1>
 
 <p align="center">
-  <strong>Sync original photos and Live Photos from Weibo to Google Photos albums.</strong><br>
+  <strong>Sync photos and Live Photos from Weibo to Google Photos albums.</strong><br>
   Desktop Studio and CLI for Windows x64. Headless CLI for Linux x86_64.
 </p>
 
@@ -41,13 +41,15 @@
 
 ## What it does
 
-An artist and their studio might post different versions of the same photo.
-Add both accounts to one album and Weibo2GPhotos will [compare the copies](docs/design/screening-and-deduplication.md#visual-deduplication-via-phash),
+Choose which Weibo accounts feed each Google Photos album. An event organizer
+and a venue, for example, can both feed an album for the event. If the accounts
+post different versions of a photo, Weibo2GPhotos can
+[compare the copies](docs/design/screening-and-deduplication.md#visual-deduplication-via-phash),
 favoring Live Photos and higher resolutions.
 
 | Task | How it works |
 | :--- | :--- |
-| Filter portraits | [YuNet](docs/design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection) checks for clear faces on your PC. Adjust the filters [per album](docs/design/configuration-and-profiles.md#per-album-profiles). |
+| Filter photos | [YuNet](docs/design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection) checks for clear faces, not a person's identity. Review the [screening filters for each album](docs/design/configuration-and-profiles.md#per-album-profiles). |
 | Find the source | [Captions](docs/design/metadata-and-covers.md#captions-and-favorites) can include the post text and a link back to Weibo. |
 | Play Live Photos | The [still and its clip](docs/design/media-formats.md#live-photo-muxing) play as one item. |
 | Resume a sync | A [local queue](docs/design/discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue) tracks pending photos across runs. Review retries in **Issues**. |
@@ -63,6 +65,11 @@ Choose a setup for your platform:
   to install the CLI, then create an album and preview it from your shell.
 
 The Build, Configure and first-album examples below are for Windows.
+
+Before a live sync, preview one album and review [what sync changes](#run).
+A preview leaves Google Photos unchanged but can save discovery progress
+and pending photos locally. Cover selection and Search & Trash are separate
+workflows, not prerequisites for syncing.
 
 ### Build
 
@@ -98,9 +105,13 @@ If Weibo asks you to sign in again, [replace the cookie](docs/user-guide.md#weib
 
 ### Create your first album
 
-Choose a new album name. A live sync can [reuse a Google Photos album](docs/design/uploading-and-albums.md#album-membership-and-creation)
-with the same title. You can group several Weibo accounts in one album,
-but each account ID (UID) can belong to only one album.
+Choose a title and the Weibo accounts you want to copy. One album can have
+several source accounts, but each Weibo account ID (UID) can belong to only one
+configured album. Without a saved destination, live sync can
+[reuse a Google Photos album with the same title](docs/design/uploading-and-albums.md#album-membership-and-creation)
+and try to set it to newest-first. If several existing albums share the title,
+make the intended title unique before syncing. For a separate destination,
+pick a title that is not already in your library.
 
 #### Open Desktop Studio
 
@@ -110,7 +121,8 @@ but each account ID (UID) can belong to only one album.
 
 1. Open **Albums** → **+ New** and enter an album name.
 2. In **Weibo UID Finder**, search by name or numeric UID. Check the account and select **+ Add UID**.
-3. Add any other accounts for the same album, put the primary UID first and select **Create Album**.
+3. Review the chosen accounts and select **Create Album**. [Account order](docs/design/configuration-and-profiles.md#album-identity)
+   breaks ties between copies of similar quality; list a preferred source first only if you have one.
 
 <details>
 <summary>PowerShell alternative</summary>
@@ -122,12 +134,12 @@ $w2g = '.\target\release\weibo2gphotos.exe'
 & $w2g find-uid "Account Name"
 ```
 
-Replace the sample name and UIDs with your own. The Chinese name (`--han`) is optional.
-Using an existing local name with `album set` replaces its UID list.
+Replace the sample album title and UIDs with your choices. Using an existing
+local title with `album set` replaces its UID list.
 
 ```powershell
-& $w2g album set --name "Album Name" `
-    --uids "123456,789012" --han "中文名"
+& $w2g album set --name "Event Archive" `
+    --uids "123456,789012"
 & $w2g album list --limit 30
 ```
 
@@ -135,12 +147,12 @@ Using an existing local name with `album set` replaces its UID list.
 
 ### Preview one album
 
-In PowerShell, replace `Album Name` with the name you saved in Studio or the CLI.
+In PowerShell, replace `Event Archive` with the name you saved in Studio or the CLI.
 
 ```powershell
 $w2g = '.\target\release\weibo2gphotos.exe'
 & $w2g sync --dry-run --wall-pages 1 `
-    --album "Album Name"
+    --album "Event Archive"
 ```
 
 The preview contacts Weibo and reads up to one image-wall page per account.
@@ -152,7 +164,9 @@ in `state.sqlite3`. A later live sync can upload them. In the preview summary,
 ## Run
 
 > [!IMPORTANT]
-> A live sync can move an older copy to Google Photos Trash after uploading
+> A live sync is not a byte-for-byte backup. It uses
+> [Weibo post time for uploaded JPEGs](docs/design/media-formats.md#exif-timestamps-and-the-display-time-zone)
+> and can move an older copy to Google Photos Trash after uploading
 > a [better copy](docs/design/screening-and-deduplication.md#quality-first-replacement).
 > [Preview one album](#preview-one-album) first.
 

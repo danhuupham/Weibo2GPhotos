@@ -215,7 +215,7 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 
 **Decision.** Keep the primary Google Photos album under `<Name>` for recent years and archive older whole years into `<Name> <Start>–<End>` (or `<Name> <Year>`) shards when primary uploads reach `18,000`.
 
-**Context.** Google Photos enforces a hard `20,000`-item ceiling (`ALBUM_ITEM_LIMIT`) per album. Splitting old years into separate Google Photos collections preserves `1 UID = 1 Album` pHash deduplication and `state.sqlite3` ownership across an artist's full history.
+**Context.** Google Photos enforces a hard `20,000`-item ceiling (`ALBUM_ITEM_LIMIT`) per album. Splitting old years into separate Google Photos collections preserves `1 UID = 1 Album` pHash deduplication and `state.sqlite3` ownership across the configured sources' history.
 
 ### Thresholds, planning, and routing
 

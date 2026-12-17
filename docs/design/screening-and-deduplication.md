@@ -162,7 +162,7 @@ The passes never contribute overlapping sets of accepted faces.
 
 **Decision.** Reject non-photographic images before the full `/large` download and the YuNet inference.
 
-**Context.** Screenshot strips, infographics, and banners cost a download and an inference but are never worth uploading.
+**Context.** A portrait collection may not need screenshot strips, infographics or banners. An archive may deliberately keep them. Aspect ratio is only a filter on shape, not a judgment about the value of the content.
 
 **Rules.**
 

@@ -2,7 +2,7 @@
 name: library-ops
 description: >-
   Operate the Weibo2GPhotos library in state.sqlite3: add/rename albums
-  (Sino-Vietnamese naming, real-name verification, UID lookup and ordering),
+  (user-selected titles, account lookup and source ordering),
   curate and apply album covers, inspect/repair the database (check-db,
   vacuum, reset-account), set album sort order and year-shard splits, and
   trash/archive/restore Google Photos items by search or per photo.
@@ -12,41 +12,42 @@ description: >-
 
 Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use `--json` when a script or tool parses JSON (for example, `ConvertFrom-Json`). Choose one flag per command.
 
-Run commands with `.\target\release\weibo2gphotos.exe` (or `cargo run --release -p weibo2gphotos --`). An album in `state.sqlite3` maps a Google Photos album name to the Weibo UIDs that feed it, enforcing a strict `1 UID = 1 Album` invariant. Global settings live in `config.toml` (templated by [`config.example.toml`](../../../config.example.toml)).
+Use the Windows or Linux CLI from the [setup guide](../../../README.md#get-started),
+or run the commands below from a source checkout with Cargo. An album in
+`state.sqlite3` maps a Google Photos title to the Weibo accounts that feed it.
+A source UID can belong to only one configured album. Global settings live in
+`config.toml` (see [the example](../../../config.example.toml)).
 
-## Albums: naming, real names, and UIDs
+## Albums: titles and source accounts
 
-### Name the album (Sino-Vietnamese)
+Use the title and accounts the user selected. Do not infer a personal name,
+change the title's language or spelling, or add related accounts without a
+request. If the destination has no stored ID, live sync can
+[adopt a same-title Google Photos album](../../../docs/design/uploading-and-albums.md#album-membership-and-creation).
+If several destinations are plausible, confirm which one the user wants. If
+multiple remote albums share that title, do not start live sync until the
+intended album has a unique title. The CLI cannot select a remote album by ID.
+For a separate destination, choose a title that isn't already in the library.
 
-Use the Sino-Vietnamese reading of the artist's credited professional name. Omit decorative characters and handle suffixes. Prefer the credited stage name when it differs from the birth name.
+### Find and verify accounts
 
-```powershell
-cargo run --release -p weibo2gphotos -- sino-vietnamese "<characters>"
-cargo run --release -p weibo2gphotos -- sino-vietnamese --reverse --han-mode simplified --toon "<tone-marked syllables>"
-```
+Use `find-uid --uid "<uid>" --toon` when the account ID is known. For a name or
+handle, use `find-uid "<query>" --toon`; pinyin and `--org` are optional search
+aids. Distinguish similar accounts using the profile, bio and official links.
+A verification badge alone does not prove an account matches the requested
+source. If it remains ambiguous, ask the user which result to use. Do not
+research private identity behind a handle as part of routine album setup.
 
-Check ambiguous or unmatched readings against reliable Vietnamese usage. Treat reverse lookup and pinyin as ways to find candidates. Confirm the original characters against the artist's public profile before setting `--han`.
+If requested, use `sino-vietnamese "<characters>"` to suggest a reading, or
+provide a known Chinese spelling separately in `--han`. Neither is required
+to save an album.
 
-### Research names when only a handle exists
+### Save the source list
 
-Inspect the public bio with `find-uid --uid "<uid>" --toon` and the account's own posts with `--search-posts "<keywords>"`. Check linked official profiles or professional credits and corroborate the name with an independent source. If no public name can be verified, use the handle's reading and omit `--han`.
-
-### Find and validate UIDs
-
-```powershell
-cargo run --release -p weibo2gphotos -- find-uid --toon "<characters>"
-cargo run --release -p weibo2gphotos -- find-uid --org --toon "<characters>"
-```
-
-Try pinyin if Chinese characters return no match. `find-uid` mints Sina Visitor cookies automatically when `WEIBO_COOKIE` is unset; if a personal `WEIBO_COOKIE` in the OS keyring is expired, update or clear it in **Settings → Connections** or via `weibo2gphotos auth`.
-
-- Verify identity using `verification`, `verified_reason`, the bio and official links. An exact name or verification badge alone cannot establish that an account represents the artist.
-- For artists with a studio, search with `--org` and check alternate credited names or handles. Confirm staff accounts through the artist's official profile or links.
-- Include only accounts dedicated to the same artist. Exclude multi-artist agencies. Include a single-artist fan account or super-topic only with explicit user approval.
-
-### Order UIDs and update `state.sqlite3`
-
-List the studio account first, the personal account next and any other approved accounts last. [UID order](../../../docs/design/configuration-and-profiles.md#album-identity) breaks ties after photo quality. Supply the complete UID list when editing or renaming an album.
+Preserve the requested account order, or put an explicitly preferred source
+first. [UID order](../../../docs/design/configuration-and-profiles.md#album-identity)
+breaks ties after photo quality; no account type takes precedence by default.
+Supply the complete UID list when editing or renaming an album.
 
 Use the `album` CLI to manage albums in `state.sqlite3`. Renames also update
 `[search_trash]` references in `config.toml`. Check `remote_rename` for Google Photos
@@ -59,7 +60,7 @@ title changes and repeat `album set` to retry mismatches.
 
 ```powershell
 cargo run --release -p weibo2gphotos -- album list --toon --filter "<name>"
-cargo run --release -p weibo2gphotos -- album set --name "<name>" --han "<characters>" --uids "<uids>" --toon
+cargo run --release -p weibo2gphotos -- album set --name "<name>" --uids "<uids>" --toon
 cargo run --release -p weibo2gphotos -- album set --name "<new name>" --rename-from "<old name>" --uids "<uids>" --toon
 cargo run --release -p weibo2gphotos -- album remove --name "<name>" --toon
 ```
@@ -70,7 +71,7 @@ Use `weibo-follow --uid "<uids>" --toon` to check follow status with a personal 
 
 ## Album covers
 
-Curate and apply Google Photos album covers after uploads settle. Picks live in the `album_covers` table of `state.sqlite3`, one row per Google Photos target (primary album or year shard).
+When the user wants a custom cover, choose and apply it after uploads settle. Picks live in the `album_covers` table of `state.sqlite3`, one row per Google Photos target (primary album or year shard).
 
 ### Pick covers in Desktop Studio
 
@@ -119,7 +120,10 @@ cargo run --release -p weibo2gphotos -- reset-account --uid "<uid>" --mode "<mod
 
 ### Google Photos album sort order (`Newest first`)
 
-Apply `Newest first` to newly created albums via `GP_AUTH_DATA` (`PhotosReorderCollection`; live runs acquire `.weibo2gphotos.lock` then `.gphotos_maint.lock` and exit `2` on contention, while `--dry-run` is lock-free):
+Live sync tries to apply `Newest first` when it first creates or adopts an album.
+Use `set-sort-order` when the user requests this setting or wants to reapply
+it. Live runs need `GP_AUTH_DATA` and both operation locks, and exit `2` on
+contention. A dry run does not acquire the locks:
 
 ```powershell
 cargo run --release -p weibo2gphotos -- set-sort-order --album "<name>" --dry-run --toon

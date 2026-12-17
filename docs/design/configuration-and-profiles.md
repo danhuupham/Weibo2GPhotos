@@ -29,9 +29,9 @@ Use `config.toml` for global preferences and `state.sqlite3` for album membershi
 #### Album records
 
 - Each `StoredAlbum` record in the `albums` table (keyed by the monotonic `album_num` primary key) defines `name`, optional `han` (Chinese name), non-empty `uids`, and `overrides` (`AlbumOverrides`).
-- The album `name` uses the Sino-Vietnamese reading of the artist's credited professional name, not a social-media handle or birth name. When no credited stage name exists beyond a handle, the real name applies.
+- Use the title the user chooses. It can be a topic, event, collection, person or account handle. The optional `han` field adds a Chinese name for lookup; it does not constrain the title.
 - `1 UID = 1 Album` is enforced by `AlbumsStore` (`upsert_album_entry`, `upsert_album_preserving_metadata`, and `ensure_runtime_album_for_uids`), rejecting any UID already owned by another configured album with `DbError::InvalidInput`.
-- An album takes only the artist's personal account or a single-artist studio account. Multi-artist company accounts are excluded because their posts mix other artists into the album.
+- An album can take multiple selected Weibo accounts. Group related accounts when their posts belong in the same destination. An artist and studio are one example, not a restriction on account types.
 
 #### TOML sections
 
