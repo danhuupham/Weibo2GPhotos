@@ -368,6 +368,7 @@ See [development tools](CONTRIBUTING.md#development-tools) and the [quality gate
 ## Contributing and security
 
 See [Contributing](CONTRIBUTING.md) for offline tests and pull requests.
+See the [Code of Conduct](CODE_OF_CONDUCT.md) and [accessibility statement](ACCESSIBILITY.md).
 [Report vulnerabilities privately](SECURITY.md). Never share account credentials,
 session cookies, unredacted logs or your database in an issue.
 
