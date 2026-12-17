@@ -344,54 +344,73 @@ fn schedule_preserves_inline_desktop_table_and_unrelated_settings() {
 
 #[test]
 fn studio_schedule_save_uses_the_same_validation_and_toml_editor() {
+    use std::fmt::Write as _;
     use std::sync::Arc;
     use weibo2gphotos::desktop::{runtime::DesktopRuntime, types::ScheduleUpdateReq};
 
-    let home = tempfile::tempdir().unwrap();
-    let config = home.path().join("config.toml");
-    let initial = concat!(
-        "# worker settings\n",
-        "[runtime]\n",
-        "download_ceiling    =    8 # untouched\n\n",
-        "[desktop]\n",
-        "auto_sync_enabled = false # edit only this value\n",
-        "auto_sync_times   = [ '08:00' ]\n",
-        "auto_trash_times  = [ '05:00', '05:00' ] # untouched\n",
-    );
-    fs::write(&config, initial).unwrap();
-    let runtime = DesktopRuntime::new(
-        home.path().to_path_buf(),
-        config.clone(),
-        home.path().join("state.sqlite3"),
-        Arc::new(|| {}),
-        Arc::new(|| {}),
-    );
-    let mut req = ScheduleUpdateReq {
-        auto_sync_enabled: true,
-        auto_sync_times: vec![],
-        auto_sync_interval_hours: 0,
-        auto_trash_enabled: false,
-        auto_trash_times: vec!["05:00".to_owned()],
-        auto_trash_interval_hours: 0,
-        live_watch_enabled: false,
-        live_watch_interval_minutes: 10,
-        run_at_login: false,
-        close_to_tray: true,
-    };
-    let err = runtime.update_schedule_sync(&req).unwrap_err();
-    assert!(err.message.contains("nonzero interval"));
-    assert_eq!(fs::read(&config).unwrap(), initial.as_bytes());
-    req.auto_sync_times.push("08:00".to_owned());
-    assert!(
-        runtime
-            .update_schedule_sync(&req)
+    for explicit_watch_interval in [None, Some(10)] {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        let mut initial = concat!(
+            "# worker settings\n",
+            "[runtime]\n",
+            "download_ceiling    =    8 # untouched\n\n",
+            "[desktop]\n",
+            "auto_sync_enabled = false # edit only this value\n",
+            "auto_sync_times   = [ '08:00' ]\n",
+            "auto_trash_times  = [ '05:00', '05:00' ] # untouched\n",
+        )
+        .to_owned();
+        if let Some(minutes) = explicit_watch_interval {
+            writeln!(
+                initial,
+                "live_watch_interval_minutes = {minutes} # untouched"
+            )
+            .unwrap();
+        }
+        fs::write(&config, &initial).unwrap();
+        let current_watch_interval = w2g_core::config::load_config_doc(&config)
             .unwrap()
-            .auto_sync_enabled
-    );
-    let expected = initial.replace("= false # edit", "= true # edit");
-    assert_eq!(fs::read_to_string(&config).unwrap(), expected);
-    runtime.update_schedule_sync(&req).unwrap();
-    assert_eq!(fs::read(&config).unwrap(), expected.as_bytes());
+            .desktop
+            .live_watch_interval_minutes;
+        assert_eq!(
+            current_watch_interval,
+            explicit_watch_interval.unwrap_or(60)
+        );
+        let runtime = DesktopRuntime::new(
+            home.path().to_path_buf(),
+            config.clone(),
+            home.path().join("state.sqlite3"),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let mut req = ScheduleUpdateReq {
+            auto_sync_enabled: true,
+            auto_sync_times: vec![],
+            auto_sync_interval_hours: 0,
+            auto_trash_enabled: false,
+            auto_trash_times: vec!["05:00".to_owned()],
+            auto_trash_interval_hours: 0,
+            live_watch_enabled: false,
+            live_watch_interval_minutes: current_watch_interval,
+            run_at_login: false,
+            close_to_tray: true,
+        };
+        let err = runtime.update_schedule_sync(&req).unwrap_err();
+        assert!(err.message.contains("nonzero interval"));
+        assert_eq!(fs::read(&config).unwrap(), initial.as_bytes());
+        req.auto_sync_times.push("08:00".to_owned());
+        assert!(
+            runtime
+                .update_schedule_sync(&req)
+                .unwrap()
+                .auto_sync_enabled
+        );
+        let expected = initial.replace("= false # edit", "= true # edit");
+        assert_eq!(fs::read_to_string(&config).unwrap(), expected);
+        runtime.update_schedule_sync(&req).unwrap();
+        assert_eq!(fs::read(&config).unwrap(), expected.as_bytes());
+    }
 }
 
 #[test]

@@ -28,7 +28,7 @@ pub const MIN_WATCH_INTERVAL_MINUTES: u32 = 2;
 pub const MAX_WATCH_INTERVAL_MINUTES: u32 = 1440;
 
 /// Default live feed watch polling interval in minutes.
-pub const DEFAULT_WATCH_INTERVAL_MINUTES: u32 = 10;
+pub const DEFAULT_WATCH_INTERVAL_MINUTES: u32 = 60;
 
 const DOCUMENTS_PREFIX: &str = "https://photos.google.com/documents/";
 const COLLECTION_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC

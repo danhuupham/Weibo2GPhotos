@@ -344,7 +344,7 @@ Keys and validators in [`config_profiles.rs`](../../crates/w2g-core/src/config_p
 - **Enabled gates.** `[desktop].auto_sync_enabled`, `[desktop].auto_trash_enabled`, and `[desktop].live_watch_enabled`, each defaulting to `false`.
 - **Clock time.** `[desktop].auto_sync_times` and `[desktop].auto_trash_times`, validated by `config_profiles::validate_hhmm`.
 - **Interval.** `[desktop].auto_sync_interval_hours` and `[desktop].auto_trash_interval_hours`, validated by `config_profiles::validate_interval_hours` against `0..=MAX_INTERVAL_HOURS`.
-- **Live watch interval.** `[desktop].live_watch_interval_minutes`, validated by `config_profiles::validate_watch_interval_minutes` against `2..=1440` minutes (default `10`).
+- **Live watch interval.** `[desktop].live_watch_interval_minutes`, validated by `config_profiles::validate_watch_interval_minutes` against `2..=1440` minutes. The default is `60` when the key is omitted; existing explicit values are unchanged.
 
 ### Scheduled jobs
 
