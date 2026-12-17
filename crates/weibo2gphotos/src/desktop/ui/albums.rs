@@ -26,6 +26,8 @@ use crate::desktop::ui::theme::{
 };
 use crate::desktop::ui::worker::{DataCommand, StudioWorker};
 
+const ROSTER_ROW_HEIGHT: f32 = 42.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum RailFilter {
     #[default]
@@ -608,28 +610,29 @@ fn render_roster_rail(
     });
     subtle_divider(ui, pal);
 
-    ScrollArea::vertical()
+    let scroll = ScrollArea::vertical()
         .id_salt("curate_rail_scroll")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if filtered.is_empty() {
-                let title = if albums.is_empty() {
-                    "No albums yet"
-                } else {
-                    "No matching albums"
-                };
-                render_empty_state(
-                    ui,
-                    pal,
-                    24.0,
-                    fonts::icons::regular::FOLDERS,
-                    title,
-                    None,
-                    |_| {},
-                );
-                return;
-            }
-            for &(idx, alb) in filtered {
+        .auto_shrink([false, false]);
+    if filtered.is_empty() {
+        scroll.show(ui, |ui| {
+            let title = if albums.is_empty() {
+                "No albums yet"
+            } else {
+                "No matching albums"
+            };
+            render_empty_state(
+                ui,
+                pal,
+                24.0,
+                fonts::icons::regular::FOLDERS,
+                title,
+                None,
+                |_| {},
+            );
+        });
+    } else {
+        scroll.show_rows(ui, ROSTER_ROW_HEIGHT, filtered.len(), |ui, rows| {
+            for &(idx, alb) in &filtered[rows] {
                 let active = !state.creating_new
                     && state.selected_album.as_deref() == Some(alb.name.as_str());
                 let uploaded = uploaded_map.get(alb.name.as_str()).copied().unwrap_or(0);
@@ -641,6 +644,7 @@ fn render_roster_rail(
                 }
             }
         });
+    }
 
     nav
 }
@@ -685,7 +689,18 @@ fn render_roster_item(
     active: bool,
 ) -> bool {
     let avail_w = ui.available_width().max(160.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(avail_w, 42.0), Sense::click());
+    let (_, rect) = ui.allocate_space(vec2(avail_w, ROSTER_ROW_HEIGHT));
+    let id = ui.make_persistent_id(("album_roster_row", alb.name.as_str()));
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .accessible_name(alb.name.as_str());
+    if resp.gained_focus() {
+        let keyboard = matches!(
+            resp.focused_via(),
+            Some(egui::FocusDirection::Next | egui::FocusDirection::Previous)
+        );
+        resp.scroll_to_me(keyboard.then_some(egui::Align::Center));
+    }
     interactive_row_rect(ui, pal, rect, active, resp.hovered());
 
     let painter = ui.painter_at(rect);
