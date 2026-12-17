@@ -1,4 +1,4 @@
-//! Unified Windows CLI and Desktop Studio host binary (`weibo2gphotos.exe`).
+//! Headless CLI and Windows Desktop Studio host binary.
 
 use std::process::ExitCode;
 

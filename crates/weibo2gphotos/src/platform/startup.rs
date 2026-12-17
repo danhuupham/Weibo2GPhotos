@@ -56,7 +56,10 @@ pub fn format_startup_command_with_home(exe_path: &Path, app_home: &Path) -> Str
 /// Return `true` when `Weibo2GPhotos` is currently registered to run at Windows login.
 #[must_use]
 pub fn is_run_at_login_enabled() -> bool {
-    is_run_at_login_enabled_at(RUN_SUBKEY, RUN_VALUE_NAME)
+    #[cfg(windows)]
+    return is_run_at_login_enabled_at(RUN_SUBKEY, RUN_VALUE_NAME);
+    #[cfg(not(windows))]
+    false
 }
 
 /// Enable or disable the Windows run-at-login registry entry for `exe_path` and `app_home`.
@@ -65,16 +68,31 @@ pub fn set_run_at_login_with_home(
     exe_path: &Path,
     app_home: &Path,
 ) -> io::Result<()> {
-    set_run_at_login_at_with_home(RUN_SUBKEY, RUN_VALUE_NAME, enabled, exe_path, app_home)
+    #[cfg(windows)]
+    return set_run_at_login_at_with_home(RUN_SUBKEY, RUN_VALUE_NAME, enabled, exe_path, app_home);
+    #[cfg(not(windows))]
+    {
+        let _ = (exe_path, app_home);
+        if enabled {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Run at login requires Windows",
+            ))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// Parameterized helper for testing registry reads against an isolated subkey.
 #[doc(hidden)]
 #[must_use]
+#[cfg(windows)]
 pub fn is_run_at_login_enabled_at(subkey: &str, value_name: &str) -> bool {
     read_startup_command_at(subkey, value_name).is_some_and(|cmd| !cmd.trim().is_empty())
 }
 
+#[cfg(windows)]
 fn validate_startup_path<'a>(path: &'a Path, label: &str) -> io::Result<&'a str> {
     let text = path.to_str().ok_or_else(|| {
         io::Error::new(
@@ -94,12 +112,14 @@ fn validate_startup_path<'a>(path: &'a Path, label: &str) -> io::Result<&'a str>
 /// Parameterized helper to read a `REG_SZ` string value under `HKCU`.
 #[doc(hidden)]
 #[must_use]
+#[cfg(windows)]
 pub fn read_startup_command_at(subkey: &str, value_name: &str) -> Option<String> {
     win32::read_string_value(subkey, value_name)
 }
 
 /// Parameterized helper for testing `--home` registry writes/deletes against an isolated subkey.
 #[doc(hidden)]
+#[cfg(windows)]
 pub fn set_run_at_login_at_with_home(
     subkey: &str,
     value_name: &str,
@@ -120,10 +140,12 @@ pub fn set_run_at_login_at_with_home(
 
 /// Delete an empty registry subkey under `HKCU` (used to clean up isolated test keys).
 #[doc(hidden)]
+#[cfg(windows)]
 pub fn delete_registry_subkey_at(subkey: &str) -> io::Result<()> {
     win32::delete_subkey(subkey)
 }
 
+#[cfg(windows)]
 mod win32 {
     use std::io;
 
@@ -178,7 +200,7 @@ mod win32 {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::delete_registry_subkey_at;
 

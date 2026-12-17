@@ -10,7 +10,7 @@ Use sample data and redact personal details.
 
 ## Prepare a change
 
-1. Follow the [Windows build instructions](README.md#build). If you don't have
+1. Follow the [Windows](README.md#build) or [headless Linux](README.md#headless-linux-x86_64) build instructions. If you don't have
    write access, [create a fork](https://docs.github.com/en/get-started/exploring-projects-on-github/contributing-to-a-project)
    and use its clone URL. Enable [Git hooks](README.md#run-checks) in a trusted checkout.
 2. Create a branch from the latest upstream `main`. Give it a short, descriptive
@@ -19,6 +19,10 @@ Use sample data and redact personal details.
    temporary databases. Keep real accounts and library data out of development and CI.
 4. Run `cargo gate --fast` while iterating. For behavior changes, add an offline
    regression test and update the [documentation](docs/README.md#writing-rules) in the same commit.
+
+On x86_64 Linux, follow the [headless build instructions](README.md#headless-linux-x86_64)
+and run `cargo test --locked --workspace`. Windows remains the validation target
+for Studio, its tray, and the Windows launcher.
 
 ## Development tools
 
@@ -43,7 +47,7 @@ cargo binstall -y cargo-machete cargo-deny
 ```
 
 [CI](.github/workflows/ci.yml) runs the full [Windows quality gate](docs/design/architecture.md#quality-gate)
-on pull requests and manual runs. After a [squash merge](#review-and-merge),
+on pull requests and manual runs, and tests the headless CLI on Linux. After a [squash merge](#review-and-merge),
 CI on `main` builds the release binaries and scans Git history for secrets.
 
 <details>

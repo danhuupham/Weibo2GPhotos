@@ -1,8 +1,9 @@
-//! Single-instance Windows process lock backed by a 1-byte OS byte-range lock at 64 KiB.
+//! Single-instance process locks with readable holder metadata.
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
+#[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -11,16 +12,20 @@ use chrono::Local;
 use w2g_core::config::{Settings, resolve_lock_path_with_root};
 use w2g_core::logging::log_debug;
 use w2g_core::paths::resolve_path;
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::HANDLE;
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, UnlockFileEx,
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
 /// Byte offset locked by [`ProcessLock`].
 ///
 /// Locking a single byte at 64 KiB via Windows `LockFileEx` keeps offset-0
 /// holder metadata (`pid=...`) readable by probing processes without contention.
+#[cfg(windows)]
 pub const LOCK_OFFSET: u64 = 64 * 1024;
 
 /// Human-readable resource label for Google Photos search-and-trash/archive locks.
@@ -109,6 +114,7 @@ pub fn acquire_run_lock_for_db(db_path: &Path, app_home: &Path) -> Result<Proces
     Ok(lock)
 }
 
+#[cfg(windows)]
 fn lock_byte_mode(file: &File, exclusive: bool) -> io::Result<()> {
     let handle = file.as_raw_handle() as HANDLE;
     // SAFETY: `OVERLAPPED` is a plain Win32 POD struct; zero-initialization is valid.
@@ -129,14 +135,17 @@ fn lock_byte_mode(file: &File, exclusive: bool) -> io::Result<()> {
     }
 }
 
+#[cfg(windows)]
 fn lock_byte(file: &File) -> io::Result<()> {
     lock_byte_mode(file, true)
 }
 
+#[cfg(windows)]
 fn lock_byte_shared(file: &File) -> io::Result<()> {
     lock_byte_mode(file, false)
 }
 
+#[cfg(windows)]
 fn unlock_byte(file: &File) -> io::Result<()> {
     let handle = file.as_raw_handle() as HANDLE;
     // SAFETY: `OVERLAPPED` is a plain Win32 POD struct; zero-initialization is valid.
@@ -152,6 +161,21 @@ fn unlock_byte(file: &File) -> io::Result<()> {
     }
 }
 
+#[cfg(not(windows))]
+fn lock_byte(file: &File) -> io::Result<()> {
+    file.try_lock().map_err(Into::into)
+}
+
+#[cfg(not(windows))]
+fn lock_byte_shared(file: &File) -> io::Result<()> {
+    file.try_lock_shared().map_err(Into::into)
+}
+
+#[cfg(not(windows))]
+fn unlock_byte(file: &File) -> io::Result<()> {
+    file.unlock()
+}
+
 /// Holder-file operations needed to rewrite metadata (`set_len` is `File`-inherent).
 trait HolderFile: Write + Seek {
     fn truncate_holder(&mut self, len: u64) -> io::Result<()>;
@@ -163,7 +187,7 @@ impl HolderFile for File {
     }
 }
 
-/// Windows advisory lock backed by a 1-byte exclusive lock at offset 64 KiB.
+/// Process lock: a byte-range lock on Windows and an advisory whole-file lock on Linux.
 ///
 /// The OS releases the lock automatically when the process exits or the handle drops,
 /// so a crashed run never leaves a stale lock behind. The lock file is never unlinked

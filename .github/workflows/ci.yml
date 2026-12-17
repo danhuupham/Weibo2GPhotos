@@ -107,6 +107,36 @@ jobs:
         if: github.event_name != 'pull_request'
         run: cargo build --locked --release -p weibo2gphotos
 
+  linux-cli:
+    name: Headless CLI tests (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - *rust
+      - *cargo-cache
+      - name: Install native dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+      - name: Install ONNX Runtime CPU library
+        run: |
+          python3 -m pip install --no-deps --target "$RUNNER_TEMP/w2g-ort" onnxruntime==1.31.0
+          test -r "$RUNNER_TEMP/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0"
+          echo "ORT_DYLIB_PATH=$RUNNER_TEMP/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0" >> "$GITHUB_ENV"
+      - name: Fetch and verify pinned YuNet model
+        env:
+          YUNET_MODEL: face_detection_yunet_2026may.onnx
+          YUNET_SHA256: ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0
+        run: |
+          mkdir -p models
+          curl --fail --silent --show-error --location \
+            https://media.githubusercontent.com/media/opencv/opencv_zoo/47534e27c9851bb1128ccc0102f1145e27f23f98/models/face_detection_yunet/face_detection_yunet_2026may.onnx \
+            --output "models/${YUNET_MODEL}"
+          echo "${YUNET_SHA256}  models/${YUNET_MODEL}" | sha256sum --check
+      - name: Lint and test workspace
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+
   secret-scan:
     name: Betterleaks (git history)
     runs-on: ubuntu-latest

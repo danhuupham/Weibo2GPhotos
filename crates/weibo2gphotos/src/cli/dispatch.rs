@@ -4,11 +4,14 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::desktop::types::{JobKind, SyncStartReq};
+use crate::desktop::types::JobKind;
+#[cfg(windows)]
+use crate::desktop::types::SyncStartReq;
 use serde::Serialize;
 use w2g_core::config::{
     LoadSettingsArgs, Settings, apply_search_trash_cli_albums, load_settings_with_albums,
@@ -39,12 +42,13 @@ use crate::cli::commands::{
     cmd_set_covers, cmd_set_sort_order, cmd_sino_vietnamese, cmd_weibo_follow,
     load_configured_albums_for_settings,
 };
+use crate::cli::headless;
 use crate::cli::maintenance::{
     cmd_check_db, cmd_rebuild_indexes, cmd_reset_account, cmd_stats, cmd_status, cmd_vacuum,
 };
 use crate::cli::photo::{
-    PhotoActionParams, cmd_photo_action_with_reader, cmd_photo_list, cmd_photo_requeue,
-    cmd_photo_set_cover, cmd_photo_show,
+    PhotoActionParams, cmd_photo_action_with_reader, cmd_photo_list, cmd_photo_preview,
+    cmd_photo_requeue, cmd_photo_set_cover, cmd_photo_show,
 };
 use crate::cli::weibo::{FindUidCliOptions, WeiboFollowCliOptions};
 use crate::cli::{
@@ -53,18 +57,24 @@ use crate::cli::{
     SearchTrashArgs, SetCoversArgs, SetSortOrderArgs, SinoVietnameseArgs, SyncArgs,
     WeiboFollowArgs,
 };
+#[cfg(windows)]
 use crate::desktop::ipc::{
-    AppEndpoint, IpcError, allow_foreground_window, app_lock_path_for_db, fetch_app_state,
-    probe_or_wait_starting_app, probe_running_app, send_app_quit, send_app_show, send_app_stop,
+    AppEndpoint, IpcError, allow_foreground_window, probe_or_wait_starting_app, send_app_show,
     send_app_sync_start,
+};
+use crate::desktop::ipc::{
+    app_lock_path_for_db, fetch_app_state, probe_running_app, send_app_quit, send_app_stop,
 };
 use crate::error::AppError;
 use crate::platform::SINGLETON_LOG_THREADS;
 use crate::platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path};
+#[cfg(windows)]
 use crate::platform::session::install_session_end_handler;
 use crate::platform::signal::install_signal_handler;
 
+#[cfg(windows)]
 const BACKGROUND_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(windows)]
 const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(150);
 const STOP_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -100,6 +110,7 @@ struct QuitJson<'a> {
 }
 
 #[derive(Serialize)]
+#[cfg(windows)]
 struct SyncBackgroundJson<'a> {
     ok: bool,
     mode: &'static str,
@@ -220,6 +231,7 @@ fn build_load_args(
     }
 }
 
+#[cfg(windows)]
 fn apply_no_window(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -289,6 +301,7 @@ fn with_job_logging_and_signals(
     with_job_logging(app_home, job_name, || {
         let shutdown = Arc::new(GracefulShutdown::new());
         let _signal_guard = install_signal_handler(&shutdown);
+        #[cfg(windows)]
         let _session_guard = install_session_end_handler({
             let shutdown = Arc::clone(&shutdown);
             Arc::new(move || shutdown.request_stop_quiet())
@@ -408,6 +421,7 @@ fn handle_quit(db_path: &Path, io: &mut CliIo<'_>) -> i32 {
 }
 
 /// Ensure a Desktop Studio instance is running for `(app_home, config_path, db_path)`.
+#[cfg(windows)]
 pub(crate) fn ensure_desktop_app_running(
     app_home: &Path,
     config_path: &Path,
@@ -466,6 +480,7 @@ pub(crate) fn ensure_desktop_app_running(
     }
 }
 
+#[cfg(windows)]
 fn handle_sync_background(
     paths: &CliPaths,
     sync: &SyncArgs,
@@ -528,6 +543,13 @@ fn handle_sync(
 ) -> Result<i32, AppError> {
     let load_args = build_load_args(cli, &paths.config_path, &paths.db_path, false);
 
+    #[cfg(not(windows))]
+    if sync.background {
+        io.emit_failure("Desktop background sync requires Windows; run sync without --background");
+        return Ok(1);
+    }
+
+    #[cfg(windows)]
     if sync.background {
         let configured_albums = load_configured_albums_for_settings(&paths.db_path)?;
         let _settings = load_settings_with_albums(&load_args, &paths.app_home, &configured_albums)?;
@@ -570,6 +592,7 @@ fn handle_sync(
     })
 }
 
+#[cfg(windows)]
 fn launch_desktop_studio(
     paths: &CliPaths,
     minimized: bool,
@@ -597,6 +620,20 @@ fn launch_desktop_studio(
             }
         }
     }
+}
+
+#[cfg(not(windows))]
+fn launch_desktop_studio(
+    _paths: &CliPaths,
+    _minimized: bool,
+    _gui_host: bool,
+    err_out: &mut dyn Write,
+) -> i32 {
+    let _ = writeln!(
+        err_out,
+        "Error: Desktop Studio requires Windows. Use the headless CLI or --help."
+    );
+    1
 }
 
 /// Which search-based Google Photos pass the shared search handler runs.
@@ -788,6 +825,7 @@ fn dispatch_album_command(
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
     match &album_cmd.action {
+        AlbumSubcommand::CoverCandidates(args) => headless::cover_candidates(db_path, args, io),
         AlbumSubcommand::List(flags) => cmd_album_list(
             db_path,
             io.format,
@@ -906,6 +944,7 @@ fn dispatch_photo_command(
     match &photo_cmd.action {
         PhotoSubcommand::List(args) => cmd_photo_list(db_path, args, io.out),
         PhotoSubcommand::Show(args) => cmd_photo_show(db_path, args, io.out),
+        PhotoSubcommand::Preview(args) => cmd_photo_preview(db_path, args, io.out),
         PhotoSubcommand::SetCover(args) => cmd_photo_set_cover(db_path, args, io.out),
         PhotoSubcommand::Trash(args) => dispatch_photo_action(
             app_home,
@@ -1194,6 +1233,15 @@ pub(super) fn dispatch_with_io(
     };
 
     let res: Result<i32, AppError> = match command {
+        Commands::Watch(args) => headless::watch(
+            &paths.app_home,
+            &paths.config_path,
+            &paths.db_path,
+            args,
+            &mut io,
+        ),
+        Commands::Dashboard(args) => headless::dashboard(&paths.db_path, args, &mut io),
+        Commands::Issues(_) => headless::issues(&paths.db_path, &mut io),
         Commands::App(args) => {
             return launch_desktop_studio(
                 &paths,

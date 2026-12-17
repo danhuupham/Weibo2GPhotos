@@ -10,7 +10,9 @@ mod jobs_maintenance;
 mod jobs_sync;
 pub mod runtime;
 pub mod scheduler;
+#[cfg(windows)]
 pub(crate) mod shell;
 pub mod types;
+#[cfg(windows)]
 pub mod ui;
 pub(crate) mod watcher;

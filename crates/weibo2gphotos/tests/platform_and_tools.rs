@@ -1,9 +1,13 @@
 //! Integration tests for platform locks, startup registry, assets, schedule clocks, CPU limiter,
 //! Sino-Vietnamese formatting, and signal dispatch.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(windows)]
+use std::fs::OpenOptions;
+#[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::NaiveDate;
@@ -20,11 +24,14 @@ use weibo2gphotos::platform::desktop_config::{
     DesktopSettings, MAX_INTERVAL_HOURS, save_desktop_settings, validate_hhmm,
     validate_interval_hours,
 };
+#[cfg(windows)]
+use weibo2gphotos::platform::lock::LOCK_OFFSET;
 use weibo2gphotos::platform::lock::{
-    GPHOTOS_MAINT_RESOURCE, LOCK_OFFSET, ProcessLock, acquire_config_lock, parse_holder_pid,
+    GPHOTOS_MAINT_RESOURCE, ProcessLock, acquire_config_lock, parse_holder_pid,
     resolve_config_lock_path, resolve_gphotos_maint_lock_path,
 };
 use weibo2gphotos::platform::signal::dispatch_signal;
+#[cfg(windows)]
 use weibo2gphotos::platform::startup::{
     RUN_SUBKEY, RUN_VALUE_NAME, delete_registry_subkey_at, format_startup_command_with_home,
     is_run_at_login_enabled_at, read_startup_command_at, set_run_at_login_at_with_home,
@@ -33,10 +40,13 @@ use weibo2gphotos::services::sino_vietnamese::{
     HanMode, SinoLookupRespDto, TOKEN_MATCHED, build_han_result_from_payload,
     build_reverse_result_from_payload, format_han_result, format_reverse_result,
 };
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::HANDLE;
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, UnlockFileEx,
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
 #[test]
@@ -162,6 +172,7 @@ fn test_lock_holder_update_does_not_leave_stale_tail() {
 }
 
 #[test]
+#[cfg(windows)]
 fn test_process_lock_windows_lockfileex_contention() {
     let dir = TempDir::new().unwrap();
     let lock_path = dir.path().join("interop.lock");
@@ -416,10 +427,13 @@ fn test_desktop_config_persistence_and_clock_helpers() {
     assert_eq!(next_combined_run(&[], 0, None, now), None);
 }
 
+#[cfg(windows)]
 static STARTUP_TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(windows)]
 struct RegistryCleanup(String);
 
+#[cfg(windows)]
 impl Drop for RegistryCleanup {
     fn drop(&mut self) {
         let _ = delete_registry_subkey_at(&self.0);
@@ -427,6 +441,7 @@ impl Drop for RegistryCleanup {
 }
 
 #[test]
+#[cfg(windows)]
 fn test_startup_registry_with_home() {
     assert_eq!(RUN_SUBKEY, r"Software\Microsoft\Windows\CurrentVersion\Run");
     assert_eq!(RUN_VALUE_NAME, "Weibo2GPhotos");

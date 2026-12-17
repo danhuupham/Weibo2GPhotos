@@ -369,33 +369,26 @@ impl LiveWatchLoop {
         auth: Arc<AuthProbe>,
         jobs: Arc<JobRunner>,
         notify_ui: Arc<dyn Fn() + Send + Sync>,
-    ) {
+        foreground_interval: Option<u32>,
+    ) -> std::io::Result<()> {
         let mut guard = lock_mutex(&self.thread);
         if guard.is_some() {
-            return;
+            return Ok(());
         }
         self.stop_event.clear();
         let mut ctrl = lock_mutex(&self.control);
         ctrl.stop = false;
-        ctrl.check_now = false;
+        ctrl.check_now = foreground_interval.is_some();
         drop(ctrl);
         let this = Arc::clone(self);
-        match thread::Builder::new()
-            .name("w2g-desktop-watcher".to_owned())
-            .spawn(move || this.run_loop(&config, &auth, &jobs, &notify_ui))
-        {
-            Ok(handle) => {
-                *guard = Some(handle);
-            }
-            Err(err) => {
-                log_warn(
-                    "desktop.watcher",
-                    Some("watcher_start_failed"),
-                    &[],
-                    &format!("Failed to spawn LiveWatchLoop thread: {err}"),
-                );
-            }
-        }
+        *guard = Some(
+            thread::Builder::new()
+                .name("w2g-desktop-watcher".to_owned())
+                .spawn(move || {
+                    this.run_loop(&config, &auth, &jobs, &notify_ui, foreground_interval);
+                })?,
+        );
+        Ok(())
     }
 
     pub(crate) fn stop_and_join(&self) {
@@ -456,6 +449,7 @@ impl LiveWatchLoop {
         auth: &AuthProbe,
         jobs: &Arc<JobRunner>,
         notify_ui: &Arc<dyn Fn() + Send + Sync>,
+        foreground_interval: Option<u32>,
     ) {
         let deps = WatcherDeps {
             app_home: &self.app_home,
@@ -472,10 +466,9 @@ impl LiveWatchLoop {
             }
             let seen_wake_seq = lock_mutex(&self.control).wake_seq;
             let (doc, _) = config.load_cached();
-            let enabled = doc.desktop.live_watch_enabled;
-            let interval = doc
-                .desktop
-                .live_watch_interval_minutes
+            let enabled = foreground_interval.is_some() || doc.desktop.live_watch_enabled;
+            let interval = foreground_interval
+                .unwrap_or(doc.desktop.live_watch_interval_minutes)
                 .clamp(MIN_WATCH_INTERVAL_MINUTES, MAX_WATCH_INTERVAL_MINUTES);
 
             if !enabled {
@@ -643,8 +636,7 @@ impl LiveWatchLoop {
                 session.reset_client();
                 self.update_status(deps.notify_ui, |st| {
                     st.state = LiveWatchState::NeedsCookie;
-                    st.last_error =
-                        Some("Personal WEIBO_COOKIE required (Settings -> Connections)".to_owned());
+                    st.last_error = Some("Personal WEIBO_COOKIE required".to_owned());
                 });
                 Err(compute_next_watch_delay(
                     interval_minutes,

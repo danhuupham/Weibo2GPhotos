@@ -1,4 +1,4 @@
-//! AI-Agent-friendly CLI handlers for `weibo2gphotos photo {list, show, set-cover, trash, archive, unarchive, restore, requeue}`.
+//! AI-Agent-friendly CLI handlers for `weibo2gphotos photo {list, show, preview, set-cover, trash, archive, unarchive, restore, requeue}`.
 
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::Serialize;
 use w2g_core::config_profiles::parse_csv_values;
 use w2g_core::models::PhotoStatus;
+use w2g_core::net::sina_cdn::{CdnClient, CdnError, ThumbSize, is_safe_path_segment, sina_url};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::{
     DbError, PhotoDetail, PhotoFilterParams, PhotoItem, PhotoSortOrder, ReadOnlyDb,
@@ -19,7 +20,8 @@ use w2g_sync::maint::photo_actions::{
 };
 
 use crate::cli::{
-    PhotoListArgs, PhotoRequeueArgs, PhotoSetCoverArgs, PhotoShowArgs, PhotoTargetArgs,
+    PhotoListArgs, PhotoPreviewArgs, PhotoRequeueArgs, PhotoSetCoverArgs, PhotoShowArgs,
+    PhotoTargetArgs,
 };
 use crate::error::AppError;
 
@@ -231,6 +233,75 @@ fn resolve_photo_uid(
             many.join(", ")
         ))),
     }
+}
+
+/// Save a CDN-sized preview to a new file, leaving the DB and Google Photos unchanged.
+pub(crate) fn cmd_photo_preview(
+    db_path: &Path,
+    args: &PhotoPreviewArgs,
+    out: &mut dyn Write,
+) -> Result<i32, AppError> {
+    photo_preview_with(db_path, args, out, |url| {
+        CdnClient::try_new()?.fetch_bytes(url)
+    })
+}
+
+fn photo_preview_with(
+    db_path: &Path,
+    args: &PhotoPreviewArgs,
+    out: &mut dyn Write,
+    fetch: impl FnOnce(&str) -> Result<Vec<u8>, CdnError>,
+) -> Result<i32, AppError> {
+    let pid = args.photo.pid.trim();
+    if !is_safe_path_segment(pid) {
+        return Err(invalid_input("--pid must be a single Weibo photo ID."));
+    }
+    if args.file.file_name().is_none() || args.file.try_exists()? {
+        return Err(invalid_input(
+            "--file must name a new file; previews never overwrite.",
+        ));
+    }
+    let db = ReadOnlyDb::open(db_path)?;
+    let uid = resolve_photo_uid(&db, pid, args.photo.uid.as_deref())?;
+    let detail = db.query_photo_detail(&uid, pid)?.ok_or_else(|| {
+        DbError::NotFound(format!("Photo {uid}:{pid} not found in state database."))
+    })?;
+    drop(db);
+    let ext = detail.item.ext.trim_start_matches('.').to_ascii_lowercase();
+    let suffix = match ext.as_str() {
+        "png" => ".png",
+        "webp" => ".webp",
+        "gif" => ".gif",
+        "jpeg" => ".jpeg",
+        _ => ".jpg",
+    };
+    let url = sina_url(pid, suffix, ThumbSize::Preview.dir());
+    let parent = args
+        .file
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let bytes = fetch(&url)?;
+    temp.write_all(&bytes)?;
+    temp.persist_noclobber(&args.file)
+        .map_err(|error| error.error)?;
+    if let Some(format) = args.photo.output.format() {
+        format.write(
+            out,
+            &serde_json::json!({
+                "ok": true, "uid": uid, "pid": pid, "file": args.file, "size_bytes": bytes.len()
+            }),
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Saved preview to {} ({} bytes)",
+            args.file.display(),
+            bytes.len()
+        )?;
+    }
+    Ok(0)
 }
 
 /// Inspect full stored metadata for one photo (`weibo2gphotos photo show`).
@@ -535,5 +606,67 @@ mod tests {
         assert!(parse_photo_target_spec(&bad_stdin, Some(&mut bad_input)).is_err());
 
         assert!(parse_photo_target_spec(&empty_target_args(), None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use clap::Parser;
+    use w2g_core::config_profiles::AlbumEntry;
+    use w2g_db::records::{PhotoRecord, PostRecord};
+
+    #[test]
+    fn preview_uses_cdn_size_and_never_overwrites_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("state.sqlite3");
+        let image_path = temp.path().join("preview.jpg");
+        let db = SyncDatabase::open(&db_path).unwrap();
+        db.albums
+            .upsert_album_entry(None, AlbumEntry::new("Preview", vec!["100".to_owned()]))
+            .unwrap();
+        let photo = PhotoRecord::new("fixture_pid", "fixture_post", PhotoStatus::Uploaded);
+        db.photos
+            .record_batch_sync(
+                "100",
+                1,
+                &["fixture_post"],
+                &[photo],
+                Some("Preview"),
+                &[PostRecord::new("fixture_post")],
+            )
+            .unwrap();
+        drop(db);
+
+        let cli = crate::cli::Cli::try_parse_from([
+            "weibo2gphotos",
+            "photo",
+            "preview",
+            "--pid",
+            "fixture_pid",
+            "--file",
+            image_path.to_str().unwrap(),
+            "--json",
+        ])
+        .unwrap();
+        let Some(crate::cli::Commands::Photo(crate::cli::PhotoCmdArgs {
+            action: crate::cli::PhotoSubcommand::Preview(args),
+        })) = cli.command
+        else {
+            panic!("expected photo preview");
+        };
+        let mut out = Vec::new();
+        let result = photo_preview_with(&db_path, &args, &mut out, |url| {
+            assert!(url.contains("/mw1024/fixture_pid."));
+            Ok(b"mock-cdn-bytes".to_vec())
+        });
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(std::fs::read(&image_path).unwrap(), b"mock-cdn-bytes");
+
+        let denied = photo_preview_with(&db_path, &args, &mut Vec::new(), |_| {
+            panic!("existing file should be rejected before CDN fetch");
+        });
+        assert!(denied.is_err());
+        assert_eq!(std::fs::read(&image_path).unwrap(), b"mock-cdn-bytes");
     }
 }
