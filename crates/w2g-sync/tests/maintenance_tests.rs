@@ -1683,7 +1683,8 @@ mod tests {
 
     impl MultiItemSearchBackend {
         fn request_fixture_stop(&self) {
-            if let Some(stop) = self.stop_after_mutation.lock().unwrap().take() {
+            let stop = self.stop_after_mutation.lock().unwrap().take();
+            if let Some(stop) = stop {
                 stop.set();
             }
         }
