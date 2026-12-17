@@ -17,7 +17,7 @@ branch name, and use separate branches for unrelated work.
 
 Use [simple names that work well in shells](https://docs.github.com/en/get-started/using-git/dealing-with-special-characters-in-branch-and-tag-names),
 such as `fix-weibo-timezone` or `fix/weibo-timezone`. Prefixes such as `fix/`
-and `docs/` are optional. Use `git check-ref-format --branch <name>` to check
+and `docs/` are optional. Check names against
 [Git's reference syntax](https://git-scm.com/docs/git-check-ref-format).
 
 Keep each pull request focused on one logical change, as described in
