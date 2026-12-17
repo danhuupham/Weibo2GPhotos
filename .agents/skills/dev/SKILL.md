@@ -21,13 +21,15 @@ Review `git diff --cached` before committing. In the maintainer checkout, fetch 
 
 Run the full `cargo gate` before pushing.
 
+For manual verification, confirm the running process uses the intended build and data paths. If a restart is needed, check for active work beforehand and verify the application state afterward.
+
 When upgrading Rust or Cargo dependencies locally, run [`cargo check-versions`](../../../docs/design/architecture.md#local-version-check) online. For outdated crates, review `cargo update --dry-run -v`, adjust workspace requirements for breaking releases, run `cargo update` and review the lockfile diff. Rerun the version check and full `cargo gate` after the upgrade.
 
-Scope checks to the crate you edited before running the workspace gate:
+Set `$crate` to the affected package name and check it before running the workspace gate.
 
 ```powershell
-cargo clippy -p w2g-sync --all-targets -- -D warnings
-cargo nextest run -p w2g-sync
+cargo clippy -p $crate --all-targets -- -D warnings
+cargo nextest run -p $crate
 cargo gate --fast          # fmt + clippy + nextest/test + check-docs + check-fixtures
 cargo gate --checks-only   # reproduce the CI job for all non-test gate steps
 cargo gate --tests-only    # reproduce the CI job for workspace tests and doctests
@@ -35,9 +37,9 @@ cargo gate                 # fmt, clippy, clippy-core-no-default, rustdoc, mache
 cargo gate --json          # structured per-step timing and pass/fail JSON summary
 cargo check-docs           # verify links, anchors, source paths, crate table, and page index
 cargo xtask check-fixtures # flag private album labels/UIDs/media IDs in tests, docs, and skills (also runs in gate + pre-commit)
-cargo mutants -p <crate>   # optional periodic mutation testing for core logic crates
+cargo mutants -p $crate    # optional mutation testing for the affected crate
 cargo xtask pre-commit     # block forbidden staged files, normalize CRLF -> LF, run fast staged checks
-cargo xtask commit-msg <f> # validate Conventional Commits message subject
+cargo xtask commit-msg "<message-file>" # validate the Conventional Commits subject
 ```
 
 `.githooks/pre-commit` and `.githooks/commit-msg` are minimal POSIX trampolines delegating to `cargo xtask pre-commit` (which rejects `state.sqlite3*`, `config.toml`, locks, and runtime caches, normalizes LF line endings, and runs fast staged checks (fmt+clippy when Rust files are staged; check-docs + check-fixtures when docs or Rust files are staged)) and `cargo xtask commit-msg`.
@@ -50,20 +52,22 @@ Follow the Rust-first architecture and four-layer crate rules in [`architecture.
 
 **Semantic review at change time.** For contract-bearing changes, check affected documentation claims against behavior and tests before finishing; escalate consequential or ambiguous changes for independent review.
 
+When updating a skill, keep the decisions and safeguards that apply across tasks. Put specific reproductions in tests and link to the owning documentation for implementation details.
+
 ### 1. Add or modify a CLI subcommand
 
 1. Flatten `OutputArgs` into each operational command for mutually exclusive `--json` and `--toon` flags in [`cli/mod.rs`](../../../crates/weibo2gphotos/src/cli/mod.rs).
 2. Include the command in `Commands::output_format` and wire locks, logging and dispatch in [`dispatch.rs`](../../../crates/weibo2gphotos/src/cli/dispatch.rs). Skip `setup_logging` on read-only commands.
 3. Use `OutputFormat::write` with the same serializable payload for both formats. Route handler errors through `CliIo::emit_failure`.
 4. Test both encodings, stderr and exit codes offline with `run_with_args_io` in [`progress_maintenance_cli.rs`](../../../crates/weibo2gphotos/tests/progress_maintenance_cli.rs) or [`cli_weibo.rs` tests](../../../crates/weibo2gphotos/tests/cli_weibo.rs).
-5. Update the subcommand list in [`README.md`](../../../README.md#run) (enforced by offline CLI sync test) and affected skills under `.agents/skills/`.
+5. Update the subcommand list in [`README.md`](../../../README.md#run) and any affected workflows.
 
 ### 2. Add a global `config.toml` key or DB-native album override
 
-1. For global settings, add the typed field, default, and bounds validation in [`config_profiles.rs`](../../../crates/w2g-core/src/config_profiles.rs) (the `ConfigDocument` section structs use `#[serde(default, deny_unknown_fields)]`; `AlbumOverrides` itself uses only `#[serde(default)]`, denied via `RawAlbumEntry`), thread loading in [`config.rs`](../../../crates/w2g-core/src/config.rs) (or [`desktop_config.rs`](../../../crates/weibo2gphotos/src/platform/desktop_config.rs) for `[desktop]`), and update [`config.example.toml`](../../../config.example.toml) (verified against `ConfigDocument::default()` by `config_and_sort_tests.rs`).
-2. For per-album overrides (`AlbumOverrides`), update [`config_profiles.rs`](../../../crates/w2g-core/src/config_profiles.rs), [`rows.rs`](../../../crates/w2g-db/src/rows.rs) (`StoredAlbum` JSON columns in `schema.rs`), and [`albums.rs`](../../../crates/w2g-db/src/albums.rs). Inspecting the JSON persistence (`StoredAlbum.overrides` serialized into the `overrides` TEXT column) is separate from changing the DB schema: only a column/table/version change touches [`schema.rs`](../../../crates/w2g-db/src/schema.rs) and `SCHEMA_VERSION` in [`constants.rs`](../../../crates/w2g-core/src/constants.rs); a new JSON field needs no schema change.
-3. Update the single-owner config section table in [`configuration-and-profiles.md`](../../../docs/design/configuration-and-profiles.md#per-album-profiles). Keep the full default inventory in `config.example.toml` (that table owns section purposes only); decision-local Tuning tables may restate owned values, and any restated value must link its canonical owner (see [writing rules](../../../docs/README.md#writing-rules)).
-4. Per-album overrides are editable in Desktop Studio via [`AlbumDraft`](../../../crates/weibo2gphotos/src/desktop/ui/state.rs) (the editable draft state) rendered by [`render_overrides_fields`](../../../crates/weibo2gphotos/src/desktop/ui/curate_tools.rs) (with DTOs in [`desktop/types.rs`](../../../crates/weibo2gphotos/src/desktop/types.rs) and [`desktop/config_service.rs`](../../../crates/weibo2gphotos/src/desktop/config_service.rs)); global `config.toml` settings are edited directly as a file, not in the Studio — except `[desktop]` preferences, which the Studio edits and saves via `desktop/config_service.rs`.
+1. Define defaults and validation in [`config_profiles.rs`](../../../crates/w2g-core/src/config_profiles.rs). For global settings, update [`config.example.toml`](../../../config.example.toml) and load the setting in [`config.rs`](../../../crates/w2g-core/src/config.rs) or [`desktop_config.rs`](../../../crates/weibo2gphotos/src/platform/desktop_config.rs) for `[desktop]`.
+2. Trace album overrides through [`StoredAlbum`](../../../crates/w2g-db/src/rows.rs) and [`albums.rs`](../../../crates/w2g-db/src/albums.rs). The overrides use a JSON column, so a new field alone needs no schema change.
+3. For settings editable in Studio, update the [draft](../../../crates/weibo2gphotos/src/desktop/ui/state.rs), [editor](../../../crates/weibo2gphotos/src/desktop/ui/curate_tools.rs), [DTOs](../../../crates/weibo2gphotos/src/desktop/types.rs) and [persistence](../../../crates/weibo2gphotos/src/desktop/config_service.rs) as needed.
+4. Keep [profile documentation](../../../docs/design/configuration-and-profiles.md#per-album-profiles) aligned with setting ownership. Link to the [canonical defaults](../../../config.example.toml).
 5. Add round-trip and validation tests in [`config_and_sort_tests.rs`](../../../crates/w2g-core/tests/config_and_sort_tests.rs) and [`db_tests.rs`](../../../crates/w2g-db/tests/db_tests.rs).
 
 ### 3. Add a `state.sqlite3` query or secondary index

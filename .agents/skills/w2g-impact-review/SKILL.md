@@ -11,15 +11,7 @@ Keep a review read-only. Respect the requested baseline and scope. For an unspec
 
 - Use `docs/CODEBASE_MAP.md` to find the owner and the matching design section. Follow the changed symbol to a real caller, the boundary visible to users, and the offline test or mock that represents it. Check both success and failure behavior.
 - For a large Rust file, try `ast-grep outline -l rust <file>` and open the relevant definitions. Verify visibility and behavior in source. The outline can simplify access levels.
-- If available, use Rust Analyzer references. Retry a cold empty result after indexing and cross-check with `rg`. For example, the Studio IPC backend has both a production implementation and a mock. In PowerShell, list matching implementations without printing their bodies.
-
-```powershell
-ast-grep run -l rust -p 'impl AppBackend for $TYPE { $$$BODY }' --json=compact crates/weibo2gphotos |
-  ConvertFrom-Json | ForEach-Object {
-    "{0}:{1} {2}" -f $_.file, ($_.range.start.line + 1), $_.metaVariables.single.TYPE.text
-  }
-```
-
+- Use Rust Analyzer references when available. If indexing is incomplete, retry after indexing and cross-check with `rg` or `ast-grep`. For trait changes, trace implementations in production, tests and mocks, including callers that use the trait indirectly.
 - For a dependency claim, check the version in `Cargo.lock` and features in the owning manifest. Use public crate names and versions only for remote docs. Resolve ambiguity with the local dependency source.
 - For a CLI change, trace dispatch, locking, text, JSON and TOON output, conflicting flags and error handling through mocked argument tests. For storage, review the owning crate and temporary database tests only. For Studio, check worker dispatch and pending edits. For sync retries, trace what persists across a restart and what prevents a repeated side effect.
 - Compare old and new terms across `README.md`, `AGENTS.md`, `docs/` and `.agents/skills/`. Verify semantic claims against the implementation even if documentation checks pass.
