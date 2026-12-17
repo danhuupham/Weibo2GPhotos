@@ -9,10 +9,9 @@ use w2g_core::models::PhotoStatus;
 use crate::album_shards::{
     effective_photo_year, effective_year_from_fields, get_album_shards_by_num_tx,
 };
-use crate::albums::album_num_for_name_tx;
 use crate::error::DbError;
 use crate::queries::PhotoDetail;
-use crate::records::{AlbumCoverRecord, AlbumShardRecord, CoverSlotKey};
+use crate::records::{AlbumCoverRecord, AlbumShardRecord, CoverSlotKey, CoverSlotSnapshot};
 use crate::rows::{
     COVER_COLUMNS, cover_from_row, get_album_by_num, get_photo, insert_cover, query_one,
 };
@@ -295,7 +294,7 @@ fn clean_media_key(media_key: Option<&str>) -> Option<&str> {
 pub(crate) fn cover_slot_from_detail_tx(
     conn: &Connection,
     detail: &PhotoDetail,
-) -> Result<Option<CoverSlotKey>, DbError> {
+) -> Result<Option<CoverSlotSnapshot>, DbError> {
     let item = &detail.item;
     if item.status != PhotoStatus::Uploaded.as_str()
         || clean_media_key(detail.media_key.as_deref()).is_none()
@@ -305,7 +304,13 @@ pub(crate) fn cover_slot_from_detail_tx(
     let Some(name) = item.album_name.as_deref() else {
         return Ok(None);
     };
-    let Some(album_num) = album_num_for_name_tx(conn, name)? else {
+    let Some((album_num, album_id)) = query_one(
+        conn,
+        "SELECT album_num, album_id FROM albums WHERE name = ?1",
+        params![name],
+        |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)),
+    )?
+    else {
         return Ok(None);
     };
     let shards = get_album_shards_by_num_tx(conn, album_num)?;
@@ -314,11 +319,13 @@ pub(crate) fn cover_slot_from_detail_tx(
         item.taken_at.as_deref(),
         &detail.discovered_at,
     );
-    let start_year =
-        shard_for_year(&shards, year).map_or(PRIMARY_START_YEAR, |shard| shard.start_year);
-    Ok(Some(CoverSlotKey {
-        album_num,
-        start_year,
+    let target = target_for_year(&shards, &album_id, year);
+    Ok(Some(CoverSlotSnapshot {
+        key: CoverSlotKey {
+            album_num,
+            start_year: target.start_year,
+        },
+        album_id: target.album_id,
     }))
 }
 
@@ -377,6 +384,28 @@ pub(crate) fn resolve_photo_cover_slot_tx(
         media_key,
         photo.dedup_key,
     )))
+}
+
+/// Compare the saved pick and photo route against the Loupe's immutable apply request.
+pub(crate) fn pinned_cover_matches_tx(
+    conn: &Connection,
+    pick: &AlbumCoverRecord,
+    album_id: &str,
+) -> Result<bool, DbError> {
+    if album_id.trim().is_empty()
+        || get_cover_tx(conn, pick.album_num, pick.start_year)?.as_ref() != Some(pick)
+    {
+        return Ok(false);
+    }
+    Ok(
+        resolve_photo_cover_slot_tx(conn, &pick.uid, &pick.pid)?.is_some_and(|slot| {
+            slot.album_num == pick.album_num
+                && slot.start_year == pick.start_year
+                && slot.album_id == album_id
+                && slot.media_key == pick.media_key
+                && slot.dedup_key == pick.dedup_key
+        }),
+    )
 }
 
 fn cover_identity(record: &AlbumCoverRecord) -> String {

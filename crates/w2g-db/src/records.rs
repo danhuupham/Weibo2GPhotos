@@ -276,6 +276,14 @@ pub struct CoverSlotKey {
     pub start_year: i32,
 }
 
+/// The local cover slot and its physical Google Photos destination as opened in the Loupe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverSlotSnapshot {
+    pub key: CoverSlotKey,
+    /// Empty when no remote destination is saved.
+    pub album_id: String,
+}
+
 /// One cover pick for a Google Photos album target (primary album or year shard).
 ///
 /// The `(album_num, start_year)` key names the target: `start_year == i32::MIN` is the primary

@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::{BTreeMap, HashMap, VecDeque};
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
@@ -13,8 +13,8 @@ mod tests {
     use w2g_core::config::Settings;
     use w2g_core::models::PhotoStatus;
     use w2g_core::shutdown::StopEvent;
-    use w2g_db::SyncDatabase;
     use w2g_db::records::{PhotoRecord, PostRecord};
+    use w2g_db::{ReadOnlyPool, SyncDatabase};
     use w2g_gphotos::error::RpcError;
     use w2g_gphotos::rpc::client::{GPhotosClient, RpcBackend};
     use w2g_gphotos::rpc::protocol::{CommitItem, LibraryPage, ScottyTicket, UploadQuality};
@@ -23,6 +23,7 @@ mod tests {
         plan_album_split_ro, plan_year_ranges, repair_album_now, run_pending_repairs,
         shard_layout_needs_rebalance, split_albums_pass_with_client,
     };
+    use w2g_sync::maint::cover_picker::PickerState;
     use w2g_sync::maint::search_trash::{
         MANUAL_ARCHIVE_TRASH_NOTE, archive_to_trash_pass_with_sleep, auto_trash_pass_with_sleep,
         format_trash_note, has_search_targets, restore_trash_pass_with_sleep,
@@ -54,12 +55,21 @@ mod tests {
         pr
     }
 
+    #[derive(Clone, Copy)]
+    enum CoverTestFailure {
+        RpcError,
+        NotAccepted,
+    }
+
     #[derive(Default)]
     struct MockFeMaintenanceBackend {
         trashed: Mutex<Vec<String>>,
         restored: Mutex<Vec<String>>,
         archived: Mutex<Vec<(Vec<String>, bool)>>,
         set_covers: Mutex<Vec<(String, String, String)>>,
+        rebind_after_cover_rpc: Mutex<Option<Arc<SyncDatabase>>>,
+        cover_test_failure: Option<CoverTestFailure>,
+        scripted_cover_pages: Mutex<VecDeque<Value>>,
         reordered: Mutex<Vec<(String, bool)>>,
         fail_cover_album: Mutex<Option<String>>,
         fail_restore_on_call: Mutex<Option<usize>>,
@@ -205,6 +215,10 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(album_id.to_owned());
+            let scripted_page = self.scripted_cover_pages.lock().unwrap().pop_front();
+            if let Some(page) = scripted_page {
+                return Ok(page);
+            }
             if self.gated_collection_album.lock().unwrap().as_deref() == Some(album_id) {
                 // Deterministic latch: hold this album's scan until the other
                 // workers have recorded their set-cover calls (30 s safety cap).
@@ -247,12 +261,26 @@ mod tests {
             if self.fail_cover_album.lock().unwrap().as_deref() == Some(album_id) {
                 return Err(RpcError::Other("simulated album cover failure".to_owned()));
             }
-            self.set_covers.lock().unwrap().push((
-                album_id.to_owned(),
-                photo_id.to_owned(),
-                dedup_key.to_owned(),
-            ));
-            Ok(json!([]))
+            let rebind = self.rebind_after_cover_rpc.lock().unwrap().take();
+            if let Some(db) = rebind {
+                db.albums
+                    .set_album_id(EXACT_COVER_MAIN, "replacement-primary")
+                    .map_err(|err| RpcError::Other(err.to_string()))?;
+            }
+            match self.cover_test_failure {
+                Some(CoverTestFailure::RpcError) => Err(RpcError::Other(
+                    "simulated cover response failure".to_owned(),
+                )),
+                Some(CoverTestFailure::NotAccepted) => Ok(Value::Null),
+                None => {
+                    self.set_covers.lock().unwrap().push((
+                        album_id.to_owned(),
+                        photo_id.to_owned(),
+                        dedup_key.to_owned(),
+                    ));
+                    Ok(json!([]))
+                }
+            }
         }
         fn reorder_collection_by_timestamp(
             &self,
@@ -785,6 +813,276 @@ mod tests {
         assert!(run(&unbound, false).is_err());
         assert!(backend.set_covers.lock().unwrap().is_empty());
         assert_eq!(backend.collection_pages.load(Ordering::SeqCst), pages);
+    }
+
+    fn pin_primary_cover(db: &SyncDatabase) -> ExactCoverScope {
+        let (_, slot) = ReadOnlyPool::with_actor(&db.db_path, "test-loupe-cover")
+            .query_photo_detail_with_cover_slot("123456", "selected-photo")
+            .unwrap()
+            .unwrap();
+        let slot = slot.unwrap();
+        assert_eq!(slot.album_id, "selected-primary");
+        let (target, _) = PickerState::new(db.db_path.clone())
+            .pick_cover_target_if_current_blocking("123456", "selected-photo", slot.key)
+            .unwrap();
+        ExactCoverScope::Pinned {
+            name: target.logical_album,
+            title: target.title,
+            album_id: slot.album_id,
+            pick: Box::new(target.record),
+        }
+    }
+
+    fn run_cover_apply(
+        db: &SyncDatabase,
+        scope: &ExactCoverScope,
+        backend: &Arc<MockFeMaintenanceBackend>,
+    ) -> Result<w2g_sync::maint::set_covers::SetCoversSummary, w2g_sync::maint::error::MaintError>
+    {
+        let client = mock_gp_client(backend);
+        set_exact_covers_with_client_and_progress(
+            &db.db_path,
+            scope,
+            false,
+            Some(&client),
+            "",
+            false,
+            None,
+            false,
+            None,
+        )
+    }
+
+    #[test]
+    fn stale_pinned_cover_never_sends_an_rpc_for_replaced_pick_or_binding() {
+        enum StaleCover {
+            Pick,
+            Binding,
+            SharedBinding,
+        }
+        for case in [
+            StaleCover::Pick,
+            StaleCover::Binding,
+            StaleCover::SharedBinding,
+        ] {
+            let dir = TempDir::new().unwrap();
+            let (db, _) = seed_exact_cover_fixture(dir.path());
+            let scope = pin_primary_cover(&db);
+            match case {
+                StaleCover::Binding => db
+                    .albums
+                    .set_album_id(EXACT_COVER_MAIN, "replacement-primary")
+                    .unwrap(),
+                StaleCover::SharedBinding => db
+                    .albums
+                    .set_album_id(EXACT_COVER_OTHER, "selected-primary")
+                    .unwrap(),
+                StaleCover::Pick => {
+                    let photo = make_uploaded_dedup_photo("new-primary-photo", "p4", "new-key");
+                    db.photos
+                        .record_batch_sync(
+                            "123456",
+                            1,
+                            &["p4"],
+                            &[photo],
+                            Some(EXACT_COVER_MAIN),
+                            &[PostRecord::new("p4")],
+                        )
+                        .unwrap();
+                    let new_pick = db
+                        .albums
+                        .set_cover_pick("123456", "new-primary-photo")
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(new_pick.start_year, i32::MIN);
+                }
+            }
+            let before = db.albums.list_covers(None).unwrap();
+            let backend = Arc::new(MockFeMaintenanceBackend::default());
+            let error = run_cover_apply(&db, &scope, &backend).unwrap_err();
+            assert!(error.to_string().contains("No cover update was sent"));
+            assert_eq!(backend.collection_pages.load(Ordering::SeqCst), 0);
+            assert!(backend.set_covers.lock().unwrap().is_empty());
+            assert_eq!(db.albums.list_covers(None).unwrap(), before);
+        }
+    }
+
+    fn scripted_cover_page(photo_id: &str, key: &str, next: Option<&str>) -> Value {
+        let mut info = vec![Value::Null; 41];
+        info[40] = json!("other-cover");
+        json!([
+            null,
+            [[photo_id, ["https://lh3/cover"], "100", key]],
+            next,
+            info
+        ])
+    }
+
+    #[test]
+    fn pinned_cover_rejects_wrong_dedup_with_matching_id_but_manual_keeps_fallback() {
+        let dir = TempDir::new().unwrap();
+        let (db, _) = seed_exact_cover_fixture(dir.path());
+        let scope = pin_primary_cover(&db);
+        let backend = Arc::new(MockFeMaintenanceBackend::default());
+        let misleading = scripted_cover_page("mk-selected-photo", "dk-other", None);
+        backend
+            .scripted_cover_pages
+            .lock()
+            .unwrap()
+            .push_back(misleading.clone());
+        let summary = run_cover_apply(&db, &scope, &backend).unwrap();
+        assert!(summary.has_failures());
+        assert!(summary.applied.is_empty());
+        assert_eq!(backend.collection_pages.load(Ordering::SeqCst), 1);
+        assert!(backend.set_covers.lock().unwrap().is_empty());
+
+        // Explicit Apply still supports the old fallback to the collection photo ID.
+        backend
+            .scripted_cover_pages
+            .lock()
+            .unwrap()
+            .push_back(misleading);
+        let manual = ExactCoverScope::Collection {
+            name: EXACT_COVER_MAIN.to_owned(),
+            album_num: db
+                .albums
+                .album_num_for_name(EXACT_COVER_MAIN)
+                .unwrap()
+                .unwrap(),
+            start_year: i32::MIN,
+        };
+        assert_eq!(
+            run_cover_apply(&db, &manual, &backend)
+                .unwrap()
+                .applied
+                .len(),
+            1
+        );
+        let calls = backend.set_covers.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, "mk-selected-photo");
+        assert_eq!(calls[0].2, "dk-other");
+    }
+
+    #[test]
+    fn pinned_cover_looks_past_a_wrong_dedup_id_to_a_later_approved_match() {
+        let dir = TempDir::new().unwrap();
+        let (db, _) = seed_exact_cover_fixture(dir.path());
+        let scope = pin_primary_cover(&db);
+        let backend = Arc::new(MockFeMaintenanceBackend::default());
+        backend.scripted_cover_pages.lock().unwrap().extend([
+            scripted_cover_page("mk-selected-photo", "dk-other", Some("page-two")),
+            scripted_cover_page("approved-on-next-page", "dk1", None),
+        ]);
+        let summary = run_cover_apply(&db, &scope, &backend).unwrap();
+        assert_eq!(summary.applied.len(), 1);
+        assert!(backend.collection_pages.load(Ordering::SeqCst) >= 2);
+        let calls = backend.set_covers.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "selected-primary");
+        assert_eq!(calls[0].1, "approved-on-next-page");
+        assert_eq!(calls[0].2, "dk1");
+    }
+
+    fn seed_pinned_metadata_collision(db: &SyncDatabase) {
+        db.albums
+            .upsert_album_preserving_metadata(
+                None,
+                EXACT_COVER_MAIN,
+                None,
+                vec!["123450".to_owned(), "123456".to_owned()],
+            )
+            .unwrap();
+        for (uid, pid, filename, score, key) in [
+            (
+                "123450",
+                "000-colliding-photo",
+                "wrong.jpg",
+                3.0,
+                "dk-other",
+            ),
+            ("123450", "selected-photo", "wrong-uid.jpg", 2.0, "dk-other"),
+            ("123456", "selected-photo", "approved.jpg", 8.0, "dk1"),
+        ] {
+            let mut photo = make_uploaded_dedup_photo(pid, "p4", key);
+            photo.filename = Some(filename.to_owned());
+            photo.media_key = Some("mk-selected-photo".to_owned());
+            photo.photo_score = score;
+            photo.taken_ts =
+                Some(w2g_core::datetime::display_year_start_unix_secs(2025).unwrap() as f64 + 60.0);
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    &["p4"],
+                    &[photo],
+                    Some(EXACT_COVER_MAIN),
+                    &[PostRecord::new("p4")],
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn pinned_cover_applies_only_the_approved_photo_and_physical_destination() {
+        let dir = TempDir::new().unwrap();
+        let (db, _) = seed_exact_cover_fixture(dir.path());
+        seed_pinned_metadata_collision(&db);
+        let scope = pin_primary_cover(&db);
+        let backend = Arc::new(MockFeMaintenanceBackend::default());
+        let summary = run_cover_apply(&db, &scope, &backend).unwrap();
+        assert_eq!(summary.applied.len(), 1);
+        assert_eq!(summary.applied[0].pid, "selected-photo");
+        assert_eq!(summary.applied[0].filename, "approved.jpg");
+        assert!((summary.applied[0].photo_score - 8.0).abs() < f64::EPSILON);
+        assert_eq!(
+            *backend.set_covers.lock().unwrap(),
+            [(
+                "selected-primary".to_owned(),
+                "mk1".to_owned(),
+                "dk1".to_owned()
+            )]
+        );
+        let pick = find_cover_pick(&db.db_path, "selected-photo");
+        assert_eq!(pick.applied_cover_id.as_deref(), Some("mk1"));
+        assert_eq!(pick.applied_album_id.as_deref(), Some("selected-primary"));
+    }
+
+    #[test]
+    fn pinned_cover_does_not_stamp_a_late_rebinding_after_the_approved_rpc() {
+        for failure in [
+            None,
+            Some(CoverTestFailure::RpcError),
+            Some(CoverTestFailure::NotAccepted),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let (db, _) = seed_exact_cover_fixture(dir.path());
+            let scope = pin_primary_cover(&db);
+            let backend = Arc::new(MockFeMaintenanceBackend {
+                cover_test_failure: failure,
+                ..Default::default()
+            });
+            *backend.rebind_after_cover_rpc.lock().unwrap() = Some(Arc::clone(&db));
+            let summary = run_cover_apply(&db, &scope, &backend).unwrap();
+            assert!(summary.has_failures());
+            assert!(summary.applied.is_empty());
+            assert!(backend.rebind_after_cover_rpc.lock().unwrap().is_none());
+            let calls = backend.set_covers.lock().unwrap();
+            if failure.is_none() {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].0, "selected-primary");
+            } else {
+                assert!(calls.is_empty());
+            }
+            assert_eq!(
+                db.albums.get_album_id(EXACT_COVER_MAIN).unwrap().as_deref(),
+                Some("replacement-primary")
+            );
+            let pick = find_cover_pick(&db.db_path, "selected-photo");
+            assert!(pick.applied_album_id.is_none());
+            assert!(pick.applied_cover_id.is_none());
+            assert!(pick.last_error.is_none());
+        }
     }
 
     #[test]

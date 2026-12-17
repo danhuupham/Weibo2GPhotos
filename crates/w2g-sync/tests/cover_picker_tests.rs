@@ -147,7 +147,7 @@ fn displayed_slot(path: &std::path::Path, pid: &str) -> CoverSlotKey {
         .expect("read photo and cover slot together")
         .expect("photo exists");
     assert_eq!(detail.item.pid, pid);
-    slot.expect("eligible for a cover")
+    slot.expect("eligible for a cover").key
 }
 
 fn assert_stale_cover(picker: &PickerState, pid: &str, slot: CoverSlotKey) {

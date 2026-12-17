@@ -215,6 +215,45 @@ pub fn find_album_item_with_stop(
     max_pages: usize,
     stop_event: Option<&StopEvent>,
 ) -> Result<(Option<AlbumPhoto>, Option<String>), RpcError> {
+    find_album_item_by_key(
+        client,
+        album_id,
+        dedup_key,
+        Some(fallback_media_key),
+        max_pages,
+        stop_event,
+    )
+}
+
+/// Read pages for the approved dedup key only. Never select a matching photo ID with a different key.
+pub fn find_album_item_by_dedup_with_stop(
+    client: &Client,
+    album_id: &str,
+    dedup_key: &str,
+    max_pages: usize,
+    stop_event: Option<&StopEvent>,
+) -> Result<(Option<AlbumPhoto>, Option<String>), RpcError> {
+    if dedup_key.trim().is_empty() {
+        return Ok((None, None));
+    }
+    find_album_item_by_key(
+        client,
+        album_id,
+        Some(dedup_key),
+        None,
+        max_pages,
+        stop_event,
+    )
+}
+
+fn find_album_item_by_key(
+    client: &Client,
+    album_id: &str,
+    dedup_key: Option<&str>,
+    fallback_media_key: Option<&str>,
+    max_pages: usize,
+    stop_event: Option<&StopEvent>,
+) -> Result<(Option<AlbumPhoto>, Option<String>), RpcError> {
     let mut token = String::new();
     let mut cover: Option<String> = None;
     let mut fallback_match: Option<AlbumPhoto> = None;
@@ -234,10 +273,11 @@ pub fn find_album_item_with_stop(
         for item in &items {
             if let Some(dk) = dedup_key.filter(|s| !s.is_empty())
                 && item.dedup_key == dk
+                && (fallback_media_key.is_some() || !item.photo_id.trim().is_empty())
             {
                 return Ok((Some(item.clone()), cover));
             }
-            if fallback_match.is_none() && item.photo_id == fallback_media_key {
+            if fallback_match.is_none() && fallback_media_key == Some(item.photo_id.as_str()) {
                 fallback_match = Some(item.clone());
             }
         }
