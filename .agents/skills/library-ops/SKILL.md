@@ -18,23 +18,18 @@ Run commands with `.\target\release\weibo2gphotos.exe` (or `cargo run --release 
 
 ### Name the album (Sino-Vietnamese)
 
-- Use the Sino-Vietnamese reading of the artist's **credited professional name**, not a birth name or social-media handle (for example, a credited stage name may differ from both the birth name and the social-media handle). Never include handle suffixes such as English names or decorative characters. Check each character's reading:
+Use the Sino-Vietnamese reading of the artist's credited professional name. Omit decorative characters and handle suffixes. Prefer the credited stage name when it differs from the birth name.
 
 ```powershell
 cargo run --release -p weibo2gphotos -- sino-vietnamese "<characters>"
-cargo run --release -p weibo2gphotos -- sino-vietnamese --reverse --han-mode simplified --toon "vương giai di"
+cargo run --release -p weibo2gphotos -- sino-vietnamese --reverse --han-mode simplified --toon "<tone-marked syllables>"
 ```
 
-- `--reverse --han-mode simplified` looks up Chinese character candidates from Sino-Vietnamese syllables (lowercase, tone-marked, space-separated); `--toon` gives structured output. If `hvdic.thivien.net` is unreachable, check it manually or confirm standard Vietnamese spelling (e.g. `meosaubiet.com`). When a character has multiple readings, pick the one Vietnamese sources use for the artist. Rare characters marked `(unmatched)` take the reading of their phonetic component (e.g. `炣` -> `Khả` from `可`) — always inspect every unmatched character by hand. When you only have a Sino-Vietnamese name, run the reverse lookup or search by pinyin below, then confirm the characters against the verified Weibo account before passing `--han`.
+Check ambiguous or unmatched readings against reliable Vietnamese usage. Treat reverse lookup and pinyin as ways to find candidates. Confirm the original characters against the artist's public profile before setting `--han`.
 
-### Research real names when only a handle exists
+### Research names when only a handle exists
 
-Use a handle's Sino-Vietnamese reading only when no credited or real name exists:
-
-1. Inspect the bio with `cargo run --release -p weibo2gphotos -- find-uid --uid <uid> --toon` (untruncated bio).
-2. Search the account's own posts first with `find-uid --uid <uid> --search-posts "我叫,真名,本名,名字,原名,叫什么" --toon` (server-side visitor search, covers old posts; `--post-limit` defaults to 200 scanned posts per UID). Then search the exact handle alongside `真名`, `本名`, `原名`, and `叫什么` on the web. Use a logged-in browser only as fallback for Douyin/Xiaohongshu (login-walled, no visitor API).
-3. Follow handles in the bio to Douyin, Xiaohongshu, Bilibili, TikTok, Instagram, or Facebook; check school/alumni news posts, fan posts, hashtags, and the account's own self-introduction posts.
-4. Confirm with a second independent source (never rely on a single Q&A answer). When no real name exists, use the handle's reading and omit `--han` when running `album set`.
+Inspect the public bio with `find-uid --uid "<uid>" --toon` and the account's own posts with `--search-posts "<keywords>"`. Check linked official profiles or professional credits and corroborate the name with an independent source. If no public name can be verified, use the handle's reading and omit `--han`.
 
 ### Find and validate UIDs
 
@@ -45,24 +40,13 @@ cargo run --release -p weibo2gphotos -- find-uid --org --toon "<characters>"
 
 Try pinyin if Chinese characters return no match. `find-uid` mints Sina Visitor cookies automatically when `WEIBO_COOKIE` is unset; if a personal `WEIBO_COOKIE` in the OS keyring is expired, update or clear it in **Settings → Connections** or via `weibo2gphotos auth`.
 
-Check `verification` (`"org"`, `"personal"`, `""`) and `verified_reason`:
-
-- Dedicated artist studios carry `"verification": "org"` (`微博官方认证`, Blue V), even when `screen_name` omits `工作室` or the artist's name (e.g. a playful fan-run studio name that contains neither `工作室` nor the artist's name). `--org` queries Weibo's Blue-V filter (`auth=org_vip`), matching `verified_reason` directly so creative-named and low-follower studios surface reliably.
-- If `--org "<characters>"` finds no studio and the personal `screen_name` uses a shortened stage name (e.g. a full stage name shortened to a nickname handle), re-run `--org` with that shortened name and also search `"<characters>工作室"` without `--org`.
-- If an actor/singer has no `"org"` studio, review secondary accounts in the general results, search by the personal `screen_name`, and inspect bios (`--uid <uid> --toon`) to catch unverified staff/assistant accounts.
-
-Selection rules:
-
-- Only actors, singers and other artists have a dedicated studio account (`XX工作室`, `XX Official`); influencers and bloggers generally do not, so look for one only for an artist/actor/singer.
-- Reject unverified name squatters (`"verification": ""` claiming `XX工作室`) and personal Yellow-V bloggers/studios (`"verification": "personal"`), unless bio/links confirm an official artist-run staff account. An exact-name `"verification": ""` personal account is acceptable when its bio independently confirms identity; inspect it with `find-uid --uid <uid> --toon` first.
-- Include only accounts that represent that single artist: the personal account, a studio account, or a single-artist fan/super-topic account the user explicitly approves.
-- **Never** add multi-artist company/agency accounts (they mix other artists into the album).
-- **Avoid** adding fan-club/fan accounts (`后援会`, `粉丝会`, `粉丝团`, `网宣`, `超话`) unless the user explicitly asks and the account covers that one artist only.
-- Each UID may belong to **one album only** (`1 UID = 1 Album` enforced in `state.sqlite3`).
+- Verify identity using `verification`, `verified_reason`, the bio and official links. An exact name or verification badge alone cannot establish that an account represents the artist.
+- For artists with a studio, search with `--org` and check alternate credited names or handles. Confirm staff accounts through the artist's official profile or links.
+- Include only accounts dedicated to the same artist. Exclude multi-artist agencies. Include a single-artist fan account or super-topic only with explicit user approval.
 
 ### Order UIDs and update `state.sqlite3`
 
-The UID order (position in `StoredAlbum.uids`, persisted as `uid_rank` `0..N` on the `users` row) is the deduplication tie-breaker after photo quality: studio account first (if any), personal account next, any additional account for the same artist after that.
+List the studio account first, the personal account next and any other approved accounts last. [UID order](../../../docs/design/configuration-and-profiles.md#album-identity) breaks ties after photo quality. Supply the complete UID list when editing or renaming an album.
 
 Use the `album` CLI to manage albums in `state.sqlite3`. Renames also update
 `[search_trash]` references in `config.toml`. Check `remote_rename` for Google Photos
@@ -74,25 +58,15 @@ title changes and repeat `album set` to retry mismatches.
 > the next cleanup to all tracked uploads.
 
 ```powershell
-cargo run --release -p weibo2gphotos -- album list --toon --limit 30
-cargo run --release -p weibo2gphotos -- album list --toon --filter "Album Mẫu"
-cargo run --release -p weibo2gphotos -- album set --name "Album Mẫu" --han "示例艺人" --uids "1000000001,1000000002" --toon
-cargo run --release -p weibo2gphotos -- album set --name "New Name" --rename-from "Old Name" --uids "1000000001,1000000002" --toon
-cargo run --release -p weibo2gphotos -- album remove --name "Album Mẫu" --toon
-cargo run --release -p weibo2gphotos -- album shards --min-uploaded 10000 --by-year --toon
-cargo run --release -p weibo2gphotos -- album split --dry-run --toon
+cargo run --release -p weibo2gphotos -- album list --toon --filter "<name>"
+cargo run --release -p weibo2gphotos -- album set --name "<name>" --han "<characters>" --uids "<uids>" --toon
+cargo run --release -p weibo2gphotos -- album set --name "<new name>" --rename-from "<old name>" --uids "<uids>" --toon
+cargo run --release -p weibo2gphotos -- album remove --name "<name>" --toon
 ```
 
-Use Desktop Studio (`Albums` -> `Edit Album`) for per-album `AlbumOverrides` stored on `StoredAlbum` (`solo_only`, `face_confidence_threshold`, `min_face_ratio`, `multi_face_confidence_threshold`, `aspect_ratios`, `favorite_min_score`, `favorite_best_photos`; see [`Per-album profiles`](../../../docs/design/configuration-and-profiles.md#per-album-profiles)).
+Edit [per-album overrides](../../../docs/design/configuration-and-profiles.md#per-album-profiles) in **Albums** → **Edit Album**. Confirm saved membership and UID order with `album list --filter "<name>" --toon`.
 
-Validate stored albums (prefer `--filter`/`--limit` over a full dump) and optionally check or follow the added UIDs (requires a personal `WEIBO_COOKIE` in the OS keyring; `--follow` caps at 9 POSTs per run (`MAX_FOLLOWS_PER_RUN`) and reports deferred UIDs so a later run can continue; POSTs are paced with a jittered 4-9 second delay to stay below Weibo's rate limit, whose exact threshold and window are unknown. Do not chain immediate re-runs to evade the per-run cap — leave a cooldown between follow sessions. Stop at once when `limit_reached` is reported or on the first follow error (e.g. HTTP 400): report the followed/deferred/failed UIDs, wait for cooldown, and resume only in a later session after user confirmation):
-
-```powershell
-cargo run --release -p weibo2gphotos -- album list --toon --filter "<Name>"
-cargo test -p w2g-db --test db_tests
-cargo run --release -p weibo2gphotos -- weibo-follow --uid "<uids>" --toon
-cargo run --release -p weibo2gphotos -- weibo-follow --uid "<uids>" --follow --toon
-```
+Use `weibo-follow --uid "<uids>" --toon` to check follow status with a personal session. Add `--follow` only when requested. Respect the [follow limits](../../../docs/design/operations.md#retry-exceptions-and-follows). Stop on `limit_reached` or the first follow error and report followed, deferred and failed UIDs. Allow a cooldown and resume only in a later session with user confirmation.
 
 ## Album covers
 
@@ -102,26 +76,21 @@ Curate and apply Google Photos album covers after uploads settle. Picks live in 
 
 Launch Desktop Studio (`.\target\release\weibo2gphotos.exe` or `cargo run --release -p weibo2gphotos -- app`) and open **Albums** → **Covers** (press `4` or use `Ctrl+K`).
 
-- The roster lists every Google Photos target of the configured albums. Selecting an album loads each target's [ranked shortlist](../../../crates/w2g-sync/src/maint/cover_picker.rs) from `state.sqlite3` (read-only), shown as square, center-cropped Sina CDN thumbnails.
-- Studio keeps thumbnails in memory across album changes and prefetches the next target in the filtered roster. Use Refresh to reload the selected shortlist and retry failed thumbnails.
-- Selecting a candidate tile calls `PickerState::pick_cover_blocking` in-process and writes the pick to `state.sqlite3`. After the pick succeeds, the sheet advances to the next unpicked target: the next chip of the same album (wrapping once within the group), then the next unpicked album below the current one in the visible roster (no album-level wrap; a failed pick stays put).
-- Use **Set as cover** in the `Photo Loupe` of `Photos` for any uploaded photo. The worker resolves the photo in `state.sqlite3`, routes it by [Weibo calendar year](../../../docs/design/uploading-and-albums.md#year-sharded-overflow-albums) and writes the pick. A loupe pick also starts a `SetCovers` job for that album, so Google Photos shows the new cover without a separate **Apply Covers** click.
-- For agents without the GUI, the same pick is available on the CLI: `photo set-cover --pid <PID> [--uid <UID>] [--dry-run] [--toon]` resolves the album/year shard from `state.sqlite3` and writes the pick (`--dry-run` only resolves).
-- A split album shows chips for each Google Photos album (`Main`, then each year range); each chip has its own candidate grid and cover.
-- `Apply Dry-Run` and **Apply Covers** in the toolbar run the `set-covers` pass directly. The **Force re-apply** checkbox re-applies picks already marked applied (the loupe auto-apply never forces).
+- Select the main album or year shard in the [cover review](../../../docs/design/metadata-and-covers.md#the-cover-review). Each target has its own shortlist and pick. Use Refresh to retry failed previews.
+- Picking a tile saves the selection locally. Use **Apply Dry-Run** to preview and **Apply Covers** to publish picks.
+- **Set as cover** in **Photo Loupe** selects an uploaded photo, resolves the target by [Weibo calendar year](../../../docs/design/uploading-and-albums.md#year-sharded-overflow-albums) and starts applying covers for that album.
+- On the CLI, `photo set-cover --pid <PID> [--uid <UID>]` saves a local pick. Add `--dry-run` to resolve the target without saving.
 
 ### Preview and apply covers via CLI
 
-Always dry-run first, then apply (live runs use `GP_AUTH_DATA`, acquire `.weibo2gphotos.lock` then `.gphotos_maint.lock`, and exit `2` on contention; `--dry-run` is lock-free):
+Preview the same scope before applying covers. A live run needs `GP_AUTH_DATA` and both [operation locks](../../../docs/design/storage-and-run-safety.md#the-single-instance-lock). Exit code `2` indicates lock contention.
 
 ```powershell
-cargo run --release -p weibo2gphotos -- set-covers --dry-run
-cargo run --release -p weibo2gphotos -- set-covers [--album "Name"] [--force]
+cargo run --release -p weibo2gphotos -- set-covers --album "<name>" --dry-run --toon
+cargo run --release -p weibo2gphotos -- set-covers --album "<name>" --toon
 ```
 
-- Planned/applied summaries go to `stdout` (pass `--toon` for agent review), unresolved/failure messages go to `stderr`, and structured events go to `logs/weibo2gphotos.log`. Both text and structured reports list `skipped` picks separately from `applied`. Reads picks from `state.sqlite3`.
-- Uses `PhotosGetCollection` (matching by `dedup_key`, up to 200 pages) and `PhotosSetCollectionCover`, skipping albums already displaying the chosen cover. Picks already marked applied for their target (with no `last_error`) are skipped with no RPC; pass `--force` (or tick **Force re-apply**) to re-apply them — manual cover changes in Google Photos are only repaired that way or by picking again. Pending covers apply on up to 4 workers; each pick's target is the main album ID or the matching shard album ID, so a shard photo is never applied to the main album.
-- On success the pick row records the applied cover and album ids; on failure it records `last_error`. Exits with `1` if any selected album fails or stays unresolved (including on `--dry-run`), or on live runs if `GP_AUTH_DATA` is missing or invalid.
+Review planned, applied, skipped and unresolved picks separately. An unresolved or failed target returns exit code `1`, including in previews. Check `last_error` for failures. Use `--force` or **Force re-apply** to [reapply a saved pick](../../../docs/design/metadata-and-covers.md#applied-markers) after a manual change in Google Photos.
 
 ## Database maintenance, sort order, and year shards
 
@@ -139,16 +108,10 @@ cargo run --release -p weibo2gphotos -- vacuum
 cargo run --release -p weibo2gphotos -- rebuild-indexes --toon
 ```
 
-To reset discovery for one or more accounts (keeping `album_id` and existing photo rows) or wipe local `posts`/`photos` rows (preserving `albums`), **always use `reset-account`** instead of mutating `state.sqlite3` externally:
+Use `reset-account` for account resets. Never edit `state.sqlite3` externally. Choose `discovery` to keep posts and photos, or `wipe` to remove their local records. Preview the selected mode and UIDs. Omit `--dry-run` only for an authorized reset.
 
 ```powershell
-# Preview without locking or modifying state.sqlite3:
-cargo run --release -p weibo2gphotos -- reset-account --uid "<UID>" --mode discovery --dry-run --toon
-cargo run --release -p weibo2gphotos -- reset-account --uid "<UID>" --mode wipe --dry-run --toon
-
-# Apply immediately (discovery reset keeps posts/photos; wipe clears posts/photos for that UID):
-cargo run --release -p weibo2gphotos -- reset-account --uid "<UID>" --mode discovery
-cargo run --release -p weibo2gphotos -- reset-account --uid "<UID>" --mode wipe
+cargo run --release -p weibo2gphotos -- reset-account --uid "<uid>" --mode "<mode>" --dry-run --toon
 ```
 
 - `reset-account --toon` returns `ok: true` and an `accounts` list even for a single UID. On a handler error, check `ok: false` and the `error` message.
@@ -159,52 +122,28 @@ cargo run --release -p weibo2gphotos -- reset-account --uid "<UID>" --mode wipe
 Apply `Newest first` to newly created albums via `GP_AUTH_DATA` (`PhotosReorderCollection`; live runs acquire `.weibo2gphotos.lock` then `.gphotos_maint.lock` and exit `2` on contention, while `--dry-run` is lock-free):
 
 ```powershell
-cargo run --release -p weibo2gphotos -- set-sort-order --dry-run
-cargo run --release -p weibo2gphotos -- set-sort-order
-cargo run --release -p weibo2gphotos -- set-sort-order --album "Album Mẫu"
+cargo run --release -p weibo2gphotos -- set-sort-order --album "<name>" --dry-run --toon
+cargo run --release -p weibo2gphotos -- set-sort-order --album "<name>" --toon
 ```
 
 ### Overflow album year shards
 
-Google Photos enforces a `20,000`-item ceiling per album. `sync` never splits inline: at `ALBUM_SPLIT_THRESHOLD` (`18,000`, packed to 12,000 for headroom) or on layout drift it enqueues a durable repair job (`album_repair_jobs`); the Desktop scheduler drains the queue (per-album lock + lease fencing, incremental executor that reuses verified shards and reconciles the primary in place), and CLI `album split` drains through the same executor. Attach pauses a single collection at tracked physical count `19,500`:
+Inspect the [year-shard plan](../../../docs/design/uploading-and-albums.md#year-sharded-overflow-albums) before changing an album. Sync queues repairs for the Desktop scheduler. The CLI uses the same repair process.
 
 ```powershell
-# Lock-free read-only inspection (filter by min count, album, or per-year breakdown):
-cargo run --release -p weibo2gphotos -- album shards --min-uploaded 10000 --by-year --toon
-cargo run --release -p weibo2gphotos -- album shards --album "Album Mẫu" --toon
-
-# Dry-run plan (lock-free, no GP_AUTH_DATA) and live execution (acquires .weibo2gphotos.lock):
-cargo run --release -p weibo2gphotos -- album split --dry-run --toon
-cargo run --release -p weibo2gphotos -- album split --album "Album Mẫu" --toon
-cargo run --release -p weibo2gphotos -- album split --album "Album Mẫu" --rebalance --toon
-cargo run --release -p weibo2gphotos -- album split --rebalance --rebuild --dry-run --toon
-
-# List stale Google Photos shells left by older splits (needs GP_AUTH_DATA), then delete them:
-cargo run --release -p weibo2gphotos -- album prune-shells --toon
-cargo run --release -p weibo2gphotos -- album prune-shells --album "Album Mẫu" --apply --toon
-
-# Remove specific photos from an album's primary collection (photos stay in the library):
-cargo run --release -p weibo2gphotos -- album remove-items --album "Album Mẫu" --dedup-key "dk1,dk2" --toon
-cargo run --release -p weibo2gphotos -- album remove-items --album "Album Mẫu" --dedup-key "dk1,dk2" --apply --toon
+cargo run --release -p weibo2gphotos -- album shards --album "<name>" --by-year --toon
+cargo run --release -p weibo2gphotos -- album split --album "<name>" --dry-run --toon
+cargo run --release -p weibo2gphotos -- album prune-shells --album "<name>" --toon
+cargo run --release -p weibo2gphotos -- album remove-items --album "<name>" --dedup-key "<keys>" --toon
 ```
 
-`album split --rebuild` is the escape hatch when kept-range reuse is suspected: on eligible splits it skips shard reuse and keeps an existing reachable primary collection in place. In `--dry-run` previews, ordinary `--rebalance` with no new ranges plans nothing (`planned_count=0`, `plans=[]`) — shard collapse/merge-back needs explicit `--rebalance --rebuild`, while `--rebuild` alone retains plain split eligibility. `album set --rename-from` also reconciles remote Google Photos titles for the primary and all shards; re-running `album set` re-attempts any titles left mismatched (see the `remote_rename` field). A split deletes its superseded Google Photos albums, but an interrupted or failed delete can leave duplicate album shells that `state.sqlite3` no longer tracks; `prune-shells` matches remote titles to current album/shard ids, previews by default, keeps a main album whose id is unknown, flags shard-shaped titles that are not recorded at all, and deleting an album never deletes its photos.
+These commands inspect or preview changes. A live split needs the run lock and Google Photos credentials. Keep the album scope and omit `--dry-run` to execute the selected plan. Both `prune-shells` and `remove-items` preview by default and require `--apply` to make changes. Removing items from the primary album keeps the photos in the library.
+
+Use `--rebuild` to skip shard reuse on eligible splits. To merge shards back into the primary album, preview `--rebalance --rebuild` explicitly. A split can delete superseded Google Photos albums. If cleanup was interrupted, inspect `prune-shells` results against tracked IDs before applying. Removing an album leaves its photos in the library.
 
 ### Desktop Studio, scheduler, and Windows startup
 
-Running the windowless launcher `target\release\weibo2gphotos-studio.exe` (or `weibo2gphotos.exe` with no subcommand / `app [--minimized]`) opens the native pure-Rust `egui` Desktop Studio paired with a pure-`std` loopback NDJSON IPC server (`127.0.0.1:0`) and Windows System Tray icon:
-
-Launch from an interactive Windows session only (`Start-Process` with `weibo2gphotos-studio.exe`), and never pass the internal `--gui-host` flag manually or cold-start from a sandboxed/job-object shell. Full launch rules: [sync-ops](../sync-ops/SKILL.md#cold-starting-desktop-studio-in-the-background-windows) and [Desktop Studio lifecycle and IPC control](../../../docs/design/operations.md#desktop-studio-lifecycle-and-ipc-control).
-
-```powershell
-# Recommended detached background launch (survives closing the terminal):
-Start-Process -FilePath "$PWD\target\release\weibo2gphotos-studio.exe" -WorkingDirectory "$PWD"
-Start-Process -FilePath "$PWD\target\release\weibo2gphotos-studio.exe" -ArgumentList '--minimized' -WorkingDirectory "$PWD"
-
-# Direct CLI launch (spawns detached host with CREATE_NO_WINDOW; focuses existing window if already running):
-.\target\release\weibo2gphotos.exe
-.\target\release\weibo2gphotos.exe app --minimized
-```
+Follow the [Studio launch guidance](../sync-ops/SKILL.md#cold-starting-desktop-studio-in-the-background-windows) for the interactive Windows session. Opening Studio can start scheduled work or Live Feed Watch.
 
 - Configure recurring sync, Live Feed Watch and scheduled cleanup in **Settings** → **Schedule & startup** or under `[desktop]` in [`config.toml`](../../../config.example.toml).
 - **Scheduled Search & Trash** also [moves tracked uploads in Archive to Trash](../../../docs/design/operations.md#scheduled-jobs), even for excluded albums. Preview both steps with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
@@ -215,7 +154,7 @@ Start-Process -FilePath "$PWD\target\release\weibo2gphotos-studio.exe" -Argument
 
 ### Run search-based trash
 
-Run immediately without pre-checks unless the user asked for `--dry-run`. Because the walk is paced and takes many minutes, run it in the background or with a `900000` ms timeout:
+For a requested live run, allow time for the paced search to complete. Run it in the background or use a timeout suitable for the search scope.
 
 ```powershell
 if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe search-and-trash } else { cargo run --release -p weibo2gphotos -- search-and-trash }
@@ -227,25 +166,21 @@ Operational rules:
 
 - Live search runs alongside `sync`. It skips the DB run lock, takes `.gphotos_maint.lock` under `app_home` and exits with code `2` if another maintenance job holds it.
 - Search previews skip both the DB run and maintenance locks. Live searches and previews use the separate [search budget lock](../../../docs/design/storage-and-run-safety.md#the-single-instance-lock) to reserve calls.
-- `PhotosSearchItems` shares one server quota bucket across JSPB keywords and Protobuf `/documents/` collections (isolated from `sync`, `archive-to-trash`, `restore-trash`, `set-covers`, and `set-sort-order`), with both a ~20–30 calls/min burst limit (retried via `RETRY_SEARCH` at ~30s base delay) and a hard 60-call / 45-minute rolling ceiling guarded by the 55-call budget in `.search_rpc_budget.json` (see [Where limits and pacing are set](../../../docs/reference/gphotos-rpc.md#where-limits-and-pacing-are-set)).
+- Keyword and collection searches share a [rolling request budget](../../../docs/reference/gphotos-rpc.md#where-limits-and-pacing-are-set). Allow for pacing and retries when estimating completion.
 - `[search_trash]` accepts keywords and utility collections by name or `/documents/` URL. Pass-wide album filters apply to both. Use `keyword_includes` and `keyword_excludes` to refine individual keywords.
 - With an active include filter, search skips sources that have no eligible albums left after filtering. After the [initial keyword pages](../../../docs/design/configuration-and-profiles.md#page-limits), it spends leftover budget on more keyword pages while reserving calls for eligible collections.
 - Avoid unquoted `-term` tokens. Google returns HTTP 500 and config validation rejects them. Use quoted phrases or album filters instead.
 - Real runs move matches to the Google Photos bin and mark matching `uploaded` rows `trashed` with `last_error` recording the matched source note (`search:<keyword>` or `collection:<label>`), returning exit code `1` if any batch fails remotely. Pass `--toon` to `search-and-trash`, `search-and-archive`, `archive-to-trash`, or `restore-trash` for structured output.
 
-Report the exact outcome from stdout/stderr or `logs/weibo2gphotos.log`:
-
-- Success / no-op: `"No uploaded library photos matched the configured search sources."`, `"Trashed N of M matched photo(s) (F failed)."` (`event=search_trash_done`), or `"[dry-run] Would trash N matched photo(s) across K source(s) (skipped S excluded)."` (`event=search_trash_dry_run`).
-- Auth / budget / config errors: report any `GP_AUTH_DATA` auth error, RPC budget exhaustion, rate limit, or missing `state.sqlite3`.
+Report the scope, matches, skipped items, changes and failures from the structured result or logs. Distinguish a preview or an empty result from a failed search. Include any authentication, quota or configuration error without exposing secrets.
 
 ### Run search-and-archive (review in Archive before trashing)
 
 Walks `[search_trash]` `keywords` and `collections` using the same `.search_rpc_budget.json` quota, pass-wide/per-keyword album scopes, and `--album` / `--exclude-album` CLI flags, but moves matched uploaded items to Google Photos **Archive** instead of Trash (`PhotosSetArchiveState`, `archive:<source>` audit note in `state.sqlite3`). Photos already marked `archive:*` are skipped on future runs so any false positives you manually unarchive in Google Photos stay unarchived.
 
 ```powershell
-cargo run --release -p weibo2gphotos -- search-and-archive --dry-run
-cargo run --release -p weibo2gphotos -- search-and-archive --album "Album Mẫu" --dry-run
-cargo run --release -p weibo2gphotos -- search-and-archive
+cargo run --release -p weibo2gphotos -- search-and-archive --album "<name>" --dry-run
+cargo run --release -p weibo2gphotos -- search-and-archive --album "<name>"
 ```
 
 ### Move reviewed / manual Archive items to Trash (`archive-to-trash`)
@@ -259,7 +194,7 @@ cargo run --release -p weibo2gphotos -- archive-to-trash
 
 ### Restore a removed keyword, collection, or `archive`
 
-Remove the keyword or collection from `[search_trash]` in `config.toml` first (otherwise future `search-and-trash` / `search-and-archive` runs will match the items again). Pass `--keyword` once per keyword or collection label (repeatable; e.g. `--keyword 'Identity' --keyword 'Books & magazines'`), or `--keyword archive` to restore items that were manually archived and trashed by `archive-to-trash`. Always preview with `--dry-run` before restoring:
+Remove the keyword or collection from `[search_trash]` in `config.toml` first (otherwise future `search-and-trash` / `search-and-archive` runs will match the items again). Pass `--keyword` once per keyword or collection label, or `--keyword archive` to restore items that were manually archived and trashed by `archive-to-trash`. Always preview with `--dry-run` before restoring.
 
 ```powershell
 cargo run --release -p weibo2gphotos -- restore-trash --keyword "<keyword>" --dry-run
@@ -277,18 +212,14 @@ Rules:
 Use the `photo` subcommand group for AI-Agent-friendly, read-only queries and targeted Google Photos mutations (all supporting `--toon` and `--dry-run` on mutations, via `state.sqlite3` + `GP_AUTH_DATA` without requiring `config.toml`; live `trash`/`archive`/`unarchive`/`restore` mutations acquire `.weibo2gphotos.lock` then `.gphotos_maint.lock` and exit `2` on contention, while `--dry-run` previews and the read-only, `set-cover`, and `requeue` commands run lock-free beside `sync`):
 
 ```powershell
-# Read-only inspection (no GP_AUTH_DATA required)
-cargo run --release -p weibo2gphotos -- photo list --album "Album Mẫu" --status uploaded --page 1 --per-page 20 --toon
-cargo run --release -p weibo2gphotos -- photo show --pid <PID> --toon
+# Read-only inspection
+cargo run --release -p weibo2gphotos -- photo list --album "<name>" --status uploaded --toon
+cargo run --release -p weibo2gphotos -- photo show --pid "<pid>" --toon
 
-# Preview and execute mutations by --pid, --post-id, --target UID:PID, or --stdin
-cargo run --release -p weibo2gphotos -- photo trash --pid <PID1>,<PID2> --dry-run --toon
-cargo run --release -p weibo2gphotos -- photo trash --post-id <POST_ID> --note manual --toon
-cargo run --release -p weibo2gphotos -- photo archive --target <UID>:<PID> --toon
-cargo run --release -p weibo2gphotos -- photo unarchive --pid <PID> --toon
-cargo run --release -p weibo2gphotos -- photo restore --pid <PID> --toon
-cargo run --release -p weibo2gphotos -- photo requeue --status no_face --dry-run --toon
-cargo run --release -p weibo2gphotos -- photo requeue --status failed --album "Album Name" --toon
+# Preview the intended operation and scope
+cargo run --release -p weibo2gphotos -- photo trash --post-id "<post_id>" --dry-run --toon
+cargo run --release -p weibo2gphotos -- photo archive --target "<uid>:<pid>" --dry-run --toon
+cargo run --release -p weibo2gphotos -- photo requeue --status "<status>" --album "<name>" --dry-run --toon
 ```
 
 Rules:

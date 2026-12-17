@@ -717,7 +717,8 @@ impl StudioUiApp {
         self.trigger_overview_load(false);
         self.worker.send(DataCommand::LoadSlices { force: false });
         if self.workspace == WorkspaceTab::Photos {
-            self.trigger_photos_load();
+            // The photo worker replies in order. A sync refresh must not supersede navigation.
+            self.request_photo_page();
         }
     }
 
@@ -731,7 +732,7 @@ impl StudioUiApp {
         });
         self.worker.send(DataCommand::LoadConfig);
         if self.workspace == WorkspaceTab::Photos {
-            self.trigger_photos_load();
+            self.request_photo_page();
         }
     }
 
@@ -811,10 +812,13 @@ impl StudioUiApp {
             .cancel_grid(&mut self.textures, &self.worker);
         self.photo_seq = self.photo_seq.wrapping_add(1);
         self.flags.loading_photos = true;
-        let query = self.current_photo_query();
+        self.request_photo_page();
+    }
+
+    fn request_photo_page(&self) {
         self.worker.send(DataCommand::LoadPhotos {
             seq: self.photo_seq,
-            query,
+            query: self.current_photo_query(),
         });
     }
 
@@ -1613,6 +1617,50 @@ mod tests {
             per_page: super::state::ContactFilters::default().per_page,
             pages: 1,
         }
+    }
+
+    #[test]
+    fn previous_page_finishes_when_a_db_refresh_arrives_mid_load() {
+        use egui_kittest::kittest::Queryable;
+
+        let (_tmp, mut app, rt) = test_studio_app();
+        app.workspace = super::WorkspaceTab::Photos;
+        app.photos_view.filters.page = 2;
+        app.handle_photos(
+            0,
+            Ok(w2g_db::PhotosPage {
+                pages: 2,
+                ..empty_photos_page(2)
+            }),
+        );
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(crate::desktop::shell::window::INITIAL_SIZE)
+            .with_context_setup(|ctx| {
+                super::fonts::install_windows_fonts(ctx);
+                super::theme::configure_studio_style(ctx);
+            })
+            .build_ui_state(|ui, app| app.render(ui), app);
+        harness
+            .get_by_label(&format!("{} Prev", super::fonts::CARET_LEFT))
+            .click();
+        harness.run();
+        assert!(harness.query_by_label("Loading...").is_some());
+        let app = harness.state_mut();
+        let super::WorkerEvent::Photos { seq, result } = app
+            .worker
+            .event_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap()
+        else {
+            panic!("expected the requested page");
+        };
+        app.dispatch_db_refresh();
+        app.handle_photos(seq, result);
+        assert_eq!(app.photos.as_ref().unwrap().page, 1);
+        harness.run();
+        assert!(harness.query_by_label("Loading...").is_none());
+        harness.state_mut().shutdown();
+        rt.shutdown_blocking();
     }
 
     fn assert_stale_results_and_error_busy_flags(

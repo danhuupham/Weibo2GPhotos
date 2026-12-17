@@ -45,9 +45,7 @@ cargo run --release -p weibo2gphotos -- auth clear all --toon
 
 Provide `GP_AUTH_DATA` as a single `application/x-www-form-urlencoded` string
 joining the required `key=value` pairs with `&` and preserving percent encoding.
-Saving via Studio or `auth set` retains only the 11 [`REQUIRED_AUTH_KEYS`](../../../crates/w2g-gphotos/src/auth.rs).
-
-[`RpcApi::fetch_auth_token`](../../../crates/w2g-gphotos/src/rpc/transport.rs) validates the fields in [`REQUIRED_AUTH_KEYS`](../../../crates/w2g-gphotos/src/auth.rs) and forwards them to Google.
+Studio and `auth set` keep only the [required fields](../../../crates/w2g-gphotos/src/auth.rs). The [token request](../../../crates/w2g-gphotos/src/rpc/transport.rs) validates them before sending them to Google.
 
 | Key | Purpose |
 | :--- | :--- |
@@ -65,14 +63,11 @@ Saving via Studio or `auth set` retains only the 11 [`REQUIRED_AUTH_KEYS`](../..
 
 ## Weibo Visitor mode and optional `WEIBO_COOKIE`
 
-- **Default Visitor mode (`WEIBO_COOKIE` unset):** `WeiboClient` automatically mints `SUB` and `SUBP` Visitor cookies via `genvisitor2` and caches them in `.weibo_visitor_cache.json` (`365`-day TTL, refreshed automatically on expiry). No browser login is required for `sync`, `find-uid`, or Desktop Studio (except live feed watch, below).
-- **Optional personal cookie (`WEIBO_COOKIE` in the OS keyring):** Required for `weibo-follow` and live feed watch (or optional logged-in crawling). Paste either a bare `SUB` cookie value (`_2A25...`) or a full `Cookie` header copied from browser DevTools on `https://weibo.com`. Saving via Studio or `auth set` normalizes and retains only the essential auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`), stripping tracking cookies so the entry stays compact within Windows Credential Manager's 2,560-byte blob limit. `XSRF-TOKEN` is warmed up automatically when `weibo-follow --follow` runs.
+Leave `WEIBO_COOKIE` unset for public access. The app [manages the visitor session](../../../docs/design/operations.md#visitor-cache-and-refresh) automatically.
 
-Personal `WEIBO_COOKIE` expiry after about 7 days has been reported, but a fixed
-lifetime is unconfirmed. [Automatic keyring updates](../../../docs/design/operations.md#personal-cookie-updates)
-depend on Weibo issuing persistent cookies. If login is required, ask the user
-to [replace the cookie locally](../../../docs/user-guide.md#weibo-asks-me-to-sign-in-again).
-Never request or print cookie values in chat.
+For a personal session, enter the `SUB` value or the full Weibo `Cookie` header locally. Studio and `auth set` keep only the [essential cookies](../../../docs/design/operations.md#session-modes). Never request or print cookie values in chat.
+
+Use the current login status and service response to assess expiry. [Automatic keyring updates](../../../docs/design/operations.md#personal-cookie-updates) depend on Weibo issuing persistent cookies. If login is required, ask the user to [replace the cookie locally](../../../docs/user-guide.md#weibo-asks-me-to-sign-in-again).
 
 ## Check local configuration
 
@@ -85,27 +80,7 @@ Open **Settings** → **Connections** in Desktop Studio or run `weibo2gphotos au
 
 ## Verify credentials
 
-1. Check local database and credential status. If Desktop Studio is running, `status --toon` also includes its local connection checks.
-
-```powershell
-cargo run --release -p weibo2gphotos -- auth status --toon
-cargo run --release -p weibo2gphotos -- status --toon
-```
-
-2. Run the offline Rust tests with `cargo nt` or `cargo gate --fast`. These tests do not verify live credentials and stay isolated from the machine's live OS keyring.
-
-```powershell
-cargo nt
-```
-
-3. For a live Weibo lookup without uploading, replace `<uid>` with a known account ID. This uses the active Weibo session.
-
-```powershell
-cargo run --release -p weibo2gphotos -- find-uid --uid "<uid>" --toon
-```
-
-4. Run a live sync only if you intend to modify Google Photos. The page limit applies to discovery per UID. The sync can still upload pending photos and [move older copies to Trash](../../../README.md#run).
-
-```powershell
-cargo run --release -p weibo2gphotos -- sync --wall-pages 1 --toon
-```
+- Start with `auth status --toon`. For a running Studio session, check `status --toon` for login failures observed by that process.
+- Use offline tests for credential handling. They cannot establish whether a service accepts the stored credentials.
+- For a requested live Weibo check, use `find-uid --uid "<uid>" --toon` with a known account. A successful public lookup can use Visitor mode. Only a request that requires a personal session verifies personal access.
+- Reserve live sync for authorized uploads. Even a [limited sync](../sync-ops/SKILL.md#scope-a-sync) can upload pending photos and [move older copies to Trash](../../../README.md#run).
