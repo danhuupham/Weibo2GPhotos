@@ -5,8 +5,11 @@ pub(crate) mod auth;
 pub(crate) mod commands;
 pub(crate) mod covers;
 pub(crate) mod dispatch;
+mod foreground;
+mod headless;
 pub mod maintenance;
 pub(crate) mod photo;
+mod schedule;
 pub mod weibo;
 
 use std::ffi::OsString;
@@ -81,7 +84,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Launch the Windows Desktop Studio window and system tray app (default).
+    /// Launch the Desktop Studio window and system tray app (Windows only).
+    #[cfg_attr(windows, doc = " This is the default command on Windows.")]
     App(AppArgs),
     /// Discover Weibo posts, screen faces, and upload originals to Google Photos.
     Sync(SyncArgs),
@@ -89,6 +93,16 @@ pub enum Commands {
     Stop(StopArgs),
     /// Ask the running Desktop Studio to shut down gracefully.
     Quit(OutputArgs),
+    /// Check the live feed or run a foreground watcher without Studio.
+    Watch(headless::WatchArgs),
+    /// Inspect, configure, or run the built-in sync schedules.
+    Schedule(schedule::ScheduleArgs),
+    /// Inspect or manage Windows run-at-login registration.
+    Startup(schedule::StartupArgs),
+    /// Read dashboard totals and upload activity without opening Studio.
+    Dashboard(headless::DashboardArgs),
+    /// Read grouped retry and failure details without opening Studio.
+    Issues(OutputArgs),
     /// Show live lock status, Desktop Studio state, DB counters, recent runs, and logs.
     Status(OutputArgs),
     /// Print database statistics.
@@ -121,7 +135,7 @@ pub enum Commands {
     RestoreTrash(RestoreTrashArgs),
     /// Manage configured albums in `state.sqlite3` atomically.
     Album(AlbumCmdArgs),
-    /// Manage Google Photos and Weibo credentials in the OS keyring.
+    /// Inspect Google Photos and Weibo credentials (set and clear on Windows).
     Auth(AuthCmdArgs),
     /// List, inspect, trash, archive, unarchive, or restore individual photos (AI-Agent friendly).
     Photo(PhotoCmdArgs),
@@ -133,9 +147,14 @@ impl Commands {
             Self::App(_) => return None,
             Self::Sync(args) => &args.output,
             Self::Stop(args) => &args.output,
+            Self::Watch(args) => args.output(),
+            Self::Schedule(args) => args.output(),
+            Self::Startup(args) => args.output(),
+            Self::Dashboard(args) => &args.output,
             Self::Quit(args)
             | Self::Status(args)
             | Self::Stats(args)
+            | Self::Issues(args)
             | Self::CheckDb(args)
             | Self::Vacuum(args)
             | Self::RebuildIndexes(args) => args,
@@ -150,6 +169,7 @@ impl Commands {
             Self::RestoreTrash(args) => &args.output,
             Self::Album(cmd) => match &cmd.action {
                 AlbumSubcommand::List(args) => &args.output,
+                AlbumSubcommand::CoverCandidates(args) => &args.output,
                 AlbumSubcommand::Set(args) => &args.output,
                 AlbumSubcommand::Remove(args) => &args.output,
                 AlbumSubcommand::Shards(args) => &args.output,
@@ -165,6 +185,7 @@ impl Commands {
             Self::Photo(cmd) => match &cmd.action {
                 PhotoSubcommand::List(args) => &args.output,
                 PhotoSubcommand::Show(args) => &args.output,
+                PhotoSubcommand::Preview(args) => &args.photo.output,
                 PhotoSubcommand::SetCover(args) => &args.output,
                 PhotoSubcommand::Trash(args) | PhotoSubcommand::Archive(args) => {
                     &args.targets.output
@@ -394,6 +415,8 @@ pub struct AlbumCmdArgs {
 pub enum AlbumSubcommand {
     /// List configured albums in `state.sqlite3`, optionally filtered.
     List(AlbumListArgs),
+    /// List ranked uploaded photos that can be picked as album covers.
+    CoverCandidates(headless::CoverCandidatesArgs),
     /// Add, update, or rename a configured album entry in `state.sqlite3`.
     Set(AlbumSetArgs),
     /// Remove a configured album entry from `state.sqlite3`.
@@ -574,6 +597,8 @@ pub enum PhotoSubcommand {
     List(PhotoListArgs),
     /// Show full stored metadata and Weibo URL for one photo (read-only).
     Show(PhotoShowArgs),
+    /// Download one image preview to a new local file without modifying library state.
+    Preview(PhotoPreviewArgs),
     /// Set one uploaded photo as its album's cover in `state.sqlite3`.
     SetCover(PhotoSetCoverArgs),
     /// Move selected uploaded photos to Google Photos Trash and mark them `trashed`.
@@ -629,6 +654,17 @@ pub struct PhotoShowArgs {
     pub uid: Option<String>,
     #[command(flatten)]
     pub output: OutputArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct PhotoPreviewArgs {
+    #[command(flatten)]
+    pub photo: PhotoShowArgs,
+    #[arg(
+        long,
+        help = "New local file to write; an existing file is never overwritten"
+    )]
+    pub file: PathBuf,
 }
 
 #[derive(Debug, Args)]

@@ -573,6 +573,49 @@ fn album_apply_paired_lock_contention() {
 }
 
 const CLI_PARSE_SAMPLES: &[&[&str]] = &[
+    &["weibo2gphotos", "schedule", "show", "--json"],
+    &[
+        "weibo2gphotos",
+        "schedule",
+        "set",
+        "--sync",
+        "on",
+        "--sync-at",
+        "08:00",
+        "--dry-run",
+        "--json",
+    ],
+    &[
+        "weibo2gphotos",
+        "schedule",
+        "run",
+        "--apply",
+        "--with-watch",
+        "--json",
+    ],
+    &["weibo2gphotos", "startup", "status", "--json"],
+    &["weibo2gphotos", "watch", "check", "--json"],
+    &["weibo2gphotos", "watch", "run", "--apply", "--json"],
+    &["weibo2gphotos", "dashboard", "--hours", "24", "--json"],
+    &["weibo2gphotos", "issues", "--json"],
+    &[
+        "weibo2gphotos",
+        "album",
+        "cover-candidates",
+        "--album",
+        "Example",
+        "--json",
+    ],
+    &[
+        "weibo2gphotos",
+        "photo",
+        "preview",
+        "--pid",
+        "p1",
+        "--file",
+        "preview.jpg",
+        "--json",
+    ],
     &["weibo2gphotos"],
     &["weibo2gphotos", "--minimized"],
     &["weibo2gphotos", "app", "--minimized"],
@@ -732,7 +775,7 @@ fn assert_cli_subcommand_parsing() {
     assert!(Cli::try_parse_from(["weibo2gphotos", "app", "--toon"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "sync-metadata"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "sort-albums"]).is_err());
-    assert!(Cli::try_parse_from(["weibo2gphotos", "dashboard"]).is_err());
+    assert!(Cli::try_parse_from(["weibo2gphotos", "dashboard", "--hours", "49"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "cover-picker"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "schedule-tasks"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "sync", "--detach"]).is_err());

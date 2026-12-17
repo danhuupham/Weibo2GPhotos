@@ -3,6 +3,7 @@
 //!
 //! Key items: `FaceRow`, `FaceFilterError`, `verify_yunet_model`.
 
+#[cfg(any(windows, test))]
 use std::collections::VecDeque;
 use std::fmt;
 use std::fs::{self, File};
@@ -18,7 +19,9 @@ use ort::value::TensorRef;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use w2g_core::lock_mutex;
-use w2g_core::logging::{LogFieldValue, log_info, log_warn};
+#[cfg(windows)]
+use w2g_core::logging::log_warn;
+use w2g_core::logging::{LogFieldValue, log_info};
 pub use w2g_core::paths::YUNET_DEFAULT_REL_PATH;
 
 /// Pinned `YuNet` ONNX model URL (commit-pinned so URL and SHA-256 cannot drift).
@@ -32,9 +35,13 @@ pub const YUNET_TOP_K: usize = 512;
 
 const STRIDES: [usize; 3] = [8, 16, 32];
 const EXPECTED_OUTPUT_TENSORS: usize = 12;
+#[cfg(any(windows, test))]
 const MAX_FIXED_SESSIONS: usize = 4;
+#[cfg(any(windows, test))]
 const SHAPE_HISTORY: usize = 32;
+#[cfg(any(windows, test))]
 const MIN_SHAPE_USES: usize = 4;
+#[cfg(any(windows, test))]
 type InputShape = (usize, usize);
 
 /// Raw 15-element `YuNet` detection row (`x, y, w, h`, 5 facial landmarks, and confidence score).
@@ -326,7 +333,20 @@ fn ort_environment() -> Result<Environment, FaceFilterError> {
     if let Some(env) = guard.as_ref() {
         return Ok(env.clone());
     }
-    let env = ort::init()
+    #[cfg(windows)]
+    let builder = ort::init();
+    #[cfg(not(windows))]
+    let builder = {
+        let library = std::env::var_os("ORT_DYLIB_PATH")
+            .filter(|path| !path.is_empty())
+            .map_or_else(|| PathBuf::from("libonnxruntime.so"), PathBuf::from);
+        ort::init_from(library).map_err(|e| {
+            FaceFilterError::Onnx(format!(
+                "load ONNX Runtime (set ORT_DYLIB_PATH to the installed library): {e}"
+            ))
+        })?
+    };
+    let env = builder
         .with_name("weibo2gphotos")
         .with_telemetry(false)
         .build()
@@ -335,6 +355,7 @@ fn ort_environment() -> Result<Environment, FaceFilterError> {
     Ok(env)
 }
 
+#[cfg(windows)]
 fn build_directml_session(
     env: &Environment,
     model_bytes: &[u8],
@@ -376,7 +397,8 @@ fn build_yunet_session_from_bytes(
     model_bytes: &[u8],
 ) -> Result<(Session, YunetBackend), FaceFilterError> {
     let env = ort_environment()?;
-    match build_directml_session(&env, model_bytes, None) {
+    #[cfg(windows)]
+    return match build_directml_session(&env, model_bytes, None) {
         Ok(session) => {
             log_info(
                 "media.yunet",
@@ -398,25 +420,36 @@ fn build_yunet_session_from_bytes(
                     "DirectML GPU unavailable for YuNet ({dml_err}); falling back to ONNX Runtime CPU."
                 ),
             );
-            let session = build_cpu_session(&env, model_bytes)
-                .map_err(|e| FaceFilterError::Onnx(format!("create CPU ONNX session: {e}")))?;
-            log_info(
-                "media.yunet",
-                Some("yunet_session_ready"),
-                &[("backend", LogFieldValue::from(YunetBackend::Cpu.as_str()))],
-                "YuNet ONNX Runtime session initialized on CPU fallback.",
-            );
-            Ok((session, YunetBackend::Cpu))
+            start_cpu_session(&env, model_bytes)
         }
-    }
+    };
+    #[cfg(not(windows))]
+    start_cpu_session(&env, model_bytes)
+}
+
+fn start_cpu_session(
+    env: &Environment,
+    model_bytes: &[u8],
+) -> Result<(Session, YunetBackend), FaceFilterError> {
+    let session = build_cpu_session(env, model_bytes)
+        .map_err(|e| FaceFilterError::Onnx(format!("create CPU ONNX session: {e}")))?;
+    log_info(
+        "media.yunet",
+        Some("yunet_session_ready"),
+        &[("backend", LogFieldValue::from(YunetBackend::Cpu.as_str()))],
+        "YuNet ONNX Runtime session initialized on CPU.",
+    );
+    Ok((session, YunetBackend::Cpu))
 }
 
 // DirectML can optimize a fixed shape at session creation. Avoid compiling for rare sizes.
+#[cfg(any(windows, test))]
 struct ShapeCache<T> {
     recent: VecDeque<InputShape>,
     entries: Vec<(InputShape, T)>,
 }
 
+#[cfg(any(windows, test))]
 impl<T> ShapeCache<T> {
     fn new() -> Self {
         Self {
@@ -456,6 +489,7 @@ impl<T> ShapeCache<T> {
     }
 }
 
+#[cfg(windows)]
 impl ShapeCache<Session> {
     fn run(
         &mut self,
@@ -480,6 +514,7 @@ struct OrtSessionState {
     session: Session,
     backend: YunetBackend,
     scratch: Vec<f32>,
+    #[cfg(windows)]
     fixed: Option<ShapeCache<Session>>,
 }
 
@@ -487,6 +522,7 @@ struct OrtSessionState {
 /// (high-performance adapter) and falling back cleanly to CPU when `DirectML` is unavailable.
 pub struct OrtYunetDetector {
     model_path: PathBuf,
+    #[cfg(windows)]
     model_bytes: Vec<u8>,
     state: Mutex<OrtSessionState>,
 }
@@ -506,11 +542,13 @@ impl OrtYunetDetector {
         let (session, backend) = build_yunet_session_from_bytes(&model_bytes)?;
         Ok(Self {
             model_path: verified,
+            #[cfg(windows)]
             model_bytes,
             state: Mutex::new(OrtSessionState {
                 session,
                 backend,
                 scratch: Vec::new(),
+                #[cfg(windows)]
                 fixed: (backend == YunetBackend::DirectMl).then(ShapeCache::new),
             }),
         })
@@ -652,15 +690,21 @@ impl YunetDetector for OrtYunetDetector {
         };
 
         let mut guard = lock_mutex(&self.state);
+        #[cfg(windows)]
         let OrtSessionState {
             session,
             backend,
             scratch,
             fixed,
         } = &mut *guard;
+        #[cfg(not(windows))]
+        let OrtSessionState {
+            session, scratch, ..
+        } = &mut *guard;
         fill_bgr_nchw_padded(rgb, width, height, w_pad, h_pad, scratch);
         let tensor_data = &scratch[..needed];
 
+        #[cfg(windows)]
         if let Some(cache) = fixed {
             match cache.run(
                 (w_pad, h_pad),
@@ -681,6 +725,7 @@ impl YunetDetector for OrtYunetDetector {
                 }
             }
         }
+        #[cfg(windows)]
         match run_and_decode_yunet(session, tensor_data, h_pad, w_pad, score_threshold) {
             Ok(faces) => Ok(faces),
             Err(first_err) if *backend == YunetBackend::DirectMl => {
@@ -724,6 +769,8 @@ impl YunetDetector for OrtYunetDetector {
             }
             Err(err) => Err(err),
         }
+        #[cfg(not(windows))]
+        run_and_decode_yunet(session, tensor_data, h_pad, w_pad, score_threshold)
     }
 }
 

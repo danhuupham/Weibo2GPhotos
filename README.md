@@ -31,7 +31,7 @@
 </p>
 
 > [!IMPORTANT]
-> Weibo2GPhotos is an independent Windows project. It uses unofficial Weibo and
+> Weibo2GPhotos is an independent project. It uses unofficial Weibo and
 > Google Photos interfaces that can change without notice. Use only accounts
 > and media you have permission to access and copy. Review the
 > [account and library precautions](SECURITY.md#protect-your-account-and-library)
@@ -214,12 +214,116 @@ See [CLI definitions](crates/weibo2gphotos/src/cli/mod.rs) for flags or run a co
 <details>
 <summary>All commands and profile search</summary>
 
-The executable `target\release\weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `photo`, `sync`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
+The executable `target\release\weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
 
 To search a profile's own posts in Visitor mode, use `find-uid --uid <uid> --search-posts <kw,...>`.
 Use `--post-limit` to cap the number of posts scanned.
 
 </details>
+
+## Headless Linux (x86_64)
+
+The Linux build runs the CLI without a display server. On Debian or Ubuntu install
+`build-essential`, `pkg-config` and `libssl-dev`, plus the stable Rust toolchain.
+For a prebuilt CLI, open a successful [CI run](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml)
+and download `weibo2gphotos-linux-x86_64` from **Artifacts**. It contains a
+tar archive built on Ubuntu 24.04, with a SHA-256 checksum. Run
+`sha256sum -c weibo2gphotos-linux-x86_64.tar.gz.sha256` before extracting it.
+The archive does not bundle ONNX Runtime or the YuNet model.
+
+The CLI builds without an ONNX Runtime download. To use YuNet face screening,
+install Microsoft's ONNX Runtime 1.31 CPU shared library and set
+`ORT_DYLIB_PATH` to its absolute path. One way to obtain it on x86_64 is:
+
+```bash
+python3 -m pip install --no-deps --target "$HOME/.local/share/w2g-ort" onnxruntime==1.31.0
+export ORT_DYLIB_PATH="$HOME/.local/share/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0"
+```
+
+Windows still prefers DirectML with its existing CPU fallback.
+
+```bash
+cargo build --release --locked -p weibo2gphotos --bin weibo2gphotos
+target/release/weibo2gphotos --help
+target/release/weibo2gphotos --home "$HOME/.local/share/weibo2gphotos" auth status
+```
+
+Choose a persistent writable directory with `--home` or `W2G_HOME` for the
+database, configuration, and logs. Run `sync` in the foreground under your
+service manager or scheduler; use Ctrl+C or SIGTERM to stop it gracefully.
+Use `schedule run` for the built-in schedule without Studio.
+Studio, its tray/startup integration, and
+`sync --background` remain Windows-only. Do not run Windows and Linux against
+the same shared state directory concurrently.
+
+For authenticated sync, mount already-authorized credentials as owner-only
+regular files (mode `0400` or `0600`) named `GP_AUTH_DATA` and, optionally,
+`WEIBO_COOKIE` in a private directory outside the checkout. Set
+`W2G_CREDENTIALS_DIR` to its path or use systemd's `CREDENTIALS_DIRECTORY`.
+The CLI reads these files without writing back. Check readiness with
+`weibo2gphotos auth status`; rotate or remove the files through the service
+that mounted them, not through `auth set` or `auth clear`. Never put the files
+in the repository or the app configuration.
+
+### Use Studio workflows from the CLI
+
+```bash
+weibo2gphotos dashboard --hours 24 --json
+weibo2gphotos issues --json
+weibo2gphotos album cover-candidates --album "My album" --json
+weibo2gphotos photo preview --uid 1000000001 --pid PHOTO_ID --file preview.jpg --json
+weibo2gphotos watch check --json
+weibo2gphotos watch run --apply --json
+```
+
+`watch check` reads the chronological Weibo feed without enqueuing, uploading,
+or advancing its saved watermark. If the report says `seeded_only` or did not
+reach the watermark, it is not a complete survey of unseen posts. It needs a
+personal Weibo cookie and at least one configured account.
+
+`watch run --apply` is a foreground service: it detects posts and can upload
+them to Google Photos. It needs both credentials, uses the configured watch
+interval unless `--interval-minutes` is given, and does not change your
+configuration or start scheduled cleanup. Its JSON output is one object per
+line. The watcher pauses on invalid settings until the configuration is fixed.
+Stop it with Ctrl+C or SIGTERM. Do not launch it alongside Studio for the
+same database.
+
+`dashboard`, `issues`, and `album cover-candidates` read local SQLite state.
+The shortlist returns ranked photo IDs for each album target, not credentials.
+`photo preview` fetches one image from the Weibo CDN and never overwrites an
+existing file. Use `photo set-cover` to record a choice, then `set-covers` to
+apply it through Google Photos.
+
+### Configure schedules and Windows startup from the CLI
+
+```bash
+weibo2gphotos schedule show --json
+weibo2gphotos schedule set --sync on --sync-at 08:00,18:30 --dry-run --json
+weibo2gphotos schedule set --sync on --sync-at 08:00,18:30 --json
+weibo2gphotos schedule run --apply --json
+weibo2gphotos startup status --json
+```
+
+Only the selected settings change. Use an empty `--sync-at` or `--trash-at`
+value to clear fixed times, and use `0` to turn off an hourly interval. Times
+use the host's local time zone. On a cloud host, set the process time zone if
+it should not use the host default. The next-run values from `schedule show`
+are estimates for a fresh scheduler, not the state of an already-running one.
+
+Run `schedule run --apply` in the foreground under your service manager. It
+can perform configured sync uploads; it does not run automatic Search & Trash
+or album repairs without `--allow-maintenance`. Add `--with-watch` to run
+configured Live Feed Watch in the same process. Do not run the scheduler,
+standalone watcher, and Studio simultaneously against the same database.
+The scheduler and standalone watcher report each failed background job in the
+log and on the terminal (a `job_failed` record for JSON or TOON), without
+printing raw job errors. A failed job does not stop the service.
+Use Ctrl+C or SIGTERM for a graceful stop.
+
+On Windows, `startup enable` opens Studio minimized at login, and
+`startup disable` removes the registration. Use `--home` to select its state
+directory. This does not install a service on Linux.
 
 ## Manage albums
 

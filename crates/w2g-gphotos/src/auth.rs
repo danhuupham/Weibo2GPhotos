@@ -44,10 +44,7 @@ pub fn missing_auth_keys(auth_map: &HashMap<String, String>) -> Vec<&'static str
 pub fn validate_gp_auth_locally(raw: &str) -> (bool, String) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return (
-            false,
-            "GP_AUTH_DATA not configured in the OS keyring".to_owned(),
-        );
+        return (false, "GP_AUTH_DATA not configured".to_owned());
     }
     let auth_map = parse_auth_data_map(trimmed);
     let missing = missing_auth_keys(&auth_map);

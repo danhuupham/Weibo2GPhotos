@@ -3,6 +3,7 @@
 /// Lower the current OS thread's scheduling priority (`THREAD_PRIORITY_LOWEST`) and enable
 /// Windows `EcoQoS` power throttling so background screening/upload workers stay quiet and leave
 /// full headroom for interactive desktop apps.
+#[cfg(windows)]
 pub fn lower_current_thread_priority() {
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadInformation, SetThreadPriority,
@@ -31,6 +32,10 @@ pub fn lower_current_thread_priority() {
         )
     };
 }
+
+/// Non-Windows workers use the operating system's default scheduling priority.
+#[cfg(not(windows))]
+pub const fn lower_current_thread_priority() {}
 
 /// Register [`lower_current_thread_priority`] as the worker-thread hook in [`w2g_sync::cpu`].
 pub fn install_sync_thread_priority_hook() {

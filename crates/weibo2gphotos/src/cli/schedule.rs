@@ -1,0 +1,389 @@
+//! Headless CLI for the shared scheduler and Windows run-at-login settings.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Local;
+use clap::{Args, Subcommand, ValueEnum};
+use serde::Serialize;
+use w2g_core::config::{load_config_doc, save_config_doc};
+use w2g_core::config_profiles::{ConfigDocument, DesktopSettings, validate_config_doc};
+use w2g_core::shutdown::GracefulShutdown;
+
+use super::dispatch::CliIo;
+use super::foreground::{lock_foreground_app, write_job_failures};
+use super::{OutputArgs, OutputFormat};
+use crate::desktop::config_service::normalize_schedule_times;
+use crate::desktop::runtime::{DesktopRuntime, build_schedule_dto};
+use crate::error::AppError;
+use crate::platform::lock::acquire_config_lock;
+use crate::platform::signal::install_signal_handler;
+use crate::platform::startup::{is_run_at_login_enabled, set_run_at_login_with_home};
+
+#[derive(Debug, Args)]
+pub struct ScheduleArgs {
+    #[command(subcommand)]
+    action: ScheduleAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum ScheduleAction {
+    /// Show saved schedule settings and estimated next runs, without starting a job.
+    Show(OutputArgs),
+    /// Edit only the specified schedule settings in config.toml.
+    Set(ScheduleSetArgs),
+    /// Run the configured scheduler in the foreground without opening Studio.
+    Run(ScheduleRunArgs),
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Toggle {
+    On,
+    Off,
+}
+
+impl Toggle {
+    const fn enabled(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
+#[derive(Debug, Args)]
+struct ScheduleSetArgs {
+    #[arg(long, value_enum)]
+    sync: Option<Toggle>,
+    #[arg(
+        long,
+        help = "Comma-separated local HH:MM sync times; an empty value clears them"
+    )]
+    sync_at: Option<String>,
+    #[arg(long, help = "Sync interval in hours; 0 disables the interval")]
+    sync_every_hours: Option<u32>,
+    #[arg(long, value_enum)]
+    trash: Option<Toggle>,
+    #[arg(
+        long,
+        help = "Comma-separated local HH:MM trash times; an empty value clears them"
+    )]
+    trash_at: Option<String>,
+    #[arg(long, help = "Trash interval in hours; 0 disables the interval")]
+    trash_every_hours: Option<u32>,
+    #[arg(long, value_enum)]
+    watch: Option<Toggle>,
+    #[arg(long, help = "Live Feed Watch polling interval in minutes")]
+    watch_every_minutes: Option<u32>,
+    #[arg(long, value_enum, help = "Set Studio's close-to-tray behavior")]
+    close_to_tray: Option<Toggle>,
+    #[arg(
+        long,
+        help = "Validate and show the result without writing config.toml"
+    )]
+    dry_run: bool,
+    #[command(flatten)]
+    output: OutputArgs,
+}
+
+#[derive(Debug, Args)]
+struct ScheduleRunArgs {
+    #[arg(long, help = "Explicitly permit configured sync jobs to upload")]
+    apply: bool,
+    #[arg(
+        long,
+        requires = "apply",
+        help = "Also allow configured search-and-trash and queued album repairs"
+    )]
+    allow_maintenance: bool,
+    #[arg(
+        long,
+        requires = "apply",
+        help = "Start Live Feed Watch if it is enabled in config.toml"
+    )]
+    with_watch: bool,
+    #[command(flatten)]
+    output: OutputArgs,
+}
+
+impl ScheduleArgs {
+    pub(super) const fn output(&self) -> &OutputArgs {
+        match &self.action {
+            ScheduleAction::Show(output) => output,
+            ScheduleAction::Set(args) => &args.output,
+            ScheduleAction::Run(args) => &args.output,
+        }
+    }
+}
+
+pub(super) fn schedule(
+    app_home: &Path,
+    config_path: &Path,
+    db_path: &Path,
+    args: &ScheduleArgs,
+    io: &mut CliIo<'_>,
+) -> Result<i32, AppError> {
+    match &args.action {
+        ScheduleAction::Show(_) => {
+            let doc = load_config_doc(config_path)?;
+            validate_config_doc(&doc)?;
+            show_schedule(&doc.desktop, false, false, io)
+        }
+        ScheduleAction::Set(args) => set_schedule(config_path, args, io),
+        ScheduleAction::Run(args) => run_schedule(app_home, config_path, db_path, args, io),
+    }
+}
+
+fn times(raw: Option<&str>, old: &[String]) -> Result<Vec<String>, AppError> {
+    match raw {
+        Some(list) => {
+            normalize_schedule_times(&list.split(',').map(str::to_owned).collect::<Vec<_>>())
+                .map_err(AppError::InvalidInput)
+        }
+        None => Ok(old.to_vec()),
+    }
+}
+
+fn apply_schedule_edits(
+    doc: &mut ConfigDocument,
+    args: &ScheduleSetArgs,
+) -> Result<bool, AppError> {
+    let old = &doc.desktop;
+    let next = DesktopSettings {
+        auto_sync_enabled: args.sync.map_or(old.auto_sync_enabled, Toggle::enabled),
+        auto_sync_times: times(args.sync_at.as_deref(), &old.auto_sync_times)?,
+        auto_sync_interval_hours: args
+            .sync_every_hours
+            .unwrap_or(old.auto_sync_interval_hours),
+        auto_trash_enabled: args.trash.map_or(old.auto_trash_enabled, Toggle::enabled),
+        auto_trash_times: times(args.trash_at.as_deref(), &old.auto_trash_times)?,
+        auto_trash_interval_hours: args
+            .trash_every_hours
+            .unwrap_or(old.auto_trash_interval_hours),
+        live_watch_enabled: args.watch.map_or(old.live_watch_enabled, Toggle::enabled),
+        live_watch_interval_minutes: args
+            .watch_every_minutes
+            .unwrap_or(old.live_watch_interval_minutes),
+        close_to_tray: args
+            .close_to_tray
+            .map_or(old.close_to_tray, Toggle::enabled),
+    };
+    let changed = *old != next;
+    doc.desktop = next;
+    validate_config_doc(doc)?;
+    Ok(changed)
+}
+
+fn set_schedule(
+    config_path: &Path,
+    args: &ScheduleSetArgs,
+    io: &mut CliIo<'_>,
+) -> Result<i32, AppError> {
+    let _guard = if args.dry_run {
+        None
+    } else {
+        Some(acquire_config_lock(config_path)?)
+    };
+    let mut doc = load_config_doc(config_path)?;
+    let changed = apply_schedule_edits(&mut doc, args)?;
+    if changed && !args.dry_run {
+        save_config_doc(config_path, &doc)?;
+    }
+    show_schedule(&doc.desktop, args.dry_run, changed, io)
+}
+
+fn show_schedule(
+    settings: &DesktopSettings,
+    dry_run: bool,
+    changed: bool,
+    io: &mut CliIo<'_>,
+) -> Result<i32, AppError> {
+    let schedule = build_schedule_dto(
+        settings,
+        is_run_at_login_enabled(),
+        None,
+        None,
+        Local::now().naive_local(),
+    );
+    if let Some(format) = io.format {
+        format.write(
+            io.out,
+            &serde_json::json!({
+                "ok": true, "dry_run": dry_run, "changed": changed, "schedule": schedule,
+                "next_runs_are_estimates": true
+            }),
+        )?;
+    } else {
+        if dry_run {
+            writeln!(io.out, "Preview; configuration was not changed.")?;
+        }
+        writeln!(
+            io.out,
+            "Sync: {} (times: {}; every {} h; next estimate: {})",
+            schedule.auto_sync_enabled,
+            schedule.auto_sync_times.join(", "),
+            schedule.auto_sync_interval_hours,
+            schedule.next_sync_at.as_deref().unwrap_or("-")
+        )?;
+        writeln!(
+            io.out,
+            "Search & Trash: {} (times: {}; every {} h; next estimate: {})",
+            schedule.auto_trash_enabled,
+            schedule.auto_trash_times.join(", "),
+            schedule.auto_trash_interval_hours,
+            schedule.next_trash_at.as_deref().unwrap_or("-")
+        )?;
+        writeln!(
+            io.out,
+            "Live Feed Watch: {} (every {} min)",
+            schedule.live_watch_enabled, schedule.live_watch_interval_minutes
+        )?;
+        writeln!(
+            io.out,
+            "Close to tray: {}; Windows run at login: {}",
+            schedule.close_to_tray, schedule.run_at_login
+        )?;
+    }
+    Ok(0)
+}
+
+fn run_schedule(
+    app_home: &Path,
+    config_path: &Path,
+    db_path: &Path,
+    args: &ScheduleRunArgs,
+    io: &mut CliIo<'_>,
+) -> Result<i32, AppError> {
+    if !args.apply {
+        return Err(AppError::InvalidInput(
+            "schedule run requires --apply; use schedule show for a read-only preview".to_owned(),
+        ));
+    }
+    validate_config_doc(&load_config_doc(config_path)?)?;
+    let _lock = lock_foreground_app(db_path)?;
+    let shutdown = Arc::new(GracefulShutdown::new());
+    let _signal = install_signal_handler(&shutdown);
+    let runtime = DesktopRuntime::new(
+        app_home.to_path_buf(),
+        config_path.to_path_buf(),
+        db_path.to_path_buf(),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    let failures = runtime.subscribe_job_failures();
+    let result = (|| -> Result<(), AppError> {
+        runtime.start_clock_scheduler(args.allow_maintenance)?;
+        if args.with_watch {
+            runtime.start_live_watcher(None)?;
+        }
+        emit_schedule_event("started", args, io)?;
+        while !shutdown.stop_event.wait_timeout(Duration::from_millis(200)) {
+            write_job_failures(io, &failures)?;
+        }
+        Ok(())
+    })();
+    runtime.shutdown_blocking();
+    result?;
+    write_job_failures(io, &failures)?;
+    emit_schedule_event("stopping", args, io)?;
+    Ok(0)
+}
+
+#[derive(Serialize)]
+struct ScheduleEvent<'a> {
+    ok: bool,
+    event: &'a str,
+    allow_maintenance: bool,
+    with_watch: bool,
+}
+
+fn emit_schedule_event(
+    event: &str,
+    args: &ScheduleRunArgs,
+    io: &mut CliIo<'_>,
+) -> Result<(), AppError> {
+    let data = ScheduleEvent {
+        ok: true,
+        event,
+        allow_maintenance: args.allow_maintenance,
+        with_watch: args.with_watch,
+    };
+    match io.format {
+        Some(OutputFormat::Json) => writeln!(io.out, "{}", serde_json::to_string(&data)?)?,
+        Some(OutputFormat::Toon) => OutputFormat::Toon.write(io.out, &data)?,
+        None => writeln!(
+            io.out,
+            "Foreground scheduler: {event} (maintenance: {}, watch: {})",
+            args.allow_maintenance, args.with_watch
+        )?,
+    }
+    io.out.flush()?;
+    Ok(())
+}
+
+#[derive(Debug, Args)]
+pub struct StartupArgs {
+    #[command(subcommand)]
+    action: StartupAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum StartupAction {
+    /// Show whether Studio is registered to start at Windows login.
+    Status(OutputArgs),
+    /// Register Studio to start minimized at Windows login for the current user.
+    Enable(OutputArgs),
+    /// Remove the current user's Windows run-at-login registration.
+    Disable(OutputArgs),
+}
+
+impl StartupArgs {
+    pub(super) const fn output(&self) -> &OutputArgs {
+        match &self.action {
+            StartupAction::Status(output)
+            | StartupAction::Enable(output)
+            | StartupAction::Disable(output) => output,
+        }
+    }
+}
+
+pub(super) fn startup(
+    home: &Path,
+    has_path_overrides: bool,
+    args: &StartupArgs,
+    io: &mut CliIo<'_>,
+) -> Result<i32, AppError> {
+    let supported = cfg!(windows);
+    let enable = match args.action {
+        StartupAction::Status(_) => None,
+        StartupAction::Enable(_) => Some(true),
+        StartupAction::Disable(_) => Some(false),
+    };
+    if let Some(enable) = enable {
+        if !supported {
+            return Err(AppError::InvalidInput(
+                "Startup registration is Windows-only; use your service manager on Linux"
+                    .to_owned(),
+            ));
+        }
+        if enable && has_path_overrides {
+            return Err(AppError::InvalidInput(
+                "startup enable supports --home only; put config.toml and state.sqlite3 there"
+                    .to_owned(),
+            ));
+        }
+        set_run_at_login_with_home(enable, &std::env::current_exe()?, home)?;
+    }
+    let enabled = is_run_at_login_enabled();
+    if let Some(format) = io.format {
+        format.write(
+            io.out,
+            &serde_json::json!({
+                "ok": true, "supported": supported, "run_at_login": enabled,
+            }),
+        )?;
+    } else if supported {
+        writeln!(io.out, "Run at Windows login: {enabled}")?;
+    } else {
+        writeln!(io.out, "Run at login registration is Windows-only.")?;
+    }
+    Ok(0)
+}

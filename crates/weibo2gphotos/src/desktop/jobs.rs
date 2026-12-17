@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -120,6 +121,35 @@ pub enum DesktopJobError {
     CurrentExe(#[source] io::Error),
     #[error("Failed to update startup setting: {0}")]
     StartupUpdate(#[source] io::Error),
+}
+
+// Failure details used by unattended services must not include raw worker errors.
+#[derive(Debug)]
+pub(crate) struct JobFailure {
+    pub(crate) id: u64,
+    pub(crate) kind: JobKind,
+    pub(crate) reason: &'static str,
+}
+
+impl DesktopJobError {
+    const fn foreground_reason(&self) -> &'static str {
+        match self {
+            Self::Sync(SyncError::FaceFilter(_)) => {
+                "Could not initialize face screening; check the YuNet model."
+            }
+            Self::Sync(SyncError::LoginRequired(_)) => "Weibo login required; check auth status.",
+            Self::Sync(SyncError::GoogleAuthExpired(_)) => {
+                "Google Photos authentication expired; check auth status."
+            }
+            Self::Settings(_) | Self::Sync(SyncError::Config(_)) => "Invalid job configuration.",
+            Self::Db(_) | Self::DbNotFound(_) | Self::Sync(SyncError::Db(_)) => {
+                "The job could not access its database."
+            }
+            Self::Sync(SyncError::Interrupted(_)) => "Sync was interrupted.",
+            Self::ThreadSpawn { .. } => "Could not start the job worker.",
+            _ => "The background job did not complete.",
+        }
+    }
 }
 
 pub(crate) struct JobAppStateSnapshot {
@@ -272,6 +302,7 @@ pub(crate) struct JobRunner {
     pub(super) notify_progress: Arc<dyn Fn() + Send + Sync>,
     pub(super) state: Mutex<JobState>,
     spawn_cv: Condvar,
+    failure_events: Mutex<Option<Sender<JobFailure>>>,
     pub(super) sync_workers: Mutex<Vec<JoinHandle<()>>>,
     pub(super) maint_workers: Mutex<Vec<JoinHandle<()>>>,
     pub(super) active_sync_bridge: Mutex<Option<ActiveSyncBridge>>,
@@ -305,12 +336,19 @@ impl JobRunner {
                 run_at_login: is_run_at_login_enabled(),
             }),
             spawn_cv: Condvar::new(),
+            failure_events: Mutex::new(None),
             sync_workers: Mutex::new(Vec::new()),
             maint_workers: Mutex::new(Vec::new()),
             active_sync_bridge: Mutex::new(None),
             cached_face_filter: Mutex::new(None),
             watch_fresh_posts: Mutex::new(HashSet::new()),
         })
+    }
+
+    pub(crate) fn subscribe_job_failures(&self) -> Receiver<JobFailure> {
+        let (sender, receiver) = mpsc::channel();
+        *w2g_core::lock_mutex(&self.failure_events) = Some(sender);
+        receiver
     }
 
     pub(crate) fn snapshot_for_app_state(&self) -> JobAppStateSnapshot {
@@ -667,6 +705,19 @@ impl JobRunner {
                 error: None,
             },
             Err(err) => {
+                let reason = err.foreground_reason();
+                log_warn(
+                    "desktop.jobs",
+                    Some("job_failed"),
+                    &[
+                        ("job_id", LogFieldValue::from(id)),
+                        ("kind", LogFieldValue::from(kind.display_label())),
+                    ],
+                    reason,
+                );
+                if let Some(sender) = w2g_core::lock_mutex(&self.failure_events).as_ref() {
+                    let _ = sender.send(JobFailure { id, kind, reason });
+                }
                 let err_msg = err.to_string();
                 LastJobOutcomeDto {
                     id,
@@ -702,6 +753,7 @@ mod tests {
     use crate::platform::lock::acquire_config_lock;
     use chrono::DateTime;
     use tempfile::TempDir;
+    use w2g_core::config_profiles::AlbumEntry;
     use w2g_core::models::PostStatus;
     use w2g_db::SyncDatabase;
     use w2g_sync::discovery::watch::HydratedWatchPost;
@@ -924,6 +976,39 @@ mod tests {
             Arc::clone(&noop),
             noop,
         )
+    }
+
+    #[test]
+    fn worker_failure_before_sync_reports_one_safe_event() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let db = SyncDatabase::open(&runner.db_path).unwrap();
+        db.albums
+            .upsert_album_entry(None, AlbumEntry::new("Fixture", vec!["100".to_owned()]))
+            .unwrap();
+        drop(db);
+        let model = dir.path().join(w2g_core::paths::YUNET_DEFAULT_REL_PATH);
+        std::fs::create_dir_all(model.parent().unwrap()).unwrap();
+        std::fs::write(model, vec![0; 1_000_000]).unwrap(); // Bad magic; no download is attempted.
+        let failures = runner.subscribe_job_failures();
+        runner.start_sync(&SyncStartReq::default()).unwrap();
+        let event = failures.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(event.kind, JobKind::Sync);
+        assert_eq!(
+            event.reason,
+            "Could not initialize face screening; check the YuNet model."
+        );
+        runner.drain_worker_blocking();
+        let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+        assert_eq!(outcome.id, event.id);
+        assert!(!outcome.ok);
+        assert!(
+            outcome
+                .error
+                .unwrap()
+                .contains("YuNet model verification failed")
+        );
+        assert!(failures.try_recv().is_err());
     }
 
     #[test]

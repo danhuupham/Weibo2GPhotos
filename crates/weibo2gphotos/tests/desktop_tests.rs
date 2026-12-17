@@ -29,9 +29,10 @@ static LOG_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
 fn test_app_holder_parsing_and_lock_path() {
+    let data = Path::new("Data");
     assert_eq!(
-        app_lock_path_for_db(Path::new(r"D:\Data\state.sqlite3")),
-        Path::new(r"D:\Data").join(APP_LOCK_FILENAME)
+        app_lock_path_for_db(&data.join("state.sqlite3")),
+        data.join(APP_LOCK_FILENAME)
     );
     assert_eq!(
         app_lock_path_for_db(Path::new("state.sqlite3")),
@@ -443,6 +444,7 @@ fn test_desktop_runtime_sync_methods() {
 }
 
 #[test]
+#[cfg(windows)]
 fn test_ui_formatters_and_chart_axes() {
     use weibo2gphotos::desktop::ui::formatters::{
         Tone, compute_contact_grid_columns, compute_nice_y_axis, format_bytes, format_db_stamp,
@@ -535,6 +537,7 @@ fn test_ui_formatters_and_chart_axes() {
 }
 
 #[test]
+#[cfg(windows)]
 fn test_ui_draft_reducers_and_dirty_guards() {
     use weibo2gphotos::desktop::types::{AlbumConfigDto, ScheduleDto};
     use weibo2gphotos::desktop::ui::state::{
@@ -601,6 +604,7 @@ fn test_ui_draft_reducers_and_dirty_guards() {
 }
 
 #[test]
+#[cfg(windows)]
 fn test_windows_fonts_rejects_corrupt_ttc_collections() {
     use weibo2gphotos::desktop::ui::fonts::build_font_definitions_from_dir;
 
@@ -629,6 +633,7 @@ fn test_windows_fonts_rejects_corrupt_ttc_collections() {
 }
 
 #[test]
+#[cfg(windows)]
 fn test_ui_bounded_lru_texture_cache_and_fonts() {
     use egui::ColorImage;
     use weibo2gphotos::desktop::ui::formatters::format_stamp;
@@ -687,6 +692,7 @@ fn test_ui_bounded_lru_texture_cache_and_fonts() {
 }
 
 #[test]
+#[cfg(windows)]
 fn test_ui_windows_fonts_fallback_and_rendering() {
     use egui::FontFamily;
     use weibo2gphotos::desktop::ui::fonts::{
@@ -784,6 +790,7 @@ fn test_ui_cover_picker_is_db_backed() {
 }
 
 #[test]
+#[cfg(windows)]
 fn test_ui_headless_studio_render_all_workspaces() {
     use std::sync::mpsc;
     use weibo2gphotos::desktop::ui::StudioUiApp;
@@ -898,6 +905,7 @@ fn test_ui_headless_studio_render_all_workspaces() {
 }
 
 #[test]
+#[cfg(windows)]
 fn test_ui_hidden_startup_defers_hydration_until_shown() {
     use std::sync::mpsc;
     use weibo2gphotos::desktop::ui::StudioUiApp;
