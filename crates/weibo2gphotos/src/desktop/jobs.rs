@@ -979,6 +979,55 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_search_apply_is_not_a_successful_studio_job() {
+        use std::num::NonZeroUsize;
+        use w2g_sync::maint::search_trash::{SearchArchiveSummary, SearchTrashSummary};
+
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        for remaining in [Some(NonZeroUsize::MIN), None] {
+            let applied = 51 - remaining.map_or(0, NonZeroUsize::get);
+            let trash = SearchTrashSummary {
+                matched: 51,
+                trashed: applied,
+                not_completed: remaining,
+                ..Default::default()
+            };
+            let archive = SearchArchiveSummary {
+                matched: 51,
+                archived: applied,
+                not_completed: remaining,
+                ..Default::default()
+            };
+            for (kind, action, result) in [
+                (
+                    JobKind::SearchAndTrash,
+                    "trashed",
+                    JobRunner::search_trash_job_result(&trash, false),
+                ),
+                (
+                    JobKind::SearchAndArchive,
+                    "archived",
+                    JobRunner::search_archive_job_result(&archive, false),
+                ),
+            ] {
+                runner.finish_job_slot(1, kind, "fixture".into(), result);
+                let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+                assert_eq!(outcome.kind, kind);
+                assert_eq!(outcome.ok, remaining.is_none());
+                if remaining.is_some() {
+                    let message =
+                        format!("Search apply stopped: 50 {action}, 0 failed, 1 not completed.");
+                    assert_eq!(outcome.summary, message);
+                    assert_eq!(outcome.error.as_deref(), Some(message.as_str()));
+                } else {
+                    assert!(outcome.error.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn scheduled_gphotos_mutations_hold_both_locks_until_worker_exits() {
         let dir = TempDir::new().unwrap();
         let runner = make_test_runner(dir.path());
