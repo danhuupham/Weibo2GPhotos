@@ -438,7 +438,7 @@ fn test_desktop_runtime_sync_methods() {
             .app_state_sync()
             .schedule
             .live_watch_interval_minutes,
-        10
+        60
     );
     let check_resp = runtime.trigger_watch_check_sync().unwrap();
     assert!(check_resp.ok);
