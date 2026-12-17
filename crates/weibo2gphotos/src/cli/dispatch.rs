@@ -1103,13 +1103,13 @@ fn dispatch_search_archive_command(
                         format.write(
                             io.out,
                             &SearchTrashJson {
-                                ok: !sum.has_failures(),
+                                ok: sum.is_successful(),
                                 dry_run,
                                 summary: &sum,
                             },
                         )?;
                     }
-                    sum.has_failures()
+                    !sum.is_successful()
                 }
                 SearchArchiveOp::Archive => {
                     let sum = search_and_archive_pass(
@@ -1123,13 +1123,13 @@ fn dispatch_search_archive_command(
                         format.write(
                             io.out,
                             &SearchArchiveJson {
-                                ok: !sum.has_failures(),
+                                ok: sum.is_successful(),
                                 dry_run,
                                 summary: &sum,
                             },
                         )?;
                     }
-                    sum.has_failures()
+                    !sum.is_successful()
                 }
             };
             Ok(i32::from(failed))
@@ -1391,6 +1391,38 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn maintenance_reports_incomplete_search_without_hiding_observed_matches() {
+        use w2g_sync::maint::search_trash::SearchScanStatus;
+
+        let matched = SearchTrashSummary {
+            sources_checked: 1,
+            matched: 2,
+            status: SearchScanStatus::Partial,
+            required_pages_read: 1,
+            ..Default::default()
+        };
+        let report = SearchTrashJson {
+            ok: matched.is_successful(),
+            dry_run: true,
+            summary: &matched,
+        };
+        let mut json = Vec::new();
+        OutputFormat::Json.write(&mut json, &report).unwrap();
+        let mut toon = Vec::new();
+        OutputFormat::Toon.write(&mut toon, &report).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        let toon: serde_json::Value =
+            toon_format::decode_strict(std::str::from_utf8(&toon).unwrap()).unwrap();
+        assert_eq!(json, toon);
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["status"], "partial");
+        assert_eq!(json["required_pages_read"], 1);
+        assert_eq!(json["matched"], 2);
+        assert_eq!(json["trashed"], 0);
+        assert_eq!(json["failed"], 0);
     }
 
     #[test]

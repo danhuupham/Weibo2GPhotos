@@ -375,10 +375,20 @@ impl JobRunner {
         let sum = auto_trash_pass(&settings, &self.db_path, None, Some(&shutdown.stop_event))?;
         let mut results = Vec::new();
         if mode.includes_search() {
-            results.push(format!(
-                "Search: {}/{} trashed ({} failed)",
-                sum.search.trashed, sum.search.matched, sum.search.failed
-            ));
+            let search = &sum.search;
+            results.push(if search.status.is_complete() {
+                format!(
+                    "Search: {}/{} trashed ({} failed)",
+                    search.trashed, search.matched, search.failed
+                )
+            } else {
+                format!(
+                    "Search: {}",
+                    search
+                        .status
+                        .no_mutation_message(search.matched, &search.unavailable_collections)
+                )
+            });
         }
         if mode.includes_archive() {
             results.push(format!(
@@ -389,7 +399,7 @@ impl JobRunner {
         let message = results.join("; ");
         if sum.has_failures() {
             return Err(DesktopJobError::Message(format!(
-                "Scheduled cleanup completed with failures: {message}"
+                "Scheduled cleanup did not finish successfully: {message}"
             )));
         }
         Ok(message)
@@ -602,6 +612,12 @@ impl JobRunner {
             dry_run,
             Some(&shutdown.stop_event),
         )?;
+        if !sum.status.is_complete() {
+            return Err(DesktopJobError::Message(
+                sum.status
+                    .no_mutation_message(sum.matched, &sum.unavailable_collections),
+            ));
+        }
         if sum.has_failures() {
             return Err(DesktopJobError::Message(format!(
                 "Search-and-trash completed with failures: {} trashed, {} failed (of {} matched)",
@@ -642,6 +658,12 @@ impl JobRunner {
             dry_run,
             Some(&shutdown.stop_event),
         )?;
+        if !sum.status.is_complete() {
+            return Err(DesktopJobError::Message(
+                sum.status
+                    .no_mutation_message(sum.matched, &sum.unavailable_collections),
+            ));
+        }
         if sum.has_failures() {
             return Err(DesktopJobError::Message(format!(
                 "Search-and-archive completed with failures: {} archived, {} failed (of {} matched)",

@@ -551,12 +551,42 @@ fn run_search_call<T>(
     })
 }
 
+/// Why the required portion of a search could not reach its planned boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SearchWalkBlock {
+    Budget,
+    Stalled,
+    Stopped,
+}
+
+/// Outcome of the required scan. Optional deepening is not included in its page count.
+#[derive(Debug, Default)]
+pub struct SearchWalkReport {
+    pub pages_read: usize,
+    pub blocked: Option<SearchWalkBlock>,
+    pub unavailable_collections: Vec<String>,
+}
+
+impl SearchWalkReport {
+    pub fn merge(&mut self, other: Self) {
+        self.pages_read += other.pages_read;
+        self.blocked = self.blocked.max(other.blocked);
+        self.unavailable_collections
+            .extend(other.unavailable_collections);
+    }
+
+    fn blocked(reason: SearchWalkBlock) -> Self {
+        Self {
+            blocked: Some(reason),
+            ..Self::default()
+        }
+    }
+}
+
 /// Outcome of one continuation-page fetch for a keyword result class.
 enum PageOutcome {
-    /// Page fetched; the cursor is either resumable or naturally done.
     Proceed,
-    /// Stop the whole walk: budget exhausted, aborted, or stop requested.
-    Halt,
+    Halt(SearchWalkBlock),
 }
 
 /// Resumable pagination state for one keyword result class (`sort_order`).
@@ -615,16 +645,17 @@ fn fetch_keyword_page(
     cursor: &mut KeywordClassCursor,
     seen: &mut HashSet<String>,
     keys: &mut Vec<String>,
+    required_more: bool,
     options: &mut SearchOptions<'_>,
 ) -> Result<PageOutcome, RpcError> {
     if options.stop_event.is_some_and(StopEvent::is_set) {
-        return Ok(PageOutcome::Halt);
+        return Ok(PageOutcome::Halt(SearchWalkBlock::Stopped));
     }
     if cursor.pages_fetched > 0
         && options.sleep_enabled
         && sleep_with_stop(SEARCH_PAGE_GAP_SEC, options.stop_event)
     {
-        return Ok(PageOutcome::Halt);
+        return Ok(PageOutcome::Halt(SearchWalkBlock::Stopped));
     }
     let source = cursor.sort_order.code();
     let args = encode_search_items_jspb_request(
@@ -653,13 +684,18 @@ fn fetch_keyword_page(
                     "Search RPC budget exhausted during {keyword:?} (class {source}); stopping the search walk."
                 ),
             );
-            return Ok(PageOutcome::Halt);
+            return Ok(PageOutcome::Halt(SearchWalkBlock::Budget));
         }
-        Err(RpcError::Aborted(_)) => return Ok(PageOutcome::Halt),
+        Err(RpcError::Aborted(_)) => return Ok(PageOutcome::Halt(SearchWalkBlock::Stopped)),
         Err(err) => return Err(err),
     };
     cursor.pages_fetched += 1;
 
+    if !payload.is_array() {
+        return Err(RpcError::WireDecode(
+            "Keyword search did not return a JSPB response array".to_owned(),
+        ));
+    }
     let (items, next_tok) = decode_jspb_items_and_token(&payload);
     cursor.page_token = next_tok;
     let class_new = extract_jspb_dedup_keys(&items, &mut cursor.class_seen);
@@ -687,8 +723,11 @@ fn fetch_keyword_page(
         cursor.done = true;
         return Ok(PageOutcome::Proceed);
     };
-    if items.is_empty() || cursor.previous_token.as_deref() == Some(tok.as_str()) || class_new_empty
-    {
+    if cursor.previous_token.as_deref() == Some(tok.as_str()) {
+        cursor.done = true;
+        return Ok(PageOutcome::Halt(SearchWalkBlock::Stalled));
+    }
+    if !required_more && (items.is_empty() || class_new_empty) {
         cursor.done = true;
     } else {
         cursor.previous_token = Some(tok);
@@ -697,17 +736,16 @@ fn fetch_keyword_page(
 }
 
 /// Guaranteed phase: walk every keyword up to its configured page cap, in order.
-/// Pushes each finished (or halted) keyword into `states`; returns `true` when the
-/// walk halted early (budget, stop, or stop-sleep) so no deepen phase should run.
+/// Pushes finished or partially read keywords into `states` and returns the interruption, if any.
 fn walk_keywords_guaranteed(
     client: &Client,
     keywords: &[String],
     options: &mut SearchOptions<'_>,
     states: &mut Vec<KeywordWalkState>,
-) -> Result<bool, RpcError> {
+) -> Result<Option<SearchWalkBlock>, RpcError> {
     for (index, keyword) in keywords.iter().enumerate() {
         if options.stop_event.is_some_and(StopEvent::is_set) {
-            return Ok(true);
+            return Ok(Some(SearchWalkBlock::Stopped));
         }
         if let Some((used, limit)) = budget_has_room(&mut options.budget) {
             log_warn(
@@ -722,13 +760,13 @@ fn walk_keywords_guaranteed(
                     "Search RPC budget exhausted ({used}/{limit} calls in the 45-minute window); stopping before {keyword:?}."
                 ),
             );
-            return Ok(true);
+            return Ok(Some(SearchWalkBlock::Budget));
         }
         if index > 0
             && options.sleep_enabled
             && sleep_with_stop(SEARCH_KEYWORD_GAP_SEC, options.stop_event)
         {
-            return Ok(true);
+            return Ok(Some(SearchWalkBlock::Stopped));
         }
 
         let depth = options
@@ -736,15 +774,16 @@ fn walk_keywords_guaranteed(
             .and_then(|m| m.get(keyword).copied())
             .unwrap_or(options.max_pages);
         let mut state = KeywordWalkState::new(keyword.clone());
-        let mut halted = false;
+        let mut halted = None;
         for ci in 0..state.cursors.len() {
-            for _page in 0..depth {
+            for page in 0..depth {
                 match fetch_keyword_page(
                     client,
                     keyword,
                     &mut state.cursors[ci],
                     &mut state.seen,
                     &mut state.keys,
+                    page + 1 < depth,
                     options,
                 )? {
                     PageOutcome::Proceed => {
@@ -752,22 +791,23 @@ fn walk_keywords_guaranteed(
                             break;
                         }
                     }
-                    PageOutcome::Halt => {
-                        halted = true;
+                    PageOutcome::Halt(SearchWalkBlock::Stalled) if page + 1 == depth => break,
+                    PageOutcome::Halt(reason) => {
+                        halted = Some(reason);
                         break;
                     }
                 }
             }
-            if halted {
+            if halted.is_some() {
                 break;
             }
         }
         states.push(state);
-        if halted {
-            return Ok(true);
+        if halted.is_some() {
+            return Ok(halted);
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Deepen phase: spend leftover budget on continuation pages left pending by the
@@ -800,11 +840,12 @@ fn deepen_keywords(
                     cursor,
                     &mut state.seen,
                     &mut state.keys,
+                    false,
                     options,
                 );
                 match outcome {
-                    Ok(PageOutcome::Proceed) => {}
-                    Ok(PageOutcome::Halt) => return Ok(()),
+                    Ok(PageOutcome::Proceed | PageOutcome::Halt(SearchWalkBlock::Stalled)) => {}
+                    Ok(PageOutcome::Halt(_)) => return Ok(()),
                     Err(err) => {
                         state.emit = false;
                         return Err(err);
@@ -830,48 +871,57 @@ pub fn collect_keyword_dedup_keys<F>(
     keywords: &[String],
     mut options: SearchOptions<'_>,
     mut on_result: F,
-) -> Result<(), RpcError>
+) -> Result<SearchWalkReport, RpcError>
 where
     F: FnMut(String, Vec<String>),
 {
-    if keywords.is_empty() || options.stop_event.is_some_and(StopEvent::is_set) {
-        return Ok(());
-    }
-    if let Some((used, limit)) = budget_has_room(&mut options.budget) {
-        log_warn(
-            "mobile.search",
-            Some("search_budget_exhausted"),
-            &[
-                ("used", LogFieldValue::from(used)),
-                ("limit", LogFieldValue::from(limit)),
-            ],
-            &format!(
-                "Search RPC budget exhausted ({used}/{limit} calls in the 45-minute window); skipping keyword searches."
-            ),
-        );
-        return Ok(());
-    }
-
     let mut states: Vec<KeywordWalkState> = Vec::new();
-    let result = match walk_keywords_guaranteed(client, keywords, &mut options, &mut states) {
-        Ok(true) => Ok(()),
-        Ok(false) => {
-            if options.budget.is_some() && budget_has_room(&mut options.budget).is_none() {
-                deepen_keywords(client, &mut states, &mut options)
+    let required = walk_keywords_guaranteed(client, keywords, &mut options, &mut states);
+    let pages_read = states
+        .iter()
+        .flat_map(|state| &state.cursors)
+        .map(|class| class.pages_fetched)
+        .sum();
+    let result = match required {
+        Ok(blocked) => {
+            let report = SearchWalkReport {
+                pages_read,
+                blocked,
+                ..SearchWalkReport::default()
+            };
+            if blocked.is_none()
+                && options.budget.is_some()
+                && budget_has_room(&mut options.budget).is_none()
+            {
+                deepen_keywords(client, &mut states, &mut options).map(|()| report)
             } else {
-                Ok(())
+                Ok(report)
             }
         }
         Err(err) => Err(err),
     };
     for state in states {
-        if !state.emit {
-            continue;
+        if state.emit && state.cursors.iter().any(|class| class.pages_fetched != 0) {
+            on_result(state.keyword, state.keys);
         }
-        let KeywordWalkState { keyword, keys, .. } = state;
-        on_result(keyword, keys);
     }
     result
+}
+
+fn resolve_collection_source(
+    client: &Client,
+    url: &str,
+) -> Result<Option<(String, Vec<u8>)>, RpcError> {
+    let is_documents_url =
+        (url.starts_with("https://") || url.starts_with("http://")) && url.contains("/documents/");
+    if is_documents_url {
+        Ok(Some((
+            collection_label_from_url(url),
+            extract_collection_filter_from_url(url)?,
+        )))
+    } else {
+        client.resolve_named_collection_filter(url)
+    }
 }
 
 fn walk_collection_url(
@@ -879,17 +929,8 @@ fn walk_collection_url(
     url: &str,
     max_pages: usize,
     options: &mut SearchOptions<'_>,
-) -> Result<(String, Vec<String>, bool), RpcError> {
-    let is_documents_url =
-        (url.starts_with("https://") || url.starts_with("http://")) && url.contains("/documents/");
-    let (label, filter_bytes) = if is_documents_url {
-        (
-            collection_label_from_url(url),
-            extract_collection_filter_from_url(url)?,
-        )
-    } else if let Some((canonical_label, filter)) = client.resolve_named_collection_filter(url)? {
-        (canonical_label, filter)
-    } else {
+) -> Result<(String, Vec<String>, SearchWalkReport), RpcError> {
+    let Some((label, filter_bytes)) = resolve_collection_source(client, url)? else {
         let hint = collection_url_hint(url);
         log_warn(
             "mobile.search",
@@ -899,7 +940,12 @@ fn walk_collection_url(
                 "Utility collection {hint} was not found in Google Photos clusters; skipping."
             ),
         );
-        return Ok((collection_label_from_url(url), Vec::new(), false));
+        let label = collection_label_from_url(url);
+        let report = SearchWalkReport {
+            unavailable_collections: vec![label.clone()],
+            ..SearchWalkReport::default()
+        };
+        return Ok((label, Vec::new(), report));
     };
     let hint = format!("'{label}'");
     let mut seen = HashSet::new();
@@ -908,14 +954,17 @@ fn walk_collection_url(
     let mut non_empty_pages = 0usize;
     let mut empty_pages = 0usize;
 
+    let mut report = SearchWalkReport::default();
     while non_empty_pages < max_pages {
         if options.stop_event.is_some_and(StopEvent::is_set) {
+            report.blocked = Some(SearchWalkBlock::Stopped);
             break;
         }
         if (non_empty_pages > 0 || empty_pages > 0)
             && options.sleep_enabled
             && sleep_with_stop(SEARCH_PAGE_GAP_SEC, options.stop_event)
         {
+            report.blocked = Some(SearchWalkBlock::Stopped);
             break;
         }
         let req_bytes =
@@ -940,21 +989,20 @@ fn walk_collection_url(
                         "Search RPC budget exhausted; stopping collection {hint} after {non_empty_pages} non-empty page(s)."
                     ),
                 );
-                return Ok((label, keys, true));
+                report.blocked = Some(SearchWalkBlock::Budget);
+                break;
             }
-            Err(RpcError::Aborted(_)) => return Ok((label, keys, true)),
+            Err(RpcError::Aborted(_)) => {
+                report.blocked = Some(SearchWalkBlock::Stopped);
+                break;
+            }
             Err(err) => return Err(err),
         };
 
+        report.pages_read += 1;
         let (page_keys, next_tok) = decode_proto_search_page(&body)?;
         let item_count = page_keys.len();
-        let mut new_count = 0usize;
-        for k in page_keys {
-            if seen.insert(k.clone()) {
-                keys.push(k);
-                new_count += 1;
-            }
-        }
+        keys.extend(page_keys.into_iter().filter(|key| seen.insert(key.clone())));
         if item_count == 0 {
             empty_pages += 1;
         } else {
@@ -968,6 +1016,9 @@ fn walk_collection_url(
             break;
         };
         if Some(tok.as_str()) == previous_token.as_deref() {
+            if non_empty_pages < max_pages {
+                report.blocked = Some(SearchWalkBlock::Stalled);
+            }
             log_warn(
                 "mobile.search",
                 Some("collection_repeated_token"),
@@ -976,21 +1027,13 @@ fn walk_collection_url(
             );
             break;
         }
-        if item_count > 0 && new_count == 0 {
-            log_warn(
-                "mobile.search",
-                Some("collection_no_new_items"),
-                &[("collection", LogFieldValue::from(hint.as_str()))],
-                &format!("The collection {hint} returned no new items; stopping."),
-            );
-            break;
-        }
-        if item_count == 0 && empty_pages > MAX_EMPTY_COLLECTION_PAGES.saturating_sub(1) {
+        if empty_pages > MAX_EMPTY_COLLECTION_PAGES.saturating_sub(1) {
+            report.blocked = Some(SearchWalkBlock::Stalled);
             break;
         }
     }
 
-    Ok((label, keys, false))
+    Ok((label, keys, report))
 }
 
 /// Walk utility collections (plain names or `/documents/...` URLs) via binary Protobuf `PhotosSearchItems`.
@@ -999,28 +1042,11 @@ pub fn collect_collection_dedup_keys<F>(
     urls: &[String],
     mut options: SearchOptions<'_>,
     mut on_result: F,
-) -> Result<(), RpcError>
+) -> Result<SearchWalkReport, RpcError>
 where
     F: FnMut(String, Vec<String>),
 {
-    if urls.is_empty() || options.stop_event.is_some_and(StopEvent::is_set) {
-        return Ok(());
-    }
-    if let Some((used, limit)) = budget_has_room(&mut options.budget) {
-        log_warn(
-            "mobile.search",
-            Some("collection_budget_exhausted"),
-            &[
-                ("used", LogFieldValue::from(used)),
-                ("limit", LogFieldValue::from(limit)),
-            ],
-            &format!(
-                "Search RPC budget exhausted ({used}/{limit} calls in the 45-minute window); skipping utility collections."
-            ),
-        );
-        return Ok(());
-    }
-
+    let mut report = SearchWalkReport::default();
     let effective_max = if options.max_pages == 0 {
         DEFAULT_COLLECTION_MAX_PAGES
     } else {
@@ -1028,6 +1054,7 @@ where
     };
     for url in urls {
         if options.stop_event.is_some_and(StopEvent::is_set) {
+            report.merge(SearchWalkReport::blocked(SearchWalkBlock::Stopped));
             break;
         }
         if let Some((used, limit)) = budget_has_room(&mut options.budget) {
@@ -1043,16 +1070,20 @@ where
                     "Search RPC budget exhausted ({used}/{limit} calls in the 45-minute window); stopping before {url:?}."
                 ),
             );
+            report.merge(SearchWalkReport::blocked(SearchWalkBlock::Budget));
             break;
         }
-        let (label, keys, exhausted) =
+        let (label, keys, collection) =
             walk_collection_url(client, url, effective_max, &mut options)?;
-        on_result(label, keys);
-        if exhausted {
+        if collection.pages_read != 0 {
+            on_result(label, keys);
+        }
+        report.merge(collection);
+        if report.blocked.is_some() {
             break;
         }
     }
-    Ok(())
+    Ok(report)
 }
 
 #[cfg(test)]
