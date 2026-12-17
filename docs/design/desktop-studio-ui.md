@@ -112,8 +112,13 @@ then the first row of Photos, other visible tiles and finally prefetches. Closin
 photo drops any pending preview for the previous photo. Skeleton placeholders reserve space for missing images in
 Photos, the Cover Sheet and the loupe while they load.
 
-The `w2g-ui-photos` worker uses versioned RAM caches. Once each thumbnail on the current page has loaded or failed,
-Studio prefetches the first row of the next page using the same filters, sort order and grid width.
+The `w2g-ui-photos` worker [caches pages, counts and page boundaries](../../crates/weibo2gphotos/src/desktop/dashboard_cache.rs)
+for the current database version. When a page is missing from the cache, [SQLite](../../crates/w2g-db/src/queries/photos.rs)
+can use a neighboring page's boundary to find the preceding or following rows.
+Automatic refreshes during sync leave navigation and queued thumbnails in progress.
+
+Once each thumbnail on the current page has loaded or failed, Studio prefetches the first row of the next page
+using the same filters, sort order and grid width.
 Changing pages or filters drops queued grid requests. Downloads already in progress finish and can be reused.
 If a prefetched thumbnail fails, Studio retries it when it comes into view.
 

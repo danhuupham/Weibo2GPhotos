@@ -487,17 +487,7 @@ fn newest_keyset(
                 Value::Text(cp.to_owned()),
             ],
         ),
-        (false, Some(t)) => (
-            "(p.taken_ts > ? OR (p.taken_ts = ? AND (p.uid < ? OR (p.uid = ? AND p.pid < ?))))"
-                .to_owned(),
-            vec![
-                Value::Real(t),
-                Value::Real(t),
-                Value::Text(cu.to_owned()),
-                Value::Text(cu.to_owned()),
-                Value::Text(cp.to_owned()),
-            ],
-        ),
+        (false, Some(t)) => newer_taken_cond(t, cu, cp),
         (false, None) => (
             "(p.taken_ts IS NOT NULL OR (p.taken_ts IS NULL AND (p.uid < ? OR (p.uid = ? AND p.pid < ?))))"
                 .to_owned(),
@@ -510,14 +500,13 @@ fn newest_keyset(
     }
 }
 
-fn oldest_after_nonnull_cond(t: f64, cu: &str, cp: &str) -> (String, Vec<Value>) {
+// Give SQLite an inclusive index bound before resolving ties at the cursor.
+fn newer_taken_cond(t: f64, cu: &str, cp: &str) -> (String, Vec<Value>) {
     (
-        "(p.taken_ts > ? OR (p.taken_ts = ? AND (p.uid < ? OR (p.uid = ? AND p.pid < ?))))"
-            .to_owned(),
+        "p.taken_ts >= ? AND (p.taken_ts > ? OR (p.uid, p.pid) < (?, ?))".to_owned(),
         vec![
             Value::Real(t),
             Value::Real(t),
-            Value::Text(cu.to_owned()),
             Value::Text(cu.to_owned()),
             Value::Text(cp.to_owned()),
         ],
@@ -526,12 +515,10 @@ fn oldest_after_nonnull_cond(t: f64, cu: &str, cp: &str) -> (String, Vec<Value>)
 
 fn oldest_before_nonnull_cond(t: f64, cu: &str, cp: &str) -> (String, Vec<Value>) {
     (
-        "(p.taken_ts < ? OR (p.taken_ts = ? AND (p.uid > ? OR (p.uid = ? AND p.pid > ?))))"
-            .to_owned(),
+        "p.taken_ts <= ? AND (p.taken_ts < ? OR (p.uid, p.pid) > (?, ?))".to_owned(),
         vec![
             Value::Real(t),
             Value::Real(t),
-            Value::Text(cu.to_owned()),
             Value::Text(cu.to_owned()),
             Value::Text(cp.to_owned()),
         ],
@@ -562,7 +549,7 @@ fn fetch_oldest_cursor_page(
     let after = matches!(dir, PhotoCursorDirection::After);
     match (after, ts) {
         (true, Some(t)) => {
-            let (kcond, kvals) = oldest_after_nonnull_cond(t, cu, cp);
+            let (kcond, kvals) = newer_taken_cond(t, cu, cp);
             let mut rows = fetch_rows(
                 conn,
                 built,
@@ -774,106 +761,41 @@ fn phase1_order(kind: PairKind, global: bool, reversed: bool) -> String {
     }
 }
 
-/// Keyset for phase-1 pair orders. `c1` is the primary value (`uploaded_ms` or `score`),
-/// `cts` the taken timestamp tie-break (ignored for global uploads).
+/// Global uploads break ties by ID alone. All other pairs use the newest order.
 fn pair_keyset(
     kind: PairKind,
     global: bool,
     dir: PhotoCursorDirection,
-    c1_is_ms: bool,
-    c1_ms: i64,
-    c1_score: f64,
-    cts: Option<f64>,
+    c1: u64,
+    c2: u64,
     cu: &str,
     cp: &str,
 ) -> (String, Vec<Value>) {
-    let after = matches!(dir, PhotoCursorDirection::After);
-    let (lt, gt) = if after { ("<", ">") } else { (">", "<") };
-    let primary = if c1_is_ms {
-        "p.uploaded_ms"
-    } else {
-        "p.score_sort"
+    let (column, value) = match kind {
+        PairKind::Uploads => ("p.uploaded_ms", Value::Integer(rev_epoch_ms_to_i64(c1))),
+        PairKind::Score => (
+            "p.score_sort",
+            Value::Real(f64_from_rev_bits(c1).unwrap_or(0.0)),
+        ),
     };
-    let c1_val = if c1_is_ms {
-        Value::Integer(c1_ms)
-    } else {
-        Value::Real(c1_score)
+    let (op, id_op) = match dir {
+        PhotoCursorDirection::After => ("<", ">"),
+        PhotoCursorDirection::Before => (">", "<"),
     };
-    if matches!(kind, PairKind::Uploads) && global {
-        return (
-            format!(
-                "({primary} {lt} ? OR ({primary} = ? AND (p.uid {gt} ? OR (p.uid = ? AND p.pid {gt} ?))))"
-            ),
-            vec![
-                c1_val.clone(),
-                c1_val,
-                Value::Text(cu.to_owned()),
-                Value::Text(cu.to_owned()),
-                Value::Text(cp.to_owned()),
-            ],
-        );
-    }
-    match cts {
-        Some(t) if after => (
-            format!(
-                "({primary} {lt} ? OR ({primary} = ? AND (p.taken_ts IS NULL OR p.taken_ts {lt} ? \
-                 OR (p.taken_ts = ? AND (p.uid {gt} ? OR (p.uid = ? AND p.pid {gt} ?))))))"
-            ),
-            vec![
-                c1_val.clone(),
-                c1_val,
-                Value::Real(t),
-                Value::Real(t),
-                Value::Text(cu.to_owned()),
-                Value::Text(cu.to_owned()),
-                Value::Text(cp.to_owned()),
-            ],
-        ),
-        Some(t) => (
-            // Before a non-NULL taken cursor, NULL-taken rows stand after it: exclude.
-            format!(
-                "({primary} {lt} ? OR ({primary} = ? AND (p.taken_ts {lt} ? \
-                 OR (p.taken_ts = ? AND (p.uid {gt} ? OR (p.uid = ? AND p.pid {gt} ?))))))"
-            ),
-            vec![
-                c1_val.clone(),
-                c1_val,
-                Value::Real(t),
-                Value::Real(t),
-                Value::Text(cu.to_owned()),
-                Value::Text(cu.to_owned()),
-                Value::Text(cp.to_owned()),
-            ],
-        ),
-        None if after => (
-            format!(
-                "({primary} {lt} ? OR ({primary} = ? AND p.taken_ts IS NULL \
-                 AND (p.uid {gt} ? OR (p.uid = ? AND p.pid {gt} ?))))"
-            ),
-            vec![
-                c1_val.clone(),
-                c1_val,
-                Value::Text(cu.to_owned()),
-                Value::Text(cu.to_owned()),
-                Value::Text(cp.to_owned()),
-            ],
-        ),
-        None => (
-            // Before a NULL-taken cursor: every non-NULL taken row with the same
-            // primary stands before it, plus preceding NULL-taken rows.
-            format!(
-                "({primary} {lt} ? OR ({primary} = ? AND (p.taken_ts IS NOT NULL \
-                 OR (p.taken_ts IS NULL AND (p.uid {gt} ? OR (p.uid = ? AND p.pid {gt} ?))))))"
-            ),
-            vec![
-                c1_val.clone(),
-                c1_val,
-                Value::Text(cu.to_owned()),
-                Value::Text(cu.to_owned()),
-                Value::Text(cp.to_owned()),
-            ],
-        ),
-    }
+    let (ties, tie_values) = if matches!(kind, PairKind::Uploads) && global {
+        (
+            format!("(p.uid, p.pid) {id_op} (?, ?)"),
+            vec![Value::Text(cu.to_owned()), Value::Text(cp.to_owned())],
+        )
+    } else {
+        newest_keyset(dir, f64_from_rev_bits(c2), cu, cp)
+    };
+    let mut values = vec![value.clone(), value];
+    values.extend(tie_values);
+    (
+        format!("{column} {op}= ? AND ({column} {op} ? OR ({ties}))"),
+        values,
+    )
 }
 
 fn fetch_pair_cursor_page(
@@ -927,31 +849,7 @@ fn fetch_pair_cursor_page(
         }
         return Ok(rows);
     }
-    let cts = f64_from_rev_bits(c2);
-    let (keyset_sql, values) = match kind {
-        PairKind::Uploads => pair_keyset(
-            kind,
-            global,
-            dir,
-            true,
-            rev_epoch_ms_to_i64(c1),
-            0.0,
-            cts,
-            cu,
-            cp,
-        ),
-        PairKind::Score => pair_keyset(
-            kind,
-            global,
-            dir,
-            false,
-            0,
-            f64_from_rev_bits(c1).unwrap_or(0.0),
-            cts,
-            cu,
-            cp,
-        ),
-    };
+    let (keyset_sql, values) = pair_keyset(kind, global, dir, c1, c2, cu, cp);
     let order = phase1_order(kind, global, !after);
     let mut rows = fetch_rows(
         conn,
@@ -1220,11 +1118,13 @@ pub(crate) fn query_photos_with_cursor(
 
     let (scope, status_opt, invalid_status) = resolve_query_scope(conn, filter)?;
 
-    let actual_total_i64 = count_scope(conn, scope, &[], Vec::new())?;
-    let total = known_total.map_or(actual_total_i64, |t| t.max(0));
+    let total = match known_total {
+        Some(total) => total.max(0),
+        None => count_scope(conn, scope, &[], Vec::new())?,
+    };
     let pages = page_count(total, per_page);
     if offset_i64 >= total
-        || offset_i64 >= actual_total_i64
+        || scope.album_missing
         || invalid_status
         || usize::try_from(offset_i64).is_err()
     {
@@ -1513,4 +1413,33 @@ pub(crate) fn query_photos_by_post(
         per_page,
         pages,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previous_page_seeks_directly_to_the_taken_cursor() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&conn).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 1000)
+             INSERT INTO photos (uid, pid, post_id, taken_ts)
+             SELECT 'u', printf('p%04d', n), 'post', n / 2 FROM seq;",
+        )
+        .unwrap();
+        let (predicate, values) =
+            newest_keyset(PhotoCursorDirection::Before, Some(490.0), "u", "p0981");
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT p.pid FROM photos p WHERE {predicate} ORDER BY {NEWEST_ORDER_REV} LIMIT 21"
+            ))
+            .unwrap();
+        let first: String = stmt
+            .query_row(rusqlite::params_from_iter(values), |row| row.get(0))
+            .unwrap();
+        assert_eq!(first, "p0980");
+        assert_eq!(stmt.get_status(rusqlite::StatementStatus::FullscanStep), 0);
+    }
 }

@@ -788,7 +788,9 @@ fn render_filter_strip(
                             changed = true;
                         }
                     }
-                });
+                })
+                .response
+                .accessible_name("Sort photos");
 
             if has_filters && ui.add(std_button("Clear Filters")).clicked() {
                 state.reset_filters();
@@ -1371,7 +1373,8 @@ fn render_pagination_footer(
                     state.page_jump_input = cur_page.to_string();
                 }
             }
-            ui.label(RichText::new("Page").small().color(pal.ink_3));
+            let label = ui.label(RichText::new("Page").small().color(pal.ink_3));
+            jump_edit.labelled_by(label.id);
         });
     });
 
