@@ -187,6 +187,10 @@ impl CredentialStore for UnavailableKeyringStore {
     fn backend_label(&self) -> &'static str {
         "Unavailable"
     }
+
+    fn source(&self) -> w2g_core::credentials::CredentialSource {
+        w2g_core::credentials::CredentialSource::Unset
+    }
 }
 
 /// Register the host credential backend as the process-wide store in `w2g-core`.

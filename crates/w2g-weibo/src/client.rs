@@ -401,7 +401,10 @@ impl WeiboClientBuilder {
             if cookies.is_empty() {
                 WeiboSessionMode::Visitor
             } else {
-                if resolved.source == CredentialSource::Keyring {
+                if matches!(
+                    resolved.source,
+                    CredentialSource::Keyring | CredentialSource::CredentialFile
+                ) {
                     keyring_session = Some(KeyringSession::new(store, resolved, &cookies));
                     for cookie in cookies {
                         cookie_jar.set_cookie(cookie);
@@ -517,7 +520,7 @@ impl WeiboClient {
         matches!(self.session_mode, WeiboSessionMode::PersonalCookie)
     }
 
-    /// Last keyring entry loaded or successfully rotated by this client.
+    /// Last stored credential loaded or successfully rotated by this client.
     #[must_use]
     pub fn saved_weibo_credential(&self) -> Option<ResolvedCredential> {
         self.keyring_session

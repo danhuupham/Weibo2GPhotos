@@ -1,16 +1,19 @@
 # User guide
 
-[First sync](../README.md#get-started) · [Settings](#check-your-settings) · [Troubleshooting](#troubleshooting) · [Album commands](#inspect-albums-and-photos) · [All docs](README.md)
+[Windows setup](../README.md#get-started) · [Linux setup](../README.md#headless-linux-x86_64) · [Settings](#check-your-settings) · [Troubleshooting](#troubleshooting) · [Album commands](#inspect-albums-and-photos) · [All docs](README.md)
 
 ## Check your settings
 
-Credentials are stored in the OS keyring (Windows Credential Manager) and edited
-directly in **Settings** → **Connections** or via `weibo2gphotos auth set` / `clear`.
+- **Windows:** Desktop Studio **Settings** → **Connections** and the
+  `weibo2gphotos auth` CLI use Windows Credential Manager.
+- **Linux:** Use [the headless setup](../README.md#set-up-linux-sync) and mount
+  credentials as owner-only files. `weibo2gphotos auth status` can read their
+  status; `auth set` and `auth clear` cannot change the files.
 
-- **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). When you paste a full browser `Cookie` header in **Settings** → **Connections**, Studio keeps only the essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
-- **Google Photos** — For uploads, paste `GP_AUTH_DATA` in **Settings** → **Connections** using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
+- **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On Windows, when you paste a full browser `Cookie` header in **Settings** → **Connections**, Studio keeps only the essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
+- **Google Photos** — For uploads, supply `GP_AUTH_DATA` using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
 
-Studio and `weibo2gphotos auth status` [check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
+Studio on Windows and `weibo2gphotos auth status` on either platform [check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
 Opening Connections sends no requests to either service.
 
 | Status | What it means |
@@ -22,7 +25,7 @@ Opening Connections sends no requests to either service.
 | **Invalid Cookie** or **Invalid** | Check the Weibo cookie format or the required Google Photos fields. |
 | **Expired** | The saved Weibo login has passed its known expiry time. |
 | **Login Required** | A service rejected the current login. [Replace the Weibo cookie](#weibo-asks-me-to-sign-in-again) or update the Google Photos credentials. |
-| **Read Error** | Studio could not read the credential. Check the OS keyring. |
+| **Read Error** | The app could not read the credential. Check the Windows keyring or Linux file permissions. |
 
 Studio remembers login failures for the affected credentials until a successful
 authenticated request, a credential change or an app restart. A separate
@@ -35,12 +38,16 @@ inspect a running Studio session. **Clear** removes only the keyring entry.
 
 A personal `WEIBO_COOKIE` has been reported to expire after about 7 days.
 There is no confirmed fixed lifetime. When Weibo sends a persistent update during
-a successful request, the app can [save it in the keyring](design/operations.md#personal-cookie-updates).
+a successful request, the app can [save it in the Windows keyring](design/operations.md#personal-cookie-updates). Linux credential files are not updated by the CLI.
 Weibo can still require a new login.
 
 1. Sign in to Weibo in your browser and copy a fresh cookie.
-2. In **Settings** → **Connections**, paste it and select **Save Cookie**. The CLI also accepts it on standard input with `weibo2gphotos auth set weibo-cookie`.
-Retry the interrupted operation. For public posts, clear the personal cookie to use Visitor mode.
+2. On Windows, paste it into **Settings** → **Connections** and select
+   **Save Cookie**, or use `weibo2gphotos auth set weibo-cookie` on standard input.
+   On Linux, replace the mounted `WEIBO_COOKIE` file through the service that provides it.
+
+Retry the interrupted operation. For public posts, clear the Windows keyring
+entry or remove the Linux credential file to use Visitor mode.
 
 ### I can't find an account
 
@@ -56,7 +63,7 @@ need the same `state.sqlite3` to share albums. The CLI option `--db` selects
 the database file. Both `W2G_HOME` and `--home` can change the [application home](../crates/w2g-core/src/paths.rs).
 Keep your [existing database](../README.md#state-database) and its upload history.
 
-If [background sync](design/operations.md#cli-ipc-control) finds Studio running in
+On Windows, if [background sync](design/operations.md#cli-ipc-control) finds Studio running in
 the same database directory, it uses Studio's paths even if you specified another
 filename. In `status --json`, compare `db_path` with `desktop_app.db_path` and
 check `desktop_app.config_path`. Run `sync` without `--background` to use your CLI paths.
@@ -70,15 +77,17 @@ A later live sync can upload those photos even with `--wall-pages 1`.
 
 ### A live sync skipped photos
 
-Open **Photos** and filter by album and status. Check [portrait filters](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection)
+In Windows Studio, open **Photos** and filter by album and status. Check [portrait filters](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection)
 and [duplicates](design/screening-and-deduplication.md#visual-deduplication-via-phash) for excluded photos.
-For failed or retrying photos, open **Issues** and expand the examples.
+For failed or retrying photos, open **Issues** in Studio or run `weibo2gphotos issues` in the CLI.
 [Live Feed Watch](design/discovery-and-queue.md#two-phase-live-feed-watch) retries temporary failures even when there are no new posts.
 
 ### A schedule didn't run
 
-In **Settings** → **Schedule & startup**, enable **Scheduled Sync**, choose a time or interval and select
-**Save Schedule**. The [scheduler](design/operations.md#built-in-scheduler-and-windows-startup)
+In Windows Studio **Settings** → **Schedule & startup**, enable **Scheduled Sync**, choose a time or interval and select
+**Save Schedule**. An enabled Sync or Search & Trash schedule needs a fixed time or a nonzero
+interval. If an older schedule is enabled without either, add a time or disable it and save.
+The [scheduler](design/operations.md#built-in-scheduler-and-windows-startup)
 runs while Studio is open, including in the system tray. If Studio has quit,
 open it again before the next scheduled time.
 

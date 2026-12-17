@@ -5,19 +5,21 @@
 
 <p align="center">
   <strong>Sync original photos and Live Photos from Weibo to Google Photos albums.</strong><br>
-  Schedule syncs in Desktop Studio or run them from PowerShell.
+  Desktop Studio and CLI for Windows x64. Headless CLI for Linux x86_64.
 </p>
 
 <p align="center">
   <a href="https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml"><img alt="CI on main" src="https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml/badge.svg?branch=main"></a>
   <a href="#build"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-2563eb"></a>
+  <a href="#headless-linux-x86_64"><img alt="Linux x86_64 CLI" src="https://img.shields.io/badge/Linux-x86__64_CLI-166534"></a>
   <a href="Cargo.toml"><img alt="Rust edition 2024" src="https://img.shields.io/badge/Rust-2024-b94723?logo=rust&amp;logoColor=white"></a>
 </p>
 
 <p align="center">
   <a href="#get-started"><strong>Get started</strong></a> &nbsp;·&nbsp;
-  <a href="#run">Studio</a> &nbsp;·&nbsp;
-  <a href="#command-line">CLI</a> &nbsp;·&nbsp;
+  <a href="#desktop-studio">Windows Studio</a> &nbsp;·&nbsp;
+  <a href="#command-line">Windows CLI</a> &nbsp;·&nbsp;
+  <a href="#headless-linux-x86_64">Linux CLI</a> &nbsp;·&nbsp;
   <a href="#manage-albums">Albums</a> &nbsp;·&nbsp;
   <a href="docs/README.md">Docs</a>
 </p>
@@ -27,7 +29,7 @@
   <img src="docs/assets/studio-light.png" width="100%" alt="Desktop Studio dashboard showing upload activity, pending photos, and a breakdown of photos by status">
 </picture>
 <p align="center">
-  <sub>Desktop Studio with sample data · <a href="docs/assets/studio-light.png">Light</a> / <a href="docs/assets/studio-dark.png">Dark</a></sub>
+  <sub>Windows Desktop Studio with sample data · <a href="docs/assets/studio-light.png">Light</a> / <a href="docs/assets/studio-dark.png">Dark</a></sub>
 </p>
 
 > [!IMPORTANT]
@@ -53,8 +55,14 @@ favoring Live Photos and higher resolutions.
 
 ## Get started
 
-Build the app on Windows, add one album in Studio or PowerShell, then
-[preview the sync](#preview-one-album) before uploading.
+Choose a setup for your platform:
+
+- **Windows x64:** [Build](#build) Studio and the CLI, add an album in
+  Studio or PowerShell, then [preview the sync](#preview-one-album).
+- **Linux x86_64:** Follow [the headless CLI setup](#headless-linux-x86_64)
+  to install the CLI, then create an album and preview it from your shell.
+
+The Build, Configure and first-album examples below are for Windows.
 
 ### Build
 
@@ -223,38 +231,64 @@ Use `--post-limit` to cap the number of posts scanned.
 
 ## Headless Linux (x86_64)
 
-The Linux build runs the CLI without a display server. On Debian or Ubuntu install
-`build-essential`, `pkg-config` and `libssl-dev`, plus the stable Rust toolchain.
-For a prebuilt CLI, open a successful [CI run](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml)
-and download `weibo2gphotos-linux-x86_64` from **Artifacts**. It contains a
-tar archive built on Ubuntu 24.04, with a SHA-256 checksum. Run
-`sha256sum -c weibo2gphotos-linux-x86_64.tar.gz.sha256` before extracting it.
-The archive does not bundle ONNX Runtime or the YuNet model.
+The CLI runs without a display server. Ubuntu 24.04 x86_64 is the CI-tested
+target for the prebuilt archive. Other distributions and ARM64 are not
+covered by that check. Desktop Studio, its tray/startup integration, and
+`sync --background` remain Windows-only.
 
-The CLI builds without an ONNX Runtime download. To use YuNet face screening,
-install Microsoft's ONNX Runtime 1.31 CPU shared library and set
-`ORT_DYLIB_PATH` to its absolute path. One way to obtain it on x86_64 is:
+### Install or build the Linux CLI
+
+Download the Linux x86_64 archive and SHA-256 checksum from
+[GitHub Releases](https://github.com/danhuupham/Weibo2GPhotos/releases) if
+available. To try a build from CI, sign in to GitHub, open a successful
+[`main` CI run](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml?query=branch%3Amain),
+and download and unzip the `weibo2gphotos-linux-x86_64` artifact. CI artifacts
+expire after 14 days. From the directory containing the tarball and checksum:
+
+```bash
+sha256sum -c weibo2gphotos-linux-x86_64.tar.gz.sha256 &&
+  tar -xzf weibo2gphotos-linux-x86_64.tar.gz
+w2g="$PWD/weibo2gphotos-linux-x86_64/weibo2gphotos"
+```
+
+Alternatively, install Git, `build-essential`, `pkg-config` and `libssl-dev`
+on Debian or Ubuntu, plus the stable Rust toolchain, and build from source:
+
+```bash
+git clone https://github.com/danhuupham/Weibo2GPhotos.git
+cd Weibo2GPhotos
+cargo build --release --locked -p weibo2gphotos --bin weibo2gphotos
+w2g="$PWD/target/release/weibo2gphotos"
+```
+
+Keep the database, configuration and logs in a writable directory that persists
+between runs. Do not share one state directory between active Windows and Linux
+processes. Commands such as help and local auth status do not load face screening.
+
+```bash
+export W2G_HOME="$HOME/.local/share/weibo2gphotos"
+mkdir -p -- "$W2G_HOME"
+"$w2g" --help
+"$w2g" auth status
+```
+
+### Set up Linux sync
+
+Sync requires ONNX Runtime 1.31 CPU and the pinned YuNet model, including dry
+runs and syncs triggered by the scheduler or watcher. The Linux binary
+does not bundle either. Set `ORT_DYLIB_PATH` to the absolute path to the
+shared library. With Python and pip installed, for example:
 
 ```bash
 python3 -m pip install --no-deps --target "$HOME/.local/share/w2g-ort" onnxruntime==1.31.0
 export ORT_DYLIB_PATH="$HOME/.local/share/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0"
 ```
 
-Windows still prefers DirectML with its existing CPU fallback.
-
-```bash
-cargo build --release --locked -p weibo2gphotos --bin weibo2gphotos
-target/release/weibo2gphotos --help
-target/release/weibo2gphotos --home "$HOME/.local/share/weibo2gphotos" auth status
-```
-
-Choose a persistent writable directory with `--home` or `W2G_HOME` for the
-database, configuration, and logs. Run `sync` in the foreground under your
-service manager or scheduler; use Ctrl+C or SIGTERM to stop it gracefully.
-Use `schedule run` for the built-in schedule without Studio.
-Studio, its tray/startup integration, and
-`sync --background` remain Windows-only. Do not run Windows and Linux against
-the same shared state directory concurrently.
+The app downloads and verifies the pinned YuNet model on first use if it is
+missing. If the host cannot reach the model source, put a copy that matches
+the [pinned SHA-256](crates/w2g-media/src/yunet.rs) in the
+[`models/` path under the app home](crates/w2g-core/src/paths.rs) before running
+a sync.
 
 For authenticated sync, mount already-authorized credentials as owner-only
 regular files (mode `0400` or `0600`) named `GP_AUTH_DATA` and, optionally,
@@ -264,6 +298,17 @@ The CLI reads these files without writing back. Check readiness with
 `weibo2gphotos auth status`; rotate or remove the files through the service
 that mounted them, not through `auth set` or `auth clear`. Never put the files
 in the repository or the app configuration.
+
+Create an album with your Weibo UID, then preview it without uploading:
+
+```bash
+"$w2g" album set --name "Album Name" --uids 123456
+"$w2g" sync --dry-run --wall-pages 1 --album "Album Name"
+```
+
+Run live sync in the foreground or under a service manager. Stop it with
+Ctrl+C or SIGTERM. For recurring jobs, use [the schedule CLI](#configure-schedules-and-windows-startup-from-the-cli).
+Give the service the same app home and runtime environment as your shell.
 
 ### Use Studio workflows from the CLI
 
@@ -305,21 +350,31 @@ weibo2gphotos schedule run --apply --json
 weibo2gphotos startup status --json
 ```
 
-Only the selected settings change. Use an empty `--sync-at` or `--trash-at`
-value to clear fixed times, and use `0` to turn off an hourly interval. Times
-use the host's local time zone. On a cloud host, set the process time zone if
+Only the selected settings change; surrounding TOML comments are kept.
+Enabling Sync or Search & Trash requires at least one fixed time or a nonzero
+hourly interval, even in a dry run. If a saved schedule has neither, add a time
+or turn it off with `schedule set --sync off` or `schedule set --trash off`.
+Use an empty `--sync-at` or `--trash-at` to clear fixed times, and use `0`
+to turn off an hourly interval. Times use the host's local time zone. On a cloud host, set the process time zone if
 it should not use the host default. The next-run values from `schedule show`
 are estimates for a fresh scheduler, not the state of an already-running one.
 
-Run `schedule run --apply` in the foreground under your service manager. It
-can perform configured sync uploads; it does not run automatic Search & Trash
-or album repairs without `--allow-maintenance`. Add `--with-watch` to run
-configured Live Feed Watch in the same process. Do not run the scheduler,
-standalone watcher, and Studio simultaneously against the same database.
+Run `schedule run --apply` in the foreground under your service manager.
+`--allow-maintenance` only enables the separate Search & Trash and album
+repair jobs. A [normal sync](#command-line) can retry moving older duplicates
+to Trash **across all albums** even when that flag is omitted. The startup report
+shows these separately (`allow_maintenance` and
+`sync_may_retry_duplicate_trash_across_albums` in JSON and TOON).
+Add `--with-watch` to run configured Live Feed Watch in the same process.
+Do not run the scheduler, standalone watcher, and Studio simultaneously
+against the same database.
 The scheduler and standalone watcher report each failed background job in the
 log and on the terminal (a `job_failed` record for JSON or TOON), without
 printing raw job errors. A failed job does not stop the service.
-Use Ctrl+C or SIGTERM for a graceful stop.
+With an initialized database, `status` shows the active foreground service and
+its PID; structured output uses `foreground_service`. The `stop` command
+controls Studio jobs only. For a graceful foreground stop, use Ctrl+C in its
+terminal, SIGTERM on Linux, or stop it through your service manager.
 
 On Windows, `startup enable` opens Studio minimized at login, and
 `startup disable` removes the registration. Use `--home` to select its state

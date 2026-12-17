@@ -1,4 +1,4 @@
-//! CLI handlers for `weibo2gphotos auth` (OS keyring status, stdin set, and clear).
+//! CLI handlers for `weibo2gphotos auth` (credential status, stdin set, and clear).
 
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
@@ -32,6 +32,7 @@ struct AuthServiceStatusJson<'a> {
 struct AuthStatusJson<'a> {
     ok: bool,
     backend: &'a str,
+    writable: bool,
     weibo: AuthServiceStatusJson<'a>,
     google_photos: AuthServiceStatusJson<'a>,
 }
@@ -57,19 +58,21 @@ struct AuthClearJson<'a> {
     message: &'a str,
 }
 
-/// Inspect local credential readiness in the OS keyring.
+/// Inspect local credential readiness without sending credentials to either service.
 pub(crate) fn cmd_auth_status(
     app_home: &Path,
     store: Arc<dyn CredentialStore>,
     format: Option<OutputFormat>,
     out: &mut dyn Write,
 ) -> Result<i32, AppError> {
+    let writable = store.source() == CredentialSource::Keyring;
     let probe = AuthProbe::with_credential_store(app_home.to_path_buf(), store);
     let auth = probe.check_cached();
     if let Some(format) = format {
         let payload = AuthStatusJson {
             ok: true,
             backend: &auth.keyring_backend,
+            writable,
             weibo: AuthServiceStatusJson {
                 ok: auth.weibo_ok,
                 status: auth.weibo_status,
@@ -89,7 +92,12 @@ pub(crate) fn cmd_auth_status(
     } else {
         let weibo_state = auth.weibo_status.label();
         let gp_state = auth.gp_auth_status.label();
-        writeln!(out, "Keyring backend : {}", auth.keyring_backend)?;
+        let access = if writable { "writable" } else { "not writable" };
+        writeln!(
+            out,
+            "Credential backend: {} ({access})",
+            auth.keyring_backend
+        )?;
         writeln!(
             out,
             "Weibo           : {weibo_state} [{}] — {}",
@@ -342,6 +350,8 @@ mod tests {
         assert!(!status_txt.contains("_2A25SecretSub"));
         let status_json: Value = serde_json::from_str(&status_txt).unwrap();
         assert_eq!(status_json["ok"], true);
+        assert_eq!(status_json["writable"], true);
+        assert_eq!(status_json["weibo"]["source"], "keyring");
         assert_eq!(status_json["weibo"]["keyring_configured"], true);
         assert_eq!(status_json["google_photos"]["keyring_configured"], true);
 

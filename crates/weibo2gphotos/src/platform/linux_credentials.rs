@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 
-use w2g_core::credentials::{CredentialError, CredentialKey, CredentialStore};
+use w2g_core::credentials::{CredentialError, CredentialKey, CredentialSource, CredentialStore};
 
 const MAX_SECRET_BYTES: u64 = 64 * 1024;
 const READ_ONLY: &str = "Linux credentials are read-only; update the files in W2G_CREDENTIALS_DIR or CREDENTIALS_DIRECTORY";
@@ -65,6 +65,10 @@ impl CredentialStore for LinuxCredentialFiles {
 
     fn backend_label(&self) -> &'static str {
         "Linux credential files"
+    }
+
+    fn source(&self) -> CredentialSource {
+        CredentialSource::CredentialFile
     }
 }
 

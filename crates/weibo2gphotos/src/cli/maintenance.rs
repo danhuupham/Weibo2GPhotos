@@ -17,6 +17,7 @@ use w2g_db::{
 };
 
 use crate::cli::OutputFormat;
+use crate::cli::foreground::{ForegroundService, probe_foreground_service};
 use crate::desktop::ipc::{app_lock_path_for_db, fetch_app_state, probe_running_app};
 use crate::error::AppError;
 use crate::platform::lock::{ProcessLock, parse_holder_pid};
@@ -187,6 +188,7 @@ struct StatusCliJson<'a> {
     #[serde(flatten)]
     report: &'a StatusReport,
     desktop_app: Option<&'a AppStateDto>,
+    foreground_service: Option<&'a ForegroundService>,
 }
 
 #[derive(Serialize)]
@@ -245,7 +247,13 @@ pub fn cmd_status(
     let mut report = collect_status_report(&db, &lock_path, &log_path)?;
 
     let app_lock_path = app_lock_path_for_db(db_path);
-    let desktop_app = probe_running_app(&app_lock_path).and_then(|ep| fetch_app_state(&ep).ok());
+    let desktop_endpoint = probe_running_app(&app_lock_path);
+    let foreground_service = if desktop_endpoint.is_none() {
+        probe_foreground_service(&app_lock_path)
+    } else {
+        None
+    };
+    let desktop_app = desktop_endpoint.and_then(|ep| fetch_app_state(&ep).ok());
     if let Some(ref app) = desktop_app
         && app
             .active_job
@@ -259,6 +267,7 @@ pub fn cmd_status(
         let payload = StatusCliJson {
             report: &report,
             desktop_app: desktop_app.as_ref(),
+            foreground_service: foreground_service.as_ref(),
         };
         format.write(out, &payload)?;
     } else {
@@ -286,6 +295,13 @@ pub fn cmd_status(
                 active_parts.join(", ")
             };
             writeln!(out, "Desktop App: running ({job_desc})")?;
+        } else if let Some(service) = foreground_service {
+            writeln!(
+                out,
+                "{}: running (pid={})",
+                service.mode.label(),
+                service.pid
+            )?;
         } else {
             writeln!(out, "Desktop App: not running")?;
         }

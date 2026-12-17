@@ -49,14 +49,28 @@ fn linux_cli_reads_private_mounted_credentials_without_printing_them() {
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["backend"], "Linux credential files");
-    assert_eq!(report["weibo"]["keyring_configured"], true);
+    assert_eq!(report["writable"], false);
+    assert_eq!(report["weibo"]["ok"], true);
+    assert_eq!(report["weibo"]["source"], "credential_file");
+    assert_eq!(report["weibo"]["keyring_configured"], false);
+    assert_eq!(report["google_photos"]["source"], "unset");
+    assert_eq!(report["google_photos"]["keyring_configured"], false);
     assert!(!String::from_utf8_lossy(&output.stdout).contains(sentinel));
     assert!(!String::from_utf8_lossy(&output.stderr).contains(sentinel));
+
+    let text_output = cli(home.path(), &["auth", "status"]);
+    assert!(text_output.status.success());
+    let text = String::from_utf8(text_output.stdout).unwrap();
+    assert!(text.contains("Linux credential files (not writable)"));
+    assert!(text.contains("[Credential file]"));
+    assert!(!text.contains(sentinel));
 
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     let output = cli(home.path(), &["auth", "status", "--json"]);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["weibo"]["ok"], false);
+    assert_eq!(report["weibo"]["source"], "unset");
+    assert_eq!(report["weibo"]["keyring_configured"], false);
     assert!(
         report["weibo"]["detail"]
             .as_str()
@@ -64,6 +78,18 @@ fn linux_cli_reads_private_mounted_credentials_without_printing_them() {
             .contains("only by its owner")
     );
     assert!(!String::from_utf8_lossy(&output.stdout).contains(sentinel));
+}
+
+#[test]
+fn linux_auth_help_identifies_mounted_files_as_read_only() {
+    let home = tempfile::tempdir().unwrap();
+    for action in ["set", "clear"] {
+        let help = cli(home.path(), &["auth", action, "--help"]);
+        assert!(help.status.success());
+        let text = String::from_utf8(help.stdout).unwrap();
+        assert!(text.contains("Unavailable on Linux"));
+        assert!(text.contains("read-only mounted credential file"));
+    }
 }
 
 #[test]
@@ -127,6 +153,245 @@ fn headless_reports_and_watch_preflight_are_read_only() {
 
     assert_eq!(fs::read(&db_path).unwrap(), before);
     assert!(!home.path().join("config.toml").exists());
+}
+
+#[test]
+fn schedule_requires_an_execution_time_only_when_enabled() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.toml");
+    let original = "# before\n[runtime]\ndownload_ceiling = 8  # workers\n";
+    fs::write(&config, original).unwrap();
+
+    for (flag, label) in [("--sync", "Sync"), ("--trash", "Search & Trash")] {
+        for preview in [false, true] {
+            let mut args = vec!["schedule", "set", flag, "on", "--json"];
+            if preview {
+                args.push("--dry-run");
+            }
+            let result = cli(home.path(), &args);
+            let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert!(!result.status.success());
+            assert!(report["error"].as_str().unwrap().contains(label));
+            assert!(
+                report["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("nonzero interval")
+            );
+            assert_eq!(fs::read_to_string(&config).unwrap(), original);
+        }
+    }
+
+    // A legacy file may contain either or both dormant enabled schedules.
+    fs::write(
+        &config,
+        format!("{original}\n[desktop]\nauto_sync_enabled = true\nauto_trash_enabled = true\n"),
+    )
+    .unwrap();
+    for flag in ["--sync", "--trash"] {
+        let result = cli(home.path(), &["schedule", "set", flag, "off", "--json"]);
+        assert!(result.status.success(), "{result:?}");
+    }
+    let result = cli(
+        home.path(),
+        &[
+            "schedule",
+            "set",
+            "--sync",
+            "on",
+            "--sync-at",
+            "08:00",
+            "--trash",
+            "on",
+            "--trash-every-hours",
+            "6",
+            "--json",
+        ],
+    );
+    assert!(result.status.success(), "{result:?}");
+    let saved = w2g_core::config::load_config_doc(&config).unwrap().desktop;
+    assert!(saved.auto_sync_enabled && saved.auto_trash_enabled);
+    assert_eq!(saved.auto_sync_times, ["08:00"]);
+    assert_eq!(saved.auto_trash_interval_hours, 6);
+
+    let saved_bytes = fs::read(&config).unwrap();
+    for args in [
+        &["schedule", "set", "--sync-at", "", "--json"][..],
+        &[
+            "schedule",
+            "set",
+            "--trash-every-hours",
+            "0",
+            "--dry-run",
+            "--json",
+        ][..],
+    ] {
+        let result = cli(home.path(), args);
+        assert!(!result.status.success(), "{result:?}");
+        assert_eq!(fs::read(&config).unwrap(), saved_bytes);
+    }
+}
+
+#[test]
+fn schedule_updates_only_the_requested_value_and_preserves_toml_formatting() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.toml");
+    let initial = concat!(
+        "\u{feff}# sample configuration\r\n",
+        "[runtime] # worker settings\r\n",
+        "download_ceiling   =   8 # workers\r\n",
+        "\r\n",
+        "# schedule settings\r\n",
+        "[desktop]\r\n",
+        "auto_sync_times  =  [\r\n",
+        "  '07:00', # morning run\r\n",
+        "]  # local time\r\n",
+        "auto_trash_times = [ '05:00', '05:00' ] # leave untouched\r\n",
+        "\r\n",
+        "# advanced settings\r\n",
+        "[discovery]\r\n",
+        "wall_page_delay    =  4.50 # leave formatting\r\n",
+        "# end of file\r\n"
+    );
+    fs::write(&config, initial).unwrap();
+    let no_op = cli(home.path(), &["schedule", "set", "--json"]);
+    assert!(no_op.status.success(), "{no_op:?}");
+    assert_eq!(fs::read(&config).unwrap(), initial.as_bytes());
+    let edit = cli(
+        home.path(),
+        &["schedule", "set", "--sync-at", "08:00", "--json"],
+    );
+    assert!(edit.status.success(), "{edit:?}");
+    let expected = initial.replace("'07:00'", "\"08:00\"");
+    assert_eq!(fs::read_to_string(&config).unwrap(), expected);
+
+    let padded = expected.replace("\"08:00\"", "' 08:00 '");
+    fs::write(&config, padded).unwrap();
+    let appended = cli(
+        home.path(),
+        &["schedule", "set", "--sync-at", "08:00,18:00", "--json"],
+    );
+    assert!(appended.status.success(), "{appended:?}");
+    let two_times = expected.replace(
+        "  \"08:00\", # morning run\r\n",
+        "  \"08:00\", # morning run\r\n  \"18:00\",\r\n",
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), two_times);
+
+    let reordered = cli(
+        home.path(),
+        &["schedule", "set", "--sync-at", "18:00,08:00", "--json"],
+    );
+    assert!(reordered.status.success(), "{reordered:?}");
+    let reordered_text = two_times.replace(
+        "  \"08:00\", # morning run\r\n  \"18:00\",\r\n",
+        "  \"18:00\",\r\n  \"08:00\", # morning run\r\n",
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), reordered_text);
+
+    let removed = cli(
+        home.path(),
+        &["schedule", "set", "--sync-at", "18:00", "--json"],
+    );
+    assert!(removed.status.success(), "{removed:?}");
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        reordered_text.replace("  \"08:00\", # morning run\r\n", ""),
+    );
+
+    let unknown = format!("{expected}unknown_key = 7\r\n");
+    fs::write(&config, &unknown).unwrap();
+    let edit = cli(
+        home.path(),
+        &["schedule", "set", "--sync-at", "09:00", "--json"],
+    );
+    assert!(!edit.status.success(), "{edit:?}");
+    assert_eq!(fs::read_to_string(&config).unwrap(), unknown);
+}
+
+#[test]
+fn schedule_preserves_inline_desktop_table_and_unrelated_settings() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.toml");
+    let initial = concat!(
+        "# inline desktop settings\n",
+        "desktop = { auto_sync_enabled = false, auto_sync_times  =  [ '08:00' ] } # desktop\n",
+        "\n[runtime]\ndownload_ceiling   =   8 # workers\n"
+    );
+    fs::write(&config, initial).unwrap();
+    let edit = cli(home.path(), &["schedule", "set", "--sync", "on", "--json"]);
+    assert!(edit.status.success(), "{edit:?}");
+    let expected = initial.replace("enabled = false", "enabled = true");
+    assert_eq!(fs::read_to_string(&config).unwrap(), expected);
+
+    let edit = cli(
+        home.path(),
+        &["schedule", "set", "--sync-every-hours", "6", "--json"],
+    );
+    assert!(edit.status.success(), "{edit:?}");
+    let updated = fs::read_to_string(&config).unwrap();
+    assert!(updated.contains("desktop = {"));
+    assert!(updated.contains("auto_sync_times  =  [ '08:00' ]"));
+    assert!(updated.ends_with("} # desktop\n\n[runtime]\ndownload_ceiling   =   8 # workers\n"));
+    assert_eq!(
+        w2g_core::config::load_config_doc(&config)
+            .unwrap()
+            .desktop
+            .auto_sync_interval_hours,
+        6
+    );
+}
+
+#[test]
+fn studio_schedule_save_uses_the_same_validation_and_toml_editor() {
+    use std::sync::Arc;
+    use weibo2gphotos::desktop::{runtime::DesktopRuntime, types::ScheduleUpdateReq};
+
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.toml");
+    let initial = concat!(
+        "# worker settings\n",
+        "[runtime]\n",
+        "download_ceiling    =    8 # untouched\n\n",
+        "[desktop]\n",
+        "auto_sync_enabled = false # edit only this value\n",
+        "auto_sync_times   = [ '08:00' ]\n",
+        "auto_trash_times  = [ '05:00', '05:00' ] # untouched\n",
+    );
+    fs::write(&config, initial).unwrap();
+    let runtime = DesktopRuntime::new(
+        home.path().to_path_buf(),
+        config.clone(),
+        home.path().join("state.sqlite3"),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    let mut req = ScheduleUpdateReq {
+        auto_sync_enabled: true,
+        auto_sync_times: vec![],
+        auto_sync_interval_hours: 0,
+        auto_trash_enabled: false,
+        auto_trash_times: vec!["05:00".to_owned()],
+        auto_trash_interval_hours: 0,
+        live_watch_enabled: false,
+        live_watch_interval_minutes: 10,
+        run_at_login: false,
+        close_to_tray: true,
+    };
+    let err = runtime.update_schedule_sync(&req).unwrap_err();
+    assert!(err.message.contains("nonzero interval"));
+    assert_eq!(fs::read(&config).unwrap(), initial.as_bytes());
+    req.auto_sync_times.push("08:00".to_owned());
+    assert!(
+        runtime
+            .update_schedule_sync(&req)
+            .unwrap()
+            .auto_sync_enabled
+    );
+    let expected = initial.replace("= false # edit", "= true # edit");
+    assert_eq!(fs::read_to_string(&config).unwrap(), expected);
+    runtime.update_schedule_sync(&req).unwrap();
+    assert_eq!(fs::read(&config).unwrap(), expected.as_bytes());
 }
 
 #[test]
@@ -225,6 +490,18 @@ fn startup_reports_unsupported_on_linux_and_requires_explicit_apply_for_schedule
 }
 
 #[test]
+fn schedule_help_distinguishes_sync_trash_retries_from_separate_maintenance() {
+    let home = tempfile::tempdir().unwrap();
+    let output = cli(home.path(), &["schedule", "run", "--help"]);
+    assert!(output.status.success(), "{output:?}");
+    let help = String::from_utf8_lossy(&output.stdout);
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("retry moving older duplicates to Trash across albums"));
+    assert!(help.contains("does not control sync's duplicate-to-Trash retries"));
+    assert!(!home.path().join("state.sqlite3").exists());
+}
+
+#[test]
 fn foreground_services_hide_app_lock_metadata_in_all_formats() {
     use weibo2gphotos::desktop::ipc::app_lock_path_for_db;
     use weibo2gphotos::platform::lock::ProcessLock;
@@ -299,4 +576,73 @@ fn schedule_only_normalizes_fixed_times_when_explicitly_edited() {
     let saved = w2g_core::config::load_config_doc(&config).unwrap();
     assert_eq!(saved.desktop.auto_sync_times, ["08:00"]);
     assert_eq!(saved.desktop.auto_trash_times, ["05:00", "05:00"]);
+}
+
+#[test]
+fn foreground_status_and_stop_only_report_a_held_service_lock() {
+    use weibo2gphotos::desktop::ipc::app_lock_path_for_db;
+    use weibo2gphotos::platform::lock::ProcessLock;
+
+    let home = tempfile::tempdir().unwrap();
+    let db_path = home.path().join("state.sqlite3");
+    drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
+    let lock_path = app_lock_path_for_db(&db_path);
+    for (mode, label) in [
+        ("scheduler", "Foreground scheduler"),
+        ("watch", "Foreground Live Feed Watch"),
+    ] {
+        let mut holder = ProcessLock::new(&lock_path);
+        holder
+            .acquire_with_metadata(&format!("mode={mode}"))
+            .unwrap();
+
+        let status = cli(home.path(), &["status", "--json"]);
+        assert!(status.status.success(), "{status:?}");
+        let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert!(report["desktop_app"].is_null());
+        assert_eq!(report["running"], false); // A resident service is not an active sync.
+        assert_eq!(
+            report["foreground_service"],
+            serde_json::json!({
+                "mode": mode, "pid": std::process::id()
+            })
+        );
+        let text = cli(home.path(), &["status"]);
+        assert!(
+            String::from_utf8_lossy(&text.stdout)
+                .contains(&format!("{label}: running (pid={})", std::process::id()))
+        );
+        let toon = cli(home.path(), &["status", "--toon"]);
+        let toon = String::from_utf8_lossy(&toon.stdout);
+        assert!(toon.contains("foreground_service:"));
+        assert!(toon.contains(&format!("mode: {mode}")));
+        assert!(!toon.contains("mode="));
+
+        let stop = cli(home.path(), &["stop", "--force", "--json"]);
+        assert_eq!(stop.status.code(), Some(1));
+        let error: serde_json::Value = serde_json::from_slice(&stop.stdout).unwrap();
+        assert_eq!(error["ok"], false);
+        let guidance = error["error"].as_str().unwrap();
+        for expected in [label, "Ctrl+C", "SIGTERM", "service manager"] {
+            assert!(guidance.contains(expected), "{guidance}");
+        }
+        assert!(holder.held());
+
+        drop(holder);
+        // A crash can leave syntactically valid metadata in an unlocked file.
+        fs::write(
+            &lock_path,
+            format!("pid={} mode={mode}\n", std::process::id()),
+        )
+        .unwrap();
+        let status = cli(home.path(), &["status", "--json"]);
+        let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert!(report["foreground_service"].is_null());
+        let stop = cli(home.path(), &["stop", "--json"]);
+        assert_eq!(stop.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&stop.stdout).contains("No active Weibo2GPhotos Desktop App")
+        );
+        assert!(!String::from_utf8_lossy(&stop.stdout).contains("SIGTERM"));
+    }
 }

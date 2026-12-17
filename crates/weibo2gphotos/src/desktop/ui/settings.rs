@@ -182,7 +182,9 @@ struct CredentialEditorBox<'a> {
 fn source_badge_tone(source: CredentialSource) -> Tone {
     match source {
         CredentialSource::Keyring => Tone::Info,
-        CredentialSource::Explicit | CredentialSource::Unset => Tone::Neutral,
+        CredentialSource::CredentialFile | CredentialSource::Explicit | CredentialSource::Unset => {
+            Tone::Neutral
+        }
     }
 }
 

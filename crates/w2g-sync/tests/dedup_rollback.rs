@@ -11,6 +11,7 @@ mod tests {
     use std::time::Duration;
 
     use tempfile::TempDir;
+    use w2g_core::shutdown::GracefulShutdown;
     use w2g_db::DISPLACED_TRASH_PENDING_PREFIX;
     use w2g_db::records::PostRecord;
     use w2g_media::phash::compute_phash_from_bytes;
@@ -19,11 +20,11 @@ mod tests {
     use w2g_sync::dedup::retire::{TrashTarget, trash_displaced_targets};
     use w2g_sync::models::{DisplacedPhoto, SyncStats};
     use w2g_sync::post_batch::PostBatchWorker;
-    use w2g_sync::sync_run::sync_missing_metadata;
+    use w2g_sync::sync_run::{SyncDeps, run_sync_with_deps, sync_missing_metadata};
 
     use crate::support::{
-        MockMobileBackend, make_committer, make_matched_result, make_patterned_jpeg,
-        make_uploaded_record, temp_settings_and_db,
+        MockFaceAnalyzer, MockMedia, MockMobileBackend, MockWeibo, make_committer,
+        make_matched_result, make_patterned_jpeg, make_uploaded_record, temp_settings_and_db,
     };
 
     #[test]
@@ -624,6 +625,67 @@ mod tests {
             settled_detail.last_error.as_deref(),
             Some("Replaced by higher-quality duplicate in Alb")
         );
+        assert_eq!(
+            db.photos.pending_displaced_trash_targets().unwrap(),
+            Vec::<(String, String, String)>::new()
+        );
+    }
+
+    #[test]
+    fn normal_scoped_sync_retries_only_displaced_trash_across_albums() {
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![("Selected album".to_owned(), vec!["100".to_owned()])],
+        );
+        settings.scoped = true;
+        for (pid, post, media, key) in [
+            ("displaced", "old_post", "mk_old", "dk_old"),
+            ("unchanged", "other_post", "mk_other", "dk_other"),
+        ] {
+            db.photos
+                .record_batch_sync(
+                    "200",
+                    1,
+                    &[post.to_owned()],
+                    &[make_uploaded_record(pid, post, media, key, None, None)],
+                    Some("Other album"),
+                    &[PostRecord::new(post)],
+                )
+                .unwrap();
+        }
+        let pending =
+            format!("{DISPLACED_TRASH_PENDING_PREFIX}Replaced by higher-quality duplicate");
+        assert_eq!(
+            db.photos
+                .mark_replaced_batch(&[("200", "displaced")], &pending)
+                .unwrap(),
+            1
+        );
+
+        // Exercise the same normal sync entry point that scheduled Sync uses,
+        // without dispatching Search & Trash or repair jobs.
+        let backend = Arc::new(MockMobileBackend::default());
+        let stats = run_sync_with_deps(
+            &settings,
+            SyncDeps {
+                db: Arc::clone(&db),
+                weibo: Arc::new(MockWeibo::default()),
+                gp_client: MockMobileBackend::client(Arc::clone(&backend)),
+                media: Arc::new(MockMedia::default()),
+                face_filter: Arc::new(MockFaceAnalyzer::default()),
+                shutdown: Arc::new(GracefulShutdown::new()),
+                report_interval_secs: None,
+                batch_progress: None,
+                activity: None,
+            },
+            None,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(stats.uploaded, 0);
+        assert_eq!(backend.trashed_keys.lock().unwrap().as_slice(), &["dk_old"]);
         assert_eq!(
             db.photos.pending_displaced_trash_targets().unwrap(),
             Vec::<(String, String, String)>::new()

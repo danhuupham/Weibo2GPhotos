@@ -89,7 +89,7 @@ pub enum Commands {
     App(AppArgs),
     /// Discover Weibo posts, screen faces, and upload originals to Google Photos.
     Sync(SyncArgs),
-    /// Request the running Desktop Studio to stop its active sync job (or immediately with --force).
+    /// Request Desktop Studio to stop its active job. Stop foreground services via their terminal or service manager.
     Stop(StopArgs),
     /// Ask the running Desktop Studio to shut down gracefully.
     Quit(OutputArgs),
@@ -764,11 +764,25 @@ pub struct AuthCmdArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum AuthSubcommand {
-    /// Show local credential readiness and source (OS keyring).
+    /// Show local credential readiness, source, and whether the backend is writable.
     Status(OutputArgs),
-    /// Read a credential from stdin, normalize essential fields/cookies, and save to the OS keyring.
+    #[cfg_attr(
+        target_os = "linux",
+        doc = "Unavailable on Linux: update the read-only mounted credential file at its source."
+    )]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        doc = "Read a credential from stdin, normalize essential fields/cookies, and save to the OS keyring."
+    )]
     Set(AuthSetArgs),
-    /// Remove stored credentials from the OS keyring.
+    #[cfg_attr(
+        target_os = "linux",
+        doc = "Unavailable on Linux: remove the read-only mounted credential file at its source."
+    )]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        doc = "Remove stored credentials from the OS keyring."
+    )]
     Clear(AuthClearArgs),
 }
 

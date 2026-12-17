@@ -3,7 +3,7 @@
 ## Report a vulnerability privately
 
 Use [GitHub private vulnerability reporting](https://github.com/danhuupham/Weibo2GPhotos/security/advisories/new).
-Include the commit, Windows version, affected command or Studio screen, impact,
+Include the commit, operating system version, affected CLI command or Studio screen, impact,
 and the smallest steps that reproduce the problem with synthetic data.
 Keep vulnerability details out of public issues and pull requests.
 
@@ -14,9 +14,10 @@ media links and file paths with examples. Check screenshots for identifying deta
 ## Protect your account and library
 
 - Treat `GP_AUTH_DATA` and `WEIBO_COOKIE` like passwords. Store them in the OS
-  keyring (via Desktop Studio **Settings → Connections** or `weibo2gphotos auth set`)
-  on a trusted machine rather than plaintext files. If exposed, revoke the affected
-  sessions at the provider and replace the credentials.
+  keyring on Windows (Desktop Studio **Settings → Connections** or
+  `weibo2gphotos auth set`). On Linux, mount them as [owner-only credential
+  files](README.md#set-up-linux-sync) outside the checkout. If they are exposed,
+  revoke the affected sessions at the provider and replace the credentials.
 - Review changes from forks before approving CI or running local tools.
   Check workflows, build scripts, dependencies and agent or Git hooks.
   Test untrusted changes in an isolated environment without access to

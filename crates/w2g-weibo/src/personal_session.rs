@@ -19,11 +19,15 @@ use crate::session::{
 pub(crate) const EXPIRED_HINT: &str =
     "WEIBO_COOKIE may have expired. Sign in to Weibo in your browser and copy a fresh cookie.";
 
-/// Read an imported header or a keyring entry with server-provided scope and expiration.
+/// Read an imported header or stored cookies with server-provided scope and expiration.
 /// An expired personal login must never silently turn into Visitor access.
 pub fn personal_cookies(resolved: &ResolvedCredential) -> Result<Vec<StorageCookie>, WeiboError> {
     let raw = resolved.value.as_deref().unwrap_or_default();
-    if resolved.source == CredentialSource::Keyring && raw.starts_with('[') {
+    if matches!(
+        resolved.source,
+        CredentialSource::Keyring | CredentialSource::CredentialFile
+    ) && raw.starts_with('[')
+    {
         let invalid =
             || WeiboError::login_required("Invalid stored WEIBO_COOKIE. Save a fresh cookie.");
         let Ok(mut cookies) = serde_json::from_str::<Vec<StorageCookie>>(raw) else {
@@ -117,6 +121,10 @@ impl KeyringSession {
             return;
         }
         let (saved, login) = &mut *w2g_core::lock_mutex(&self.saved);
+        if saved.source != CredentialSource::Keyring {
+            // Mounted credentials still use the stored-cookie expiry checks, but cannot be saved.
+            return;
+        }
         let updates = persistent_updates(jar, url, headers);
         if updates.is_empty() {
             return;
@@ -358,20 +366,53 @@ mod tests {
     }
 
     #[test]
-    fn expired_saved_login_is_fatal_and_redacted() {
+    fn stored_file_session_preserves_readiness_without_writing_back() {
+        let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+        store.set(KEY, ORIGINAL).unwrap();
         let saved = ResolvedCredential {
-            source: CredentialSource::Keyring,
-            value: Some(
-                r#"[{"name":"SUB","value":"old_secret","domain":"weibo.com","expires":1}]"#
-                    .to_owned(),
-            ),
+            source: CredentialSource::CredentialFile,
+            value: Some(ORIGINAL.to_owned()),
         };
-        let err = personal_cookies(&saved).unwrap_err();
-        assert!(err.is_login_required());
-        assert!(matches!(
-            err,
-            WeiboError::LoginRequired { expired: true, .. }
-        ));
-        assert!(!err.to_string().contains("old_secret"));
+        let client = WeiboClient::builder()
+            .credential_store(Arc::clone(&store))
+            .resolved_weibo_cookie(saved.clone())
+            .build()
+            .unwrap();
+        assert_eq!(client.saved_weibo_credential().as_ref(), Some(&saved));
+
+        let session = KeyringSession::new(
+            Arc::clone(&store),
+            saved.clone(),
+            &personal_cookies(&saved).unwrap(),
+        );
+        respond(
+            &session,
+            client.cookie_jar(),
+            "https://weibo.com/",
+            1,
+            &["SUB=rotated; Path=/; Max-Age=3600"],
+        );
+        assert_eq!(session.saved_credential(), saved);
+        assert_eq!(store.get(KEY).unwrap().as_deref(), Some(ORIGINAL));
+    }
+
+    #[test]
+    fn expired_saved_login_is_fatal_and_redacted() {
+        for source in [CredentialSource::Keyring, CredentialSource::CredentialFile] {
+            let saved = ResolvedCredential {
+                source,
+                value: Some(
+                    r#"[{"name":"SUB","value":"old_secret","domain":"weibo.com","expires":1}]"#
+                        .to_owned(),
+                ),
+            };
+            let err = personal_cookies(&saved).unwrap_err();
+            assert!(err.is_login_required());
+            assert!(matches!(
+                err,
+                WeiboError::LoginRequired { expired: true, .. }
+            ));
+            assert!(!err.to_string().contains("old_secret"));
+        }
     }
 }

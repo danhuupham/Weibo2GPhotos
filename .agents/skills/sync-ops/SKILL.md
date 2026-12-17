@@ -11,11 +11,21 @@ description: >-
 
 Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use `--json` when a script or tool parses JSON (for example, `ConvertFrom-Json`). Choose one flag per command.
 
-Run commands with `.\target\release\weibo2gphotos.exe` (or `cargo run --release -p weibo2gphotos --`). Run start/stop immediately without state pre-checks (`status`/`check-db`) unless the user asked to inspect state first.
+On Windows, run commands with `.\target\release\weibo2gphotos.exe` (or
+`cargo run --release -p weibo2gphotos --`). Use the requested state directory.
+
+On Linux, use the binary and persistent app home from the
+[headless setup](../../../README.md#headless-linux-x86_64). For an authorized
+sync, run `weibo2gphotos sync` in the foreground without `--background`.
+For recurring work, see the [schedule CLI](../../../README.md#configure-schedules-and-windows-startup-from-the-cli).
+Use `status --toon` or logs to inspect a run. A foreground scheduler or watcher
+appears as `foreground_service` once its database is initialized.
+Stop a foreground process with Ctrl+C, SIGTERM or the service manager;
+`stop` and `quit` are for Studio jobs, not headless services.
 
 ## Start a background sync
 
-`sync --background` sends the authenticated `sync_start` NDJSON command over loopback TCP IPC (`127.0.0.1`) to the running Desktop Studio (reading port and token from `.weibo2gphotos.app.lock`).
+On Windows, `sync --background` sends the authenticated `sync_start` NDJSON command over loopback TCP IPC (`127.0.0.1`) to the running Desktop Studio (reading port and token from `.weibo2gphotos.app.lock`).
 
 > [!WARNING]
 > Studio instances share a [lock per database directory](../../../docs/design/operations.md#cli-ipc-control).
@@ -57,7 +67,7 @@ For a foreground sync, omit `--background` and keep the requested scope.
 
 ## Stop an active sync
 
-Allow more time than the [CLI stop timeout](../../../crates/weibo2gphotos/src/cli/dispatch.rs) so a graceful stop can finish the in-flight batch and its metadata.
+For a Windows Studio job, allow more time than the [CLI stop timeout](../../../crates/weibo2gphotos/src/cli/dispatch.rs) so a graceful stop can finish the in-flight batch and its metadata.
 
 ```powershell
 if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe stop --toon } else { cargo run --release -p weibo2gphotos -- stop --toon }

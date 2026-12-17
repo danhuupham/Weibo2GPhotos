@@ -22,7 +22,7 @@ use w2g_sync::maint::cover_picker::COVER_CELL_LIMIT;
 use w2g_weibo::client::WeiboClient;
 
 use super::dispatch::CliIo;
-use super::foreground::{lock_foreground_app, write_job_failures};
+use super::foreground::{ForegroundMode, lock_foreground_app, write_job_failures};
 use super::{OutputArgs, OutputFormat};
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::LiveWatchStatusDto;
@@ -225,7 +225,7 @@ fn watch_run(
     args: &WatchRunArgs,
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
-    let _lock = lock_foreground_app(ctx.db_path)?;
+    let _lock = lock_foreground_app(ctx.db_path, ForegroundMode::Watch)?;
     let store = default_credential_store();
     let auth = crate::desktop::auth_probe::AuthProbe::with_credential_store(
         ctx.app_home.to_path_buf(),

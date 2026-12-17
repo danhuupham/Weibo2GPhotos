@@ -13,7 +13,7 @@ use w2g_core::config::{
     LoadSettingsArgs, Settings, load_config_doc, load_settings_with_albums_and_store,
     resolve_lock_path_with_root,
 };
-use w2g_core::config_profiles::{AlbumEntry, ConfigDocument, validate_config_doc};
+use w2g_core::config_profiles::{AlbumEntry, ConfigDocument, ConfigError, validate_config_doc};
 use w2g_core::credentials::CredentialStore;
 use w2g_db::{DbError, ReadOnlyDb, SyncDatabase};
 
@@ -22,7 +22,7 @@ use crate::app_ops::{
     warn_config_sync_failed,
 };
 use crate::platform::desktop_config::{
-    DesktopSettings, save_desktop_settings, validate_hhmm, validate_interval_hours,
+    DesktopSettings, edit_desktop_settings, validate_hhmm, validate_interval_hours,
     validate_watch_interval_minutes,
 };
 use crate::platform::lock::{ProcessLock, acquire_config_lock, acquire_run_lock_for_db};
@@ -325,8 +325,13 @@ impl ConfigService {
     ) -> Result<(), BackendError> {
         let _cfg_guard = w2g_core::lock_mutex(&self.write_lock);
         let _os_guard = self.config_os_lock()?;
-        save_desktop_settings(&self.config_path, desktop)
-            .map_err(|e| BackendError::bad_request(e.to_string()))?;
+        edit_desktop_settings(&self.config_path, false, |old| {
+            let mut next = desktop.clone();
+            preserve_unedited_times(&old.auto_sync_times, &mut next.auto_sync_times);
+            preserve_unedited_times(&old.auto_trash_times, &mut next.auto_trash_times);
+            Ok(next)
+        })
+        .map_err(|e| BackendError::bad_request(e.to_string()))?;
         self.close_to_tray
             .store(desktop.close_to_tray, Ordering::Relaxed);
         self.invalidate_cache();
@@ -382,6 +387,31 @@ pub(crate) fn normalize_schedule_times(raw_times: &[String]) -> Result<Vec<Strin
     Ok(valid_times)
 }
 
+fn preserve_unedited_times(old: &[String], next: &mut Vec<String>) {
+    if normalize_schedule_times(old)
+        .as_ref()
+        .is_ok_and(|times| times == next)
+    {
+        next.clear();
+        next.extend_from_slice(old);
+    }
+}
+
+/// For schedule edits, require an execution time only when the job is enabled.
+pub(crate) fn validate_schedule_trigger(
+    label: &str,
+    enabled: bool,
+    times: &[String],
+    interval_hours: u32,
+) -> Result<(), ConfigError> {
+    if enabled && times.is_empty() && interval_hours == 0 {
+        return Err(ConfigError::Validation(format!(
+            "{label} needs at least one fixed time or a nonzero interval when enabled. Add a time or turn it off."
+        )));
+    }
+    Ok(())
+}
+
 /// Validate and normalize schedule times and intervals into [`DesktopSettings`] and [`ScheduleUpdateReq`].
 pub(crate) fn validate_schedule_req(
     req: &ScheduleUpdateReq,
@@ -392,6 +422,20 @@ pub(crate) fn validate_schedule_req(
         validate_interval_hours(req.auto_sync_interval_hours).map_err(|e| e.to_string())?;
     let auto_trash_interval_hours =
         validate_interval_hours(req.auto_trash_interval_hours).map_err(|e| e.to_string())?;
+    validate_schedule_trigger(
+        "Sync",
+        req.auto_sync_enabled,
+        &auto_sync_times,
+        auto_sync_interval_hours,
+    )
+    .map_err(|e| e.to_string())?;
+    validate_schedule_trigger(
+        "Search & Trash",
+        req.auto_trash_enabled,
+        &auto_trash_times,
+        auto_trash_interval_hours,
+    )
+    .map_err(|e| e.to_string())?;
     let live_watch_interval_minutes =
         validate_watch_interval_minutes(req.live_watch_interval_minutes)
             .map_err(|e| e.to_string())?;

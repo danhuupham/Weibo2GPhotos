@@ -21,7 +21,7 @@ Use this page to trace a running sync, interpret its logs or understand how Stud
 
 ### Session modes
 
-`WeiboClient` selects the session from `WEIBO_COOKIE` in the OS keyring (Windows Credential Manager via [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), installed once by the host binary so offline tests never touch live credentials). Saving via Studio or `weibo2gphotos auth set` retains only the essential Weibo auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) as raw UTF-8 secret blobs within the 2,560-byte OS keyring limit.
+`WeiboClient` selects the session from `WEIBO_COOKIE` in the host credential backend (Windows Credential Manager via [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), or a mounted file on Linux). The host binary installs the backend, so offline tests never touch live credentials. On Windows, saving via Studio or `weibo2gphotos auth set` retains only the essential Weibo auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) as raw UTF-8 secret blobs within the 2,560-byte OS keyring limit.
 [`WeiboCookieJar`](../../crates/w2g-weibo/src/session.rs) marks imported and server-issued
 cookies as `Secure`. Use HTTPS for remote endpoints. The cookie store also accepts
 loopback HTTP for offline tests.
@@ -62,6 +62,12 @@ update the status. Transient failures leave it unchanged. The
 on these changes without starting a network request or restarting the watcher.
 Structured `auth status` output (`--json` or `--toon`) includes a `status` field for each service, using the
 [connection status names](../../crates/weibo2gphotos/src/desktop/types.rs) in `snake_case`.
+The top-level `writable` flag identifies a backend that supports credential
+writes. On Linux, [mounted credentials](../../README.md#headless-linux-x86_64)
+are reported as `source: "credential_file"`, and `writable` is `false`. The
+`keyring_configured` field identifies entries in an actual keyring
+only. Update or remove Linux credential files at their source; `auth set` and
+`auth clear` cannot change them.
 
 For keyring sessions, [personal cookie handling](../../crates/w2g-weibo/src/personal_session.rs)
 saves persistent, root-path updates to essential cookies from successful
@@ -301,8 +307,8 @@ disabled. A lookup failure leaves the hash available for another attempt.
 - `weibo2gphotos sync --background` sends authenticated `sync_start` over loopback IPC, spawning internal `current_exe() app --gui-host --minimized` with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` and waiting for `.weibo2gphotos.app.lock` if no Desktop Studio is active. Never pass `--gui-host` directly from a terminal, as doing so keeps the console attached.
 - The [CLI](../../crates/weibo2gphotos/src/cli/dispatch.rs) validates the requested settings locally and passes `--home`, `--config` and `--db` when launching Studio. The [`sync_start` request](../../crates/weibo2gphotos/src/desktop/types.rs) carries only `album`, `uids`, `wall_pages` and `dry_run`.
 - `weibo2gphotos stop [--force]` skips config validation and file logging, reads `.weibo2gphotos.app.lock`, and sends authenticated `sync_stop` (`{ "force": true|false }`, plus optional `"job_id"` for Studio maintenance stops) to trigger `GracefulShutdown`.
-- `stop` polls until the job finishes, the app lock clears, or `STOP_WAIT_TIMEOUT` expires.
-- `weibo2gphotos status` with `--json` or `--toon` queries authenticated `state` when `.weibo2gphotos.app.lock` is active and reports `desktop_app` alongside `state.sqlite3` lock state, counters, recent runs, and trailing log lines. The database opens before the app probe, so with a missing or stale-schema database the command returns only the error envelope.
+- `stop` polls until the job finishes, the app lock clears, or `STOP_WAIT_TIMEOUT` expires. For a foreground scheduler or watcher, it exits with guidance to use Ctrl+C, SIGTERM on Linux, or a service manager; it sends no signal.
+- `weibo2gphotos status` with `--json` or `--toon` queries authenticated `state` when Studio holds `.weibo2gphotos.app.lock` and reports `desktop_app` alongside `state.sqlite3` lock state, counters, recent runs, and trailing log lines. A foreground scheduler or watcher holds the same app lock without opening an IPC server; while held, `foreground_service` shows the mode and PID. The database opens before the app probe, so with a missing or stale-schema database the command returns only the error envelope.
 
 **Consequences.**
 
@@ -324,7 +330,7 @@ disabled. A lookup failure leaves the hash available for another attempt.
 
 ### Schedule settings
 
-Scheduled runs and live watch start disabled: `[desktop].auto_sync_enabled`, `[desktop].auto_trash_enabled`, and `[desktop].live_watch_enabled` all default to `false`, so setting times or intervals alone never fires a run. For defaults and bounds, see
+Scheduled runs and live watch start disabled: `[desktop].auto_sync_enabled`, `[desktop].auto_trash_enabled`, and `[desktop].live_watch_enabled` all default to `false`, so setting times or intervals alone never fires a run. Studio and the CLI require a fixed time or a nonzero interval when enabling a scheduled job. Editing schedule settings preserves comments and leaves unrelated TOML settings unchanged. For defaults and bounds, see
 [`config.example.toml`](../../config.example.toml) and [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs).
 
 | Trigger | Accepted format | Disabled by |

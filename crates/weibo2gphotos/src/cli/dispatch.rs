@@ -56,14 +56,15 @@ use crate::cli::{
     SearchTrashArgs, SetCoversArgs, SetSortOrderArgs, SinoVietnameseArgs, SyncArgs,
     WeiboFollowArgs,
 };
-use crate::cli::{headless, schedule};
+use crate::cli::{foreground, headless, schedule};
 #[cfg(windows)]
 use crate::desktop::ipc::{
-    AppEndpoint, IpcError, allow_foreground_window, probe_or_wait_starting_app, send_app_show,
+    AppEndpoint, allow_foreground_window, probe_or_wait_starting_app, send_app_show,
     send_app_sync_start,
 };
 use crate::desktop::ipc::{
-    app_lock_path_for_db, fetch_app_state, probe_running_app, send_app_quit, send_app_stop,
+    IpcError, app_lock_path_for_db, fetch_app_state, probe_running_app, send_app_quit,
+    send_app_stop,
 };
 use crate::error::AppError;
 use crate::platform::SINGLETON_LOG_THREADS;
@@ -362,6 +363,17 @@ fn handle_stop(db_path: &Path, force: bool, io: &mut CliIo<'_>) -> i32 {
     let app_lock_path = app_lock_path_for_db(db_path);
     let resp = match send_app_stop(&app_lock_path, force) {
         Ok(resp) => resp,
+        Err(IpcError::NoActiveApp) => {
+            let message = foreground::probe_foreground_service(&app_lock_path).map_or_else(
+                || IpcError::NoActiveApp.to_string(),
+                |service| format!(
+                    "{} is running (PID {}). Use Ctrl+C in its terminal, SIGTERM on Linux, or your service manager to stop it.",
+                    service.mode.label(),
+                    service.pid
+                ),
+            );
+            return emit_ipc_failure(io, &message);
+        }
         Err(err) => return emit_ipc_failure(io, &err.to_string()),
     };
     if io.format.is_none() {
