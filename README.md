@@ -225,6 +225,12 @@ Use `--post-limit` to cap the number of posts scanned.
 
 The Linux build runs the CLI without a display server. On Debian or Ubuntu install
 `build-essential`, `pkg-config` and `libssl-dev`, plus the stable Rust toolchain.
+For a prebuilt CLI, open a successful [CI run](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml)
+and download `weibo2gphotos-linux-x86_64` from **Artifacts**. It contains a
+tar archive built on Ubuntu 24.04, with a SHA-256 checksum. Run
+`sha256sum -c weibo2gphotos-linux-x86_64.tar.gz.sha256` before extracting it.
+The archive does not bundle ONNX Runtime or the YuNet model.
+
 The CLI builds without an ONNX Runtime download. To use YuNet face screening,
 install Microsoft's ONNX Runtime 1.31 CPU shared library and set
 `ORT_DYLIB_PATH` to its absolute path. One way to obtain it on x86_64 is:

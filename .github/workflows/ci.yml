@@ -108,8 +108,9 @@ jobs:
         run: cargo build --locked --release -p weibo2gphotos
 
   linux-cli:
-    name: Headless CLI tests (Linux x86_64)
-    runs-on: ubuntu-latest
+    name: Headless CLI (Linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
       - *checkout
       - *rust
@@ -136,6 +137,20 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace
+          cargo check-docs
+      - name: Build, package, and smoke-test release CLI
+        run: |
+          cargo build --locked --release -p weibo2gphotos --bin weibo2gphotos
+          bash .github/scripts/package-linux-cli.sh target/release/weibo2gphotos dist
+      - name: Upload Linux CLI archive and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weibo2gphotos-linux-x86_64
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/weibo2gphotos-linux-x86_64.tar.gz
+            dist/weibo2gphotos-linux-x86_64.tar.gz.sha256
 
   secret-scan:
     name: Betterleaks (git history)

@@ -49,6 +49,8 @@ cargo binstall -y cargo-machete cargo-deny
 [CI](.github/workflows/ci.yml) runs the full [Windows quality gate](docs/design/architecture.md#quality-gate)
 on pull requests and manual runs, and tests the headless CLI on Linux. After a [squash merge](#review-and-merge),
 CI on `main` builds the release binaries and scans Git history for secrets.
+The Linux job also builds the release CLI, checks that its archive runs after
+extraction, and uploads the archive and checksum to the workflow run.
 
 <details>
 <summary>Optional development tools</summary>
