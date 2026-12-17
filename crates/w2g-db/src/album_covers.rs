@@ -14,8 +14,7 @@ use crate::error::DbError;
 use crate::queries::PhotoDetail;
 use crate::records::{AlbumCoverRecord, AlbumShardRecord, CoverSlotKey};
 use crate::rows::{
-    COVER_COLUMNS, cover_from_row, get_album_by_num, get_photo, insert_cover,
-    query_one,
+    COVER_COLUMNS, cover_from_row, get_album_by_num, get_photo, insert_cover, query_one,
 };
 use crate::values::{now_utc_sql, truncate_error};
 
@@ -315,8 +314,8 @@ pub(crate) fn cover_slot_from_detail_tx(
         item.taken_at.as_deref(),
         &detail.discovered_at,
     );
-    let start_year = shard_for_year(&shards, year)
-        .map_or(PRIMARY_START_YEAR, |shard| shard.start_year);
+    let start_year =
+        shard_for_year(&shards, year).map_or(PRIMARY_START_YEAR, |shard| shard.start_year);
     Ok(Some(CoverSlotKey {
         album_num,
         start_year,
