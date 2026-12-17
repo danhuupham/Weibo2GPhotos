@@ -223,3 +223,80 @@ fn startup_reports_unsupported_on_linux_and_requires_explicit_apply_for_schedule
     );
     assert!(!home.path().join("config.toml").exists());
 }
+
+#[test]
+fn foreground_services_hide_app_lock_metadata_in_all_formats() {
+    use weibo2gphotos::desktop::ipc::app_lock_path_for_db;
+    use weibo2gphotos::platform::lock::ProcessLock;
+
+    let home = tempfile::tempdir().unwrap();
+    let db = home.path().join("state.sqlite3");
+    let mut holder = ProcessLock::new(app_lock_path_for_db(&db));
+    holder
+        .acquire_with_metadata("port=12345 token=synthetic_test_data")
+        .unwrap();
+
+    for service in ["schedule", "watch"] {
+        for format in [None, Some("--json"), Some("--toon")] {
+            let mut args = vec![service, "run", "--apply"];
+            args.extend(format);
+            let output = cli(home.path(), &args);
+            assert!(!output.status.success(), "{output:?}");
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let diagnostic = if format.is_some() { &stdout } else { &stderr };
+            assert!(diagnostic.contains("already running"), "{diagnostic}");
+            for text in [stdout, stderr] {
+                assert!(!text.contains("synthetic_test_data"));
+                assert!(!text.contains("port=12345"));
+            }
+        }
+    }
+}
+
+#[test]
+fn watch_actions_reject_invalid_config_before_credentials() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(
+        home.path().join("config.toml"),
+        "[desktop]\nlive_watch_interval_minutes = 1\n",
+    )
+    .unwrap();
+    for args in [
+        &["watch", "check", "--json"][..],
+        &["watch", "run", "--apply", "--json"][..],
+    ] {
+        let output = cli(home.path(), args);
+        assert!(!output.status.success());
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            value["error"]
+                .as_str()
+                .unwrap()
+                .contains("live_watch_interval_minutes")
+        );
+    }
+}
+
+#[test]
+fn schedule_only_normalizes_fixed_times_when_explicitly_edited() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.toml");
+    let initial = "# preserve original bytes on no-op\n[desktop]\nauto_trash_times = [\"05:00\", \"05:00\"]\n";
+    fs::write(&config, initial).unwrap();
+
+    let untouched = cli(home.path(), &["schedule", "set", "--json"]);
+    assert!(untouched.status.success(), "{untouched:?}");
+    let report: serde_json::Value = serde_json::from_slice(&untouched.stdout).unwrap();
+    assert_eq!(report["changed"], false);
+    assert_eq!(fs::read(&config).unwrap(), initial.as_bytes());
+
+    let edit = cli(
+        home.path(),
+        &["schedule", "set", "--sync-at", "08:00,08:00", "--json"],
+    );
+    assert!(edit.status.success(), "{edit:?}");
+    let saved = w2g_core::config::load_config_doc(&config).unwrap();
+    assert_eq!(saved.desktop.auto_sync_times, ["08:00"]);
+    assert_eq!(saved.desktop.auto_trash_times, ["05:00", "05:00"]);
+}

@@ -35,6 +35,9 @@ thiserror.workspace = true
 toon-format.workspace = true
 unicode-width.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 eframe.workspace = true
 webbrowser.workspace = true

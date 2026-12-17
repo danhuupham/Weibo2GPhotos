@@ -36,8 +36,8 @@ use w2g_weibo::session::normalize_weibo_cookie;
 use crate::desktop::auth_probe::AuthProbe;
 use crate::desktop::config_service::{ConfigService, validate_schedule_req};
 use crate::desktop::ipc_server::AppBackend;
-use crate::desktop::jobs::JobRunner;
 pub use crate::desktop::jobs::{DesktopJobError, TrayStatusSnapshot, TrayVisualState};
+use crate::desktop::jobs::{JobFailure, JobRunner};
 use crate::desktop::scheduler::{ScheduleLoop, next_combined_run};
 use crate::desktop::types::{
     ActionRespDto, AlbumDeleteReq, AlbumUpsertReq, AppStateDto, BackendError, ConfigViewDto,
@@ -331,6 +331,11 @@ impl DesktopRuntime {
             Arc::clone(&self.inner.notify_ui),
             foreground_interval,
         )
+    }
+
+    /// Subscribe before starting a foreground service so no early failures are missed.
+    pub(crate) fn subscribe_job_failures(&self) -> std::sync::mpsc::Receiver<JobFailure> {
+        self.inner.jobs.subscribe_job_failures()
     }
 
     /// Read watcher status without building a full dashboard snapshot.

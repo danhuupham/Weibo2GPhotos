@@ -8,7 +8,7 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 use w2g_core::config::load_config_doc;
 use w2g_core::config_profiles::{
-    ConfigDocument, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
+    ConfigDocument, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES, validate_config_doc,
 };
 use w2g_core::credentials::{
     CredentialKey, NullCredentialStore, default_credential_store, resolve_credential_with,
@@ -22,12 +22,11 @@ use w2g_sync::maint::cover_picker::COVER_CELL_LIMIT;
 use w2g_weibo::client::WeiboClient;
 
 use super::dispatch::CliIo;
+use super::foreground::{lock_foreground_app, write_job_failures};
 use super::{OutputArgs, OutputFormat};
-use crate::desktop::ipc::app_lock_path_for_db;
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::LiveWatchStatusDto;
 use crate::error::AppError;
-use crate::platform::lock::ProcessLock;
 use crate::platform::signal::install_signal_handler;
 
 #[derive(Debug, Args)]
@@ -124,6 +123,7 @@ pub(super) fn watch(
         db_path,
         doc: load_config_doc(config_path)?,
     };
+    validate_config_doc(&ctx.doc)?;
     match &args.action {
         WatchAction::Check(_) => watch_check(&ctx, io),
         WatchAction::Run(run) => watch_run(&ctx, run, io),
@@ -225,6 +225,7 @@ fn watch_run(
     args: &WatchRunArgs,
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
+    let _lock = lock_foreground_app(ctx.db_path)?;
     let store = default_credential_store();
     let auth = crate::desktop::auth_probe::AuthProbe::with_credential_store(
         ctx.app_home.to_path_buf(),
@@ -244,11 +245,6 @@ fn watch_run(
             .collect(),
     )?;
     drop(db);
-    let mut lock = ProcessLock::for_resource(
-        app_lock_path_for_db(ctx.db_path),
-        "Studio or Live Feed Watch",
-    );
-    lock.acquire()?;
 
     let shutdown = Arc::new(GracefulShutdown::new());
     let _signal = install_signal_handler(&shutdown);
@@ -263,21 +259,27 @@ fn watch_run(
     let interval = args
         .interval_minutes
         .unwrap_or(ctx.doc.desktop.live_watch_interval_minutes);
+    let failures = runtime.subscribe_job_failures();
     let result = runtime
         .start_live_watcher(Some(interval))
         .map_err(AppError::from)
-        .and_then(|()| stream_watch_status(&runtime, &shutdown, io));
+        .and_then(|()| stream_watch_status(&runtime, &shutdown, &failures, io));
     runtime.shutdown_blocking();
-    result
+    result?;
+    write_job_failures(io, &failures)?;
+    write_watch_event(io, "stopping", None)?;
+    Ok(0)
 }
 
 fn stream_watch_status(
     runtime: &DesktopRuntime,
     shutdown: &GracefulShutdown,
+    failures: &std::sync::mpsc::Receiver<crate::desktop::jobs::JobFailure>,
     io: &mut CliIo<'_>,
-) -> Result<i32, AppError> {
+) -> Result<(), AppError> {
     let mut previous = None;
     while !shutdown.is_stopping() {
+        write_job_failures(io, failures)?;
         let current = runtime.live_watch_status();
         if current.enabled && previous.as_ref() != Some(&current) {
             write_watch_event(io, "state", Some(&current))?;
@@ -285,8 +287,7 @@ fn stream_watch_status(
         }
         let _ = shutdown.stop_event.wait_timeout(Duration::from_millis(200));
     }
-    write_watch_event(io, "stopping", None)?;
-    Ok(0)
+    Ok(())
 }
 
 #[derive(Serialize)]

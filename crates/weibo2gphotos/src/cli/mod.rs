@@ -5,6 +5,7 @@ pub(crate) mod auth;
 pub(crate) mod commands;
 pub(crate) mod covers;
 pub(crate) mod dispatch;
+mod foreground;
 mod headless;
 pub mod maintenance;
 pub(crate) mod photo;

@@ -48,6 +48,7 @@ httpdate = "1"
 image = { version = "0.25", default-features = false }
 insta = { version = "1", default-features = false, features = ["json"] }
 keyring-core = "1.1"
+libc = "0.2"
 muda = { version = "0.22", default-features = false }
 # DirectML uses the ort 2 API. Move off the release candidate when 2.0 stabilizes.
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "api-31"] }

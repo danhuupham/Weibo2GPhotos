@@ -12,13 +12,12 @@ use w2g_core::config_profiles::{ConfigDocument, DesktopSettings, validate_config
 use w2g_core::shutdown::GracefulShutdown;
 
 use super::dispatch::CliIo;
+use super::foreground::{lock_foreground_app, write_job_failures};
 use super::{OutputArgs, OutputFormat};
-use crate::desktop::config_service::validate_schedule_req;
-use crate::desktop::ipc::app_lock_path_for_db;
+use crate::desktop::config_service::normalize_schedule_times;
 use crate::desktop::runtime::{DesktopRuntime, build_schedule_dto};
-use crate::desktop::types::ScheduleUpdateReq;
 use crate::error::AppError;
-use crate::platform::lock::{ProcessLock, acquire_config_lock};
+use crate::platform::lock::acquire_config_lock;
 use crate::platform::signal::install_signal_handler;
 use crate::platform::startup::{is_run_at_login_enabled, set_run_at_login_with_home};
 
@@ -133,11 +132,14 @@ pub(super) fn schedule(
     }
 }
 
-fn times(raw: Option<&str>, old: &[String]) -> Vec<String> {
-    raw.map_or_else(
-        || old.to_vec(),
-        |list| list.split(',').map(str::to_owned).collect(),
-    )
+fn times(raw: Option<&str>, old: &[String]) -> Result<Vec<String>, AppError> {
+    match raw {
+        Some(list) => {
+            normalize_schedule_times(&list.split(',').map(str::to_owned).collect::<Vec<_>>())
+                .map_err(AppError::InvalidInput)
+        }
+        None => Ok(old.to_vec()),
+    }
 }
 
 fn apply_schedule_edits(
@@ -145,14 +147,14 @@ fn apply_schedule_edits(
     args: &ScheduleSetArgs,
 ) -> Result<bool, AppError> {
     let old = &doc.desktop;
-    let request = ScheduleUpdateReq {
+    let next = DesktopSettings {
         auto_sync_enabled: args.sync.map_or(old.auto_sync_enabled, Toggle::enabled),
-        auto_sync_times: times(args.sync_at.as_deref(), &old.auto_sync_times),
+        auto_sync_times: times(args.sync_at.as_deref(), &old.auto_sync_times)?,
         auto_sync_interval_hours: args
             .sync_every_hours
             .unwrap_or(old.auto_sync_interval_hours),
         auto_trash_enabled: args.trash.map_or(old.auto_trash_enabled, Toggle::enabled),
-        auto_trash_times: times(args.trash_at.as_deref(), &old.auto_trash_times),
+        auto_trash_times: times(args.trash_at.as_deref(), &old.auto_trash_times)?,
         auto_trash_interval_hours: args
             .trash_every_hours
             .unwrap_or(old.auto_trash_interval_hours),
@@ -160,12 +162,10 @@ fn apply_schedule_edits(
         live_watch_interval_minutes: args
             .watch_every_minutes
             .unwrap_or(old.live_watch_interval_minutes),
-        run_at_login: false, // The separate startup command is the only CLI registry writer.
         close_to_tray: args
             .close_to_tray
             .map_or(old.close_to_tray, Toggle::enabled),
     };
-    let (next, _) = validate_schedule_req(&request).map_err(AppError::InvalidInput)?;
     let changed = *old != next;
     doc.desktop = next;
     validate_config_doc(doc)?;
@@ -258,11 +258,7 @@ fn run_schedule(
         ));
     }
     validate_config_doc(&load_config_doc(config_path)?)?;
-    let mut lock = ProcessLock::for_resource(
-        app_lock_path_for_db(db_path),
-        "Studio or foreground scheduler",
-    );
-    lock.acquire()?;
+    let _lock = lock_foreground_app(db_path)?;
     let shutdown = Arc::new(GracefulShutdown::new());
     let _signal = install_signal_handler(&shutdown);
     let runtime = DesktopRuntime::new(
@@ -272,18 +268,23 @@ fn run_schedule(
         Arc::new(|| {}),
         Arc::new(|| {}),
     );
-    let result = (|| {
+    let failures = runtime.subscribe_job_failures();
+    let result = (|| -> Result<(), AppError> {
         runtime.start_clock_scheduler(args.allow_maintenance)?;
         if args.with_watch {
             runtime.start_live_watcher(None)?;
         }
         emit_schedule_event("started", args, io)?;
-        while !shutdown.stop_event.wait_timeout(Duration::from_secs(60)) {}
-        emit_schedule_event("stopping", args, io)?;
-        Ok(0)
+        while !shutdown.stop_event.wait_timeout(Duration::from_millis(200)) {
+            write_job_failures(io, &failures)?;
+        }
+        Ok(())
     })();
     runtime.shutdown_blocking();
-    result
+    result?;
+    write_job_failures(io, &failures)?;
+    emit_schedule_event("stopping", args, io)?;
+    Ok(0)
 }
 
 #[derive(Serialize)]

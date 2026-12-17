@@ -347,7 +347,12 @@ impl LiveWatchLoop {
         &self,
         config: &ConfigService,
     ) -> Result<ActionRespDto, BackendError> {
-        let (doc, _) = config.load_cached();
+        let (doc, config_error) = config.load_cached();
+        if config_error.is_some() {
+            return Err(BackendError::bad_request(
+                "Fix config.toml before running a Live Feed Watch check.",
+            ));
+        }
         if !doc.desktop.live_watch_enabled {
             return Err(BackendError::conflict(
                 "Enable Live Feed Watch before running a manual check.",
@@ -465,23 +470,32 @@ impl LiveWatchLoop {
                 break;
             }
             let seen_wake_seq = lock_mutex(&self.control).wake_seq;
-            let (doc, _) = config.load_cached();
-            let enabled = foreground_interval.is_some() || doc.desktop.live_watch_enabled;
+            let (doc, config_error) = config.load_cached();
+            let enabled = foreground_interval.is_some()
+                || doc.desktop.live_watch_enabled
+                || (config_error.is_some() && self.snapshot().enabled);
             let interval = foreground_interval
                 .unwrap_or(doc.desktop.live_watch_interval_minutes)
                 .clamp(MIN_WATCH_INTERVAL_MINUTES, MAX_WATCH_INTERVAL_MINUTES);
 
-            if !enabled {
+            if !enabled || config_error.is_some() {
                 session.last_enabled = false;
                 session.next_due = None;
                 session.auth_expired = false;
                 session.consecutive_errors = 0;
                 self.update_status(notify_ui, |st| {
-                    st.enabled = false;
+                    st.enabled = enabled;
                     st.interval_minutes = interval;
-                    st.state = LiveWatchState::Disabled;
                     st.next_check_at = None;
-                    st.last_error = None;
+                    if enabled {
+                        st.state = LiveWatchState::Backoff;
+                        st.last_error = Some(
+                            "Live Feed Watch is paused: fix the invalid config.toml.".to_owned(),
+                        );
+                    } else {
+                        st.state = LiveWatchState::Disabled;
+                        st.last_error = None;
+                    }
                 });
                 let (stopped, _) = self.wait_slice(DISABLED_IDLE_SLICE, seen_wake_seq);
                 if stopped {
@@ -523,15 +537,20 @@ impl LiveWatchLoop {
                     d.saturating_duration_since(Instant::now())
                 })
                 .min(DISABLED_IDLE_SLICE);
-            let mut forced = self.take_forced_check();
+            let forced = self.take_forced_check();
             if !forced && !wait_dur.is_zero() {
                 let (stopped, slice_forced) = self.wait_slice(wait_dur, seen_wake_seq);
                 if stopped {
                     break;
                 }
-                forced = slice_forced;
+                if slice_forced {
+                    session.auth_expired = false;
+                    session.reset_client();
+                    session.next_due = Some(Instant::now());
+                }
+                continue; // Recheck config before starting a poll after a wake or wait.
             }
-            if forced || self.take_forced_check() {
+            if forced {
                 session.auth_expired = false;
                 session.reset_client();
                 session.next_due = Some(Instant::now());
@@ -1402,6 +1421,76 @@ mod tests {
             (false, false)
         );
         assert!(started2.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn resident_watcher_pauses_on_invalid_reload_and_resumes_after_fix() {
+        let dir = TempDir::new().unwrap();
+        let home = dir.path();
+        let db_path = home.join("state.sqlite3"); // No album DB or network polling.
+        let config_path = home.join("config.toml");
+        let creds: Arc<dyn CredentialStore> =
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::new());
+        let config = Arc::new(ConfigService::with_credential_store(
+            home.to_path_buf(),
+            config_path.clone(),
+            db_path.clone(),
+            Arc::clone(&creds),
+        ));
+        let auth = Arc::new(AuthProbe::with_credential_store(home.to_path_buf(), creds));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = tx.send(());
+        });
+        let jobs = JobRunner::new(
+            home.to_path_buf(),
+            db_path.clone(),
+            Arc::clone(&config),
+            Arc::clone(&auth),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let watcher = LiveWatchLoop::new(home.to_path_buf(), db_path);
+        let write_interval = |minutes| {
+            std::fs::write(
+                &config_path,
+                format!("[desktop]\nlive_watch_enabled = true\nlive_watch_interval_minutes = {minutes}\n"),
+            ).unwrap();
+            watcher.notify_config_changed();
+        };
+        let await_state = |state| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let snapshot = watcher.snapshot();
+                if snapshot.state == state {
+                    return Some(snapshot);
+                }
+                if rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .is_err()
+                {
+                    return None;
+                }
+            }
+        };
+
+        write_interval(10);
+        watcher.start(config, auth, jobs, notify, None).unwrap();
+        let started = await_state(LiveWatchState::Watching);
+        write_interval(1);
+        let paused = await_state(LiveWatchState::Backoff);
+        write_interval(15);
+        let resumed = await_state(LiveWatchState::Watching);
+        watcher.stop_and_join();
+
+        assert_eq!(started.unwrap().interval_minutes, 10);
+        let paused = paused.unwrap();
+        assert!(paused.enabled);
+        assert!(paused.next_check_at.is_none());
+        assert!(paused.last_error.unwrap().contains("invalid config.toml"));
+        let resumed = resumed.unwrap();
+        assert_eq!(resumed.interval_minutes, 15);
+        assert!(resumed.last_error.is_none());
     }
 
     #[test]

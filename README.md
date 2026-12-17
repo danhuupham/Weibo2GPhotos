@@ -285,7 +285,8 @@ personal Weibo cookie and at least one configured account.
 them to Google Photos. It needs both credentials, uses the configured watch
 interval unless `--interval-minutes` is given, and does not change your
 configuration or start scheduled cleanup. Its JSON output is one object per
-line. Stop it with Ctrl+C or SIGTERM. Do not launch it alongside Studio for the
+line. The watcher pauses on invalid settings until the configuration is fixed.
+Stop it with Ctrl+C or SIGTERM. Do not launch it alongside Studio for the
 same database.
 
 `dashboard`, `issues`, and `album cover-candidates` read local SQLite state.
@@ -315,6 +316,9 @@ can perform configured sync uploads; it does not run automatic Search & Trash
 or album repairs without `--allow-maintenance`. Add `--with-watch` to run
 configured Live Feed Watch in the same process. Do not run the scheduler,
 standalone watcher, and Studio simultaneously against the same database.
+The scheduler and standalone watcher report each failed background job in the
+log and on the terminal (a `job_failed` record for JSON or TOON), without
+printing raw job errors. A failed job does not stop the service.
 Use Ctrl+C or SIGTERM for a graceful stop.
 
 On Windows, `startup enable` opens Studio minimized at login, and

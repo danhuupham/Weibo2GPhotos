@@ -2,9 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::desktop::types::{BackendErrorKind, SyncStartReq};
+use crate::desktop::types::{BackendError, BackendErrorKind, SyncStartReq};
 use chrono::{Duration as ChronoDuration, Local, NaiveDateTime, NaiveTime};
 use w2g_core::logging::log_warn;
 use w2g_core::shutdown::StopEvent;
@@ -45,6 +45,13 @@ pub(crate) struct ActiveSlots {
 pub(crate) struct DueActions {
     pub(crate) sync: bool,
     pub(crate) search_and_trash: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScheduledJob {
+    Sync,
+    SearchAndTrash,
+    Repair,
 }
 
 /// Return the next repeating interval `NaiveDateTime` for `interval_hours`, or `None` when disabled.
@@ -338,7 +345,7 @@ impl ScheduleLoop {
     }
 
     fn run_loop(&self, config: &ConfigService, jobs: &Arc<JobRunner>, allow_maintenance: bool) {
-        let mut last_repair_check: Option<std::time::Instant> = None;
+        let mut last_repair_check = None;
         loop {
             if self.stop.wait_timeout(SCHEDULER_POLL_INTERVAL) {
                 break;
@@ -357,51 +364,73 @@ impl ScheduleLoop {
                 slots,
             );
 
-            if due.sync
-                && let Err(err) = jobs.start_sync(&SyncStartReq::default())
-            {
-                log_warn(
-                    "desktop.scheduler",
-                    Some("scheduler_sync_failed"),
-                    &[],
-                    &format!("Scheduled sync could not start: {}", err.message),
-                );
-                if err.kind == BackendErrorKind::Conflict {
-                    self.requeue_sync();
-                }
-            }
-            if allow_maintenance
-                && due.search_and_trash
-                && let Err(err) = jobs.start_auto_trash()
-            {
-                log_warn(
-                    "desktop.scheduler",
-                    Some("scheduler_trash_failed"),
-                    &[],
-                    &format!("Scheduled Search & Trash could not start: {}", err.message),
-                );
-                if err.kind == BackendErrorKind::Conflict {
-                    self.requeue_trash();
-                }
-            }
+            self.dispatch_due(
+                due,
+                slots,
+                allow_maintenance,
+                &mut last_repair_check,
+                |job| match job {
+                    ScheduledJob::Sync => jobs.start_sync(&SyncStartReq::default()).map(drop),
+                    ScheduledJob::SearchAndTrash => jobs.start_auto_trash().map(drop),
+                    ScheduledJob::Repair if jobs.has_due_repairs() => {
+                        jobs.start_repair_job().map(drop)
+                    }
+                    ScheduledJob::Repair => Ok(()),
+                },
+            );
+        }
+    }
 
-            // Drain queued album shard repairs (same lane as search jobs, so the
-            // two never mutate Google Photos concurrently). Checked at most once
-            // a minute and only when the lane is idle.
-            let repair_check_due =
-                last_repair_check.is_none_or(|last| last.elapsed() >= Duration::from_secs(60));
-            if allow_maintenance && slots.trash == LaneOccupancy::Idle && repair_check_due {
-                last_repair_check = Some(std::time::Instant::now());
-                if jobs.has_due_repairs()
-                    && let Err(err) = jobs.start_repair_job()
-                {
-                    log_warn(
-                        "desktop.scheduler",
-                        Some("scheduler_repair_failed"),
-                        &[],
-                        &format!("Album repair job could not start: {}", err.message),
-                    );
-                }
+    fn dispatch_due(
+        &self,
+        due: DueActions,
+        slots: ActiveSlots,
+        allow_maintenance: bool,
+        last_repair_check: &mut Option<Instant>,
+        mut start: impl FnMut(ScheduledJob) -> Result<(), BackendError>,
+    ) {
+        if due.sync
+            && let Err(err) = start(ScheduledJob::Sync)
+        {
+            log_warn(
+                "desktop.scheduler",
+                Some("scheduler_sync_failed"),
+                &[],
+                &format!("Scheduled sync could not start: {}", err.message),
+            );
+            if err.kind == BackendErrorKind::Conflict {
+                self.requeue_sync();
+            }
+        }
+        if !allow_maintenance {
+            return;
+        }
+        if due.search_and_trash
+            && let Err(err) = start(ScheduledJob::SearchAndTrash)
+        {
+            log_warn(
+                "desktop.scheduler",
+                Some("scheduler_trash_failed"),
+                &[],
+                &format!("Scheduled Search & Trash could not start: {}", err.message),
+            );
+            if err.kind == BackendErrorKind::Conflict {
+                self.requeue_trash();
+            }
+        }
+
+        // Repair checks are at most once a minute and only when the maintenance lane is idle.
+        if slots.trash == LaneOccupancy::Idle
+            && last_repair_check.is_none_or(|last| last.elapsed() >= Duration::from_secs(60))
+        {
+            *last_repair_check = Some(Instant::now());
+            if let Err(err) = start(ScheduledJob::Repair) {
+                log_warn(
+                    "desktop.scheduler",
+                    Some("scheduler_repair_failed"),
+                    &[],
+                    &format!("Album repair job could not start: {}", err.message),
+                );
             }
         }
     }
@@ -476,6 +505,48 @@ mod tests {
         sync: true,
         search_and_trash: true,
     };
+
+    #[test]
+    fn foreground_dispatch_requires_maintenance_opt_in() {
+        let scheduler = ScheduleLoop::new();
+        let cfg = settings(true, &["16:35"], 0, true, &["16:35"], 0);
+        let due = SchedulerTracker::default().poll(&cfg, true, dt(2026, 5, 1, 16, 35, 0), IDLE);
+        assert_eq!(due, BOTH_DUE);
+
+        // The mock has a repair queued on each tick and records the jobs it starts.
+        let dispatch = |due, slots, allow_maintenance, mut last_repair_check| {
+            let mut jobs = Vec::new();
+            let mut repair_queued = true;
+            scheduler.dispatch_due(
+                due,
+                slots,
+                allow_maintenance,
+                &mut last_repair_check,
+                |job| {
+                    if job != ScheduledJob::Repair || std::mem::take(&mut repair_queued) {
+                        jobs.push(job);
+                    }
+                    Ok(())
+                },
+            );
+            (jobs, repair_queued)
+        };
+
+        assert_eq!(
+            dispatch(due, IDLE, false, None),
+            (vec![ScheduledJob::Sync], true)
+        );
+        // A recent repair check lets us test scheduled trash without contending for its lane.
+        assert_eq!(
+            dispatch(due, IDLE, true, Some(Instant::now())),
+            (vec![ScheduledJob::Sync, ScheduledJob::SearchAndTrash], true)
+        );
+        assert_eq!(
+            dispatch(NONE_DUE, IDLE, true, None),
+            (vec![ScheduledJob::Repair], false)
+        );
+        assert_eq!(dispatch(NONE_DUE, GPHOTOS_BUSY, true, None), (vec![], true));
+    }
 
     #[test]
     fn test_sync_only_enabled_fires_sync_and_never_trash() {
