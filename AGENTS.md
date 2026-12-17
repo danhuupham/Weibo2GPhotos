@@ -21,8 +21,8 @@ Read the relevant design section when changing cross-crate contracts or invarian
 
 ## Edit and verify
 
-- **Technology and versions.** Follow the [upgrade policy](docs/design/architecture.md#technology-and-version-policy). Use current stable Rust and dependencies, handle breaking changes and document blockers. When upgrading Rust or Cargo dependencies locally, run `cargo check-versions` online before the full `cargo gate`.
-- **Language & style**: Use English everywhere; prefer flat modules and LF line endings (except Windows scripts in [`.gitattributes`](.gitattributes)).
+- **Technology and versions.** Follow the [upgrade policy](docs/design/architecture.md#technology-and-version-policy). Use current stable Rust and dependencies, handle breaking changes and document blockers.
+- **Language & style**: Use English everywhere; prefer flat modules and LF line endings (except Windows scripts in [`.gitattributes`](.gitattributes)). In new code, prefer affirmative boolean names such as `is_ready` and avoid double negatives without renaming existing public names to match this convention.
 - **Strict workspace lints** ([`Cargo.toml`](Cargo.toml), [`clippy.toml`](clippy.toml), [`rustfmt.toml`](rustfmt.toml)):
   - Never use `#[allow(...)]`; narrow suppressions must use `#[expect(lint_name, reason = "...")]`.
   - Ban `.unwrap()`, `.expect()`, `panic!()`, `unreachable!()`, raw `&s[..]` string slicing, and `map_err(|_| ...)` error discarding in production code.
