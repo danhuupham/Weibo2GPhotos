@@ -1,6 +1,6 @@
 //! Top-level sync orchestration, startup metadata repair, and filter assembly.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Write;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use w2g_core::shutdown::{GracefulShutdown, StopEvent};
 use w2g_db::{PendingAttemptsByUid, SyncDatabase};
 use w2g_gphotos::metadata::MetadataStore as GpMetadataStore;
 use w2g_gphotos::metadata::captions::{CAPTION_WORKERS, backfill_dedup_keys};
-use w2g_gphotos::metadata::favorites::apply_favorites;
+use w2g_gphotos::metadata::favorites::{apply_favorite_rows, apply_favorites};
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_media::face_filter::ClearFaceFilter;
 pub use w2g_media::face_filter::FaceFilterError;
@@ -24,7 +24,9 @@ use w2g_media::phash_index::AlbumHashIndex;
 use w2g_weibo::cdn::ReqwestTransport;
 use w2g_weibo::client::WeiboClient;
 
-use crate::commit::caption_format::{caption_entries_from_rows, sync_missing_captions};
+use crate::commit::caption_format::{
+    apply_captions_for_photos, caption_entries_from_rows, sync_missing_captions,
+};
 use crate::commit::metadata::DbMetadataStore;
 use crate::dedup::retire::{TrashTarget, trash_displaced_targets};
 use crate::discovery::feed::FeedDiscoveryConfig;
@@ -97,7 +99,22 @@ pub fn build_face_filter(
     Ok(Arc::new(filter))
 }
 
-/// Backfill missing `dedup_key`s and apply or defer pending captions and favorites.
+fn resolve_face_filter(
+    settings: &Settings,
+    cached: Option<Arc<dyn FaceAnalyzer>>,
+    download_model: ModelDownloader,
+) -> Result<Option<Arc<dyn FaceAnalyzer>>, SyncError> {
+    if !settings.screening.uses_face_screening() {
+        return Ok(None);
+    }
+    match cached {
+        Some(cached) => Ok(Some(cached)),
+        None => build_face_filter(settings, download_model).map(Some),
+    }
+}
+
+/// Apply or defer pending captions, favorites, and displaced Trash retries.
+/// Full sync also backfills missing `dedup_key`s from the Google Photos library.
 ///
 /// When `defer_backlog` is `true`, caption and favorite candidates are snapshotted once
 /// before discovery begins and returned as `Some(StartupMetadataBacklog)` for
@@ -112,7 +129,11 @@ pub fn sync_missing_metadata(
 ) -> Result<Option<StartupMetadataBacklog>, SyncError> {
     let meta_store = DbMetadataStore(db);
 
-    let recovered = backfill_dedup_keys(gp_client, &meta_store, 0, max_pages)?;
+    let recovered = if settings.scoped {
+        0
+    } else {
+        backfill_dedup_keys(gp_client, &meta_store, 0, max_pages)?
+    };
     let displaced_trash: Vec<TrashTarget> = db
         .photos
         .pending_displaced_trash_targets()?
@@ -132,11 +153,12 @@ pub fn sync_missing_metadata(
         }
     }
 
-    if defer_backlog {
+    if defer_backlog || settings.scoped {
         let caption_rows = meta_store
             .get_photos_needing_caption(0)
             .map_err(SyncError::from_gphotos)?;
-        let favorite_rows = if album_min_scores.is_empty() {
+        let captions = caption_entries_from_rows(&caption_rows);
+        let favorites = if album_min_scores.is_empty() {
             Vec::new()
         } else {
             db.metadata.get_favorite_candidates(
@@ -145,14 +167,27 @@ pub fn sync_missing_metadata(
                 Some(&album_min_scores),
             )?
         };
-        let captions = caption_entries_from_rows(&caption_rows);
-        let backlog =
-            (!captions.is_empty() || !favorite_rows.is_empty() || !displaced_trash.is_empty())
-                .then_some(StartupMetadataBacklog {
-                    displaced_trash,
-                    captions,
-                    favorites: favorite_rows,
-                });
+        let mut backlog = StartupMetadataBacklog {
+            displaced_trash,
+            captions,
+            favorites,
+        };
+        if settings.scoped {
+            restrict_startup_backlog(db, settings, &mut backlog)?;
+        }
+        if !defer_backlog {
+            retry_displaced_trash(gp_client, db, &backlog.displaced_trash, stop_event)?;
+            apply_captions_for_photos(
+                gp_client,
+                &meta_store,
+                &backlog.captions,
+                stop_event,
+                CAPTION_WORKERS,
+            )?;
+            apply_favorite_rows(gp_client, &meta_store, &backlog.favorites, stop_event)?;
+            return Ok(None);
+        }
+        let backlog = (!backlog.is_empty()).then_some(backlog);
         let trash_len = backlog.as_ref().map_or(0, |b| b.displaced_trash.len());
         let cap_len = backlog.as_ref().map_or(0, |b| b.captions.len());
         let fav_len = backlog.as_ref().map_or(0, |b| b.favorites.len());
@@ -179,16 +214,7 @@ pub fn sync_missing_metadata(
         return Ok(backlog);
     }
 
-    if !displaced_trash.is_empty() {
-        trash_displaced_targets(
-            gp_client,
-            db,
-            &displaced_trash,
-            "startup displaced retry",
-            "Displaced photo retry",
-            stop_event,
-        )?;
-    }
+    retry_displaced_trash(gp_client, db, &displaced_trash, stop_event)?;
 
     let _captioned = sync_missing_captions(gp_client, &meta_store, 0, stop_event, CAPTION_WORKERS)?;
 
@@ -205,6 +231,74 @@ pub fn sync_missing_metadata(
 
     report_pending_metadata(db);
     Ok(None)
+}
+
+fn restrict_startup_backlog(
+    db: &SyncDatabase,
+    settings: &Settings,
+    backlog: &mut StartupMetadataBacklog,
+) -> Result<(), SyncError> {
+    let selected_albums_by_uid: HashMap<&str, &str> = settings
+        .albums
+        .iter()
+        .flat_map(|(album, uids)| uids.iter().map(|uid| (uid.as_str(), album.as_str())))
+        .collect();
+    backlog
+        .displaced_trash
+        .retain(|row| selected_albums_by_uid.contains_key(row.uid.as_str()));
+    backlog
+        .captions
+        .retain(|row| selected_albums_by_uid.contains_key(row.uid.as_str()));
+    backlog
+        .favorites
+        .retain(|row| selected_albums_by_uid.contains_key(row.uid.as_str()));
+    let keys: HashSet<&str> = backlog
+        .displaced_trash
+        .iter()
+        .map(|target| target.dedup_key.as_str())
+        .chain(
+            backlog
+                .captions
+                .iter()
+                .map(|target| target.dedup_key.as_str()),
+        )
+        .chain(
+            backlog
+                .favorites
+                .iter()
+                .map(|target| target.dedup_key.as_str()),
+        )
+        .collect();
+    let owned = db
+        .photos
+        .dedup_keys_owned_by_scope(&keys, &selected_albums_by_uid)?;
+    backlog
+        .displaced_trash
+        .retain(|row| owned.contains(&row.dedup_key));
+    backlog
+        .captions
+        .retain(|row| owned.contains(&row.dedup_key));
+    backlog
+        .favorites
+        .retain(|row| owned.contains(&row.dedup_key));
+    Ok(())
+}
+
+fn retry_displaced_trash(
+    gp_client: &GPhotosClient,
+    db: &SyncDatabase,
+    targets: &[TrashTarget],
+    stop_event: Option<&StopEvent>,
+) -> Result<(), SyncError> {
+    trash_displaced_targets(
+        gp_client,
+        db,
+        targets,
+        "startup displaced retry",
+        "Displaced photo retry",
+        stop_event,
+    )?;
+    Ok(())
 }
 
 fn log_screening_summary(stats: &SyncStats) {
@@ -248,7 +342,7 @@ fn report_pending_metadata(db: &SyncDatabase) {
             Some("missing_captions"),
             &[("missing", LogFieldValue::Int(pending_captions))],
             &format!(
-                "{pending_captions} uploaded photo(s) still miss their Google Photos caption; the next run applies it."
+                "{pending_captions} uploaded photo(s) still miss their Google Photos caption; an eligible sync will retry them."
             ),
         );
     }
@@ -260,7 +354,7 @@ pub struct SyncDeps {
     pub weibo: Arc<dyn WeiboClientOps>,
     pub gp_client: Arc<GPhotosClient>,
     pub media: Arc<dyn MediaDownloader>,
-    pub face_filter: Arc<dyn FaceAnalyzer>,
+    pub face_filter: Option<Arc<dyn FaceAnalyzer>>,
     pub shutdown: Arc<GracefulShutdown>,
     pub report_interval_secs: Option<f64>,
     pub batch_progress: Option<BatchProgress>,
@@ -449,7 +543,9 @@ pub fn run_sync_with_deps_options(
         weibo: deps.weibo,
         gp_client: Arc::clone(&deps.gp_client),
         media: deps.media,
-        face_filter: deps.face_filter,
+        face_filter: deps
+            .face_filter
+            .filter(|_| settings.screening.uses_face_screening()),
         default_filters,
         profile_filters,
         shutdown: Arc::clone(&deps.shutdown),
@@ -602,10 +698,11 @@ pub fn run_sync_with_options(
     };
     let gp_client = Arc::new(GPhotosClient::new(gp_auth_data, "", "", None)?);
     let media = Arc::new(ReqwestTransport::new()?);
-    let face_filter = match options.face_filter_override.take() {
-        Some(cached) => cached,
-        None => build_face_filter(settings, download_model)?,
-    };
+    let face_filter = resolve_face_filter(
+        settings,
+        options.face_filter_override.take(),
+        download_model,
+    )?;
 
     log_debug(
         "sync_run",
@@ -631,4 +728,36 @@ pub fn run_sync_with_options(
         should_force_upload(settings),
         options,
     )
+}
+
+#[cfg(test)]
+mod screening_mode_tests {
+    use super::*;
+    use w2g_core::config_profiles::ScreeningMode;
+
+    #[test]
+    fn all_photos_does_not_load_or_download_yunet() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings {
+            yunet_model_path: dir.path().join("absent.onnx"),
+            ..Settings::default()
+        };
+        settings.screening.mode = ScreeningMode::AllPhotos;
+        let fail_if_called: ModelDownloader = |_, _| {
+            Err(FaceFilterError::DownloadFailed(
+                "unexpected model download in all-photos mode".to_owned(),
+            ))
+        };
+        assert!(
+            resolve_face_filter(&settings, None, fail_if_called)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!settings.yunet_model_path.exists());
+        settings.screening.mode = ScreeningMode::Portrait;
+        assert!(matches!(
+            resolve_face_filter(&settings, None, fail_if_called),
+            Err(SyncError::FaceFilter(FaceFilterError::DownloadFailed(_)))
+        ));
+    }
 }

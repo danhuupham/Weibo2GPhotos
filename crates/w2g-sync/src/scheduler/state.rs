@@ -282,7 +282,7 @@ pub struct SyncRunContextInit {
     pub weibo: Arc<dyn WeiboClientOps>,
     pub gp_client: Arc<GPhotosClient>,
     pub media: Arc<dyn MediaDownloader>,
-    pub face_filter: Arc<dyn FaceAnalyzer>,
+    pub face_filter: Option<Arc<dyn FaceAnalyzer>>,
     pub default_filters: AlbumFilters,
     pub profile_filters: AlbumProfileFilters,
     pub abort: Arc<RunAbort>,
@@ -322,7 +322,7 @@ pub struct SyncRunContext {
     pub weibo: Arc<dyn WeiboClientOps>,
     pub gp_client: Arc<GPhotosClient>,
     pub media: Arc<dyn MediaDownloader>,
-    pub face_filter: Arc<dyn FaceAnalyzer>,
+    pub face_filter: Option<Arc<dyn FaceAnalyzer>>,
     pub default_filters: AlbumFilters,
     pub profile_filters: AlbumProfileFilters,
     pub abort: Arc<RunAbort>,
@@ -731,7 +731,7 @@ impl SyncRunContext {
     pub fn media_filters_for(filters: &AlbumFilters) -> (AspectRatioFilter, GifFilter) {
         let ratio = crate::screen::candidate::build_aspect_ratio_filter(
             &filters.screening.aspect_ratios,
-            filters.screening.enable_aspect_ratio_filter,
+            filters.screening.uses_aspect_ratio_filter(),
             true,
         );
         let gif = GifFilter::new(true);

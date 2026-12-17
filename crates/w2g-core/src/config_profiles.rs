@@ -139,10 +139,22 @@ impl Default for DiscoveryConfig {
     }
 }
 
-/// `[screening]` `YuNet` face detection and aspect-ratio filter settings.
+/// Select which supported still photos are eligible for sync.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreeningMode {
+    /// Preserve the legacy face and aspect-ratio screening policy.
+    #[default]
+    Portrait,
+    /// Skip both curation gates, retaining format validation and deduplication.
+    AllPhotos,
+}
+
+/// `[screening]` selection policy, `YuNet` thresholds, and aspect-ratio filter settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScreeningConfig {
+    pub mode: ScreeningMode,
     pub face_confidence_threshold: f64,
     pub min_face_ratio: f64,
     pub solo_only: bool,
@@ -151,9 +163,24 @@ pub struct ScreeningConfig {
     pub aspect_ratios: Vec<String>,
 }
 
+impl ScreeningConfig {
+    /// Whether sync should run `YuNet` face detection and scoring.
+    #[must_use]
+    pub const fn uses_face_screening(&self) -> bool {
+        matches!(self.mode, ScreeningMode::Portrait)
+    }
+
+    /// Whether to enforce the configured aspect-ratio list.
+    #[must_use]
+    pub const fn uses_aspect_ratio_filter(&self) -> bool {
+        self.uses_face_screening() && self.enable_aspect_ratio_filter
+    }
+}
+
 impl Default for ScreeningConfig {
     fn default() -> Self {
         Self {
+            mode: ScreeningMode::default(),
             face_confidence_threshold: 0.80,
             min_face_ratio: 0.05,
             solo_only: true,
@@ -870,7 +897,7 @@ fn validate_scalar_and_desktop_settings(doc: &ConfigDocument) -> Result<Vec<Stri
 
     let aspect_ratios = normalize_aspect_ratio_list(&doc.screening.aspect_ratios);
     validate_aspect_ratio_entries(&aspect_ratios, "in [screening] 'aspect_ratios'")?;
-    if doc.screening.enable_aspect_ratio_filter && aspect_ratios.is_empty() {
+    if doc.screening.uses_aspect_ratio_filter() && aspect_ratios.is_empty() {
         return Err(ConfigError::Validation(
             "The aspect-ratio filter is enabled but [screening] 'aspect_ratios' yields no allowed ratio: \
              every photo would be rejected. List ratios like '3:2', '4:3' or disable the filter."
@@ -1162,6 +1189,21 @@ pub fn validate_config_doc(doc: &ConfigDocument) -> Result<ValidatedConfig, Conf
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screening_mode_is_explicit_and_preserves_legacy_defaults() {
+        let legacy: ConfigDocument = toml::from_str("[screening]\nsolo_only = false").unwrap();
+        assert_eq!(legacy.screening.mode, ScreeningMode::Portrait);
+        assert!(legacy.screening.uses_face_screening());
+        assert!(!legacy.screening.solo_only);
+        let mut general: ConfigDocument =
+            toml::from_str("[screening]\nmode = \"all_photos\"\naspect_ratios = []").unwrap();
+        assert_eq!(general.screening.mode, ScreeningMode::AllPhotos);
+        assert!(!general.screening.uses_face_screening());
+        assert!(validate_config_doc(&general).is_ok());
+        general.screening.mode = ScreeningMode::Portrait;
+        assert!(validate_config_doc(&general).is_err());
+    }
 
     #[test]
     fn splits_comma_tokens_and_parses_uid_list() {

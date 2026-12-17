@@ -274,7 +274,7 @@ mod tests {
             weibo: Arc::new(MockWeibo::default()),
             gp_client,
             media: Arc::new(MockMedia::default()),
-            face_filter: Arc::new(MockFaceAnalyzer::default()),
+            face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
             default_filters: filters.clone(),
             profile_filters: profile,
             abort,
@@ -437,7 +437,7 @@ mod tests {
                 weibo,
                 gp_client,
                 media,
-                face_filter,
+                face_filter: Some(face_filter),
                 shutdown,
                 report_interval_secs: None,
                 batch_progress: None,
@@ -516,7 +516,7 @@ mod tests {
                 weibo,
                 gp_client,
                 media,
-                face_filter,
+                face_filter: Some(face_filter),
                 shutdown,
                 report_interval_secs: None,
                 batch_progress: None,
@@ -608,7 +608,7 @@ mod tests {
                 weibo: weibo_ops,
                 gp_client,
                 media,
-                face_filter: Arc::new(MockFaceAnalyzer::default()),
+                face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
                 shutdown: Arc::new(GracefulShutdown::new()),
                 report_interval_secs: None,
                 batch_progress: None,
@@ -676,7 +676,7 @@ mod tests {
             weibo: Arc::new(MockWeibo::default()),
             gp_client,
             media: Arc::new(MockMedia::default()),
-            face_filter: Arc::new(MockFaceAnalyzer::default()),
+            face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
             default_filters: filters.clone(),
             profile_filters: profile,
             abort,
@@ -832,7 +832,7 @@ mod tests {
                 weibo: weibo_ops,
                 gp_client,
                 media: Arc::new(MockMedia::default()),
-                face_filter: Arc::new(MockFaceAnalyzer::default()),
+                face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
                 shutdown: Arc::new(GracefulShutdown::new()),
                 report_interval_secs: None,
                 batch_progress: None,
@@ -922,7 +922,7 @@ mod tests {
             weibo: Arc::<MockWeibo>::clone(&weibo),
             gp_client,
             media: Arc::new(MockMedia::default()),
-            face_filter: Arc::new(MockFaceAnalyzer::default()),
+            face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
             default_filters: filters,
             profile_filters: profile,
             abort,
@@ -1104,7 +1104,7 @@ mod tests {
             weibo,
             gp_client,
             media: Arc::new(MockMedia::default()),
-            face_filter: Arc::new(MockFaceAnalyzer::default()),
+            face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
             default_filters: seeded.filters,
             profile_filters: seeded.profile,
             abort,
@@ -1794,6 +1794,7 @@ mod tests {
         trash_during_commit: Mutex<Option<Arc<w2g_db::SyncDatabase>>>,
         commit_uploads_sizes: Mutex<Vec<usize>>,
         created_with_keys: Mutex<Vec<(String, Vec<String>)>>,
+        listed_albums: Mutex<Vec<w2g_gphotos::rpc::protocol::AlbumItem>>,
         auth_expire_on_commit: bool,
         auth_expire_on_attach_album: Option<String>,
         wait_for_attach_album_before_fail: Option<String>,
@@ -1951,7 +1952,9 @@ mod tests {
             &self,
             sync_token: &str,
         ) -> Result<w2g_gphotos::rpc::protocol::LibraryPage, w2g_gphotos::error::RpcError> {
-            self.inner.get_library_state(sync_token)
+            let mut page = self.inner.get_library_state(sync_token)?;
+            page.albums.clone_from(&self.listed_albums.lock().unwrap());
+            Ok(page)
         }
 
         fn get_library_page_init(
@@ -2123,7 +2126,7 @@ mod tests {
             weibo: Arc::new(MockWeibo::default()),
             gp_client,
             media: Arc::new(MockMedia::default()),
-            face_filter: Arc::new(MockFaceAnalyzer::default()),
+            face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
             default_filters,
             profile_filters: AlbumProfileFilters::default(),
             abort,
@@ -2424,6 +2427,83 @@ mod tests {
                 worker.close(Duration::from_secs(2));
             }
         }
+    }
+
+    #[test]
+    fn ambiguous_album_leaves_photo_retries_available_and_reuses_committed_keys() {
+        use w2g_gphotos::rpc::protocol::AlbumItem;
+        use w2g_sync::scheduler::commit_group::commit_prepared_group;
+
+        let destination = |id: &str| AlbumItem {
+            album_id: id.to_owned(),
+            title: "Alb0".to_owned(),
+            cover_photo_id: None,
+        };
+        let dir = TempDir::new().unwrap();
+        let mut confirmed_key = None;
+        // A fresh client each time models another sync run or Watch poll.
+        for poll in 0..4 {
+            let (ctx, worker, backend, mut group) = setup_four_album_group(dir.path(), false);
+            backend
+                .listed_albums
+                .lock()
+                .unwrap()
+                .extend([destination("intended_id"), destination("other_id")]);
+            if poll > 0 {
+                group.batches.truncate(1);
+            }
+
+            let err = commit_prepared_group(&ctx, group).unwrap_err();
+            assert!(err.to_string().contains("exact title"));
+            let row = ctx.db.query_photo_detail("u0", "pid_0_0").unwrap().unwrap();
+            assert_eq!(row.item.status, "pending");
+            assert_eq!(row.item.attempts, 0);
+            assert!(row.dedup_key.is_some());
+            if poll == 0 {
+                assert_eq!(
+                    backend.commit_uploads_sizes.lock().unwrap().as_slice(),
+                    &[12]
+                );
+                confirmed_key = row.media_key;
+                assert!(confirmed_key.is_some());
+                let good = ctx.db.query_photo_detail("u1", "pid_1_0").unwrap().unwrap();
+                assert_eq!(good.item.status, "uploaded");
+            } else {
+                assert_eq!(row.media_key, confirmed_key);
+                assert!(backend.commit_uploads_sizes.lock().unwrap().is_empty());
+            }
+            assert!(
+                backend
+                    .created_with_keys
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|(title, _)| title != "Alb0")
+            );
+            assert!(backend.inner.added_to_album.lock().unwrap().is_empty());
+            worker.close(Duration::from_secs(2));
+        }
+
+        let (ctx, worker, backend, mut group) = setup_four_album_group(dir.path(), false);
+        group.batches.truncate(1);
+        backend
+            .listed_albums
+            .lock()
+            .unwrap()
+            .push(destination("intended_id"));
+        commit_prepared_group(&ctx, group).unwrap();
+        let row = ctx.db.query_photo_detail("u0", "pid_0_0").unwrap().unwrap();
+        assert_eq!(row.item.status, "uploaded");
+        assert_eq!(row.item.attempts, 0);
+        assert_eq!(row.media_key, confirmed_key);
+        let calls = backend.inner.added_to_album.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "intended_id");
+        assert!(calls[0].1.contains(&confirmed_key.unwrap()));
+        drop(calls);
+        assert!(backend.commit_uploads_sizes.lock().unwrap().is_empty());
+        assert!(backend.created_with_keys.lock().unwrap().is_empty());
+        worker.close(Duration::from_secs(2));
     }
 
     #[test]
@@ -2737,7 +2817,7 @@ mod tests {
             weibo: Arc::new(MockWeibo::default()),
             gp_client,
             media: Arc::new(MockMedia::default()),
-            face_filter: Arc::new(MockFaceAnalyzer::default()),
+            face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
             default_filters: ctx_arc.default_filters.clone(),
             profile_filters: AlbumProfileFilters::default(),
             abort: Arc::new(RunAbort::new(Arc::new(GracefulShutdown::new()))),
@@ -2835,7 +2915,7 @@ mod tests {
             weibo: Arc::new(MockWeibo::default()),
             gp_client,
             media: Arc::new(MockMedia::default()),
-            face_filter: Arc::new(MockFaceAnalyzer::default()),
+            face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
             default_filters: ctx_arc.default_filters.clone(),
             profile_filters: AlbumProfileFilters::default(),
             abort: Arc::new(RunAbort::new(Arc::new(GracefulShutdown::new()))),
@@ -3065,7 +3145,7 @@ mod tests {
             weibo: Arc::new(MockWeibo::default()),
             gp_client,
             media: Arc::new(MockMedia::default()),
-            face_filter: Arc::new(MockFaceAnalyzer::default()),
+            face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
             default_filters: ctx_orig.default_filters.clone(),
             profile_filters: AlbumProfileFilters::default(),
             abort: Arc::new(RunAbort::new(Arc::new(GracefulShutdown::new()))),

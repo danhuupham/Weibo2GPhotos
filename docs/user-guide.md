@@ -83,6 +83,13 @@ and [duplicates](design/screening-and-deduplication.md#visual-deduplication-via-
 For failed or retrying photos, open **Issues** in Studio or run `weibo2gphotos issues` in the CLI.
 [Live Feed Watch](design/discovery-and-queue.md#two-phase-live-feed-watch) retries temporary failures even when there are no new posts.
 
+### Two Google Photos albums have the same title
+
+If a destination cannot be found by its saved ID and more than one album has the exact title,
+the app does not pick one. Rename the other matches in Google Photos so only the intended
+album has that title, then retry. Previously uploaded items may already be in the library,
+but the ambiguous destination is not changed.
+
 ### A schedule didn't run
 
 In Windows Studio **Settings** → **Schedule & startup**, enable **Scheduled Sync**, choose a time or interval and select

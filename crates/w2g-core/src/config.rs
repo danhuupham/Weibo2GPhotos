@@ -29,7 +29,7 @@ pub const CONFIG_TOML_HEADER: &str = "\
 # Structured TOML configuration:
 #   [runtime]      download, upload, and CPU worker pools
 #   [discovery]    wall pacing and fast-feed trigger discovery
-#   [screening]    YuNet face thresholds and aspect-ratio filter
+#   [screening]    photo selection mode and portrait filters
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
 #   [safety]       remote duplicate guard
@@ -462,7 +462,7 @@ pub fn load_settings_with_albums_and_store(
     let validated = validate_config_doc(&doc)?;
     let db_path = resolve_path_from_root(project_root, &args.db);
 
-    let default_ratios: &[String] = if doc.screening.enable_aspect_ratio_filter {
+    let default_ratios: &[String] = if doc.screening.uses_aspect_ratio_filter() {
         &validated.aspect_ratios
     } else {
         &[]

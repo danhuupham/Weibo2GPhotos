@@ -378,7 +378,7 @@ fn screening_ctx_for<'a>(
         album_uids: &album.uids,
         db: &ctx.db,
         media: ctx.media.as_ref(),
-        face_filter: ctx.face_filter.as_ref(),
+        face_filter: ctx.face_filter.as_deref(),
         face_policy: album.face_policy,
         aspect_ratio_filter: &album.aspect_ratio_filter,
         gif_filter: &album.gif_filter,

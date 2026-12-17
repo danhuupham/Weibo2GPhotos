@@ -14,7 +14,8 @@ use w2g_core::shutdown::StopEvent;
 
 use crate::dedup::{calculate_sha1_hash, encode_sha1_base64};
 use crate::error::{
-    RpcError, compact_error, google_http_status, is_auth_failure, redact_error_urls,
+    RpcError, compact_error, google_http_status, is_auth_failure, normalize_auth_error,
+    redact_error_urls,
 };
 use crate::pool::run_indexed_pool;
 pub use crate::rpc::backend::RpcBackend;
@@ -74,6 +75,9 @@ pub fn is_transient_batch_commit_error(err: &RpcError) -> bool {
     google_http_status(err).is_some_and(|status| TRANSIENT_COMMIT_STATUSES.contains(&status))
 }
 
+// A catalog entry with no ID represents multiple distinct albums with the exact title.
+type AlbumTitleCatalog = HashMap<String, Option<String>>;
+
 /// High-level Google Photos client.
 pub struct Client {
     pub auth_data: String,
@@ -82,7 +86,7 @@ pub struct Client {
     pub api: Arc<dyn RpcBackend>,
     retry_sleeps_enabled: bool,
     upload_gate: UploadConcurrencyGate,
-    remote_albums_cache: Mutex<Option<HashMap<String, String>>>,
+    remote_albums_cache: Mutex<Option<AlbumTitleCatalog>>,
     cluster_filters_cache: Mutex<Option<HashMap<String, DocumentCluster>>>,
 }
 
@@ -99,6 +103,30 @@ impl std::fmt::Debug for Client {
 pub type GPhotosClient = Client;
 
 type AmbiguousCommitResolution = (HashMap<String, String>, Vec<(String, String)>);
+
+fn remember_album_title(catalog: &mut AlbumTitleCatalog, title: String, album_id: String) {
+    catalog
+        .entry(title)
+        .and_modify(|known| {
+            if known.as_deref() != Some(album_id.as_str()) {
+                *known = None;
+            }
+        })
+        .or_insert(Some(album_id));
+}
+
+fn album_id_in_catalog(
+    catalog: &AlbumTitleCatalog,
+    title: &str,
+) -> Result<Option<String>, RpcError> {
+    match catalog.get(title) {
+        Some(None) => Err(RpcError::AmbiguousAlbumTitle {
+            title: title.to_owned(),
+        }),
+        Some(Some(id)) => Ok(Some(id.clone())),
+        None => Ok(None),
+    }
+}
 
 impl Client {
     /// Construct a client from `auth_data`.
@@ -218,25 +246,32 @@ impl Client {
         }
     }
 
-    /// Per-client cached remote album title -> album id lookup.
-    pub fn cached_album_id(&self, album_name: &str) -> Option<String> {
-        let guard = w2g_core::lock_mutex(&self.remote_albums_cache);
-        guard.as_ref().and_then(|map| map.get(album_name).cloned())
+    /// Resolve only titles that identify exactly one remote album.
+    pub(crate) fn find_album_id(
+        &self,
+        album_name: &str,
+        refresh: bool,
+    ) -> Result<Option<String>, RpcError> {
+        if !refresh && let Some(catalog) = w2g_core::lock_mutex(&self.remote_albums_cache).as_ref()
+        {
+            return album_id_in_catalog(catalog, album_name);
+        }
+
+        // A failed listing is never "album missing": creating in that case could
+        // create a duplicate album.
+        let mut catalog = AlbumTitleCatalog::new();
+        for album in self.list_albums().map_err(normalize_auth_error)? {
+            remember_album_title(&mut catalog, album.title, album.album_id);
+        }
+        let found = album_id_in_catalog(&catalog, album_name);
+        *w2g_core::lock_mutex(&self.remote_albums_cache) = Some(catalog);
+        found
     }
 
-    pub fn has_album_cache(&self) -> bool {
-        w2g_core::lock_mutex(&self.remote_albums_cache).is_some()
-    }
-
-    pub fn set_album_cache(&self, catalog: HashMap<String, String>) {
-        let mut guard = w2g_core::lock_mutex(&self.remote_albums_cache);
-        *guard = Some(catalog);
-    }
-
+    /// Record a known album in an already-loaded catalog without hiding conflicts.
     pub fn remember_remote_album(&self, album_name: &str, album_id: &str) {
-        let mut guard = w2g_core::lock_mutex(&self.remote_albums_cache);
-        if let Some(map) = guard.as_mut() {
-            map.insert(album_name.to_owned(), album_id.to_owned());
+        if let Some(catalog) = w2g_core::lock_mutex(&self.remote_albums_cache).as_mut() {
+            remember_album_title(catalog, album_name.to_owned(), album_id.to_owned());
         }
     }
 

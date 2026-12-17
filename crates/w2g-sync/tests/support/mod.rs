@@ -672,7 +672,7 @@ pub(crate) fn screening_ctx<'a>(
         album_uids: &[],
         db,
         media,
-        face_filter,
+        face_filter: Some(face_filter),
         face_policy: FacePolicy::default(),
         aspect_ratio_filter,
         gif_filter,

@@ -688,6 +688,83 @@ impl PhotosStore {
         })
     }
 
+    /// Return keys whose tracked photo rows all belong to an eligible UID and logical album.
+    /// A Google Photos dedup key names a library item, not an album-specific copy.
+    pub fn dedup_keys_owned_by_scope(
+        &self,
+        keys: &HashSet<&str>,
+        selected_albums_by_uid: &HashMap<&str, &str>,
+    ) -> Result<HashSet<String>, DbError> {
+        if keys.is_empty() || selected_albums_by_uid.is_empty() {
+            return Ok(HashSet::new());
+        }
+        self.handle.with_read(|conn| {
+            let is_selected = |uid: &str, album: Option<&str>| {
+                selected_albums_by_uid
+                    .get(uid)
+                    .is_some_and(|name| Some(*name) == album)
+            };
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT p.uid, a.name, p.media_key FROM photos p \
+                 LEFT JOIN users u ON u.uid = p.uid LEFT JOIN albums a ON a.album_num = u.album_num \
+                 WHERE p.dedup_key = ?1",
+            )?;
+            let mut owned = HashSet::new();
+            let mut keys_by_media: HashMap<String, Vec<&str>> = HashMap::new();
+            'keys: for &key in keys {
+                let mut rows = stmt.query(params![key])?;
+                let mut found = false;
+                let mut media_keys = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let uid: String = row.get(0)?;
+                    let album: Option<String> = row.get(1)?;
+                    if !is_selected(&uid, album.as_deref()) {
+                        continue 'keys;
+                    }
+                    if let Some(media_key) = row.get::<_, Option<String>>(2)?
+                        && !media_key.is_empty()
+                    {
+                        media_keys.push(media_key);
+                    }
+                    found = true;
+                }
+                if found {
+                    owned.insert(key.to_owned());
+                    for media_key in media_keys {
+                        keys_by_media.entry(media_key).or_default().push(key);
+                    }
+                }
+            }
+            if keys_by_media.is_empty() {
+                return Ok(owned);
+            }
+            // A tracked alias may know the library media key without knowing its dedup key.
+            // Scan these references once, not once per candidate key.
+            let mut stmt = conn.prepare(
+                "SELECT p.media_key, p.uid, a.name FROM photos p \
+                 LEFT JOIN users u ON u.uid = p.uid LEFT JOIN albums a ON a.album_num = u.album_num \
+                 WHERE p.media_key <> ''",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let media_key: String = row.get(0)?;
+                if !keys_by_media.contains_key(&media_key) {
+                    continue;
+                }
+                let uid: String = row.get(1)?;
+                let album: Option<String> = row.get(2)?;
+                if !is_selected(&uid, album.as_deref())
+                    && let Some(keys) = keys_by_media.remove(&media_key)
+                {
+                    for key in keys {
+                        owned.remove(key);
+                    }
+                }
+            }
+            Ok(owned)
+        })
+    }
+
     /// Settle displaced `duplicate` rows and mark any concurrently-uploaded matching rows `trashed`.
     pub fn finalize_displaced_trash(
         &self,

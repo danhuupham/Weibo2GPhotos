@@ -152,21 +152,21 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 ## Album sort order
 
-**Decision.** Set every album to newest-first once through the first-party `PhotosReorderCollection` RPC using `GP_AUTH_DATA`.
+**Decision.** Set newly created albums to newest-first through the first-party `PhotosReorderCollection` RPC using `GP_AUTH_DATA`. Keep the order of existing albums unless the user explicitly runs the sort command.
 
 **Context.** Google Photos creates albums in `"Recently added"` order by default. Because catch-up runs upload older posts later, albums must be explicitly ordered newest-first (`SortItemBy::TIMESTAMP`, descending) so recent photos stay at the top.
 
 **Rules.**
 
-- `attach_batch_to_album` (`uploader.rs`) automatically sends `PhotosReorderCollection` (`AlbumSortOrder::NewestFirst`) and marks `albums.sort_synced` via `AlbumStore::mark_sorted` (`AlbumsStore::mark_sorted` in `w2g-db`) whenever a new album is created or an album ID is first adopted or replaced. Any failure logs a warning and leaves `sort_synced` at `0` without failing the already-committed upload batch.
+- `attach_batch_to_album` (`uploader.rs`) automatically sends `PhotosReorderCollection` (`AlbumSortOrder::NewestFirst`) and marks `albums.sort_synced` via `AlbumStore::mark_sorted` (`AlbumsStore::mark_sorted` in `w2g-db`) only when this upload creates an album. Adopting an existing album or replacing a stale ID does not reorder the destination. Any failure logs a warning and leaves `sort_synced` at `0` without failing the already-committed upload batch.
 - `weibo2gphotos set-sort-order` reads any remaining albums the database still marks as unsorted, sends `PhotosReorderCollection` (`[album_id, null, 4, null, null, null, null, [2, true]]`) with `GP_AUTH_DATA`, and records `albums.sort_synced` for every album updated.
 - A failed album keeps the marker at `0`, so the next `set-sort-order` pass tries it again. A named album (`--album`) is sorted whatever the marker says, so a lost order can be repaired without a new album.
-- Adopting a different remote album id resets the marker before reapplying `NewestFirst`, because the order of a replaced album is unknown.
+- Saving a different remote album ID resets the marker without changing the album order. The explicit sort command can update it later.
 - Missing or expired `GP_AUTH_DATA` fails the standalone `set-sort-order` pass without touching the database.
 
 **Where it lives.**
 
-- [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) — applies `NewestFirst` once when creating or adopting an album (`attach_batch_to_album`).
+- [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) — applies `NewestFirst` once when creating an album (`attach_batch_to_album`).
 - [`set_sort_order.rs`](../../crates/w2g-sync/src/maint/set_sort_order.rs) and [`covers.rs`](../../crates/weibo2gphotos/src/cli/covers.rs) — headless sort-order pass and CLI wrapper (`cmd_set_sort_order`).
 - [`collections.rs`](../../crates/w2g-gphotos/src/collections.rs) — `set_album_sort_orders` via `PhotosReorderCollection`.
 - [`albums.rs`](../../crates/w2g-db/src/albums.rs) — owns the `sort_synced` marker.

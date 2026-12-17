@@ -19,7 +19,7 @@ mod tests {
     use w2g_gphotos::rpc::protocol::{CommitItem, LibraryPage, ScottyTicket, UploadQuality};
     use w2g_gphotos::uploader::{
         AlbumStore, AttachAlbumRequest, BatchUploadError, BatchUploadRequest, LibraryUploadRequest,
-        attach_uploaded_items_to_album, dedup_keys_for, retry_upload_concurrency,
+        UploadResult, attach_uploaded_items_to_album, dedup_keys_for, retry_upload_concurrency,
         stage_batch_upload, upload_batch_to_album, upload_batch_to_album_detailed,
         upload_items_to_library,
     };
@@ -238,18 +238,139 @@ mod tests {
                 ("real_id".to_owned(), vec!["mk_1".to_owned()]),
             ]
         );
-        assert_eq!(
-            *backend.reorder_calls.lock().unwrap(),
-            vec![("real_id".to_owned(), true)]
-        );
-        assert_eq!(
-            *db.sorted_albums.lock().unwrap(),
-            vec!["Test Album".to_owned()]
-        );
+        assert!(backend.reorder_calls.lock().unwrap().is_empty());
+        assert!(db.sorted_albums.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn create_album_caches_catalog_and_sets_sort_order_once() {
+    fn ambiguous_exact_title_never_writes_to_a_destination_or_retries_from_cache() {
+        let backend = MockRpcBackend::new();
+        let mut first = page_with_albums(&[("first_id", "Album A")]);
+        first.resume_token = "next_page".to_owned();
+        backend.library_pages.lock().unwrap().extend([
+            Ok(first),
+            Ok(page_with_albums(&[("second_id", "Album A")])),
+            // Any unintended retry that refreshes the catalog would only see one match.
+            Ok(page_with_albums(&[("second_id", "Album A")])),
+        ]);
+        let client =
+            Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false);
+        let db = MemoryAlbumStore::default();
+        let items = [UploadItem::new(
+            "img.jpg",
+            b"bytes".to_vec(),
+            None,
+            None,
+            None,
+        )];
+        let library = UploadResult {
+            media_keys: [("img.jpg".to_owned(), "media_id".to_owned())].into(),
+            ..UploadResult::default()
+        };
+        let request = AttachAlbumRequest {
+            items: &items,
+            album_name: "Album A",
+            db: &db,
+            batch: 1,
+            stop_event: None,
+            started_at: std::time::Instant::now(),
+        };
+
+        for _ in 0..2 {
+            let err = attach_uploaded_items_to_album(&client, request, &library).unwrap_err();
+            assert!(matches!(&err, RpcError::AmbiguousAlbumTitle { title } if title == "Album A"));
+            assert!(err.to_string().contains("only the intended destination"));
+        }
+        assert_eq!(backend.library_pages.lock().unwrap().len(), 1);
+        assert!(backend.create_album_calls.lock().unwrap().is_empty());
+        assert!(backend.add_media_calls.lock().unwrap().is_empty());
+        assert!(backend.reorder_calls.lock().unwrap().is_empty());
+        assert_eq!(backend.upload_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.commit_uploads_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.commit_upload_calls.load(Ordering::SeqCst), 0);
+        assert!(db.set_calls.lock().unwrap().is_empty());
+
+        // An already saved ID is authoritative even when the title is ambiguous.
+        db.set_album_id("Album A", "first_id").unwrap();
+        assert_eq!(
+            attach_uploaded_items_to_album(&client, request, &library)
+                .unwrap()
+                .count,
+            1
+        );
+        assert_eq!(
+            backend.add_media_calls.lock().unwrap().as_slice(),
+            &[("first_id".to_owned(), vec!["media_id".to_owned()])]
+        );
+        assert!(backend.reorder_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ambiguous_title_after_stale_id_keeps_the_saved_id_and_never_falls_back() {
+        let backend = MockRpcBackend::new();
+        backend
+            .add_media_results
+            .lock()
+            .unwrap()
+            .push(Err(RpcError::HttpStatus {
+                status: 403,
+                url: String::new(),
+                body: String::new(),
+                retry_after: None,
+            }));
+        backend
+            .library_pages
+            .lock()
+            .unwrap()
+            .push(Ok(page_with_albums(&[
+                ("first_id", "Album A"),
+                ("second_id", "Album A"),
+            ])));
+        let client =
+            Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false);
+        let db = MemoryAlbumStore::default();
+        db.set_album_id("Album A", "stale_id").unwrap();
+        let items = [UploadItem::new(
+            "img.jpg",
+            b"bytes".to_vec(),
+            None,
+            None,
+            None,
+        )];
+        let library = UploadResult {
+            media_keys: [("img.jpg".to_owned(), "media_id".to_owned())].into(),
+            ..UploadResult::default()
+        };
+        let err = attach_uploaded_items_to_album(
+            &client,
+            AttachAlbumRequest {
+                items: &items,
+                album_name: "Album A",
+                db: &db,
+                batch: 1,
+                stop_event: None,
+                started_at: std::time::Instant::now(),
+            },
+            &library,
+        )
+        .unwrap_err();
+
+        assert!(matches!(err, RpcError::AmbiguousAlbumTitle { .. }));
+        assert_eq!(
+            db.get_album_id("Album A").unwrap().as_deref(),
+            Some("stale_id")
+        );
+        assert_eq!(db.set_calls.lock().unwrap().len(), 1);
+        assert_eq!(
+            backend.add_media_calls.lock().unwrap().as_slice(),
+            &[("stale_id".to_owned(), vec!["media_id".to_owned()])]
+        );
+        assert!(backend.create_album_calls.lock().unwrap().is_empty());
+        assert!(backend.reorder_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn create_album_sets_sort_order_once() {
         let items = vec![UploadItem::new(
             "img1.jpg",
             b"bytes".to_vec(),
@@ -288,10 +409,6 @@ mod tests {
         .unwrap();
         assert_eq!(
             db2.get_album_id("Album A").unwrap().as_deref(),
-            Some("created_a")
-        );
-        assert_eq!(
-            client2.cached_album_id("Album A").as_deref(),
             Some("created_a")
         );
         assert_eq!(
@@ -767,10 +884,8 @@ mod tests {
         );
         let updated_shards = store.get_album_shards("Artist").unwrap();
         assert_eq!(updated_shards[0].album_id, "recovered_shard_id");
-        assert_eq!(
-            store.sorted_shards.lock().unwrap().as_slice(),
-            &[("Artist".to_owned(), 2015)]
-        );
+        assert!(backend.reorder_calls.lock().unwrap().is_empty());
+        assert!(store.sorted_shards.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1307,7 +1422,11 @@ mod tests {
             .library_pages
             .lock()
             .unwrap()
-            .push(Ok(page_with_albums(&[("existing_id", "Album A")])));
+            .push(Ok(page_with_albums(&[
+                ("existing_id", "Album A"),
+                ("existing_id", "Album A"),
+                ("another_id", "album a"),
+            ])));
         let client =
             Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false);
         let db = MemoryAlbumStore::default();
@@ -1341,6 +1460,8 @@ mod tests {
             Some("existing_id")
         );
         assert!(backend.create_album_calls.lock().unwrap().is_empty());
+        assert!(backend.reorder_calls.lock().unwrap().is_empty());
+        assert!(db.sorted_albums.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -221,7 +221,7 @@ impl DesktopRuntime {
                     "preview requires a local model".to_owned(),
                 ))
             })?;
-        Ok(Some((detector, settings.screening)))
+        Ok(detector.map(|detector| (detector, settings.screening)))
     }
 
     #[cfg(all(test, windows))]

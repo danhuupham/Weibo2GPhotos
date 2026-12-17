@@ -4,6 +4,12 @@
 
 A candidate can fail a local check, a preview check or a full-size check. The album's perceptual hash (pHash) index then helps choose between visually similar photos.
 
+In the `portrait` [screening mode](configuration-and-profiles.md#screening-mode),
+the preview and original stages run the configured face and aspect-ratio
+checks. In `all_photos`, they still validate and hash supported stills but
+skip those checks and do not load YuNet. This setting does not reconsider
+already rejected photos or change duplicate handling.
+
 ## Two-stage screening and YuNet face detection
 
 **Decision.** Check dimensions and GIF markers locally, then screen the `mw1024` preview

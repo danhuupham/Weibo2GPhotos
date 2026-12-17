@@ -115,7 +115,7 @@ pub struct ScreeningContext<'a> {
     pub album_uids: &'a [String],
     pub db: &'a SyncDatabase,
     pub media: &'a dyn MediaDownloader,
-    pub face_filter: &'a dyn FaceAnalyzer,
+    pub face_filter: Option<&'a dyn FaceAnalyzer>,
     /// Resolved per-album face thresholds for the one shared detector.
     pub face_policy: FacePolicy,
     pub aspect_ratio_filter: &'a AspectRatioFilter,
