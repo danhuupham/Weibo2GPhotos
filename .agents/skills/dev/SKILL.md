@@ -9,42 +9,34 @@ description: >-
 
 # Development workflow and change recipes
 
-All cross-shell developer commands run through std-first pure-Rust `crates/xtask` aliases (only workspace-inherited dependencies; see the crate table in [`architecture.md`](../../../docs/design/architecture.md)) configured in [`.cargo/config.toml`](../../../.cargo/config.toml) (`RUSTDOCFLAGS = "-D warnings"` is set automatically).
-
 ## Work on a public change
 
-Follow the [branch and publication rules](../../../AGENTS.md#commit-and-publish) and [contribution workflow](../../../CONTRIBUTING.md). Start from the public `main` on a topic branch. For a fork, review the [isolation precautions](../../../SECURITY.md#protect-your-account-and-library) before running tools.
-
-Review `git diff --cached` before committing. In the maintainer checkout, fetch `origin/main` and inspect `git log -p origin/main..HEAD` before publishing. Check attachments separately. Use the [PR template](../../../.github/pull_request_template.md) and squash only the revision that passed CI.
+Follow [the contribution workflow](../../../CONTRIBUTING.md), including the
+[publication checklist](../../../CONTRIBUTING.md#publish-a-pull-request)
+and [security precautions](../../../SECURITY.md#protect-your-account-and-library)
+before running tools from a fork. Review the staged diff and all outgoing
+commits before publishing.
 
 ## Checks and Git hooks
 
-Run the full `cargo gate` before pushing.
-
-For manual verification, confirm the running process uses the intended build and data paths. If a restart is needed, check for active work beforehand and verify the application state afterward.
-
-For dependency updates, follow the [version policy](../../../docs/design/architecture.md#technology-and-version-policy). Use [`cargo check-versions`](../../../docs/design/architecture.md#local-version-check) only when its online diagnostics are useful.
-
-Set `$crate` to the affected package name and check it before running the workspace gate.
+Use [development checks](../../../CONTRIBUTING.md#development-tools). Start
+with the affected package and reproduce the full [quality gate](../../../docs/design/architecture.md#quality-gate)
+before pushing. Use [`cargo check-versions`](../../../docs/design/architecture.md#local-version-check)
+only when its online diagnostics are useful, and follow the
+[version policy](../../../docs/design/architecture.md#technology-and-version-policy).
 
 ```powershell
+$crate = 'weibo2gphotos' # replace with the affected package
 cargo clippy -p $crate --all-targets -- -D warnings
-cargo nextest run -p $crate
-cargo gate --fast          # fmt + clippy + nextest/test + check-docs + check-fixtures
-cargo gate --checks-only   # reproduce the CI job for all non-test gate steps
-cargo gate --tests-only    # reproduce the CI job for workspace tests and doctests
-cargo gate                 # fmt, clippy, clippy-core-no-default, rustdoc, machete, nextest/test (+ doctests when cargo-nextest is installed), check-docs, check-fixtures, deny (honors CARGO_NET_OFFLINE=true)
-cargo gate --json          # structured per-step timing and pass/fail JSON summary
-cargo check-docs           # verify links, anchors, source paths, crate table, and page index
-cargo xtask check-fixtures # flag private album labels/UIDs/media IDs in tests, docs, and skills (also runs in gate + pre-commit)
-cargo mutants -p $crate    # optional mutation testing for the affected crate
-cargo xtask pre-commit     # block forbidden staged files, normalize CRLF -> LF, run fast staged checks
-cargo xtask commit-msg "<message-file>" # validate the Conventional Commits subject
+cargo test -p $crate
+cargo gate --json
 ```
 
-`.githooks/pre-commit` and `.githooks/commit-msg` are minimal POSIX trampolines delegating to `cargo xtask pre-commit` (which rejects `state.sqlite3*`, `config.toml`, locks, and runtime caches, normalizes LF line endings, and runs fast staged checks (fmt+clippy when Rust files are staged; check-docs + check-fixtures when docs or Rust files are staged)) and `cargo xtask commit-msg`.
-
-Optional fast Windows linking: install LLVM via Scoop (`scoop install llvm`) and configure `[target.x86_64-pc-windows-msvc]` `linker = "lld-link"` in `%USERPROFILE%\.cargo\config.toml`.
+The [Git hooks](../../../README.md#run-checks) reject staged runtime files
+such as `state.sqlite3*`, `config.toml`, locks and caches. They normalize LF,
+run the applicable checks and validate the Conventional Commits subject.
+For manual verification, check the active build and data paths. Check for
+active work before restarting and verify application state afterward.
 
 ## Change recipes
 
@@ -88,7 +80,7 @@ For layout or interaction fixes, use [w2g-test-quality](../w2g-test-quality/SKIL
 
 ### 5. Add a Google Photos first-party RPC
 
-1. Encode/decode binary Protobuf payloads in [`rpc/protocol.rs`](../../../crates/w2g-gphotos/src/rpc/protocol.rs) using `#[derive(prost::Message)]` (or `prost::encoding`-backed `ProtoWriter`/`ProtoReader` and `SpecNode` in [`proto.rs`](../../../crates/w2g-gphotos/src/proto.rs)), and JSPB payloads with `serde_json`.
+1. Add typed Protobuf or JSPB codecs in [`rpc/protocol.rs`](../../../crates/w2g-gphotos/src/rpc/protocol.rs). Reuse [`proto.rs`](../../../crates/w2g-gphotos/src/proto.rs) for field-driven Protobuf.
 2. Add the endpoint URL constant and transport call in [`rpc/transport.rs`](../../../crates/w2g-gphotos/src/rpc/transport.rs) and [`rpc/backend.rs`](../../../crates/w2g-gphotos/src/rpc/backend.rs), choosing the right `PriorityGate` tier (`rpc/gate.rs`) and retry policy.
 3. Expose the domain helper in [`rpc/client.rs`](../../../crates/w2g-gphotos/src/rpc/client.rs) or the owning module at the crate root ([`collections.rs`](../../../crates/w2g-gphotos/src/collections.rs), [`search.rs`](../../../crates/w2g-gphotos/src/search.rs), [`archive.rs`](../../../crates/w2g-gphotos/src/archive.rs), [`trash.rs`](../../../crates/w2g-gphotos/src/trash.rs)).
 4. Add wire-format tests in [`rpc_protocol_test.rs`](../../../crates/w2g-gphotos/tests/rpc_protocol_test.rs) and mocked transport tests in [`rpc_transport_test.rs`](../../../crates/w2g-gphotos/tests/rpc_transport_test.rs) or [`fe_maintenance_rpc_test.rs`](../../../crates/w2g-gphotos/tests/fe_maintenance_rpc_test.rs).

@@ -149,7 +149,7 @@ cargo run --release -p weibo2gphotos -- album prune-shells --album "<name>" --to
 cargo run --release -p weibo2gphotos -- album remove-items --album "<name>" --dedup-key "<keys>" --toon
 ```
 
-These commands inspect or preview changes. A live split needs the run lock and Google Photos credentials. Keep the album scope and omit `--dry-run` to execute the selected plan. Both `prune-shells` and `remove-items` preview by default and require `--apply` to make changes. Removing items from the primary album keeps the photos in the library.
+These commands inspect or preview changes. A live split needs the DB run lock and Google Photos credentials. Keep the album scope and omit `--dry-run` to execute the selected plan. Both `prune-shells` and `remove-items` preview by default and require `--apply` to make changes. Removing items from the primary album keeps the photos in the library.
 
 Use `--rebuild` to skip shard reuse on eligible splits. To merge shards back into the primary album, preview `--rebalance --rebuild` explicitly. A split can delete superseded Google Photos albums. If cleanup was interrupted, inspect `prune-shells` results against tracked IDs before applying. Removing an album leaves its photos in the library.
 
@@ -172,19 +172,24 @@ For a requested live run, allow time for the paced search to complete. Run it in
 if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe search-and-trash } else { cargo run --release -p weibo2gphotos -- search-and-trash }
 ```
 
-Add `--dry-run` only when asked to count matches first (still authenticates with `GP_AUTH_DATA` and uses search RPC quota to query Google Photos, while leaving Google Photos items and `state.sqlite3` unchanged). Pass `--album <ALBUM>` or `--exclude-album <ALBUM>` (repeatable or comma-separated) to restrict or exclude specific configured albums for a single run without editing `config.toml`. Pass `--config PATH` or `--db PATH` to target non-default files.
+Use `--dry-run` for a preview. It authenticates with `GP_AUTH_DATA` and spends
+search RPC quota, but does not change Google Photos items or `state.sqlite3`.
+Pass `--album <ALBUM>` or `--exclude-album <ALBUM>` (repeatable or comma-separated)
+to scope one run without editing `config.toml`. Use `--config PATH` or `--db PATH`
+for non-default files.
 
-Operational rules:
-
-- Live search runs alongside `sync`. It skips the DB run lock, takes `.gphotos_maint.lock` under `app_home` and exits with code `2` if another maintenance job holds it.
-- Search previews skip both the DB run and maintenance locks. Live searches and previews use the separate [search budget lock](../../../docs/design/storage-and-run-safety.md#the-single-instance-lock) to reserve calls.
-- Keyword and collection searches share a [rolling request budget](../../../docs/reference/gphotos-rpc.md#where-limits-and-pacing-are-set). Allow for pacing and retries when estimating completion.
-- `[search_trash]` accepts keywords and utility collections by name or `/documents/` URL. Pass-wide album filters apply to both. Use `keyword_includes` and `keyword_excludes` to refine individual keywords.
-- With an active include filter, search skips sources that have no eligible albums left after filtering. After the [initial keyword pages](../../../docs/design/configuration-and-profiles.md#page-limits), it spends leftover budget on more keyword pages while reserving calls for eligible collections.
-- Avoid unquoted `-term` tokens. Google returns HTTP 500 and config validation rejects them. Use quoted phrases or album filters instead.
-- Real runs move matches to the Google Photos bin and mark matching `uploaded` rows `trashed` with `last_error` recording the matched source labels, returning exit code `1` if any batch fails remotely. Pass `--toon` to `search-and-trash`, `search-and-archive`, `archive-to-trash`, or `restore-trash` for structured output.
-
-Report the scope, matches, skipped items, changes and failures from the structured result or logs. Only `status: complete` with zero matches means the required scan found nothing. A deferred, partial, unavailable, stalled or stopped required scan makes no search-driven changes; any reported matches are only those observed. Keep separately reported scheduled Archive-to-Trash results distinct. Distinguish a preview or an empty result from a failed search. Include any authentication, quota or configuration error without exposing secrets.
+- Live Search & Trash and Search & Archive take the DB run lock before
+  `.gphotos_maint.lock`. They cannot run alongside Sync writing the same database.
+  CLI lock contention exits with code `2`. Preview takes neither lock; both paths
+  reserve remote calls through the separate [search budget lock](../../../docs/design/storage-and-run-safety.md#the-single-instance-lock).
+- Pass-wide album filters apply to both keywords and collections. Use
+  `keyword_includes` and `keyword_excludes` for individual keywords. Use quoted
+  phrases or album filters rather than unquoted `-term`, which validation rejects.
+- Report the scope, observed matches, changes and failures. Only `status: complete`
+  with no matches means the required scan found nothing. An incomplete scan exits
+  nonzero without search-driven changes. In scheduled `both` mode, separately
+  authorized Archive-to-Trash may still run; report it separately. For status
+  values and retry guidance, see [Search completion and safe retry](../../../docs/design/configuration-and-profiles.md#search-completion-and-safe-retry).
 
 ### Run search-and-archive (review in Archive before trashing)
 
