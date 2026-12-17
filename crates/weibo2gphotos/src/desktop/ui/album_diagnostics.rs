@@ -341,7 +341,13 @@ mod tests {
     fn status_width_includes_gaps_without_overflow_at_ordinary_sizes() {
         let minimum = status_width(&COLUMN_MIN_WIDTHS);
         let narrow = StatusLayout::for_viewport(minimum - 40.0, 24.0);
-        assert_eq!(narrow.widths, COLUMN_MIN_WIDTHS);
+        assert!(
+            narrow
+                .widths
+                .into_iter()
+                .zip(COLUMN_MIN_WIDTHS)
+                .all(|(actual, min)| (actual - min).abs() < f32::EPSILON)
+        );
         for width in [minimum, minimum + 0.7, 900.0, 1_325.4] {
             let layout = StatusLayout::for_viewport(width, 24.0);
             let used = status_width(&layout.widths);
