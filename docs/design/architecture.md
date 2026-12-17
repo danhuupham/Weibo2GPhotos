@@ -101,6 +101,7 @@ Each crate name links to its manifest. The responsibility links open the module 
 | Layer | Crate | Depends on | Responsibility |
 | :--- | :--- | :--- | :--- |
 | 0 | [`w2g-core`](../../crates/w2g-core/Cargo.toml) | None | [Domain types and shared primitives](../../crates/w2g-core/src/lib.rs), constants, atomic configuration, credential store abstraction, `media_magic`, `sina_cdn`, network helpers, pacing, paths, shutdown, logging and fatal invariants |
+| 0 | [`w2g-motion-photo`](../../crates/w2g-motion-photo/Cargo.toml) | None | Dependency-free [JPEG Motion Photo muxing](media-formats.md#live-photo-muxing) |
 | 1 | [`w2g-db`](../../crates/w2g-db/Cargo.toml) | 0 | [SQLite stores](../../crates/w2g-db/src/lib.rs), schema, indexes, `rows`, `tx_mutations`, `DbAccess`, read pools, `db_version_token` and dashboard queries |
 | 1 | [`w2g-media`](../../crates/w2g-media/Cargo.toml) | 0 | [Image processing](../../crates/w2g-media/src/lib.rs), cover crops, YuNet, scoring, screening, EXIF, Motion Photos and perceptual hashes |
 | 1 | [`w2g-weibo`](../../crates/w2g-weibo/Cargo.toml) | 0 with `net` | [Weibo client](../../crates/w2g-weibo/src/lib.rs), `cookie_store` Visitor cache, `WEIBO_COOKIE` parser, Sina CDN downloads, `LiveClipGate` and page or follow parsing |

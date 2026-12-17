@@ -12,8 +12,8 @@ use w2g_core::{lock_mutex, wait_condvar_timeout};
 use w2g_media::aspect_ratio::AspectRatioFilter;
 use w2g_media::face_filter::FacePolicy;
 use w2g_media::gif_filter::GifFilter;
-use w2g_media::motion_photo::is_motion_photo;
 use w2g_media::phash_index::AlbumHashIndex;
+use w2g_motion_photo::is_motion_photo;
 use w2g_weibo::cdn::PreviewFetch;
 
 use crate::EXTERNAL_STOP_FALLBACK;

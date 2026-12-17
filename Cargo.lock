@@ -4741,6 +4741,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "w2g-motion-photo"
+version = "0.1.0"
+
+[[package]]
 name = "w2g-sync"
 version = "0.1.0"
 dependencies = [
@@ -4756,6 +4760,7 @@ dependencies = [
  "w2g-db",
  "w2g-gphotos",
  "w2g-media",
+ "w2g-motion-photo",
  "w2g-weibo",
 ]
 
