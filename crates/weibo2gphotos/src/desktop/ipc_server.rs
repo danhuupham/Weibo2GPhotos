@@ -430,7 +430,7 @@ mod tests {
         // Send exactly one byte over the limit, leaving no unread bytes when the server closes.
         let mut raw = TcpStream::connect(("127.0.0.1", ep.port)).expect("raw connect");
         let mut oversized = serde_json::to_vec(&IpcRequest {
-            token: ep.token.clone(),
+            token: ep.token,
             command: IpcCommand::State,
         })
         .expect("encode oversized request");
