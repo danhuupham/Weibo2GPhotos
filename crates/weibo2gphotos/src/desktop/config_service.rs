@@ -27,6 +27,7 @@ use crate::platform::desktop_config::{
 };
 use crate::platform::lock::{ProcessLock, acquire_config_lock, acquire_run_lock_for_db};
 
+#[derive(Clone, Copy)]
 pub(crate) enum AlbumSave {
     Create,
     Upsert,
