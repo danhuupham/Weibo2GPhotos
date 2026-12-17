@@ -29,8 +29,7 @@ Follow the [review and merge process](#review-and-merge) for CI and branch clean
 1. Follow the [Windows build instructions](README.md#build). If you don't have
    write access, [create a fork](https://docs.github.com/en/get-started/exploring-projects-on-github/contributing-to-a-project)
    and use its clone URL. Enable [Git hooks](README.md#run-checks) in a trusted checkout.
-2. Create a branch from the latest upstream `main`. Give it a short, descriptive
-   name and use a separate branch for each unrelated change.
+2. Create a branch following the [branch naming guidance](#branch-names).
 3. Use synthetic names, account IDs and media. Run tests with mocks and
    temporary databases. Keep real accounts and library data out of development and CI.
 4. Run `cargo gate --fast` while iterating. For behavior changes, add an offline
