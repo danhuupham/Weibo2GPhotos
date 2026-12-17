@@ -9,8 +9,8 @@ use w2g_core::config::{
     sync_search_trash_album_rename,
 };
 use w2g_core::config_profiles::{
-    AlbumEntry, AlbumOverrides, ConfigDocument, MAX_INTERVAL_HOURS, parse_csv_values,
-    parse_uid_list_str, validate_album_entry, validate_hhmm,
+    AlbumEntry, AlbumOverrides, ConfigDocument, MAX_INTERVAL_HOURS, ScreeningMode,
+    parse_csv_values, parse_uid_list_str, validate_album_entry, validate_hhmm,
 };
 use w2g_core::credentials::{CredentialKey, MemoryCredentialStore, save_credential_to};
 use w2g_core::paths::resolve_path_from_root;
@@ -60,16 +60,18 @@ fn test_shipped_config_toml_loading() {
         .unwrap_or_else(|e| panic!("read config.example.toml: {e}"));
     let doc = load_config_doc(&example_path)
         .unwrap_or_else(|e| panic!("config.example.toml parses: {e}"));
-    let expected = ConfigDocument::default();
+    let mut expected = ConfigDocument::default();
+    assert_eq!(expected.screening.mode, ScreeningMode::Portrait);
+    expected.screening.mode = ScreeningMode::AllPhotos;
     assert_eq!(
         doc, expected,
-        "config.example.toml defaults drifted from ConfigDocument::default()"
+        "config.example.toml should select all_photos and keep all other defaults"
     );
     let example_table: toml::Table = raw_example
         .parse()
         .unwrap_or_else(|e| panic!("parse config.example.toml as TOML table: {e}"));
     let expected_table: toml::Table = toml::Table::try_from(&expected)
-        .unwrap_or_else(|e| panic!("serialize ConfigDocument::default() to TOML table: {e}"));
+        .unwrap_or_else(|e| panic!("serialize expected example settings to TOML table: {e}"));
     for (section, expected_val) in &expected_table {
         let Some(actual_section) = example_table.get(section).and_then(toml::Value::as_table)
         else {

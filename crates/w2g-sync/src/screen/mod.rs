@@ -100,16 +100,30 @@ fn build_screen_result(
     }
 }
 
-/// Run the `YuNet` clear-face screen directly on an already-decoded RGB8 pixel buffer.
+/// Screen an already-decoded RGB8 pixel buffer; skip inference when no analyzer is configured.
+#[must_use]
 pub fn screen_rgb(
     rgb: &[u8],
     orig_w: u32,
     orig_h: u32,
-    face_filter: &dyn FaceAnalyzer,
+    face_filter: Option<&dyn FaceAnalyzer>,
     policy: FacePolicy,
     filename: &str,
     stage: &str,
 ) -> ScreenResult {
-    let analysis = face_filter.analyze_rgb(rgb, orig_w, orig_h, policy);
-    build_screen_result(analysis, filename, stage, Some((orig_w, orig_h)))
+    if let Some(face_filter) = face_filter {
+        let analysis = face_filter.analyze_rgb(rgb, orig_w, orig_h, policy);
+        build_screen_result(analysis, filename, stage, Some((orig_w, orig_h)))
+    } else {
+        ScreenResult {
+            status: ScreenOutcome::Matched,
+            photo_score: 0.0,
+            width: Some(orig_w),
+            height: Some(orig_h),
+            face_count: None,
+            face_confidence: None,
+            error: None,
+            analysis: None,
+        }
+    }
 }

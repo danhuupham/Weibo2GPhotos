@@ -319,12 +319,15 @@ pub struct AlbumFilters {
 impl AlbumFilters {
     fn resolved_sections(
         settings: &Settings,
-        album_name: &str,
+        album_name: Option<&str>,
     ) -> (ScreeningConfig, FavoritesConfig) {
         let (mut screening, mut favorites) =
             (settings.screening.clone(), settings.favorites.clone());
-        if let Some(cfg) = settings.album_configs.get(album_name) {
+        if let Some(cfg) = album_name.and_then(|name| settings.album_configs.get(name)) {
             cfg.overrides.apply_to(&mut screening, &mut favorites);
+        }
+        if !screening.uses_face_screening() {
+            favorites.best_photos = false;
         }
         (screening, favorites)
     }
@@ -332,7 +335,7 @@ impl AlbumFilters {
     /// Resolved favorites for one album, copying only the small section (startup metadata).
     #[must_use]
     pub(crate) fn favorites_for_album(settings: &Settings, album_name: &str) -> FavoritesConfig {
-        Self::resolved_sections(settings, album_name).1
+        Self::resolved_sections(settings, Some(album_name)).1
     }
 
     fn from_sections(
@@ -355,10 +358,11 @@ impl AlbumFilters {
     /// Resolve the run defaults, including the pHash config shared by all albums.
     #[must_use]
     pub fn from_settings(settings: &Settings) -> Self {
+        let (screening, favorites) = Self::resolved_sections(settings, None);
         Self::from_sections(
             settings,
-            settings.screening.clone(),
-            settings.favorites.clone(),
+            screening,
+            favorites,
             Arc::new(settings.phash.clone()),
         )
     }
@@ -366,7 +370,7 @@ impl AlbumFilters {
     /// Build one album's filters: global small sections plus its `AlbumOverrides`, sharing `phash`.
     #[must_use]
     pub fn for_album(settings: &Settings, album_name: &str, phash: Arc<PhashConfig>) -> Self {
-        let (screening, favorites) = Self::resolved_sections(settings, album_name);
+        let (screening, favorites) = Self::resolved_sections(settings, Some(album_name));
         Self::from_sections(settings, screening, favorites, phash)
     }
 

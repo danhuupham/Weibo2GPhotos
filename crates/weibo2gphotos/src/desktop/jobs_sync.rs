@@ -56,20 +56,23 @@ impl JobRunner {
         &self,
         settings: &Settings,
         download: ModelDownloader,
-    ) -> Result<Arc<dyn FaceAnalyzer>, SyncError> {
+    ) -> Result<Option<Arc<dyn FaceAnalyzer>>, SyncError> {
+        if !settings.screening.uses_face_screening() {
+            return Ok(None);
+        }
         // A cold sync and the Photos worker can request the same GPU session together.
         let mut guard = w2g_core::lock_mutex(&self.cached_face_filter);
         if let Some(ref cached) = *guard
             && cached.matches(settings)
         {
-            return Ok(Arc::clone(&cached.filter));
+            return Ok(Some(Arc::clone(&cached.filter)));
         }
         let built = build_face_filter(settings, download)?;
         *guard = Some(CachedFaceFilter {
             model_path: settings.yunet_model_path.clone(),
             filter: Arc::clone(&built),
         });
-        Ok(built)
+        Ok(Some(built))
     }
 
     // Remember unattempted work even if the worker cannot start or the active sync stops.
@@ -203,7 +206,7 @@ impl JobRunner {
                         skip_startup_metadata: true,
                         pending_attempts_by_uid: Some(attempts),
                         on_bridge_ready: None,
-                        face_filter_override: Some(face_filter_override),
+                        face_filter_override,
                     },
                 )?;
                 Ok(format!(
@@ -309,7 +312,7 @@ impl JobRunner {
                         skip_startup_metadata: false,
                         pending_attempts_by_uid: None,
                         on_bridge_ready,
-                        face_filter_override: Some(face_filter_override),
+                        face_filter_override,
                     },
                 )?;
                 Ok(format!(

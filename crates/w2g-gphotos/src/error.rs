@@ -77,6 +77,11 @@ pub enum RpcError {
     /// A batch commit reply contained a different number of entries than requested; the server may already have committed them.
     #[error("Batch commit returned {actual} item(s) for {expected} upload(s)")]
     BatchCommitCountMismatch { expected: usize, actual: usize },
+    /// More than one distinct remote album has the requested exact title.
+    #[error(
+        "Multiple Google Photos albums have the exact title {title:?}. Rename the other matching albums so only the intended destination has that title, then retry."
+    )]
+    AmbiguousAlbumTitle { title: String },
     /// Rolling 45-minute search RPC budget exhausted.
     #[error("{0}")]
     SearchBudgetExhausted(String),
@@ -142,6 +147,7 @@ impl RetryErrorInfo for RpcError {
             Self::WireEncode(_) => "WireEncode",
             Self::WireDecode(_) => "WireDecode",
             Self::BatchCommitCountMismatch { .. } => "BatchCommitCountMismatch",
+            Self::AmbiguousAlbumTitle { .. } => "AmbiguousAlbumTitle",
             Self::SearchBudgetExhausted(_) => "SearchBudgetExhausted",
             Self::CoverNotAccepted(_) => "CoverNotAccepted",
             Self::Aborted(_) => "Aborted",
@@ -267,12 +273,14 @@ pub fn normalize_auth_error(err: RpcError) -> RpcError {
     }
 }
 
-/// Retry predicate: 400/401/403 client/auth errors and search budget exhaustion never succeed by waiting.
+/// Retry predicate: client/auth errors, ambiguous titles, and exhausted search budgets never succeed by waiting.
 #[must_use]
 pub fn is_fatal_google_error(err: &RpcError) -> bool {
     if matches!(
         err,
-        RpcError::GoogleAuthExpired { .. } | RpcError::SearchBudgetExhausted(_)
+        RpcError::GoogleAuthExpired { .. }
+            | RpcError::AmbiguousAlbumTitle { .. }
+            | RpcError::SearchBudgetExhausted(_)
     ) {
         return true;
     }

@@ -53,8 +53,14 @@ impl<'a> AlbumGroup<'a> {
         stop_event: Option<&StopEvent>,
         err: &RpcError,
     ) -> Result<(), SyncError> {
+        // A destination that the user needs to disambiguate is not a failed photo.
         if is_auth_failure(err)
-            || matches!(err, RpcError::Aborted(_) | RpcError::InvalidAuthData(_))
+            || matches!(
+                err,
+                RpcError::Aborted(_)
+                    | RpcError::InvalidAuthData(_)
+                    | RpcError::AmbiguousAlbumTitle { .. }
+            )
             || stop_event.is_some_and(StopEvent::is_set)
         {
             return Ok(());

@@ -519,25 +519,6 @@ pub fn dedup_keys_for(
     Ok(dedup_keys)
 }
 
-fn find_album_id(
-    gp_client: &Client,
-    album_name: &str,
-    refresh: bool,
-) -> Result<Option<String>, RpcError> {
-    if !refresh && gp_client.has_album_cache() {
-        return Ok(gp_client.cached_album_id(album_name));
-    }
-    // A failed listing is never "album missing": treating it as such creates a duplicate album.
-    let albums = gp_client.list_albums().map_err(normalize_auth_error)?;
-    let mut catalog = HashMap::new();
-    for album in albums {
-        catalog.entry(album.title).or_insert(album.album_id);
-    }
-    let found = catalog.get(album_name).cloned();
-    gp_client.set_album_cache(catalog);
-    Ok(found)
-}
-
 fn warn_split_album(album_name: &str, created_keys: &[String]) {
     let overflow: String = created_keys[1..]
         .iter()
@@ -660,7 +641,7 @@ fn attach_to_slot_retried(
                     {
                         return Err(err);
                     }
-                    let recovered = find_album_id(gp_client, album_name, true)?;
+                    let recovered = gp_client.find_album_id(album_name, true)?;
                     adopted.store(true, Ordering::SeqCst);
                     let Some(new_id) = recovered else {
                         return Err(err);
@@ -711,7 +692,7 @@ fn create_or_adopt_album(
             unconfirmed_flag.store(false, Ordering::SeqCst);
             let cur = attempt.fetch_add(1, Ordering::SeqCst);
             let proactive_refresh = cur > 0;
-            if let Some(adopted) = find_album_id(gp_client, album_name, proactive_refresh)? {
+            if let Some(adopted) = gp_client.find_album_id(album_name, proactive_refresh)? {
                 log_info(
                     "uploader",
                     Some("album_adopted"),
@@ -745,7 +726,7 @@ fn create_or_adopt_album(
                     if is_fatal_google_error(&err) {
                         return Err(err);
                     }
-                    if let Some(adopted) = find_album_id(gp_client, album_name, true)? {
+                    if let Some(adopted) = gp_client.find_album_id(album_name, true)? {
                         log_warn(
                             "uploader",
                             Some("album_adopted_after_error"),
@@ -922,9 +903,6 @@ fn attach_to_slot(
             // The bump was the only uncertainty: confirm the exact count clean.
             confirm_physical_count(slot, stored_id, before, media_keys.len());
         }
-        if final_id != stored_id {
-            apply_newest_first_sort_order_slot(gp_client, slot, &final_id, stop_event);
-        }
         return Ok(());
     }
 
@@ -945,7 +923,9 @@ fn attach_to_slot(
             .set_physical(&album_id, known, known > 20_000)?;
     }
     slot.save_album_id(&album_id)?;
-    apply_newest_first_sort_order_slot(gp_client, slot, &album_id, stop_event);
+    if !append_needed {
+        apply_newest_first_sort_order_slot(gp_client, slot, &album_id, stop_event);
+    }
     Ok(())
 }
 

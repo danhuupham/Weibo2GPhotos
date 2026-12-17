@@ -202,9 +202,11 @@ Use the launcher for shortcuts and [Windows startup](docs/design/operations.md#w
 
 ### Command line
 
-[Preview the album](#preview-one-album) first. `--album` limits discovery and new uploads.
-At the start of a live sync, [background repairs](docs/design/uploading-and-albums.md#post-batch-background-work)
-can also fill in missing captions and retry moving older duplicates to Trash **across all albums**.
+[Preview the album](#preview-one-album) first. `--album` limits discovery, new uploads,
+and [startup repairs](docs/design/uploading-and-albums.md#post-batch-background-work)
+to the selected albums. Startup captions, favorites, and older duplicate-to-Trash
+retries also respect selected accounts and skip library items tracked outside
+that scope. A full live sync can retry pending work across all albums.
 
 ```powershell
 $w2g = '.\target\release\weibo2gphotos.exe'
@@ -242,6 +244,27 @@ To search a profile's own posts in Visitor mode, use `find-uid --uid <uid> --sea
 Use `--post-limit` to cap the number of posts scanned.
 
 </details>
+
+## Choose a photo screening mode
+
+In the app home's `config.toml`, add `mode` to the existing
+`[screening]` section, or create the section if it is missing:
+
+```toml
+[screening]
+mode = "all_photos"
+```
+
+`all_photos` skips face and aspect-ratio screening and does not load YuNet or
+automatically favorite photos. `portrait` retains the existing screening
+rules. Omitting `mode` also retains portrait behavior; a copy of
+[`config.example.toml`](config.example.toml) explicitly selects `all_photos`.
+
+This applies to CLI, Studio, scheduled and Watch-triggered sync. It does not
+enable GIFs or standalone video, turn off deduplication or Trash behavior, or
+preserve original bytes. Old screening results stay in the database. To review
+old exclusions, use `photo requeue --dry-run` with a specific status and album
+before requeuing.
 
 ## Headless Linux (x86_64)
 
@@ -288,10 +311,11 @@ mkdir -p -- "$W2G_HOME"
 
 ### Set up Linux sync
 
-Sync requires ONNX Runtime 1.31 CPU and the pinned YuNet model, including dry
-runs and syncs triggered by the scheduler or watcher. The Linux binary
-does not bundle either. Set `ORT_DYLIB_PATH` to the absolute path to the
-shared library. With Python and pip installed, for example:
+[Portrait mode](#choose-a-photo-screening-mode) requires ONNX Runtime 1.31 CPU
+and the pinned YuNet model, including dry runs and syncs triggered by the
+scheduler or watcher. `all_photos` requires neither. The Linux binary does
+not bundle either dependency. In portrait mode, set `ORT_DYLIB_PATH` to the
+absolute path to the shared library. With Python and pip installed, for example:
 
 ```bash
 python3 -m pip install --no-deps --target "$HOME/.local/share/w2g-ort" onnxruntime==1.31.0

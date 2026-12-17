@@ -18,14 +18,16 @@ Before every append, `albums::get_album_id` looks up the saved ID.
 | Situation | Action |
 | :--- | :--- |
 | A saved ID exists | Append with `add_to_existing_album`. |
-| No saved ID or an unconfirmed create | `create_or_adopt_album` checks the remote title before each attempt. Adopt a match or call `add_to_album` to create the album. |
-| Attachment returns a non-authentication HTTP 400 or 403 | `attach_to_slot_retried` checks the title once and retries the attachment with the ID it finds. |
+| No saved ID or an unconfirmed create | `create_or_adopt_album` checks the exact title before each attempt. Adopt a unique match or call `add_to_album` if there is no match. |
+| Attachment returns a non-authentication HTTP 400 or 403 | `attach_to_slot_retried` checks the exact title and retries the attachment only if it finds one distinct ID. |
+
+If two or more Google Photos albums have the exact title, attachment stops rather than choosing or creating an album. A stale saved ID is not replaced in this case. Rename the other matches in Google Photos so only the intended destination has that exact title, then retry. Photos may already be staged or committed to the library by the time attachment checks the destination; confirmed keys are kept for the next run without using up the photo retry budget.
 
 ### Stored ID and title cache
 
 - `attach_to_slot_retried` returns the ID where the batch landed. Persist it immediately so later failures resume in the same album.
-- When `attach_batch_to_album` stores a created, adopted or replacement ID, it applies [newest-first ordering](./metadata-and-covers.md#album-sort-order) once. A sorting failure leaves the committed batch intact.
-- `find_album_id` caches the title-to-ID map per `Client` so creating multiple albums needs one library listing. `remember_remote_album` updates an existing cache on creation.
+- When this upload creates a new album, it applies [newest-first ordering](./metadata-and-covers.md#album-sort-order) once. Adopting or recovering an existing album preserves its ordering. A sorting failure leaves the committed batch intact.
+- `find_album_id` caches titles per `Client` so creating multiple albums needs one library listing. The cache distinguishes an ambiguous title from a missing title; repeated copies of the same ID do not count as separate albums. `remember_remote_album` updates an existing cache on creation.
 - Retries, create failures and stale-ID recovery request `refresh = true`. A failed listing leaves the cache intact.
 
 ### Credential expiry
@@ -38,7 +40,7 @@ Terminal sync failure is reserved for confirmed credential expiry — when token
 2. Sync receives `SyncError::GoogleAuthExpired`. `sync_run::run_sync` records `status='failed'` with `event=run_failed`.
 3. The CLI exits with code `1`.
 
-**Consequences.** A retry can adopt the album even when Google created it before the client received confirmation.
+**Consequences.** A retry can adopt a uniquely named album even when Google created it before the client received confirmation.
 
 **Where it lives.**
 
@@ -181,7 +183,7 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 - `PostBatchWorker` starts one channel-driven coordinator thread (`w2g-metadata`) backed by `crossbeam-channel` and a lock-free MPMC `MetadataPool` capped at `MAX_METADATA_WORKERS` when the discovery-first scheduler starts.
 - Live batches queue `submit_metadata` (bounded lookahead via `METADATA_JOBS_IN_FLIGHT`) and `submit_trash` (`trash_displaced_targets`) onto `PostBatchWorker`. Entries with `caption_applied = true` skip `get_post_metadata`, `set_caption`, and `count_pending_captions`, and queued pure-favorite jobs coalesce across UIDs per `Client::set_favorites` RPC so background favorites stay caught up under sustained commit traffic.
 - `--album` limits discovery and new uploads to the selected albums. `--uids` narrows discovery, but the [pending queue](../../crates/w2g-sync/src/scheduler/queue.rs) can still supply photos from other accounts in the same album.
-- At the start of a live sync, [`sync_missing_metadata`](../../crates/w2g-sync/src/sync_run.rs) collects pending captions and failed attempts to move displaced copies to Trash across all albums. Dry runs and Live Feed Watch skip this startup work.
+- At the start of a live sync, [`sync_missing_metadata`](../../crates/w2g-sync/src/sync_run.rs) collects pending captions, favorites, and displaced-copy Trash retries. A full sync processes the existing backlog across all albums. With `--album` or `--uids`, a startup repair runs only if all tracked owners of that library item belong to the selected logical albums and UIDs. Outside or shared items stay pending for a full sync, as does library-wide recovery of missing keys. Dry runs and Live Feed Watch skip startup work.
 - When idle between live batches (and not stopping), `PostBatchWorker` drains `StartupMetadataBacklog` slices (pending `displaced_trash` retries, captions bounded by `STARTUP_CAPTION_SLICE`, then pending favorites).
 - Live batch metadata and startup backlog slices watch both `stop_event` and `force_event`, halting immediately on graceful stop while unapplied captions and favorites stay durable in `state.sqlite3`. Displaced-photo trash watches only `force_event` so committed duplicate retirements finish cleaning up.
 - On shutdown, `PostBatchWorker::close` waits up to `METADATA_JOIN_TIMEOUT` on normal completion, `GRACEFUL_STOP_METADATA_TIMEOUT` on graceful stop, or a short grace after a zero timeout on force stop (no `metadata_timeout` event on immediate abort), clearing unstarted pool items on immediate abort.

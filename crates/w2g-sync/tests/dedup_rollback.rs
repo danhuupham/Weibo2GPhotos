@@ -5,7 +5,7 @@ mod support;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -632,63 +632,175 @@ mod tests {
     }
 
     #[test]
-    fn normal_scoped_sync_retries_only_displaced_trash_across_albums() {
+    fn scoped_sync_leaves_outside_and_shared_startup_work_for_full_sync() {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(
             dir.path(),
             vec![("Selected album".to_owned(), vec!["100".to_owned()])],
         );
         settings.scoped = true;
-        for (pid, post, media, key) in [
-            ("displaced", "old_post", "mk_old", "dk_old"),
-            ("unchanged", "other_post", "mk_other", "dk_other"),
-        ] {
+        settings.favorites.min_score = 65.0;
+        let insert = |uid, album, pid, key| {
+            let mut post = PostRecord::new(pid);
+            post.content = Some("Synthetic caption".to_owned());
             db.photos
                 .record_batch_sync(
-                    "200",
+                    uid,
                     1,
-                    &[post.to_owned()],
-                    &[make_uploaded_record(pid, post, media, key, None, None)],
-                    Some("Other album"),
-                    &[PostRecord::new(post)],
+                    &[pid],
+                    &[make_uploaded_record(pid, pid, key, key, None, None)],
+                    Some(album),
+                    &[post],
                 )
                 .unwrap();
-        }
+        };
+        insert("100", "Selected album", "selected_old", "dk_selected_old");
+        insert(
+            "100",
+            "Selected album",
+            "selected_caption",
+            "dk_selected_cap",
+        );
+        insert(
+            "101",
+            "Selected album",
+            "same_album_other_uid",
+            "dk_sibling",
+        );
+        insert("200", "Other album", "other_old", "dk_other_old");
+        insert("200", "Other album", "other_caption", "dk_other_cap");
+        insert("100", "Selected album", "selected_shared", "dk_shared");
+        insert("200", "Other album", "other_shared", "dk_shared");
         let pending =
             format!("{DISPLACED_TRASH_PENDING_PREFIX}Replaced by higher-quality duplicate");
         assert_eq!(
             db.photos
-                .mark_replaced_batch(&[("200", "displaced")], &pending)
+                .mark_replaced_batch(
+                    &[
+                        ("100", "selected_old"),
+                        ("200", "other_old"),
+                        ("100", "selected_shared"),
+                        ("200", "other_shared"),
+                    ],
+                    &pending,
+                )
                 .unwrap(),
-            1
+            4
         );
 
-        // Exercise the same normal sync entry point that scheduled Sync uses,
-        // without dispatching Search & Trash or repair jobs.
         let backend = Arc::new(MockMobileBackend::default());
-        let stats = run_sync_with_deps(
-            &settings,
-            SyncDeps {
-                db: Arc::clone(&db),
-                weibo: Arc::new(MockWeibo::default()),
-                gp_client: MockMobileBackend::client(Arc::clone(&backend)),
-                media: Arc::new(MockMedia::default()),
-                face_filter: Arc::new(MockFaceAnalyzer::default()),
-                shutdown: Arc::new(GracefulShutdown::new()),
-                report_interval_secs: None,
-                batch_progress: None,
-                activity: None,
-            },
-            None,
-            false,
-        )
-        .unwrap();
+        let run = |settings: &w2g_core::config::Settings| {
+            let stats = run_sync_with_deps(
+                settings,
+                SyncDeps {
+                    db: Arc::clone(&db),
+                    weibo: Arc::new(MockWeibo::default()),
+                    gp_client: MockMobileBackend::client(Arc::clone(&backend)),
+                    media: Arc::new(MockMedia::default()),
+                    face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
+                    shutdown: Arc::new(GracefulShutdown::new()),
+                    report_interval_secs: None,
+                    batch_progress: None,
+                    activity: None,
+                },
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(stats.uploaded, 0);
+        };
 
-        assert_eq!(stats.uploaded, 0);
-        assert_eq!(backend.trashed_keys.lock().unwrap().as_slice(), &["dk_old"]);
+        run(&settings);
+        assert_eq!(
+            backend.trashed_keys.lock().unwrap().as_slice(),
+            &["dk_selected_old"]
+        );
+        assert_eq!(
+            db.photos.pending_displaced_trash_targets().unwrap().len(),
+            3
+        );
+        assert_eq!(
+            backend.captioned_items.lock().unwrap().as_slice(),
+            &[("dk_selected_cap".to_owned(), "Synthetic caption".to_owned())]
+        );
+        assert_eq!(
+            backend.favorited_keys.lock().unwrap().as_slice(),
+            &[("dk_selected_cap".to_owned(), true)]
+        );
+
+        settings.scoped = false;
+        settings.albums = vec![
+            (
+                "Selected album".to_owned(),
+                vec!["100".to_owned(), "101".to_owned()],
+            ),
+            ("Other album".to_owned(), vec!["200".to_owned()]),
+        ];
+        run(&settings);
+        let trashed = backend.trashed_keys.lock().unwrap();
+        let keys: HashSet<&str> = trashed.iter().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            HashSet::from(["dk_selected_old", "dk_other_old", "dk_shared"])
+        );
         assert_eq!(
             db.photos.pending_displaced_trash_targets().unwrap(),
             Vec::<(String, String, String)>::new()
+        );
+        let captioned = backend.captioned_items.lock().unwrap();
+        let keys: HashSet<&str> = captioned.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(
+            keys,
+            HashSet::from(["dk_selected_cap", "dk_sibling", "dk_other_cap"])
+        );
+    }
+
+    #[test]
+    fn startup_scope_requires_actual_album_ownership_and_checks_media_aliases() {
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+        for (uid, album, pid, media, key) in [
+            (
+                "100",
+                "Selected album",
+                "plain",
+                "mk_plain",
+                Some("dk_plain"),
+            ),
+            (
+                "100",
+                "Selected album",
+                "shared",
+                "mk_shared",
+                Some("dk_shared"),
+            ),
+            ("200", "Other album", "alias", "mk_shared", None),
+        ] {
+            let mut photo = make_uploaded_record(pid, pid, media, "", None, None);
+            photo.dedup_key = key.map(str::to_owned);
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    &[pid],
+                    &[photo],
+                    Some(album),
+                    &[PostRecord::new(pid)],
+                )
+                .unwrap();
+        }
+        let keys = HashSet::from(["dk_plain", "dk_shared", "unknown"]);
+        assert_eq!(
+            db.photos
+                .dedup_keys_owned_by_scope(&keys, &HashMap::from([("100", "Selected album")]))
+                .unwrap(),
+            HashSet::from(["dk_plain".to_owned()])
+        );
+        assert_eq!(
+            db.photos
+                .dedup_keys_owned_by_scope(&keys, &HashMap::from([("100", "Wrong album")]))
+                .unwrap(),
+            HashSet::new()
         );
     }
 

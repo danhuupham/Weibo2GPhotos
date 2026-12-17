@@ -41,18 +41,27 @@ Find each section's keys and defaults in [`config.example.toml`](../../config.ex
 | :--- | :--- |
 | `[runtime]` | Auto-balancer ceilings, CPU screening cap, and in-memory `ReadyPool` byte cap (`0` = auto/default resolution) |
 | `[discovery]` | Wall crawl pacing and fast-feed trigger discovery |
-| `[screening]` | YuNet face gates and photographic aspect-ratio filter |
+| `[screening]` | Choose `all_photos` or `portrait` mode and tune the portrait filters |
 | `[phash]` | Perceptual deduplication distances and UID overrides |
 | `[favorites]` | Aesthetic scoring and favorite threshold |
 | `[safety]` | Remote duplicate lookup switch |
 | `[desktop]` | Tray close behavior, independent built-in schedules, and Live Feed Watch polling |
 | `[search_trash]` | Utility collections, search keywords, and pass-wide or per-keyword album scopes |
 
+### Screening mode
+
+`[screening].mode` is run-wide. When omitted, it defaults to `portrait`, so
+existing configurations keep the same behavior. The example configuration
+selects `all_photos` for a fresh setup. In `all_photos`, the face, aspect
+ratio and automatic favorite rules do not run; media validation, pHash
+deduplication and the other upload policies still apply. Portrait overrides
+remain saved and take effect again when the mode returns to `portrait`.
+
 ### Override allowlist
 
 - Allowed override fields are defined by `AlbumOverrides` in `config_profiles.rs` (persisted in `StoredAlbum`); that struct is authoritative for the allowlist.
 - `validate_album_entry` trims names, normalizes non-empty UIDs, and rejects invalid float ranges (`0.0..=1.0` for confidence and face ratio, `0.0..=100.0` for `favorite_min_score`) or empty `aspect_ratios` overrides (while `enable_aspect_ratio_filter` is true).
-- Pacing (`wall_page_delay`) and `enable_aspect_ratio_filter` stay run-wide in `config.toml`, while GIF rejection, reciprocal aspect ratios, pHash deduplication, batch sizing, and prefetch depth are fixed engine invariants. pHash per-UID thresholds stay in `[phash].same_uid_overrides`.
+- Pacing (`wall_page_delay`), `screening.mode` and `enable_aspect_ratio_filter` stay run-wide in `config.toml`, while GIF rejection, reciprocal aspect ratios, pHash deduplication, batch sizing, and prefetch depth are fixed engine invariants. pHash per-UID thresholds stay in `[phash].same_uid_overrides`.
 
 ### Resolution and CLI management
 
@@ -84,7 +93,7 @@ Find each section's keys and defaults in [`config.example.toml`](../../config.ex
 - [`albums.rs`](../../crates/w2g-db/src/albums.rs) — `AlbumsStore` CRUD (`list_configured_albums`, `upsert_album_entry`, `remove_configured_album`, `ensure_runtime_album_for_uids`), `1 UID = 1 Album` enforcement, and O(1) rename.
 - [`desktop_config.rs`](../../crates/weibo2gphotos/src/platform/desktop_config.rs) — persists `[desktop]` settings. Pure schedule math (`next_scheduled_run`, `next_interval_run`, `next_combined_run`, `due_schedule_slot`) lives in [`desktop/scheduler.rs`](../../crates/weibo2gphotos/src/desktop/scheduler.rs).
 - [`models.rs`](../../crates/w2g-sync/src/models.rs) — `AlbumFilters` (small per-album `screening`/`favorites` copies, `Arc`-shared `phash`, run scalars, `face_policy()`) and `AlbumProfileFilters`, the shared screening policy bundle.
-- [`sync_run.rs`](../../crates/w2g-sync/src/sync_run.rs) — builds `AlbumProfileFilters` for each run and loads the one per-run `YuNet` detector (`build_face_filter`); the Desktop Studio cache in `jobs_sync.rs` likewise holds one detector per model path.
+- [`sync_run.rs`](../../crates/w2g-sync/src/sync_run.rs) — builds `AlbumProfileFilters` for each run and loads the one per-run `YuNet` detector in portrait mode (`build_face_filter`); the Desktop Studio cache in `jobs_sync.rs` likewise holds one detector per model path.
 
 ## Search-based trash
 

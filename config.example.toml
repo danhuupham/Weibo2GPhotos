@@ -4,7 +4,7 @@
 # Structured TOML configuration:
 #   [runtime]      download, upload, and CPU worker pools
 #   [discovery]    wall pacing and fast-feed trigger discovery
-#   [screening]    YuNet face thresholds and aspect-ratio filter
+#   [screening]    photo selection mode and portrait filters
 #   [phash]        perceptual deduplication thresholds and UID overrides
 #   [favorites]    aesthetic scoring thresholds
 #   [safety]       remote duplicate guard
@@ -27,6 +27,9 @@ feed_discovery = true
 feed_group_id = ""
 
 [screening]
+# New setup: accept all supported still photos without face or aspect-ratio selection.
+# Use "portrait" for YuNet and ratio filters. Omitting mode keeps legacy portrait behavior.
+mode = "all_photos"
 face_confidence_threshold = 0.80
 min_face_ratio = 0.05
 solo_only = true
@@ -42,7 +45,7 @@ cross_uid_threshold = 6
 # Group UIDs by the same-UID threshold they use instead of same_uid_threshold, e.g. 6 = ["1234567890"]
 
 [favorites]
-best_photos = true
+best_photos = true # Used in portrait mode only
 min_score = 75.0
 
 [safety]

@@ -119,7 +119,7 @@ fn same_image_uses_each_albums_face_policy_on_preview_and_original() {
             weibo: Arc::new(MockWeibo::default()),
             gp_client: MockMobileBackend::client(Arc::default()),
             media,
-            face_filter: Arc::new(face_filter),
+            face_filter: Some(Arc::new(face_filter)),
             shutdown: Arc::new(GracefulShutdown::new()),
             report_interval_secs: None,
             batch_progress: None,
@@ -141,4 +141,76 @@ fn same_image_uses_each_albums_face_policy_on_preview_and_original() {
         let primary = (expected != "no_face").then_some((0.6, 0.2, 0.3, 0.3));
         assert_eq!(row.item.face_box_norm, primary, "{album}");
     }
+}
+
+#[test]
+fn all_photos_accepts_unrated_images_and_retains_format_checks() {
+    use w2g_core::config_profiles::ScreeningMode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut settings, db) = temp_settings_and_db(
+        dir.path(),
+        vec![("Fixture".to_owned(), vec!["100".to_owned()])],
+    );
+    settings.screening.mode = ScreeningMode::AllPhotos;
+    settings.favorites.min_score = 0.0; // Even a permissive favorite threshold cannot score without faces.
+    let media = Arc::new(MockMedia::default());
+    db.albums
+        .ensure_runtime_album_for_uids("Fixture", &["100".to_owned()])
+        .unwrap();
+    let cases = [
+        ("wide", make_patterned_jpeg(240, 120, 7)),
+        ("broken", b"not an image".to_vec()),
+        ("animation", b"GIF89a".to_vec()),
+    ];
+    for (pid, bytes) in cases {
+        db.discovery
+            .record_discovery_page(
+                "100",
+                &[pid.to_owned()],
+                &[PendingPhoto::new(pid, pid, None, 1, 1)],
+                None,
+                true,
+                &[PostRecord::new(pid)],
+            )
+            .unwrap();
+        media.originals.lock().unwrap().insert(
+            format!("https://wx1.sinaimg.cn/large/{pid}.jpg"),
+            Ok(Some(bytes)),
+        );
+    }
+    let face_filter = ClearFaceFilter::with_detector(TwoFaces, 0.8, 0.05, true, 0.85);
+    run_sync_with_deps_options(
+        &settings,
+        SyncDeps {
+            db: Arc::clone(&db),
+            weibo: Arc::new(MockWeibo::default()),
+            gp_client: MockMobileBackend::client(Arc::default()),
+            media,
+            face_filter: Some(Arc::new(face_filter)), // Would reject multiple faces in portrait mode.
+            shutdown: Arc::new(GracefulShutdown::new()),
+            report_interval_secs: None,
+            batch_progress: None,
+            activity: None,
+        },
+        None,
+        should_force_upload(&settings),
+        SyncRunOptions {
+            skip_discovery: true,
+            skip_startup_metadata: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let photo = db.query_photo_detail("100", "wide").unwrap().unwrap();
+    assert_eq!(photo.item.status, "uploaded");
+    assert!(photo.phash.is_some());
+    assert!(photo.item.face_box_norm.is_none());
+    assert!(photo.face_count.is_none());
+    assert_eq!(photo.item.is_favorite, 0);
+    let broken = db.query_photo_detail("100", "broken").unwrap().unwrap();
+    assert_eq!(broken.item.status, "failed");
+    let animation = db.query_photo_detail("100", "animation").unwrap().unwrap();
+    assert_eq!(animation.item.status, "gif");
 }
