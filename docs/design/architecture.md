@@ -149,11 +149,25 @@ The developer crates sit outside `default-members`.
 
 Run the full quality gate with `cargo gate` (or `cargo gate --fast` while iterating). [`.cargo/config.toml`](../../.cargo/config.toml) sets `RUSTDOCFLAGS = "-D warnings"` across all shells. [`.config/nextest.toml`](../../.config/nextest.toml) sets test timeouts and starts `xtask` tests early so Git subprocesses run alongside the rest of the suite. `.githooks/pre-commit` calls `cargo xtask pre-commit` and `.githooks/commit-msg` calls `cargo xtask commit-msg`.
 
-[CI](../../.github/workflows/ci.yml) scans Git history with Betterleaks on every run, including the new squash commit on `main`. On pull requests and manual runs, the full gate and release job run in parallel. The release job checks the release profile on pull requests and builds the binaries on manual runs.
+[CI](../../.github/workflows/ci.yml) always scans Git history with Betterleaks,
+including the new squash commit on `main`. The [docs classifier](../../.github/scripts/classify-ci.sh)
+uses the PR merge base or the pre-push commit to verify additions and edits
+to allowlisted Markdown. Unknown diffs, deletions, renames, and manual runs
+take the full path. Docs-only runs always check Markdown and fixture data;
+PRs skip binary builds and tests. Other PRs and manual runs use the full gate
+and Linux CLI job. The Windows release job checks the release profile on
+these PRs and builds the binaries on manual runs.
 
-Pushes to `main` build the release binaries immediately. The branch requires an up-to-date pull request with passing checks, so CI skips the full gate after merging. A manual run on `main` can refresh the separate Cargo caches for those jobs.
+Every push to `main` still builds the release binaries and packages the Linux CLI.
+The branch requires an up-to-date pull request with passing checks, so CI skips
+the Windows gate after merging, and docs-only pushes also skip Linux lint and
+test steps. A manual run on `main` can refresh the separate Cargo caches.
 
-The [merge workflow](../../CONTRIBUTING.md#review-and-merge) relies on the GitHub ruleset for `main`. Keep required check names in sync with the workflow when renaming jobs. Every required job must run on pull requests, including documentation changes.
+The [merge workflow](../../CONTRIBUTING.md#review-and-merge) relies on the GitHub
+ruleset for `main`. Keep required check names in sync with the workflow when
+renaming jobs. The `Lints, docs and dependencies (Windows MSVC)` check reports
+the selected validation path, including Linux failures on the full path. On
+PRs, the required Windows test and release checks skip only the docs-only path.
 
 To reproduce a single gate job locally, run the matching command.
 
