@@ -24,6 +24,7 @@ Use the page links to explore a topic or jump to a specific decision.
 
 | Stage | Decisions |
 | :--- | :--- |
+| [Sync policy](design/sync-policy-boundaries.md) | [Proposed run policy](design/sync-policy-boundaries.md#run-policy) |
 | [Configuration](design/configuration-and-profiles.md) | [Per-album profiles](design/configuration-and-profiles.md#per-album-profiles) · [Search-based trash](design/configuration-and-profiles.md#search-based-trash) · [Archive staging](design/configuration-and-profiles.md#archive-staging-and-manual-archive-cleanup) |
 | [Discovery](design/discovery-and-queue.md) | [Resume a crawl](design/discovery-and-queue.md#incremental-catch-up-and-discovery-resumption) · [Feed triggers](design/discovery-and-queue.md#fast-feed-trigger-discovery-and-slow-reconciliation) · [Image wall](design/discovery-and-queue.md#desktop-image-wall-indexing) · [Pending queue](design/discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue) · [Prefetch](design/discovery-and-queue.md#the-prefetched-batch-pipeline) |
 | [Screening](design/screening-and-deduplication.md) | [YuNet face detection](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection) · [Visual duplicates](design/screening-and-deduplication.md#visual-deduplication-via-phash) · [Aspect ratios](design/screening-and-deduplication.md#photographic-aspect-ratio-filtering) · [GIFs](design/screening-and-deduplication.md#gif-filtering) |

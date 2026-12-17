@@ -52,7 +52,8 @@ entry or remove the Linux credential file to use Visitor mode.
 ### I can't find an account
 
 In **Albums** → **+ New**, try the exact Weibo name, pinyin or the numeric UID in
-**Weibo UID Finder**. Clear **Org Only** when looking for a personal account.
+**Weibo UID Finder**. Use **Org Only** only when you want to restrict results to
+organization accounts. Check the profile if several accounts have similar names.
 If a result already shows an album name, open that album to review the assignment.
 Each UID belongs to one album.
 
