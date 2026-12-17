@@ -134,10 +134,10 @@ fn register_tray_events(signals: ShellSignals) -> std::sync::mpsc::Receiver<muda
 
     let (menu_tx, menu_rx) = std::sync::mpsc::channel();
     let menu_signals = signals.clone();
-    MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         let _ = menu_tx.send(event.id().clone());
         menu_signals.notify();
-    }));
+    })));
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
         if matches!(
             event,

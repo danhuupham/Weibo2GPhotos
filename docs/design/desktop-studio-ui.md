@@ -1,6 +1,6 @@
 # Native Desktop Studio interface
 
-[Documentation](../README.md#design-decisions) · [Shortcuts](#shell-layout-and-shortcuts) · [Workspaces](#workspaces-and-modals) · [Rendering](#fonts-textures-and-background-workers) · [Window and tray](#window-tray-and-loopback-ipc-safety)
+[Documentation](../README.md#design-decisions) · [Design system](#desktop-studio-design-system) · [Shortcuts](#shell-layout-and-shortcuts) · [Workspaces](#workspaces-and-modals) · [Rendering](#fonts-textures-and-background-workers) · [Window and tray](#window-tray-and-loopback-ipc-safety)
 
 ## Desktop Studio design system
 

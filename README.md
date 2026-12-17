@@ -462,7 +462,7 @@ sudo apt-get install git build-essential pkg-config libssl-dev libfontconfig1-de
   libvulkan1 mesa-vulkan-drivers
 git clone https://github.com/danhuupham/Weibo2GPhotos.git
 cd Weibo2GPhotos
-cargo build --locked -p weibo2gphotos --features gpui-studio --bins
+cargo build --locked -p weibo2gphotos --features gpui-studio
 ```
 
 Use the same app home, configuration and [read-only credential files](#set-up-linux-sync)
