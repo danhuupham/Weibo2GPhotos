@@ -61,11 +61,14 @@ The full `cargo gate` requires `cargo-machete` and `cargo-deny` for its dependen
 cargo binstall -y cargo-machete cargo-deny
 ```
 
-[CI](.github/workflows/ci.yml) runs the full [Windows quality gate](docs/design/architecture.md#quality-gate)
-on pull requests and manual runs, and tests the headless CLI on Linux. After a [squash merge](#review-and-merge),
-CI on `main` builds the release binaries and scans Git history for secrets.
-The Linux job also builds the release CLI, checks that its archive runs after
-extraction, and uploads the archive and checksum to the workflow run.
+[CI](.github/workflows/ci.yml) uses a fast path for pull requests that only add
+or edit [allowlisted Markdown](.github/scripts/classify-ci.sh): it checks docs,
+fixture data and Git history without building the binaries. `README.md` still
+gets full CI if its CLI command-list line changes or cannot be found. Other
+changes and manual runs use the full [quality gate](docs/design/architecture.md#quality-gate).
+After a [squash merge](#review-and-merge), CI on `main` always builds release
+binaries and scans Git history. It smoke-tests the Linux archive after
+extraction and uploads the archive and checksum to the workflow run.
 
 <details>
 <summary>Optional development tools</summary>

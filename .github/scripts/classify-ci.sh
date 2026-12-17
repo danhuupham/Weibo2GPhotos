@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Print true only for a verified diff of narrative Markdown; otherwise run full CI.
+set -euo pipefail
+
+same_readme_commands() {
+  # Keep the README/Clap parity test active if its input changes or is missing.
+  local marker='runs all subcommands directly (' before after
+  before=$(git grep -a -h -F --no-color -e "$marker" "$1" -- README.md) || return 1
+  after=$(git grep -a -h -F --no-color -e "$marker" "$2" -- README.md) || return 1
+  [[ $before == "$after" ]]
+}
+
+docs_only() (
+  local event=$1 base=$2 head=$3 changes meta path old_mode new_mode status seen=false
+  [[ $base =~ ^[0-9a-f]{40}$ && $head =~ ^[0-9a-f]{40}$ ]] || return 1
+  git cat-file -e "$base^{commit}" 2>/dev/null || return 1
+  git cat-file -e "$head^{commit}" 2>/dev/null || return 1
+
+  case "$event" in
+    pull_request)
+      # Compare the PR head with its unique merge base, not with unrelated base-branch changes.
+      base=$(git merge-base --all "$base" "$head") || return 1
+      [[ $base =~ ^[0-9a-f]{40}$ ]] || return 1
+      ;;
+    push) git merge-base --is-ancestor "$base" "$head" || return 1 ;;
+    *) return 1 ;;
+  esac
+
+  changes=$(mktemp) || return 1
+  trap 'rm -f -- "$changes"' EXIT
+  # Disabling rename detection exposes the deleted path, which always takes the full path.
+  git diff --raw -z --no-renames --no-ext-diff --ignore-submodules=none \
+    "$base" "$head" -- >"$changes" || return 1
+  while IFS= read -r -d '' meta; do
+    IFS= read -r -d '' path || return 1
+    read -r old_mode new_mode _old_sha _new_sha status <<< "$meta"
+    case "$old_mode $new_mode $status" in
+      ':000000 100644 A'|':100644 100644 M') ;;
+      *) return 1 ;;
+    esac
+    case "$path" in
+      ACCESSIBILITY.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|SECURITY.md) ;;
+      README.md) same_readme_commands "$base" "$head" || return 1 ;;
+      *) [[ $path =~ ^docs/([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.md$ ]] || return 1 ;;
+    esac
+    seen=true
+  done <"$changes"
+  [[ $seen == true ]]
+)
+
+export LC_ALL=C
+if docs_only "${1:-}" "${2:-}" "${3:-}"; then
+  echo true
+else
+  echo false
+fi

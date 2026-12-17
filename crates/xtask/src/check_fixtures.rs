@@ -56,9 +56,11 @@ const UID_ALLOWLIST: &[&str] = &[
 
 const SCAN_DIRS: &[&str] = &["crates", "docs", ".agents/skills"];
 const ROOT_FILES: &[&str] = &[
-    "README.md",
+    "ACCESSIBILITY.md",
     "AGENTS.md",
+    "CODE_OF_CONDUCT.md",
     "CONTRIBUTING.md",
+    "README.md",
     "SECURITY.md",
     "config.example.toml",
 ];

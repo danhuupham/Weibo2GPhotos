@@ -15,7 +15,9 @@ use crate::check_docs_guards::{
 };
 
 const ROOT_DOC_FILES: &[&str] = &[
+    "ACCESSIBILITY.md",
     "AGENTS.md",
+    "CODE_OF_CONDUCT.md",
     "CONTRIBUTING.md",
     "README.md",
     "SECURITY.md",
