@@ -408,6 +408,19 @@ impl AlbumsStore {
             .with_read(|conn| album_uploaded_count_tx(conn, name))
     }
 
+    /// Create a configured profile without adopting or overwriting an existing album.
+    pub fn create_album_entry(&self, entry: &AlbumEntry) -> Result<AlbumEntry, DbError> {
+        self.handle.with_write(|conn| {
+            let title = entry.name.trim();
+            if album_num_for_name_tx(conn, title)?.is_some() {
+                return Err(DbError::InvalidInput(format!(
+                    "Album '{title}' already exists. Choose a different title, or select the existing profile in the roster if it is listed."
+                )));
+            }
+            upsert_album_entry_tx(conn, None, entry)
+        })
+    }
+
     /// Create, update, or O(1)-rename a configured album entry atomically.
     #[expect(
         clippy::needless_pass_by_value,

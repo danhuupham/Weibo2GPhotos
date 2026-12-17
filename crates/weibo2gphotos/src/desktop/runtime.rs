@@ -35,7 +35,7 @@ use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
 use w2g_weibo::session::normalize_weibo_cookie;
 
 use crate::desktop::auth_probe::AuthProbe;
-use crate::desktop::config_service::{ConfigService, validate_schedule_req};
+use crate::desktop::config_service::{AlbumSave, ConfigService, validate_schedule_req};
 use crate::desktop::ipc_server::AppBackend;
 pub use crate::desktop::jobs::{DesktopJobError, TrayStatusSnapshot, TrayVisualState};
 use crate::desktop::jobs::{JobFailure, JobRunner};
@@ -372,7 +372,20 @@ impl DesktopRuntime {
 
     /// Create or update one configured album entry in `state.sqlite3` and notify UI subscribers.
     pub fn upsert_album_sync(&self, req: AlbumUpsertReq) -> Result<ConfigViewDto, BackendError> {
-        let view = self.inner.config.upsert_album(req)?;
+        self.save_album_sync(req, AlbumSave::Upsert)
+    }
+
+    /// Create a new local album profile without replacing another profile or binding.
+    pub fn create_album_sync(&self, req: AlbumUpsertReq) -> Result<ConfigViewDto, BackendError> {
+        self.save_album_sync(req, AlbumSave::Create)
+    }
+
+    fn save_album_sync(
+        &self,
+        req: AlbumUpsertReq,
+        mode: AlbumSave,
+    ) -> Result<ConfigViewDto, BackendError> {
+        let view = self.inner.config.save_album(req, mode)?;
         self.inner.watcher.notify_config_changed();
         (self.inner.notify_ui)();
         Ok(view)
