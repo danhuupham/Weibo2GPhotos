@@ -170,7 +170,7 @@ The passes never contribute overlapping sets of accepted faces.
 - Each ratio always accepts its reciprocal automatically, so `3:2` matches `2:3` and `16:9` matches `9:16`.
 - Phone-screenshot strips (`20:9`, tall banners) and other non-photographic ratios are rejected unless added to `aspect_ratios`.
 - `get_image_dimensions_from_bytes` reads PNG, JPEG, GIF, and WebP dimensions from the image header without full decoding, falling back to `image` crate decoding only when header parsing fails.
-- `jpeg_segments` is the single reader of a JPEG's marker segments. The dimension scan, Motion Photo XMP insertion, and EXIF APP1 lookup all use that walker.
+- `jpeg_segments` walks the JPEG header for dimension and EXIF APP1 lookup. The [Motion Photo muxer](media-formats.md#live-photo-muxing) separately validates the complete container before appending a trailer.
 - Each caller applies its own bounds check on each segment. The walker skips fill bytes (`FF FF`), handles standalone markers (`TEM`, `RST0`..`RST7`), and yields empty-payload segments (`length == 2`).
 - A rejected image gets `ScreenOutcome::InvalidRatio` and increments `stats.invalid_ratio`. The status persists into `photos` as `'invalid_ratio'`, which prevents a re-screen without marking the parent post as failed.
 

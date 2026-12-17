@@ -14,7 +14,7 @@ Antigravity [hooks](.agents/hooks.json) and Codex [hooks](.codex/hooks.json) cal
 
 Read the relevant design section when changing cross-crate contracts or invariants.
 
-- **Workspace topology & lints**: [docs/design/architecture.md](docs/design/architecture.md) (Layer 0 `w2g-core` -> Layer 1 `w2g-db`, `w2g-media`, `w2g-weibo`, `w2g-gphotos` -> Layer 2 `w2g-sync` -> Layer 3 `weibo2gphotos`; dev crates `xtask`, `w2g-guard-hook`).
+- **Workspace topology & lints**: [docs/design/architecture.md](docs/design/architecture.md) (Layer 0 `w2g-core` and `w2g-motion-photo` -> Layer 1 `w2g-db`, `w2g-media`, `w2g-weibo`, `w2g-gphotos` -> Layer 2 `w2g-sync` -> Layer 3 `weibo2gphotos`; dev crates `xtask`, `w2g-guard-hook`).
 - **Task map & docs index**: [docs/CODEBASE_MAP.md](docs/CODEBASE_MAP.md) and [docs/README.md](docs/README.md).
 - **Code authorities**: CLI in [`cli/mod.rs`](crates/weibo2gphotos/src/cli/mod.rs), global `config.toml` in [`config.rs`](crates/w2g-core/src/config.rs), [`config_profiles.rs`](crates/w2g-core/src/config_profiles.rs) & [`desktop_config.rs`](crates/weibo2gphotos/src/platform/desktop_config.rs), `state.sqlite3` schema (`SCHEMA_VERSION` in [`constants.rs`](crates/w2g-core/src/constants.rs)) in [`schema.rs`](crates/w2g-db/src/schema.rs) & [`readonly.rs`](crates/w2g-db/src/readonly.rs).
 - **Skills**: [Shared workflows](docs/README.md#shared-agent-skills) in [`.agents/skills/`](.agents/skills/) include development, impact review, test quality and operations.

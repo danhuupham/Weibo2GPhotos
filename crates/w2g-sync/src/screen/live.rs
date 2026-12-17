@@ -2,7 +2,7 @@
 
 use w2g_core::logging::{log_debug, log_warn};
 use w2g_core::shutdown::StopEvent;
-use w2g_media::motion_photo::{embed_motion_photo, is_motion_photo};
+use w2g_motion_photo::{MuxError, is_motion_photo, mux_jpeg};
 use w2g_weibo::cdn::MediaFetchError;
 
 use crate::models::Candidate;
@@ -115,18 +115,23 @@ pub fn mux_live_photo_with_prefetched(
         prefetched.unwrap_or_else(|| media.fetch_live_video_bytes(live_url, stop_event));
     match fetch_result {
         Ok(Some(video_bytes)) => {
-            let muxed = embed_motion_photo(&jpg_bytes, &video_bytes);
-            if muxed == jpg_bytes {
-                log_warn(
-                    "screen.live",
-                    None,
-                    &[],
-                    &format!(
-                        "Could not embed Live Photo motion clip into {filename}; uploading the still without its motion part."
-                    ),
-                );
-                return LiveMuxResult::unchanged(jpg_bytes, false);
-            }
+            let muxed = match mux_jpeg(&jpg_bytes, &video_bytes) {
+                Ok(muxed) => muxed,
+                Err(MuxError::AlreadyMotionPhoto) => {
+                    return LiveMuxResult::unchanged(jpg_bytes, true);
+                }
+                Err(error) => {
+                    log_warn(
+                        "screen.live",
+                        None,
+                        &[],
+                        &format!(
+                            "Could not embed Live Photo motion clip into {filename}: {error}; uploading the original still."
+                        ),
+                    );
+                    return LiveMuxResult::unchanged(jpg_bytes, false);
+                }
+            };
             log_debug(
                 "screen.live",
                 None,

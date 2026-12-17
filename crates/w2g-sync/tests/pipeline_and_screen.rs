@@ -644,6 +644,36 @@ mod tests {
     }
 
     #[test]
+    fn mux_live_photo_preserves_existing_motion_and_falls_back_without_losing_xmp() {
+        let still = include_bytes!("../../w2g-motion-photo/tests/fixtures/still.jpg");
+        let clip = include_bytes!("../../w2g-motion-photo/tests/fixtures/clip.mp4");
+        let cand = Candidate::new(
+            "p_live",
+            "live_pid",
+            "https://wx1.sinaimg.cn/large/live.jpg",
+        )
+        .with_live_video_url(Some(
+            "https://video.weibo.com/media/play?live.mov".to_owned(),
+        ));
+
+        let already_muxed = w2g_motion_photo::mux_jpeg(still, clip).unwrap();
+        let downloader = ScriptedLiveDownloader::new(Err(MediaFetchError::Aborted));
+        let result = mux_live_photo(already_muxed.clone(), "live.jpg", &cand, &downloader, None);
+        assert!(result.embedded);
+        assert_eq!(result.data, already_muxed);
+        assert!(downloader.outcome.lock().unwrap().is_some());
+
+        let payload = b"http://ns.adobe.com/xap/1.0/\0<synthetic/>";
+        let length = u16::try_from(payload.len() + 2).unwrap().to_be_bytes();
+        let still_with_xmp = [&still[..2], b"\xff\xe1", &length, payload, &still[2..]].concat();
+        let downloader = ScriptedLiveDownloader::new(Ok(Some(clip.to_vec())));
+        let result = mux_live_photo(still_with_xmp.clone(), "live.jpg", &cand, &downloader, None);
+        assert_eq!(result.data, still_with_xmp);
+        assert!(!result.embedded);
+        assert!(!result.fetch_failed);
+    }
+
+    #[test]
     fn process_candidate_skips_second_face_inference_when_preview_passes() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use w2g_media::face_filter::{FaceAnalysis, FacePolicy, FaceVerdict};
@@ -1116,11 +1146,7 @@ mod tests {
         let media = BarrierLiveMedia {
             preview: make_test_jpeg(160, 200, 10, 30, 60),
             large: make_test_jpeg(320, 400, 10, 30, 60),
-            live: [
-                b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  ".to_vec(),
-                vec![7u8; 640],
-            ]
-            .concat(),
+            live: include_bytes!("../../w2g-motion-photo/tests/fixtures/clip.mp4").to_vec(),
             barrier: Arc::new(Barrier::new(2)),
             calls: Mutex::new(Vec::new()),
         };

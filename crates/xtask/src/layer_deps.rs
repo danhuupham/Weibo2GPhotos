@@ -2,7 +2,7 @@
 //!
 //! Encodes the layer rules from `docs/design/architecture.md`: direct
 //! (non-dev, non-build) dependencies flow strictly downward
-//! (Layer 0 `w2g-core` -> Layer 1 adapters -> Layer 2 `w2g-sync` ->
+//! (Layer 0 leaf crates -> Layer 1 adapters -> Layer 2 `w2g-sync` ->
 //! Layer 3 `weibo2gphotos`), `rusqlite` is confined to `w2g-db`, and the
 //! dev crates (`xtask`, `w2g-guard-hook`) are checked separately.
 
@@ -11,7 +11,7 @@ use serde_json::Value;
 /// Architecture layer of an application crate, or `None` if not one.
 fn layer_of(name: &str) -> Option<u8> {
     match name {
-        "w2g-core" => Some(0),
+        "w2g-core" | "w2g-motion-photo" => Some(0),
         "w2g-db" | "w2g-media" | "w2g-weibo" | "w2g-gphotos" => Some(1),
         "w2g-sync" => Some(2),
         "weibo2gphotos" => Some(3),

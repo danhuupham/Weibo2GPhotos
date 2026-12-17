@@ -4,6 +4,7 @@ default-members = [
     "crates/w2g-core",
     "crates/w2g-db",
     "crates/w2g-media",
+    "crates/w2g-motion-photo",
     "crates/w2g-weibo",
     "crates/w2g-gphotos",
     "crates/w2g-sync",

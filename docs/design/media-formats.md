@@ -58,14 +58,12 @@ The name contains neither the date nor the album name.
 
 **Rules.**
 
-- The file carries a Google Container XMP packet with `GCamera:MotionPhoto="1"`, `GCamera:MotionPhotoVersion="1"`, `GCamera:MotionPhotoPresentationTimestampUs="-1"`, and a `Container:Directory` that holds a `Primary` and a `MotionPhoto` item. `motion_photo::embed_motion_photo` writes it without decoding the video stream.
-- The `Primary` item sets `Item:Padding="0"` and `MotionPhoto` sets `Item:Length` to the video byte length, so both normative and trailer readers extract the exact clip.
-- `motion_photo::detect_video_mime` sets the `MotionPhoto` MIME type from the stream bytes: `video/quicktime` for `qt  ` `ftyp` brands and `video/mp4` for other `ftyp` brands.
-- A stream-muxed QuickTime clip declares no `ftyp` brand and opens with `mdat`, `wide`, `moov`, `free`, or `skip`. Any other non-`ftyp` input falls back to `video/mp4`.
-- `is_motion_photo` scans the leading header and `APP1` segments past 64 KiB and recognizes legacy `MicroVideo` markers, so an already-muxed file is never muxed twice.
-- `mux_live_photo` / `mux_live_photo_with_prefetched` sets `embedded=true` when `embed_motion_photo` appends a Motion Photo container or the still already carries one. In the production streaming pipeline, Stage 2 first downloads and screens `/large`, then fetches the companion `.mov` clip as a separate gated job (`FetchLiveOnly`) and muxes it. An unmuxable still uploads unchanged with `live_embedded=0` and `mux_version=None`.
+- The dependency-free internal crate follows the [Android Motion Photo 1.0 format](https://developer.android.com/media/platform/motion-photo-format) for ordinary JPEG stills. It inserts a camera XMP packet with a two-item container directory. The video item records the exact length of the final, unchanged encoded clip.
+- The muxer checks JPEG marker and MP4/MOV box boundaries and requires a video track. It does not decode images, validate video codecs, or transcode clips. Compatible QuickTime brands and unbranded QuickTime clips use `video/quicktime`; MP4 clips use `video/mp4`.
+- Preserve non-XMP JPEG metadata and scan bytes in place. Reject existing standard or extended XMP and unknown JPEG trailers instead of dropping data. Recognize both Motion Photo and legacy `MicroVideo` in header XMP, including APP1 after large leading segments.
+- During streaming, Stage 2 screens `/large` before fetching a separate companion clip. The sync keeps already-muxed images intact. If the muxer rejects the input, sync logs the reason and uploads the original still unchanged with `live_embedded=0` and no mux version.
 
-**Where it lives.** [`motion_photo.rs`](../../crates/w2g-media/src/motion_photo.rs) writes the container. [`live.rs`](../../crates/w2g-sync/src/screen/live.rs) runs it during screening.
+**Where it lives.** [`w2g-motion-photo`](../../crates/w2g-motion-photo/src/lib.rs) writes the container; its [fixture and reader check](../../crates/w2g-motion-photo/README.md) are offline. [`live.rs`](../../crates/w2g-sync/src/screen/live.rs) calls it during screening.
 
 ## Companion clip failures
 
