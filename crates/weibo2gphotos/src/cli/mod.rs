@@ -8,6 +8,7 @@ pub(crate) mod dispatch;
 mod headless;
 pub mod maintenance;
 pub(crate) mod photo;
+mod schedule;
 pub mod weibo;
 
 use std::ffi::OsString;
@@ -93,6 +94,10 @@ pub enum Commands {
     Quit(OutputArgs),
     /// Check the live feed or run a foreground watcher without Studio.
     Watch(headless::WatchArgs),
+    /// Inspect, configure, or run the built-in sync schedules.
+    Schedule(schedule::ScheduleArgs),
+    /// Inspect or manage Windows run-at-login registration.
+    Startup(schedule::StartupArgs),
     /// Read dashboard totals and upload activity without opening Studio.
     Dashboard(headless::DashboardArgs),
     /// Read grouped retry and failure details without opening Studio.
@@ -142,6 +147,8 @@ impl Commands {
             Self::Sync(args) => &args.output,
             Self::Stop(args) => &args.output,
             Self::Watch(args) => args.output(),
+            Self::Schedule(args) => args.output(),
+            Self::Startup(args) => args.output(),
             Self::Dashboard(args) => &args.output,
             Self::Quit(args)
             | Self::Status(args)

@@ -42,7 +42,6 @@ use crate::cli::commands::{
     cmd_set_covers, cmd_set_sort_order, cmd_sino_vietnamese, cmd_weibo_follow,
     load_configured_albums_for_settings,
 };
-use crate::cli::headless;
 use crate::cli::maintenance::{
     cmd_check_db, cmd_rebuild_indexes, cmd_reset_account, cmd_stats, cmd_status, cmd_vacuum,
 };
@@ -57,6 +56,7 @@ use crate::cli::{
     SearchTrashArgs, SetCoversArgs, SetSortOrderArgs, SinoVietnameseArgs, SyncArgs,
     WeiboFollowArgs,
 };
+use crate::cli::{headless, schedule};
 #[cfg(windows)]
 use crate::desktop::ipc::{
     AppEndpoint, IpcError, allow_foreground_window, probe_or_wait_starting_app, send_app_show,
@@ -1237,6 +1237,19 @@ pub(super) fn dispatch_with_io(
             &paths.app_home,
             &paths.config_path,
             &paths.db_path,
+            args,
+            &mut io,
+        ),
+        Commands::Schedule(args) => schedule::schedule(
+            &paths.app_home,
+            &paths.config_path,
+            &paths.db_path,
+            args,
+            &mut io,
+        ),
+        Commands::Startup(args) => schedule::startup(
+            &paths.app_home,
+            cli.config.is_some() || cli.db.is_some(),
             args,
             &mut io,
         ),

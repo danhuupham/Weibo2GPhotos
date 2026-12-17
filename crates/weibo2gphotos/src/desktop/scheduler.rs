@@ -308,30 +308,25 @@ impl ScheduleLoop {
         w2g_core::lock_mutex(&self.tracker).requeue_trash();
     }
 
-    /// Start the built-in background clock scheduler thread (idempotent).
-    pub(crate) fn start(self: &Arc<Self>, config: Arc<ConfigService>, jobs: Arc<JobRunner>) {
+    /// Start the built-in clock scheduler thread (idempotent).
+    pub(crate) fn start(
+        self: &Arc<Self>,
+        config: Arc<ConfigService>,
+        jobs: Arc<JobRunner>,
+        allow_maintenance: bool,
+    ) -> std::io::Result<()> {
         let mut guard = w2g_core::lock_mutex(&self.thread);
         if guard.is_some() {
-            return;
+            return Ok(());
         }
         self.stop.clear();
         let this = Arc::clone(self);
-        match thread::Builder::new()
-            .name("w2g-desktop-scheduler".to_owned())
-            .spawn(move || this.run_loop(&config, &jobs))
-        {
-            Ok(handle) => {
-                *guard = Some(handle);
-            }
-            Err(err) => {
-                log_warn(
-                    "desktop.scheduler",
-                    Some("scheduler_start_failed"),
-                    &[],
-                    &format!("Failed to spawn scheduler thread: {err}"),
-                );
-            }
-        }
+        *guard = Some(
+            thread::Builder::new()
+                .name("w2g-desktop-scheduler".to_owned())
+                .spawn(move || this.run_loop(&config, &jobs, allow_maintenance))?,
+        );
+        Ok(())
     }
 
     pub(crate) fn stop_and_join(&self) {
@@ -342,14 +337,17 @@ impl ScheduleLoop {
         }
     }
 
-    fn run_loop(&self, config: &ConfigService, jobs: &Arc<JobRunner>) {
+    fn run_loop(&self, config: &ConfigService, jobs: &Arc<JobRunner>, allow_maintenance: bool) {
         let mut last_repair_check: Option<std::time::Instant> = None;
         loop {
             if self.stop.wait_timeout(SCHEDULER_POLL_INTERVAL) {
                 break;
             }
-            let (doc, _) = config.load_cached();
-            let has_trash_targets = config.has_trash_targets(&doc);
+            let (doc, config_error) = config.load_cached();
+            if config_error.is_some() {
+                continue;
+            }
+            let has_trash_targets = allow_maintenance && config.has_trash_targets(&doc);
             let now = Local::now().naive_local();
             let slots = jobs.scheduler_slots();
             let due = w2g_core::lock_mutex(&self.tracker).poll(
@@ -372,7 +370,8 @@ impl ScheduleLoop {
                     self.requeue_sync();
                 }
             }
-            if due.search_and_trash
+            if allow_maintenance
+                && due.search_and_trash
                 && let Err(err) = jobs.start_auto_trash()
             {
                 log_warn(
@@ -391,7 +390,7 @@ impl ScheduleLoop {
             // a minute and only when the lane is idle.
             let repair_check_due =
                 last_repair_check.is_none_or(|last| last.elapsed() >= Duration::from_secs(60));
-            if slots.trash == LaneOccupancy::Idle && repair_check_due {
+            if allow_maintenance && slots.trash == LaneOccupancy::Idle && repair_check_due {
                 last_repair_check = Some(std::time::Instant::now());
                 if jobs.has_due_repairs()
                     && let Err(err) = jobs.start_repair_job()

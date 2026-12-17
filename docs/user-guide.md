@@ -84,6 +84,8 @@ open it again before the next scheduled time.
 
 For terminal or cloud use, see the [headless CLI equivalents](../README.md#use-studio-workflows-from-the-cli).
 The foreground watcher does not use Studio's scheduler or run-at-login setting.
+Use the [schedule and startup CLI](../README.md#configure-schedules-and-windows-startup-from-the-cli)
+to configure or run them without opening the settings panel.
 
 ## Inspect albums and photos
 

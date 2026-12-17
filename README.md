@@ -214,7 +214,7 @@ See [CLI definitions](crates/weibo2gphotos/src/cli/mod.rs) for flags or run a co
 <details>
 <summary>All commands and profile search</summary>
 
-The executable `target\release\weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `photo`, `sync`, `watch`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
+The executable `target\release\weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
 
 To search a profile's own posts in Visitor mode, use `find-uid --uid <uid> --search-posts <kw,...>`.
 Use `--post-limit` to cap the number of posts scanned.
@@ -251,6 +251,7 @@ target/release/weibo2gphotos --home "$HOME/.local/share/weibo2gphotos" auth stat
 Choose a persistent writable directory with `--home` or `W2G_HOME` for the
 database, configuration, and logs. Run `sync` in the foreground under your
 service manager or scheduler; use Ctrl+C or SIGTERM to stop it gracefully.
+Use `schedule run` for the built-in schedule without Studio.
 Studio, its tray/startup integration, and
 `sync --background` remain Windows-only. Do not run Windows and Linux against
 the same shared state directory concurrently.
@@ -292,6 +293,33 @@ The shortlist returns ranked photo IDs for each album target, not credentials.
 `photo preview` fetches one image from the Weibo CDN and never overwrites an
 existing file. Use `photo set-cover` to record a choice, then `set-covers` to
 apply it through Google Photos.
+
+### Configure schedules and Windows startup from the CLI
+
+```bash
+weibo2gphotos schedule show --json
+weibo2gphotos schedule set --sync on --sync-at 08:00,18:30 --dry-run --json
+weibo2gphotos schedule set --sync on --sync-at 08:00,18:30 --json
+weibo2gphotos schedule run --apply --json
+weibo2gphotos startup status --json
+```
+
+Only the selected settings change. Use an empty `--sync-at` or `--trash-at`
+value to clear fixed times, and use `0` to turn off an hourly interval. Times
+use the host's local time zone. On a cloud host, set the process time zone if
+it should not use the host default. The next-run values from `schedule show`
+are estimates for a fresh scheduler, not the state of an already-running one.
+
+Run `schedule run --apply` in the foreground under your service manager. It
+can perform configured sync uploads; it does not run automatic Search & Trash
+or album repairs without `--allow-maintenance`. Add `--with-watch` to run
+configured Live Feed Watch in the same process. Do not run the scheduler,
+standalone watcher, and Studio simultaneously against the same database.
+Use Ctrl+C or SIGTERM for a graceful stop.
+
+On Windows, `startup enable` opens Studio minimized at login, and
+`startup disable` removes the registration. Use `--home` to select its state
+directory. This does not install a service on Linux.
 
 ## Manage albums
 

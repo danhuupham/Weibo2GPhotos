@@ -573,6 +573,27 @@ fn album_apply_paired_lock_contention() {
 }
 
 const CLI_PARSE_SAMPLES: &[&[&str]] = &[
+    &["weibo2gphotos", "schedule", "show", "--json"],
+    &[
+        "weibo2gphotos",
+        "schedule",
+        "set",
+        "--sync",
+        "on",
+        "--sync-at",
+        "08:00",
+        "--dry-run",
+        "--json",
+    ],
+    &[
+        "weibo2gphotos",
+        "schedule",
+        "run",
+        "--apply",
+        "--with-watch",
+        "--json",
+    ],
+    &["weibo2gphotos", "startup", "status", "--json"],
     &["weibo2gphotos", "watch", "check", "--json"],
     &["weibo2gphotos", "watch", "run", "--apply", "--json"],
     &["weibo2gphotos", "dashboard", "--hours", "24", "--json"],

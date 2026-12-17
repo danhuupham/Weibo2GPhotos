@@ -292,9 +292,14 @@ impl DesktopRuntime {
 
     /// Start the built-in background clock scheduler and live feed watcher threads (idempotent).
     pub fn start_scheduler(&self) {
-        self.inner
-            .scheduler
-            .start(Arc::clone(&self.inner.config), Arc::clone(&self.inner.jobs));
+        if let Err(err) = self.start_clock_scheduler(true) {
+            w2g_core::logging::log_warn(
+                "desktop.scheduler",
+                Some("scheduler_start_failed"),
+                &[],
+                &format!("Failed to spawn scheduler thread: {err}"),
+            );
+        }
         if let Err(err) = self.start_live_watcher(None) {
             w2g_core::logging::log_warn(
                 "desktop.watcher",
@@ -303,6 +308,15 @@ impl DesktopRuntime {
                 &format!("Failed to spawn LiveWatchLoop thread: {err}"),
             );
         }
+    }
+
+    /// Start the clock scheduler without launching the desktop UI or Live Feed Watch.
+    pub(crate) fn start_clock_scheduler(&self, allow_maintenance: bool) -> std::io::Result<()> {
+        self.inner.scheduler.start(
+            Arc::clone(&self.inner.config),
+            Arc::clone(&self.inner.jobs),
+            allow_maintenance,
+        )
     }
 
     /// Start just the Live Feed Watcher, optionally overriding the interval for this process.
@@ -662,7 +676,7 @@ impl DesktopRuntime {
     }
 }
 
-fn build_schedule_dto(
+pub(crate) fn build_schedule_dto(
     desktop: &DesktopSettings,
     run_at_login: bool,
     sync_anchor: Option<NaiveDateTime>,

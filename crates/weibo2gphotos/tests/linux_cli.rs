@@ -128,3 +128,98 @@ fn headless_reports_and_watch_preflight_are_read_only() {
     assert_eq!(fs::read(&db_path).unwrap(), before);
     assert!(!home.path().join("config.toml").exists());
 }
+
+#[test]
+fn linux_schedule_can_preview_save_and_clear_without_launching_jobs() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.toml");
+    fs::write(&config, "[runtime]\ndownload_ceiling = 8\n").unwrap();
+    let before = fs::read(&config).unwrap();
+    for extra in [
+        &["schedule", "show", "--json"][..],
+        &[
+            "schedule",
+            "set",
+            "--sync",
+            "on",
+            "--sync-at",
+            "08:00,18:30,08:00",
+            "--dry-run",
+            "--json",
+        ][..],
+    ] {
+        let output = cli(home.path(), extra);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read(&config).unwrap(), before);
+    }
+    let invalid = cli(
+        home.path(),
+        &["schedule", "set", "--sync-at", "28:00", "--json"],
+    );
+    assert!(!invalid.status.success());
+    assert_eq!(fs::read(&config).unwrap(), before);
+
+    let saved = cli(
+        home.path(),
+        &[
+            "schedule",
+            "set",
+            "--sync",
+            "on",
+            "--sync-at",
+            "08:00,18:30,08:00",
+            "--json",
+        ],
+    );
+    assert!(saved.status.success(), "{saved:?}");
+    let settings: serde_json::Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(settings["schedule"]["auto_sync_enabled"], true);
+    assert_eq!(
+        settings["schedule"]["auto_sync_times"],
+        serde_json::json!(["08:00", "18:30"])
+    );
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("download_ceiling = 8")
+    );
+    let cleared = cli(
+        home.path(),
+        &[
+            "schedule",
+            "set",
+            "--sync",
+            "off",
+            "--sync-at",
+            "",
+            "--json",
+        ],
+    );
+    assert!(cleared.status.success(), "{cleared:?}");
+    let settings: serde_json::Value = serde_json::from_slice(&cleared.stdout).unwrap();
+    assert_eq!(settings["schedule"]["auto_sync_enabled"], false);
+    assert_eq!(
+        settings["schedule"]["auto_sync_times"],
+        serde_json::json!([])
+    );
+    assert!(!home.path().join("state.sqlite3").exists());
+}
+
+#[test]
+fn startup_reports_unsupported_on_linux_and_requires_explicit_apply_for_schedule() {
+    let home = tempfile::tempdir().unwrap();
+    let startup = cli(home.path(), &["startup", "status", "--json"]);
+    let response: serde_json::Value = serde_json::from_slice(&startup.stdout).unwrap();
+    assert_eq!(response["supported"], false);
+    assert!(
+        !cli(home.path(), &["startup", "enable", "--json"])
+            .status
+            .success()
+    );
+    assert!(
+        !cli(home.path(), &["schedule", "run", "--json"])
+            .status
+            .success()
+    );
+    assert!(!home.path().join("config.toml").exists());
+}
