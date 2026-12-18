@@ -190,7 +190,7 @@ impl TableDelegate for StatusTable {
         &mut self,
         col_ix: usize,
         _: &mut Window,
-        _: &mut Context<'_, TableState<Self>>,
+        cx: &mut Context<'_, TableState<Self>>,
     ) -> impl IntoElement {
         let column = COLUMNS[col_ix];
         let full_label = column.kit().name;
@@ -203,6 +203,7 @@ impl TableDelegate for StatusTable {
             .w_full()
             .min_w_0()
             .text_size(px(12.))
+            .text_color(cx.theme().foreground)
             .truncate()
             .child(label)
     }
