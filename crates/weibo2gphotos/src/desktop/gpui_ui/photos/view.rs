@@ -5,8 +5,9 @@ use crate::desktop::gpui_ui::{
     theme::{Tone, card, eyebrow, paint_scope, tone},
 };
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Div, ElementId, Focusable as _, FontWeight,
-    KeyDownEvent, ObjectFit, Role, SharedString, Stateful, Window, div, img, prelude::*, px,
+    AnyElement, ClickEvent, ClipboardItem, Context, Decorations, Div, ElementId, Focusable as _,
+    FontWeight, KeyDownEvent, ObjectFit, Pixels, Role, SharedString, Size, Stateful, Window, div,
+    img, prelude::*, px, size,
 };
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
@@ -138,15 +139,37 @@ fn selection_label(label: &str, selected: bool) -> String {
     }
 }
 
-fn gallery_metrics(viewport_width: f32, viewport_height: f32) -> (i64, i64, f32) {
+fn content_viewport(window: &Window) -> Size<Pixels> {
+    let viewport = window.viewport_size();
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return viewport;
+    };
+    let shadow = gpui_component::window_paddings(window);
+    // Kit 1.0's Root adds a 1px border on each untiled edge, inside its public shadow paddings.
+    let border = |tiled: bool| if tiled { px(0.) } else { px(1.) };
+    size(
+        viewport.width - shadow.left - shadow.right - border(tiling.left) - border(tiling.right),
+        viewport.height - shadow.top - shadow.bottom - border(tiling.top) - border(tiling.bottom),
+    )
+}
+
+fn gallery_metrics(viewport_width: f32, viewport_height: f32) -> (i64, i64, f32, bool) {
     let width = (viewport_width - STUDIO_RAIL_WIDTH - 2. * PHOTO_GUTTER).max(300.);
+    let height = (viewport_height - 300.).max(180.);
     let columns = ((width / 176.).floor() as i64).clamp(2, 10);
+    // Compact filters scroll with results, but leave room for a full initial
+    // square plus the selection footer even inside the client-drawn frame.
+    let compact = viewport_width <= 1024. || viewport_height < 660.;
+    let max_tile = if compact {
+        (height - TILE_FOOTER_HEIGHT - 2. * GRID_GAP).clamp(130., 224.)
+    } else {
+        224.
+    };
     let tile = ((width - GRID_GAP * (columns as f32 - 1.)) / columns as f32)
         .floor()
-        .clamp(130., 224.);
-    let height = (viewport_height - 300.).max(180.);
+        .clamp(130., max_tile);
     let rows = ((height / (tile + TILE_FOOTER_HEIGHT + GRID_GAP)).floor() as i64).clamp(1, 10);
-    (columns, rows, tile)
+    (columns, rows, tile, compact)
 }
 
 impl PhotosPane {
@@ -1407,8 +1430,8 @@ impl Render for PhotosPane {
             self.focus_loupe = false;
             self.focus.focus(window, cx);
         }
-        let viewport = window.viewport_size();
-        let (cols, rows, tile) =
+        let viewport = content_viewport(window);
+        let (cols, rows, tile, compact) =
             gallery_metrics(f32::from(viewport.width), f32::from(viewport.height));
         let columns = usize::try_from(cols).unwrap_or_default();
         if self.visible_columns != columns {
@@ -1418,10 +1441,6 @@ impl Render for PhotosPane {
         if self.filters.resize_page(cols * rows) {
             self.load(false, cx);
         }
-        // At narrow widths, the full filter and selection toolbars wrap even in
-        // tall windows. Use the compact controls there too: expanded controls
-        // scroll with results, while pagination stays visible.
-        let compact = viewport.width <= px(1024.) || viewport.height < px(660.);
         let heading = div()
             .flex()
             .flex_none()
@@ -1505,7 +1524,7 @@ mod tests {
         for (width, height, expected_columns) in
             [(960., 560., 4), (1024., 768., 4), (1440., 900., 6)]
         {
-            let (columns, rows, tile) = gallery_metrics(width, height);
+            let (columns, rows, tile, _) = gallery_metrics(width, height);
             assert_eq!(columns, expected_columns);
             assert!(rows >= 1);
             let gallery = width - STUDIO_RAIL_WIDTH - 2. * PHOTO_GUTTER;

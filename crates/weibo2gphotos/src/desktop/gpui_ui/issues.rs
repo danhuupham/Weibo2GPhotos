@@ -2,14 +2,20 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, tone};
 use chrono::Local;
-use gpui::{
-    App, ClickEvent, Div, Entity, IntoElement, KeyDownEvent, Render, Role, Task, Window, div,
-    prelude::*, px,
+use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px};
+use gpui_component::{
+    ActiveTheme, Icon, IconName,
+    alert::Alert,
+    button::{Button, ButtonVariants},
+    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    group_box::{GroupBox, GroupBoxVariants},
+    h_flex,
+    scroll::ScrollableElement,
+    tag::Tag,
+    v_flex,
 };
 use w2g_core::{datetime::parse_stored_datetime, models::RunStatus};
 use w2g_db::queries::overview::RECENT_RUNS_LIMIT;
@@ -134,11 +140,13 @@ impl IssuesPane {
         cx.notify();
     }
 
-    fn failure_groups(&self, entity: &Entity<Self>) -> Div {
-        let mut column = card()
+    fn failure_groups(&self, entity: &Entity<Self>, cx: &App) -> GroupBox {
+        let mut column = GroupBox::new()
+            .outline()
+            .id("issues-failure-groups")
             .min_w(px(305.))
             .flex_1()
-            .child(section_heading("Photos needing attention"))
+            .title(section_heading("Photos needing attention"))
             .child(note("Open a group for source errors and photo examples."));
         let Some(failures) = self
             .report
@@ -170,22 +178,9 @@ impl IssuesPane {
                 .flex()
                 .flex_wrap()
                 .gap_2()
-                .child(status(
-                    format!("{} retrying", failures.retrying_total),
-                    if failures.retrying_total > 0 {
-                        Tone::Warning
-                    } else {
-                        Tone::Muted
-                    },
-                ))
-                .child(status(
-                    format!("{} failed", failures.dead_total),
-                    if failures.dead_total > 0 {
-                        Tone::Danger
-                    } else {
-                        Tone::Muted
-                    },
-                ))
+                // Use Kit's neutral foreground in both themes; text names each state.
+                .child(Tag::secondary().child(format!("{} retrying", failures.retrying_total)))
+                .child(Tag::secondary().child(format!("{} failed", failures.dead_total)))
                 .when(failures.truncated, |row| {
                     row.child(note("Showing a sample"))
                 }),
@@ -194,11 +189,16 @@ impl IssuesPane {
             failures
                 .classes
                 .iter()
-                .map(|group| self.failure_group(group, entity)),
+                .map(|group| self.failure_group(group, entity, cx)),
         )
     }
 
-    fn failure_group(&self, group: &FailureClass, entity: &Entity<Self>) -> Div {
+    fn failure_group(
+        &self,
+        group: &FailureClass,
+        entity: &Entity<Self>,
+        cx: &App,
+    ) -> gpui::Stateful<Div> {
         let counts = format!("{} retrying · {} failed", group.retrying, group.dead);
         let label = format!("{} · {counts}", group.class);
         let open = self.expanded_groups.contains(&group.class);
@@ -216,32 +216,37 @@ impl IssuesPane {
         } else {
             category.truncate()
         };
-        let mut row = div().flex().flex_col().gap_1().child(
-            issue_control(selector.clone(), label, open, move |cx| {
-                on_toggle.update(cx, |pane, cx| {
-                    toggle(&mut pane.expanded_groups, group_key.clone());
-                    cx.notify();
-                });
-            })
-            .aria_expanded(open)
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(disclosure(open))
-            .child(category)
-            .child(note(counts).flex_none().whitespace_nowrap())
-            .debug_selector(move || selector),
-        );
+        let mut row = v_flex()
+            .id(format!("issue-category-{}", group.class))
+            .gap_1()
+            .child(
+                Button::new(selector.clone())
+                    .ghost()
+                    .aria_expanded(open)
+                    .accessibility_label(label)
+                    .w_full()
+                    .child(disclosure(open))
+                    .child(category)
+                    .child(note(counts).flex_none().whitespace_nowrap())
+                    .debug_selector(move || selector)
+                    .on_click(move |_, _, cx| {
+                        on_toggle.update(cx, |pane, cx| {
+                            toggle(&mut pane.expanded_groups, group_key.clone());
+                            cx.notify();
+                        });
+                    }),
+            );
         if open {
             row = row.child(
-                inset()
-                    .child(eyebrow("PHOTO EXAMPLES"))
+                GroupBox::new()
+                    .fill()
+                    .id("failure-photo-examples")
+                    .title("Photo examples")
                     .children(
                         group
                             .examples
                             .iter()
-                            .map(|photo| Self::photo_example(photo, entity)),
+                            .map(|photo| Self::photo_example(photo, entity, cx)),
                     )
                     .when(group.examples.is_empty(), |detail| {
                         detail.child(note("No photo examples in this group."))
@@ -251,7 +256,7 @@ impl IssuesPane {
         row
     }
 
-    fn photo_example(photo: &w2g_db::FailureExample, entity: &Entity<Self>) -> Div {
+    fn photo_example(photo: &w2g_db::FailureExample, entity: &Entity<Self>, cx: &App) -> Div {
         let filename = photo.filename.as_deref().unwrap_or(&photo.pid);
         let attempts = format!("{} attempts", photo.attempts);
         let stamp = local_db_stamp(&photo.updated_at);
@@ -266,7 +271,7 @@ impl IssuesPane {
             .flex_col()
             .gap_1()
             .border_t_1()
-            .border_color(tone(Tone::Border))
+            .border_color(cx.theme().border)
             .pt_2()
             .child(
                 div()
@@ -281,12 +286,12 @@ impl IssuesPane {
                     .flex_col()
                     .gap_1()
                     .min_w_0()
-                    .child(eyebrow("SOURCE ERROR"))
+                    .child(note("Source error"))
                     .child(
                         div()
                             .text_sm()
                             .whitespace_normal()
-                            .text_color(tone(Tone::Danger))
+                            .text_color(cx.theme().foreground)
                             .child(error.clone()),
                     )
             }))
@@ -298,16 +303,18 @@ impl IssuesPane {
                         "Open photo".to_owned(),
                         failure_example_route(photo),
                     )
-                    .aria_label(accessible_name),
+                    .accessibility_label(accessible_name),
                 ),
             )
     }
 
-    fn sync_history(&self, entity: &Entity<Self>) -> Div {
-        let mut column = card()
+    fn sync_history(&self, entity: &Entity<Self>, cx: &App) -> GroupBox {
+        let mut column = GroupBox::new()
+            .outline()
+            .id("issues-sync-history")
             .min_w(px(305.))
             .flex_1()
-            .child(section_heading("Sync history"));
+            .title(section_heading("Sync history"));
         let Some(report) = &self.report else {
             return column.child(if self.error.is_some() {
                 empty_state(
@@ -335,7 +342,7 @@ impl IssuesPane {
                 .runs
                 .iter()
                 .enumerate()
-                .map(|(index, run)| self.run_row(run, overlay_job(run, index, active), entity)),
+                .map(|(index, run)| self.run_row(run, overlay_job(run, index, active), entity, cx)),
         )
     }
 
@@ -344,7 +351,8 @@ impl IssuesPane {
         run: &SyncRunRecord,
         live: Option<&ActiveJobDto>,
         entity: &Entity<Self>,
-    ) -> Div {
+        cx: &App,
+    ) -> GroupBox {
         let (badge, rejected, failed) = run_counters(run, live);
         let duration = run.duration_sec.map_or_else(
             || {
@@ -356,14 +364,10 @@ impl IssuesPane {
             },
             |seconds| format!("{seconds:.1}s"),
         );
-        let badge_tone = match run.status {
-            Some(RunStatus::Failed) => Tone::Danger,
-            Some(RunStatus::Interrupted) => Tone::Warning,
-            _ if failed > 0 => Tone::Warning,
-            Some(RunStatus::Completed) => Tone::Success,
-            None => Tone::Accent,
-        };
-        let mut row = inset()
+        let badge = Tag::secondary().child(badge);
+        let mut row = GroupBox::new()
+            .fill()
+            .id(format!("issues-run-{}", run.run_id))
             .child(
                 div()
                     .flex()
@@ -376,7 +380,7 @@ impl IssuesPane {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(format!("Run #{}", run.run_id)),
                     )
-                    .child(status(badge, badge_tone)),
+                    .child(badge),
             )
             .child(note(format!(
                 "{duration} · {}",
@@ -391,33 +395,41 @@ impl IssuesPane {
             let id = run.run_id;
             let open = self.expanded_errors.contains(&id);
             let entity = entity.clone();
-            let preview = error_preview(error, open);
-            row = row.child(
-                issue_control(
-                    format!("run-error-{id}"),
-                    preview.clone(),
-                    open,
-                    move |cx| {
-                        entity.update(cx, |pane, cx| {
-                            toggle(&mut pane.expanded_errors, id);
-                            cx.notify();
-                        });
-                    },
+            row = row
+                .child(
+                    h_flex().child(
+                        Button::new(format!("run-error-{id}"))
+                            .ghost()
+                            .aria_expanded(open)
+                            .label(if open {
+                                "Hide error details"
+                            } else {
+                                "Show error details"
+                            })
+                            .icon(if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .debug_selector(move || format!("run-error-{id}"))
+                            .on_click(move |_, _, cx| {
+                                entity.update(cx, |pane, cx| {
+                                    toggle(&mut pane.expanded_errors, id);
+                                    cx.notify();
+                                });
+                            }),
+                    ),
                 )
-                .aria_expanded(open)
-                .flex()
-                .items_start()
-                .gap_2()
-                .child(disclosure(open))
                 .child(
                     div()
+                        .id(format!("run-error-description-{id}"))
+                        .debug_selector(move || format!("run-error-description-{id}"))
                         .min_w_0()
-                        .flex_1()
                         .whitespace_normal()
-                        .text_color(tone(Tone::Danger))
-                        .child(preview),
-                ),
-            );
+                        .text_sm()
+                        .text_color(cx.theme().foreground)
+                        .child(error_preview(error, open)),
+                );
         }
         row
     }
@@ -425,7 +437,6 @@ impl IssuesPane {
 
 impl Render for IssuesPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let _palette = paint_scope(cx);
         let entity = cx.entity();
         let actions = [
             ("Pending photos", "pending"),
@@ -433,9 +444,7 @@ impl Render for IssuesPane {
             ("Review duplicates", "duplicate"),
             ("Open trash", "trashed"),
         ];
-        let mut content = div()
-            .flex()
-            .flex_col()
+        let mut content = v_flex()
             .gap_4()
             .p_5()
             .child(
@@ -456,57 +465,65 @@ impl Render for IssuesPane {
                     )),
             )
             .child(
-                card().child(eyebrow("OPEN IN PHOTOS")).child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .children(actions.into_iter().map(|(label, status)| {
-                            route_button(
-                                &entity,
-                                format!("issue-filter-{status}"),
-                                label.to_owned(),
-                                StudioRoute::PhotosStatus(status.into()),
-                            )
-                        })),
-                ),
+                GroupBox::new()
+                    .outline()
+                    .id("issues-photos-shortcuts")
+                    .title("Open in Photos")
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(actions.into_iter().map(|(label, status)| {
+                                route_button(
+                                    &entity,
+                                    format!("issue-filter-{status}"),
+                                    label.to_owned(),
+                                    StudioRoute::PhotosStatus(status.into()),
+                                )
+                            })),
+                    ),
             );
         if let Some(app) = &self.app {
             if let Some(config_error) = &app.config_error {
                 content = content.child(
-                    card()
-                        .child(
-                            section_heading("Configuration parse warning")
-                                .text_color(tone(Tone::Warning)),
-                        )
-                        .child(note(config_error.clone())),
+                    Alert::warning("issues-config-warning", config_error.clone())
+                        .title("Configuration parse warning"),
                 );
             }
             if !app.db_exists {
-                content = content.child(card().child(section_heading("New workspace")).child(
-                    note("Add an album and run a sync to start tracking issues."),
-                ));
+                content = content.child(
+                    Alert::info(
+                        "issues-new-library",
+                        "Add an album and run a sync to start tracking issues.",
+                    )
+                    .title("New workspace"),
+                );
             }
         }
         if let Some(error) = &self.error {
             let retry = entity.clone();
             content = content.child(
-                card()
-                    .child(section_heading("Could not load issues").text_color(tone(Tone::Danger)))
-                    .child(note(error.clone()))
-                    .when(self.report.is_some(), |card| {
-                        card.child(note("Showing the last available results."))
+                v_flex()
+                    .gap_2()
+                    .child(
+                        Alert::error("issues-read-error", error.clone())
+                            .title("Could not load issues"),
+                    )
+                    .when(self.report.is_some(), |layout| {
+                        layout.child(note("Showing the last available results."))
                     })
                     .child(
-                        div().flex().child(
-                            issue_control("issue-retry-read", "Retry", false, move |cx| {
-                                retry.update(cx, |pane, cx| {
-                                    pane.loaded_version = None;
-                                    pane.last_read = None;
-                                    pane.refresh(cx);
-                                });
-                            })
-                            .child("Retry"),
+                        h_flex().child(
+                            Button::new("issue-retry-read")
+                                .secondary()
+                                .label("Retry")
+                                .on_click(move |_, _, cx| {
+                                    retry.update(cx, |pane, cx| {
+                                        pane.loaded_version = None;
+                                        pane.last_read = None;
+                                        pane.refresh(cx);
+                                    });
+                                }),
                         ),
                     ),
             );
@@ -517,16 +534,16 @@ impl Render for IssuesPane {
                 .flex_wrap()
                 .items_start()
                 .gap_4()
-                .child(self.failure_groups(&entity))
-                .child(self.sync_history(&entity)),
+                .child(self.failure_groups(&entity, cx))
+                .child(self.sync_history(&entity, cx)),
         );
         div()
             .id("issues-scroll")
             .size_full()
-            .overflow_y_scroll()
-            .bg(tone(Tone::Canvas))
-            .text_color(tone(Tone::Text))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .child(content)
+            .overflow_y_scrollbar()
     }
 }
 
@@ -540,87 +557,25 @@ fn section_heading(text: &'static str) -> gpui::Stateful<Div> {
 }
 
 fn note(text: impl IntoElement) -> Div {
-    div().text_sm().text_color(tone(Tone::Muted)).child(text)
+    div().text_sm().child(text)
 }
 
-fn status(text: impl IntoElement, color: Tone) -> Div {
-    div()
-        .text_xs()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(tone(color))
-        .bg(tone(Tone::Inset))
-        .rounded_md()
-        .px_2()
-        .py_1()
-        .child(text)
+fn empty_state(heading: &'static str, detail: &'static str) -> Empty {
+    Empty::new().header(
+        EmptyHeader::new()
+            .title(EmptyTitle::new().child(heading))
+            .description(EmptyDescription::new().child(detail)),
+    )
 }
 
-fn inset() -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .min_w_0()
-        .rounded_md()
-        .p_3()
-        .bg(tone(Tone::Inset))
-}
-
-fn empty_state(heading: &'static str, detail: &'static str) -> Div {
-    inset()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(heading),
-        )
-        .child(note(detail))
-}
-
-fn disclosure(open: bool) -> Div {
-    div()
-        .w(px(13.))
-        .flex_none()
-        .text_sm()
-        .text_color(tone(Tone::Accent))
-        .child(if open { "▾" } else { "▸" })
-}
-
-fn issue_control(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
-    selected: bool,
-    activate: impl Fn(&mut App) + 'static,
-) -> gpui::Stateful<Div> {
-    let activate = Rc::new(activate);
-    let keyboard_activate = Rc::clone(&activate);
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .focusable()
-        .tab_index(0)
-        .cursor_pointer()
-        .rounded_md()
-        .border_1()
-        .border_color(tone(Tone::Border))
-        .bg(tone(if selected {
-            Tone::Selected
-        } else {
-            Tone::Surface
-        }))
-        .px_2()
-        .py_1()
-        .text_sm()
-        .hover(|style| style.bg(tone(Tone::Hover)))
-        .focus_visible(|style| style.border_color(tone(Tone::Accent)))
-        .on_click(move |_: &ClickEvent, _, cx| activate(cx))
-        .on_key_down(move |event: &KeyDownEvent, _, cx| {
-            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                keyboard_activate(cx);
-            }
-        })
+fn disclosure(open: bool) -> Icon {
+    Icon::new(if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    })
+    .size(px(14.))
+    .flex_none()
 }
 
 fn route_button(
@@ -628,13 +583,15 @@ fn route_button(
     id: String,
     label: String,
     route: StudioRoute,
-) -> gpui::Stateful<Div> {
+) -> Button {
     let entity = entity.clone();
-    issue_control(id.clone(), label.clone(), false, move |cx| {
-        entity.update(cx, |_, cx| cx.emit(route.clone()));
-    })
-    .child(label)
-    .debug_selector(move || id)
+    Button::new(id.clone())
+        .secondary()
+        .label(label)
+        .debug_selector(move || id)
+        .on_click(move |_, _, cx| {
+            entity.update(cx, |_, cx| cx.emit(route.clone()));
+        })
 }
 
 fn failure_example_route(photo: &w2g_db::FailureExample) -> StudioRoute {
