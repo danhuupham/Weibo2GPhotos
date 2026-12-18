@@ -16,10 +16,17 @@ mod thumbnails;
 
 use std::rc::Rc;
 
-use self::theme::{Tone, card, eyebrow, paint_scope, rail_tone, tone};
+use self::theme::{Tone, card, paint_scope, tone};
 use gpui::{
     AnyView, Context, Entity, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent, Render, Role,
     Subscription, Window, actions, div, prelude::*, px,
+};
+use gpui_component::{
+    ActiveTheme, Root, Theme,
+    button::{Button, ButtonVariants},
+    h_flex,
+    sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
+    v_flex,
 };
 
 use crate::desktop::runtime::DesktopRuntime;
@@ -134,6 +141,20 @@ pub(crate) struct StudioRoot {
 }
 
 impl StudioRoot {
+    pub(crate) fn in_kit(
+        runtime: DesktopRuntime,
+        initially_visible: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Root>,
+    ) -> Root {
+        let studio = cx.new(|cx| Self::new(runtime, initially_visible, window, cx));
+        Root::new(studio, window, cx)
+    }
+
+    pub(crate) fn entity(root: &Root) -> Option<Entity<Self>> {
+        root.view().clone().downcast::<Self>().ok()
+    }
+
     pub(crate) fn new(
         runtime: DesktopRuntime,
         initially_visible: bool,
@@ -166,6 +187,9 @@ impl StudioRoot {
             KeyBinding::new("shift-tab", FocusPrev, focus_scope),
             KeyBinding::new("escape", DismissDiscard, Some("StudioDiscard")),
         ]);
+        if !cx.has_global::<Theme>() {
+            gpui_component::init(cx);
+        }
         Launcher::bind_keys(cx);
         let dashboard = cx.new(|_| DashboardPane::new(runtime.clone()));
         let route = Self::subscribe(&dashboard, window, cx);
@@ -370,103 +394,52 @@ impl StudioRoot {
         cx.notify();
     }
 
-    fn render_rail(&self, cx: &Context<'_, Self>) -> gpui::Div {
-        div()
+    fn render_rail(&self, cx: &Context<'_, Self>) -> Sidebar<SidebarMenu> {
+        Sidebar::new("studio-navigation")
             .w(px(STUDIO_RAIL_WIDTH))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_5()
-            .px_3()
-            .py_4()
-            .bg(rail_tone(Tone::Rail))
-            .border_r_1()
-            .border_color(rail_tone(Tone::Border))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_1()
+            .collapsible(false)
+            .header(
+                v_flex()
+                    .gap_0p5()
                     .child(
                         div()
-                            .w(px(36.))
-                            .h(px(36.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_lg()
-                            .bg(rail_tone(Tone::Selected))
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(rail_tone(Tone::Accent))
-                            .child("W"),
+                            .text_base()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Studio"),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(21.))
-                                    .text_color(rail_tone(Tone::Text))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .child("Studio"),
-                            )
-                            .child(eyebrow("Weibo2GPhotos").text_color(rail_tone(Tone::Muted))),
-                    ),
+                    .child(div().text_xs().child("Weibo2GPhotos")),
             )
             .child(
-                div()
-                    .id("studio-navigation")
-                    .role(Role::TabList)
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .gap_1()
-                    .child(
-                        div()
-                            .px_2()
-                            .pb_1()
-                            .child(eyebrow("WORKSPACES").text_color(rail_tone(Tone::Muted))),
-                    )
-                    .children(
-                        Workspace::MAIN
-                            .into_iter()
-                            .filter(|page| *page != Workspace::Settings)
-                            .map(|page| rail_tab(page, page == self.page.tab(), cx)),
-                    )
-                    .child(div().flex_1())
-                    .child(div().h(px(1.)).bg(rail_tone(Tone::Border)))
-                    .child(rail_tab(
-                        Workspace::Settings,
-                        self.page == Workspace::Settings,
-                        cx,
-                    )),
+                SidebarMenu::new().children(Workspace::MAIN.into_iter().map(|page| {
+                    SidebarMenuItem::new(page.label())
+                        .id(page.label())
+                        .active(page == self.page.tab())
+                        .on_click(cx.listener(move |root, _, window, cx| {
+                            root.navigate(StudioRoute::Workspace(page), window, cx);
+                        }))
+                })),
             )
     }
 
     fn render_toolbar(&self, cx: &Context<'_, Self>) -> gpui::Div {
-        div()
+        h_flex()
             .px_5()
             .py_2()
-            .flex()
             .flex_wrap()
-            .items_center()
             .justify_between()
             .gap_2()
-            .bg(tone(Tone::Canvas))
+            .bg(cx.theme().background)
             .border_b_1()
-            .border_color(tone(Tone::Border))
+            .border_color(cx.theme().border)
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                h_flex()
                     .gap_2()
                     .text_sm()
-                    .child(div().text_color(tone(Tone::Muted)).child("Workspace /"))
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Workspace /"),
+                    )
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -474,30 +447,26 @@ impl StudioRoot {
                     ),
             )
             .child(
-                div()
+                h_flex()
                     .min_w_0()
-                    .flex()
                     .flex_wrap()
-                    .items_center()
                     .gap_2()
-                    .child(nav_button(
-                        "open-studio-launcher",
-                        "Quick launcher",
-                        false,
-                        tone,
-                        cx,
-                        Self::toggle_launcher,
-                    ))
                     .child(
-                        nav_button(
-                            "studio-theme",
-                            self.theme.label(),
-                            false,
-                            tone,
-                            cx,
-                            |studio, window, cx| studio.cycle_theme(window, cx),
-                        )
-                        .debug_selector(|| "studio-theme".to_owned()),
+                        Button::new("open-studio-launcher")
+                            .secondary()
+                            .label("Quick launcher")
+                            .on_click(cx.listener(|studio, _, window, cx| {
+                                studio.toggle_launcher(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("studio-theme")
+                            .secondary()
+                            .label(self.theme.label())
+                            .debug_selector(|| "studio-theme".to_owned())
+                            .on_click(cx.listener(|studio, _, window, cx| {
+                                studio.cycle_theme(window, cx);
+                            })),
                     )
                     .child(DashboardPane::controls(&self.dashboard, cx)),
             )
@@ -573,9 +542,8 @@ impl Render for StudioRoot {
             .size_full()
             .flex()
             .flex_col()
-            .bg(tone(Tone::Canvas))
-            .font_family("IBM Plex Sans")
-            .text_color(tone(Tone::Text))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)));
 
@@ -684,31 +652,6 @@ fn discard_dialog(cx: &Context<'_, StudioRoot>) -> impl IntoElement {
                     },
                 )),
         )
-}
-
-fn rail_tab(page: Workspace, selected: bool, cx: &Context<'_, StudioRoot>) -> impl IntoElement {
-    nav_tab(page, page.label(), selected, rail_tone, cx)
-        .min_h(px(40.))
-        .bg(rail_tone(if selected {
-            Tone::Selected
-        } else {
-            Tone::Rail
-        }))
-        .text_color(rail_tone(if selected { Tone::Text } else { Tone::Muted }))
-        .relative()
-        .border_color(rail_tone(Tone::Rail))
-        .when(selected, |tab| {
-            tab.font_weight(gpui::FontWeight::SEMIBOLD).child(
-                div()
-                    .absolute()
-                    .left(px(0.))
-                    .top(px(5.))
-                    .bottom(px(5.))
-                    .w(px(3.))
-                    .rounded_md()
-                    .bg(rail_tone(Tone::Accent)),
-            )
-        })
 }
 
 fn nav_tab(
@@ -873,6 +816,85 @@ mod interaction_tests {
     }
 
     #[gpui::test]
+    fn kit_issues_disclosures_and_routes_open_the_synthetic_photo(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, size};
+        use w2g_core::models::{PhotoStatus, RunStatus};
+        use w2g_db::{FinishSyncRunParams, PhotoRecord, SyncDatabase};
+
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let db = SyncDatabase::open(temp.path().join("state.sqlite3")).unwrap();
+        let run_id = db.runs.start_sync_run(Some("fixture")).unwrap();
+        assert_eq!(run_id, 1);
+        db.runs
+            .finish_sync_run(&FinishSyncRunParams {
+                status: RunStatus::Failed,
+                error_message: Some("Lỗi nguồn: kiểm tra lại hàng đợi ảnh. ".repeat(28)),
+                ..FinishSyncRunParams::completed(run_id)
+            })
+            .unwrap();
+        let mut failed = PhotoRecord::new("fixture-photo", "fixture-post", PhotoStatus::Failed);
+        failed.last_error = Some("HTTP 503: Unavailable".into());
+        db.photos
+            .record_batch_sync("fixture-user", 1, &["fixture-post"], &[failed], None, &[])
+            .unwrap();
+        db.close();
+
+        let runtime = fixture_runtime(temp.path());
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.run_until_parked();
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("Kit hosts the typed Studio view");
+        assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Dashboard));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        // The stock sidebar has one Tab stop; arrow navigation selects its second item.
+        cx.simulate_keystrokes("home down enter");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Issues));
+
+        let collapsed = cx
+            .debug_bounds("run-error-description-1")
+            .expect("show the failing run's short error preview");
+        let show = cx
+            .debug_bounds("run-error-1")
+            .expect("the standalone error disclosure is visible");
+        cx.simulate_click(show.center(), Modifiers::default());
+        cx.run_until_parked();
+        let expanded = cx
+            .debug_bounds("run-error-description-1")
+            .expect("paint the full wrapping error detail");
+        assert!(expanded.size.height > collapsed.size.height);
+        let group = cx
+            .debug_bounds("issue-group-http 503")
+            .expect("show the synthetic HTTP failure category");
+        assert!(
+            cx.debug_bounds("issue-photo-fixture-user-fixture-photo")
+                .is_none()
+        );
+        cx.simulate_click(group.center(), Modifiers::default());
+        cx.run_until_parked();
+
+        let open = cx
+            .debug_bounds("issue-photo-fixture-user-fixture-photo")
+            .expect("show Open photo after disclosure expands");
+        cx.simulate_click(open.center(), Modifiers::default());
+        cx.run_until_parked();
+        studio.read_with(cx, |studio, cx| {
+            assert_eq!(studio.page, Workspace::Photos);
+            let photos = studio
+                .photos
+                .as_ref()
+                .expect("hydrate the Photos pane")
+                .read(cx);
+            assert!(photos.has_loupe_detail("fixture-user", "fixture-photo"));
+        });
+        assert!(!temp.path().join("config.toml").exists());
+    }
+
+    #[gpui::test]
     fn theme_control_cycles_and_changes_the_active_palette(cx: &mut TestAppContext) {
         use gpui::{Modifiers, WindowAppearance};
 
@@ -881,10 +903,11 @@ mod interaction_tests {
         let (studio, cx) =
             cx.add_window_view(|window, cx| StudioRoot::new(runtime, true, window, cx));
         cx.run_until_parked();
-        let system_background = cx.update(|window, _| match window.appearance() {
+        let system_appearance = cx.update(|window, _| window.appearance());
+        let system_background = match system_appearance {
             WindowAppearance::Light | WindowAppearance::VibrantLight => 0x00f8_f9f5,
             WindowAppearance::Dark | WindowAppearance::VibrantDark => 0x0011_1a17,
-        });
+        };
         for (expected, background) in [
             (theme::Preference::Light, 0x00f8_f9f5),
             (theme::Preference::System, system_background),
@@ -898,6 +921,15 @@ mod interaction_tests {
                 let _palette = paint_scope(cx);
                 assert_eq!(studio.theme, expected);
                 assert_eq!(tone(Tone::Canvas), gpui::rgb(background));
+                assert_eq!(
+                    Theme::global(cx).mode,
+                    match expected {
+                        theme::Preference::Dark => gpui_component::ThemeMode::Dark,
+                        theme::Preference::Light => gpui_component::ThemeMode::Light,
+                        theme::Preference::System =>
+                            gpui_component::ThemeMode::from(system_appearance),
+                    }
+                );
             });
         }
     }

@@ -451,6 +451,14 @@ impl PhotosPane {
         .detach();
     }
 
+    #[cfg(all(test, feature = "gpui-ui-test"))]
+    pub(super) fn has_loupe_detail(&self, uid: &str, pid: &str) -> bool {
+        self.loupe
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.item.uid == uid && detail.item.pid == pid)
+    }
+
     pub(crate) fn open_photo(&mut self, uid: String, pid: String, cx: &mut Context<'_, Self>) {
         self.close_loupe(cx);
         self.loupe.target = Some((uid.clone(), pid.clone()));
@@ -838,7 +846,7 @@ mod gpui_tests {
     #[gpui::test]
     fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestAppContext) {
         use crate::desktop::gpui_ui::{StudioRoot, StudioRoute, Workspace};
-        use gpui::{Modifiers, px, size};
+        use gpui::{Decorations, Modifiers, Tiling, px, size};
         use image::{Frame, Rgba, RgbaImage};
 
         let temp = tempfile::tempdir().unwrap();
@@ -853,22 +861,54 @@ mod gpui_tests {
             Arc::new(|| {}),
             Arc::new(|| {}),
         );
-        let (root, cx) = cx.add_window_view(|window, cx| {
-            let mut root = StudioRoot::new(runtime, true, window, cx);
-            root.navigate(StudioRoute::Workspace(Workspace::Photos), window, cx);
-            root
+        let platform = cx.clone();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("Kit hosts the typed Studio view");
+        let handle = cx.update(|window, app| {
+            studio.update(app, |studio, cx| {
+                studio.navigate(StudioRoute::Workspace(Workspace::Photos), window, cx);
+            });
+            window.window_handle()
         });
         cx.run_until_parked();
-        let pane = root.read_with(cx, |root, cx| {
-            assert!(root.dashboard.read(cx).has_loaded_state());
-            root.photos.as_ref().unwrap().clone()
+        let pane = studio.read_with(cx, |studio, cx| {
+            assert!(studio.dashboard.read(cx).has_loaded_state());
+            studio.photos.as_ref().unwrap().clone()
         });
-        for (width, height, compact, last_tile, last_select) in [
-            (960., 560., true, "photos-media-3", "photos-select-3"),
-            (1024., 768., true, "photos-media-3", "photos-select-3"),
-            (1440., 900., false, "photos-media-5", "photos-select-5"),
+        for (width, height, client, compact, last_tile, last_select) in [
+            (960., 560., false, true, "photos-media-3", "photos-select-3"),
+            (
+                1024.,
+                768.,
+                false,
+                true,
+                "photos-media-3",
+                "photos-select-3",
+            ),
+            (
+                1440.,
+                900.,
+                false,
+                false,
+                "photos-media-5",
+                "photos-select-5",
+            ),
+            (960., 560., true, true, "photos-media-3", "photos-select-3"),
         ] {
             cx.simulate_resize(size(px(width), px(height)));
+            platform.simulate_window_decorations_change(
+                handle,
+                if client {
+                    Decorations::Client {
+                        tiling: Tiling::default(),
+                    }
+                } else {
+                    Decorations::Server
+                },
+            );
             cx.run_until_parked();
             pane.update(cx, |pane, cx| {
                 assert!(!pane.loading && pane.error.is_none());
@@ -933,7 +973,7 @@ mod gpui_tests {
             );
             assert!(
                 select.bottom() <= body.bottom() && select.bottom() <= gallery.bottom(),
-                "{width}x{height}, scale {scale}, compact {compact}: Select {select:?} is clipped; media {last:?}, gallery {gallery:?}, body {body:?}, footer {footer:?}"
+                "{width}x{height}, scale {scale}, client {client}, compact {compact}: Select {select:?} is clipped; media {last:?}, gallery {gallery:?}, body {body:?}, footer {footer:?}"
             );
             assert!(
                 select.origin.x >= last.origin.x && select.right() <= last.right(),
@@ -941,7 +981,13 @@ mod gpui_tests {
             );
             assert!(footer.origin.y >= body.bottom());
             let bottom_inset = if compact { 12. } else { 20. };
-            assert_eq!(footer.bottom(), px(height - bottom_inset));
+            // Kit's client border is one pixel plus its 20px Linux shadow.
+            let frame_bottom = if client {
+                if cfg!(target_os = "linux") { 21. } else { 1. }
+            } else {
+                0.
+            };
+            assert_eq!(footer.bottom(), px(height - bottom_inset - frame_bottom));
             cx.simulate_click(select.center(), Modifiers::default());
             pane.update(cx, |pane, cx| {
                 assert_eq!(pane.selection.selected.len(), 1);

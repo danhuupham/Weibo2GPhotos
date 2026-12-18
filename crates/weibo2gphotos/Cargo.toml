@@ -17,7 +17,14 @@ path = "src/bin/weibo2gphotos-studio.rs"
 
 [features]
 # Linux headless installs do not link GPUI.
-gpui-studio = ["dep:async-channel", "dep:gpui", "dep:gpui_platform", "dep:unicode-segmentation"]
+gpui-studio = [
+    "dep:async-channel",
+    "dep:gpui",
+    "dep:gpui-component",
+    "dep:gpui-kit-assets",
+    "dep:gpui_platform",
+    "dep:unicode-segmentation",
+]
 gpui-ui-test = ["gpui-studio", "gpui/test-support"]
 
 [dependencies]
@@ -46,11 +53,16 @@ libc.workspace = true
 async-channel = { version = "2.5", optional = true }
 unicode-segmentation = { version = "1", optional = true }
 gpui = { version = "=0.3.0", default-features = false, optional = true }
+# Kit 1.0's gpui-pre feature selects the official GPUI 0.3.0 engine.
+gpui-component = { version = "=1.0.0", default-features = false, features = ["gpui-pre"], optional = true }
+gpui-kit-assets = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "bundled"], optional = true }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 async-channel = "2.5"
 gpui = { version = "=0.3.0", default-features = false }
+gpui-component = { version = "=1.0.0", default-features = false, features = ["gpui-pre"] }
+gpui-kit-assets = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "bundled"] }
 gpui_platform = { version = "=0.3.0", default-features = false }
 raw-window-handle = "0.6"
 unicode-segmentation = "1"

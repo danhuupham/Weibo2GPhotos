@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
-    App, AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    App, AppContext, Bounds, Entity, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px,
+    size,
 };
+use gpui_component::Root;
 use rand::Rng;
 use w2g_core::logging::{log_error, log_info};
 
@@ -218,6 +220,7 @@ impl NativeLaunch {
         let started = Rc::new(Cell::new(false));
         let window_started = Rc::clone(&started);
         gpui_platform::application()
+            .with_assets(gpui_kit_assets::Assets)
             .with_quit_mode(QuitMode::LastWindowClosed)
             .run(move |cx: &mut App| {
                 use crate::platform::assets::{DISPLAY_FONT_TTF, MONO_FONT_TTF, UI_FONT_TTF};
@@ -238,18 +241,23 @@ impl NativeLaunch {
                 let runtime = self.runtime.clone();
                 let initially_visible = !self.minimized;
                 let opening = cx.open_window(options, move |window, cx| {
-                    cx.new(|cx| StudioRoot::new(runtime, initially_visible, window, cx))
+                    cx.new(|cx| StudioRoot::in_kit(runtime, initially_visible, window, cx))
                 });
                 cx.spawn(async move |cx| {
-                    let window = match opening.await {
-                        Ok(window) => window,
+                    let opening = opening
+                        .await
+                        .map_err(|err| err.to_string())
+                        .and_then(|window| {
+                            let studio = window
+                                .update(cx, |root, _, _| StudioRoot::entity(root))
+                                .map_err(|err| err.to_string())?
+                                .ok_or("Studio window is missing its Studio view")?;
+                            Ok((window, studio))
+                        });
+                    let (window, studio) = match opening {
+                        Ok(opened) => opened,
                         Err(err) => {
-                            log_error(
-                                "desktop.window",
-                                Some("window_open_failed"),
-                                &[],
-                                &err.to_string(),
-                            );
+                            log_error("desktop.window", Some("window_open_failed"), &[], &err);
                             cx.update(|app| app.quit());
                             return;
                         }
@@ -276,7 +284,7 @@ impl NativeLaunch {
                         &format!("Desktop Studio IPC listening on 127.0.0.1:{}", self.port),
                     );
                     self.runtime.start_scheduler();
-                    self.run_events(window, cx).await;
+                    self.run_events(window, studio, cx).await;
                 })
                 .detach();
             });
@@ -301,7 +309,12 @@ impl NativeLaunch {
         })
     }
 
-    async fn run_events(self, window: gpui::WindowHandle<StudioRoot>, cx: &mut gpui::AsyncApp) {
+    async fn run_events(
+        self,
+        window: gpui::WindowHandle<Root>,
+        studio: Entity<StudioRoot>,
+        cx: &mut gpui::AsyncApp,
+    ) {
         let _progress_wake = self.start_progress_wake(cx);
         #[cfg(windows)]
         let (mut tray, menu_rx) = {
@@ -320,10 +333,10 @@ impl NativeLaunch {
             };
             let runtime = self.runtime.clone();
             let has_tray = tray.is_some();
-            let _ = window.update(cx, |studio, window, cx| {
+            let _ = window.update(cx, |_, window, cx| {
                 if !has_tray && self.minimized {
                     show_window(window);
-                    studio.on_window_shown(cx);
+                    studio.update(cx, StudioRoot::on_window_shown);
                 }
                 window.on_window_should_close(cx, move |window, _| {
                     !(has_tray
@@ -350,12 +363,12 @@ impl NativeLaunch {
             }
             let show = self.signals.show.swap(false, Ordering::AcqRel);
             if window
-                .update(cx, |studio, window, cx| {
+                .update(cx, |_, window, cx| {
                     if show {
                         show_window(window);
-                        studio.on_window_shown(cx);
+                        studio.update(cx, StudioRoot::on_window_shown);
                     } else {
-                        studio.refresh_status(cx);
+                        studio.update(cx, |studio, cx| studio.refresh_status(cx));
                     }
                 })
                 .is_err()

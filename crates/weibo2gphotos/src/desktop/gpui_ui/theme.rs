@@ -3,6 +3,7 @@
 use std::cell::Cell;
 
 use gpui::{App, Div, Global, Rgba, SharedString, WindowAppearance, div, prelude::*, px};
+use gpui_component::{Theme, ThemeMode};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Preference {
@@ -51,6 +52,15 @@ impl Global for Palette {}
 
 pub(super) fn update(cx: &mut App, preference: Preference, appearance: WindowAppearance) {
     let palette = preference.palette(appearance);
+    let mode = if palette.light {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    };
+    if Theme::global(cx).mode != mode {
+        Theme::change(mode, None, cx);
+    }
+    // The remaining legacy workspaces use this until their Kit conversion.
     if cx.try_global::<Palette>().copied() != Some(palette) {
         cx.set_global(palette);
         cx.refresh_windows();
@@ -102,11 +112,6 @@ pub(super) enum Tone {
 
 pub(super) fn tone(role: Tone) -> Rgba {
     gpui::rgb(PAINT_PALETTE.get().tone(role))
-}
-
-/// The workspace rail keeps its pine surface in light and dark themes.
-pub(super) fn rail_tone(role: Tone) -> Rgba {
-    gpui::rgb(Palette { light: false }.tone(role))
 }
 
 pub(super) fn card() -> Div {
