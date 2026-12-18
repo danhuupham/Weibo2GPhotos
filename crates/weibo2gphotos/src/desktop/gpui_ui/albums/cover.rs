@@ -701,23 +701,6 @@ impl AlbumsPane {
                     && !self.covers.loading
                     && cell.media_key.as_ref().is_some_and(|key| !key.is_empty());
                 let label = if picked { "Local pick" } else { "Pick locally" };
-                let content = match self.covers.thumbnails.get(&cell.pid) {
-                    Some(Some(image)) => div().child(
-                        img(Arc::clone(image))
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    ),
-                    Some(None) => div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child("Image unavailable"),
-                    None => div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child("Loading…"),
-                };
                 let item = cell.clone();
                 div()
                     .flex()
@@ -730,16 +713,10 @@ impl AlbumsPane {
                     .border_1()
                     .border_color(tone(if picked { Tone::Accent } else { Tone::Border }))
                     .bg(tone(Tone::Inset))
-                    .child(
-                        content
-                            .h(px(if compact { 100. } else { 128. }))
-                            .w_full()
-                            .overflow_hidden()
-                            .rounded_md()
-                            .text_xs()
-                            .text_color(tone(Tone::Muted))
-                            .bg(tone(Tone::Hover)),
-                    )
+                    .child(cover_candidate_preview(
+                        self.covers.thumbnails.get(&cell.pid),
+                        compact,
+                    ))
                     .child(
                         button(
                             ("cover-candidate", cell.cell),
@@ -754,6 +731,43 @@ impl AlbumsPane {
                     )
             }))
     }
+}
+
+const COVER_PREVIEW_IMAGE_SELECTOR: &str = "cover-preview-image";
+
+fn cover_candidate_preview(thumbnail: Option<&Option<Arc<RenderImage>>>, compact: bool) -> Div {
+    let content = match thumbnail {
+        Some(Some(image)) => div().child(
+            img(Arc::clone(image))
+                .size_full()
+                // Keep GPUI from laying out the child at the intrinsic aspect ratio
+                // before it applies the centered Cover crop.
+                .aspect_square()
+                .object_fit(ObjectFit::Cover)
+                .debug_selector(|| COVER_PREVIEW_IMAGE_SELECTOR.to_owned()),
+        ),
+        fallback => div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(if fallback.is_some() {
+                "Image unavailable"
+            } else {
+                "Loading…"
+            }),
+    };
+    content
+        .w_full()
+        .max_w(px(if compact { 100. } else { 128. }))
+        .aspect_square()
+        .self_center()
+        .flex_none()
+        .overflow_hidden()
+        .rounded_md()
+        .text_center()
+        .text_xs()
+        .text_color(tone(Tone::Muted))
+        .bg(tone(Tone::Hover))
 }
 
 fn read_focused(
@@ -771,4 +785,109 @@ fn read_focused(
         binding_saved,
         picker,
     })
+}
+
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+mod tests {
+    use gpui::{Render, TestAppContext, Window, size};
+    use image::{Frame, Rgba, RgbaImage};
+
+    use super::*;
+
+    const PREVIEW_SELECTORS: [&str; 3] = [
+        "cover-preview-ready",
+        "cover-preview-unavailable",
+        "cover-preview-loading",
+    ];
+
+    struct CandidatePreviews {
+        compact: bool,
+        width: f32,
+        image_width: u32,
+        image_height: u32,
+    }
+
+    fn border_fixture(width: u32, height: u32) -> Arc<RenderImage> {
+        let image = RgbaImage::from_fn(width, height, |x, y| {
+            // BGRA: distinct vertical and horizontal borders let a native
+            // fixture distinguish a centered crop from a stretched image.
+            Rgba(if x < width / 6 || x >= width - width / 6 {
+                [16, 16, 240, 255]
+            } else if y < height / 6 || y >= height - height / 6 {
+                [240, 16, 16, 255]
+            } else {
+                [56, 145, 70, 255]
+            })
+        });
+        Arc::new(RenderImage::new([Frame::new(image)]))
+    }
+
+    impl Render for CandidatePreviews {
+        fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+            let thumbnails = [
+                Some(Some(border_fixture(self.image_width, self.image_height))),
+                Some(None),
+                None,
+            ];
+            div()
+                .debug_selector(|| "cover-tile-fixture".to_owned())
+                .w(px(self.width))
+                .flex()
+                .flex_col()
+                .children(PREVIEW_SELECTORS.into_iter().zip(thumbnails).map(
+                    |(selector, thumbnail)| {
+                        cover_candidate_preview(thumbnail.as_ref(), self.compact)
+                            .debug_selector(|| selector.to_owned())
+                    },
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn cover_preview_wells_stay_centered_and_square_in_narrow_tracks(cx: &mut TestAppContext) {
+        for (compact, width, edge) in [
+            (true, 240., 100.),
+            (false, 240., 128.),
+            (true, 76., 76.),
+            (false, 92., 92.),
+        ] {
+            for (image_width, image_height) in [(24, 48), (48, 24)] {
+                let (_, cx) = cx.add_window_view(move |_, _| CandidatePreviews {
+                    compact,
+                    width,
+                    image_width,
+                    image_height,
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let tile = cx
+                    .debug_bounds("cover-tile-fixture")
+                    .expect("paint the real preview fixture container");
+                for selector in PREVIEW_SELECTORS {
+                    let preview = cx
+                        .debug_bounds(selector)
+                        .expect("paint the candidate preview");
+                    assert_eq!(
+                        preview.size,
+                        size(px(edge), px(edge)),
+                        "tile width {width}, {selector}"
+                    );
+                    assert_eq!(
+                        preview.center().x,
+                        tile.center().x,
+                        "tile width {width}, {selector}"
+                    );
+                }
+                let well = cx
+                    .debug_bounds(PREVIEW_SELECTORS[0])
+                    .expect("paint the ready preview well");
+                let img = cx
+                    .debug_bounds(COVER_PREVIEW_IMAGE_SELECTOR)
+                    .expect("paint the ready preview image");
+                assert_eq!(
+                    img, well,
+                    "{image_width}×{image_height} image in a {width}px track must crop inside the well"
+                );
+            }
+        }
+    }
 }
