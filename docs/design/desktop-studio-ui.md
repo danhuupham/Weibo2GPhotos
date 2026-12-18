@@ -9,6 +9,8 @@ Studio uses GPUI for its native window and calls the shared
 chooses which workspace to display and builds typed requests; the runtime
 and database own library state, permission checks and job status.
 
+Use the [Studio design guide](../../DESIGN.md) for visual and interaction rules.
+
 ### Shell layout and shortcuts
 
 The resizable [Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs)
