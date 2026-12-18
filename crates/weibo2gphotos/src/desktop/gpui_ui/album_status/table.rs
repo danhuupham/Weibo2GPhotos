@@ -94,7 +94,16 @@ impl Column {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(tone(Tone::Muted))
             .truncate()
-            .child(self.title())
+            .aria_label(if matches!(self, Self::Overrides) {
+                "Custom settings overrides"
+            } else {
+                self.title()
+            })
+            .child(if matches!(self, Self::Overrides) {
+                "Custom"
+            } else {
+                self.title()
+            })
     }
 
     fn cell(self, row: &AlbumStatus) -> Stateful<Div> {
@@ -287,16 +296,19 @@ fn sync_cell(cell: Stateful<Div>, last_sync: Option<&str>) -> Stateful<Div> {
     let Some(raw) = last_sync else {
         return text_cell(cell, "—".to_owned(), "No full sync recorded".to_owned());
     };
-    let local = w2g_core::datetime::parse_stored_datetime(raw).map_or_else(
-        || raw.to_owned(),
-        |stamp| {
-            stamp
-                .with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        },
-    );
-    text_cell(cell, local.clone(), local)
+    let (date, detail) = sync_date_labels(raw);
+    text_cell(cell, date, detail)
+}
+
+fn sync_date_labels(raw: &str) -> (String, String) {
+    let Some(stamp) = w2g_core::datetime::parse_stored_datetime(raw) else {
+        return (raw.to_owned(), raw.to_owned());
+    };
+    let local = stamp.with_timezone(&chrono::Local);
+    (
+        local.format("%Y-%m-%d").to_string(),
+        local.format("%Y-%m-%d %H:%M:%S%.f %:z").to_string(),
+    )
 }
 
 fn number_cell(cell: Stateful<Div>, count: i64) -> Stateful<Div> {
@@ -326,5 +338,25 @@ impl Render for CellTooltip {
             .bg(tone(Tone::Inset))
             .text_color(tone(Tone::Text))
             .child(self.0.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_date_keeps_fractional_seconds_in_the_tooltip() {
+        let (date, detail) = sync_date_labels("2026-12-18T12:34:56.789+00:00");
+        assert_eq!(date.len(), 10);
+        assert!(detail.starts_with(&date));
+        assert!(detail.contains(":56.789 "));
+        assert_eq!(
+            sync_date_labels("unrecognized time"),
+            (
+                "unrecognized time".to_owned(),
+                "unrecognized time".to_owned()
+            ),
+        );
     }
 }

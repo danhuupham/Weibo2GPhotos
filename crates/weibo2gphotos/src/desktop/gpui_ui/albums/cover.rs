@@ -398,21 +398,27 @@ impl AlbumsPane {
                 })))
     }
 
-    pub(super) fn render_covers(&self, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn render_covers(
+        &self,
+        compact: bool,
+        columns: u16,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let binding = if self.covers.loading {
             "Checking saved destination…"
         } else if self.covers.focus_error.is_some() || self.selected.is_none() {
             "Destination not available"
         } else if self.covers.focused.binding_saved {
-            "Saved primary binding · not checked online"
+            "Main binding saved · not checked online"
         } else {
-            "No saved primary binding"
+            "No main binding saved · year slots are separate"
         };
         let gallery = self
             .covers
             .current()
             .filter(|album| !album.cells.is_empty());
         card()
+            .when(compact, |sheet| sheet.gap_2().p_3())
             .child(
                 div()
                     .flex()
@@ -436,10 +442,11 @@ impl AlbumsPane {
                     ),
             )
             .child(
-                div()
-                    .text_sm()
-                    .text_color(tone(Tone::Muted))
-                    .child("Choose an uploaded photo as a local cover. Updating Google Photos is a separate action."),
+                div().text_sm().text_color(tone(Tone::Muted)).child(if compact {
+                    "Picking a cover saves it locally."
+                } else {
+                    "Choose an uploaded photo as a local cover. Updating Google Photos is a separate action."
+                }),
             )
             .child(self.render_cover_targets(cx))
             .when_some(self.covers.focus_error.as_ref().filter(|_| gallery.is_some()), |sheet, error| {
@@ -451,7 +458,7 @@ impl AlbumsPane {
             })
             .child(gallery.map_or_else(
                 || self.render_cover_empty(),
-                |album| self.render_cover_grid(album, cx),
+                |album| self.render_cover_grid(album, compact, columns, cx),
             ))
     }
 
@@ -548,7 +555,7 @@ impl AlbumsPane {
         )
     }
 
-    pub(super) fn render_cover_actions(&self, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn render_cover_actions(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         let scope_ready = (self.covers.all_albums
             || (self.covers.focused.album_num.is_some() && !self.covers.loading))
             && !self.creating
@@ -558,6 +565,7 @@ impl AlbumsPane {
             .flex_none()
             .gap_2()
             .p_3()
+            .when(compact, |row| row.p_2().gap_1())
             .child(
                 div()
                     .flex()
@@ -570,7 +578,11 @@ impl AlbumsPane {
                         div()
                             .text_xs()
                             .text_color(tone(Tone::Muted))
-                            .child("Preview makes no changes. Apply asks for confirmation."),
+                            .child(if compact {
+                                "Preview is read-only · Apply asks first"
+                            } else {
+                                "Preview makes no changes. Apply asks for confirmation."
+                            }),
                     ),
             )
             .child(
@@ -580,19 +592,26 @@ impl AlbumsPane {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(self.render_cover_scope(cx))
+                    .child(self.render_cover_scope(compact, cx))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(primary_button(
-                                "preview-covers",
-                                "Preview cover changes",
-                                scope_ready,
-                                cx,
-                                |pane, cx| pane.plan_cover_job(true, cx),
-                            ))
+                            .child(
+                                primary_button(
+                                    "preview-covers",
+                                    if compact {
+                                        "Preview"
+                                    } else {
+                                        "Preview cover changes"
+                                    },
+                                    scope_ready,
+                                    cx,
+                                    |pane, cx| pane.plan_cover_job(true, cx),
+                                )
+                                .aria_label("Preview cover changes"),
+                            )
                             .child(button(
                                 "apply-covers",
                                 "Apply covers…",
@@ -605,7 +624,7 @@ impl AlbumsPane {
             )
     }
 
-    fn render_cover_scope(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn render_cover_scope(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         div()
             .flex()
             .flex_wrap()
@@ -613,7 +632,11 @@ impl AlbumsPane {
             .child(
                 button(
                     "cover-this-album",
-                    "Selected album only",
+                    if compact {
+                        "Selected album"
+                    } else {
+                        "Selected album only"
+                    },
                     true,
                     !self.covers.all_albums,
                     cx,
@@ -622,6 +645,7 @@ impl AlbumsPane {
                         cx.notify();
                     },
                 )
+                .aria_label("Selected album only")
                 .aria_toggled((!self.covers.all_albums).into()),
             )
             .child(
@@ -654,14 +678,21 @@ impl AlbumsPane {
             )
     }
 
-    fn render_cover_grid(&self, album: &PickerAlbum, cx: &mut Context<'_, Self>) -> Div {
+    fn render_cover_grid(
+        &self,
+        album: &PickerAlbum,
+        compact: bool,
+        columns: u16,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let expected_slot = CoverSlotKey {
             album_num: album.album_num,
             start_year: album.start_year,
         };
         div()
-            .flex()
-            .flex_wrap()
+            .w_full()
+            .grid()
+            .grid_cols(columns)
             .gap_3()
             .children(album.cells.iter().map(|cell| {
                 let picked = album.cover.is_some() && cell.media_key == album.cover;
@@ -692,9 +723,8 @@ impl AlbumsPane {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .flex_1()
-                    .min_w(px(194.))
-                    .max_w(px(304.))
+                    .w_full()
+                    .min_w_0()
                     .p_1()
                     .rounded_lg()
                     .border_1()
@@ -702,7 +732,7 @@ impl AlbumsPane {
                     .bg(tone(Tone::Inset))
                     .child(
                         content
-                            .h(px(128.))
+                            .h(px(if compact { 100. } else { 128. }))
                             .w_full()
                             .overflow_hidden()
                             .rounded_md()

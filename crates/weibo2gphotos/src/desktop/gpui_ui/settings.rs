@@ -48,6 +48,13 @@ impl TimerField {
             Self::SyncHours | Self::CleanupHours => "0 to leave unset",
         }
     }
+
+    const fn input_width(self) -> f32 {
+        match self {
+            Self::SyncTimes | Self::CleanupTimes => 226.,
+            Self::WatchMinutes | Self::SyncHours | Self::CleanupHours => 108.,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -764,10 +771,14 @@ impl SettingsPane {
             .flex()
             .flex_col()
             .gap_1()
-            .flex_1()
-            .min_w(px(118.))
+            .max_w_full()
             .child(note(label))
-            .child(self.timers[field as usize].clone())
+            .child(
+                div()
+                    .w(px(field.input_width()))
+                    .max_w_full()
+                    .child(self.timers[field as usize].clone()),
+            )
     }
 
     fn toggle_control(
@@ -806,7 +817,7 @@ impl SettingsPane {
             .child(row().flex_wrap()
                 .child(self.toggle_control("watch-toggle", "Live Feed Watch", Toggle::Watch, cx))
                 .child(note(watch.map_or("Checking status…", |s| s.state.display_label()))))
-            .child(row().flex_wrap()
+            .child(row().flex_wrap().items_end().gap_3()
                 .child(self.timer_input(
                     format!("Poll minutes ({MIN_WATCH_INTERVAL_MINUTES}–{MAX_WATCH_INTERVAL_MINUTES})"),
                     TimerField::WatchMinutes,
@@ -869,6 +880,8 @@ impl SettingsPane {
                 .child(
                     row()
                         .flex_wrap()
+                        .items_end()
+                        .gap_3()
                         .child(self.timer_input("Times (HH:MM)", times))
                         .child(self.timer_input(
                             format!("Interval hours (0–{MAX_INTERVAL_HOURS})"),
@@ -986,8 +999,25 @@ impl SettingsPane {
 }
 
 impl Render for SettingsPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
+        let schedule = self.schedule(cx);
+        let connections = self.connections(cx);
+        let sections = if window.viewport_size().width >= px(1160.) {
+            div()
+                .flex()
+                .items_start()
+                .gap_4()
+                .child(schedule.flex_1())
+                .child(connections.w(px(350.)).flex_none())
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(schedule)
+                .child(connections)
+        };
         div()
             .id("settings-scroll")
             .size_full()
@@ -1020,8 +1050,7 @@ impl Render for SettingsPane {
                                 "Manage Studio preferences, connected accounts and local files.",
                             )),
                     )
-                    .child(self.schedule(cx))
-                    .child(self.connections(cx))
+                    .child(sections)
                     .children(self.app.as_ref().map(Self::local_paths)),
             )
     }
@@ -1049,11 +1078,9 @@ fn block() -> Div {
         .flex()
         .flex_col()
         .gap_2()
-        .p_3()
-        .border_1()
+        .border_t_1()
         .border_color(tone(Tone::Border))
-        .bg(tone(Tone::Inset))
-        .rounded_md()
+        .pt_3()
 }
 
 fn row() -> Div {
@@ -1099,6 +1126,7 @@ fn button(
             d.bg(tone(Tone::Surface))
                 .cursor_pointer()
                 .hover(|d| d.bg(tone(Tone::Hover)))
+                .focus_visible(|style| style.border_color(tone(Tone::Accent)))
                 .on_click(on_click)
         })
         .when(!enabled, |d| d.opacity(0.55))

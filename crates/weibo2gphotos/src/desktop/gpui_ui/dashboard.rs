@@ -480,6 +480,31 @@ fn styled_button(
     }
 }
 
+fn chart_control(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    selected: bool,
+    action: impl Fn(&mut App) + 'static,
+) -> Stateful<Div> {
+    action_control(id, label, false, action)
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(tone(if selected { Tone::Accent } else { Tone::Border }))
+        .bg(tone(if selected {
+            Tone::Selected
+        } else {
+            Tone::Surface
+        }))
+        .text_color(tone(Tone::Text))
+        .hover(|style| style.bg(tone(Tone::Hover)))
+        .focus_visible(move |style| {
+            style.border_color(tone(if selected { Tone::Text } else { Tone::Accent }))
+        })
+        .child(label)
+}
+
 fn action_control(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -579,19 +604,21 @@ impl DashboardPane {
     fn chart(&self, entity: &Entity<Self>) -> Div {
         let ranges = RANGES.into_iter().enumerate().map(|(ix, range)| {
             let entity = entity.clone();
-            button(("chart-range", ix), range.0, false, move |cx| {
-                entity.update(cx, |pane, cx| {
-                    if pane.range != range {
-                        pane.range = range;
-                        pane.overview = None;
-                        pane.load_overview(false, cx);
-                    }
-                });
-            })
+            chart_control(
+                ("chart-range", ix),
+                range.0,
+                range == self.range,
+                move |cx| {
+                    entity.update(cx, |pane, cx| {
+                        if pane.range != range {
+                            pane.range = range;
+                            pane.overview = None;
+                            pane.load_overview(false, cx);
+                        }
+                    });
+                },
+            )
             .aria_selected(range == self.range)
-            .when(range == self.range, |item| {
-                item.bg(tone(Tone::Selected)).text_color(tone(Tone::Accent))
-            })
         });
         let series = [
             ("Uploaded", true, self.show_uploaded),
@@ -600,7 +627,7 @@ impl DashboardPane {
         .into_iter()
         .map(|(label, uploaded, visible)| {
             let entity = entity.clone();
-            button(format!("chart-series-{label}"), label, false, move |cx| {
+            chart_control(format!("chart-series-{label}"), label, visible, move |cx| {
                 entity.update(cx, |pane, cx| {
                     let show = if uploaded {
                         &mut pane.show_uploaded
@@ -616,13 +643,11 @@ impl DashboardPane {
             .items_center()
             .gap_2()
             .when(visible, |item| {
-                item.bg(tone(Tone::Selected))
-                    .text_color(tone(Tone::Accent))
-                    .child(div().w(px(7.)).h(px(7.)).rounded_md().bg(tone(if uploaded {
-                        Tone::Success
-                    } else {
-                        Tone::ChartFiltered
-                    })))
+                item.child(div().w(px(7.)).h(px(7.)).rounded_md().bg(tone(if uploaded {
+                    Tone::Success
+                } else {
+                    Tone::ChartFiltered
+                })))
             })
         });
         let mut plot = card()
@@ -747,7 +772,7 @@ fn summary_cards(
     });
     let failure_detail = summary.map_or_else(blank, |s| {
         format!(
-            "{} failed · {} captioned · {} missing · {} caption errors",
+            "{} failed photos · captions: {} applied, {} missing, {} errors",
             count(s, "failed"),
             s.captions.applied,
             s.captions.missing,

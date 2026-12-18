@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, rgb, tone};
 use gpui::{
-    Context, Div, EventEmitter, KeyDownEvent, Render, Role, Stateful, Subscription, Window, div,
-    prelude::*, px, uniform_list,
+    Context, Div, EventEmitter, KeyDownEvent, Render, Role, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, px, uniform_list,
 };
 use w2g_core::text::vietnamese_fold;
 use w2g_sync::maint::set_covers::ExactCoverScope;
@@ -624,6 +624,7 @@ impl AlbumsPane {
             |ch| ch.to_uppercase().collect::<String>(),
         );
         let current = self.selected.as_ref() == Some(&name) && !self.creating;
+        let full_label = SharedString::from(format!("{name} · {detail}"));
         div()
             .flex()
             .flex_none()
@@ -639,7 +640,8 @@ impl AlbumsPane {
                     cx,
                     move |pane, cx| pane.show_album(action_name.clone(), cx),
                 )
-                .aria_label(format!("{name}, {detail}"))
+                .aria_label(full_label.clone())
+                .tooltip(move |_, cx| cx.new(|_| AlbumRosterTooltip(full_label.clone())).into())
                 .aria_toggled(current.into())
                 .debug_selector(move || format!("album-roster-row-{idx}"))
                 .flex_1()
@@ -809,12 +811,14 @@ impl AlbumsPane {
             })
     }
 
-    fn render_header(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn render_header(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         let title = if self.creating {
             "New album profile"
         } else {
             self.selected.as_deref().unwrap_or("Albums")
         };
+        let title = SharedString::from(title.to_owned());
+        let title_tooltip = title.clone();
         let selection = if self.creating {
             "NEW LOCAL PROFILE"
         } else if self.selected.is_some() {
@@ -832,6 +836,7 @@ impl AlbumsPane {
             .flex()
             .flex_col()
             .gap_3()
+            .when(compact, Styled::gap_1)
             .flex_none()
             .child(
                 div()
@@ -847,16 +852,21 @@ impl AlbumsPane {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(eyebrow(selection))
+                            .when(!compact, |heading| heading.child(eyebrow(selection)))
                             .child(
                                 div()
                                     .id("selected-album-heading")
                                     .role(Role::Heading)
-                                    .aria_label(title.to_owned())
-                                    .text_size(px(28.))
+                                    .aria_label(title.clone())
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| AlbumRosterTooltip(title_tooltip.clone())).into()
+                                    })
+                                    .text_size(px(if compact { 22. } else { 28. }))
                                     .font_weight(gpui::FontWeight::BOLD)
-                                    .truncate()
-                                    .child(title.to_owned()),
+                                    .when_else(compact, Styled::truncate, |heading| {
+                                        heading.whitespace_normal().line_clamp(2)
+                                    })
+                                    .child(title),
                             )
                             .children(source_detail.map(|text| {
                                 div().text_sm().text_color(tone(Tone::Muted)).child(text)
@@ -901,10 +911,11 @@ impl AlbumsPane {
                 )
                 .debug_selector(|| "sync-selected-album".into()),
             )
-            .child(primary_button(
+            .child(button(
                 "view-album-photos",
                 "View Photos",
                 has_selection,
+                false,
                 cx,
                 Self::relay_photos,
             ))
@@ -999,11 +1010,37 @@ impl AlbumsPane {
     }
 }
 
-impl Render for AlbumsPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+struct AlbumRosterTooltip(SharedString);
+
+impl Render for AlbumRosterTooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
+        card()
+            .p_2()
+            .max_w(px(400.))
+            .text_sm()
+            .whitespace_normal()
+            .child(self.0.clone())
+    }
+}
+
+impl Render for AlbumsPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = paint_scope(cx);
+        let viewport = window.viewport_size();
+        let compact = viewport.height < px(810.) || viewport.width < px(1160.);
+        // Leave room for the Studio rail, album roster and sheet insets.
+        let columns = if viewport.width >= px(1650.) {
+            5
+        } else if viewport.width >= px(1360.) {
+            4
+        } else if viewport.width >= px(1150.) {
+            3
+        } else {
+            2
+        };
         let content = match self.stage {
-            Stage::Covers => self.render_covers(cx),
+            Stage::Covers => self.render_covers(compact, columns, cx),
             Stage::Profile => card().child(self.render_profile(cx)),
             Stage::Lookups => card().child(self.render_lookups(cx)),
         };
@@ -1022,7 +1059,8 @@ impl Render for AlbumsPane {
                     .flex_col()
                     .gap_3()
                     .p_5()
-                    .child(self.render_header(cx))
+                    .when(compact, |pane| pane.gap_2().p_3())
+                    .child(self.render_header(compact, cx))
                     .when_some(self.render_confirmation(cx), |this, prompt| {
                         this.child(prompt)
                     })
@@ -1045,7 +1083,7 @@ impl Render for AlbumsPane {
                             .child(content),
                     )
                     .when(self.stage == Stage::Covers, |workspace| {
-                        workspace.child(self.render_cover_actions(cx))
+                        workspace.child(self.render_cover_actions(compact, cx))
                     }),
             )
     }
@@ -1070,7 +1108,7 @@ impl ButtonLook {
 
 fn button(
     id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
+    label: impl Into<SharedString>,
     enabled: bool,
     active: bool,
     cx: &mut Context<'_, AlbumsPane>,
@@ -1088,7 +1126,7 @@ fn button(
 
 fn primary_button(
     id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
+    label: impl Into<SharedString>,
     enabled: bool,
     cx: &mut Context<'_, AlbumsPane>,
     action: impl Fn(&mut AlbumsPane, &mut Context<'_, AlbumsPane>) + 'static,
@@ -1098,7 +1136,7 @@ fn primary_button(
 
 fn labeled_control(
     id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
+    label: impl Into<SharedString>,
     enabled: bool,
     look: ButtonLook,
     cx: &mut Context<'_, AlbumsPane>,

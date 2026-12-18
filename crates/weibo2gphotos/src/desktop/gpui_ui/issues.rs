@@ -2,17 +2,20 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, tone};
 use chrono::Local;
-use gpui::{Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px};
+use gpui::{
+    App, ClickEvent, Div, Entity, IntoElement, KeyDownEvent, Render, Role, Task, Window, div,
+    prelude::*, px,
+};
 use w2g_core::{datetime::parse_stored_datetime, models::RunStatus};
 use w2g_db::queries::overview::RECENT_RUNS_LIMIT;
 use w2g_db::{DbError, FailureClass, FailuresPayload, ReadOnlyDb, SyncRunRecord};
 
 use super::StudioRoute;
-use super::dashboard::button;
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 
@@ -196,24 +199,38 @@ impl IssuesPane {
     }
 
     fn failure_group(&self, group: &FailureClass, entity: &Entity<Self>) -> Div {
-        let label = format!(
-            "{} · {} retrying · {} failed",
-            group.class, group.retrying, group.dead
-        );
+        let counts = format!("{} retrying · {} failed", group.retrying, group.dead);
+        let label = format!("{} · {counts}", group.class);
         let open = self.expanded_groups.contains(&group.class);
         let group_key = group.class.clone();
         let selector = format!("issue-group-{group_key}");
         let on_toggle = entity.clone();
+        let category = div()
+            .min_w_0()
+            .flex_1()
+            .text_sm()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(group.class.clone());
+        let category = if open {
+            category.whitespace_normal()
+        } else {
+            category.truncate()
+        };
         let mut row = div().flex().flex_col().gap_1().child(
-            button(selector.clone(), label, false, move |cx| {
+            issue_control(selector.clone(), label, open, move |cx| {
                 on_toggle.update(cx, |pane, cx| {
                     toggle(&mut pane.expanded_groups, group_key.clone());
                     cx.notify();
                 });
             })
             .aria_expanded(open)
-            .text_size(px(14.))
-            .when(open, |button| button.bg(tone(Tone::Selected)))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(disclosure(open))
+            .child(category)
+            .child(note(counts).flex_none().whitespace_nowrap())
             .debug_selector(move || selector),
         );
         if open {
@@ -236,11 +253,13 @@ impl IssuesPane {
 
     fn photo_example(photo: &w2g_db::FailureExample, entity: &Entity<Self>) -> Div {
         let filename = photo.filename.as_deref().unwrap_or(&photo.pid);
-        let metadata = format!(
-            "{} attempts · {}",
-            photo.attempts,
-            local_db_stamp(&photo.updated_at)
-        );
+        let attempts = format!("{} attempts", photo.attempts);
+        let stamp = local_db_stamp(&photo.updated_at);
+        let metadata = if stamp.trim().is_empty() {
+            attempts
+        } else {
+            format!("{attempts} · {stamp}")
+        };
         let accessible_name = format!("Open photo: {filename} · {metadata}");
         div()
             .flex()
@@ -258,9 +277,18 @@ impl IssuesPane {
             .child(note(metadata))
             .children(photo.last_error.as_ref().map(|error| {
                 div()
-                    .text_sm()
-                    .text_color(tone(Tone::Danger))
-                    .child(error.clone())
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .min_w_0()
+                    .child(eyebrow("SOURCE ERROR"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .whitespace_normal()
+                            .text_color(tone(Tone::Danger))
+                            .child(error.clone()),
+                    )
             }))
             .child(
                 div().flex().child(
@@ -363,11 +391,12 @@ impl IssuesPane {
             let id = run.run_id;
             let open = self.expanded_errors.contains(&id);
             let entity = entity.clone();
+            let preview = error_preview(error, open);
             row = row.child(
-                button(
+                issue_control(
                     format!("run-error-{id}"),
-                    error_preview(error, open),
-                    false,
+                    preview.clone(),
+                    open,
                     move |cx| {
                         entity.update(cx, |pane, cx| {
                             toggle(&mut pane.expanded_errors, id);
@@ -376,7 +405,18 @@ impl IssuesPane {
                     },
                 )
                 .aria_expanded(open)
-                .text_color(tone(Tone::Danger)),
+                .flex()
+                .items_start()
+                .gap_2()
+                .child(disclosure(open))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .whitespace_normal()
+                        .text_color(tone(Tone::Danger))
+                        .child(preview),
+                ),
             );
         }
         row
@@ -457,18 +497,18 @@ impl Render for IssuesPane {
                     .when(self.report.is_some(), |card| {
                         card.child(note("Showing the last available results."))
                     })
-                    .child(div().flex().child(button(
-                        "issue-retry-read",
-                        "Retry",
-                        false,
-                        move |cx| {
-                            retry.update(cx, |pane, cx| {
-                                pane.loaded_version = None;
-                                pane.last_read = None;
-                                pane.refresh(cx);
-                            });
-                        },
-                    ))),
+                    .child(
+                        div().flex().child(
+                            issue_control("issue-retry-read", "Retry", false, move |cx| {
+                                retry.update(cx, |pane, cx| {
+                                    pane.loaded_version = None;
+                                    pane.last_read = None;
+                                    pane.refresh(cx);
+                                });
+                            })
+                            .child("Retry"),
+                        ),
+                    ),
             );
         }
         content = content.child(
@@ -537,6 +577,52 @@ fn empty_state(heading: &'static str, detail: &'static str) -> Div {
         .child(note(detail))
 }
 
+fn disclosure(open: bool) -> Div {
+    div()
+        .w(px(13.))
+        .flex_none()
+        .text_sm()
+        .text_color(tone(Tone::Accent))
+        .child(if open { "▾" } else { "▸" })
+}
+
+fn issue_control(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    selected: bool,
+    activate: impl Fn(&mut App) + 'static,
+) -> gpui::Stateful<Div> {
+    let activate = Rc::new(activate);
+    let keyboard_activate = Rc::clone(&activate);
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .focusable()
+        .tab_index(0)
+        .cursor_pointer()
+        .rounded_md()
+        .border_1()
+        .border_color(tone(Tone::Border))
+        .bg(tone(if selected {
+            Tone::Selected
+        } else {
+            Tone::Surface
+        }))
+        .px_2()
+        .py_1()
+        .text_sm()
+        .hover(|style| style.bg(tone(Tone::Hover)))
+        .focus_visible(|style| style.border_color(tone(Tone::Accent)))
+        .on_click(move |_: &ClickEvent, _, cx| activate(cx))
+        .on_key_down(move |event: &KeyDownEvent, _, cx| {
+            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                keyboard_activate(cx);
+            }
+        })
+}
+
 fn route_button(
     entity: &Entity<IssuesPane>,
     id: String,
@@ -544,9 +630,10 @@ fn route_button(
     route: StudioRoute,
 ) -> gpui::Stateful<Div> {
     let entity = entity.clone();
-    button(id.clone(), label, false, move |cx| {
+    issue_control(id.clone(), label.clone(), false, move |cx| {
         entity.update(cx, |_, cx| cx.emit(route.clone()));
     })
+    .child(label)
     .debug_selector(move || id)
 }
 
