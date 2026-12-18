@@ -563,7 +563,7 @@ impl Render for DashboardPane {
                         div()
                             .flex()
                             .gap_4()
-                            .when(!wide, |row| row.flex_col())
+                            .when(!wide, Styled::flex_col)
                             .child(self.chart(&entity).flex_1().min_w_0())
                             .child(
                                 photo_status(overview, &entity)

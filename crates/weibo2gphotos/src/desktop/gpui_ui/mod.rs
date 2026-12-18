@@ -484,7 +484,7 @@ impl StudioRoot {
                         false,
                         tone,
                         cx,
-                        |root, window, cx| root.toggle_launcher(window, cx),
+                        StudioRoot::toggle_launcher,
                     ))
                     .child(
                         nav_button(
