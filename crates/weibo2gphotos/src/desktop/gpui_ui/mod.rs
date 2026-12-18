@@ -484,7 +484,7 @@ impl StudioRoot {
                         false,
                         tone,
                         cx,
-                        StudioRoot::toggle_launcher,
+                        Self::toggle_launcher,
                     ))
                     .child(
                         nav_button(
