@@ -115,7 +115,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 ## The cover review
 
-**Decision.** Choose a cover for each Google Photos album target from its highest-ranked photos in Desktop Studio (**Albums** → **Covers**) and apply the pick from `state.sqlite3`.
+**Decision.** Choose a cover for each Google Photos album target from its highest-ranked photos in Desktop Studio (**Albums** → **Library** → **Cover**) and apply the pick from `state.sqlite3`.
 
 **Context.** The photo score measures face size and how much of the face survives the square crop. It cannot judge a pose, a blur, a background, or a sticker, so the owner picks the cover visually in Desktop Studio.
 
@@ -137,7 +137,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 ### Making a pick
 
-- In **Albums** → **Covers**, inspect the thumbnails and click the chosen cover.
+- In **Albums** → **Library** → **Cover**, inspect the thumbnails and click the chosen cover.
 - In the **Photo Loupe**, **Set as cover** accepts uploaded photos with a cover target, including photos outside the shortlist. Both Studio entry points save only if the photo still belongs to the album and year slot shown when it was loaded. If the destination changed, refresh or reopen the photo before picking again. Slots follow the [Weibo calendar year](uploading-and-albums.md#year-sharded-overflow-albums).
 - A Loupe pick requests an automatic cover update only for the exact photo just saved and the Google Photos destination saved when the photo was opened. If the pick or binding changes before the job checks it, no request is sent. An unresolved or shared binding cannot be applied. Automatic updates match the approved photo key only; unlike explicit Apply, they never fall back to a collection photo ID. A Cover Sheet pick only updates the database and waits for **Apply Covers**.
 - The automatic job checks the saved pick and binding under the run and maintenance locks. If a direct database writer changes local state after that check, the already-approved request can still reach the original destination; it never switches to a different photo or destination. The job does not record a stale result against the new pick or binding.
@@ -152,7 +152,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 - [`cover_picker.rs`](../../crates/w2g-sync/src/maint/cover_picker.rs) — DB-backed roster and pick.
 - [`album_shards.rs`](../../crates/w2g-db/src/album_shards.rs) — resolves one uploaded photo to its cover album title (main album or year shard) and media key.
-- [`albums/cover.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/cover.rs) and [`thumbnails.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/thumbnails.rs) — render **Albums** → **Covers** and fetch Sina CDN thumbnails.
+- [`albums/cover.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/cover.rs) and [`thumbnails.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/thumbnails.rs) — render **Albums** → **Library** → **Cover** and fetch Sina CDN thumbnails.
 - [`queries/covers.rs`](../../crates/w2g-db/src/queries/covers.rs) — reads the roster and ranks photos for the picker and the individual queries in [`photos.rs`](../../crates/w2g-db/src/photos.rs).
 - [`library-ops`](../../.agents/skills/library-ops/SKILL.md) — covers the review and picker workflow.
 

@@ -1,11 +1,12 @@
 //! GPUI Albums: browse profiles, edit local sources, and curate covers.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{paint_scope, rgb};
+use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, rgb, tone};
 use gpui::{
-    Context, Div, EventEmitter, Render, Role, Stateful, Subscription, Window, div, prelude::*, px,
-    uniform_list,
+    Context, Div, EventEmitter, KeyDownEvent, Render, Role, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, px, uniform_list,
 };
 use w2g_core::text::vietnamese_fold;
 use w2g_sync::maint::set_covers::ExactCoverScope;
@@ -478,12 +479,11 @@ impl AlbumsPane {
         }
     }
 
-    fn render_roster(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn visible_albums(&self, cx: &Context<'_, Self>) -> Vec<usize> {
         let q = vietnamese_fold(self.search.read(cx).text().trim());
         let all_picked =
             (self.filter == RailFilter::NeedsCover).then(|| self.covers.picked_album_titles());
-        let items = self
-            .albums
+        self.albums
             .iter()
             .enumerate()
             .filter(|(_, album)| matches_query(album, &q))
@@ -495,10 +495,15 @@ impl AlbumsPane {
                 RailFilter::Overrides => album.overrides.has_overrides(),
             })
             .map(|(idx, _)| idx)
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    fn render_roster(&self, cx: &mut Context<'_, Self>) -> Div {
+        let items = self.visible_albums(cx);
+        let visible = items.len();
         let list = uniform_list(
             "album-roster",
-            items.len(),
+            visible,
             cx.processor(move |pane, range: std::ops::Range<usize>, _, cx| {
                 let _palette = paint_scope(cx);
                 range
@@ -511,21 +516,80 @@ impl AlbumsPane {
             }),
         )
         .flex_1()
+        .w_full()
+        .min_w_0()
         .min_h_0();
-        let tabs = [
-            RailFilter::All,
-            RailFilter::NeedsCover,
-            RailFilter::Overrides,
-        ];
-        let filters = tabs
+        div()
+            .w(px(236.))
+            .h_full()
+            .min_h_0()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .bg(tone(Tone::Rail))
+            .border_r_1()
+            .border_color(tone(Tone::Border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Album library"),
+                    )
+                    .child(
+                        button("add-album", "New", !self.writing, false, cx, |pane, cx| {
+                            pane.request_destination(Destination::New, cx);
+                        })
+                        .debug_selector(|| "add-album".into()),
+                    ),
+            )
+            .child(self.search.clone())
+            .child(self.roster_filters(cx))
+            .when(visible == 0, |roster| {
+                let message = if self.loading {
+                    "Loading albums…"
+                } else if self.albums.is_empty() {
+                    "No albums yet. Select New to add your first local profile."
+                } else {
+                    "No matching albums. Try a different search or filter."
+                };
+                roster.child(div().text_sm().text_color(tone(Tone::Muted)).child(message))
+            })
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(tone(Tone::Border))
+                    .text_xs()
+                    .text_color(tone(Tone::Muted))
+                    .child(format!("{visible} of {} albums", self.albums.len()))
+                    .child(format!(
+                        "{} of {} covers picked",
+                        self.covers.roster.picked, self.covers.roster.total,
+                    )),
+            )
+    }
+
+    fn roster_filters(&self, cx: &mut Context<'_, Self>) -> Div {
+        div().flex().flex_wrap().gap_1().children(
+            [
+                (RailFilter::All, "All"),
+                (RailFilter::NeedsCover, "Needs cover"),
+                (RailFilter::Overrides, "Overrides"),
+            ]
             .into_iter()
             .enumerate()
-            .map(|(idx, filter)| {
-                let label = match filter {
-                    RailFilter::All => "All",
-                    RailFilter::NeedsCover => "Needs cover",
-                    RailFilter::Overrides => "Overrides",
-                };
+            .map(|(idx, (filter, label))| {
                 button(
                     ("album-filter", idx),
                     label,
@@ -537,43 +601,9 @@ impl AlbumsPane {
                         cx.notify();
                     },
                 )
-            })
-            .collect::<Vec<_>>();
-        div()
-            .w(px(276.))
-            .h_full()
-            .min_h_0()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .border_r_1()
-            .border_color(rgb(0x0034_4250))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("Album roster"),
-                    )
-                    .child(
-                        button("add-album", "New", !self.writing, false, cx, |pane, cx| {
-                            pane.request_destination(Destination::New, cx);
-                        })
-                        .debug_selector(|| "add-album".into()),
-                    ),
-            )
-            .child(self.search.clone())
-            .child(div().text_xs().text_color(rgb(0x00aa_b9c7)).child(format!(
-                "{} / {} covers picked",
-                self.covers.roster.picked, self.covers.roster.total,
-            )))
-            .child(div().flex().flex_wrap().gap_1().children(filters))
-            .child(list)
+                .aria_toggled((self.filter == filter).into())
+            }),
+        )
     }
 
     fn render_roster_row(
@@ -583,34 +613,77 @@ impl AlbumsPane {
         cx: &mut Context<'_, Self>,
     ) -> Div {
         let name = album.name.clone();
-        let detail = album.han.as_ref().map_or_else(
-            || format!("{} Weibo source(s)", album.uids.len()),
-            |han| format!("{han} · {} source(s)", album.uids.len()),
+        let action_name = name.clone();
+        let sources = source_count(album.uids.len());
+        let detail = album
+            .han
+            .as_ref()
+            .map_or_else(|| sources.clone(), |han| format!("{han} · {sources}"));
+        let monogram = name.chars().find(|ch| ch.is_alphanumeric()).map_or_else(
+            || "·".to_owned(),
+            |ch| ch.to_uppercase().collect::<String>(),
         );
         let current = self.selected.as_ref() == Some(&name) && !self.creating;
+        let full_label = SharedString::from(format!("{name} · {detail}"));
         div()
             .flex()
-            .flex_col()
             .flex_none()
-            .h(px(48.))
+            .w_full()
+            .min_w_0()
+            .h(px(58.))
+            .pb_1()
             .child(
-                button(
+                album_control(
                     ("select-album", idx),
-                    name.clone(),
                     !self.writing,
-                    current,
+                    ButtonLook::from_selected(current),
                     cx,
-                    move |pane, cx| pane.show_album(name.clone(), cx),
+                    move |pane, cx| pane.show_album(action_name.clone(), cx),
                 )
-                .truncate(),
-            )
-            .child(
-                div()
-                    .px_2()
-                    .text_xs()
-                    .text_color(rgb(0x00aa_b9c7))
-                    .truncate()
-                    .child(detail),
+                .aria_label(full_label.clone())
+                .tooltip(move |_, cx| cx.new(|_| AlbumRosterTooltip(full_label.clone())).into())
+                .aria_toggled(current.into())
+                .debug_selector(move || format!("album-roster-row-{idx}"))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .bg(tone(if current { Tone::Selected } else { Tone::Rail }))
+                .child(
+                    div()
+                        .w(px(29.))
+                        .h(px(29.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .bg(tone(if current { Tone::Hover } else { Tone::Inset }))
+                        .text_color(tone(if current { Tone::Accent } else { Tone::Muted }))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(monogram),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(tone(Tone::Muted))
+                                .truncate()
+                                .child(detail),
+                        ),
+                ),
             )
     }
 
@@ -738,96 +811,152 @@ impl AlbumsPane {
             })
     }
 
-    fn render_header(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn render_header(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         let title = if self.creating {
             "New album profile"
         } else {
             self.selected.as_deref().unwrap_or("Albums")
         };
+        let title = SharedString::from(title.to_owned());
+        let title_tooltip = title.clone();
+        let selection = if self.creating {
+            "NEW LOCAL PROFILE"
+        } else if self.selected.is_some() {
+            "SELECTED ALBUM"
+        } else {
+            "ALBUM LIBRARY"
+        };
+        let source_detail = self
+            .selected
+            .as_ref()
+            .filter(|_| !self.creating)
+            .and_then(|name| self.albums.iter().find(|album| &album.name == name))
+            .map(|album| source_count(album.uids.len()));
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
+            .when(compact, Styled::gap_1)
             .flex_none()
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_2()
+                    .gap_3()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
-                            .text_xl()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child(title.to_owned()),
-                    )
-                    .child(
-                        div()
+                            .min_w_0()
+                            .flex_1()
                             .flex()
-                            .gap_2()
-                            .child(button(
-                                "album-refresh",
-                                "Refresh",
-                                !self.loading && !self.writing,
-                                false,
-                                cx,
-                                Self::refresh,
-                            ))
+                            .flex_col()
+                            .gap_1()
+                            .when(!compact, |heading| heading.child(eyebrow(selection)))
                             .child(
-                                button(
-                                    "sync-selected-album",
-                                    "Sync Album",
-                                    self.can_start_selected_sync(),
-                                    false,
-                                    cx,
-                                    Self::start_selected_sync,
-                                )
-                                .debug_selector(|| "sync-selected-album".into()),
+                                div()
+                                    .id("selected-album-heading")
+                                    .role(Role::Heading)
+                                    .aria_label(title.clone())
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| AlbumRosterTooltip(title_tooltip.clone())).into()
+                                    })
+                                    .text_size(px(if compact { 22. } else { 28. }))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .when_else(compact, Styled::truncate, |heading| {
+                                        heading.whitespace_normal().line_clamp(2)
+                                    })
+                                    .child(title),
                             )
-                            .child(button(
-                                "view-album-photos",
-                                "View Photos",
-                                self.selected.is_some() && !self.creating,
-                                false,
-                                cx,
-                                Self::relay_photos,
-                            )),
-                    ),
+                            .children(source_detail.map(|text| {
+                                div().text_sm().text_color(tone(Tone::Muted)).child(text)
+                            })),
+                    )
+                    .child(self.render_album_tools(cx)),
             )
-            .child(
-                div().flex().flex_wrap().gap_2().children(
-                    [
-                        (Stage::Covers, "Cover Sheet"),
-                        (Stage::Profile, "Album profile"),
-                        (Stage::Lookups, "Name and UID tools"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, (stage, label))| {
-                        button(
-                            ("album-stage", idx),
-                            label,
-                            true,
-                            self.stage == stage,
-                            cx,
-                            move |pane, cx| {
-                                pane.stage = stage;
-                                pane.resume_cover_thumbnails(cx);
-                                cx.notify();
-                            },
-                        )
-                    }),
-                ),
-            )
+            .child(self.render_stage_tabs(cx))
             .when(self.is_dirty(), |this| {
                 this.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0x00f8_d37e))
+                        .text_color(tone(Tone::Warning))
                         .child("Unsaved profile changes. Sync Album uses the saved profile."),
                 )
             })
+    }
+
+    fn render_album_tools(&self, cx: &mut Context<'_, Self>) -> Div {
+        let has_selection = self.selected.is_some() && !self.creating;
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(button(
+                "album-refresh",
+                "Refresh",
+                !self.loading && !self.writing,
+                false,
+                cx,
+                Self::refresh,
+            ))
+            .child(
+                button(
+                    "sync-selected-album",
+                    "Sync Album",
+                    self.can_start_selected_sync(),
+                    false,
+                    cx,
+                    Self::start_selected_sync,
+                )
+                .debug_selector(|| "sync-selected-album".into()),
+            )
+            .child(button(
+                "view-album-photos",
+                "View Photos",
+                has_selection,
+                false,
+                cx,
+                Self::relay_photos,
+            ))
+    }
+
+    fn render_stage_tabs(&self, cx: &mut Context<'_, Self>) -> Stateful<Div> {
+        div()
+            .id("album-stage-navigation")
+            .role(Role::TabList)
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .pb_2()
+            .border_b_1()
+            .border_color(tone(Tone::Border))
+            .children(
+                [
+                    (Stage::Covers, "Cover"),
+                    (Stage::Profile, "Profile"),
+                    (Stage::Lookups, "Name and UID tools"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (stage, label))| {
+                    let active = self.stage == stage;
+                    button(
+                        ("album-stage", idx),
+                        label,
+                        true,
+                        active,
+                        cx,
+                        move |pane, cx| {
+                            pane.stage = stage;
+                            pane.resume_cover_thumbnails(cx);
+                            cx.notify();
+                        },
+                    )
+                    .role(Role::Tab)
+                    .aria_selected(active)
+                }),
+            )
     }
 
     fn render_confirmation(&self, cx: &mut Context<'_, Self>) -> Option<Div> {
@@ -836,24 +965,25 @@ impl AlbumsPane {
             Confirmation::Remove(name) => format!(
                 "Remove local profile “{name}”? Uploaded history and Google Photos items stay unchanged."
             ),
-            Confirmation::ApplyCovers {
-                scope: Some(scope), ..
-            } => format!(
-                "Apply queued cover picks to saved Google Photos destinations for “{}”?",
-                scope.name(),
-            ),
-            Confirmation::ApplyCovers { scope: None, .. } => {
-                "Apply queued cover picks across ALL saved Google Photos destinations?".to_owned()
+            Confirmation::ApplyCovers { scope, force } => {
+                let destination = scope.as_ref().map_or_else(
+                    || "across all saved Google Photos destinations".to_owned(),
+                    |scope| format!(
+                        "to saved Google Photos destinations for “{}”, including its year collections",
+                        scope.name(),
+                    ),
+                );
+                let force_note = if *force {
+                    " This includes picks that were already applied."
+                } else {
+                    ""
+                };
+                format!("Apply queued cover picks {destination}?{force_note}")
             }
         };
         Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_3()
-                .border_1()
-                .border_color(rgb(0x00f8_d37e))
+            card()
+                .border_color(tone(Tone::Warning))
                 .child(detail)
                 .child(
                     div()
@@ -880,13 +1010,39 @@ impl AlbumsPane {
     }
 }
 
-impl Render for AlbumsPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+struct AlbumRosterTooltip(SharedString);
+
+impl Render for AlbumRosterTooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
+        card()
+            .p_2()
+            .max_w(px(400.))
+            .text_sm()
+            .whitespace_normal()
+            .child(self.0.clone())
+    }
+}
+
+impl Render for AlbumsPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = paint_scope(cx);
+        let viewport = window.viewport_size();
+        let compact = viewport.height < px(810.) || viewport.width < px(1160.);
+        // Leave room for the Studio rail, album roster and sheet insets.
+        let columns = if viewport.width >= px(1650.) {
+            5
+        } else if viewport.width >= px(1360.) {
+            4
+        } else if viewport.width >= px(1150.) {
+            3
+        } else {
+            2
+        };
         let content = match self.stage {
-            Stage::Covers => self.render_covers(cx),
-            Stage::Profile => self.render_profile(cx),
-            Stage::Lookups => self.render_lookups(cx),
+            Stage::Covers => self.render_covers(compact, columns, cx),
+            Stage::Profile => card().child(self.render_profile(cx)),
+            Stage::Lookups => card().child(self.render_lookups(cx)),
         };
         div()
             .size_full()
@@ -902,8 +1058,9 @@ impl Render for AlbumsPane {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .p_4()
-                    .child(self.render_header(cx))
+                    .p_5()
+                    .when(compact, |pane| pane.gap_2().p_3())
+                    .child(self.render_header(compact, cx))
                     .when_some(self.render_confirmation(cx), |this, prompt| {
                         this.child(prompt)
                     })
@@ -924,37 +1081,136 @@ impl Render for AlbumsPane {
                             .min_h_0()
                             .overflow_y_scroll()
                             .child(content),
-                    ),
+                    )
+                    .when(self.stage == Stage::Covers, |workspace| {
+                        workspace.child(self.render_cover_actions(compact, cx))
+                    }),
             )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ButtonLook {
+    Normal,
+    Selected,
+    Primary,
+}
+
+impl ButtonLook {
+    const fn from_selected(selected: bool) -> Self {
+        if selected {
+            Self::Selected
+        } else {
+            Self::Normal
+        }
     }
 }
 
 fn button(
     id: impl Into<gpui::ElementId>,
-    label: impl Into<gpui::SharedString>,
+    label: impl Into<SharedString>,
     enabled: bool,
     active: bool,
     cx: &mut Context<'_, AlbumsPane>,
     action: impl Fn(&mut AlbumsPane, &mut Context<'_, AlbumsPane>) + 'static,
 ) -> Stateful<Div> {
-    div()
+    labeled_control(
+        id,
+        label,
+        enabled,
+        ButtonLook::from_selected(active),
+        cx,
+        action,
+    )
+}
+
+fn primary_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    cx: &mut Context<'_, AlbumsPane>,
+    action: impl Fn(&mut AlbumsPane, &mut Context<'_, AlbumsPane>) + 'static,
+) -> Stateful<Div> {
+    labeled_control(id, label, enabled, ButtonLook::Primary, cx, action)
+}
+
+fn labeled_control(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    look: ButtonLook,
+    cx: &mut Context<'_, AlbumsPane>,
+    action: impl Fn(&mut AlbumsPane, &mut Context<'_, AlbumsPane>) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    album_control(id, enabled, look, cx, action)
+        .aria_label(label.clone())
+        .child(label)
+}
+
+fn album_control(
+    id: impl Into<gpui::ElementId>,
+    enabled: bool,
+    look: ButtonLook,
+    cx: &mut Context<'_, AlbumsPane>,
+    action: impl Fn(&mut AlbumsPane, &mut Context<'_, AlbumsPane>) + 'static,
+) -> Stateful<Div> {
+    let primary = matches!(look, ButtonLook::Primary) && enabled;
+    let selected = matches!(look, ButtonLook::Selected);
+    let (background, outline, focus, foreground) = if primary {
+        (Tone::Accent, Tone::Accent, Tone::OnAccent, Tone::OnAccent)
+    } else if selected {
+        (Tone::Selected, Tone::Accent, Tone::Text, Tone::Text)
+    } else {
+        (Tone::Surface, Tone::Border, Tone::Accent, Tone::Text)
+    };
+    let item = div()
         .id(id)
         .px_2()
         .py_1()
-        .min_h(px(27.))
+        .min_h(px(29.))
         .rounded_md()
+        .border_1()
+        .border_color(tone(outline))
         .text_sm()
-        .bg(rgb(if active { 0x0024_5c81 } else { 0x0026_3644 }))
-        .text_color(rgb(if enabled { 0x00f0_f5fa } else { 0x00aa_b0b6 }))
-        .role(Role::Button)
-        .child(label.into())
-        .when(enabled, |this| {
-            this.tab_index(0)
-                .cursor_pointer()
-                .focus(|style| style.bg(rgb(0x0032_5e7d)))
-                .hover(|style| style.bg(rgb(0x0032_5e7d)))
-                .on_click(cx.listener(move |pane, _, _, cx| action(pane, cx)))
+        .bg(tone(background))
+        .text_color(tone(if enabled { foreground } else { Tone::Disabled }))
+        .role(Role::Button);
+    if !enabled {
+        return item;
+    }
+    let action = Rc::new(action);
+    let key_action = Rc::clone(&action);
+    item.focusable()
+        .tab_index(0)
+        .cursor_pointer()
+        .focus(|style| {
+            style.bg(tone(if primary {
+                Tone::Accent
+            } else {
+                Tone::Selected
+            }))
         })
+        .focus_visible(|style| style.border_color(tone(focus)))
+        .hover(|style| {
+            if primary {
+                style.border_color(tone(Tone::OnAccent))
+            } else {
+                style.bg(tone(Tone::Hover))
+            }
+        })
+        .on_click(cx.listener(move |pane, _, _, cx| action(pane, cx)))
+        .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _, cx| {
+            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                key_action(pane, cx);
+            }
+        }))
+}
+
+fn source_count(total: usize) -> String {
+    let noun = if total == 1 { "source" } else { "sources" };
+    format!("{total} Weibo {noun}")
 }
 
 fn scoped_sync_request(saved_name: &str) -> Result<SyncStartReq, &'static str> {

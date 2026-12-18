@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 
-use gpui::{App, Global, Rgba, WindowAppearance};
+use gpui::{App, Div, Global, Rgba, SharedString, WindowAppearance, div, prelude::*, px};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Preference {
@@ -79,7 +79,79 @@ pub(super) fn rgb(original: u32) -> Rgba {
     gpui::rgb(PAINT_PALETTE.get().color(original))
 }
 
+/// Semantic surfaces and foregrounds shared by the Studio workspaces.
+#[derive(Clone, Copy)]
+pub(super) enum Tone {
+    Canvas,
+    Rail,
+    Surface,
+    Inset,
+    Border,
+    Hover,
+    Text,
+    Muted,
+    Disabled,
+    Accent,
+    OnAccent,
+    Selected,
+    Success,
+    ChartFiltered,
+    Warning,
+    Danger,
+}
+
+pub(super) fn tone(role: Tone) -> Rgba {
+    gpui::rgb(PAINT_PALETTE.get().tone(role))
+}
+
+/// The workspace rail keeps its pine surface in light and dark themes.
+pub(super) fn rail_tone(role: Tone) -> Rgba {
+    gpui::rgb(Palette { light: false }.tone(role))
+}
+
+pub(super) fn card() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(tone(Tone::Border))
+        .bg(tone(Tone::Surface))
+}
+
+pub(super) fn eyebrow(label: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(11.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(tone(Tone::Muted))
+        .child(label.into())
+}
+
 impl Palette {
+    const fn tone(self, role: Tone) -> u32 {
+        let (dark, light) = match role {
+            Tone::Canvas => (0x0011_1a17, 0x00f8_f9f5),
+            Tone::Rail => (0x0018_302b, 0x00f0_f2e9),
+            Tone::Surface => (0x001d_2c25, 0x00ff_fefa),
+            Tone::Inset => (0x0015_221c, 0x00ed_f3e8),
+            Tone::Border => (0x003a_4e43, 0x00d1_dccf),
+            Tone::Hover => (0x0027_3d33, 0x00e8_efe1),
+            Tone::Text => (0x00f2_f6ee, 0x0026_3529),
+            Tone::Muted => (0x00ab_bfb0, 0x004e_6052),
+            Tone::Disabled => (0x007e_9384, 0x007b_8a7e),
+            Tone::Accent => (0x00c8_e0a3, 0x0037_5b42),
+            Tone::OnAccent => (0x0019_2d23, 0x00ff_ffff),
+            Tone::Selected => (0x0030_4d40, 0x00e0_eadb),
+            Tone::Success => (0x007e_dbbb, 0x0017_694f),
+            Tone::ChartFiltered => (0x00aa_b5fd, 0x0049_65b2),
+            Tone::Warning => (0x00ef_cb8b, 0x0083_490d),
+            Tone::Danger => (0x00ff_a2a4, 0x00a3_2b3b),
+        };
+        if self.light { light } else { dark }
+    }
+
     const fn color(self, color: u32) -> u32 {
         if self.light {
             match color {

@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::rgb;
-use gpui::{ClipboardItem, Context, Div, ObjectFit, RenderImage, div, img, prelude::*, px};
+use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, tone};
+use gpui::{ClipboardItem, Context, Div, ObjectFit, RenderImage, Role, div, img, prelude::*, px};
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_db::ReadOnlyDb;
 use w2g_db::records::CoverSlotKey;
@@ -16,7 +16,7 @@ use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::types::JobStartReq;
 
 use super::super::thumbnails::{cdn_fetcher, load_thumbnail};
-use super::{AlbumsPane, Confirmation, RailFilter, button, matches_query};
+use super::{AlbumsPane, Confirmation, RailFilter, button, matches_query, primary_button};
 
 #[derive(Default)]
 struct FocusedCovers {
@@ -387,7 +387,7 @@ impl AlbumsPane {
         } else {
             "No saved primary Google Photos binding."
         };
-        div().mt_3().p_3().rounded_md().border_1().border_color(rgb(0x0034_4250))
+        div().mt_3().p_3().rounded_md().border_1().border_color(tone(Tone::Border))
             .flex().flex_col().gap_2().text_sm().child(label)
             .child("Changing the album title or sources here does not select a new Google Photos destination.")
             .child("To inspect or bind, run weibo2gphotos album bind --name <exact saved title> --json.")
@@ -398,91 +398,309 @@ impl AlbumsPane {
                 })))
     }
 
-    pub(super) fn render_covers(&self, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn render_covers(
+        &self,
+        compact: bool,
+        columns: u16,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let binding = if self.covers.loading {
+            "Checking saved destination…"
+        } else if self.covers.focus_error.is_some() || self.selected.is_none() {
+            "Destination not available"
+        } else if self.covers.focused.binding_saved {
+            "Main binding saved · not checked online"
+        } else {
+            "No main binding saved · year slots are separate"
+        };
+        let gallery = self
+            .covers
+            .current()
+            .filter(|album| !album.cells.is_empty());
+        card()
+            .when(compact, |sheet| sheet.gap_2().p_3())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_lg()
+                            .child("Album cover"),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(tone(Tone::Inset))
+                            .child(eyebrow(binding)),
+                    ),
+            )
+            .child(
+                div().text_sm().text_color(tone(Tone::Muted)).child(if compact {
+                    "Picking a cover saves it locally."
+                } else {
+                    "Choose an uploaded photo as a local cover. Updating Google Photos is a separate action."
+                }),
+            )
+            .child(self.render_cover_targets(cx))
+            .when_some(self.covers.focus_error.as_ref().filter(|_| gallery.is_some()), |sheet, error| {
+                sheet.child(
+                    div().text_sm().text_color(tone(Tone::Danger)).child(format!(
+                        "Could not refresh cover candidates. Showing the last loaded set. {error}"
+                    )),
+                )
+            })
+            .child(gallery.map_or_else(
+                || self.render_cover_empty(),
+                |album| self.render_cover_grid(album, compact, columns, cx),
+            ))
+    }
+
+    fn render_cover_targets(&self, cx: &mut Context<'_, Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(
+                self.covers
+                    .focused
+                    .targets()
+                    .enumerate()
+                    .map(|(idx, entry)| {
+                        let year = entry.start_year;
+                        let label = if year == i32::MIN {
+                            "Main".to_owned()
+                        } else if year == entry.end_year {
+                            year.to_string()
+                        } else {
+                            format!("{year}–{}", entry.end_year)
+                        };
+                        let label = if entry.picked {
+                            format!("{label} · local pick")
+                        } else {
+                            label
+                        };
+                        let active = self.covers.target == Some(year);
+                        button(
+                            ("cover-target", idx),
+                            label,
+                            !self.covers.picking,
+                            active,
+                            cx,
+                            move |pane, cx| {
+                                pane.covers.target = Some(year);
+                                pane.queue_thumbnails(cx);
+                                cx.notify();
+                            },
+                        )
+                        .aria_toggled(active.into())
+                    }),
+            )
+    }
+
+    fn render_cover_empty(&self) -> Div {
+        let (title, detail, color) = if self.creating || self.selected.is_none() {
+            (
+                "No album selected",
+                "Choose a saved album from the library to view its cover candidates.",
+                Tone::Muted,
+            )
+        } else if self.covers.loading {
+            (
+                "Loading cover candidates…",
+                "Reading uploaded photos for the selected destination.",
+                Tone::Muted,
+            )
+        } else if let Some(error) = &self.covers.focus_error {
+            (
+                "Cover candidates could not be read",
+                error.as_str(),
+                Tone::Danger,
+            )
+        } else {
+            (
+                "No uploaded cover candidates",
+                "Uploaded photos with a saved media key can be picked here. You can check this album in Photos.",
+                Tone::Muted,
+            )
+        };
+        div().child(
+            div()
+                .id("album-cover-status")
+                .role(Role::Status)
+                .min_h(px(148.))
+                .p_4()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_center()
+                .gap_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(tone(Tone::Border))
+                .bg(tone(Tone::Inset))
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(tone(color))
+                        .child(detail.to_owned()),
+                ),
+        )
+    }
+
+    pub(super) fn render_cover_actions(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         let scope_ready = (self.covers.all_albums
             || (self.covers.focused.album_num.is_some() && !self.covers.loading))
             && !self.creating
             && !self.covers.applying
             && !self.covers.picking;
-        let tabs = self
-            .covers
-            .focused
-            .targets()
-            .enumerate()
-            .map(|(idx, entry)| {
-                let year = entry.start_year;
-                let label = if year == i32::MIN {
-                    "Main".to_owned()
-                } else if year == entry.end_year {
-                    year.to_string()
-                } else {
-                    format!("{year}–{}", entry.end_year)
-                };
-                let label = if entry.picked {
-                    format!("{label} · picked")
-                } else {
-                    label
-                };
+        card()
+            .flex_none()
+            .gap_2()
+            .p_3()
+            .when(compact, |row| row.p_2().gap_1())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(eyebrow("CHANGE SCOPE"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(tone(Tone::Muted))
+                            .child(if compact {
+                                "Preview is read-only · Apply asks first"
+                            } else {
+                                "Preview makes no changes. Apply asks for confirmation."
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(self.render_cover_scope(compact, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                primary_button(
+                                    "preview-covers",
+                                    if compact {
+                                        "Preview"
+                                    } else {
+                                        "Preview cover changes"
+                                    },
+                                    scope_ready,
+                                    cx,
+                                    |pane, cx| pane.plan_cover_job(true, cx),
+                                )
+                                .aria_label("Preview cover changes"),
+                            )
+                            .child(button(
+                                "apply-covers",
+                                "Apply covers…",
+                                scope_ready,
+                                false,
+                                cx,
+                                |pane, cx| pane.plan_cover_job(false, cx),
+                            )),
+                    ),
+            )
+    }
+
+    fn render_cover_scope(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
                 button(
-                    ("cover-target", idx),
-                    label,
-                    !self.covers.picking,
-                    self.covers.target == Some(year),
+                    "cover-this-album",
+                    if compact {
+                        "Selected album"
+                    } else {
+                        "Selected album only"
+                    },
+                    true,
+                    !self.covers.all_albums,
                     cx,
-                    move |pane, cx| {
-                        pane.covers.target = Some(year);
-                        pane.queue_thumbnails(cx);
+                    |pane, cx| {
+                        pane.covers.all_albums = false;
                         cx.notify();
                     },
                 )
-            })
-            .collect::<Vec<_>>();
-        let status = if self.covers.loading {
-            "Loading cover candidates…"
-        } else if self.covers.focus_error.is_some() {
-            "Cover candidates could not be read."
-        } else {
-            "No uploaded cover candidates for this album."
-        };
-        div().flex().flex_col().gap_3()
-            .child("Choose a local cover from uploaded photos. Preview or apply it to the saved Google Photos destination separately.")
-            .child(div().flex().flex_wrap().gap_2().children(tabs))
-            .child(div().flex().flex_wrap().gap_2()
-                .child(button("cover-this-album", "Selected album only", true, !self.covers.all_albums, cx,
-                    |pane, cx| { pane.covers.all_albums = false; cx.notify(); }))
-                .child(button("cover-all-albums", "All albums", true, self.covers.all_albums, cx,
-                    |pane, cx| { pane.covers.all_albums = true; cx.notify(); }))
-                .child(button("cover-force", "Force re-apply", true, self.covers.force, cx,
-                    |pane, cx| { pane.covers.force = !pane.covers.force; cx.notify(); }))
-                .child(button("preview-covers", "Preview cover changes", scope_ready, false, cx,
-                    |pane, cx| pane.plan_cover_job(true, cx)))
-                .child(button("apply-covers", "Apply covers…", scope_ready, false, cx,
-                    |pane, cx| pane.plan_cover_job(false, cx))))
-            .when_some(self.covers.focus_error.clone(), |this, error| {
-                this.child(div().text_sm().text_color(rgb(0x00ff_a7a7)).child(error))
-            })
-            .child(self.covers.current().filter(|album| !album.cells.is_empty()).map_or_else(
-                || div().text_sm().child(status),
-                |album| self.render_cover_grid(album, cx),
-            ))
+                .aria_label("Selected album only")
+                .aria_toggled((!self.covers.all_albums).into()),
+            )
+            .child(
+                button(
+                    "cover-all-albums",
+                    "All albums",
+                    true,
+                    self.covers.all_albums,
+                    cx,
+                    |pane, cx| {
+                        pane.covers.all_albums = true;
+                        cx.notify();
+                    },
+                )
+                .aria_toggled(self.covers.all_albums.into()),
+            )
+            .child(
+                button(
+                    "cover-force",
+                    "Force re-apply",
+                    true,
+                    self.covers.force,
+                    cx,
+                    |pane, cx| {
+                        pane.covers.force = !pane.covers.force;
+                        cx.notify();
+                    },
+                )
+                .aria_toggled(self.covers.force.into()),
+            )
     }
 
-    fn render_cover_grid(&self, album: &PickerAlbum, cx: &mut Context<'_, Self>) -> Div {
+    fn render_cover_grid(
+        &self,
+        album: &PickerAlbum,
+        compact: bool,
+        columns: u16,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let expected_slot = CoverSlotKey {
             album_num: album.album_num,
             start_year: album.start_year,
         };
         div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
+            .w_full()
+            .grid()
+            .grid_cols(columns)
+            .gap_3()
             .children(album.cells.iter().map(|cell| {
                 let picked = album.cover.is_some() && cell.media_key == album.cover;
                 let can_pick = !self.covers.picking
                     && !self.covers.applying
                     && !self.covers.loading
                     && cell.media_key.as_ref().is_some_and(|key| !key.is_empty());
-                let label = if picked { "Picked" } else { "Pick locally" };
+                let label = if picked { "Local pick" } else { "Pick locally" };
                 let content = match self.covers.thumbnails.get(&cell.pid) {
                     Some(Some(image)) => div().child(
                         img(Arc::clone(image))
@@ -504,23 +722,36 @@ impl AlbumsPane {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .w(px(128.))
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .p_1()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(tone(if picked { Tone::Accent } else { Tone::Border }))
+                    .bg(tone(Tone::Inset))
                     .child(
                         content
-                            .h(px(128.))
+                            .h(px(if compact { 100. } else { 128. }))
                             .w_full()
                             .overflow_hidden()
-                            .bg(rgb(0x0026_3644)),
+                            .rounded_md()
+                            .text_xs()
+                            .text_color(tone(Tone::Muted))
+                            .bg(tone(Tone::Hover)),
                     )
-                    .child(button(
-                        ("cover-candidate", cell.cell),
-                        label,
-                        can_pick,
-                        picked,
-                        cx,
-                        move |pane, cx| pane.pick_cover(item.clone(), expected_slot, cx),
-                    ))
+                    .child(
+                        button(
+                            ("cover-candidate", cell.cell),
+                            label,
+                            can_pick,
+                            picked,
+                            cx,
+                            move |pane, cx| pane.pick_cover(item.clone(), expected_slot, cx),
+                        )
+                        .aria_label(format!("Cover candidate {}: {label}", cell.cell))
+                        .aria_toggled(picked.into()),
+                    )
             }))
     }
 }
