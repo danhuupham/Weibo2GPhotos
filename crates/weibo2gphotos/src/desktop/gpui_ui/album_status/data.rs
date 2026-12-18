@@ -1,6 +1,7 @@
 //! Read-only album diagnostics. No GPUI, credentials, or remote requests.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use w2g_db::{ReadOnlyDb, queries::UserRow};
 
@@ -44,7 +45,7 @@ pub(super) struct AlbumStatus {
 
 #[derive(Debug, Default)]
 pub(super) struct Snapshot {
-    pub(super) rows: Vec<AlbumStatus>,
+    pub(super) rows: Arc<[AlbumStatus]>,
     pub(super) config_warning: Option<String>,
 }
 
