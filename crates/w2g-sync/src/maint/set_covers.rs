@@ -12,8 +12,8 @@ use w2g_core::logging::{LogFieldValue, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::{AlbumCoverRecord, AlbumShardRecord, CoverPickStatus, DbAccess, DbError, ReadOnlyDb};
 use w2g_gphotos::collections::{
-    DEFAULT_MAX_PAGES, confirm_album_cover_with_stop, find_album_item_with_stop,
-    set_album_cover_with_stop,
+    DEFAULT_MAX_PAGES, confirm_album_cover_with_stop, find_album_item_by_dedup_with_stop,
+    find_album_item_with_stop, set_album_cover_with_stop,
 };
 use w2g_gphotos::error::{RpcError, as_auth_expired_error, is_auth_failure};
 use w2g_gphotos::rpc::client::GPhotosClient;
@@ -25,11 +25,18 @@ use crate::maint::error::MaintError;
 pub enum ExactCoverScope {
     /// The currently configured profile and its own stored cover targets.
     LogicalAlbum { name: String, album_num: u32 },
-    /// Only the persisted primary or shard slot that the photo picker actually wrote.
+    /// One primary or shard slot, using its current pick when the job opens.
     Collection {
         name: String,
         album_num: u32,
         start_year: i32,
+    },
+    /// Automatic apply of the exact committed Loupe pick to the destination opened with it.
+    Pinned {
+        name: String,
+        title: String,
+        album_id: String,
+        pick: Box<AlbumCoverRecord>,
     },
 }
 
@@ -37,7 +44,9 @@ impl ExactCoverScope {
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
-            Self::LogicalAlbum { name, .. } | Self::Collection { name, .. } => name,
+            Self::LogicalAlbum { name, .. }
+            | Self::Collection { name, .. }
+            | Self::Pinned { name, .. } => name,
         }
     }
 }
@@ -104,6 +113,7 @@ struct ResolvedCover {
 }
 
 type CoverPlan = Vec<(AlbumCoverRecord, CoverPlanItem)>;
+type CoverPreparation = (CoverPlan, Vec<String>, bool);
 
 fn load_album_targets(db: &ReadOnlyDb) -> Result<Vec<AlbumTargets>, DbError> {
     let mut targets = Vec::new();
@@ -180,17 +190,10 @@ fn resolve_legacy_picks(
 
 fn resolve_exact_picks(
     db: &ReadOnlyDb,
-    scope: &ExactCoverScope,
+    name: &str,
+    album_num: u32,
+    selected_year: Option<i32>,
 ) -> Result<CoverResolution, MaintError> {
-    let (album_num, selected_year) = match scope {
-        ExactCoverScope::LogicalAlbum { album_num, .. } => (*album_num, None),
-        ExactCoverScope::Collection {
-            album_num,
-            start_year,
-            ..
-        } => (*album_num, Some(*start_year)),
-    };
-    let name = scope.name();
     if db.album_num_for_name(name)? != Some(album_num)
         || (selected_year.is_none()
             && !db
@@ -230,11 +233,69 @@ fn resolve_exact_picks(
     Ok((resolved, Vec::new(), no_matching))
 }
 
-fn resolve_picks(db: &ReadOnlyDb, scope: CoverScope<'_>) -> Result<CoverResolution, MaintError> {
-    match scope {
-        CoverScope::Legacy(filters) => Ok(resolve_legacy_picks(db, filters)?),
-        CoverScope::Exact(scope) => resolve_exact_picks(db, scope),
-    }
+fn prepare_pinned_cover(
+    db: &ReadOnlyDb,
+    name: &str,
+    title: &str,
+    album_id: &str,
+    pick: &AlbumCoverRecord,
+) -> Result<CoverPreparation, MaintError> {
+    let Some(dedup_key) = pick
+        .dedup_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    else {
+        return Err(MaintError::Validation(
+            "The selected photo has no saved Google Photos match key. No cover update was sent."
+                .to_owned(),
+        ));
+    };
+    let Some(detail) = db.pinned_cover_detail(name, pick, album_id)? else {
+        return Err(MaintError::Validation(
+            "The cover pick or Google Photos destination changed or is shared. No cover update was sent."
+                .to_owned(),
+        ));
+    };
+    let item = CoverPlanItem {
+        album_name: title.to_owned(),
+        album_id: album_id.to_owned(),
+        logical_album: name.to_owned(),
+        primary: pick.start_year == i32::MIN,
+        media_key: pick.media_key.clone(),
+        pid: pick.pid.clone(),
+        filename: detail.item.filename.unwrap_or_default(),
+        taken_at: detail.item.taken_at.unwrap_or_default(),
+        photo_score: detail.item.photo_score,
+        dedup_key: Some(dedup_key.to_owned()),
+    };
+    Ok((vec![(pick.clone(), item)], Vec::new(), false))
+}
+
+fn prepare_cover_plan(
+    db: &ReadOnlyDb,
+    scope: CoverScope<'_>,
+) -> Result<CoverPreparation, MaintError> {
+    let (resolved, mut unresolved, no_matching) = match scope {
+        CoverScope::Legacy(filters) => resolve_legacy_picks(db, filters)?,
+        CoverScope::Exact(ExactCoverScope::LogicalAlbum { name, album_num }) => {
+            resolve_exact_picks(db, name, *album_num, None)?
+        }
+        CoverScope::Exact(ExactCoverScope::Collection {
+            name,
+            album_num,
+            start_year,
+        }) => resolve_exact_picks(db, name, *album_num, Some(*start_year))?,
+        CoverScope::Exact(ExactCoverScope::Pinned {
+            name,
+            title,
+            album_id,
+            pick,
+        }) => return prepare_pinned_cover(db, name, title, album_id, pick),
+    };
+    let (plan, plan_unresolved) = build_cover_plan(&resolved, db)?;
+    unresolved.extend(plan_unresolved);
+    Ok((plan, unresolved, no_matching))
 }
 
 fn build_cover_plan(
@@ -328,15 +389,33 @@ fn apply_one_album_cover(
     item: &CoverPlanItem,
     sleep_enabled: bool,
     stop_event: Option<&StopEvent>,
+    pinned: bool,
 ) -> Result<Option<String>, RpcError> {
-    let (found_item, current_cover) = find_album_item_with_stop(
-        client_ref,
-        &item.album_id,
-        item.dedup_key.as_deref(),
-        &item.media_key,
-        DEFAULT_MAX_PAGES,
-        stop_event,
-    )?;
+    let (found_item, current_cover) = if pinned {
+        let Some(dedup_key) = item.dedup_key.as_deref().filter(|key| !key.is_empty()) else {
+            return Ok(None);
+        };
+        let (candidate, current) = find_album_item_by_dedup_with_stop(
+            client_ref,
+            &item.album_id,
+            dedup_key,
+            DEFAULT_MAX_PAGES,
+            stop_event,
+        )?;
+        (
+            candidate.filter(|photo| photo.dedup_key == dedup_key),
+            current,
+        )
+    } else {
+        find_album_item_with_stop(
+            client_ref,
+            &item.album_id,
+            item.dedup_key.as_deref(),
+            &item.media_key,
+            DEFAULT_MAX_PAGES,
+            stop_event,
+        )?
+    };
     let Some(album_photo) = found_item else {
         log_warn(
             "maintenance.set_covers",
@@ -457,9 +536,15 @@ pub fn set_exact_covers_with_client_and_progress(
 fn record_failure(
     writer: &w2g_db::SyncDatabase,
     record: &AlbumCoverRecord,
+    pinned_album_id: Option<&str>,
     error: &str,
 ) -> Result<(), MaintError> {
-    let _ = writer.albums.mark_cover_failed(record, error)?;
+    let _ = match pinned_album_id {
+        Some(album_id) => writer
+            .albums
+            .finish_pinned_cover(record, album_id, Err(error))?,
+        None => writer.albums.mark_cover_failed(record, error)?,
+    };
     Ok(())
 }
 
@@ -524,6 +609,7 @@ fn run_cover_workers(
     sleep_enabled: bool,
     stop_event: Option<&StopEvent>,
     progress: Option<CoverProgress<'_>>,
+    pinned: bool,
 ) -> (Vec<IndexedOutcome>, Option<RpcError>) {
     let total = pending.len();
     let indexed: Vec<(usize, AlbumCoverRecord, CoverPlanItem)> = pending
@@ -551,18 +637,23 @@ fn run_cover_workers(
                     {
                         break;
                     }
-                    let outcome =
-                        match apply_one_album_cover(client_ref, &item, sleep_enabled, stop_event) {
-                            Ok(Some(cover_id)) => CoverOutcome::Applied(cover_id),
-                            Ok(None) => CoverOutcome::NotApplied,
-                            Err(err)
-                                if matches!(err, RpcError::Aborted(_)) || is_auth_failure(&err) =>
-                            {
-                                note_abort(&abort_slot, &abort_flag, err);
-                                break;
-                            }
-                            Err(err) => CoverOutcome::Failed(err.to_string()),
-                        };
+                    let outcome = match apply_one_album_cover(
+                        client_ref,
+                        &item,
+                        sleep_enabled,
+                        stop_event,
+                        pinned,
+                    ) {
+                        Ok(Some(cover_id)) => CoverOutcome::Applied(cover_id),
+                        Ok(None) => CoverOutcome::NotApplied,
+                        Err(err)
+                            if matches!(err, RpcError::Aborted(_)) || is_auth_failure(&err) =>
+                        {
+                            note_abort(&abort_slot, &abort_flag, err);
+                            break;
+                        }
+                        Err(err) => CoverOutcome::Failed(err.to_string()),
+                    };
                     let finished = done.fetch_add(1, Ordering::SeqCst) + 1;
                     if let Some(report) = progress {
                         report(finished, total, &item.album_name);
@@ -589,6 +680,7 @@ fn run_cover_workers(
 fn flush_cover_outcome(
     writer: &w2g_db::SyncDatabase,
     outcome: IndexedOutcome,
+    pinned: bool,
     applied: &mut Vec<CoverPlanItem>,
     failed: &mut Vec<String>,
 ) -> Result<(), MaintError> {
@@ -598,13 +690,21 @@ fn flush_cover_outcome(
         outcome,
         ..
     } = outcome;
+    let pinned_album_id = pinned.then_some(item.album_id.as_str());
     match outcome {
         CoverOutcome::Applied(cover_id) => {
             // A discarded CAS means the pick changed or was remapped while the RPC ran:
             // never stamp the new row or report the old pick as applied.
-            let stamped = writer
-                .albums
-                .mark_cover_applied(&record, &item.album_id, &cover_id)?;
+            let stamped = match pinned_album_id {
+                Some(album_id) => {
+                    writer
+                        .albums
+                        .finish_pinned_cover(&record, album_id, Ok(&cover_id))?
+                }
+                None => writer
+                    .albums
+                    .mark_cover_applied(&record, &item.album_id, &cover_id)?,
+            };
             if stamped {
                 applied.push(item);
             } else {
@@ -612,7 +712,12 @@ fn flush_cover_outcome(
             }
         }
         CoverOutcome::NotApplied => {
-            record_failure(writer, &record, "the Google Photos cover was not accepted")?;
+            record_failure(
+                writer,
+                &record,
+                pinned_album_id,
+                "the Google Photos cover was not accepted",
+            )?;
             failed.push(item.album_name);
         }
         CoverOutcome::Failed(message) => {
@@ -625,7 +730,7 @@ fn flush_cover_outcome(
                 ],
                 &format!("Failed to apply cover for '{}': {message}", item.album_name),
             );
-            record_failure(writer, &record, &message)?;
+            record_failure(writer, &record, pinned_album_id, &message)?;
             failed.push(item.album_name);
         }
     }
@@ -650,18 +755,17 @@ fn set_covers_with_client_and_stop(
     gp_auth_data: &str,
     opts: RunOpts<'_>,
 ) -> Result<SetCoversSummary, MaintError> {
+    let pinned = matches!(scope, CoverScope::Exact(ExactCoverScope::Pinned { .. }));
     if dry_run {
         let db = DbAccess::open_existing(db_path, true)?;
-        let (resolved, mut unresolved, no_matching) = resolve_picks(db.reader(), scope)?;
+        let (plan, unresolved, no_matching) = prepare_cover_plan(db.reader(), scope)?;
         if no_matching {
             return Ok(SetCoversSummary {
                 no_matching_albums: true,
                 ..SetCoversSummary::default()
             });
         }
-        let (plan, plan_unresolved) = build_cover_plan(&resolved, db.reader())?;
-        unresolved.extend(plan_unresolved);
-        let (planned, _pending, skipped) = partition_plan(plan, opts.force);
+        let (planned, _pending, skipped) = partition_plan(plan, opts.force || pinned);
         return Ok(SetCoversSummary {
             planned,
             applied: Vec::new(),
@@ -673,16 +777,14 @@ fn set_covers_with_client_and_stop(
     }
 
     let db = DbAccess::open_existing(db_path, false)?;
-    let (resolved, mut unresolved, no_matching) = resolve_picks(db.reader(), scope)?;
+    let (plan, unresolved, no_matching) = prepare_cover_plan(db.reader(), scope)?;
     if no_matching {
         return Ok(SetCoversSummary {
             no_matching_albums: true,
             ..SetCoversSummary::default()
         });
     }
-    let (plan, plan_unresolved) = build_cover_plan(&resolved, db.reader())?;
-    unresolved.extend(plan_unresolved);
-    let (planned, pending, skipped) = partition_plan(plan, opts.force);
+    let (planned, pending, skipped) = partition_plan(plan, opts.force || pinned);
     if pending.is_empty() {
         return Ok(SetCoversSummary {
             planned,
@@ -714,13 +816,14 @@ fn set_covers_with_client_and_stop(
         opts.sleep_enabled,
         opts.stop_event,
         opts.progress,
+        pinned,
     );
     let processed = outcomes.len();
     let mut applied = Vec::new();
     let mut failed = Vec::new();
     let mut db_error: Option<MaintError> = None;
     for outcome in outcomes {
-        if let Err(err) = flush_cover_outcome(writer, outcome, &mut applied, &mut failed)
+        if let Err(err) = flush_cover_outcome(writer, outcome, pinned, &mut applied, &mut failed)
             && db_error.is_none()
         {
             db_error = Some(err);

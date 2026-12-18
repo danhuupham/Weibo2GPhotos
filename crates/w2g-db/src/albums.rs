@@ -11,7 +11,7 @@ use w2g_core::text::vietnamese_sort_key;
 use crate::album_covers::{
     CoverRemapStats, PRIMARY_START_YEAR, clear_applied_state_tx, delete_album_covers_tx,
     get_cover_tx, has_album_covers_tx, list_covers_tx, mark_applied_tx, mark_failed_tx,
-    put_cover_tx, remove_cover_tx, resolve_photo_cover_slot_tx,
+    pinned_cover_matches_tx, put_cover_tx, remove_cover_tx, resolve_photo_cover_slot_tx,
 };
 use crate::album_shards::{
     backfill_uploaded_media_keys_tx, count_album_uploaded_years_tx, count_primary_uploaded_tx,
@@ -45,6 +45,27 @@ pub(crate) fn album_num_for_name_tx(conn: &Connection, name: &str) -> Result<Opt
         "SELECT album_num FROM albums WHERE name = ?1",
         params![name],
         |row| Ok(row.get::<_, u32>(0)?),
+    )
+}
+
+pub(crate) fn conflicting_album_binding_tx(
+    conn: &Connection,
+    album_id: &str,
+    expected: Option<(&str, Option<i32>)>,
+) -> Result<Option<String>, DbError> {
+    let (album, shard_start) = expected.unzip();
+    query_one(
+        conn,
+        "SELECT owner FROM (
+            SELECT name AS owner, name, NULL AS start_year FROM albums WHERE album_id = ?1
+            UNION ALL
+            SELECT printf('%s (shard starting in %d)', COALESCE(a.name,
+                printf('album #%d', s.album_num)), s.start_year) AS owner, a.name, s.start_year
+            FROM album_shards s LEFT JOIN albums a USING (album_num) WHERE s.album_id = ?1
+        ) WHERE ?1 <> '' AND NOT (name IS ?2 AND start_year IS ?3 AND ?2 IS NOT NULL)
+        ORDER BY owner LIMIT 1",
+        params![album_id, album, shard_start.flatten()],
+        |row| Ok(row.get::<_, String>(0)?),
     )
 }
 
@@ -540,22 +561,8 @@ impl AlbumsStore {
         album_id: &str,
         expected: Option<(&str, Option<i32>)>,
     ) -> Result<Option<String>, DbError> {
-        let (album, shard_start) = expected.unzip();
-        self.handle.with_read(|conn| {
-            query_one(
-                conn,
-                "SELECT owner FROM (
-                    SELECT name AS owner, name, NULL AS start_year FROM albums WHERE album_id = ?1
-                    UNION ALL
-                    SELECT printf('%s (shard starting in %d)', COALESCE(a.name,
-                        printf('album #%d', s.album_num)), s.start_year) AS owner, a.name, s.start_year
-                    FROM album_shards s LEFT JOIN albums a USING (album_num) WHERE s.album_id = ?1
-                ) WHERE ?1 <> '' AND NOT (name IS ?2 AND start_year IS ?3 AND ?2 IS NOT NULL)
-                ORDER BY owner LIMIT 1",
-                params![album_id, album, shard_start.flatten()],
-                |row| Ok(row.get::<_, String>(0)?),
-            )
-        })
+        self.handle
+            .with_read(|conn| conflicting_album_binding_tx(conn, album_id, expected))
     }
 
     /// Return the stored Google Photos album ID, or `None` when unknown/empty.
@@ -699,6 +706,24 @@ impl AlbumsStore {
     pub fn remove_cover(&self, album_num: u32, start_year: i32) -> Result<bool, DbError> {
         self.handle
             .with_write(|conn| remove_cover_tx(conn, album_num, start_year))
+    }
+
+    /// Finish a pinned Loupe apply only while the pick and its physical binding still match.
+    pub fn finish_pinned_cover(
+        &self,
+        pick: &AlbumCoverRecord,
+        album_id: &str,
+        result: Result<&str, &str>,
+    ) -> Result<bool, DbError> {
+        self.handle.with_write(|conn| {
+            if !pinned_cover_matches_tx(conn, pick, album_id)? {
+                return Ok(false);
+            }
+            match result {
+                Ok(cover_id) => mark_applied_tx(conn, pick, album_id, cover_id),
+                Err(message) => mark_failed_tx(conn, pick, message),
+            }
+        })
     }
 
     /// Compare-and-set a pick as applied; fails when the snapshot no longer matches the row.

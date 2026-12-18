@@ -13,14 +13,17 @@ use blake2::{Blake2b, Digest};
 use w2g_core::config_profiles::AlbumEntry;
 use w2g_core::paths::resolve_path;
 
-use crate::album_covers::{cover_slot_from_detail_tx, get_cover_tx, list_covers_tx};
+use crate::album_covers::{
+    PRIMARY_START_YEAR, cover_slot_from_detail_tx, get_cover_tx, list_covers_tx,
+    pinned_cover_matches_tx,
+};
 use crate::album_shards::{
     count_primary_uploaded_tx, get_album_shards_tx, list_album_uploaded_items_tx,
     resolve_photo_cover_target_tx, resolve_shard_cover_target_tx, unsorted_album_shards_tx,
 };
 use crate::albums::{
-    AlbumsStore, album_num_for_name_tx, album_uploaded_count_tx, list_configured_albums_tx,
-    uid_to_album_map_tx,
+    AlbumsStore, album_num_for_name_tx, album_uploaded_count_tx, conflicting_album_binding_tx,
+    list_configured_albums_tx, uid_to_album_map_tx,
 };
 use crate::core::{DbHandle, ReadPool, ResetAccountOutcome, ResetMode, SyncDatabase};
 use crate::discovery::DiscoveryStore;
@@ -33,7 +36,7 @@ use crate::queries::{
 };
 use crate::records::{
     AccountSummary, AlbumCoverRecord, AlbumShardRecord, AlbumUploadedItem, CoverCandidate,
-    CoverSlotKey, DbStats, FeedWatermark, ProgressCounters, SyncRunRecord, TopFailure,
+    CoverSlotSnapshot, DbStats, FeedWatermark, ProgressCounters, SyncRunRecord, TopFailure,
     UploadedMediaRow,
 };
 use crate::runs::RunsStore;
@@ -318,6 +321,25 @@ pub struct ReadOnlyDb {
 }
 
 impl ReadOnlyDb {
+    /// Read the clicked photo only if the pick and its exclusive binding still match.
+    pub fn pinned_cover_detail(
+        &self,
+        name: &str,
+        pick: &AlbumCoverRecord,
+        album_id: &str,
+    ) -> Result<Option<PhotoDetail>, DbError> {
+        self.with_read(|conn| {
+            let shard = (pick.start_year != PRIMARY_START_YEAR).then_some(pick.start_year);
+            if album_num_for_name_tx(conn, name)? != Some(pick.album_num)
+                || !pinned_cover_matches_tx(conn, pick, album_id)?
+                || conflicting_album_binding_tx(conn, album_id, Some((name, shard)))?.is_some()
+            {
+                return Ok(None);
+            }
+            queries::photos::query_photo_detail(conn, &pick.uid, &pick.pid)
+        })
+    }
+
     /// Open an existing SQLite state database in strict read-only mode.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
         Self::open_for(db_path, "build")
@@ -693,7 +715,7 @@ impl ReadOnlyPool {
         &self,
         uid: &str,
         pid: &str,
-    ) -> Result<Option<(PhotoDetail, Option<CoverSlotKey>)>, DbError> {
+    ) -> Result<Option<(PhotoDetail, Option<CoverSlotSnapshot>)>, DbError> {
         self.with_read(|conn| {
             let Some(detail) = queries::photos::query_photo_detail(conn, uid, pid)? else {
                 return Ok(None);

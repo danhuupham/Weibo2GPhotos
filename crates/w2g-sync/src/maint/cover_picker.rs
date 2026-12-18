@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use w2g_core::datetime::format_album_shard_title;
 use w2g_db::records::CoverSlotKey;
-use w2g_db::{DbAccess, DbError, ReadOnlyDb};
+use w2g_db::{AlbumCoverRecord, DbAccess, DbError, ReadOnlyDb};
 
 /// Primary Google Photos album target sentinel matching `w2g-db`'s `album_covers` key.
 const PRIMARY_START_YEAR: i32 = i32::MIN;
@@ -55,6 +55,8 @@ pub struct PickedCoverTarget {
     pub title: String,
     pub album_num: u32,
     pub start_year: i32,
+    /// The row written by this pick, not a later read of the cover slot.
+    pub record: AlbumCoverRecord,
 }
 
 #[derive(Debug, Clone)]
@@ -148,6 +150,7 @@ impl PickerState {
                 title,
                 album_num: record.album_num,
                 start_year: record.start_year,
+                record,
             },
             payload,
         ))

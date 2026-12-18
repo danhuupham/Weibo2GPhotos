@@ -16,7 +16,7 @@ use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_core::shutdown::StopEvent;
 use w2g_db::ReadOnlyPool;
 use w2g_db::queries::{AlbumRow, PhotoDetail, PhotoItem, PhotosPage, UserRow};
-use w2g_db::records::CoverSlotKey;
+use w2g_db::records::CoverSlotSnapshot;
 use w2g_sync::maint::photo_actions::{PhotoActionKind, PhotoActionOutcome, PhotoActionSummary};
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
@@ -40,7 +40,7 @@ struct TrashConfirmation {
 struct Loupe {
     target: Option<PhotoKey>,
     detail: Option<PhotoDetail>,
-    cover_slot: Option<CoverSlotKey>,
+    cover_slot: Option<CoverSlotSnapshot>,
     preview: Option<ThumbResult>,
     error: Option<String>,
     cover_result: Option<String>,
@@ -519,7 +519,7 @@ impl PhotosPane {
 
     fn pick_cover(&mut self, cx: &mut Context<'_, Self>) {
         let (Some(detail), Some(expected_slot)) =
-            (self.loupe.detail.as_ref(), self.loupe.cover_slot)
+            (self.loupe.detail.as_ref(), self.loupe.cover_slot.clone())
         else {
             return;
         };
@@ -537,7 +537,7 @@ impl PhotosPane {
         let task = cx.background_spawn(async move {
             let (target, _) = runtime
                 .picker()
-                .pick_cover_target_if_current_blocking(&uid, &pid, expected_slot)
+                .pick_cover_target_if_current_blocking(&uid, &pid, expected_slot.key)
                 .map_err(|err| err.to_string())?;
             if target.logical_album != expected_album {
                 return Ok(
@@ -546,10 +546,26 @@ impl PhotosPane {
                 );
             }
             let album = target.title;
-            let scope = ExactCoverScope::Collection {
+            if expected_slot.album_id.trim().is_empty() {
+                return Ok(format!(
+                    "Cover picked for {album}; no Google Photos destination was saved when opened."
+                ));
+            }
+            if target
+                .record
+                .dedup_key
+                .as_deref()
+                .is_none_or(|key| key.trim().is_empty())
+            {
+                return Ok(format!(
+                    "Cover picked for {album}; the photo has no saved Google Photos match key."
+                ));
+            }
+            let scope = ExactCoverScope::Pinned {
                 name: target.logical_album,
-                album_num: target.album_num,
-                start_year: target.start_year,
+                title: album.clone(),
+                album_id: expected_slot.album_id,
+                pick: Box::new(target.record),
             };
             let apply = runtime.start_exact_cover_job(scope, false, false);
             Ok::<_, String>(match apply {
