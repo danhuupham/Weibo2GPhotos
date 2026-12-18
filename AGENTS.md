@@ -19,6 +19,7 @@ For guard setup, hook trust and Rust tools, see [agent setup](docs/README.md#wor
 Use the [codebase map](docs/CODEBASE_MAP.md) to locate source and offline tests,
 and the [design index](docs/README.md#design-decisions) for cross-crate contracts.
 Choose a [shared skill](docs/README.md#shared-agent-skills) for the task.
+For Studio interface changes, read the [Studio design guide](DESIGN.md) before editing.
 
 ## Edit and verify
 
