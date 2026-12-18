@@ -10,6 +10,15 @@ use gpui::{
     App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, IntoElement, ParentElement,
     Render, Role, SharedString, Stateful, Styled, Task, Window, div, prelude::*, px,
 };
+use gpui_component::{
+    Selectable, Sizable,
+    alert::Alert,
+    button::{Button, ButtonVariants},
+    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    group_box::{GroupBox, GroupBoxVariants},
+    scroll::ScrollableElement,
+    tooltip::Tooltip,
+};
 use w2g_core::net::sina_cdn::CdnClient;
 use w2g_db::queries::{OverviewPayload, OverviewSummary, UploadBucket};
 
@@ -443,15 +452,6 @@ pub(super) fn panel() -> Div {
         .bg(rgb(PANEL))
 }
 
-pub(super) fn button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    disabled: bool,
-    action: impl Fn(&mut App) + 'static,
-) -> Stateful<Div> {
-    styled_button(id, label, disabled, false, action)
-}
-
 fn styled_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -485,24 +485,14 @@ fn chart_control(
     label: &'static str,
     selected: bool,
     action: impl Fn(&mut App) + 'static,
-) -> Stateful<Div> {
-    action_control(id, label, false, action)
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(tone(if selected { Tone::Accent } else { Tone::Border }))
-        .bg(tone(if selected {
-            Tone::Selected
-        } else {
-            Tone::Surface
-        }))
-        .text_color(tone(Tone::Text))
-        .hover(|style| style.bg(tone(Tone::Hover)))
-        .focus_visible(move |style| {
-            style.border_color(tone(if selected { Tone::Text } else { Tone::Accent }))
-        })
-        .child(label)
+) -> Button {
+    Button::new(id)
+        .small()
+        .compact()
+        .selected(selected)
+        .label(label)
+        .debug_selector(move || format!("dashboard-chart-{label}"))
+        .on_click(move |_, _, cx| action(cx))
 }
 
 fn action_control(
@@ -554,34 +544,52 @@ impl Render for DashboardPane {
         if let Some(app) = &self.app {
             if let Some(error) = &app.config_error {
                 body = body.child(
-                    card()
-                        .text_color(tone(Tone::Danger))
-                        .child("Configuration parse warning")
-                        .child(error.clone()),
+                    Alert::new("dashboard-config-warning", error.clone())
+                        .title("Configuration parse warning"),
                 );
             }
             if !app.db_exists {
                 body = body.child(
-                    card()
-                        .child("Set up your library")
-                        .child("Add albums in Albums, then select Sync Now when ready."),
+                    GroupBox::new()
+                        .outline()
+                        .id("dashboard-library-setup")
+                        .child(
+                            Empty::new().header(
+                                EmptyHeader::new()
+                                    .title(EmptyTitle::new().child("Set up your library"))
+                                    .description(EmptyDescription::new().child(
+                                        "Add albums in Albums, then select Sync Now when ready.",
+                                    )),
+                            ),
+                        ),
                 );
             }
         }
         if let Some(error) = &self.overview_error {
             let entity = entity.clone();
             body = body.child(
-                card()
-                    .child(format!("Could not load dashboard: {error}"))
-                    .child(button("retry-dashboard", "Retry", false, move |cx| {
-                        entity.update(cx, Self::reload);
-                    })),
+                GroupBox::new()
+                    .outline()
+                    .id("dashboard-overview-error")
+                    .child(
+                        Alert::new("dashboard-read-error", error.clone())
+                            .title("Could not load dashboard"),
+                    )
+                    .child(
+                        div().flex().child(
+                            Button::new("retry-dashboard")
+                                .outline()
+                                .label("Retry")
+                                .on_click(move |_, _, cx| {
+                                    entity.update(cx, Self::reload);
+                                }),
+                        ),
+                    ),
             );
         }
         div()
             .id("dashboard-scroll")
             .size_full()
-            .overflow_y_scroll()
             .child(
                 body.child(summary_cards(overview, self.app.as_ref(), &entity))
                     .child(
@@ -597,11 +605,12 @@ impl Render for DashboardPane {
                     )
                     .children(self.app.as_ref().map(render_activity)),
             )
+            .overflow_y_scrollbar()
     }
 }
 
 impl DashboardPane {
-    fn chart(&self, entity: &Entity<Self>) -> Div {
+    fn chart(&self, entity: &Entity<Self>) -> GroupBox {
         let ranges = RANGES.into_iter().enumerate().map(|(ix, range)| {
             let entity = entity.clone();
             chart_control(
@@ -618,6 +627,7 @@ impl DashboardPane {
                     });
                 },
             )
+            .when(range == self.range, ButtonVariants::primary)
             .aria_selected(range == self.range)
         });
         let series = [
@@ -638,10 +648,7 @@ impl DashboardPane {
                     cx.notify();
                 });
             })
-            .aria_toggled(visible.into())
-            .flex()
-            .items_center()
-            .gap_2()
+            .toggled(visible)
             .when(visible, |item| {
                 item.child(div().w(px(7.)).h(px(7.)).rounded_md().bg(tone(if uploaded {
                     Tone::Success
@@ -650,7 +657,9 @@ impl DashboardPane {
                 })))
             })
         });
-        let mut plot = card()
+        let mut plot = GroupBox::new()
+            .outline()
+            .id("dashboard-upload-activity")
             .child(
                 div()
                     .flex()
@@ -681,9 +690,13 @@ impl DashboardPane {
     }
 }
 
-fn render_activity(app: &AppStateDto) -> Div {
+fn render_activity(app: &AppStateDto) -> GroupBox {
     let (sync, maintenance) = active_jobs(app);
-    let mut output = card().child(section_title("Studio activity")).text_sm();
+    let mut output = GroupBox::new()
+        .outline()
+        .id("dashboard-studio-activity")
+        .child(section_title("Studio activity"))
+        .text_sm();
     for job in [sync, maintenance].into_iter().flatten() {
         output = output.child(
             div()
@@ -992,7 +1005,7 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
             .id(("upload-bucket", ix))
             .role(Role::Image)
             .aria_label(label.clone())
-            .tooltip(move |_, cx| cx.new(|_| BucketTooltip(label.clone())).into())
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             .flex_1()
             .flex()
             .flex_col()
@@ -1021,15 +1034,6 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
                 .children(bars),
         )
         .children(span.map(|label| div().text_xs().text_color(tone(Tone::Muted)).child(label)))
-}
-
-struct BucketTooltip(String);
-
-impl Render for BucketTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let _palette = paint_scope(cx);
-        panel().child(self.0.clone())
-    }
 }
 
 #[cfg(test)]
@@ -1086,6 +1090,69 @@ mod tests {
         app.maintenance_job = Some(job);
         assert!(!can_force(&app, 43));
         assert!(!can_start(&app));
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn kit_dashboard_chart_controls_keep_exact_range_and_independent_series(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Modifiers;
+
+        let home = tempfile::tempdir().expect("create an offline Studio home");
+        let runtime = DesktopRuntime::with_credential_store(
+            home.path().to_path_buf(),
+            home.path().join("config.toml"),
+            home.path().join("state.sqlite3"),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|_, _| DashboardPane::new(runtime));
+        cx.simulate_resize(gpui::size(px(960.), px(560.)));
+        cx.run_until_parked();
+        let toggle = |cx: &mut gpui::VisualTestContext, selector| {
+            let bounds = cx.debug_bounds(selector).expect("render the chart control");
+            cx.simulate_click(bounds.center(), Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert_eq!(
+            pane.read_with(cx, |pane, _| (
+                pane.range,
+                pane.show_uploaded,
+                pane.show_filtered
+            )),
+            (DEFAULT_RANGE, true, true),
+        );
+        toggle(cx, "dashboard-chart-Uploaded");
+        assert_eq!(
+            pane.read_with(cx, |pane, _| (
+                pane.range,
+                pane.show_uploaded,
+                pane.show_filtered
+            )),
+            (DEFAULT_RANGE, false, true),
+        );
+        toggle(cx, "dashboard-chart-6D");
+        assert_eq!(
+            pane.read_with(cx, |pane, _| (
+                pane.range,
+                pane.show_uploaded,
+                pane.show_filtered
+            )),
+            (("6D", 6, None), false, true),
+        );
+        toggle(cx, "dashboard-chart-Filtered");
+        assert_eq!(
+            pane.read_with(cx, |pane, _| (
+                pane.range,
+                pane.show_uploaded,
+                pane.show_filtered
+            )),
+            (("6D", 6, None), false, false),
+        );
+        assert!(!home.path().join("config.toml").exists());
     }
 
     #[test]
