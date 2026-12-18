@@ -190,7 +190,7 @@ impl TableDelegate for StatusTable {
         &mut self,
         col_ix: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        _: &mut Context<'_, TableState<Self>>,
     ) -> impl IntoElement {
         let column = COLUMNS[col_ix];
         let full_label = column.kit().name;
@@ -211,7 +211,7 @@ impl TableDelegate for StatusTable {
         &mut self,
         row_ix: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        _: &mut Context<'_, TableState<Self>>,
     ) -> Stateful<Div> {
         let pane = self.pane.clone();
         div()
@@ -231,7 +231,7 @@ impl TableDelegate for StatusTable {
         row_ix: usize,
         col_ix: usize,
         _: &mut Window,
-        cx: &mut Context<TableState<Self>>,
+        cx: &mut Context<'_, TableState<Self>>,
     ) -> impl IntoElement {
         COLUMNS[col_ix].cell(&self.rows[row_ix], cx)
     }
@@ -256,7 +256,7 @@ impl TableDelegate for StatusTable {
     fn render_last_empty_col(
         &mut self,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        _: &mut Context<'_, TableState<Self>>,
     ) -> impl IntoElement {
         div().w(px(0.)).flex_none()
     }
