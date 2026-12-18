@@ -2,15 +2,20 @@
 
 use std::time::Duration;
 
-use crate::desktop::gpui_ui::theme::{paint_scope, rgb};
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, Focusable, KeyBinding, Render, Role,
-    ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, actions, div, prelude::*,
-    px, uniform_list,
+    Action, App, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, IntoElement,
+    KeyBinding, Render, Role, SharedString, Task, Window, actions, div, prelude::*, px,
+};
+use gpui_component::{
+    ActiveTheme, IndexPath, Sizable,
+    alert::Alert,
+    button::Button,
+    command::{Command, CommandItem, CommandState},
+    empty::{Empty, EmptyDescription, EmptyHeader},
+    v_flex,
 };
 use w2g_core::text::vietnamese_fold;
 
-use super::input::{Input, InputChanged};
 use super::{StudioRoute, Workspace};
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{AlbumConfigDto, HanMode, SinoLookupReq, SinoLookupRespDto};
@@ -39,7 +44,7 @@ pub(super) enum LauncherAction {
 }
 
 struct Entry {
-    text: String,
+    text: SharedString,
     action: LauncherAction,
 }
 
@@ -54,7 +59,7 @@ fn matching_entries(
         .into_iter()
         .filter(|workspace| matches(workspace.label()))
         .map(|workspace| Entry {
-            text: workspace.label().to_owned(),
+            text: workspace.label().into(),
             action: LauncherAction::Navigate(StudioRoute::Workspace(workspace)),
         })
         .collect::<Vec<_>>();
@@ -62,14 +67,14 @@ fn matching_entries(
         && matches(job.text())
     {
         entries.push(Entry {
-            text: job.text().to_owned(),
+            text: job.text().into(),
             action: LauncherAction::Sync(job),
         });
     }
     let theme_label = "Cycle Appearance Theme";
     if matches(theme_label) || matches("cycle theme dark light system") {
         entries.push(Entry {
-            text: theme_label.to_owned(),
+            text: theme_label.into(),
             action: LauncherAction::CycleTheme,
         });
     }
@@ -84,13 +89,13 @@ fn matching_entries(
             .flat_map(|album| {
                 [
                     Entry {
-                        text: format!("Open album photos · {}", album.name),
+                        text: format!("Open album photos · {}", album.name).into(),
                         action: LauncherAction::Navigate(StudioRoute::PhotosAlbum(
                             album.name.clone(),
                         )),
                     },
                     Entry {
-                        text: format!("Edit album · {}", album.name),
+                        text: format!("Edit album · {}", album.name).into(),
                         action: LauncherAction::Navigate(StudioRoute::SelectAlbum(
                             album.name.clone(),
                         )),
@@ -101,7 +106,14 @@ fn matching_entries(
     entries
 }
 
-actions!(studio_launcher, [MoveUp, MoveDown, Activate, Close]);
+actions!(studio_launcher, [MoveUp, MoveDown, Close]);
+
+#[derive(Action, Clone, PartialEq)]
+#[action(namespace = studio_launcher, no_json, no_register)]
+struct ChooseEntry {
+    generation: usize,
+    action: LauncherAction,
+}
 
 #[derive(Default)]
 enum Lookup {
@@ -114,26 +126,27 @@ enum Lookup {
 
 pub(super) struct Launcher {
     runtime: DesktopRuntime,
-    input: Entity<Input>,
+    command: Entity<CommandState>,
     entries: Vec<Entry>,
     albums: Vec<AlbumConfigDto>,
     job: Option<LauncherJob>,
-    selected: usize,
-    scroll: UniformListScrollHandle,
+    query: SharedString,
+    generation: usize,
     config_warning: Option<String>,
-    loading: bool,
+    loading_albums: bool,
     lookup: Lookup,
     translation_task: Option<Task<()>>,
-    _input_change: Subscription,
 }
 
 impl Launcher {
     pub(super) fn bind_keys(cx: &mut App) {
-        let scope = Some("StudioLauncher > StudioInput");
+        let command = Some("StudioLauncher > Command");
+        // Kit normally wraps selection and clears a nonempty query on Escape.
+        // Studio clamps the ends and a single Escape always closes.
         cx.bind_keys([
-            KeyBinding::new("up", MoveUp, scope),
-            KeyBinding::new("down", MoveDown, scope),
-            KeyBinding::new("enter", Activate, scope),
+            KeyBinding::new("up", MoveUp, command),
+            KeyBinding::new("down", MoveDown, command),
+            KeyBinding::new("escape", Close, command),
             KeyBinding::new("escape", Close, Some("StudioLauncher")),
         ]);
     }
@@ -141,142 +154,177 @@ impl Launcher {
     pub(super) fn new(
         runtime: DesktopRuntime,
         job: Option<LauncherJob>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let input =
-            cx.new(|cx| Input::new("", "Search Studio, or use hv: for Hán–Việt", false, cx));
-        let subscription = cx.subscribe(&input, |launcher, _, _: &InputChanged, cx| {
-            launcher.update_query(cx);
+        let command = cx.new(|cx| {
+            let mut state = CommandState::new(window, cx);
+            state.set_loading(true, window, cx);
+            state
         });
         let local = runtime.clone();
         let read = cx.background_spawn(async move { local.get_config_sync() });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let config = read.await;
-            let _ = this.update(cx, |launcher, cx| {
-                launcher.loading = false;
+            let _ = this.update_in(cx, |launcher, window, cx| {
+                launcher.loading_albums = false;
                 launcher.albums = config.albums;
                 launcher.config_warning = config.error;
-                if !is_lookup_query(launcher.input.read(cx).text()) {
-                    launcher.update_query(cx);
+                if !is_lookup_query(&launcher.query) {
+                    launcher.refresh_entries();
                 }
-                cx.notify();
+                launcher.update_loading(window, cx);
             });
         })
         .detach();
         Self {
             runtime,
-            input,
+            command,
             entries: matching_entries("", &[], job),
             albums: Vec::new(),
             job,
-            selected: 0,
-            scroll: UniformListScrollHandle::new(),
+            query: SharedString::default(),
+            generation: 0,
             config_warning: None,
-            loading: true,
+            loading_albums: true,
             lookup: Lookup::Idle,
             translation_task: None,
-            _input_change: subscription,
         }
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        let focus = self.input.read(cx).focus_handle(cx);
-        focus.focus(window, cx);
+        self.command.focus_handle(cx).focus(window, cx);
     }
 
-    fn update_query(&mut self, cx: &mut Context<'_, Self>) {
-        self.translation_task = None;
-        self.lookup = Lookup::Idle;
-        self.selected = 0;
-        let query = self.input.read(cx).text().trim().to_owned();
-        if let Some(text) = lookup_term(&query) {
-            self.entries.clear();
-            let text = text.to_owned();
-            if !text.is_empty() {
-                self.lookup = Lookup::Loading;
-                let runtime = self.runtime.clone();
-                let timer = cx.background_executor().timer(Duration::from_millis(220));
-                let task = cx.background_spawn(async move {
-                    timer.await;
-                    let reverse = !text
-                        .chars()
-                        .any(|ch| matches!(ch, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'));
-                    runtime.lookup_sino_sync(&SinoLookupReq {
-                        text,
-                        reverse,
-                        hanmode: Some(HanMode::Simp),
-                    })
-                });
-                self.translation_task = Some(cx.spawn(async move |this, cx| {
-                    let result = task.await;
-                    let _ = this.update(cx, |launcher, cx| {
-                        launcher.lookup = match result {
-                            Ok(result) => Lookup::Ready(translation_summary(result)),
-                            Err(err) => Lookup::Failed(err.message),
-                        };
-                        cx.notify();
-                    });
-                }));
-            }
+    fn refresh_entries(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries = if is_lookup_query(&self.query) {
+            Vec::new()
         } else {
-            self.entries = matching_entries(&query, &self.albums, self.job);
-            if !self.entries.is_empty() {
-                self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            matching_entries(&self.query, &self.albums, self.job)
+        };
+    }
+
+    fn update_loading(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let loading = self.loading_albums || matches!(self.lookup, Lookup::Loading);
+        self.command.update(cx, |command, cx| {
+            if command.is_loading() != loading {
+                command.set_loading(loading, window, cx);
             }
-        }
+        });
         cx.notify();
     }
 
-    fn move_selection(&mut self, down: bool, cx: &mut Context<'_, Self>) {
-        if self.entries.is_empty() {
+    fn update_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Kit reports edits after releasing its command-state borrow. Ignore an
+        // older notification if the field has already changed again.
+        if self.command.read(cx).query(cx).as_ref() != query || self.query.as_ref() == query {
             return;
         }
-        self.selected = if down {
-            self.selected.saturating_add(1).min(self.entries.len() - 1)
-        } else {
-            self.selected.saturating_sub(1)
-        };
-        self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
-        cx.notify();
+        self.query = query.into();
+        self.translation_task = None;
+        self.lookup = Lookup::Idle;
+        self.refresh_entries();
+        if let Some(term) = lookup_term(query).filter(|term| !term.is_empty()) {
+            self.lookup = Lookup::Loading;
+            self.start_lookup(term.to_owned(), window, cx);
+        }
+        self.update_loading(window, cx);
     }
 
-    fn activate(&self, selected: usize, cx: &mut Context<'_, Self>) {
-        if let Some(entry) = self.entries.get(selected) {
-            cx.emit(entry.action.clone());
+    fn start_lookup(&mut self, text: String, window: &Window, cx: &mut Context<'_, Self>) {
+        let generation = self.generation;
+        let runtime = self.runtime.clone();
+        let timer = cx.background_executor().timer(Duration::from_millis(220));
+        let task = cx.background_spawn(async move {
+            timer.await;
+            let reverse = !text
+                .chars()
+                .any(|ch| matches!(ch, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'));
+            runtime.lookup_sino_sync(&SinoLookupReq {
+                text,
+                reverse,
+                hanmode: Some(HanMode::Simp),
+            })
+        });
+        self.translation_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |launcher, window, cx| {
+                if launcher.generation != generation
+                    || launcher.command.read(cx).query(cx) != launcher.query
+                {
+                    return;
+                }
+                launcher.lookup = match result {
+                    Ok(result) => Lookup::Ready(translation_summary(result)),
+                    Err(err) => Lookup::Failed(err.message),
+                };
+                launcher.update_loading(window, cx);
+            });
+        }));
+    }
+
+    fn move_selection(&self, down: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let command = self.command.read(cx);
+        if self.entries.is_empty() || command.query(cx) != self.query {
+            return;
+        }
+        let selected = command.selected_index().map_or(0, |path| path.row);
+        let next = if down {
+            selected.saturating_add(1).min(self.entries.len() - 1)
+        } else {
+            selected.saturating_sub(1)
+        };
+        self.command.update(cx, |command, cx| {
+            command.set_selected_index(Some(IndexPath::new(next)), window, cx);
+        });
+    }
+
+    fn choose(&self, choice: &ChooseEntry, cx: &mut Context<'_, Self>) {
+        if choice.generation == self.generation
+            && self.command.read(cx).query(cx) == self.query
+            && self
+                .entries
+                .iter()
+                .any(|entry| entry.action == choice.action)
+        {
+            cx.emit(choice.action.clone());
         }
     }
 
-    fn list(&self, cx: &Context<'_, Self>) -> impl IntoElement {
-        uniform_list(
-            "launcher-commands",
-            self.entries.len(),
-            cx.processor(|launcher, rows: std::ops::Range<usize>, _, cx| {
-                let _palette = paint_scope(cx);
-                rows.map(|ix| {
-                    let entry = &launcher.entries[ix];
-                    div()
-                        .id(ix)
-                        .role(Role::ListBoxOption)
-                        .aria_selected(ix == launcher.selected)
-                        .when(ix == launcher.selected, |row| {
-                            row.aria_active_descendant().bg(rgb(0x0034_577f))
-                        })
-                        .h(px(34.))
-                        .px_2()
-                        .rounded_md()
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(rgb(0x002a_4056)))
-                        .on_click(cx.listener(move |launcher, _, _, cx| launcher.activate(ix, cx)))
-                        .child(entry.text.clone())
-                })
-                .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.scroll)
-        .h_full()
+    fn command(&self, cx: &Context<'_, Self>) -> Command {
+        let target = cx.weak_entity();
+        let generation = self.generation;
+        let lookup = is_lookup_query(&self.query);
+        Command::new(&self.command)
+            .placeholder("Search Studio, or use hv: for Hán–Việt")
+            .aria_label("Search Studio")
+            .filterable(false)
+            .bordered(true)
+            .max_h(px(345.))
+            .items(self.entries.iter().map(|entry| {
+                CommandItem::new()
+                    .label(entry.text.clone())
+                    .action(Box::new(ChooseEntry {
+                        generation,
+                        action: entry.action.clone(),
+                    }))
+            }))
+            .on_query(move |query, window, cx| {
+                let _ = target.update(cx, |launcher, cx| launcher.update_query(query, window, cx));
+            })
+            .empty(move |_, _, _| {
+                if lookup {
+                    gpui::Empty.into_any_element()
+                } else {
+                    Empty::new()
+                        .p_3()
+                        .header(EmptyHeader::new().description(
+                            EmptyDescription::new().child("No matching command or album."),
+                        ))
+                        .into_any_element()
+                }
+            })
     }
 }
 
@@ -284,39 +332,35 @@ impl EventEmitter<LauncherAction> for Launcher {}
 
 impl Render for Launcher {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let _palette = paint_scope(cx);
         div()
             .size_full()
-            .bg(rgb(0x0016_1f29))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .p_3()
             .flex()
             .justify_center()
             .child(
-                div()
+                v_flex()
                     .id("studio-launcher")
                     .role(Role::Dialog)
                     .aria_label("Studio quick launcher")
                     .key_context("StudioLauncher")
-                    .on_action(cx.listener(|launcher, _: &MoveUp, _, cx| {
-                        launcher.move_selection(false, cx);
+                    .on_action(cx.listener(|launcher, _: &MoveUp, window, cx| {
+                        launcher.move_selection(false, window, cx);
                     }))
-                    .on_action(cx.listener(|launcher, _: &MoveDown, _, cx| {
-                        launcher.move_selection(true, cx);
+                    .on_action(cx.listener(|launcher, _: &MoveDown, window, cx| {
+                        launcher.move_selection(true, window, cx);
                     }))
-                    .on_action(cx.listener(|launcher, _: &Activate, _, cx| {
-                        launcher.activate(launcher.selected, cx);
+                    .on_action(cx.listener(|launcher, choice: &ChooseEntry, _, cx| {
+                        // GPUI delivers the item's typed action after releasing
+                        // CommandState; never resolve a deferred row index.
+                        launcher.choose(choice, cx);
                     }))
                     .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(LauncherAction::Close)))
                     .w_full()
                     .max_w(px(700.))
-                    .max_h(px(580.))
-                    .m_3()
-                    .p_3()
+                    .min_h_0()
                     .gap_2()
-                    .flex()
-                    .flex_col()
-                    .rounded_lg()
-                    .bg(rgb(0x0026_3746))
                     .child(
                         div()
                             .flex()
@@ -324,52 +368,47 @@ impl Render for Launcher {
                             .items_center()
                             .child(div().text_xl().child("Quick launcher"))
                             .child(
-                                div()
-                                    .id("launcher-close")
-                                    .role(Role::Button)
-                                    .focusable()
-                                    .tab_stop(true)
-                                    .child("Close")
-                                    .on_click(
-                                        cx.listener(|_, _, _, cx| cx.emit(LauncherAction::Close)),
-                                    ),
+                                Button::new("launcher-close")
+                                    .small()
+                                    .outline()
+                                    .label("Close")
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        cx.emit(LauncherAction::Close);
+                                    })),
                             ),
                     )
-                    .child(self.input.clone())
                     .child(
+                        // GPUI retains mouse-down by element ID. Do not let a
+                        // release click a different row after the model changes.
                         div()
-                            .text_sm()
-                            .child("↑/↓ Navigate · Enter Open · Esc Close")
-                            .child(
-                                div().child("hv: sends lookup text to HVDic (hvdic.thivien.net)."),
-                            ),
+                            .id(("launcher-results-generation", self.generation))
+                            .debug_selector(|| "launcher-command-box".into())
+                            .min_h_0()
+                            .child(self.command(cx)),
                     )
-                    .children(
-                        self.config_warning
-                            .as_ref()
-                            .map(|warning| div().child(format!("Configuration: {warning}"))),
-                    )
-                    .when(self.loading, |el| el.child("Loading saved album titles…"))
-                    .when(is_lookup_query(self.input.read(cx).text()), |el| {
-                        el.child(self.render_lookup(cx))
-                    })
-                    .when(!self.entries.is_empty(), |el| {
+                    .when(self.loading_albums, |el| {
                         el.child(
                             div()
-                                .id("launcher-results")
-                                .role(Role::ListBox)
-                                .aria_label("Commands and albums")
-                                .flex_1()
-                                .min_h_0()
-                                .child(self.list(cx)),
+                                .id("launcher-loading-albums")
+                                .role(Role::Status)
+                                .text_sm()
+                                .child("Loading saved album titles…"),
                         )
                     })
-                    .when(
-                        self.entries.is_empty()
-                            && !is_lookup_query(self.input.read(cx).text())
-                            && !self.loading,
-                        |el| el.child("No matching command or album."),
-                    ),
+                    .when(is_lookup_query(&self.query), |el| {
+                        el.child(self.render_lookup(cx))
+                    })
+                    .child(
+                        v_flex()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("↑/↓ Navigate · Enter Open or run · Esc Close")
+                            .child("hv: sends lookup text to HVDic (hvdic.thivien.net)."),
+                    )
+                    .children(self.config_warning.as_ref().map(|warning| {
+                        Alert::new("launcher-config-warning", warning.clone())
+                            .title("Configuration")
+                    })),
             )
     }
 }
@@ -381,21 +420,21 @@ impl Launcher {
             Lookup::Loading => "Looking up Hán–Việt…",
             Lookup::Ready(text) | Lookup::Failed(text) => text.as_str(),
         };
-        div().flex().gap_2().child(text.to_owned()).when(
+        v_flex().gap_2().child(text.to_owned()).when(
             matches!(self.lookup, Lookup::Ready(_)),
             |el| {
                 el.child(
-                    div()
-                        .id("copy-han-viet")
-                        .role(Role::Button)
-                        .focusable()
-                        .tab_stop(true)
-                        .child("Copy")
-                        .on_click(cx.listener(|launcher, _, _, cx| {
-                            if let Lookup::Ready(text) = &launcher.lookup {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                            }
-                        })),
+                    div().flex().child(
+                        Button::new("copy-han-viet")
+                            .small()
+                            .outline()
+                            .label("Copy")
+                            .on_click(cx.listener(|launcher, _, _, cx| {
+                                if let Lookup::Ready(text) = &launcher.lookup {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                }
+                            })),
+                    ),
                 )
             },
         )
@@ -471,12 +510,23 @@ mod tests {
             LauncherAction::Sync(LauncherJob::StopSync { job_id: 7 })
         );
     }
+
+    #[test]
+    fn han_viet_prefix_keeps_its_exact_opt_in_and_original_term() {
+        assert_eq!(lookup_term("  HV:    Đà Lạt  "), Some("Đà Lạt"));
+        assert_eq!(lookup_term("hv:山"), Some("山"));
+        assert_eq!(lookup_term("hv:   "), Some(""));
+        assert_eq!(lookup_term("hvdic:山"), None);
+        assert_eq!(lookup_term("山"), None);
+    }
 }
 
 #[cfg(all(test, feature = "gpui-ui-test"))]
 mod interaction_tests {
     use std::{cell::RefCell, rc::Rc, sync::Arc};
 
+    #[cfg(debug_assertions)]
+    use gpui::{Modifiers, MouseButton, point};
     use gpui::{TestAppContext, VisualTestContext};
     use w2g_core::credentials::MemoryCredentialStore;
 
@@ -511,9 +561,12 @@ mod interaction_tests {
 
         let window = cx
             .update(move |cx| {
+                gpui_component::init(cx);
                 Launcher::bind_keys(cx);
                 cx.open_window(gpui::WindowOptions::default(), |w, cx| {
-                    let launcher = cx.new(|cx| Launcher::new(runtime, None, cx));
+                    let launcher = cx.new(|cx| {
+                        Launcher::new(runtime, Some(LauncherJob::StopSync { job_id: 7 }), w, cx)
+                    });
                     launcher.update(cx, |launcher, cx| launcher.focus(w, cx));
                     launcher
                 })
@@ -532,20 +585,127 @@ mod interaction_tests {
                 observed.borrow_mut().push(event.clone());
             })
         });
-        cx.simulate_input("da lat");
-        cx.simulate_keystrokes("enter");
+        assert_old_stop_is_rejected(&launcher, &actions, &mut cx);
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            assert_old_mouse_press_is_rejected(&launcher, &actions, &mut cx, title),
+            Some(()),
+            "paint the palette and retain its focused control"
+        );
+        #[cfg(not(debug_assertions))]
+        cx.update(|window, cx| {
+            let command = launcher.read(cx).command.clone();
+            command.update(cx, |command, cx| command.set_query("da lat", window, cx));
+        });
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
         assert_eq!(
             std::mem::take(&mut *actions.borrow_mut()),
             [LauncherAction::Navigate(StudioRoute::PhotosAlbum(
                 title.into()
             ))]
         );
-        cx.simulate_keystrokes("down enter");
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
         assert_eq!(
-            *actions.borrow(),
+            std::mem::take(&mut *actions.borrow_mut()),
             [LauncherAction::Navigate(StudioRoute::SelectAlbum(
                 title.into()
             ))]
         );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(*actions.borrow(), [LauncherAction::Close]);
+    }
+
+    fn assert_old_stop_is_rejected(
+        launcher: &Entity<Launcher>,
+        actions: &RefCell<Vec<LauncherAction>>,
+        cx: &mut VisualTestContext,
+    ) {
+        let stop = LauncherAction::Sync(LauncherJob::StopSync { job_id: 7 });
+        let generation = launcher.read_with(cx, |launcher, _| {
+            assert!(launcher.entries.iter().any(|entry| entry.action == stop));
+            launcher.generation
+        });
+        let abandoned = ChooseEntry {
+            generation,
+            action: stop.clone(),
+        };
+        cx.simulate_input("stop");
+        cx.run_until_parked();
+        launcher.read_with(cx, |launcher, _| {
+            // The exact action still matches, so membership alone cannot make
+            // the stale activation test pass.
+            assert_eq!(launcher.entries.len(), 1);
+            assert_eq!(launcher.entries[0].action, stop);
+            assert_ne!(launcher.generation, generation);
+        });
+        cx.update(|window, cx| window.dispatch_action(Box::new(abandoned), cx));
+        cx.run_until_parked();
+        assert!(
+            actions.borrow().is_empty(),
+            "reject the earlier result generation"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_old_mouse_press_is_rejected(
+        launcher: &Entity<Launcher>,
+        actions: &RefCell<Vec<LauncherAction>>,
+        cx: &mut VisualTestContext,
+        album_title: &str,
+    ) -> Option<()> {
+        let stop = LauncherAction::Sync(LauncherJob::StopSync { job_id: 7 });
+        let command = launcher.read_with(cx, |launcher, _| launcher.command.clone());
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let command_box = cx.debug_bounds("launcher-command-box")?;
+        // Only one result is listed: take a point inside the bottom row.
+        // The fresh click below first proves that it is the actual Stop hitbox.
+        let row_point = point(
+            command_box.origin.x + px(80.),
+            command_box.bottom() - px(16.),
+        );
+        let modifiers = Modifiers::default();
+        cx.simulate_click(row_point, modifiers);
+        cx.run_until_parked();
+        assert_eq!(std::mem::take(&mut *actions.borrow_mut()), [stop]);
+
+        cx.simulate_mouse_down(row_point, MouseButton::Left, modifiers);
+        // MouseDown moves focus to the stock Command frame, not the search input.
+        let focus = cx.update(|window, cx| window.focused(cx))?;
+        cx.update(|window, cx| {
+            command.update(cx, |command, cx| command.set_query("da lat", window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert!(
+                focus.is_focused(window),
+                "requery preserves the Kit palette focus after a pointer press"
+            );
+        });
+        let album_route = LauncherAction::Navigate(StudioRoute::PhotosAlbum(album_title.into()));
+        launcher.read_with(cx, |launcher, _| {
+            assert_eq!(launcher.entries[0].action, album_route);
+        });
+        cx.simulate_mouse_up(row_point, MouseButton::Left, modifiers);
+        cx.run_until_parked();
+        assert!(
+            actions.borrow().is_empty(),
+            "do not release an old press onto a different row"
+        );
+
+        // An ordinary fresh click at the exact same physical slot still works.
+        cx.simulate_click(row_point, modifiers);
+        cx.run_until_parked();
+        assert_eq!(std::mem::take(&mut *actions.borrow_mut()), [album_route]);
+        Some(())
     }
 }

@@ -235,7 +235,7 @@ impl StudioRoot {
         let job = self.dashboard.read(cx).launcher_job();
         let loader = self.runtime.clone();
         self.return_focus = window.focused(cx);
-        let launcher = cx.new(|cx| Launcher::new(loader, job, cx));
+        let launcher = cx.new(|cx| Launcher::new(loader, job, window, cx));
         let subscription = cx.subscribe_in(&launcher, window, |root, _, action, window, cx| {
             root.close_launcher(window, cx);
             match action {
@@ -322,6 +322,13 @@ impl StudioRoot {
         } else {
             self.apply_route(route, window, cx);
         }
+    }
+
+    fn keep_editing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.pending_route = None;
+        // The confirmation button loses its element when the workspace returns.
+        self.focus.focus(window, cx);
+        cx.notify();
     }
 
     fn discard_and_continue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -557,9 +564,8 @@ impl Render for StudioRoot {
         if self.pending_route.is_some() {
             return frame
                 .key_context("StudioDiscard")
-                .on_action(cx.listener(|root, _: &DismissDiscard, _, cx| {
-                    root.pending_route = None;
-                    cx.notify();
+                .on_action(cx.listener(|root, _: &DismissDiscard, window, cx| {
+                    root.keep_editing(window, cx);
                 }))
                 .child(discard_dialog(cx));
         }
@@ -636,10 +642,7 @@ fn discard_dialog(cx: &Context<'_, StudioRoot>) -> impl IntoElement {
                     false,
                     tone,
                     cx,
-                    |root, _, cx| {
-                        root.pending_route = None;
-                        cx.notify();
-                    },
+                    StudioRoot::keep_editing,
                 ))
                 .child(nav_button(
                     "discard",
@@ -931,6 +934,86 @@ mod interaction_tests {
                     }
                 );
             });
+        }
+    }
+
+    #[gpui::test]
+    fn one_escape_with_a_query_restores_the_same_focus_in_the_kit_studio(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let runtime = fixture_runtime(temp.path());
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root.read_with(cx, |root, _| {
+            StudioRoot::entity(root).expect("mount the Studio inside Kit")
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5 tab");
+        let prior = cx.update(|window, cx| window.focused(cx).expect("focus the workspace"));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Photo");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.launcher.is_some()));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            assert!(studio.launcher.is_none());
+            assert_eq!(studio.page, Workspace::Settings);
+            assert!(studio.pending_route.is_none());
+        });
+        cx.update(|window, _| assert!(prior.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn dismissing_the_unsaved_prompt_keeps_the_studio_shortcut_usable(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let runtime = fixture_runtime(temp.path());
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root.read_with(cx, |root, _| {
+            StudioRoot::entity(root).expect("mount the Studio inside Kit")
+        });
+        let shortcut = if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        };
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5");
+        for dismiss in ["enter", "escape"] {
+            cx.update(|window, cx| {
+                studio.update(cx, |studio, cx| {
+                    assert_eq!(studio.page, Workspace::Settings);
+                    // Mount the real pending prompt without changing or saving preferences.
+                    studio.pending_route = Some(StudioRoute::Workspace(Workspace::Issues));
+                    studio.focus.focus(window, cx);
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("tab");
+            cx.update(|window, cx| {
+                assert!(
+                    !studio.read(cx).focus.is_focused(window),
+                    "focus a prompt button"
+                );
+            });
+            cx.simulate_keystrokes(dismiss);
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let studio = studio.read(cx);
+                assert!(studio.pending_route.is_none());
+                assert_eq!(studio.page, Workspace::Settings);
+                assert!(studio.focus.is_focused(window));
+            });
+            cx.simulate_keystrokes(shortcut);
+            assert!(studio.read_with(cx, |studio, _| studio.launcher.is_some()));
+            cx.simulate_keystrokes("escape");
+            assert!(studio.read_with(cx, |studio, _| studio.launcher.is_none()));
         }
     }
 
