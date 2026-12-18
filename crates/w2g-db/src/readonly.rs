@@ -428,6 +428,15 @@ impl ReadOnlyDb {
         })
     }
 
+    /// Read selected rows and their known remote aliases in one local snapshot.
+    pub fn query_photo_cleanup_rows(
+        &self,
+        targets: &[(String, String)],
+    ) -> Result<Vec<crate::PhotoCleanupRow>, DbError> {
+        self.handle
+            .with_read(|conn| crate::photo_cleanup::query_rows(conn, targets))
+    }
+
     /// Find a conflicting binding across all saved album and shard slots.
     pub fn conflicting_album_binding(
         &self,

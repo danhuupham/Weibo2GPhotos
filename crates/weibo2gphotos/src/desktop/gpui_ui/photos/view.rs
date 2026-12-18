@@ -8,7 +8,7 @@ use gpui::{
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
 use w2g_db::queries::{PhotoDetail, PhotoItem, PhotoSortOrder};
-use w2g_sync::maint::photo_actions::PhotoActionKind;
+use w2g_sync::maint::photo_actions::{PhotoActionKind, PhotoActionOutcome};
 
 use super::PhotosPane;
 use super::state::{PhotoKey, photo_key};
@@ -82,7 +82,7 @@ impl PhotosPane {
         let key = event.keystroke.key.as_str();
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         if key == "escape" {
-            if self.confirm_trash.take().is_none() {
+            if self.cleanup_review.take().is_none() {
                 if self.loupe.target.is_some() {
                     self.close_loupe(cx);
                 } else if self.picker.take().is_none() {
@@ -91,7 +91,7 @@ impl PhotosPane {
             }
             cx.stop_propagation();
             cx.notify();
-        } else if self.confirm_trash.is_none() && self.loupe.target.is_some() {
+        } else if self.cleanup_review.is_none() && self.loupe.target.is_some() {
             let delta = match key {
                 "left" => -1,
                 "right" => 1,
@@ -103,7 +103,7 @@ impl PhotosPane {
                 self.open_photo(uid, pid, cx);
                 cx.stop_propagation();
             }
-        } else if self.confirm_trash.is_none() && ctrl {
+        } else if self.cleanup_review.is_none() && ctrl {
             match key {
                 "f" => self.focus_search(window, cx),
                 "left" => self.set_page(self.filters.page.saturating_sub(1), cx),
@@ -407,7 +407,7 @@ impl PhotosPane {
                 .enumerate()
                 .map(|(index, (kind, text))| {
                     let eligible = self.selection.targets(kind).len();
-                    let enabled = !self.busy && eligible > 0;
+                    let enabled = !self.loading && !self.busy && eligible > 0;
                     button(
                         ("photos-action", index),
                         format!("{text} ({eligible})"),
@@ -636,26 +636,87 @@ impl PhotosPane {
         cx.notify();
     }
 
-    fn trash_dialog(&self, cx: &mut Context<'_, Self>) -> AnyElement {
-        let Some(confirmation) = self.confirm_trash.as_ref() else {
+    fn cleanup_dialog(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        let Some(review) = self.cleanup_review.as_ref() else {
             return div().into_any_element();
         };
-        modal("photos-trash-overlay")
-            .child(card().id("photos-trash-confirm").role(Role::Dialog).aria_label("Move selected photos to Trash")
-                .child(div().text_xl().child(format!("Move {} selected photos to Google Photos Trash?", confirmation.targets.len())))
-                .child("This moves the selected library items to Trash, not just out of this album.")
-                .when(confirmation.off_page > 0, |el| {
-                    el.child(format!("{} selected photo(s) are not on this page.", confirmation.off_page))
-                })
-                .child(row()
-                    .child(button("photos-trash-cancel", "Cancel", true, true)
-                        .on_click(cx.listener(|this, _, _, cx| { this.confirm_trash = None; cx.notify(); })))
-                    .child(button("photos-trash-apply", "Move to Trash", true, false).text_color(rgb(ERROR))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(confirmation) = this.confirm_trash.take() {
-                                this.apply_action(PhotoActionKind::Trash, confirmation.targets, cx);
-                            }
-                        })))))
+        let name = review.kind.display_label();
+        let id = review.id;
+        let can_apply = review
+            .result
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .is_some_and(|preview| preview.actionable_count() > 0);
+        let content = match &review.result {
+            None => div().child("Reading selected photos locally…"),
+            Some(Err(message)) => div().child(message.clone()),
+            Some(Ok(preview)) => div()
+                .child(format!(
+                    "{} distinct Google Photos item(s) can be changed.",
+                    preview.actionable_count()
+                ))
+                .child(
+                    div()
+                        .id("cleanup-photo-list")
+                        .max_h(px(240.))
+                        .overflow_y_scroll()
+                        .children(preview.items().iter().map(|item| {
+                            let album = item.album.as_deref().unwrap_or("Unknown album");
+                            let uid = item.uid.as_deref().unwrap_or("?");
+                            let pid = item.pid.as_deref().unwrap_or("?");
+                            let label = if item.outcome == PhotoActionOutcome::DryRunEligible {
+                                "Ready"
+                            } else {
+                                item.reason.as_deref().unwrap_or("Blocked")
+                            };
+                            div()
+                                .py_1()
+                                .child(format!("{album} · {uid}:{pid} · {label}"))
+                        })),
+                ),
+        };
+        let action_label = if review.kind == PhotoActionKind::Trash {
+            "Move to Trash"
+        } else {
+            "Archive photos"
+        };
+        modal("photos-cleanup-overlay")
+            .child(
+                card()
+                    .id("photos-cleanup-confirm")
+                    .role(Role::Dialog)
+                    .aria_label(format!("Review {name}"))
+                    .child(div().text_xl().child(format!("Review {name} for this page")))
+                    .child("This changes the Google Photos library item, not just its album.")
+                    .child("The preview shows albums tracked by this app.")
+                    .when(review.hidden > 0, |el| {
+                        el.child(format!(
+                            "{} selected photo(s) hidden by filters or on another page are excluded.",
+                            review.hidden
+                        ))
+                    })
+                    .child(content)
+                    .child(
+                        row()
+                            .child(button("photos-cleanup-cancel", "Cancel", true, true).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.cleanup_review = None;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                button("photos-cleanup-apply", action_label, can_apply, false)
+                                    .when(review.kind == PhotoActionKind::Trash, |el| {
+                                        el.text_color(rgb(ERROR))
+                                    })
+                                    .when(can_apply, |el| {
+                                        el.on_click(cx.listener(move |this, _, _, cx| {
+                                            this.confirm_cleanup(id, cx);
+                                        }))
+                                    }),
+                            ),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -1022,6 +1083,6 @@ impl Render for PhotosPane {
             .child(self.gallery(tile, cx))
             .child(self.footer(cx))
             .child(self.loupe(window, cx))
-            .child(self.trash_dialog(cx))
+            .child(self.cleanup_dialog(cx))
     }
 }
