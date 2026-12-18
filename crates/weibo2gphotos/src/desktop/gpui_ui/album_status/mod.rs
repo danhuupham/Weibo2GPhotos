@@ -10,16 +10,23 @@ use super::StudioRoute;
 
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, tone};
 use gpui::{
-    App, Context, Div, FocusHandle, FontWeight, KeyBinding, Pixels, Render, Role, ScrollHandle,
-    ScrollStrategy, Stateful, Task, UniformListScrollHandle, Window, actions, div, point,
+    App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyBinding, Pixels, Render,
+    Role, ScrollStrategy, Subscription, Task, UniformListScrollHandle, Window, actions, div, point,
     prelude::*, px,
+};
+use gpui_component::{
+    ActiveTheme, Sizable, Size, VirtualListScrollHandle,
+    alert::Alert,
+    button::Button,
+    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    group_box::{GroupBox, GroupBoxVariants},
+    table::{DataTable, TableEvent, TableState},
 };
 
 use crate::desktop::runtime::DesktopRuntime;
 use data::{AlbumStatus, SavedDestination, Snapshot, StatusReader};
-use table::{ROW_H, with_tooltip};
+use table::{ROW_H, StatusTable, with_tooltip};
 
 actions!(
     studio_album_status,
@@ -46,8 +53,11 @@ enum Detail {
 pub(super) struct AlbumStatusPane {
     reader: Arc<dyn StatusReader>,
     focus: FocusHandle,
+    close_details_focus: FocusHandle,
     scroll: UniformListScrollHandle,
-    horizontal_scroll: ScrollHandle,
+    horizontal_scroll: VirtualListScrollHandle,
+    table: Entity<TableState<StatusTable>>,
+    _table_events: Subscription,
     value: Snapshot,
     loading: bool,
     error: Option<String>,
@@ -60,11 +70,11 @@ pub(super) struct AlbumStatusPane {
 impl AlbumStatusPane {
     pub(super) fn new(
         runtime: DesktopRuntime,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         Self::bind_keys(cx);
-        let mut root = Self::with_reader(Arc::new(runtime), cx);
+        let mut root = Self::with_reader(Arc::new(runtime), window, cx);
         root.refresh(cx);
         root
     }
@@ -82,15 +92,56 @@ impl AlbumStatusPane {
             KeyBinding::new("enter", OpenDetails, Some("StudioAlbumStatus")),
             KeyBinding::new("escape", CloseDetails, Some("StudioAlbumStatus")),
             KeyBinding::new("f5", Refresh, Some("StudioAlbumStatus")),
+            // Keep Escape about destination details and keep horizontal panning
+            // available with focus inside the read-only Kit grid.
+            KeyBinding::new(
+                "escape",
+                CloseDetails,
+                Some("StudioAlbumStatus > DataTable"),
+            ),
+            KeyBinding::new(
+                "left",
+                ScrollColumnsLeft,
+                Some("StudioAlbumStatus > DataTable"),
+            ),
+            KeyBinding::new(
+                "right",
+                ScrollColumnsRight,
+                Some("StudioAlbumStatus > DataTable"),
+            ),
         ]);
     }
 
-    fn with_reader(reader: Arc<dyn StatusReader>, cx: &mut Context<'_, Self>) -> Self {
+    fn with_reader(
+        reader: Arc<dyn StatusReader>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let pane = cx.weak_entity();
+        let table = cx.new(|cx| {
+            TableState::new(StatusTable::new(pane), window, cx)
+                .row_selectable(true)
+                .col_selectable(false)
+                .loop_selection(false)
+                .col_resizable(false)
+                .col_movable(false)
+                .sortable(false)
+        });
+        let scroll = table.read(cx).vertical_scroll_handle.clone();
+        let horizontal_scroll = table.read(cx).horizontal_scroll_handle.clone();
+        let table_events = cx.subscribe(&table, |view, _, event, cx| {
+            if let TableEvent::SelectRow(index) = *event {
+                view.select_index(index, cx);
+            }
+        });
         Self {
             reader,
             focus: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
-            horizontal_scroll: ScrollHandle::new(),
+            close_details_focus: cx.focus_handle(),
+            scroll,
+            horizontal_scroll,
+            table,
+            _table_events: table_events,
             value: Snapshot::default(),
             loading: false,
             error: None,
@@ -117,7 +168,7 @@ impl AlbumStatusPane {
             let _ = this.update(cx, |screen, cx| {
                 screen.loading = false;
                 match result {
-                    Ok(next) => screen.replace_status(next),
+                    Ok(next) => screen.replace_status(next, cx),
                     Err(error) => screen.error = Some(error),
                 }
                 cx.notify();
@@ -125,7 +176,7 @@ impl AlbumStatusPane {
         }));
     }
 
-    fn replace_status(&mut self, snapshot: Snapshot) {
+    fn replace_status(&mut self, snapshot: Snapshot, cx: &mut Context<'_, Self>) {
         let previous = self
             .value
             .rows
@@ -139,6 +190,17 @@ impl AlbumStatusPane {
         }
         self.selected = retained.unwrap_or_default();
         self.value = snapshot;
+        self.table.update(cx, |table, cx| {
+            table.delegate_mut().rows = Arc::clone(&self.value.rows);
+            table.refresh(cx);
+            if self.value.rows.is_empty() {
+                table.clear_selection(cx);
+            } else {
+                // This Kit API does not scroll. Explicit keyboard selection
+                // and the independently retained viewport stay separate.
+                table.set_selected_row(self.selected, cx);
+            }
+        });
     }
 
     fn preserve_viewport(&self, incoming: &[AlbumStatus], selected: Option<usize>) {
@@ -176,12 +238,21 @@ impl AlbumStatusPane {
 
     fn select(&mut self, ix: usize, cx: &mut Context<'_, Self>) {
         let ix = ix.min(self.value.rows.len().saturating_sub(1));
-        if self.selected != ix {
-            self.selected = ix;
-            self.close_details();
+        if self.select_index(ix, cx) {
+            self.table
+                .update(cx, |table, cx| table.set_selected_row(ix, cx));
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
-            cx.notify();
         }
+    }
+
+    fn select_index(&mut self, ix: usize, cx: &mut Context<'_, Self>) -> bool {
+        if ix >= self.value.rows.len() || self.selected == ix {
+            return false;
+        }
+        self.selected = ix;
+        self.close_details();
+        cx.notify();
+        true
     }
 
     fn scroll_columns(&self, delta: Pixels, cx: &mut Context<'_, Self>) {
@@ -196,6 +267,21 @@ impl AlbumStatusPane {
     fn close_details(&mut self) {
         self.pending_details = None;
         self.detail = Detail::Closed;
+    }
+
+    fn dismiss_details(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.detail != Detail::Closed {
+            self.close_details();
+            self.table.focus_handle(cx).focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn open_row(&mut self, ix: usize, cx: &mut Context<'_, Self>) {
+        if ix < self.value.rows.len() {
+            self.select_index(ix, cx);
+            self.open_details(cx);
+        }
     }
 
     fn open_details(&mut self, cx: &mut Context<'_, Self>) {
@@ -253,20 +339,15 @@ impl AlbumStatusPane {
                     .justify_between()
                     .gap_3()
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(eyebrow("LOCAL LIBRARY"))
-                            .child(
-                                div()
-                                    .id("album-status-title")
-                                    .role(Role::Heading)
-                                    .text_size(px(28.))
-                                    .line_height(px(34.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Album Status"),
-                            ),
+                        div().flex().flex_col().gap_1().child(
+                            div()
+                                .id("album-status-title")
+                                .role(Role::Heading)
+                                .text_size(px(28.))
+                                .line_height(px(34.))
+                                .font_weight(FontWeight::BOLD)
+                                .child("Album Status"),
+                        ),
                     )
                     .child(
                         div()
@@ -279,7 +360,7 @@ impl AlbumStatusPane {
                                     .id("status-profile-count")
                                     .role(Role::Status)
                                     .text_sm()
-                                    .text_color(tone(Tone::Muted))
+                                    .text_color(cx.theme().muted_foreground)
                                     .child(if self.loading {
                                         "Refreshing…".into()
                                     } else {
@@ -287,14 +368,20 @@ impl AlbumStatusPane {
                                     }),
                             )
                             .child(
-                                quiet_button("refresh-status", "Refresh")
-                                    .aria_keyshortcuts("F5")
+                                Button::new("refresh-status")
+                                    .outline()
+                                    .label("Refresh")
+                                    .accessibility_label("Refresh album status, F5")
                                     .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
                             )
                             .when(count > 0, |controls| {
                                 controls.child(
-                                    quiet_button("album-details", "Saved destination")
-                                        .aria_keyshortcuts("Enter")
+                                    Button::new("album-details")
+                                        .outline()
+                                        .label("Saved destination")
+                                        .accessibility_label(
+                                            "Saved destination for the selected album",
+                                        )
                                         .on_click(
                                             cx.listener(|view, _, _, cx| view.open_details(cx)),
                                         ),
@@ -305,12 +392,12 @@ impl AlbumStatusPane {
             .child(
                 div()
                     .text_sm()
-                    .text_color(tone(Tone::Muted))
+                    .text_color(cx.theme().muted_foreground)
                     .child("Review discovery, uploads, and saved destinations."),
             )
     }
 
-    fn empty_panel(&self, cx: &Context<'_, Self>) -> Div {
+    fn empty_panel(&self, cx: &Context<'_, Self>) -> GroupBox {
         let (title, body) = if self.loading {
             (
                 "Reading album status…",
@@ -327,27 +414,29 @@ impl AlbumStatusPane {
                 "Add a profile in Albums. Its sync and discovery status will appear here.",
             )
         };
-        card()
-            .items_start()
-            .gap_2()
+        GroupBox::new()
+            .outline()
+            .id("album-status-empty")
             .child(
-                div()
-                    .id("album-status-empty")
-                    .role(Role::Status)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child(title))
+                        .description(EmptyDescription::new().child(body)),
+                ),
             )
-            .child(div().text_sm().text_color(tone(Tone::Muted)).child(body))
             .when(!self.loading && self.error.is_none(), |panel| {
-                panel.child(quiet_button("status-open-library", "Open Albums").on_click(
-                    cx.listener(|_, _, _, cx| {
-                        cx.emit(StudioRoute::Workspace(super::Workspace::Albums));
-                    }),
-                ))
+                panel.child(
+                    Button::new("status-open-library")
+                        .outline()
+                        .label("Open Albums")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(StudioRoute::Workspace(super::Workspace::Albums));
+                        })),
+                )
             })
     }
 
-    fn details_panel(&self, cx: &Context<'_, Self>) -> Option<Stateful<Div>> {
+    fn details_panel(&self, cx: &Context<'_, Self>) -> Option<GroupBox> {
         let row = self.value.rows.get(self.selected)?;
         let message = match &self.detail {
             Detail::Closed => return None,
@@ -366,10 +455,10 @@ impl AlbumStatusPane {
         };
         let name = row.name.clone();
         Some(
-            card()
+            GroupBox::new()
+                .outline()
                 .id("saved-destination")
-                .role(Role::Group)
-                .aria_label("Saved destination")
+                .title("Saved destination")
                 .gap_2()
                 .min_w_0()
                 .flex_none()
@@ -389,18 +478,21 @@ impl AlbumStatusPane {
                                 .child(name.clone()),
                         )
                         .child(
-                            quiet_button("open-album", "Open album").on_click(cx.listener(
-                                move |_, _, _, cx| {
+                            Button::new("open-album")
+                                .outline()
+                                .label("Open album")
+                                .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(StudioRoute::SelectAlbum(name.clone()));
-                                },
-                            )),
+                                })),
                         )
                         .child(
-                            quiet_button("close-album-details", "Close")
-                                .aria_keyshortcuts("Escape")
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.close_details();
-                                    cx.notify();
+                            Button::new("close-album-details")
+                                .outline()
+                                .label("Close")
+                                .accessibility_label("Close saved destination details, Escape")
+                                .track_focus(&self.close_details_focus)
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.dismiss_details(window, cx);
                                 })),
                         ),
                 )
@@ -409,7 +501,7 @@ impl AlbumStatusPane {
                         .min_w_0()
                         .truncate()
                         .text_sm()
-                        .text_color(tone(Tone::Muted))
+                        .text_color(cx.theme().muted_foreground)
                         .child(message),
                 )
                 .when(!row.cursor.is_empty(), |panel| {
@@ -420,7 +512,7 @@ impl AlbumStatusPane {
                             .min_w_0()
                             .truncate()
                             .text_sm()
-                            .text_color(tone(Tone::Muted))
+                            .text_color(cx.theme().muted_foreground)
                             .child(cursor),
                     )
                 }),
@@ -428,34 +520,10 @@ impl AlbumStatusPane {
     }
 }
 
-fn quiet_button(id: &'static str, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .focusable()
-        .tab_stop(true)
-        .focus_visible(|style| style.border_color(tone(Tone::Accent)))
-        .cursor_pointer()
-        .flex_none()
-        .flex()
-        .items_center()
-        .px_3()
-        .py_1()
-        .min_h(px(34.))
-        .rounded_md()
-        .border_1()
-        .border_color(tone(Tone::Border))
-        .bg(tone(Tone::Inset))
-        .hover(|style| style.bg(tone(Tone::Hover)))
-        .text_sm()
-        .child(label)
-}
-
 impl gpui::EventEmitter<StudioRoute> for AlbumStatusPane {}
 
 impl Render for AlbumStatusPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let _palette = paint_scope(cx);
         let has_rows = !self.value.rows.is_empty();
         div()
             .id("album-status")
@@ -468,8 +536,8 @@ impl Render for AlbumStatusPane {
             .gap_4()
             .flex()
             .flex_col()
-            .bg(tone(Tone::Canvas))
-            .text_color(tone(Tone::Text))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .on_action(cx.listener(|view, _: &Previous, _, cx| {
                 view.select(view.selected.saturating_sub(1), cx);
             }))
@@ -483,41 +551,53 @@ impl Render for AlbumStatusPane {
                 view.scroll_columns(px(-120.), cx);
             }))
             .on_action(cx.listener(|view, _: &OpenDetails, window, cx| {
-                if view.focus.is_focused(window) {
+                if view.focus.is_focused(window) || view.table.focus_handle(cx).is_focused(window) {
                     view.open_details(cx);
                 } else {
                     // Let a focused button receive Enter rather than consuming its keydown.
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|view, _: &CloseDetails, _, cx| {
-                view.close_details();
-                cx.notify();
+            .on_action(cx.listener(|view, _: &CloseDetails, window, cx| {
+                view.dismiss_details(window, cx);
             }))
             .on_action(cx.listener(|view, _: &Refresh, _, cx| view.refresh(cx)))
             .child(self.toolbar(cx))
             .children(self.error.as_ref().map(|err| {
-                div()
-                    .text_sm()
-                    .text_color(tone(Tone::Danger))
-                    .child(format!("Could not refresh album status: {err}"))
+                Alert::error(
+                    "album-status-error",
+                    format!("Could not refresh album status: {err}"),
+                )
             }))
             .children(self.value.config_warning.as_ref().map(|warning| {
-                div()
-                    .text_sm()
-                    .text_color(tone(Tone::Warning))
-                    .child(format!("Configuration: {warning}"))
+                Alert::warning("album-status-warning", format!("Configuration: {warning}"))
             }))
             .when_else(
                 has_rows,
-                |page| page.child(self.render_table(cx)),
+                |page| {
+                    page.child(
+                        div()
+                            .id("album-status-roster")
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(
+                                DataTable::new(&self.table)
+                                    .with_size(Size::Size(px(ROW_H)))
+                                    .stripe(true)
+                                    .accessibility_label(
+                                        "Album Status: discovery, uploads, and saved destinations",
+                                    ),
+                            ),
+                    )
+                },
                 |page| page.child(self.empty_panel(cx)),
             )
             .when(has_rows, |page| {
                 page.child(
                     div()
                         .text_sm()
-                        .text_color(tone(Tone::Muted))
+                        .text_color(cx.theme().muted_foreground)
                         .child("↑/↓ Select · Enter Details · F5 Refresh · ←/→ Scroll columns"),
                 )
             })

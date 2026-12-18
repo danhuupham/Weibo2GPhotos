@@ -15,6 +15,12 @@ struct Fixture {
     prepend_album: AtomicBool,
 }
 
+fn fixture_name(ix: usize) -> String {
+    format!("Ảnh chân dung Đà Lạt và những buổi chiều nhiều mây số {ix:03}")
+}
+
+const FIXTURE_HAN: &str = "大叻山間午後人像攝影紀錄";
+
 fn fixture_album(ix: usize) -> AlbumStatus {
     let discovery = match ix % 5 {
         0 => Discovery::NotStarted,
@@ -24,8 +30,8 @@ fn fixture_album(ix: usize) -> AlbumStatus {
         _ => Discovery::Complete,
     };
     AlbumStatus {
-        name: format!("Ảnh Đà Lạt {ix}"),
-        han: ix.is_multiple_of(2).then(|| "大叻".to_owned()),
+        name: fixture_name(ix),
+        han: Some(FIXTURE_HAN.to_owned()),
         accounts: vec![format!("100000000{ix}")],
         uploaded: (ix as i64) * 137,
         pending: (ix as i64) % 29,
@@ -50,14 +56,13 @@ impl StatusReader for Fixture {
             rows.insert(0, fixture_album(560));
         }
         Ok(Snapshot {
-            rows,
+            rows: rows.into(),
             config_warning: None,
         })
     }
 
     fn destination(&self, album: &str) -> Result<SavedDestination, String> {
-        if album == "Ảnh Đà Lạt 2" && self.detail_attempts.fetch_add(1, Ordering::Relaxed) == 0
-        {
+        if album == fixture_name(2) && self.detail_attempts.fetch_add(1, Ordering::Relaxed) == 0 {
             Err("temporary local fixture error".to_owned())
         } else {
             Ok(SavedDestination::Saved { shard_count: 1 })
@@ -77,9 +82,10 @@ async fn open_fixture(
         ..Default::default()
     };
     cx.update(|cx| {
+        gpui_component::init(cx);
         AlbumStatusPane::bind_keys(cx);
         cx.open_window(options, move |window, cx| {
-            let view = cx.new(|cx| AlbumStatusPane::with_reader(reader, cx));
+            let view = cx.new(|cx| AlbumStatusPane::with_reader(reader, window, cx));
             view.update(cx, |screen, cx| {
                 screen.focus.focus(window, cx);
                 screen.refresh(cx);
@@ -115,33 +121,52 @@ async fn keys_select_inspect_retry_and_close_in_virtualized_status(cx: &mut Test
 }
 
 #[gpui::test]
-async fn enter_activates_the_focused_close_button_instead_of_reopening_details(
+async fn enter_and_escape_on_the_focused_close_button_restore_grid_navigation(
     cx: &mut TestAppContext,
 ) {
     let window = open_fixture(cx, Arc::new(Fixture::default())).await;
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();
     let view = window.root(&mut cx).unwrap();
-    cx.simulate_keystrokes("enter");
-    assert!(view.read_with(&cx, |pane, _| matches!(&pane.detail, Detail::Ready(_))));
 
-    // Close is the last button in the pane. Enter on a button uses both key edges.
-    window
-        .update(&mut cx, |pane, window, cx| {
-            window.focus_prev(cx);
-            assert!(!pane.focus.is_focused(window));
-        })
-        .unwrap();
-    cx.run_until_parked();
-    let enter = gpui::Keystroke::parse("enter").unwrap();
-    cx.simulate_event(gpui::KeyDownEvent {
-        keystroke: enter.clone(),
-        is_held: false,
-        prefer_character_input: false,
-    });
-    cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
-    cx.run_until_parked();
-    assert!(view.read_with(&cx, |pane, _| pane.detail == Detail::Closed));
+    for (index, dismissal) in ["enter", "escape"].into_iter().enumerate() {
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(view.read_with(&cx, |pane, _| matches!(&pane.detail, Detail::Ready(_))));
+
+        // Focus the exact Close button. Enter activation uses both key edges.
+        window
+            .update(&mut cx, |pane, window, cx| {
+                pane.close_details_focus.focus(window, cx);
+                assert!(pane.close_details_focus.is_focused(window));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let key = gpui::Keystroke::parse(dismissal).unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: key.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: key });
+        cx.run_until_parked();
+        window
+            .update(&mut cx, |pane, window, cx| {
+                assert!(pane.table.focus_handle(cx).is_focused(window));
+                assert_eq!(pane.detail, Detail::Closed);
+                assert_eq!(pane.value.rows[pane.selected].name, fixture_name(index));
+                assert_eq!(pane.table.read(cx).selected_row(), Some(index));
+            })
+            .unwrap();
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        view.read_with(&cx, |pane, app| {
+            assert_eq!(pane.value.rows[pane.selected].name, fixture_name(index + 1));
+            assert_eq!(pane.table.read(app).selected_row(), Some(index + 1));
+            assert_eq!(pane.detail, Detail::Closed);
+        });
+    }
 }
 
 #[gpui::test]
@@ -167,7 +192,7 @@ async fn refreshed_status_retains_the_scrolled_album_until_keyboard_navigation(
     );
 
     // The runtime refresh path, not a synthetic direct call to the snapshot setter.
-    view.update(&mut cx, AlbumStatusPane::refresh);
+    cx.simulate_keystrokes("f5");
     cx.run_until_parked();
     assert_eq!(fixture.reads.load(Ordering::Relaxed), 2);
     view.read_with(&cx, |pane, _| {
@@ -176,19 +201,19 @@ async fn refreshed_status_retains_the_scrolled_album_until_keyboard_navigation(
     });
 
     fixture.prepend_album.store(true, Ordering::Relaxed);
-    view.update(&mut cx, AlbumStatusPane::refresh);
+    cx.simulate_keystrokes("f5");
     cx.run_until_parked();
     let anchored_y = before.y - px(ROW_H);
     assert_eq!(fixture.reads.load(Ordering::Relaxed), 3);
     view.read_with(&cx, |pane, _| {
         assert_eq!(pane.value.rows.len(), 561);
-        assert_eq!(pane.value.rows[pane.selected].name, "Ảnh Đà Lạt 0");
+        assert_eq!(pane.value.rows[pane.selected].name, fixture_name(0));
         assert_eq!(pane.scroll.0.borrow().base_handle.offset().y, anchored_y);
     });
 
     cx.simulate_keystrokes("down");
     view.read_with(&cx, |pane, _| {
-        assert_eq!(pane.value.rows[pane.selected].name, "Ảnh Đà Lạt 1");
+        assert_eq!(pane.value.rows[pane.selected].name, fixture_name(1));
         assert!(pane.scroll.0.borrow().base_handle.offset().y > anchored_y);
     });
 }
@@ -241,6 +266,107 @@ async fn status_columns_share_a_horizontal_viewport_only_when_too_narrow(cx: &mu
     cx.run_until_parked();
     view.read_with(&cx, |pane, _| {
         assert_eq!(pane.horizontal_scroll.offset().x, px(0.));
+        assert_eq!(pane.horizontal_scroll.max_offset().x, px(0.));
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn kit_status_uses_one_virtual_grid_with_full_labels_in_the_compact_studio(
+    cx: &mut TestAppContext,
+) {
+    use crate::desktop::gpui_ui::{StudioRoot, Workspace};
+    use gpui::Modifiers;
+    use gpui_component::table::TableDelegate as _;
+
+    let temp = tempfile::tempdir().expect("isolated album status fixture");
+    let runtime = DesktopRuntime::with_credential_store(
+        temp.path().to_path_buf(),
+        temp.path().join("config.toml"),
+        temp.path().join("state.sqlite3"),
+        Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+    cx.simulate_resize(size(px(960.), px(560.)));
+    let studio = root
+        .read_with(cx, |root, _| StudioRoot::entity(root))
+        .expect("Kit hosts Studio");
+    let pane = cx.update(|window, app| {
+        studio.update(app, |studio, cx| {
+            AlbumStatusPane::bind_keys(cx);
+            let pane =
+                cx.new(|cx| AlbumStatusPane::with_reader(Arc::new(Fixture::default()), window, cx));
+            studio.status = Some(pane.clone());
+            studio.navigate(StudioRoute::Workspace(Workspace::AlbumStatus), window, cx);
+            pane
+        })
+    });
+    cx.run_until_parked();
+
+    pane.read_with(cx, |pane, app| {
+        let table = pane.table.read(app);
+        assert_eq!(pane.value.rows.len(), 560);
+        assert_eq!(table.selected_row(), Some(0));
+        assert_eq!(table.delegate().columns_count(app), 9);
+        assert_eq!(
+            table.delegate().cell_label(0, 0, app).as_deref(),
+            Some(format!("{} · {FIXTURE_HAN}", fixture_name(0)).as_str()),
+        );
+        let range = table.visible_range().rows();
+        assert_eq!(range.start, 0);
+        assert!(
+            (3..32).contains(&range.len()),
+            "compact visible range: {range:?}"
+        );
+        assert_eq!(pane.horizontal_scroll.max_offset().x, px(0.));
+    });
+    assert!(cx.debug_bounds("status-row-559").is_none());
+    let row = cx
+        .debug_bounds("status-row-2")
+        .expect("row two is actually drawn");
+    cx.simulate_click(row.center(), Modifiers::default());
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, app| {
+        assert_eq!(pane.value.rows[pane.selected].name, fixture_name(2));
+        assert!(matches!(pane.detail, Detail::Error(_)));
+        assert_eq!(pane.table.read(app).selected_row(), Some(2));
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| {
+        pane.detail == Detail::Ready(SavedDestination::Saved { shard_count: 1 })
+    }));
+
+    // Use the stock horizontal viewport, which covers the header and
+    // begins at the first leaf column (Album).
+    let header = pane.read_with(cx, |pane, _| pane.horizontal_scroll.bounds());
+    assert!(header.size.height > px(8.));
+    cx.simulate_click(
+        point(header.origin.x + px(24.), header.center().y),
+        Modifiers::default(),
+    );
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, app| {
+        assert_eq!(pane.table.read(app).selected_row(), Some(2));
+        assert_eq!(
+            pane.detail,
+            Detail::Ready(SavedDestination::Saved { shard_count: 1 })
+        );
+    });
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, app| {
+        assert_eq!(pane.detail, Detail::Closed);
+        assert_eq!(pane.table.read(app).selected_row(), Some(2));
+    });
+    cx.simulate_resize(size(px(1024.), px(768.)));
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, app| {
+        assert_eq!(pane.value.rows[pane.selected].name, fixture_name(2));
+        assert_eq!(pane.table.read(app).selected_row(), Some(2));
         assert_eq!(pane.horizontal_scroll.max_offset().x, px(0.));
     });
 }
