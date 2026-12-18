@@ -13,7 +13,8 @@ and database own library state, permission checks and job status.
 
 The resizable [Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs)
 starts at 1600 × 900 with a minimum size of 960 × 560. Select a workspace
-from the navigation panel, or use the shortcuts below. The theme control cycles
+from the left rail, or use the shortcuts below. The current workspace, Quick
+Launcher, appearance and sync controls are in the top bar. The theme control cycles
 through Dark, Light and System. System follows the window appearance reported
 by the operating system. You can also search for **Cycle Appearance Theme**
 in Quick Launcher.
@@ -51,7 +52,8 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 
 #### Dashboard
 
-Review sync activity and library totals. **Sync Now** starts a full
+Dashboard cards open the corresponding Photos filter, Issues, or Albums.
+Use **Upload activity** to change the chart range. **Sync Now** starts a full
 configured run rather than implicitly adopting another workspace's filter.
 
 #### Issues
@@ -63,14 +65,15 @@ actions before dispatch. Read the result before widening the selection.
 
 Filter local photos and inspect a photo’s source or preview. In the photo
 viewer, **Set as cover** saves a local pick and requests an update to its
-exact Google Photos collection. In **Albums** → **Covers**, picking only
+exact Google Photos collection. In **Albums** → **Library** → **Cover**, picking only
 saves locally until you apply it.
 
 #### Albums
 
-Edit local source accounts, inspect local status and stored destinations,
-and review or select covers. **Sync Album** uses the saved selected album,
-not the current draft name. Binding a Google Photos destination is an
+Open **Albums** → **Library** to search profiles by title, Han name or Weibo UID.
+Select an album to edit its profile or choose a local cover. The cover footer
+shows the scope and separates preview from apply. **Sync Album** uses the saved
+selected album, not the current draft name. Binding a Google Photos destination is an
 [explicit CLI step](../../README.md#bind-a-google-photos-destination).
 
 #### Settings

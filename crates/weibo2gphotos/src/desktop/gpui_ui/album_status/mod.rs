@@ -1,39 +1,38 @@
 //! Album Status roster and saved destination details.
 
 mod data;
+mod table;
+
+#[cfg(all(test, feature = "gpui-ui-test"))]
+mod tests;
 
 use super::StudioRoute;
 
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{paint_scope, rgb};
+use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, tone};
 use gpui::{
-    App, Context, FocusHandle, KeyBinding, Render, Role, ScrollStrategy, SharedString, Task,
-    UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
+    App, Context, Div, FocusHandle, FontWeight, KeyBinding, Pixels, Render, Role, ScrollHandle,
+    ScrollStrategy, Stateful, Task, UniformListScrollHandle, Window, actions, div, point,
+    prelude::*, px,
 };
 
 use crate::desktop::runtime::DesktopRuntime;
 use data::{AlbumStatus, SavedDestination, Snapshot, StatusReader};
+use table::{ROW_H, with_tooltip};
 
 actions!(
     studio_album_status,
-    [Previous, Next, OpenDetails, CloseDetails, Refresh]
+    [
+        Previous,
+        Next,
+        ScrollColumnsLeft,
+        ScrollColumnsRight,
+        OpenDetails,
+        CloseDetails,
+        Refresh
+    ]
 );
-
-const COLUMNS: [(&str, f32); 11] = [
-    ("Album", 112.),
-    ("Han", 55.),
-    ("Accounts", 88.),
-    ("Uploaded", 70.),
-    ("Pending", 64.),
-    ("Posts", 52.),
-    ("Discovery", 110.),
-    ("Cursor", 78.),
-    ("Last full sync", 116.),
-    ("Covers", 68.),
-    ("Overrides", 70.),
-];
-const ROW_H: f32 = 36.;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 enum Detail {
@@ -48,6 +47,7 @@ pub(super) struct AlbumStatusPane {
     reader: Arc<dyn StatusReader>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    horizontal_scroll: ScrollHandle,
     value: Snapshot,
     loading: bool,
     error: Option<String>,
@@ -77,6 +77,8 @@ impl AlbumStatusPane {
         cx.bind_keys([
             KeyBinding::new("up", Previous, Some("StudioAlbumStatus")),
             KeyBinding::new("down", Next, Some("StudioAlbumStatus")),
+            KeyBinding::new("left", ScrollColumnsLeft, Some("StudioAlbumStatus")),
+            KeyBinding::new("right", ScrollColumnsRight, Some("StudioAlbumStatus")),
             KeyBinding::new("enter", OpenDetails, Some("StudioAlbumStatus")),
             KeyBinding::new("escape", CloseDetails, Some("StudioAlbumStatus")),
             KeyBinding::new("f5", Refresh, Some("StudioAlbumStatus")),
@@ -88,6 +90,7 @@ impl AlbumStatusPane {
             reader,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            horizontal_scroll: ScrollHandle::new(),
             value: Snapshot::default(),
             loading: false,
             error: None,
@@ -130,15 +133,45 @@ impl AlbumStatusPane {
             .map(|row| row.name.as_str());
         let retained =
             previous.and_then(|name| snapshot.rows.iter().position(|row| row.name == name));
+        self.preserve_viewport(&snapshot.rows, retained);
         if retained.is_none() {
             self.close_details();
         }
         self.selected = retained.unwrap_or_default();
         self.value = snapshot;
-        if !self.value.rows.is_empty() {
-            self.scroll
-                .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+    }
+
+    fn preserve_viewport(&self, incoming: &[AlbumStatus], selected: Option<usize>) {
+        let mut scroll = self.scroll.0.borrow_mut();
+        // Only an explicit selection can have queued a reveal. If that row moved before
+        // GPUI painted, retarget that request rather than replacing it with a refresh jump.
+        if let Some(mut reveal) = scroll.deferred_scroll_to_item.take()
+            && let Some(selected) = selected
+        {
+            reveal.item_index = selected;
+            scroll.deferred_scroll_to_item = Some(reveal);
+            return;
         }
+        let offset = scroll.base_handle.offset();
+        if incoming.is_empty() {
+            scroll.base_handle.set_offset(point(offset.x, px(0.)));
+            return;
+        }
+
+        // UniformList stores a pixel offset. Its rows have a fixed height, so keep the
+        // same first visible album and fractional row offset when that album survives.
+        let height = px(ROW_H);
+        let first = ((-offset.y).max(px(0.)) / height).floor() as usize;
+        if let Some(row) = self.value.rows.get(first)
+            && let Some(new_first) = incoming.iter().position(|item| item.name == row.name)
+            && first != new_first
+        {
+            scroll.base_handle.set_offset(point(
+                offset.x,
+                offset.y + height * first - height * new_first,
+            ));
+        }
+        // If the anchor was removed, leave the offset alone. GPUI clamps to the new range.
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<'_, Self>) {
@@ -147,6 +180,15 @@ impl AlbumStatusPane {
             self.selected = ix;
             self.close_details();
             self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn scroll_columns(&self, delta: Pixels, cx: &mut Context<'_, Self>) {
+        let offset = self.horizontal_scroll.offset();
+        let x = (offset.x + delta).clamp(-self.horizontal_scroll.max_offset().x, px(0.));
+        if x != offset.x {
+            self.horizontal_scroll.set_offset(point(x, offset.y));
             cx.notify();
         }
     }
@@ -192,346 +234,293 @@ impl AlbumStatusPane {
 }
 
 impl AlbumStatusPane {
-    fn render_table(&self, width: gpui::Pixels, cx: &Context<'_, Self>) -> impl IntoElement {
+    fn toolbar(&self, cx: &Context<'_, Self>) -> Div {
+        let count = self.value.rows.len();
+        let profile_count = if count == 1 {
+            "1 album profile".into()
+        } else {
+            format!("{count} album profiles")
+        };
         div()
-            .id("status-scroll-x")
-            .role(Role::Table)
-            .aria_label("Album status table")
-            .overflow_x_scroll()
-            .flex_1()
-            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_1()
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .h_full()
-                    .min_w(width)
+                    .flex_wrap()
+                    .items_end()
+                    .justify_between()
+                    .gap_3()
                     .child(
                         div()
-                            .id("column-header")
-                            .role(Role::Row)
                             .flex()
-                            .h(px(ROW_H))
-                            .bg(rgb(0x26_3746))
-                            .children(COLUMNS.into_iter().map(|(title, width)| {
-                                cell(title, title, width, Role::ColumnHeader)
-                            })),
+                            .flex_col()
+                            .gap_1()
+                            .child(eyebrow("LOCAL LIBRARY"))
+                            .child(
+                                div()
+                                    .id("album-status-title")
+                                    .role(Role::Heading)
+                                    .text_size(px(28.))
+                                    .line_height(px(34.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("Album Status"),
+                            ),
                     )
                     .child(
-                        uniform_list(
-                            "status-rows",
-                            self.value.rows.len(),
-                            cx.processor(|view, range: std::ops::Range<usize>, _, cx| {
-                                let _palette = paint_scope(cx);
-                                range.map(|ix| view.render_row(ix, cx)).collect()
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("status-profile-count")
+                                    .role(Role::Status)
+                                    .text_sm()
+                                    .text_color(tone(Tone::Muted))
+                                    .child(if self.loading {
+                                        "Refreshing…".into()
+                                    } else {
+                                        profile_count
+                                    }),
+                            )
+                            .child(
+                                quiet_button("refresh-status", "Refresh")
+                                    .aria_keyshortcuts("F5")
+                                    .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                            )
+                            .when(count > 0, |controls| {
+                                controls.child(
+                                    quiet_button("album-details", "Saved destination")
+                                        .aria_keyshortcuts("Enter")
+                                        .on_click(
+                                            cx.listener(|view, _, _, cx| view.open_details(cx)),
+                                        ),
+                                )
                             }),
-                        )
-                        .track_scroll(&self.scroll)
-                        .flex_1()
-                        .min_h_0(),
                     ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(tone(Tone::Muted))
+                    .child("Review discovery, uploads, and saved destinations."),
             )
     }
 
-    fn render_row(&self, ix: usize, cx: &Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
-        let row = &self.value.rows[ix];
-        let selected = self.selected == ix;
-        let background = if selected {
-            0x34_577f
-        } else if ix.is_multiple_of(2) {
-            0x1f_2a36
-        } else {
-            0x16_1f29
-        };
-        div()
-            .id(SharedString::from(row.name.clone()))
-            .role(Role::Row)
-            .aria_selected(selected)
-            .aria_label(row.name.clone())
-            .flex()
-            .h(px(ROW_H))
-            .bg(rgb(background))
-            .cursor_pointer()
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.select(ix, cx);
-                view.open_details(cx);
-            }))
-            .children(
-                row_values(row)
-                    .into_iter()
-                    .zip(COLUMNS)
-                    .map(|(value, (title, width))| cell(value, title, width, Role::Cell)),
+    fn empty_panel(&self, cx: &Context<'_, Self>) -> Div {
+        let (title, body) = if self.loading {
+            (
+                "Reading album status…",
+                "Loading your local album profiles.",
             )
-            .when(selected, StatefulInteractiveElement::aria_active_descendant)
+        } else if self.error.is_some() {
+            (
+                "Album status unavailable",
+                "Try Refresh to read the local library again.",
+            )
+        } else {
+            (
+                "No album profiles yet",
+                "Add a profile in Albums. Its sync and discovery status will appear here.",
+            )
+        };
+        card()
+            .items_start()
+            .gap_2()
+            .child(
+                div()
+                    .id("album-status-empty")
+                    .role(Role::Status)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(div().text_sm().text_color(tone(Tone::Muted)).child(body))
+            .when(!self.loading && self.error.is_none(), |panel| {
+                panel.child(quiet_button("status-open-library", "Open Albums").on_click(
+                    cx.listener(|_, _, _, cx| {
+                        cx.emit(StudioRoute::Workspace(super::Workspace::Albums));
+                    }),
+                ))
+            })
     }
+
+    fn details_panel(&self, cx: &Context<'_, Self>) -> Option<Stateful<Div>> {
+        let row = self.value.rows.get(self.selected)?;
+        let message = match &self.detail {
+            Detail::Closed => return None,
+            Detail::Loading => "Reading the saved destination…".to_owned(),
+            Detail::Ready(SavedDestination::Unbound) => {
+                "No Google Photos destination is selected. Choose a destination before uploading."
+                    .to_owned()
+            }
+            Detail::Ready(SavedDestination::Saved { shard_count: 0 }) => {
+                "Destination saved locally. Access is checked before a live sync.".to_owned()
+            }
+            Detail::Ready(SavedDestination::Saved { shard_count }) => format!(
+                "Destination saved locally. Year partitions: {shard_count}. Access is checked before a live sync."
+            ),
+            Detail::Error(err) => format!("Could not read the destination: {err}"),
+        };
+        let name = row.name.clone();
+        Some(
+            card()
+                .id("saved-destination")
+                .role(Role::Group)
+                .aria_label("Saved destination")
+                .gap_2()
+                .min_w_0()
+                .flex_none()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(
+                            with_tooltip(div().id("status-destination-album"), name.clone())
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(name.clone()),
+                        )
+                        .child(
+                            quiet_button("open-album", "Open album").on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.emit(StudioRoute::SelectAlbum(name.clone()));
+                                },
+                            )),
+                        )
+                        .child(
+                            quiet_button("close-album-details", "Close")
+                                .aria_keyshortcuts("Escape")
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.close_details();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    with_tooltip(div().id("status-destination-message"), message.clone())
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .text_color(tone(Tone::Muted))
+                        .child(message),
+                )
+                .when(!row.cursor.is_empty(), |panel| {
+                    let cursor = format!("Discovery cursor: {}", row.cursor);
+                    panel.child(
+                        with_tooltip(div().id("status-cursor"), cursor.clone())
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(tone(Tone::Muted))
+                            .child(cursor),
+                    )
+                }),
+        )
+    }
+}
+
+fn quiet_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .focusable()
+        .tab_stop(true)
+        .focus_visible(|style| style.border_color(tone(Tone::Accent)))
+        .cursor_pointer()
+        .flex_none()
+        .flex()
+        .items_center()
+        .px_3()
+        .py_1()
+        .min_h(px(34.))
+        .rounded_md()
+        .border_1()
+        .border_color(tone(Tone::Border))
+        .bg(tone(Tone::Inset))
+        .hover(|style| style.bg(tone(Tone::Hover)))
+        .text_sm()
+        .child(label)
 }
 
 impl gpui::EventEmitter<StudioRoute> for AlbumStatusPane {}
 
 impl Render for AlbumStatusPane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        let table_width = px(COLUMNS.iter().map(|(_, width)| width).sum::<f32>());
-        let scroll_hint = window.viewport_size().width < table_width + px(24.);
-        let message = if self.loading {
-            Some("Reading the local library…")
-        } else if self.error.is_some() {
-            Some("Could not read the local library. Try Refresh.")
-        } else if self.value.rows.is_empty() {
-            Some("No album profiles yet. Create a profile before choosing its Google Photos album.")
-        } else {
-            None
-        };
-
-        let details = self.value.rows.get(self.selected).and_then(|row| {
-            let message = match &self.detail {
-                Detail::Closed => return None,
-                Detail::Loading => "Reading the saved destination…".to_owned(),
-                Detail::Ready(SavedDestination::Unbound) => "No Google Photos destination selected. Choose a destination before uploading.".to_owned(),
-                Detail::Ready(SavedDestination::Saved { shard_count }) => format!("Destination saved locally ({shard_count} year partitions). Google Photos access is checked before a live sync."),
-                Detail::Error(err) => format!("Could not read the destination: {err}"),
-            };
-            let name = row.name.clone();
-            Some(div().id("saved-destination").role(Role::Group).aria_label("Saved destination")
-                .px_3().py_2().bg(rgb(0x26_3746)).child(name.clone()).child(message)
-                .child(div().id("open-album").role(Role::Button).focusable().tab_stop(true)
-                    .cursor_pointer().child("Open album")
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(StudioRoute::SelectAlbum(name.clone()))))))
-        });
-
+        let has_rows = !self.value.rows.is_empty();
         div()
             .id("album-status")
             .key_context("StudioAlbumStatus")
             .track_focus(&self.focus)
             .size_full()
-            .p_3()
-            .gap_3()
+            .min_w_0()
+            .min_h_0()
+            .p_5()
+            .gap_4()
             .flex()
             .flex_col()
-            .bg(rgb(0x16_1f29))
-            .text_color(rgb(0xe9_eef5))
+            .bg(tone(Tone::Canvas))
+            .text_color(tone(Tone::Text))
             .on_action(cx.listener(|view, _: &Previous, _, cx| {
                 view.select(view.selected.saturating_sub(1), cx);
             }))
             .on_action(cx.listener(|view, _: &Next, _, cx| {
                 view.select(view.selected.saturating_add(1), cx);
             }))
-            .on_action(cx.listener(|view, _: &OpenDetails, _, cx| view.open_details(cx)))
+            .on_action(cx.listener(|view, _: &ScrollColumnsLeft, _, cx| {
+                view.scroll_columns(px(120.), cx);
+            }))
+            .on_action(cx.listener(|view, _: &ScrollColumnsRight, _, cx| {
+                view.scroll_columns(px(-120.), cx);
+            }))
+            .on_action(cx.listener(|view, _: &OpenDetails, window, cx| {
+                if view.focus.is_focused(window) {
+                    view.open_details(cx);
+                } else {
+                    // Let a focused button receive Enter rather than consuming its keydown.
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|view, _: &CloseDetails, _, cx| {
                 view.close_details();
                 cx.notify();
             }))
             .on_action(cx.listener(|view, _: &Refresh, _, cx| view.refresh(cx)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(div().text_xl().child("Album Status"))
-                    .child(
-                        div()
-                            .id("refresh-status")
-                            .role(Role::Button)
-                            .focusable()
-                            .tab_stop(true)
-                            .aria_keyshortcuts("F5")
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(0x2a_4056))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
-                            .child("Refresh"),
-                    )
-                    .child(
-                        div()
-                            .id("album-details")
-                            .role(Role::Button)
-                            .focusable()
-                            .tab_stop(true)
-                            .aria_keyshortcuts("Enter")
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(0x2a_4056))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|view, _, _, cx| view.open_details(cx)))
-                            .child("Destination details"),
-                    ),
-            )
-            .child(
+            .child(self.toolbar(cx))
+            .children(self.error.as_ref().map(|err| {
                 div()
                     .text_sm()
-                    .child("↑/↓ Select album · Enter Destination details · F5 Refresh"),
+                    .text_color(tone(Tone::Danger))
+                    .child(format!("Could not refresh album status: {err}"))
+            }))
+            .children(self.value.config_warning.as_ref().map(|warning| {
+                div()
+                    .text_sm()
+                    .text_color(tone(Tone::Warning))
+                    .child(format!("Configuration: {warning}"))
+            }))
+            .when_else(
+                has_rows,
+                |page| page.child(self.render_table(cx)),
+                |page| page.child(self.empty_panel(cx)),
             )
-            .children(message.map(|message| div().child(message)))
-            .children(self.error.as_ref().map(|err| div().child(err.clone())))
-            .children(
-                self.value
-                    .config_warning
-                    .as_ref()
-                    .map(|warn| div().child(format!("Configuration: {warn}"))),
-            )
-            .when(!self.value.rows.is_empty(), |ui| {
-                ui.child(self.render_table(table_width, cx))
-            })
-            .when(scroll_hint && !self.value.rows.is_empty(), |ui| {
-                ui.child(
+            .when(has_rows, |page| {
+                page.child(
                     div()
                         .text_sm()
-                        .child("Scroll sideways to see more columns."),
+                        .text_color(tone(Tone::Muted))
+                        .child("↑/↓ Select · Enter Details · F5 Refresh · ←/→ Scroll columns"),
                 )
             })
-            .children(details)
-    }
-}
-
-struct CellTooltip(SharedString);
-
-impl Render for CellTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let _palette = paint_scope(cx);
-        div()
-            .max_w(px(480.))
-            .p_2()
-            .rounded_md()
-            .bg(rgb(0x26_3746))
-            .text_color(rgb(0xe9_eef5))
-            .child(self.0.clone())
-    }
-}
-
-fn cell(
-    text: impl Into<SharedString>,
-    key: &'static str,
-    width: f32,
-    role: Role,
-) -> impl IntoElement {
-    let text = text.into();
-    let full = text.clone();
-    div()
-        .id(key)
-        .role(role)
-        .aria_label(text.clone())
-        .flex_none()
-        .w(px(width))
-        .px_2()
-        .self_center()
-        .truncate()
-        .tooltip(move |_, cx| cx.new(|_| CellTooltip(full.clone())).into())
-        .child(text)
-}
-
-fn row_values(row: &AlbumStatus) -> [String; COLUMNS.len()] {
-    let (picked, targets) = row.covers;
-    [
-        row.name.clone(),
-        row.han.clone().unwrap_or_default(),
-        row.accounts.join(", "),
-        row.uploaded.to_string(),
-        row.pending.to_string(),
-        row.posts.to_string(),
-        row.discovery.label().to_owned(),
-        row.cursor.clone(),
-        row.last_full_sync
-            .as_deref()
-            .map_or_else(String::new, |raw| {
-                w2g_core::datetime::parse_stored_datetime(raw).map_or_else(
-                    || raw.to_owned(),
-                    |stamp| {
-                        stamp
-                            .with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M")
-                            .to_string()
-                    },
-                )
-            }),
-        format!("{picked}/{targets}"),
-        if row.overrides {
-            "Yes".to_owned()
-        } else {
-            "—".to_owned()
-        },
-    ]
-}
-
-#[cfg(all(test, feature = "gpui-ui-test"))]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use gpui::{TestAppContext, VisualTestContext};
-
-    use super::*;
-    use data::Discovery;
-
-    #[derive(Default)]
-    struct Fixture(AtomicUsize);
-
-    impl StatusReader for Fixture {
-        fn status(&self) -> Result<Snapshot, String> {
-            Ok(Snapshot {
-                rows: (0..560)
-                    .map(|ix| AlbumStatus {
-                        name: format!("Ảnh Đà Lạt {ix}"),
-                        han: None,
-                        accounts: vec![format!("100000000{ix}")],
-                        uploaded: 0,
-                        pending: 0,
-                        posts: 0,
-                        discovery: Discovery::NotStarted,
-                        cursor: String::new(),
-                        last_full_sync: None,
-                        covers: (0, 1),
-                        overrides: false,
-                    })
-                    .collect(),
-                config_warning: None,
-            })
-        }
-
-        fn destination(&self, album: &str) -> Result<SavedDestination, String> {
-            if album == "Ảnh Đà Lạt 2" && self.0.fetch_add(1, Ordering::Relaxed) == 0 {
-                Err("temporary local fixture error".to_owned())
-            } else {
-                Ok(SavedDestination::Saved { shard_count: 1 })
-            }
-        }
-    }
-
-    #[gpui::test]
-    async fn keys_select_inspect_retry_and_close_in_virtualized_status(cx: &mut TestAppContext) {
-        let window = cx
-            .update(|cx| {
-                AlbumStatusPane::bind_keys(cx);
-                cx.open_window(gpui::WindowOptions::default(), |window, cx| {
-                    let focus =
-                        cx.new(|cx| AlbumStatusPane::with_reader(Arc::new(Fixture::default()), cx));
-                    focus.update(cx, |screen, cx| {
-                        screen.focus.focus(window, cx);
-                        screen.refresh(cx);
-                    });
-                    focus
-                })
-            })
-            .await
-            .unwrap();
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.run_until_parked();
-        let view = window.root(&mut cx).unwrap();
-        assert_eq!(
-            view.read_with(&cx, |screen, _| screen.value.rows.len()),
-            560
-        );
-        cx.simulate_keystrokes("down down enter");
-        assert!(view.read_with(&cx, |screen, _| {
-            screen.selected == 2 && matches!(&screen.detail, Detail::Error(message) if message == "temporary local fixture error")
-        }));
-        cx.simulate_keystrokes("enter");
-        assert!(view.read_with(&cx, |screen, _| {
-            screen.detail == Detail::Ready(SavedDestination::Saved { shard_count: 1 })
-        }));
-        cx.simulate_keystrokes("escape up");
-        assert!(view.read_with(&cx, |screen, _| screen.selected == 1
-            && screen.detail == Detail::Closed));
+            .children(self.details_panel(cx))
     }
 }

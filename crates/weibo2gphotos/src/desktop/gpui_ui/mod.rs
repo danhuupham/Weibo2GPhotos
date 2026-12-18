@@ -14,10 +14,12 @@ mod settings;
 mod theme;
 mod thumbnails;
 
-use crate::desktop::gpui_ui::theme::{paint_scope, rgb};
+use std::rc::Rc;
+
+use self::theme::{Tone, card, eyebrow, paint_scope, rail_tone, tone};
 use gpui::{
-    AnyView, Context, Entity, EventEmitter, FocusHandle, KeyBinding, Render, Role, Subscription,
-    Window, actions, div, prelude::*,
+    AnyView, Context, Entity, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent, Render, Role,
+    Subscription, Window, actions, div, prelude::*, px,
 };
 
 use crate::desktop::runtime::DesktopRuntime;
@@ -366,6 +368,177 @@ impl StudioRoot {
         cx.notify();
     }
 
+    fn render_rail(&self, cx: &Context<'_, Self>) -> gpui::Div {
+        div()
+            .w(px(172.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .px_3()
+            .py_4()
+            .bg(rail_tone(Tone::Rail))
+            .border_r_1()
+            .border_color(rail_tone(Tone::Border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .h(px(36.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_lg()
+                            .bg(rail_tone(Tone::Selected))
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rail_tone(Tone::Accent))
+                            .child("W"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(21.))
+                                    .text_color(rail_tone(Tone::Text))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child("Studio"),
+                            )
+                            .child(eyebrow("Weibo2GPhotos").text_color(rail_tone(Tone::Muted))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("studio-navigation")
+                    .role(Role::TabList)
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap_1()
+                    .child(
+                        div()
+                            .px_2()
+                            .pb_1()
+                            .child(eyebrow("WORKSPACES").text_color(rail_tone(Tone::Muted))),
+                    )
+                    .children(
+                        Workspace::MAIN
+                            .into_iter()
+                            .filter(|page| *page != Workspace::Settings)
+                            .map(|page| rail_tab(page, page == self.page.tab(), cx)),
+                    )
+                    .child(div().flex_1())
+                    .child(div().h(px(1.)).bg(rail_tone(Tone::Border)))
+                    .child(rail_tab(
+                        Workspace::Settings,
+                        self.page == Workspace::Settings,
+                        cx,
+                    )),
+            )
+    }
+
+    fn render_toolbar(&self, cx: &Context<'_, Self>) -> gpui::Div {
+        div()
+            .px_5()
+            .py_2()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .bg(tone(Tone::Canvas))
+            .border_b_1()
+            .border_color(tone(Tone::Border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().text_color(tone(Tone::Muted)).child("Workspace /"))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(self.page.tab().label()),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(nav_button(
+                        "open-studio-launcher",
+                        "Quick launcher",
+                        false,
+                        tone,
+                        cx,
+                        |root, window, cx| root.toggle_launcher(window, cx),
+                    ))
+                    .child(
+                        nav_button(
+                            "studio-theme",
+                            self.theme.label(),
+                            false,
+                            tone,
+                            cx,
+                            |studio, window, cx| studio.cycle_theme(window, cx),
+                        )
+                        .debug_selector(|| "studio-theme".to_owned()),
+                    )
+                    .child(DashboardPane::controls(&self.dashboard, cx)),
+            )
+    }
+
+    fn render_album_navigation(&self, cx: &Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id("album-navigation")
+            .role(Role::TabList)
+            .px_5()
+            .pt_1()
+            .flex()
+            .flex_wrap()
+            .gap_3()
+            .border_b_1()
+            .border_color(tone(Tone::Border))
+            .children(
+                [
+                    (Workspace::Albums, "Library"),
+                    (Workspace::AlbumStatus, "Album Status"),
+                ]
+                .into_iter()
+                .map(|(page, label)| {
+                    let selected = self.page == page;
+                    nav_tab(page, label, selected, tone, cx)
+                        .relative()
+                        .bg(tone(Tone::Canvas))
+                        .border_color(tone(Tone::Canvas))
+                        .when(selected, |tab| {
+                            tab.font_weight(gpui::FontWeight::SEMIBOLD).child(
+                                div()
+                                    .absolute()
+                                    .left(px(4.))
+                                    .right(px(4.))
+                                    .bottom(px(0.))
+                                    .h(px(2.))
+                                    .bg(tone(Tone::Accent)),
+                            )
+                        })
+                }),
+            )
+    }
+
     fn active_pane(&self) -> Option<AnyView> {
         match self.page {
             Workspace::Dashboard => Some(self.dashboard.clone().into()),
@@ -398,9 +571,9 @@ impl Render for StudioRoot {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x16_1f29))
+            .bg(tone(Tone::Canvas))
             .font_family("IBM Plex Sans")
-            .text_color(rgb(0xe9_eef5))
+            .text_color(tone(Tone::Text))
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)));
 
@@ -448,118 +621,150 @@ impl Render for StudioRoot {
             )
             .child(
                 div()
-                    .px_3()
-                    .py_2()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .bg(rgb(0x1a_2734))
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_rail(cx))
                     .child(
                         div()
-                            .id("studio-navigation")
-                            .role(Role::TabList)
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
                             .flex()
-                            .flex_wrap()
-                            .gap_2()
+                            .flex_col()
+                            .child(self.render_toolbar(cx))
+                            .when(page.tab() == Workspace::Albums, |workspace| {
+                                workspace.child(self.render_album_navigation(cx))
+                            })
                             .children(
-                                Workspace::MAIN
-                                    .into_iter()
-                                    .map(|tab| nav_tab(tab, tab == page.tab(), cx)),
+                                self.active_pane()
+                                    .map(|pane| div().flex_1().min_h_0().child(pane)),
                             ),
-                    )
-                    .child(
-                        nav_button("open-studio-launcher", "Quick launcher", false).on_click(
-                            cx.listener(|root, _, window, cx| {
-                                root.toggle_launcher(window, cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        nav_button("studio-theme", self.theme.label(), false)
-                            .debug_selector(|| "studio-theme".to_owned())
-                            .on_click(cx.listener(|studio, _, window, cx| {
-                                studio.cycle_theme(window, cx);
-                            })),
-                    )
-                    .child(DashboardPane::controls(&self.dashboard, cx)),
-            )
-            .when(page.tab() == Workspace::Albums, |ui| {
-                ui.child(
-                    div()
-                        .id("album-navigation")
-                        .role(Role::TabList)
-                        .px_3()
-                        .py_2()
-                        .flex()
-                        .gap_2()
-                        .children(
-                            [Workspace::Albums, Workspace::AlbumStatus]
-                                .into_iter()
-                                .map(|pane| nav_tab(pane, page == pane, cx)),
-                        ),
-                )
-            })
-            .children(
-                self.active_pane()
-                    .map(|pane| div().flex_1().min_h_0().child(pane)),
+                    ),
             )
     }
 }
 
 fn discard_dialog(cx: &Context<'_, StudioRoot>) -> impl IntoElement {
-    div()
-        .p_4()
-        .gap_3()
-        .flex()
-        .flex_col()
-        .child("Discard unsaved changes?")
+    card()
+        .m_5()
+        .max_w(px(540.))
+        .child(
+            div()
+                .text_lg()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child("Discard unsaved changes?"),
+        )
         .child("Your edits in this work area have not been saved.")
         .child(
             div()
                 .flex()
                 .gap_3()
-                .child(
-                    nav_button("keep-editing", "Keep editing", false).on_click(cx.listener(
-                        |root, _, _, cx| {
-                            root.pending_route = None;
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    nav_button("discard", "Discard changes", false).on_click(cx.listener(
-                        |root, _, window, cx| {
-                            root.discard_and_continue(window, cx);
-                        },
-                    )),
-                ),
+                .child(nav_button(
+                    "keep-editing",
+                    "Keep editing",
+                    false,
+                    tone,
+                    cx,
+                    |root, _, cx| {
+                        root.pending_route = None;
+                        cx.notify();
+                    },
+                ))
+                .child(nav_button(
+                    "discard",
+                    "Discard changes",
+                    false,
+                    tone,
+                    cx,
+                    |root, window, cx| {
+                        root.discard_and_continue(window, cx);
+                    },
+                )),
         )
 }
 
-fn nav_tab(page: Workspace, selected: bool, cx: &Context<'_, StudioRoot>) -> impl IntoElement {
-    nav_button(page.label(), page.label(), selected)
-        .role(Role::Tab)
-        .aria_selected(selected)
-        .on_click(cx.listener(move |root, _, window, cx| {
-            root.navigate(StudioRoute::Workspace(page), window, cx);
+fn rail_tab(page: Workspace, selected: bool, cx: &Context<'_, StudioRoot>) -> impl IntoElement {
+    nav_tab(page, page.label(), selected, rail_tone, cx)
+        .min_h(px(40.))
+        .bg(rail_tone(if selected {
+            Tone::Selected
+        } else {
+            Tone::Rail
         }))
+        .text_color(rail_tone(if selected { Tone::Text } else { Tone::Muted }))
+        .relative()
+        .border_color(rail_tone(Tone::Rail))
+        .when(selected, |tab| {
+            tab.font_weight(gpui::FontWeight::SEMIBOLD).child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(5.))
+                    .bottom(px(5.))
+                    .w(px(3.))
+                    .rounded_md()
+                    .bg(rail_tone(Tone::Accent)),
+            )
+        })
 }
 
-fn nav_button(id: &'static str, label: &'static str, selected: bool) -> gpui::Stateful<gpui::Div> {
+fn nav_tab(
+    page: Workspace,
+    label: &'static str,
+    selected: bool,
+    palette: fn(Tone) -> gpui::Rgba,
+    cx: &Context<'_, StudioRoot>,
+) -> gpui::Stateful<gpui::Div> {
+    nav_button(
+        page.label(),
+        label,
+        selected,
+        palette,
+        cx,
+        move |root, window, cx| {
+            root.navigate(StudioRoute::Workspace(page), window, cx);
+        },
+    )
+    .role(Role::Tab)
+    .aria_selected(selected)
+}
+
+fn nav_button(
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    palette: fn(Tone) -> gpui::Rgba,
+    cx: &Context<'_, StudioRoot>,
+    action: impl Fn(&mut StudioRoot, &mut Window, &mut Context<'_, StudioRoot>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let action = Rc::new(action);
+    let key_action = Rc::clone(&action);
     div()
         .id(id)
         .role(Role::Button)
         .focusable()
         .tab_stop(true)
-        .focus_visible(|style| style.border_1().border_color(rgb(0xaa_cfff)))
+        .focus_visible(|style| style.border_color(palette(Tone::Accent)))
         .cursor_pointer()
         .px_3()
         .py_2()
+        .min_h(px(34.))
+        .text_sm()
         .rounded_md()
-        .bg(rgb(if selected { 0x34_577f } else { 0x23_3545 }))
-        .hover(|style| style.bg(rgb(0x3b_5f84)))
+        .border_1()
+        .border_color(palette(if selected { Tone::Border } else { Tone::Rail }))
+        .bg(palette(if selected { Tone::Selected } else { Tone::Rail }))
+        .text_color(palette(if selected { Tone::Accent } else { Tone::Text }))
+        .hover(|style| style.bg(palette(Tone::Hover)))
         .child(label)
+        .on_click(cx.listener(move |root, _, window, cx| action(root, window, cx)))
+        .on_key_down(cx.listener(move |root, event: &KeyDownEvent, window, cx| {
+            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                key_action(root, window, cx);
+            }
+        }))
 }
 
 #[cfg(test)]
@@ -612,6 +817,15 @@ mod interaction_tests {
         cx: &mut TestAppContext,
     ) {
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        // Render enabled sync/cover and selected-album controls, not only the empty shell.
+        let db = w2g_db::SyncDatabase::open(&temp.path().join("state.sqlite3"))
+            .expect("open fixture database");
+        db.albums
+            .create_album_entry(&w2g_core::config_profiles::AlbumEntry::new(
+                "Studio fixture",
+                vec!["99000001".to_owned()],
+            ))
+            .expect("seed one synthetic album");
         let runtime = fixture_runtime(temp.path());
         let (studio, cx) =
             cx.add_window_view(|window, cx| StudioRoot::new(runtime, true, window, cx));
@@ -627,6 +841,7 @@ mod interaction_tests {
             ("6", Workspace::Settings),
         ] {
             cx.simulate_keystrokes(key);
+            cx.run_until_parked();
             studio.update(cx, |studio, _| {
                 assert_eq!(studio.page, expected);
                 assert!(
@@ -635,6 +850,15 @@ mod interaction_tests {
                 );
                 assert!(studio.pending_route.is_none());
             });
+            if expected == Workspace::Albums {
+                let row = cx
+                    .debug_bounds("album-roster-row-0")
+                    .expect("paint the configured album row");
+                assert!(
+                    row.size.width >= px(200.),
+                    "album row did not fill the roster"
+                );
+            }
         }
 
         cx.simulate_keystrokes("ctrl-k");
@@ -656,13 +880,13 @@ mod interaction_tests {
             cx.add_window_view(|window, cx| StudioRoot::new(runtime, true, window, cx));
         cx.run_until_parked();
         let system_background = cx.update(|window, _| match window.appearance() {
-            WindowAppearance::Light | WindowAppearance::VibrantLight => 0x00f3_f6fa,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => 0x0016_1f29,
+            WindowAppearance::Light | WindowAppearance::VibrantLight => 0x00f8_f9f5,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => 0x0011_1a17,
         });
         for (expected, background) in [
-            (theme::Preference::Light, 0x00f3_f6fa),
+            (theme::Preference::Light, 0x00f8_f9f5),
             (theme::Preference::System, system_background),
-            (theme::Preference::Dark, 0x0016_1f29),
+            (theme::Preference::Dark, 0x0011_1a17),
         ] {
             let button = cx
                 .debug_bounds("studio-theme")
@@ -671,7 +895,7 @@ mod interaction_tests {
             studio.update(cx, |studio, cx| {
                 let _palette = paint_scope(cx);
                 assert_eq!(studio.theme, expected);
-                assert_eq!(rgb(0x0016_1f29), gpui::rgb(background));
+                assert_eq!(tone(Tone::Canvas), gpui::rgb(background));
             });
         }
     }
@@ -695,7 +919,7 @@ mod interaction_tests {
         studio.update(cx, |studio, cx| {
             let _palette = paint_scope(cx);
             assert_eq!(studio.theme, theme::Preference::Light);
-            assert_eq!(rgb(0x0016_1f29), gpui::rgb(0x00f3_f6fa));
+            assert_eq!(tone(Tone::Canvas), gpui::rgb(0x00f8_f9f5));
             assert_eq!(studio.page, Workspace::Settings);
             assert!(studio.launcher.is_none());
         });

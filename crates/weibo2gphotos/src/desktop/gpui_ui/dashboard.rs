@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::desktop::gpui_ui::theme::{paint_scope, rgb};
+use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, rgb, tone};
 use gpui::{
     App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, IntoElement, ParentElement,
     Render, Role, SharedString, Stateful, Styled, Task, Window, div, prelude::*, px,
@@ -32,7 +32,6 @@ const PANEL: u32 = 0x0022_2b38;
 const DB_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const MUTED: u32 = 0x00a9_bacd;
 const UPLOADED: u32 = 0x004c_b496;
-const FILTERED: u32 = 0x0077_98ed;
 
 type OverviewRead = Result<Arc<OverviewPayload>, String>;
 
@@ -368,9 +367,15 @@ fn job_button(
     action: JobAction,
 ) -> Stateful<Div> {
     let entity = entity.clone();
-    button(id, label, disabled, move |ctx| {
-        entity.update(ctx, |pane, cx| pane.handle_job_action(action, cx));
-    })
+    styled_button(
+        id,
+        label,
+        disabled,
+        matches!(action, JobAction::Start),
+        move |ctx| {
+            entity.update(ctx, |pane, cx| pane.handle_job_action(action, cx));
+        },
+    )
 }
 
 fn stop_control(entity: &Entity<DashboardPane>, job: &ActiveJobDto, disabled: bool) -> Div {
@@ -444,26 +449,52 @@ pub(super) fn button(
     disabled: bool,
     action: impl Fn(&mut App) + 'static,
 ) -> Stateful<Div> {
+    styled_button(id, label, disabled, false, action)
+}
+
+fn styled_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    primary: bool,
+    action: impl Fn(&mut App) + 'static,
+) -> Stateful<Div> {
     let label = label.into();
-    let item = div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
+    let item = action_control(id, label.clone(), disabled, action)
         .px_2()
         .py_1()
         .rounded_md()
-        .bg(rgb(0x0035_4257))
         .child(label);
+    if primary && !disabled {
+        item.bg(tone(Tone::Accent))
+            .text_color(tone(Tone::OnAccent))
+            .border_1()
+            .border_color(tone(Tone::Accent))
+            .hover(|style| style.border_color(tone(Tone::OnAccent)))
+            .focus_visible(|style| style.border_color(tone(Tone::OnAccent)))
+    } else {
+        item.bg(rgb(0x0035_4257)).when(!disabled, |item| {
+            item.hover(|style| style.bg(rgb(0x0049_6085)))
+                .focus(|style| style.bg(rgb(0x0049_6085)))
+        })
+    }
+}
+
+fn action_control(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    action: impl Fn(&mut App) + 'static,
+) -> Stateful<Div> {
+    let item = div().id(id).role(Role::Button).aria_label(label);
     if disabled {
-        item.text_color(rgb(MUTED))
+        item.text_color(tone(Tone::Disabled))
     } else {
         let action = Rc::new(action);
         let key_action = Rc::clone(&action);
         item.focusable()
             .tab_index(0)
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(0x0049_6085)))
-            .focus(|style| style.bg(rgb(0x0049_6085)))
             .on_click(move |_: &ClickEvent, _, cx| action(cx))
             .on_key_down(move |event, _, cx| {
                 if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -475,56 +506,71 @@ pub(super) fn button(
 }
 
 impl Render for DashboardPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
         let entity = cx.entity();
-        let summary = self.overview.as_ref().map(|data| &data.summary);
-        let mut body = div().flex().flex_col().gap_3().p_3().child(
+        let overview = self.overview.as_ref().map(|data| &data.summary);
+        let wide = window.viewport_size().width >= px(1160.);
+        let mut body = div().flex().flex_col().gap_4().p_5().child(
             div()
-                .id("dashboard-heading")
-                .role(Role::Heading)
-                .text_xl()
-                .child("Dashboard"),
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(eyebrow("STUDIO OVERVIEW"))
+                .child(
+                    div()
+                        .id("dashboard-heading")
+                        .role(Role::Heading)
+                        .text_size(px(28.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child("Dashboard"),
+                ),
         );
         if let Some(app) = &self.app {
             if let Some(error) = &app.config_error {
                 body = body.child(
-                    panel()
-                        .text_color(rgb(0x00ff_9994))
+                    card()
+                        .text_color(tone(Tone::Danger))
                         .child("Configuration parse warning")
                         .child(error.clone()),
                 );
             }
             if !app.db_exists {
-                body =
-                    body.child(panel().child(
-                        "New workspace: Add albums in Albums and click Sync Now when ready.",
-                    ));
+                body = body.child(
+                    card()
+                        .child("Set up your library")
+                        .child("Add albums in Albums, then select Sync Now when ready."),
+                );
             }
-            body = body.child(render_activity(app));
         }
         if let Some(error) = &self.overview_error {
             let entity = entity.clone();
             body = body.child(
-                panel()
+                card()
                     .child(format!("Could not load dashboard: {error}"))
                     .child(button("retry-dashboard", "Retry", false, move |cx| {
                         entity.update(cx, Self::reload);
                     })),
             );
         }
-        let summary = summary_cards(summary, self.app.as_ref(), &entity);
         div()
             .id("dashboard-scroll")
             .size_full()
             .overflow_y_scroll()
             .child(
-                body.child(summary)
-                    .child(self.chart(&entity))
-                    .child(photo_status(
-                        self.overview.as_ref().map(|data| &data.summary),
-                        &entity,
-                    )),
+                body.child(summary_cards(overview, self.app.as_ref(), &entity))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_4()
+                            .when(!wide, |row| row.flex_col())
+                            .child(self.chart(&entity).flex_1().min_w_0())
+                            .child(
+                                photo_status(overview, &entity)
+                                    .when(wide, |status| status.w(px(318.)).flex_none()),
+                            ),
+                    )
+                    .children(self.app.as_ref().map(render_activity)),
             )
     }
 }
@@ -543,7 +589,9 @@ impl DashboardPane {
                 });
             })
             .aria_selected(range == self.range)
-            .when(range == self.range, |item| item.bg(rgb(0x0049_6085)))
+            .when(range == self.range, |item| {
+                item.bg(tone(Tone::Selected)).text_color(tone(Tone::Accent))
+            })
         });
         let series = [
             ("Uploaded", true, self.show_uploaded),
@@ -564,11 +612,30 @@ impl DashboardPane {
                 });
             })
             .aria_toggled(visible.into())
-            .when(visible, |item| item.bg(rgb(0x0049_6085)))
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(visible, |item| {
+                item.bg(tone(Tone::Selected))
+                    .text_color(tone(Tone::Accent))
+                    .child(div().w(px(7.)).h(px(7.)).rounded_md().bg(tone(if uploaded {
+                        Tone::Success
+                    } else {
+                        Tone::ChartFiltered
+                    })))
+            })
         });
-        let mut plot = panel()
-            .child("Upload activity")
-            .child(div().flex().flex_wrap().gap_1().children(ranges))
+        let mut plot = card()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(section_title("Upload activity"))
+                    .child(div().flex().flex_wrap().gap_1().children(ranges)),
+            )
             .child(div().flex().flex_wrap().gap_2().children(series));
         if self.overview_task.is_some() {
             plot = plot.child(
@@ -591,7 +658,7 @@ impl DashboardPane {
 
 fn render_activity(app: &AppStateDto) -> Div {
     let (sync, maintenance) = active_jobs(app);
-    let mut output = panel().child("Studio activity");
+    let mut output = card().child(section_title("Studio activity")).text_sm();
     for job in [sync, maintenance].into_iter().flatten() {
         output = output.child(
             div()
@@ -607,7 +674,11 @@ fn render_activity(app: &AppStateDto) -> Div {
     if let Some(outcome) = &app.last_outcome {
         output = output.child(
             div()
-                .text_color(rgb(if outcome.ok { UPLOADED } else { 0x00ff_9994 }))
+                .text_color(tone(if outcome.ok {
+                    Tone::Success
+                } else {
+                    Tone::Danger
+                }))
                 .child(format!(
                     "Last job · {} · {}",
                     outcome.kind.display_label(),
@@ -644,98 +715,135 @@ fn summary_cards(
     app: Option<&AppStateDto>,
     entity: &Entity<DashboardPane>,
 ) -> Div {
-    let upload = summary.map_or_else(
-        || "—".into(),
-        |s| {
-            format!(
-                "{} photos · {:.1} MiB · {} favorites · {}/{} live",
-                count(s, "uploaded"),
-                s.uploaded_bytes.max(0) as f64 / 1_048_576.0,
-                s.favorites,
-                s.live.embedded,
-                s.live.clips
-            )
-        },
+    let blank = || "—".to_owned();
+    let upload = summary.map_or_else(blank, |s| count(s, "uploaded").to_string());
+    let upload_detail = summary.map_or_else(blank, |s| {
+        format!(
+            "{:.1} MiB · {} favorites · {}/{} live",
+            s.uploaded_bytes.max(0) as f64 / 1_048_576.0,
+            s.favorites,
+            s.live.embedded,
+            s.live.clips
+        )
+    });
+    let pending = summary.map_or_else(blank, |s| count(s, "pending").to_string());
+    let pending_detail = summary.map_or_else(blank, |s| {
+        let eta = s
+            .backlog
+            .eta_days
+            .map_or_else(blank, |days| format!("{days:.1}d"));
+        format!(
+            "{} retrying · {:.1}/day · ETA {eta}",
+            s.pending.stuck, s.backlog.rate_per_day
+        )
+    });
+    let filtered = summary.map_or_else(blank, |s| {
+        s.photos_by_status
+            .iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "uploaded" | "pending" | "trashed"))
+            .map(|(_, value)| *value)
+            .sum::<i64>()
+            .to_string()
+    });
+    let failure_detail = summary.map_or_else(blank, |s| {
+        format!(
+            "{} failed · {} captioned · {} missing · {} caption errors",
+            count(s, "failed"),
+            s.captions.applied,
+            s.captions.missing,
+            s.captions.failed
+        )
+    });
+    let albums = summary.map_or_else(
+        || app.map_or_else(blank, |s| s.album_count.to_string()),
+        |s| s.albums_total.to_string(),
     );
-    let pending = summary.map_or_else(
-        || "—".into(),
-        |s| {
-            let eta = s
-                .backlog
-                .eta_days
-                .map_or_else(|| "—".into(), |days| format!("{days:.1}d"));
-            format!(
-                "{} photos · {} retrying · {:.1}/day · ETA {eta}",
-                count(s, "pending"),
-                s.pending.stuck,
-                s.backlog.rate_per_day
-            )
-        },
-    );
-    let failure = summary.map_or_else(
-        || "—".into(),
-        |s| {
-            let filtered = s
-                .photos_by_status
-                .iter()
-                .filter(|(key, _)| !matches!(key.as_str(), "uploaded" | "pending" | "trashed"))
-                .map(|(_, value)| *value)
-                .sum::<i64>();
-            format!(
-                "{filtered} filtered · {} failed · {} captioned · {} missing · {} caption errors",
-                count(s, "failed"),
-                s.captions.applied,
-                s.captions.missing,
-                s.captions.failed
-            )
-        },
-    );
-    let library = summary.map_or_else(
-        || app.map_or_else(|| "—".into(), |s| format!("{} albums", s.album_count)),
-        |s| format!("{} albums · {} accounts", s.albums_total, s.users_total),
-    );
+    let sources = summary.map_or_else(blank, |s| format!("{} source accounts", s.users_total));
     let metrics = [
         (
             "Uploaded",
             upload,
+            upload_detail,
+            Tone::Success,
             StudioRoute::PhotosStatus("uploaded".into()),
         ),
         (
             "Pending",
             pending,
+            pending_detail,
+            Tone::Accent,
             StudioRoute::PhotosStatus("pending".into()),
         ),
         (
             "Filtered & errors",
-            failure,
+            filtered,
+            failure_detail,
+            Tone::Warning,
             StudioRoute::Workspace(Workspace::Issues),
         ),
         (
-            "Library",
-            library,
+            "Albums",
+            albums,
+            sources,
+            Tone::Text,
             StudioRoute::Workspace(Workspace::Albums),
         ),
     ];
     div()
         .flex()
         .flex_wrap()
-        .gap_2()
-        .children(metrics.into_iter().map(|(label, value, route)| {
-            let text = format!("{label} · {value}");
-            route_button(entity, format!("metric-{label}"), text, route)
-        }))
+        .gap_3()
+        .children(
+            metrics
+                .into_iter()
+                .map(|(label, value, detail, color, route)| {
+                    route_control(
+                        entity,
+                        format!("metric-{label}"),
+                        format!("{label}: {value}. {detail}"),
+                        route,
+                    )
+                    .flex_1()
+                    .min_w(px(168.))
+                    .min_h(px(112.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(tone(Tone::Border))
+                    .bg(tone(Tone::Surface))
+                    .child(eyebrow(label))
+                    .child(
+                        div()
+                            .text_size(px(25.))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(tone(color))
+                            .child(value),
+                    )
+                    .child(div().text_sm().text_color(tone(Tone::Muted)).child(detail))
+                }),
+        )
 }
 
-fn route_button(
+fn section_title(label: &'static str) -> Div {
+    div().font_weight(gpui::FontWeight::SEMIBOLD).child(label)
+}
+
+fn route_control(
     entity: &Entity<DashboardPane>,
     id: impl Into<ElementId>,
     label: String,
     route: StudioRoute,
 ) -> Stateful<Div> {
     let entity = entity.clone();
-    button(id, label, false, move |cx| {
+    action_control(id, label, false, move |cx| {
         entity.update(cx, |_, cx| cx.emit(route.clone()));
     })
+    .hover(|style| style.bg(tone(Tone::Hover)))
+    .focus(|style| style.bg(tone(Tone::Selected)))
+    .focus_visible(|style| style.border_color(tone(Tone::Accent)))
 }
 
 fn count(summary: &OverviewSummary, key: &str) -> i64 {
@@ -743,9 +851,14 @@ fn count(summary: &OverviewSummary, key: &str) -> i64 {
 }
 
 fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane>) -> Div {
-    let mut widget = panel().child("Photo status");
+    let mut widget = card().child(section_title("Photo status"));
     let Some(summary) = summary else {
-        return widget;
+        return widget.child(
+            div()
+                .text_sm()
+                .text_color(tone(Tone::Muted))
+                .child("No status data yet."),
+        );
     };
     let mut rows: Vec<_> = summary
         .photos_by_status
@@ -760,7 +873,12 @@ fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane
     }
     rows.sort_by_key(|(_, total)| Reverse(*total));
     widget = widget
-        .child(format!("{} total photos", summary.photos_total))
+        .child(
+            div()
+                .text_sm()
+                .text_color(tone(Tone::Muted))
+                .child(format!("{} total photos", summary.photos_total)),
+        )
         .children(rows.into_iter().map(|(key, total)| {
             let percent = 100.0 * total as f64 / summary.photos_total.max(1) as f64;
             let share = if total > 0 && percent < 0.1 {
@@ -768,11 +886,35 @@ fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane
             } else {
                 format!("{percent:.1}%")
             };
-            route_button(
+            let status = key.replace('_', " ");
+            let state_tone = match key {
+                "uploaded" => Tone::Success,
+                "pending" => Tone::Accent,
+                "failed" => Tone::Danger,
+                _ => Tone::Muted,
+            };
+            route_control(
                 entity,
                 format!("photo-status-{key}"),
-                format!("{} · {total} ({share})", key.replace('_', " ")),
+                format!("{status}: {total} ({share})"),
                 StudioRoute::PhotosStatus(key.into()),
+            )
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(tone(Tone::Surface))
+            .text_sm()
+            .child(div().text_color(tone(state_tone)).child(status))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(tone(Tone::Muted))
+                    .child(format!("{total} · {share}")),
             )
         }));
     widget
@@ -800,13 +942,19 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
         .max()
         .unwrap_or(0);
     if peak == 0 {
-        return div().text_color(rgb(MUTED)).child(if uploaded || filtered {
-            "No activity in this range."
-        } else {
-            "Select Uploaded or Filtered to show activity."
-        });
+        return div()
+            .rounded_md()
+            .bg(tone(Tone::Inset))
+            .p_4()
+            .text_sm()
+            .text_color(tone(Tone::Muted))
+            .child(if uploaded || filtered {
+                "No activity in this range."
+            } else {
+                "Select Uploaded or Filtered to show activity."
+            });
     }
-    let scale = |n: i64| px(124.0 * n as f32 / peak as f32);
+    let scale = |n: i64| px(148.0 * n as f32 / peak as f32);
     let bars = buckets.iter().enumerate().map(|(ix, bucket)| {
         let (stored, removed) = visible_counts(bucket, uploaded, filtered);
         let label = format!(
@@ -824,9 +972,9 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
             .flex()
             .flex_col()
             .justify_end()
-            .h(px(124.0))
-            .child(div().h(scale(removed)).bg(rgb(FILTERED)))
-            .child(div().h(scale(stored)).bg(rgb(UPLOADED)))
+            .h(px(148.0))
+            .child(div().h(scale(removed)).bg(tone(Tone::ChartFiltered)))
+            .child(div().h(scale(stored)).bg(tone(Tone::Success)))
     });
     let span = buckets
         .first()
@@ -836,8 +984,18 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
         .flex()
         .flex_col()
         .gap_2()
-        .child(div().flex().gap_1().children(bars))
-        .children(span)
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .bg(tone(Tone::Inset))
+                .border_1()
+                .border_color(tone(Tone::Border))
+                .children(bars),
+        )
+        .children(span.map(|label| div().text_xs().text_color(tone(Tone::Muted)).child(label)))
 }
 
 struct BucketTooltip(String);
