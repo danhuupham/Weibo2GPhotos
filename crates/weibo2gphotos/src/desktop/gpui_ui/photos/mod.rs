@@ -863,10 +863,10 @@ mod gpui_tests {
             assert!(root.dashboard.read(cx).has_loaded_state());
             root.photos.as_ref().unwrap().clone()
         });
-        for (width, height, bottom_inset, last_tile, last_select) in [
-            (960., 560., 12., "photos-media-3", "photos-select-3"),
-            (1024., 768., 20., "photos-media-3", "photos-select-3"),
-            (1440., 900., 20., "photos-media-5", "photos-select-5"),
+        for (width, height, compact, last_tile, last_select) in [
+            (960., 560., true, "photos-media-3", "photos-select-3"),
+            (1024., 768., true, "photos-media-3", "photos-select-3"),
+            (1440., 900., false, "photos-media-5", "photos-select-5"),
         ] {
             cx.simulate_resize(size(px(width), px(height)));
             cx.run_until_parked();
@@ -905,27 +905,42 @@ mod gpui_tests {
                 cx.notify();
             });
             cx.run_until_parked();
-            let first = cx
-                .debug_bounds("photos-media-0")
-                .expect("first square photo");
-            let last = cx
-                .debug_bounds(last_tile)
-                .expect("last card in the first row");
-            let select = cx
-                .debug_bounds(last_select)
-                .expect("select control below its image");
-            let body = cx
-                .debug_bounds("photos-body")
-                .expect("scrollable Photos body");
-            let footer = cx
-                .debug_bounds("photos-pagination")
-                .expect("fixed pagination");
+            let mut bounds = |id| {
+                cx.debug_bounds(id)
+                    .unwrap_or_else(|| panic!("{width}x{height}: missing rendered {id}"))
+            };
+            let first = bounds("photos-media-0");
+            let last = bounds(last_tile);
+            let select = bounds(last_select);
+            let body = bounds("photos-body");
+            let gallery = bounds("photos-gallery");
+            let footer = bounds("photos-pagination");
+            let (actual_viewport, scale) =
+                cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
+            assert_eq!(actual_viewport, size(px(width), px(height)));
+            assert_eq!(
+                cx.debug_bounds("photos-more-filters").is_some(),
+                compact,
+                "unexpected filter mode at {width}x{height}, scale {scale}"
+            );
             assert_eq!(first.size.width, first.size.height);
             assert_eq!(first.size, last.size);
             assert_eq!(first.origin.y, last.origin.y);
             assert!(first.origin.x < last.origin.x && last.right() <= body.right());
-            assert!(select.origin.y >= last.bottom() && select.bottom() <= body.bottom());
+            assert!(
+                select.origin.y >= last.bottom(),
+                "{width}x{height}, scale {scale}: Select {select:?} overlaps square media {last:?}"
+            );
+            assert!(
+                select.bottom() <= body.bottom() && select.bottom() <= gallery.bottom(),
+                "{width}x{height}, scale {scale}, compact {compact}: Select {select:?} is clipped; media {last:?}, gallery {gallery:?}, body {body:?}, footer {footer:?}"
+            );
+            assert!(
+                select.origin.x >= last.origin.x && select.right() <= last.right(),
+                "{width}x{height}, scale {scale}: Select {select:?} extends outside its card width {last:?}"
+            );
             assert!(footer.origin.y >= body.bottom());
+            let bottom_inset = if compact { 12. } else { 20. };
             assert_eq!(footer.bottom(), px(height - bottom_inset));
             cx.simulate_click(select.center(), Modifiers::default());
             pane.update(cx, |pane, cx| {

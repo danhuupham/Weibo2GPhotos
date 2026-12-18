@@ -297,6 +297,7 @@ impl PhotosPane {
             (false, false) => "More filters",
         };
         button("photos-more-filters", label, true, open || changed)
+            .debug_selector(|| "photos-more-filters".to_owned())
             .aria_expanded(open)
             .on_click(cx.listener(|pane, _, _, cx| {
                 pane.compact_filters_open = !pane.compact_filters_open;
@@ -635,9 +636,10 @@ impl PhotosPane {
             })
     }
 
-    fn gallery(&self, tile: f32, compact: bool, cx: &mut Context<'_, Self>) -> Stateful<Div> {
+    fn gallery(&self, card_width: f32, compact: bool, cx: &mut Context<'_, Self>) -> Stateful<Div> {
         let root = div()
             .id("photos-gallery")
+            .debug_selector(|| "photos-gallery".to_owned())
             .role(Role::Region)
             .aria_label("Photo results")
             .w_full()
@@ -690,7 +692,7 @@ impl PhotosPane {
                     self.page_items()
                         .iter()
                         .enumerate()
-                        .map(|(index, photo)| self.tile(index, tile, photo, cx)),
+                        .map(|(index, photo)| self.tile(index, card_width, photo, cx)),
                 ),
         )
     }
@@ -939,7 +941,7 @@ impl PhotosPane {
         cx.notify();
     }
 
-    fn cleanup_dialog(&self, review: &CleanupReview, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn cleanup_dialog(review: &CleanupReview, cx: &mut Context<'_, Self>) -> AnyElement {
         let name = review.kind.display_label();
         let id = review.id;
         let can_apply = review
@@ -1250,13 +1252,12 @@ fn thumbnail_message(label: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-fn thumbnail(render: &Arc<gpui::RenderImage>, side: f32, photo: &PhotoItem) -> AnyElement {
+fn thumbnail(render: &Arc<gpui::RenderImage>, square_edge: f32, photo: &PhotoItem) -> AnyElement {
     let source = render.size(0);
-    let size = (source.width.0 as f32, source.height.0 as f32);
-    let Some((left, top, width, height)) = photo
-        .face_box_norm
-        .and_then(|focus| super::faces::cover_geometry(size, (side, side), focus))
-    else {
+    let source_dimensions = (source.width.0 as f32, source.height.0 as f32);
+    let Some((left, top, width, height)) = photo.face_box_norm.and_then(|focus| {
+        super::faces::cover_geometry(source_dimensions, (square_edge, square_edge), focus)
+    }) else {
         return img(Arc::clone(render))
             .size_full()
             .object_fit(GRID_IMAGE_FIT)
@@ -1406,10 +1407,9 @@ impl Render for PhotosPane {
             self.focus_loupe = false;
             self.focus.focus(window, cx);
         }
-        let (cols, rows, tile) = gallery_metrics(
-            f32::from(window.viewport_size().width),
-            f32::from(window.viewport_size().height),
-        );
+        let viewport = window.viewport_size();
+        let (cols, rows, tile) =
+            gallery_metrics(f32::from(viewport.width), f32::from(viewport.height));
         let columns = usize::try_from(cols).unwrap_or_default();
         if self.visible_columns != columns {
             self.visible_columns = columns;
@@ -1418,10 +1418,10 @@ impl Render for PhotosPane {
         if self.filters.resize_page(cols * rows) {
             self.load(false, cx);
         }
-        // At the minimum window size the wrapped filters and selection controls can
-        // use the full available height. Scroll them with the results instead of
-        // squeezing the gallery down to zero, and keep pagination visible.
-        let compact = window.viewport_size().height < px(660.);
+        // At narrow widths, the full filter and selection toolbars wrap even in
+        // tall windows. Use the compact controls there too: expanded controls
+        // scroll with results, while pagination stays visible.
+        let compact = viewport.width <= px(1024.) || viewport.height < px(660.);
         let heading = div()
             .flex()
             .flex_none()
@@ -1491,7 +1491,7 @@ impl Render for PhotosPane {
                 pane.child(self.loupe(target, window, cx))
             })
             .when_some(self.cleanup_review.as_ref(), |pane, review| {
-                pane.child(self.cleanup_dialog(review, cx))
+                pane.child(Self::cleanup_dialog(review, cx))
             })
     }
 }
