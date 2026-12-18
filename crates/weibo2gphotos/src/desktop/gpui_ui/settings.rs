@@ -4,6 +4,7 @@ use gpui::{
     App, ClickEvent, Context, Div, Entity, IntoElement, Render, Subscription, Window, div,
     prelude::*, px,
 };
+use gpui_component::{Disableable, switch::Switch};
 use w2g_core::config_profiles::{
     MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
 };
@@ -96,7 +97,7 @@ impl ScheduleFlags {
         }
     }
 
-    fn invert(&mut self, toggle: Toggle) {
+    fn set(&mut self, toggle: Toggle, checked: bool) {
         let value = match toggle {
             Toggle::Watch => &mut self.watch,
             Toggle::Sync => &mut self.sync,
@@ -104,7 +105,7 @@ impl ScheduleFlags {
             Toggle::StartAtLogin => &mut self.start_at_login,
             Toggle::CloseToTray => &mut self.close_to_tray,
         };
-        *value = !*value;
+        *value = checked;
     }
 }
 
@@ -781,34 +782,47 @@ impl SettingsPane {
             )
     }
 
+    fn schedule_flags_editable(&self) -> bool {
+        self.app.is_some() && !self.saving_schedule
+    }
+
+    fn set_schedule_flag(&mut self, toggle: Toggle, checked: bool, cx: &mut Context<'_, Self>) {
+        if self.schedule_flags_editable() {
+            self.flags.set(toggle, checked);
+            self.refresh_dirty(cx);
+            self.schedule_result = None;
+            cx.notify();
+        }
+    }
+
     fn toggle_control(
         &self,
         id: &'static str,
         label: &'static str,
         toggle: Toggle,
         cx: &mut Context<'_, Self>,
-    ) -> impl IntoElement {
-        let label = format!(
-            "{} {label}",
-            if self.flags.selected(toggle) {
-                "☑"
-            } else {
-                "☐"
-            }
+    ) -> Switch {
+        let checked = self.flags.selected(toggle);
+        let caption = self.app.as_ref().map_or_else(
+            || label.to_owned(),
+            |app| {
+                let state = if checked { "On" } else { "Off" };
+                let suffix = if checked == ScheduleFlags::from_dto(&app.schedule).selected(toggle) {
+                    ""
+                } else {
+                    " (draft)"
+                };
+                format!("{label} · {state}{suffix}")
+            },
         );
-        button(
-            id,
-            label,
-            self.app.is_some() && !self.saving_schedule,
-            cx.listener(move |this, _, _, cx| {
-                if !this.saving_schedule && this.app.is_some() {
-                    this.flags.invert(toggle);
-                    this.refresh_dirty(cx);
-                    this.schedule_result = None;
-                    cx.notify();
-                }
-            }),
-        )
+        Switch::new(id)
+            .label(caption)
+            .accessibility_label(label)
+            .checked(checked)
+            .disabled(!self.schedule_flags_editable())
+            .on_change(cx.listener(move |this, checked, _, cx| {
+                this.set_schedule_flag(toggle, *checked, cx);
+            }))
     }
 
     fn watch_card(&self, cx: &mut Context<'_, Self>) -> Div {
@@ -816,7 +830,10 @@ impl SettingsPane {
         let mut watch_card = block()
             .child(row().flex_wrap()
                 .child(self.toggle_control("watch-toggle", "Live Feed Watch", Toggle::Watch, cx))
-                .child(note(watch.map_or("Checking status…", |s| s.state.display_label()))))
+                .child(note(watch.map_or_else(
+                    || "Watch status: Checking…".to_owned(),
+                    |status| format!("Watch status: {}", status.state.display_label()),
+                ))))
             .child(row().flex_wrap().items_end().gap_3()
                 .child(self.timer_input(
                     format!("Poll minutes ({MIN_WATCH_INTERVAL_MINUTES}–{MAX_WATCH_INTERVAL_MINUTES})"),
@@ -1216,6 +1233,181 @@ mod tests {
         let req =
             credential_req(true, CredentialEdit::SaveAll, Some(&auth), drafts).unwrap_or_default();
         assert!(!format!("{req:?}").contains("fixture"));
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    mod schedule_focus {
+        use std::{cell::Cell, rc::Rc, sync::Arc};
+
+        use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, VisualTestContext, point};
+        use w2g_core::credentials::MemoryCredentialStore;
+
+        use super::*;
+
+        struct ScheduleControl {
+            pane: Entity<SettingsPane>,
+            saves: Rc<Cell<usize>>,
+        }
+
+        impl Render for ScheduleControl {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+                let saves = Rc::clone(&self.saves);
+                self.pane.update(cx, |pane, cx| {
+                    div()
+                        .id("schedule-fixture")
+                        .tab_group()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .child(
+                            div()
+                                .debug_selector(|| "watch-switch-fixture".to_owned())
+                                .child(pane.toggle_control(
+                                    "watch-toggle",
+                                    "Live Feed Watch",
+                                    Toggle::Watch,
+                                    cx,
+                                )),
+                        )
+                        .child(button(
+                            "schedule-save",
+                            "Save Schedule",
+                            pane.schedule_dirty && !pane.saving_schedule,
+                            move |_, _, _| saves.set(saves.get() + 1),
+                        ))
+                })
+            }
+        }
+
+        fn redraw(cx: &mut VisualTestContext) {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        fn click_watch(cx: &mut VisualTestContext) -> Option<()> {
+            redraw(cx);
+            let bounds = cx.debug_bounds("watch-switch-fixture")?;
+            cx.simulate_click(
+                point(bounds.left() + px(10.), bounds.center().y),
+                Modifiers::default(),
+            );
+            cx.run_until_parked();
+            Some(())
+        }
+
+        fn press(cx: &mut VisualTestContext, key: &str) -> Option<()> {
+            redraw(cx);
+            let keystroke = cx
+                .update(|_, cx| Keystroke::parse_with_os(key, cx.platform_info().os))
+                .ok()?;
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.run_until_parked();
+            Some(())
+        }
+
+        #[gpui::test]
+        fn schedule_switch_keeps_keyboard_edits_in_the_draft(cx: &mut gpui::TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create a disposable Settings home");
+            let config = tmp.path().join("config.toml");
+            let runtime = DesktopRuntime::with_credential_store(
+                tmp.path().to_owned(),
+                config.clone(),
+                tmp.path().join("state.sqlite3"),
+                Arc::new(MemoryCredentialStore::default()),
+                Arc::new(|| {}),
+                Arc::new(|| {}),
+            );
+            cx.update(gpui_component::init);
+            let saves = Rc::new(Cell::new(0));
+            let observed_saves = Rc::clone(&saves);
+            let (control, cx) = cx.add_window_view(move |window, cx| ScheduleControl {
+                pane: cx.new(|cx| SettingsPane::new(runtime, window, cx)),
+                saves: observed_saves,
+            });
+            let pane = control.read_with(cx, |control, _| control.pane.clone());
+            cx.run_until_parked();
+            pane.update(cx, |pane, cx| {
+                let app = fixture();
+                pane.bind_schedule(&app.schedule, cx);
+                pane.app = Some(app);
+                // Keep Save enabled while both keyboard activations change Watch.
+                pane.set_schedule_flag(Toggle::Sync, true, cx);
+            });
+
+            redraw(cx);
+            let watch_focus = cx.update(|window, cx| {
+                window.focus_next(cx);
+                window
+                    .focused(cx)
+                    .expect("tab to the Live Feed Watch switch")
+            });
+            cx.update(|window, cx| {
+                window.focus_next(cx);
+                assert!(!watch_focus.is_focused(window), "tab from Watch to Save");
+            });
+            assert_eq!(press(cx, "space"), Some(()));
+            assert_eq!(
+                saves.replace(0),
+                1,
+                "the previously focused Save button is keyboard-active"
+            );
+
+            assert_eq!(click_watch(cx), Some(()));
+            cx.update(|window, _| assert!(watch_focus.is_focused(window)));
+            pane.read_with(cx, |pane, _| assert!(pane.flags.watch));
+            for (key, checked) in [("space", false), ("enter", true)] {
+                assert_eq!(press(cx, key), Some(()));
+                cx.update(|window, _| assert!(watch_focus.is_focused(window)));
+                pane.read_with(cx, |pane, _| {
+                    assert_eq!((pane.flags.watch, pane.schedule_dirty), (checked, true));
+                    assert_eq!(
+                        pane.app.as_ref().map(|app| app.schedule.live_watch_enabled),
+                        Some(false)
+                    );
+                });
+                assert_eq!(saves.get(), 0, "{key} must not activate Save");
+            }
+
+            pane.update(cx, |pane, cx| {
+                pane.set_schedule_flag(Toggle::Watch, true, cx);
+                assert!(
+                    pane.flags.watch,
+                    "a repeat of the same value does not invert it"
+                );
+                pane.saving_schedule = true;
+            });
+            assert_eq!(click_watch(cx), Some(()));
+            assert_eq!(press(cx, "space"), Some(()));
+            pane.update(cx, |pane, cx| {
+                pane.set_schedule_flag(Toggle::Watch, false, cx);
+                assert!(
+                    pane.flags.watch,
+                    "a callback arriving during Save is ignored"
+                );
+                pane.saving_schedule = false;
+                pane.revert_schedule(cx);
+                assert_eq!((pane.flags.watch, pane.schedule_dirty), (false, false));
+                pane.app = None;
+            });
+            assert_eq!(click_watch(cx), Some(()));
+            pane.update(cx, |pane, cx| {
+                pane.set_schedule_flag(Toggle::Watch, true, cx);
+                assert_eq!((pane.flags.watch, pane.schedule_dirty), (false, false));
+            });
+            assert_eq!(saves.get(), 0);
+            assert!(
+                !config.exists(),
+                "editing, rejecting, and reverting never saves"
+            );
+        }
     }
 
     fn fixture() -> AppStateDto {
