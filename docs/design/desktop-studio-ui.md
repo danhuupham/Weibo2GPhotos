@@ -66,6 +66,14 @@ viewer, **Set as cover** saves a local pick and requests an update to its
 exact Google Photos collection. In **Albums** → **Covers**, picking only
 saves locally until you apply it.
 
+**Archive** and **Trash** first list the selected photos on the current page,
+their tracked albums, and the number of distinct Google Photos items that can
+change. Hidden selections stay selected but are excluded. An item shared
+with an unselected tracked photo, or whose destination is also assigned to
+another saved album slot, is blocked. The preview checks local keys and
+bindings; it does not list albums added outside the app. Cancel makes no changes.
+If the checked selection or its saved bindings change, preview it again.
+
 #### Albums
 
 Edit local source accounts, inspect local status and stored destinations,

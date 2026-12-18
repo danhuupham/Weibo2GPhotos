@@ -1,5 +1,9 @@
 //! Headless manual photo actions (trash, archive, unarchive, restore) shared by Desktop Studio and CLI.
 
+mod preview;
+
+pub use preview::{PhotoCleanupPreview, apply_photo_cleanup_preview, preview_photo_cleanup};
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -307,6 +311,7 @@ fn check_eligibility(action: PhotoActionKind, detail: &PhotoDetail) -> Result<St
     Ok(dk.to_owned())
 }
 
+#[derive(Debug, PartialEq, Eq)]
 struct PreparedItems {
     items: Vec<PhotoActionItemResult>,
     eligible_groups: Vec<(String, Vec<usize>)>,
@@ -589,7 +594,7 @@ pub fn apply_photo_action_pass_with_sleep(
 
     let effective_note = normalize_action_note(action, note);
     let db = DbAccess::open_existing(db_path, dry_run)?;
-    let mut prepared = prepare_items(db.reader(), action, spec, dry_run)?;
+    let prepared = prepare_items(db.reader(), action, spec, dry_run)?;
 
     let Some(rw_db) = db.writer() else {
         return Ok(summarize_items(
@@ -601,6 +606,28 @@ pub fn apply_photo_action_pass_with_sleep(
         ));
     };
 
+    apply_prepared_action(
+        rw_db,
+        gp_auth_data,
+        gp_client,
+        action,
+        effective_note,
+        prepared,
+        stop_event,
+        sleep_enabled,
+    )
+}
+
+fn apply_prepared_action(
+    rw_db: &SyncDatabase,
+    gp_auth_data: &str,
+    gp_client: Option<&GPhotosClient>,
+    action: PhotoActionKind,
+    effective_note: Option<String>,
+    mut prepared: PreparedItems,
+    stop_event: Option<&StopEvent>,
+    sleep_enabled: bool,
+) -> Result<PhotoActionSummary, MaintError> {
     if !prepared.eligible_groups.is_empty() {
         if stop_event.is_some_and(StopEvent::is_set) {
             mark_groups_aborted(&prepared.eligible_groups, &mut prepared.items);

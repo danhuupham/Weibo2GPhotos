@@ -14,6 +14,7 @@ pub mod core;
 pub mod discovery;
 pub mod error;
 pub mod metadata;
+mod photo_cleanup;
 pub mod photos;
 pub mod queries;
 pub mod readonly;
@@ -32,6 +33,7 @@ pub use core::{ResetAccountOutcome, ResetMode, SyncDatabase};
 pub use discovery::{DiscoveryStore, PendingAttempts, PendingAttemptsByUid};
 pub use error::DbError;
 pub use metadata::MetadataStore;
+pub use photo_cleanup::{PhotoCleanupRow, canonical_cleanup_key};
 pub use photos::{
     DISPLACED_TRASH_PENDING_PREFIX, PendingUpload, PhotoFailureParams, PhotosStore,
     RequeueStatusSummary, UploadCheckpoint,

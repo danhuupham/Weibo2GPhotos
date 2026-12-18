@@ -27,6 +27,8 @@ use w2g_sync::maint::photo_actions::{
     PhotoActionKind, PhotoActionSummary, PhotoTargetSpec, apply_photo_action_pass,
 };
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+use w2g_sync::maint::photo_actions::{PhotoCleanupPreview, apply_photo_cleanup_preview};
+#[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 use w2g_sync::ports::FaceAnalyzer;
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 use w2g_sync::sync_run::FaceFilterError;
@@ -544,19 +546,7 @@ impl DesktopRuntime {
         targets: Vec<(String, String)>,
         stop_event: Option<&StopEvent>,
     ) -> Result<PhotoActionSummary, BackendError> {
-        // Serialize with sync (DB run lock) and other Google Photos
-        // maintenance jobs (maint lock), acquired in db->maint order.
-        let mut db_lock = ProcessLock::new(self.inner.config.lock_path_default());
-        db_lock
-            .acquire()
-            .map_err(|e| BackendError::conflict(e.to_string()))?;
-        let mut maint_lock = ProcessLock::for_resource(
-            resolve_gphotos_maint_lock_path(&self.inner.app_home),
-            GPHOTOS_MAINT_RESOURCE,
-        );
-        maint_lock
-            .acquire()
-            .map_err(|e| BackendError::conflict(e.to_string()))?;
+        let _locks = self.acquire_photo_action_locks()?;
         let gp_auth_data =
             crate::app_ops::load_gp_auth_data_with_store(self.inner.credentials.as_ref()).map_err(
                 |e| BackendError::internal(format!("Failed to load GP_AUTH_DATA credential: {e}")),
@@ -581,6 +571,51 @@ impl DesktopRuntime {
         })?;
         (self.inner.notify_ui)();
         Ok(summary)
+    }
+
+    #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+    pub(super) fn apply_photo_cleanup_sync(
+        &self,
+        preview: PhotoCleanupPreview,
+        stop_event: Option<&StopEvent>,
+    ) -> Result<PhotoActionSummary, BackendError> {
+        let _locks = self.acquire_photo_action_locks()?;
+        let gp_auth_data =
+            crate::app_ops::load_gp_auth_data_with_store(self.inner.credentials.as_ref()).map_err(
+                |e| BackendError::internal(format!("Failed to load GP_AUTH_DATA credential: {e}")),
+            )?;
+        let summary = apply_photo_cleanup_preview(
+            &self.inner.db_path,
+            &gp_auth_data,
+            None,
+            preview,
+            stop_event,
+            true,
+        )
+        .map_err(|err| match err {
+            MaintError::InvalidInput(msg) => BackendError::bad_request(msg),
+            MaintError::Validation(msg) => BackendError::conflict(msg),
+            other => BackendError::unavailable(other.to_string()),
+        })?;
+        (self.inner.notify_ui)();
+        Ok(summary)
+    }
+
+    fn acquire_photo_action_locks(&self) -> Result<(ProcessLock, ProcessLock), BackendError> {
+        // Serialize with sync (DB run lock) and other Google Photos
+        // maintenance jobs (maint lock), acquired in db->maint order.
+        let mut db_lock = ProcessLock::new(self.inner.config.lock_path_default());
+        db_lock
+            .acquire()
+            .map_err(|e| BackendError::conflict(e.to_string()))?;
+        let mut maint_lock = ProcessLock::for_resource(
+            resolve_gphotos_maint_lock_path(&self.inner.app_home),
+            GPHOTOS_MAINT_RESOURCE,
+        );
+        maint_lock
+            .acquire()
+            .map_err(|e| BackendError::conflict(e.to_string()))?;
+        Ok((db_lock, maint_lock))
     }
 
     /// Execute a forward or reverse Sino-Vietnamese dictionary lookup synchronously.

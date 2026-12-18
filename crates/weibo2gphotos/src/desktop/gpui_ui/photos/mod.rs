@@ -17,7 +17,10 @@ use w2g_core::shutdown::StopEvent;
 use w2g_db::ReadOnlyPool;
 use w2g_db::queries::{AlbumRow, PhotoDetail, PhotoItem, PhotosPage, UserRow};
 use w2g_db::records::CoverSlotSnapshot;
-use w2g_sync::maint::photo_actions::{PhotoActionKind, PhotoActionOutcome, PhotoActionSummary};
+use w2g_sync::maint::photo_actions::{
+    PhotoActionKind, PhotoActionOutcome, PhotoActionSummary, PhotoCleanupPreview,
+    preview_photo_cleanup,
+};
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 use super::input::{Input, InputChanged};
@@ -31,9 +34,11 @@ const MAX_THUMB_CACHE: usize = 256;
 
 type ThumbResult = Result<Arc<RenderImage>, String>;
 
-struct TrashConfirmation {
-    targets: Vec<PhotoKey>,
-    off_page: usize,
+struct CleanupReview {
+    id: u64,
+    kind: PhotoActionKind,
+    hidden: usize,
+    result: Option<Result<PhotoCleanupPreview, String>>,
 }
 
 #[derive(Default)]
@@ -67,7 +72,8 @@ pub(crate) struct PhotosPane {
     jump: Entity<Input>,
     picker: Option<view::Picker>,
     selection: Selection,
-    confirm_trash: Option<TrashConfirmation>,
+    cleanup_review: Option<CleanupReview>,
+    cleanup_id: u64,
     busy: bool,
     outcome: Option<String>,
     loupe: Loupe,
@@ -124,7 +130,8 @@ impl PhotosPane {
             jump,
             picker: None,
             selection: Selection::default(),
-            confirm_trash: None,
+            cleanup_review: None,
+            cleanup_id: 0,
             busy: false,
             outcome: None,
             loupe: Loupe::default(),
@@ -172,7 +179,7 @@ impl PhotosPane {
         self.search_id = self.search_id.wrapping_add(1);
         self.selection.clear();
         self.picker = None;
-        self.confirm_trash = None;
+        self.cleanup_review = None;
         self.close_loupe(cx);
     }
 
@@ -200,6 +207,7 @@ impl PhotosPane {
     }
 
     fn load(&mut self, refresh_choices: bool, cx: &mut Context<'_, Self>) {
+        self.cleanup_review = None;
         self.query_id = self.query_id.wrapping_add(1);
         let query_id = self.query_id;
         self.loading = true;
@@ -591,53 +599,102 @@ impl PhotosPane {
     }
 
     fn request_action(&mut self, kind: PhotoActionKind, cx: &mut Context<'_, Self>) {
-        let targets = self.selection.targets(kind);
-        if self.busy
-            || targets.is_empty()
-            || self.loupe.target.is_some()
-            || self.confirm_trash.is_some()
+        if self.busy || self.loading || self.loupe.target.is_some() || self.cleanup_review.is_some()
         {
             return;
         }
-        if kind == PhotoActionKind::Trash {
-            let visible = self
-                .page_items()
-                .iter()
-                .filter(|photo| {
-                    targets
-                        .iter()
-                        .any(|key| photo.uid == key.0 && photo.pid == key.1)
-                })
-                .count();
-            self.confirm_trash = Some(TrashConfirmation {
-                off_page: targets.len().saturating_sub(visible),
-                targets,
-            });
-            self.focus_loupe = true;
-            cx.notify();
-        } else {
-            self.apply_action(kind, targets, cx);
-        }
-    }
-
-    fn apply_action(
-        &mut self,
-        kind: PhotoActionKind,
-        targets: Vec<PhotoKey>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.busy || targets.is_empty() {
+        if matches!(kind, PhotoActionKind::Archive | PhotoActionKind::Trash) {
+            self.request_cleanup_review(kind, cx);
             return;
         }
+        let targets = self.selection.targets(kind);
+        if targets.is_empty() {
+            return;
+        }
+        self.run_action(kind, cx, move |runtime, stop| {
+            runtime
+                .apply_photo_action_sync(kind, targets, Some(stop))
+                .map_err(|err| err.message)
+        });
+    }
+
+    fn request_cleanup_review(&mut self, kind: PhotoActionKind, cx: &mut Context<'_, Self>) {
+        let targets: Vec<_> = self
+            .page_items()
+            .iter()
+            .map(photo_key)
+            .filter(|key| self.selection.selected.contains_key(key))
+            .collect();
+        let hidden = self.selection.selected.len().saturating_sub(targets.len());
+        self.cleanup_id = self.cleanup_id.wrapping_add(1);
+        let id = self.cleanup_id;
+        let empty = targets.is_empty();
+        self.cleanup_review = Some(CleanupReview {
+            id,
+            kind,
+            hidden,
+            result: empty.then(|| Err("No selected photos are on this page.".to_owned())),
+        });
+        self.focus_loupe = true;
+        cx.notify();
+        if empty {
+            return;
+        }
+        let db_path = self.runtime.db_path().to_path_buf();
+        let task = cx.background_spawn(async move {
+            preview_photo_cleanup(&db_path, kind, targets).map_err(|err| err.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(review) = this
+                    .cleanup_review
+                    .as_mut()
+                    .filter(|review| review.id == id)
+                {
+                    review.result = Some(result);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_cleanup(&mut self, id: u64, cx: &mut Context<'_, Self>) {
+        if self.busy || self.loading || self.cleanup_review.as_ref().is_none_or(|review| {
+            review.id != id
+                || !matches!(&review.result, Some(Ok(preview)) if preview.actionable_count() > 0)
+        }) {
+            return;
+        }
+        let Some(CleanupReview {
+            kind,
+            result: Some(Ok(preview)),
+            ..
+        }) = self.cleanup_review.take()
+        else {
+            return;
+        };
+        self.run_action(kind, cx, move |runtime, stop| {
+            runtime
+                .apply_photo_cleanup_sync(preview, Some(stop))
+                .map_err(|err| err.message)
+        });
+    }
+
+    fn run_action(
+        &mut self,
+        kind: PhotoActionKind,
+        cx: &mut Context<'_, Self>,
+        work: impl FnOnce(DesktopRuntime, &StopEvent) -> Result<PhotoActionSummary, String>
+        + Send
+        + 'static,
+    ) {
         self.busy = true;
         self.outcome = None;
         let runtime = self.runtime.clone();
         let stop = Arc::clone(&self.stop);
-        let task = cx.background_spawn(async move {
-            runtime
-                .apply_photo_action_sync(kind, targets, Some(&stop))
-                .map_err(|err| err.message)
-        });
+        let task = cx.background_spawn(async move { work(runtime, &stop) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| this.action_done(kind, result, cx));
@@ -682,7 +739,7 @@ impl PhotosPane {
     }
 
     fn sync_field_availability(&mut self, cx: &mut Context<'_, Self>) {
-        let disabled = self.loupe.target.is_some() || self.confirm_trash.is_some();
+        let disabled = self.loupe.target.is_some() || self.cleanup_review.is_some();
         if disabled != self.fields_disabled {
             self.fields_disabled = disabled;
             for field in [&self.note, &self.picker_search, &self.jump] {
@@ -704,26 +761,97 @@ impl Drop for PhotosPane {
 
 #[cfg(all(test, feature = "gpui-ui-test"))]
 mod gpui_tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::TestAppContext;
     use w2g_sync::maint::photo_actions::PhotoActionKind;
 
     use super::*;
 
     #[gpui::test]
-    fn empty_photos_window_keeps_confirm_targets_stable_on_selection_change(
+    fn cleanup_review_excludes_other_pages_and_escape_leaves_selection_unmodified(
         cx: &mut TestAppContext,
     ) {
         let temp = tempfile::tempdir().unwrap();
-        let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        let runtime = DesktopRuntime::new(
+        let db_path = temp.path().join("state.sqlite3");
+        let runtime = DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
-            temp.path().join("state.sqlite3"),
-            Arc::clone(&noop),
-            noop,
+            db_path.clone(),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
         );
         let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
-        assert_ready_and_preview(&pane, cx);
+        cx.run_until_parked();
+        let item = make_cleanup_fixture(&db_path);
+        let version = w2g_db::db_version_token(&db_path);
+
+        for kind in [PhotoActionKind::Archive, PhotoActionKind::Trash] {
+            pane.update(cx, |pane, cx| {
+                assert!(!pane.loading);
+                pane.page = Some(PhotosPage {
+                    items: vec![item.clone()],
+                    total: 1,
+                    page: 1,
+                    per_page: pane.filters.per_page,
+                    pages: 1,
+                });
+                pane.selection
+                    .selected
+                    .insert(photo_key(&item), "uploaded".to_owned());
+                pane.selection.selected.insert(
+                    ("200".to_owned(), "off-page".to_owned()),
+                    "uploaded".to_owned(),
+                );
+                pane.request_action(kind, cx);
+            });
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, _| {
+                let review = pane.cleanup_review.as_ref().unwrap();
+                assert_eq!(review.hidden, 1);
+                let preview = review.result.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(preview.actionable_count(), 1);
+                assert_eq!(preview.items()[0].pid.as_deref(), Some("current-page"));
+            });
+            cx.simulate_keystrokes("escape");
+            pane.read_with(cx, |pane, _| {
+                assert!(pane.cleanup_review.is_none());
+                assert!(!pane.busy);
+                assert_eq!(pane.selection.selected.len(), 2);
+            });
+            assert_eq!(w2g_db::db_version_token(&db_path), version);
+        }
+    }
+
+    fn make_cleanup_fixture(path: &std::path::Path) -> PhotoItem {
+        use w2g_core::config_profiles::AlbumEntry;
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::records::{PhotoRecord, PostRecord};
+
+        let db = w2g_db::SyncDatabase::open(path).unwrap();
+        db.albums
+            .upsert_album_entry(None, AlbumEntry::new("Album A", vec!["100".to_owned()]))
+            .unwrap();
+        db.albums.set_album_id("Album A", "saved-fixture").unwrap();
+        let mut photo = PhotoRecord::new("current-page", "post", PhotoStatus::Uploaded);
+        photo.dedup_key = Some("dedup-fixture".to_owned());
+        photo.media_key = Some("media-fixture".to_owned());
+        db.photos
+            .record_batch_sync(
+                "100",
+                1,
+                &["post"],
+                &[photo],
+                Some("Album A"),
+                &[PostRecord::new("post")],
+            )
+            .unwrap();
+        // This fixture is installed directly as a loaded page to avoid fetching thumbnails.
+        w2g_db::ReadOnlyDb::open(path)
+            .unwrap()
+            .query_photo_detail("100", "current-page")
+            .unwrap()
+            .unwrap()
+            .item
     }
 
     #[gpui::test]
@@ -757,32 +885,6 @@ mod gpui_tests {
             assert!(pane.thumbnails.is_empty());
             assert!(pane.queue.is_empty());
             assert!(pane.fetching.is_empty());
-        });
-    }
-
-    fn assert_ready_and_preview(pane: &Entity<PhotosPane>, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        pane.update(cx, |pane, cx| {
-            assert!(!pane.loading);
-            assert_eq!(pane.page.as_ref().map(|page| page.total), Some(0));
-            pane.selection.selected.insert(
-                ("fixture_uid".to_owned(), "fixture_pid".to_owned()),
-                "uploaded".to_owned(),
-            );
-            pane.request_action(PhotoActionKind::Trash, cx);
-            pane.selection.clear();
-            assert_eq!(
-                pane.confirm_trash
-                    .as_ref()
-                    .map(|confirmation| confirmation.targets.as_slice()),
-                Some(&[("fixture_uid".to_owned(), "fixture_pid".to_owned())][..])
-            );
-            assert_eq!(
-                pane.confirm_trash
-                    .as_ref()
-                    .map(|confirmation| confirmation.off_page),
-                Some(1)
-            );
         });
     }
 }
