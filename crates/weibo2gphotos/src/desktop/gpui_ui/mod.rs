@@ -34,6 +34,8 @@ use self::{
     settings::SettingsPane,
 };
 
+const STUDIO_RAIL_WIDTH: f32 = 172.;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Workspace {
     #[default]
@@ -370,7 +372,7 @@ impl StudioRoot {
 
     fn render_rail(&self, cx: &Context<'_, Self>) -> gpui::Div {
         div()
-            .w(px(172.))
+            .w(px(STUDIO_RAIL_WIDTH))
             .flex_none()
             .flex()
             .flex_col()
