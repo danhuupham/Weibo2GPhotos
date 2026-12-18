@@ -53,6 +53,13 @@ struct Loupe {
     version: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickerChoices {
+    Loading,
+    Ready,
+    Unavailable,
+}
+
 pub(crate) struct PhotosPane {
     runtime: DesktopRuntime,
     data: Arc<DashboardState>,
@@ -67,10 +74,12 @@ pub(crate) struct PhotosPane {
     prefetched_query: Option<(u64, usize)>,
     albums: Vec<AlbumRow>,
     users: Vec<UserRow>,
+    picker_choices: PickerChoices,
     note: Entity<Input>,
     picker_search: Entity<Input>,
     jump: Entity<Input>,
     picker: Option<view::Picker>,
+    compact_filters_open: bool,
     selection: Selection,
     cleanup_review: Option<CleanupReview>,
     cleanup_id: u64,
@@ -125,10 +134,12 @@ impl PhotosPane {
             prefetched_query: None,
             albums: Vec::new(),
             users: Vec::new(),
+            picker_choices: PickerChoices::Loading,
             note,
             picker_search,
             jump,
             picker: None,
+            compact_filters_open: false,
             selection: Selection::default(),
             cleanup_review: None,
             cleanup_id: 0,
@@ -208,6 +219,12 @@ impl PhotosPane {
 
     fn load(&mut self, refresh_choices: bool, cx: &mut Context<'_, Self>) {
         self.cleanup_review = None;
+        // A resize can supersede the first page query before it returns. Carry
+        // unresolved choices into its replacement; a successful empty list is ready.
+        let refresh_choices = refresh_choices || self.picker_choices != PickerChoices::Ready;
+        if refresh_choices {
+            self.picker_choices = PickerChoices::Loading;
+        }
         self.query_id = self.query_id.wrapping_add(1);
         let query_id = self.query_id;
         self.loading = true;
@@ -235,13 +252,14 @@ impl PhotosPane {
                 if this.query_id != query_id {
                     return;
                 }
-                if let Some((albums, users)) = choices {
-                    if let Some(albums) = albums {
+                if let Some(choices) = choices {
+                    this.picker_choices = if let (Some(albums), Some(users)) = choices {
                         this.albums = albums;
-                    }
-                    if let Some(users) = users {
                         this.users = users;
-                    }
+                        PickerChoices::Ready
+                    } else {
+                        PickerChoices::Unavailable
+                    };
                 }
                 this.loading = false;
                 match result {
@@ -765,6 +783,173 @@ mod gpui_tests {
     use w2g_sync::maint::photo_actions::PhotoActionKind;
 
     use super::*;
+
+    #[gpui::test]
+    fn first_resize_carries_unresolved_album_and_uid_choices_into_the_replacement_page(
+        cx: &mut TestAppContext,
+    ) {
+        use w2g_core::config_profiles::AlbumEntry;
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("state.sqlite3");
+        let db = w2g_db::SyncDatabase::open(&db_path).unwrap();
+        db.albums
+            .upsert_album_entry(
+                None,
+                AlbumEntry::new("Fixture album", vec!["31000".to_owned()]),
+            )
+            .unwrap();
+        drop(db); // Close the writer before the Photos pane opens the fixture.
+
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path,
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let mut pane = PhotosPane::new(runtime, window, cx);
+            assert_eq!(pane.picker_choices, PickerChoices::Loading);
+            let first = pane.query_id;
+            // Queue the replacement before yielding to either background load.
+            assert!(pane.filters.resize_page(4));
+            pane.load(false, cx);
+            assert_ne!(pane.query_id, first);
+            pane
+        });
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.picker_choices, PickerChoices::Ready);
+            assert_eq!(pane.page.as_ref().map(|page| page.total), Some(0));
+            assert_eq!(
+                pane.albums.first().map(|album| album.album_name.as_str()),
+                Some("Fixture album")
+            );
+            assert_eq!(
+                pane.users.first().map(|user| user.uid.as_str()),
+                Some("31000")
+            );
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::{StudioRoot, StudioRoute, Workspace};
+        use gpui::{Modifiers, px, size};
+        use image::{Frame, Rgba, RgbaImage};
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("empty.sqlite3");
+        drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
+        let fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3"));
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path,
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let mut root = StudioRoot::new(runtime, true, window, cx);
+            root.navigate(StudioRoute::Workspace(Workspace::Photos), window, cx);
+            root
+        });
+        cx.run_until_parked();
+        let pane = root.read_with(cx, |root, cx| {
+            assert!(root.dashboard.read(cx).has_loaded_state());
+            root.photos.as_ref().unwrap().clone()
+        });
+        for (width, height, compact, last_tile, last_select) in [
+            (960., 560., true, "photos-media-3", "photos-select-3"),
+            (1024., 768., true, "photos-media-3", "photos-select-3"),
+            (1440., 900., false, "photos-media-5", "photos-select-5"),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            pane.update(cx, |pane, cx| {
+                assert!(!pane.loading && pane.error.is_none());
+                let per_page = pane.filters.per_page;
+                // The actual test window renders a normal page with in-memory pixels
+                // instead of asking the CDN to resolve any of the synthetic item keys.
+                let items: Vec<_> = [(120, 180), (150, 200), (180, 120)]
+                    .into_iter()
+                    .cycle()
+                    .take(usize::try_from(per_page).unwrap())
+                    .enumerate()
+                    .map(|(i, (width, height))| {
+                        let mut photo = fixture.clone();
+                        photo.pid = format!("fixture-{i}");
+                        photo.filename = Some(format!("Ảnh mùa đông 微博精选 {i}.jpg"));
+                        photo.album_name = Some("Mùa thu Hà Nội 微博精选".to_owned());
+                        photo.width = Some(i64::from(width));
+                        photo.height = Some(i64::from(height));
+                        let image = RgbaImage::from_pixel(width, height, Rgba([60, 90, 130, 255]));
+                        pane.thumbnails.insert(
+                            photo_key(&photo),
+                            Ok(Arc::new(RenderImage::new([Frame::new(image)]))),
+                        );
+                        photo
+                    })
+                    .collect();
+                pane.page = Some(PhotosPage {
+                    items,
+                    total: per_page * 3,
+                    page: 1,
+                    per_page,
+                    pages: 3,
+                });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let mut bounds = |id| {
+                cx.debug_bounds(id)
+                    .unwrap_or_else(|| panic!("{width}x{height}: missing rendered {id}"))
+            };
+            let first = bounds("photos-media-0");
+            let last = bounds(last_tile);
+            let select = bounds(last_select);
+            let body = bounds("photos-body");
+            let gallery = bounds("photos-gallery");
+            let footer = bounds("photos-pagination");
+            let (actual_viewport, scale) =
+                cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
+            assert_eq!(actual_viewport, size(px(width), px(height)));
+            assert_eq!(
+                cx.debug_bounds("photos-more-filters").is_some(),
+                compact,
+                "unexpected filter mode at {width}x{height}, scale {scale}"
+            );
+            assert_eq!(first.size.width, first.size.height);
+            assert_eq!(first.size, last.size);
+            assert_eq!(first.origin.y, last.origin.y);
+            assert!(first.origin.x < last.origin.x && last.right() <= body.right());
+            assert!(
+                select.origin.y >= last.bottom(),
+                "{width}x{height}, scale {scale}: Select {select:?} overlaps square media {last:?}"
+            );
+            assert!(
+                select.bottom() <= body.bottom() && select.bottom() <= gallery.bottom(),
+                "{width}x{height}, scale {scale}, compact {compact}: Select {select:?} is clipped; media {last:?}, gallery {gallery:?}, body {body:?}, footer {footer:?}"
+            );
+            assert!(
+                select.origin.x >= last.origin.x && select.right() <= last.right(),
+                "{width}x{height}, scale {scale}: Select {select:?} extends outside its card width {last:?}"
+            );
+            assert!(footer.origin.y >= body.bottom());
+            let bottom_inset = if compact { 12. } else { 20. };
+            assert_eq!(footer.bottom(), px(height - bottom_inset));
+            cx.simulate_click(select.center(), Modifiers::default());
+            pane.update(cx, |pane, cx| {
+                assert_eq!(pane.selection.selected.len(), 1);
+                pane.selection.clear();
+                cx.notify();
+            });
+        }
+    }
 
     #[gpui::test]
     fn cleanup_review_excludes_other_pages_and_escape_leaves_selection_unmodified(

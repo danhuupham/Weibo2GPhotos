@@ -63,10 +63,13 @@ actions before dispatch. Read the result before widening the selection.
 
 #### Photos
 
-Filter local photos and inspect a photo’s source or preview. In the photo
-viewer, **Set as cover** saves a local pick and requests an update to its
-exact Google Photos collection. In **Albums** → **Library** → **Cover**, picking only
-saves locally until you apply it.
+Browse photos collected from Weibo. Search by note or filter by album or
+account. Grid thumbnails are 1:1 visual crops, centered on a known face when
+available. The photo viewer shows the full frame at its original proportions.
+Neither view changes the source file. In a short window, use **More filters**
+for sorting and status. In the viewer, **Set as cover** saves a local pick and
+requests an update to its exact Google Photos collection. In **Albums** →
+**Library** → **Cover**, picking only saves locally until you apply it.
 
 **Archive** and **Trash** first list the selected photos on the current page,
 their tracked albums, and the number of distinct Google Photos items that can
