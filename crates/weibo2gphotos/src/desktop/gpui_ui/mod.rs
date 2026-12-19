@@ -26,6 +26,7 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex,
     sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
+    tab::{Tab, TabBar},
     v_flex,
 };
 
@@ -82,6 +83,11 @@ impl Workspace {
         }
     }
 }
+
+const ALBUM_TABS: [(Workspace, &str, &str); 2] = [
+    (Workspace::Albums, "Library", "albums-library-tab"),
+    (Workspace::AlbumStatus, "Album Status", "albums-status-tab"),
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum StudioRoute {
@@ -495,41 +501,37 @@ impl StudioRoot {
             )
     }
 
-    fn render_album_navigation(&self, cx: &Context<'_, Self>) -> gpui::Stateful<gpui::Div> {
+    fn render_album_navigation(&self, cx: &Context<'_, Self>) -> gpui::Div {
+        let focus_foreground = cx.theme().foreground;
+        let selected = ALBUM_TABS
+            .iter()
+            .position(|(workspace, _, _)| *workspace == self.page)
+            .unwrap_or_default();
         div()
-            .id("album-navigation")
-            .role(Role::TabList)
             .px_5()
             .pt_1()
-            .flex()
-            .flex_wrap()
-            .gap_3()
             .border_b_1()
             .border_color(tone(Tone::Border))
-            .children(
-                [
-                    (Workspace::Albums, "Library"),
-                    (Workspace::AlbumStatus, "Album Status"),
-                ]
-                .into_iter()
-                .map(|(page, label)| {
-                    let selected = self.page == page;
-                    nav_tab(page, label, selected, tone, cx)
-                        .relative()
-                        .bg(tone(Tone::Canvas))
-                        .border_color(tone(Tone::Canvas))
-                        .when(selected, |tab| {
-                            tab.font_weight(gpui::FontWeight::SEMIBOLD).child(
-                                div()
-                                    .absolute()
-                                    .left(px(4.))
-                                    .right(px(4.))
-                                    .bottom(px(0.))
-                                    .h(px(2.))
-                                    .bg(tone(Tone::Accent)),
-                            )
-                        })
-                }),
+            .child(
+                TabBar::new("album-navigation")
+                    .underline()
+                    .selected_index(selected)
+                    .children(ALBUM_TABS.into_iter().map(|(_, label, selector)| {
+                        Tab::new()
+                            .label(label)
+                            // The label shows focus independently of Kit's selection underline.
+                            .focus(|style| {
+                                style
+                                    .text_decoration_2()
+                                    .text_decoration_color(focus_foreground)
+                            })
+                            .debug_selector(move || selector.to_owned())
+                    }))
+                    .on_click(cx.listener(|root, index: &usize, window, cx| {
+                        if let Some((workspace, _, _)) = ALBUM_TABS.get(*index) {
+                            root.navigate(StudioRoute::Workspace(*workspace), window, cx);
+                        }
+                    })),
             )
     }
 
@@ -691,27 +693,6 @@ fn discard_dialog(cx: &Context<'_, StudioRoot>) -> impl IntoElement {
                     },
                 )),
         )
-}
-
-fn nav_tab(
-    page: Workspace,
-    label: &'static str,
-    selected: bool,
-    palette: fn(Tone) -> gpui::Rgba,
-    cx: &Context<'_, StudioRoot>,
-) -> gpui::Stateful<gpui::Div> {
-    nav_button(
-        page.label(),
-        label,
-        selected,
-        palette,
-        cx,
-        move |root, window, cx| {
-            root.navigate(StudioRoute::Workspace(page), window, cx);
-        },
-    )
-    .role(Role::Tab)
-    .aria_selected(selected)
 }
 
 fn nav_button(
