@@ -331,40 +331,17 @@ impl IssuesPane {
                 "Completed and interrupted runs will appear here.",
             ));
         }
-        let active = self
-            .app
-            .as_ref()
-            .and_then(|app| app.active_job.as_ref())
-            .filter(|job| job.kind == JobKind::Sync);
         column = column.child(note(format!("Last {} runs", report.runs.len())));
-        column.children(
-            report
-                .runs
-                .iter()
-                .enumerate()
-                .map(|(index, run)| self.run_row(run, overlay_job(run, index, active), entity, cx)),
-        )
+        column.children(report.runs.iter().map(|run| self.run_row(run, entity, cx)))
     }
 
-    fn run_row(
-        &self,
-        run: &SyncRunRecord,
-        live: Option<&ActiveJobDto>,
-        entity: &Entity<Self>,
-        cx: &App,
-    ) -> GroupBox {
-        let (badge, rejected, failed) = run_counters(run, live);
-        let duration = run.duration_sec.map_or_else(
-            || {
-                if live.is_some() {
-                    "Live".into()
-                } else {
-                    "—".into()
-                }
-            },
-            |seconds| format!("{seconds:.1}s"),
-        );
-        let badge = Tag::secondary().child(badge);
+    fn run_row(&self, run: &SyncRunRecord, entity: &Entity<Self>, cx: &App) -> GroupBox {
+        let status = run
+            .status
+            .map_or("No completion recorded", RunStatus::as_str);
+        let duration = run
+            .duration_sec
+            .map_or_else(|| "—".into(), |seconds| format!("{seconds:.1}s"));
         let mut row = GroupBox::new()
             .fill()
             .id(format!("issues-run-{}", run.run_id))
@@ -378,18 +355,18 @@ impl IssuesPane {
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(format!("Run #{}", run.run_id)),
+                            .child(gpui::text!(format!("Run #{}", run.run_id))),
                     )
-                    .child(badge),
+                    .child(Tag::secondary().child(gpui::text!(status))),
             )
             .child(note(format!(
                 "{duration} · {}",
                 local_db_stamp(&run.started_at)
             )))
-            .child(note(format!(
-                "{} uploaded · {rejected} filtered · {failed} errors",
-                run.photos_uploaded
-            )))
+            .child(note(gpui::text!(format!(
+                "{} uploaded · {} filtered · {} errors",
+                run.photos_uploaded, run.photos_rejected, run.photos_failed
+            ))))
             .children(run.mode.as_ref().map(|mode| note(mode.clone())));
         if let Some(error) = &run.error_message {
             let id = run.run_id;
@@ -484,6 +461,13 @@ impl Render for IssuesPane {
                     ),
             );
         if let Some(app) = &self.app {
+            if let Some(job) = app
+                .active_job
+                .as_ref()
+                .filter(|job| job.kind == JobKind::Sync)
+            {
+                content = content.child(live_sync(job));
+            }
             if let Some(config_error) = &app.config_error {
                 content = content.child(
                     Alert::warning("issues-config-warning", config_error.clone())
@@ -553,7 +537,7 @@ fn section_heading(text: &'static str) -> gpui::Stateful<Div> {
         .role(Role::Heading)
         .text_size(px(16.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(text)
+        .child(gpui::text!(text))
 }
 
 fn note(text: impl IntoElement) -> Div {
@@ -607,37 +591,24 @@ fn toggle<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, value: T) {
     }
 }
 
-fn overlay_job<'a>(
-    run: &SyncRunRecord,
-    index: usize,
-    active: Option<&'a ActiveJobDto>,
-) -> Option<&'a ActiveJobDto> {
-    if index == 0 && run.status.is_none() && run.completed_at.is_none() {
-        active.filter(|job| !job.dry_run)
+fn live_sync(job: &ActiveJobDto) -> GroupBox {
+    let phase = if job.stop_requested {
+        "stopping"
     } else {
-        None
-    }
-}
-
-fn run_counters(run: &SyncRunRecord, live: Option<&ActiveJobDto>) -> (&'static str, i64, i64) {
-    match live {
-        Some(job) => (
-            if job.stop_requested {
-                "stopping"
-            } else {
-                job.progress.phase.as_str()
-            },
-            run.photos_rejected
-                .max(i64::try_from(job.progress.photos_rejected).unwrap_or(i64::MAX)),
-            run.photos_failed
-                .max(i64::try_from(job.progress.photos_failed).unwrap_or(i64::MAX)),
-        ),
-        None => (
-            run.status.map_or("running", RunStatus::as_str),
-            run.photos_rejected,
-            run.photos_failed,
-        ),
-    }
+        job.progress.phase.as_str()
+    };
+    GroupBox::new()
+        .outline()
+        .id("issues-live-sync")
+        .title(section_heading(if job.dry_run {
+            "Sync preview"
+        } else {
+            "Current sync"
+        }))
+        .child(note(gpui::text!(format!(
+            "{phase} · {} filtered · {} errors",
+            job.progress.photos_rejected, job.progress.photos_failed
+        ))))
 }
 
 fn local_db_stamp(raw: &str) -> String {
@@ -699,9 +670,54 @@ mod tests {
         let first = report.runs.first().unwrap();
         assert_eq!(first.run_id, id);
         assert_eq!(first.mode.as_deref(), Some("fixture"));
+    }
 
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    fn sync_history_keeps_saved_results_with_and_without_a_live_job(cx: &mut gpui::TestAppContext) {
+        use std::sync::Arc;
+        use w2g_core::credentials::MemoryCredentialStore;
+        use w2g_db::{FinishSyncRunParams, UpdateSyncRunProgressParams};
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let path = home.join("issues.sqlite3");
+        let db = SyncDatabase::open(&path).unwrap();
+        let completed = db.runs.start_sync_run(None).unwrap();
+        db.runs
+            .finish_sync_run(&FinishSyncRunParams {
+                photos_uploaded: 8,
+                ..FinishSyncRunParams::completed(completed)
+            })
+            .unwrap();
+        let run_id = db.runs.start_sync_run(None).unwrap();
+        db.runs
+            .update_sync_run_progress(&UpdateSyncRunProgressParams {
+                run_id,
+                photos_uploaded: 4,
+                photos_rejected: 3,
+                photos_failed: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        db.close();
+
+        let runtime = DesktopRuntime::with_credential_store(
+            home.to_owned(),
+            home.join("config.toml"),
+            path,
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|window, cx| IssuesPane::new(runtime, window, cx));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        // Job IDs and SQLite run IDs can coincide even for unrelated work.
         let active = ActiveJobDto {
-            id: 1,
+            id: u64::try_from(run_id).unwrap(),
             kind: JobKind::Sync,
             started_at: String::new(),
             stop_requested: false,
@@ -709,24 +725,46 @@ mod tests {
             progress: crate::desktop::types::JobProgressDto {
                 phase: crate::desktop::types::JobPhase::Uploading,
                 photos_rejected: 5,
-                photos_failed: 2,
+                photos_failed: 9,
                 ..Default::default()
             },
         };
-        let live = overlay_job(first, 0, Some(&active));
-        assert_eq!(run_counters(first, live), ("uploading", 5, 2));
-        assert!(overlay_job(first, 1, Some(&active)).is_none());
-        let mut preview = active.clone();
-        preview.dry_run = true;
-        let visible = run_counters(first, overlay_job(first, 0, Some(&preview)));
-        assert_eq!(
-            visible,
-            ("running", 0, 0),
-            "a preview cannot relabel or add counters to the existing SQLite audit row",
-        );
-        let mut completed = first.clone();
-        completed.status = Some(RunStatus::Completed);
-        assert!(overlay_job(&completed, 0, Some(&active)).is_none());
+        let preview = ActiveJobDto {
+            dry_run: true,
+            stop_requested: true,
+            ..active.clone()
+        };
+        for (job, heading, phase) in [
+            (None, None, None),
+            (Some(active), Some("Current sync"), Some("uploading")),
+            (Some(preview), Some("Sync preview"), Some("stopping")),
+        ] {
+            pane.update(cx, |pane, cx| {
+                pane.app.as_mut().unwrap().active_job = job;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let text = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            let tree: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let visible = |label: &str| nodes.values().any(|node| node["aria"]["value"] == label);
+            assert!(visible(&format!("Run #{run_id}")));
+            assert!(visible(&format!("Run #{completed}")));
+            assert!(visible("No completion recorded"));
+            assert!(!visible("running"));
+            assert!(visible("4 uploaded · 3 filtered · 2 errors"));
+            assert!(visible("completed"));
+            assert!(visible("8 uploaded · 0 filtered · 0 errors"));
+            for label in ["Current sync", "Sync preview"] {
+                assert_eq!(visible(label), heading == Some(label));
+            }
+            for stage in ["uploading", "stopping"] {
+                assert_eq!(
+                    visible(&format!("{stage} · 5 filtered · 9 errors")),
+                    phase == Some(stage)
+                );
+            }
+        }
     }
 
     #[test]
