@@ -205,6 +205,9 @@ A hard Search error or a stop request prevents that sweep.
 - `maintenance::search_trash::restore_trash_sources_pass` (and single-source `restore_trash_pass`) reverses one or more keywords or utility collection labels (repeatable `--keyword`) while leaving unrelated matches trashed.
 - Pass a label as written, or prefix it with `search:` or `collection:` to limit the source type. A photo matched by several sources can be restored by any one of them. Older comma-joined notes and legacy Archive notes with prefixes shared by keywords, collections, or manual actions can be ambiguous. Old manually entered notes that imitate a reserved source label cannot be distinguished from source records. If an older note is ambiguous, preview and use `photo restore --target UID:PID` instead of guessing a source.
 - `w2g_gphotos::trash::list_trash_dedup_keys` enumerates the Google Photos bin once via `PhotosGetUserTrash` up to `MAX_TRASH_PAGES`, and `w2g_gphotos::trash::restore_trash_batch` restores eligible items in `RESTORE_BATCH_SIZE` batches via `PhotosDeleteItems` action `3`.
+- Archive and bin listings follow a fresh cursor even when a page yields no
+  new keys. If a cursor repeats, `archive-to-trash` and live `restore-trash`
+  report an incomplete scan and send no mutation batches.
 - Restore acts on existing Google Photos items without re-uploading. After a successful restore batch, it resets trashed local rows sharing the exact key to `uploaded`, clears `last_error` and keeps `uploaded_at`. A remote failure leaves those rows unchanged.
 - `weibo2gphotos restore-trash --dry-run` reads `state.sqlite3` only without `GP_AUTH_DATA`. Live runs take the paired DB-then-maint locks, authenticate with `GP_AUTH_DATA`, and update `state.sqlite3`.
 

@@ -80,6 +80,7 @@ mod tests {
         auth_fail_cover_album: Mutex<Option<String>>,
         gated_collection_album: Mutex<Option<String>>,
         bin_keys: Mutex<Vec<String>>,
+        repeat_bin_cursor: bool,
         archive_keys: Mutex<Vec<String>>,
         stop_after_archive_list: Mutex<Option<Arc<StopEvent>>>,
         proto_search_dk: Mutex<Option<String>>,
@@ -155,15 +156,16 @@ mod tests {
         }
         fn get_user_trash_page(&self, _: Option<&str>) -> Result<Value, RpcError> {
             let bin = self.bin_keys.lock().unwrap();
+            let next_token = self.repeat_bin_cursor.then_some("fixture-repeat");
             if bin.is_empty() {
-                Ok(json!([[["p1", null, null, "dk1"]], Value::Null]))
+                Ok(json!([[["p1", null, null, "dk1"]], next_token]))
             } else {
                 let items: Vec<Value> = bin
                     .iter()
                     .enumerate()
                     .map(|(i, dk)| json!([format!("p{i}"), null, null, dk]))
                     .collect();
-                Ok(json!([items, Value::Null]))
+                Ok(json!([items, next_token]))
             }
         }
         fn restore_remote_media_from_trash(&self, dedup_keys: &[String]) -> Result<(), RpcError> {
@@ -1757,6 +1759,43 @@ mod tests {
             None,
             false,
         )
+    }
+
+    #[test]
+    fn restore_does_not_send_batches_when_bin_listing_repeats_a_cursor() {
+        let dir = TempDir::new().unwrap();
+        let (settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let note = format_trash_note("cycle");
+        let mut photo = make_uploaded_dedup_photo("pid-cycle", "post-cycle", "dk1");
+        photo.status = PhotoStatus::Trashed;
+        photo.last_error = Some(note.clone());
+        db.photos
+            .record_batch_sync(
+                "u1",
+                1,
+                &["post-cycle".to_owned()],
+                &[photo],
+                Some("Alb"),
+                &[PostRecord::new("post-cycle")],
+            )
+            .unwrap();
+        drop(db);
+
+        let backend = Arc::new(MockFeMaintenanceBackend {
+            repeat_bin_cursor: true,
+            ..MockFeMaintenanceBackend::default()
+        });
+        let gp = mock_gp_client(&backend);
+        let result = restore_test_source(&settings, &gp, "cycle", false);
+
+        // The first bin page matches dk1, but no batch may run from a partial listing.
+        assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Google Photos error: Trash walk is incomplete: Google Photos repeated a page token."
+        );
+        let ro = w2g_db::ReadOnlyDb::open(&settings.db_path).unwrap();
+        assert_eq!(ro.trashed_dedup_keys_with_note(&note).unwrap(), ["dk1"]);
     }
 
     fn seed_restore_provenance_fixture(db: &SyncDatabase) {
