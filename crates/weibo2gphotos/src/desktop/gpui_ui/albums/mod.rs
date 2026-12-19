@@ -1290,12 +1290,162 @@ mod tests {
 mod gpui_tests {
     use std::sync::Arc;
 
-    use gpui::{Focusable, TestAppContext, VisualTestContext};
+    use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
     use w2g_core::config::save_config_doc;
     use w2g_core::config_profiles::ConfigDocument;
     use w2g_core::credentials::MemoryCredentialStore;
 
     use super::*;
+    use crate::desktop::gpui_ui::{ALBUM_TABS, StudioRoot, Workspace};
+
+    #[gpui::test]
+    fn album_workspace_tabs_activate_only_on_commit_and_keep_the_dirty_route_guard(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().expect("isolated Studio home");
+        let config = temp.path().join("config.toml");
+        let db = temp.path().join("state.sqlite3");
+        save_config_doc(&config, &ConfigDocument::default()).expect("seed empty config");
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            config,
+            db,
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let initial = AlbumDraft {
+            name: "Ảnh sự kiện".to_owned(),
+            uids_text: "123456".to_owned(),
+            ..AlbumDraft::default()
+        };
+        runtime
+            .upsert_album_sync(initial.to_upsert_req().expect("valid synthetic profile"))
+            .expect("persist the baseline");
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(gpui::size(px(960.), px(560.)));
+        cx.run_until_parked();
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("stock Kit Root contains Studio");
+        cx.simulate_keystrokes("4");
+        cx.run_until_parked();
+        let albums = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
+        cx.update(|window, app| {
+            albums.update(app, |pane, cx| {
+                pane.stage = Stage::Profile;
+                pane.fields[Field::Name as usize]
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        cx.simulate_input(" draft");
+        assert_dirty_library(cx, &studio, &albums, None);
+
+        let library = focus_library_without_activation(cx);
+        cx.simulate_keystrokes("right");
+        let status = cx.update(|window, app| window.focused(app).expect("focus Album Status"));
+        assert_ne!(status, library);
+        assert_dirty_library(cx, &studio, &albums, None);
+        for (key, target) in [
+            ("home", &library),
+            ("end", &status),
+            ("left", &library),
+            ("left", &status),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.update(|window, _| assert!(target.is_focused(window)));
+            assert_dirty_library(cx, &studio, &albums, None);
+        }
+
+        activate_album_tab(cx, "enter", &studio, &albums);
+        cx.simulate_keystrokes("tab enter");
+        assert_dirty_library(cx, &studio, &albums, None);
+        let launcher = if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        };
+        cx.simulate_keystrokes(launcher);
+        assert!(studio.read_with(cx, |studio, _| studio.launcher.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |studio, _| studio.launcher.is_none()));
+        assert_dirty_library(cx, &studio, &albums, None);
+
+        focus_library_without_activation(cx);
+        cx.simulate_keystrokes("end");
+        activate_album_tab(cx, "space", &studio, &albums);
+        cx.simulate_keystrokes("escape");
+        assert_dirty_library(cx, &studio, &albums, None);
+
+        let status_tab = cx
+            .debug_bounds(ALBUM_TABS[1].2)
+            .expect("visible Album Status tab");
+        cx.simulate_click(status_tab.center(), gpui::Modifiers::none());
+        assert_dirty_library(cx, &studio, &albums, Some(Workspace::AlbumStatus));
+        cx.simulate_keystrokes("tab tab enter");
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.page, Workspace::AlbumStatus);
+            assert!(studio.pending_route.is_none());
+        });
+        albums.read_with(cx, |pane, _| {
+            assert!(!pane.is_dirty());
+            assert_eq!(pane.draft.name, "Ảnh sự kiện");
+        });
+    }
+
+    fn assert_dirty_library(
+        cx: &mut VisualTestContext,
+        studio: &Entity<StudioRoot>,
+        albums: &Entity<AlbumsPane>,
+        pending: Option<Workspace>,
+    ) {
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.page, Workspace::Albums);
+            assert_eq!(studio.pending_route, pending.map(StudioRoute::Workspace));
+        });
+        albums.read_with(cx, |pane, _| {
+            assert!(pane.is_dirty());
+            assert_eq!(pane.draft.name, "Ảnh sự kiện draft");
+        });
+    }
+
+    fn focus_library_without_activation(cx: &mut VisualTestContext) -> gpui::FocusHandle {
+        let library = cx
+            .debug_bounds(ALBUM_TABS[0].2)
+            .expect("visible Library tab");
+        let modifiers = gpui::Modifiers::none();
+        let outside = gpui::point(px(2.), px(2.));
+        // Stock tabs take focus at pointer-down. Release away from the tab so
+        // the following navigation starts with focus but without activation.
+        cx.simulate_mouse_move(library.center(), None, modifiers);
+        cx.simulate_mouse_down(library.center(), gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(outside, Some(gpui::MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(outside, gpui::MouseButton::Left, modifiers);
+        cx.update(|window, app| window.focused(app).expect("focus the Library tab"))
+    }
+
+    fn activate_album_tab(
+        cx: &mut VisualTestContext,
+        key: &'static str,
+        studio: &Entity<StudioRoot>,
+        albums: &Entity<AlbumsPane>,
+    ) {
+        let keystroke = gpui::Keystroke::parse(key).expect("valid activation key");
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        assert_dirty_library(cx, studio, albums, None);
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        assert_dirty_library(cx, studio, albums, Some(Workspace::AlbumStatus));
+    }
 
     #[gpui::test]
     async fn clicked_sync_album_uses_only_the_exact_saved_title(cx: &mut TestAppContext) {
