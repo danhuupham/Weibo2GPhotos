@@ -89,9 +89,11 @@ If the checked selection or its saved bindings change, preview it again.
 
 Open **Albums** → **Library** to search profiles by title, Han name or Weibo UID.
 Select an album to edit its profile or choose a local cover. The cover footer
-shows the scope and separates preview from apply. **Sync Album** uses the saved
-selected album, not the current draft name. Binding a Google Photos destination is an
-[explicit CLI step](../../README.md#bind-a-google-photos-destination).
+shows the scope and separates preview from apply. Changing the scope or
+**Force re-apply**, starting a preview or local pick, or leaving Cover closes
+an open Apply confirmation. Select **Apply covers…** again to review the
+current choice. **Sync Album** uses the saved selected album, not the current
+draft name. Binding a Google Photos destination is an [explicit CLI step](../../README.md#bind-a-google-photos-destination).
 
 #### Settings
 
