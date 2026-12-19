@@ -8,14 +8,15 @@ use gpui::{
     Context, Div, EventEmitter, KeyDownEvent, Render, Role, SharedString, Stateful, Subscription,
     Window, div, prelude::*, px, uniform_list,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use w2g_core::text::vietnamese_fold;
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{AlbumConfigDto, AlbumDeleteReq, ConfigViewDto, SyncStartReq};
 
-use super::StudioRoute;
 use super::input::{Input, InputChanged};
+use super::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, StudioRoute, content_viewport, number};
 
 mod cover;
 mod draft;
@@ -24,6 +25,8 @@ mod lookups;
 use cover::CoverSheet;
 use draft::{AlbumDraft, TriBool};
 use lookups::LookupTools;
+
+const ROSTER_WIDTH: f32 = 272.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum RailFilter {
@@ -554,7 +557,7 @@ impl AlbumsPane {
         .min_w_0()
         .min_h_0();
         div()
-            .w(px(272.))
+            .w(px(ROSTER_WIDTH))
             .h_full()
             .min_h_0()
             .flex_none()
@@ -602,10 +605,15 @@ impl AlbumsPane {
                     .border_color(tone(Tone::Border))
                     .text_xs()
                     .text_color(tone(Tone::Muted))
-                    .child(format!("{visible} of {} albums", self.albums.len()))
+                    .child(format!(
+                        "{} of {} albums",
+                        number(i64::try_from(visible).unwrap_or_default()),
+                        number(i64::try_from(self.albums.len()).unwrap_or_default()),
+                    ))
                     .child(format!(
                         "{} of {} covers picked",
-                        self.covers.roster.picked, self.covers.roster.total,
+                        number(i64::try_from(self.covers.roster.picked).unwrap_or_default()),
+                        number(i64::try_from(self.covers.roster.total).unwrap_or_default()),
                     )),
             )
     }
@@ -1092,20 +1100,21 @@ impl Render for AlbumRosterTooltip {
 impl Render for AlbumsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        let viewport = window.viewport_size();
+        let viewport = content_viewport(window);
         let compact = viewport.height < px(810.) || viewport.width < px(1160.);
-        // Leave room for the Studio rail, album roster and sheet insets.
-        let columns = if viewport.width >= px(1560.) {
-            6
-        } else if viewport.width >= px(1360.) {
-            5
-        } else if viewport.width >= px(1150.) {
-            4
+        let rail = if viewport.width < px(COMPACT_RAIL_BREAKPOINT) {
+            f32::from(gpui_component::sidebar::COLLAPSED_WIDTH)
         } else {
-            3
+            STUDIO_RAIL_WIDTH
         };
+        let outer_x = if compact { 24. } else { 40. };
+        let cover_width =
+            (f32::from(viewport.width) - rail - ROSTER_WIDTH - outer_x - 22.).max(200.);
+        // Reserve room for the notice line so picking a cover never resizes the sheet.
+        let cover_height =
+            (f32::from(viewport.height) - if compact { 444. } else { 476. }).max(140.);
         let content = match self.stage {
-            Stage::Covers => self.render_covers(compact, columns, cx),
+            Stage::Covers => self.render_covers(compact, (cover_width, cover_height), cx),
             Stage::Profile => card().child(self.render_profile(cx)),
             Stage::Lookups => card().child(self.render_lookups(cx)),
         };
@@ -1123,7 +1132,8 @@ impl Render for AlbumsPane {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .p_5()
+                    .px_5()
+                    .py_3()
                     .when(compact, |pane| pane.gap_2().p_3())
                     .child(self.render_header(compact, cx))
                     .when_some(self.render_confirmation(cx), |this, prompt| {
@@ -1141,12 +1151,19 @@ impl Render for AlbumsPane {
                     })
                     .child(
                         div()
-                            .id("album-stage-content")
-                            .track_scroll(&self.stage_scroll)
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .child(content),
+                            .child(
+                                div()
+                                    .id("album-stage-content")
+                                    .debug_selector(|| "album-stage-content".into())
+                                    .size_full()
+                                    .track_scroll(&self.stage_scroll)
+                                    .overflow_y_scroll()
+                                    .child(content),
+                            )
+                            .vertical_scrollbar(&self.stage_scroll),
                     )
                     .when(
                         self.stage == Stage::Profile

@@ -144,6 +144,8 @@ pub(crate) struct PhotosPane {
     preview_pending: Option<(String, String, u64)>,
     focus: FocusHandle,
     loupe_focus: FocusHandle,
+    gallery_scroll: ScrollHandle,
+    body_scroll: ScrollHandle,
     loupe_details_scroll: LoupeDetailsScroll,
     loupe_opener: Option<(PhotoKey, WeakFocusHandle)>,
     focus_loupe: bool,
@@ -211,6 +213,8 @@ impl PhotosPane {
             preview_pending: None,
             focus: cx.focus_handle(),
             loupe_focus: cx.focus_handle(),
+            gallery_scroll: ScrollHandle::new(),
+            body_scroll: ScrollHandle::new(),
             loupe_details_scroll,
             loupe_opener: None,
             focus_loupe: false,
@@ -256,7 +260,13 @@ impl PhotosPane {
         self.selection.clear();
         self.picker = None;
         self.cleanup_review = None;
+        self.reset_scroll();
         self.close_loupe(cx);
+    }
+
+    fn reset_scroll(&self) {
+        self.gallery_scroll.set_offset(gpui::Point::default());
+        self.body_scroll.set_offset(gpui::Point::default());
     }
 
     fn note_changed(&mut self, field: &Entity<Input>, cx: &mut Context<'_, Self>) {
@@ -279,6 +289,7 @@ impl PhotosPane {
     fn change_filter(&mut self, cx: &mut Context<'_, Self>) {
         self.filters.page = 1;
         self.filters.resize_anchor = 0;
+        self.reset_scroll();
         self.load(false, cx);
     }
 
@@ -357,6 +368,7 @@ impl PhotosPane {
         let chosen = page.clamp(1, pages);
         if chosen != self.filters.page {
             self.filters.page = chosen;
+            self.reset_scroll();
             self.load(false, cx);
         }
     }
@@ -1257,6 +1269,80 @@ mod gpui_tests {
                 cx.notify();
             });
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::{StudioRoot, StudioRoute, Workspace};
+        use gpui::{px, size};
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("empty.sqlite3");
+        drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
+        let fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3"))
+            .expect("seed the grid photo");
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path,
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("Kit hosts the typed Studio view");
+        cx.update(|window, app| {
+            studio.update(app, |studio, cx| {
+                studio.navigate(StudioRoute::Workspace(Workspace::Photos), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let pane = studio.read_with(cx, |studio, _| studio.photos.as_ref().unwrap().clone());
+        for (width, height) in [
+            (960., 560.),
+            (1024., 768.),
+            (1100., 720.),
+            (1280., 720.),
+            (1440., 900.),
+            (1600., 900.),
+            (1920., 1080.),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let count = pane.update(cx, |pane, cx| {
+                populate_grid(pane, &fixture).expect("valid fixture page size");
+                cx.notify();
+                pane.page_items().len()
+            });
+            cx.run_until_parked();
+            let body = cx.debug_bounds("photos-body").expect("photos body");
+            let gallery = cx.debug_bounds("photos-gallery").expect("photos gallery");
+            let last_tile = cx
+                .debug_bounds("photos-tile-last")
+                .expect("last photo tile");
+            let container_bottom = if cx.debug_bounds("photos-more-filters").is_some() {
+                body.bottom()
+            } else {
+                gallery.bottom()
+            };
+            let slack = container_bottom - last_tile.bottom();
+            assert!(
+                slack <= px(12.),
+                "{width}x{height}: gallery {gallery:?}, body {body:?}, last_tile {last_tile:?}, slack {slack:?} (per_page={count})"
+            );
+        }
+        // Changing pages resets the scrolled gallery back to the top.
+        pane.update(cx, |pane, cx| {
+            pane.gallery_scroll
+                .set_offset(gpui::point(px(0.), px(-120.)));
+            assert!(pane.gallery_scroll.offset().y < px(0.));
+            pane.set_page(2, cx);
+            assert_eq!(pane.gallery_scroll.offset().y, px(0.));
+        });
     }
 
     #[gpui::test]

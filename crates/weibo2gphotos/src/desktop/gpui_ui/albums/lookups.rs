@@ -1,7 +1,7 @@
 //! On-demand Hán–Việt and Weibo lookups. Results never save a profile automatically.
 
 use crate::desktop::gpui_ui::theme::{Tone, tone};
-use gpui::{Context, Div, Entity, Subscription, div, prelude::*, px};
+use gpui::{Context, Div, Entity, KeyDownEvent, Subscription, div, prelude::*, px};
 use gpui_component::{Disableable, checkbox::Checkbox};
 use w2g_core::config_profiles::split_comma_tokens;
 use w2g_weibo::find_uid::DEFAULT_FIND_UID_LIMIT;
@@ -145,7 +145,20 @@ impl AlbumsPane {
             .child(div().text_sm().child(
                 "Sends the entered name to the Hán–Việt dictionary only when you choose Look up.",
             ))
-            .child(self.lookups.sino_input.clone())
+            .child(
+                div()
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _, cx| {
+                        if !event.is_held
+                            && !event.keystroke.modifiers.modified()
+                            && event.keystroke.key == "enter"
+                            && !pane.lookups.sino_input.read(cx).is_composing()
+                        {
+                            cx.stop_propagation();
+                            pane.lookup_sino(cx);
+                        }
+                    }))
+                    .child(self.lookups.sino_input.clone()),
+            )
             .child(
                 div()
                     .flex()
@@ -258,7 +271,20 @@ impl AlbumsPane {
         let can_search = !self.lookups.uid_input.read(cx).text().trim().is_empty();
         card("Weibo UID Finder")
             .child(div().text_sm().child("Search Weibo by exact UID or name. Check the account details, then add the source explicitly."))
-            .child(self.lookups.uid_input.clone())
+            .child(
+                div()
+                    .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _, cx| {
+                        if !event.is_held
+                            && !event.keystroke.modifiers.modified()
+                            && event.keystroke.key == "enter"
+                            && !pane.lookups.uid_input.read(cx).is_composing()
+                        {
+                            cx.stop_propagation();
+                            pane.lookup_uid(cx);
+                        }
+                    }))
+                    .child(self.lookups.uid_input.clone()),
+            )
             .child(div().flex().items_center().flex_wrap().gap_3()
                 .child(Checkbox::new("uid-organizations")
                     .label("Organizations only")
@@ -342,7 +368,7 @@ impl AlbumsPane {
 fn card(title: &'static str) -> Div {
     div()
         .flex_1()
-        .min_w(px(410.))
+        .min_w(px(280.))
         .flex()
         .flex_col()
         .gap_2()
@@ -358,4 +384,102 @@ fn error_line(err: &str) -> Div {
         .text_sm()
         .text_color(tone(Tone::Danger))
         .child(err.to_owned())
+}
+
+#[cfg(all(test, feature = "gpui-ui-test"))]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui::{
+        EntityInputHandler as _, Focusable as _, KeyDownEvent, Keystroke, TestAppContext,
+        VisualTestContext, px, size,
+    };
+    use w2g_core::config::save_config_doc;
+    use w2g_core::config_profiles::ConfigDocument;
+    use w2g_core::credentials::MemoryCredentialStore;
+
+    use super::*;
+    use crate::desktop::gpui_ui::albums::Stage;
+    use crate::desktop::runtime::DesktopRuntime;
+
+    #[gpui::test]
+    async fn lookup_enter_ignores_ime_composition_repeats_and_modified_keys(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().expect("isolated Studio home");
+        let config = temp.path().join("config.toml");
+        save_config_doc(&config, &ConfigDocument::default()).expect("seed config");
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            config,
+            temp.path().join("state.sqlite3"),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let window = cx
+            .update(|cx| {
+                gpui_component::init(cx);
+                cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                    cx.new(|cx| AlbumsPane::new(runtime, window, cx))
+                })
+            })
+            .await
+            .expect("open AlbumsPane test window");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        let pane = window.root(&mut cx).expect("mounted AlbumsPane");
+
+        pane.update(&mut cx, |pane, cx| {
+            pane.stage = Stage::Lookups;
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let (sino_input, uid_input) = pane.read_with(&cx, |pane, _| {
+            (
+                pane.lookups.sino_input.clone(),
+                pane.lookups.uid_input.clone(),
+            )
+        });
+        for (input, label) in [(&sino_input, "sino"), (&uid_input, "uid")] {
+            cx.update(|window, app| {
+                input.update(app, |field, cx| {
+                    field.focus_handle(cx).focus(window, cx);
+                    field.replace_and_mark_text_in_range(None, "shanghai", None, window, cx);
+                    assert!(field.is_composing(), "{label}: preedit must be marked");
+                });
+            });
+            cx.run_until_parked();
+            let enter = Keystroke::parse("enter").expect("enter keystroke");
+            cx.simulate_event(KeyDownEvent {
+                keystroke: enter.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.update(|window, app| {
+                input.update(app, |field, cx| {
+                    field.replace_text_in_range(None, "上海", window, cx);
+                    assert!(!field.is_composing());
+                });
+            });
+            cx.simulate_event(KeyDownEvent {
+                keystroke: enter,
+                is_held: true,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(KeyDownEvent {
+                keystroke: Keystroke::parse("ctrl-enter").expect("ctrl-enter keystroke"),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            pane.read_with(&cx, |pane, _| {
+                assert!(
+                    !pane.lookups.sino_busy && !pane.lookups.uid_busy,
+                    "{label}: composing, held, and modified Enter must not trigger lookup"
+                );
+            });
+        }
+    }
 }

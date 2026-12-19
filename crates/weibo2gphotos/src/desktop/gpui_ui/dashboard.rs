@@ -239,7 +239,7 @@ impl DashboardPane {
 
     pub(super) fn controls(entity: &Entity<Self>, cx: &App) -> Div {
         let pane = entity.read(cx);
-        let mut controls = div().flex().flex_col().gap_2();
+        let mut controls = div().min_w_0().flex().flex_col().gap_2();
         if let Some(app) = &pane.app {
             let disabled = pane.action_task.is_some() || pane.confirm_force.is_some();
             let (sync, maintenance) = active_jobs(app);
@@ -281,18 +281,27 @@ impl DashboardPane {
         }
         if let Some((ok, notice)) = &pane.job_notice {
             controls = controls.child(
-                div()
+                h_flex()
                     .id("studio-job-notice")
                     .role(Role::Status)
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_2()
+                    .text_sm()
                     .text_color(tone(if *ok { Tone::Success } else { Tone::Danger }))
                     .child(notice.clone())
-                    .child(job_button(
-                        entity,
-                        "dismiss-job-notice",
-                        "Dismiss",
-                        false,
-                        JobAction::Dismiss,
-                    )),
+                    .child(
+                        job_button(
+                            entity,
+                            "dismiss-job-notice",
+                            "Dismiss",
+                            false,
+                            JobAction::Dismiss,
+                        )
+                        .small()
+                        .compact()
+                        .ghost(),
+                    ),
             );
         }
         controls
@@ -896,7 +905,7 @@ fn summary_cards(
     });
     let albums = summary
         .map(|s| number(s.albums_total))
-        .or_else(|| app.map(|s| s.album_count.to_string()));
+        .or_else(|| app.map(|s| number(i64::try_from(s.album_count).unwrap_or_default())));
     let metrics = [
         (
             "Uploaded",
@@ -1232,8 +1241,8 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
         let label = format!(
             "{} · {} uploaded · {} filtered",
             bucket.day,
-            bucket.count,
-            bucket.processed.saturating_sub(bucket.count).max(0)
+            number(bucket.count),
+            number(bucket.processed.saturating_sub(bucket.count).max(0)),
         );
         div()
             .id(("upload-bucket", ix))

@@ -46,9 +46,10 @@ Show bulk actions in Photos when a selection exists, including off-page picks.
 
 Let Album Status columns share the available width and retain their minimum
 widths in small windows. Keep numeric cells aligned with their headings.
-Fill each square cover preview with its image and keep the pick button below
-it. In Sync history, keep the outcome, time and counts together so users can
-compare consecutive runs. Let long details wrap or expand.
+Fill each square cover tile with its image so clicking or activating the tile
+picks it locally without a caption below, fitting the full cover sheet on screen
+at standard desktop sizes. In Sync history, keep the outcome, time and counts
+together so users can compare consecutive runs. Let long details wrap or expand.
 
 ## Components
 

@@ -7,6 +7,7 @@ use gpui::{
 use gpui_component::{
     Disableable, Icon, IconName,
     button::{Button, ButtonVariants},
+    scroll::ScrollableElement as _,
     switch::Switch,
 };
 use w2g_core::config_profiles::{
@@ -1030,12 +1031,12 @@ impl SettingsPane {
         .child(
             block()
                 .child(title("Configuration file"))
-                .child(note(app.config_path.clone())),
+                .child(note(app.config_path.clone()).min_w_0().whitespace_normal()),
         )
         .child(
             block()
                 .child(title("Local database"))
-                .child(note(app.db_path.clone())),
+                .child(note(app.db_path.clone()).min_w_0().whitespace_normal()),
         )
     }
 }
@@ -1050,12 +1051,12 @@ impl Render for SettingsPane {
             .gap_4()
             .child(self.connections(cx))
             .children(self.app.as_ref().map(Self::local_paths));
-        let sections = if window.viewport_size().width >= px(960.) {
+        let sections = if super::content_viewport(window).width >= px(1080.) {
             div()
                 .flex()
                 .items_start()
                 .gap_4()
-                .child(schedule.flex_1())
+                .child(schedule.flex_1().min_w_0())
                 .child(connections.flex_1().min_w_0())
         } else {
             div()
@@ -1068,7 +1069,6 @@ impl Render for SettingsPane {
         div()
             .id("settings-scroll")
             .size_full()
-            .overflow_y_scroll()
             .bg(tone(Tone::Canvas))
             .text_color(tone(Tone::Text))
             .child(
@@ -1083,6 +1083,7 @@ impl Render for SettingsPane {
                     .pt_1()
                     .child(sections),
             )
+            .overflow_y_scrollbar()
     }
 }
 

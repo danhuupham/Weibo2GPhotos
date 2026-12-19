@@ -89,7 +89,9 @@ its full frame, identifiers and filename when available. **Copy PID**,
 **Copy Post ID** and **Copy Media key** copy the complete value even if
 the preview is truncated.
 Grid thumbnails are 1:1 visual crops, centered on a known face when available.
-Neither view changes the source file. In a narrow or short window, use **More filters**
+Neither view changes the source file. Each page fills the visible gallery height
+and resets scroll position when switching pages or filters. In a narrow or short
+window, use **More filters**
 for sorting and status. In the viewer, **Set as cover** saves a local pick and
 requests an update to its exact Google Photos collection. In **Albums** →
 **Library** → **Cover**, picking only saves locally until you apply it.
@@ -113,7 +115,9 @@ Open **Albums** → **Library** to search profiles by title, Han name or Weibo U
 Switching between **Cover**, **Profile** and **Name and UID tools** starts
 at the top of that view. In **Profile**, **Save profile** and **Revert** stay
 visible while the fields scroll. Use the top bar to refresh the library.
-In **Cover**, select one album or all albums, then choose whether to force
+In **Cover**, click or activate any square photo tile to save it as the local
+cover; standard desktop windows fit the full candidate sheet on one screen.
+Select one album or all albums, then choose whether to force
 a re-apply. Preview and apply are separate actions. Changing the scope or
 **Force re-apply**, starting a preview or local pick, or leaving Cover closes
 an open Apply confirmation. Select **Apply covers…** again to review the

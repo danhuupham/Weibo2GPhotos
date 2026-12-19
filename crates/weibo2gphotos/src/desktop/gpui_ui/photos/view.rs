@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::{
     FocusTrapElement as _, IconName, Selectable as _, button::Button, popover::Popover,
+    scroll::ScrollableElement as _,
 };
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
@@ -135,21 +136,23 @@ fn gallery_width(viewport_width: f32) -> f32 {
 
 fn gallery_metrics(viewport_width: f32, viewport_height: f32) -> (i64, i64, f32, bool) {
     let width = gallery_width(viewport_width);
-    let height = (viewport_height - 300.).max(180.);
-    let columns = ((width / 176.).floor() as i64).clamp(2, 10);
     // Compact filters scroll with results, but leave room for a full initial
     // square plus the selection footer even inside the client-drawn frame.
     // The search controls and the sort group share a row above this width.
     let compact = width < 992. || viewport_height < 660.;
+    let first_row_budget = (viewport_height - 300.).max(180.);
+    let columns = ((width / 176.).floor() as i64).clamp(2, 10);
     let max_tile = if compact {
-        (height - TILE_FOOTER_HEIGHT - 2. * GRID_GAP).clamp(130., 224.)
+        (first_row_budget - TILE_FOOTER_HEIGHT - 2. * GRID_GAP).clamp(130., 224.)
     } else {
         224.
     };
     let tile = ((width - GRID_GAP * (columns as f32 - 1.)) / columns as f32)
         .floor()
         .clamp(130., max_tile);
-    let rows = ((height / (tile + TILE_FOOTER_HEIGHT + GRID_GAP)).floor() as i64).clamp(1, 10);
+    let visible_height = (viewport_height - if compact { 236. } else { 296. }).max(180.);
+    let row_stride = tile + TILE_FOOTER_HEIGHT + GRID_GAP;
+    let rows = ((visible_height / row_stride).ceil() as i64).clamp(2, 10);
     (columns, rows, tile, compact)
 }
 
@@ -679,32 +682,52 @@ impl PhotosPane {
         compact: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> Stateful<Div> {
-        let root = div()
+    ) -> Div {
+        let scroll = div()
             .id("photos-gallery")
             .debug_selector(|| "photos-gallery".to_owned())
             .role(Role::Region)
             .aria_label("Photo results")
             .w_full()
             .when_else(compact, Styled::flex_none, |gallery| {
-                gallery.overflow_y_scroll().flex_1().min_h_0()
+                gallery
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.gallery_scroll)
             });
+        let wrap = |content: Stateful<Div>| {
+            if compact {
+                div().w_full().flex_none().child(content)
+            } else {
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(content)
+                    .vertical_scrollbar(&self.gallery_scroll)
+            }
+        };
         if self.loading && self.page_items().is_empty() {
-            return root.child(div().id("photos-state").role(Role::Status).child(message(
-                "Loading photos",
-                "Reading the local Weibo catalog.".to_owned(),
-                Tone::Text,
-            )));
+            return wrap(
+                scroll.child(div().id("photos-state").role(Role::Status).child(message(
+                    "Loading photos",
+                    "Reading the local Weibo catalog.".to_owned(),
+                    Tone::Text,
+                ))),
+            );
         }
         if let Some(error) = &self.error {
-            return root.child(
-                div().id("photos-state").role(Role::Status).child(
-                    message("Could not load photos", error.clone(), Tone::Danger).child(
-                        row().child(
-                            button("photos-retry-load", "Retry loading", !self.loading, false)
-                                .when(!self.loading, |el| {
-                                    el.on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
-                                }),
+            return wrap(
+                scroll.child(
+                    div().id("photos-state").role(Role::Status).child(
+                        message("Could not load photos", error.clone(), Tone::Danger).child(
+                            row().child(
+                                button("photos-retry-load", "Retry loading", !self.loading, false)
+                                    .when(!self.loading, |el| {
+                                        el.on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                                    }),
+                            ),
                         ),
                     ),
                 ),
@@ -719,22 +742,29 @@ impl PhotosPane {
             } else {
                 ("No photos yet", "Photos collected from Weibo appear here.")
             };
-            return root.child(div().id("photos-state").role(Role::Status).pt_6().child(
-                empty_state(IconName::GalleryVerticalEnd, title, description),
-            ));
+            return wrap(
+                scroll.child(div().id("photos-state").role(Role::Status).pt_6().child(
+                    empty_state(IconName::GalleryVerticalEnd, title, description),
+                )),
+            );
         }
-        root.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .gap(px(GRID_GAP))
-                .children(
-                    self.page_items()
-                        .iter()
-                        .enumerate()
-                        .map(|(index, photo)| self.tile(index, card_width, photo, window, cx)),
-                ),
+        let items = self.page_items();
+        let last_index = items.len().saturating_sub(1);
+        wrap(
+            scroll.child(
+                div()
+                    .w_full()
+                    .pb_1()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(GRID_GAP))
+                    .children(items.iter().enumerate().map(|(index, photo)| {
+                        self.tile(index, card_width, photo, window, cx)
+                            .when(index == last_index, |tile| {
+                                tile.debug_selector(|| "photos-tile-last".to_owned())
+                            })
+                    })),
+            ),
         )
     }
 
@@ -1586,12 +1616,20 @@ impl Render for PhotosPane {
             .text_color(tone(Tone::Text))
             .child(
                 div()
-                    .id("photos-body")
-                    .debug_selector(|| "photos-body".to_owned())
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .when(compact, StatefulInteractiveElement::overflow_y_scroll)
-                    .child(content),
+                    .child(
+                        div()
+                            .id("photos-body")
+                            .debug_selector(|| "photos-body".to_owned())
+                            .size_full()
+                            .when(compact, |body| {
+                                body.overflow_y_scroll().track_scroll(&self.body_scroll)
+                            })
+                            .child(content),
+                    )
+                    .when(compact, |wrap| wrap.vertical_scrollbar(&self.body_scroll)),
             )
             .child(self.footer(cx))
             // Closed overlays must not contribute to the parent's flex gaps.
@@ -1610,16 +1648,23 @@ mod tests {
 
     #[test]
     fn gallery_tracks_fit_the_remainder_beside_the_workspace_rail() {
-        for (width, height, expected_columns) in
-            [(960., 560., 4), (1024., 768., 5), (1440., 900., 6)]
-        {
-            let (columns, rows, tile, _) = gallery_metrics(width, height);
+        for (width, height, expected_columns) in [
+            (960., 560., 4),
+            (1024., 768., 5),
+            (1440., 900., 6),
+            (1600., 900., 7),
+        ] {
+            let (columns, rows, tile, compact) = gallery_metrics(width, height);
             assert_eq!(columns, expected_columns);
-            assert!(rows >= 1);
+            assert!(rows >= 2);
             let gallery = gallery_width(width);
             assert!(tile * columns as f32 + GRID_GAP * (columns - 1) as f32 <= gallery);
+            let visible_height = (height - if compact { 236. } else { 296. }).max(180.);
+            let grid_height =
+                rows as f32 * (tile + TILE_FOOTER_HEIGHT) + (rows - 1) as f32 * GRID_GAP;
             assert!(
-                rows == 1 || rows as f32 * (tile + TILE_FOOTER_HEIGHT + GRID_GAP) <= height - 300.
+                grid_height + GRID_GAP >= visible_height,
+                "{width}x{height}: grid {grid_height} leaves empty bottom space inside {visible_height}"
             );
         }
     }

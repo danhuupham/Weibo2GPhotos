@@ -435,18 +435,22 @@ impl IssuesPane {
 }
 
 impl Render for IssuesPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
         let entity = cx.entity();
+        let wide = super::content_viewport(window).width >= px(960.);
         let actions = [
             ("Pending photos", "pending"),
             ("Failed photos", "failed"),
             ("Review duplicates", "duplicate"),
             ("Open trash", "trashed"),
         ];
-        let shortcuts = v_flex()
-            .gap_2()
-            .child(section_heading("Open in Photos"))
+        let shortcuts = GroupBox::new()
+            .fill()
+            .id("issues-open-in-photos")
+            .min_w_0()
+            .w_full()
+            .title(section_heading("Open in Photos"))
             .child(
                 div()
                     .grid()
@@ -520,18 +524,22 @@ impl Render for IssuesPane {
         content = content.child(
             div()
                 .flex()
-                .flex_wrap()
                 .items_start()
                 .gap_4()
+                .when(!wide, Styled::flex_col)
                 .child(
                     v_flex()
-                        .min_w(px(350.))
-                        .w(gpui::relative(0.36))
+                        .min_w_0()
+                        .when_else(
+                            wide,
+                            |col| col.w(gpui::relative(0.36)).min_w(px(350.)).flex_none(),
+                            Styled::w_full,
+                        )
                         .gap_4()
                         .child(shortcuts)
                         .child(self.failure_groups(&entity, cx)),
                 )
-                .child(self.sync_history(&entity, cx)),
+                .child(self.sync_history(&entity, cx).when(!wide, Styled::w_full)),
         );
         div()
             .id("issues-scroll")

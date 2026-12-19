@@ -101,6 +101,10 @@ impl Input {
         &self.text
     }
 
+    pub(crate) const fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     /// Not a user edit: does not emit `InputChanged`.
     pub(crate) fn set_text(&mut self, text: &str, cx: &mut Context<'_, Self>) {
         if self.text != text {
