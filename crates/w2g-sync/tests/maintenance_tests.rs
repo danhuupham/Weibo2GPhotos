@@ -82,6 +82,7 @@ mod tests {
         bin_keys: Mutex<Vec<String>>,
         repeat_bin_cursor: bool,
         archive_keys: Mutex<Vec<String>>,
+        stop_after_archive_list: Mutex<Option<Arc<StopEvent>>>,
         proto_search_dk: Mutex<Option<String>>,
         stop_after_trash: Mutex<Option<Arc<StopEvent>>>,
     }
@@ -199,6 +200,9 @@ mod tests {
             Ok(())
         }
         fn get_user_archive_page(&self, _: Option<&str>, _: usize) -> Result<Value, RpcError> {
+            if let Some(stop) = self.stop_after_archive_list.lock().unwrap().as_ref() {
+                stop.set();
+            }
             let arch = self.archive_keys.lock().unwrap();
             if arch.is_empty() {
                 Ok(json!([]))
@@ -1408,6 +1412,17 @@ mod tests {
         assert!(find_cover_pick(&db_path, "pid1").applied_cover_id.is_none());
     }
 
+    fn assert_archive_trash_counts(
+        result: &w2g_sync::maint::search_trash::ArchiveTrashSummary,
+        matched_uploaded: usize,
+        trashed: usize,
+        failed: usize,
+    ) {
+        assert_eq!(result.matched_uploaded, matched_uploaded);
+        assert_eq!(result.trashed, trashed);
+        assert_eq!(result.failed, failed);
+    }
+
     #[test]
     fn search_and_archive_and_archive_to_trash_workflow() {
         let dir = TempDir::new().unwrap();
@@ -1486,8 +1501,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(to_trash_dry.archived_remote, 3);
-        assert_eq!(to_trash_dry.matched_uploaded, 2);
-        assert_eq!(to_trash_dry.trashed, 0);
+        assert_archive_trash_counts(&to_trash_dry, 2, 0, 0);
+        assert_eq!(to_trash_dry.not_completed, None);
         assert!(!to_trash_dry.has_failures());
         assert!(backend.trashed.lock().unwrap().is_empty());
 
@@ -3157,6 +3172,91 @@ mod tests {
             backend.trashed.lock().unwrap().as_slice(),
             &["dk-target", "dk-arch"]
         );
+    }
+
+    #[test]
+    fn scheduled_archive_to_trash_reports_partial_apply_after_stop() {
+        use w2g_core::config_profiles::ScheduledCleanup;
+
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        settings.search_trash.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
+        settings.search_trash.scheduled_archive_allow_all_albums = true;
+        let db_path = db.db_path.clone();
+
+        let keys: Vec<_> = (0..51).map(|i| format!("archive-fixture-{i:02}")).collect();
+        let photos: Vec<_> = keys
+            .iter()
+            .map(|key| make_uploaded_dedup_photo(key, "archive-post", key))
+            .collect();
+        db.photos
+            .record_batch_sync(
+                "u1",
+                1,
+                &["archive-post"],
+                &photos,
+                Some("Fixture Album"),
+                &[PostRecord::new("archive-post")],
+            )
+            .unwrap();
+        drop(db);
+
+        let stop = Arc::new(StopEvent::new());
+        let backend = Arc::new(MockFeMaintenanceBackend {
+            archive_keys: Mutex::new(keys.clone()),
+            stop_after_archive_list: Mutex::new(Some(Arc::clone(&stop))),
+            stop_after_trash: Mutex::new(Some(Arc::clone(&stop))),
+            ..MockFeMaintenanceBackend::default()
+        });
+        let gp = mock_gp_client(&backend);
+        let run = || {
+            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), Some(stop.as_ref()), false)
+                .unwrap()
+        };
+        let ro = w2g_db::ReadOnlyDb::open(&db_path).unwrap();
+        let trashed = || {
+            ro.trashed_dedup_keys_with_note(MANUAL_ARCHIVE_TRASH_NOTE)
+                .unwrap()
+        };
+
+        let stopped_before_first_batch = run();
+        assert!(stop.is_set());
+        assert_archive_trash_counts(&stopped_before_first_batch.archive, 51, 0, 0);
+        assert_eq!(
+            serde_json::to_value(&stopped_before_first_batch.archive).unwrap()["not_completed"],
+            51
+        );
+        assert!(stopped_before_first_batch.has_failures());
+        assert_eq!(*backend.trashed.lock().unwrap(), Vec::<String>::new());
+        assert!(ro.has_uploaded_dedup_key(&keys[0]).unwrap());
+
+        *backend.stop_after_archive_list.lock().unwrap() = None;
+        stop.clear();
+        let stopped = run();
+        assert!(stop.is_set());
+        assert_eq!(stopped.search.sources_checked, 0);
+        assert_archive_trash_counts(&stopped.archive, 51, 50, 0);
+        assert_eq!(backend.trashed.lock().unwrap().as_slice(), &keys[..50]);
+        assert_eq!(trashed().as_slice(), &keys[..50]);
+        assert!(ro.has_uploaded_dedup_key(&keys[50]).unwrap());
+
+        // The fake Archive listing stays stale; the retry must act only on the untouched key.
+        stop.clear();
+        let resumed = run();
+        assert!(stop.is_set());
+        assert_archive_trash_counts(&resumed.archive, 1, 1, 0);
+        assert_eq!(backend.trashed.lock().unwrap().as_slice(), keys.as_slice());
+        assert_eq!(trashed(), keys);
+        assert!(!resumed.has_failures(), "the last planned batch settled");
+        let resumed_report = serde_json::to_value(&resumed.archive).unwrap();
+        assert!(resumed_report.get("not_completed").is_none());
+
+        assert!(
+            stopped.has_failures(),
+            "scheduled cleanup must not report success with one archive item still unprocessed"
+        );
+        let stopped_report = serde_json::to_value(&stopped.archive).unwrap();
+        assert_eq!(stopped_report["not_completed"], 1);
     }
 
     mod split_repair {

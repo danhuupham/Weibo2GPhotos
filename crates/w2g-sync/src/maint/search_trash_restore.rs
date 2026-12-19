@@ -1,10 +1,11 @@
 //! Archive-to-trash and bin-restore maintenance passes re-exported through [`crate::maint::search_trash`].
 
 use std::collections::{BTreeSet, HashSet};
+use std::num::NonZeroUsize;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use w2g_core::logging::{LogFieldValue, log_error, log_info};
+use w2g_core::logging::{LogFieldValue, LogLevel, log_error, log_info, log_record};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::{DbAccess, DbError, ReadOnlyDb, SyncDatabase};
 use w2g_gphotos::archive::{MAX_ARCHIVE_PAGES, list_archive_dedup_keys};
@@ -29,13 +30,60 @@ pub struct ArchiveTrashSummary {
     pub matched_uploaded: usize,
     pub trashed: usize,
     pub failed: usize,
+    /// Matched targets not completed or confirmed before the live apply stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_completed: Option<NonZeroUsize>,
 }
 
 impl ArchiveTrashSummary {
-    /// Return `true` when any archive-to-trash batch failed remotely.
+    /// Return `true` when a live archive-to-trash apply failed or left known work unfinished.
     #[must_use]
     pub const fn has_failures(&self) -> bool {
-        self.failed > 0
+        self.failed > 0 || self.not_completed.is_some()
+    }
+
+    fn record_apply_outcome(&mut self, trashed: usize, failed: usize) {
+        self.trashed = trashed;
+        self.failed = failed;
+        self.not_completed = NonZeroUsize::new(self.matched_uploaded - trashed - failed);
+
+        let mut fields = vec![
+            ("archived_remote", LogFieldValue::from(self.archived_remote)),
+            (
+                "matched_uploaded",
+                LogFieldValue::from(self.matched_uploaded),
+            ),
+            ("trashed", LogFieldValue::from(trashed)),
+            ("failed", LogFieldValue::from(failed)),
+        ];
+        let (level, event, message) = if let Some(not_completed) = self.not_completed {
+            fields.push(("not_completed", LogFieldValue::from(not_completed.get())));
+            (
+                LogLevel::Warning,
+                "archive_trash_stopped",
+                format!(
+                    "Archive-to-Trash stopped: trashed {trashed} of {} uploaded archive photo(s); {failed} failed, {not_completed} not completed.",
+                    self.matched_uploaded
+                ),
+            )
+        } else {
+            (
+                LogLevel::Info,
+                "archive_trash_done",
+                format!(
+                    "Trashed {trashed} of {} uploaded archive photo(s) ({} total in Google Photos archive, {failed} failed).",
+                    self.matched_uploaded, self.archived_remote
+                ),
+            )
+        };
+        log_record(
+            level,
+            "maintenance.search_trash",
+            Some(event),
+            &fields,
+            &message,
+            false,
+        );
     }
 }
 
@@ -232,7 +280,9 @@ impl TrashPassSpec for ArchiveTrashPass {
     }
 
     fn on_stopped(&self, prepared: &Self::Prepared) -> Self::Summary {
-        prepared.summary.clone()
+        let mut summary = prepared.summary.clone();
+        summary.record_apply_outcome(0, 0);
+        summary
     }
 
     fn execute(
@@ -253,29 +303,7 @@ impl TrashPassSpec for ArchiveTrashPass {
             stop_event,
             sleep_enabled,
         )?;
-        summary.trashed = trashed;
-        summary.failed = failed;
-
-        log_info(
-            "maintenance.search_trash",
-            Some("archive_trash_done"),
-            &[
-                (
-                    "archived_remote",
-                    LogFieldValue::Int(summary.archived_remote as i64),
-                ),
-                (
-                    "matched_uploaded",
-                    LogFieldValue::Int(summary.matched_uploaded as i64),
-                ),
-                ("trashed", LogFieldValue::Int(summary.trashed as i64)),
-                ("failed", LogFieldValue::Int(summary.failed as i64)),
-            ],
-            &format!(
-                "Trashed {} of {} uploaded archive photo(s) ({} total in Google Photos archive, {} failed).",
-                summary.trashed, summary.matched_uploaded, summary.archived_remote, summary.failed
-            ),
-        );
+        summary.record_apply_outcome(trashed, failed);
         Ok(summary)
     }
 }
