@@ -19,7 +19,6 @@ const ARCHIVE_WALK_LABELS: JspbWalkLabels = JspbWalkLabels {
     log_target: "mobile.archive",
     page_subject: "archive",
     repeated_token_event: "archive_repeated_token",
-    no_new_items_event: "archive_no_new_items",
     walk_name: "Archive",
 };
 
