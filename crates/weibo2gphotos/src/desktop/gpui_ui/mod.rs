@@ -359,6 +359,9 @@ impl StudioRoot {
         if self.page == Workspace::Photos && destination != Workspace::Photos {
             refresh(self.photos.as_ref(), cx, PhotosPane::close_loupe);
         }
+        if self.page == Workspace::Albums && destination != Workspace::Albums {
+            refresh(self.albums.as_ref(), cx, AlbumsPane::dismiss_cover_review);
+        }
         self.page = destination;
         self.focus.focus(window, cx);
         match self.page {

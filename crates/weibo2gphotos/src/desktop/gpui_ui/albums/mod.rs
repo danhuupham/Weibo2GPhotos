@@ -52,9 +52,19 @@ enum Confirmation {
     Discard(Destination),
     Remove(String),
     ApplyCovers {
+        id: u64,
         scope: Option<ExactCoverScope>,
         force: bool,
     },
+}
+
+impl Confirmation {
+    fn cover_id(&self) -> Option<u64> {
+        match self {
+            Self::ApplyCovers { id, .. } => Some(*id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -417,13 +427,31 @@ impl AlbumsPane {
         cx.notify();
     }
 
+    pub(super) fn dismiss_cover_review(&mut self, cx: &mut Context<'_, Self>) {
+        if matches!(self.confirmation, Some(Confirmation::ApplyCovers { .. })) {
+            self.confirmation = None;
+            cx.notify();
+        }
+    }
+
+    fn answer_rendered(
+        &mut self,
+        cover_id: Option<u64>,
+        accepted: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.confirmation.as_ref().and_then(Confirmation::cover_id) == cover_id {
+            self.answer(accepted, cx);
+        }
+    }
+
     fn answer(&mut self, accepted: bool, cx: &mut Context<'_, Self>) {
         let confirmation = self.confirmation.take();
         if accepted && !self.writing {
             match confirmation {
                 Some(Confirmation::Discard(dest)) => self.go(dest, cx),
                 Some(Confirmation::Remove(name)) => self.remove(name, cx),
-                Some(Confirmation::ApplyCovers { scope, force }) => {
+                Some(Confirmation::ApplyCovers { scope, force, .. }) => {
                     self.start_cover_job(scope, false, force, cx);
                 }
                 None => {}
@@ -949,23 +977,33 @@ impl AlbumsPane {
                         cx,
                         move |pane, cx| {
                             pane.stage = stage;
+                            if stage != Stage::Covers {
+                                pane.dismiss_cover_review(cx);
+                            }
                             pane.resume_cover_thumbnails(cx);
                             cx.notify();
                         },
                     )
                     .role(Role::Tab)
                     .aria_selected(active)
+                    .debug_selector(move || format!("album-stage-{idx}"))
                 }),
             )
     }
 
     fn render_confirmation(&self, cx: &mut Context<'_, Self>) -> Option<Div> {
-        let detail = match self.confirmation.as_ref()? {
+        let confirmation = self.confirmation.as_ref()?;
+        let cover_id = confirmation.cover_id();
+        // Do not reuse a pressed control when a different review replaces it.
+        let control_id = |name: &'static str| {
+            cover_id.map_or_else(|| gpui::ElementId::from(name), |id| (name, id).into())
+        };
+        let detail = match confirmation {
             Confirmation::Discard(_) => "Discard unsaved profile changes?".to_owned(),
             Confirmation::Remove(name) => format!(
                 "Remove local profile “{name}”? Uploaded history and Google Photos items stay unchanged."
             ),
-            Confirmation::ApplyCovers { scope, force } => {
+            Confirmation::ApplyCovers { scope, force, .. } => {
                 let destination = scope.as_ref().map_or_else(
                     || "across all saved Google Photos destinations".to_owned(),
                     |scope| format!(
@@ -989,22 +1027,28 @@ impl AlbumsPane {
                     div()
                         .flex()
                         .gap_2()
-                        .child(button(
-                            "album-confirm-cancel",
-                            "Cancel",
-                            true,
-                            false,
-                            cx,
-                            |pane, cx| pane.answer(false, cx),
-                        ))
-                        .child(button(
-                            "album-confirm",
-                            "Confirm",
-                            true,
-                            false,
-                            cx,
-                            |pane, cx| pane.answer(true, cx),
-                        )),
+                        .child(
+                            button(
+                                control_id("album-confirm-cancel"),
+                                "Cancel",
+                                true,
+                                false,
+                                cx,
+                                move |pane, cx| pane.answer_rendered(cover_id, false, cx),
+                            )
+                            .debug_selector(|| "album-confirm-cancel".into()),
+                        )
+                        .child(
+                            button(
+                                control_id("album-confirm"),
+                                "Confirm",
+                                true,
+                                false,
+                                cx,
+                                move |pane, cx| pane.answer_rendered(cover_id, true, cx),
+                            )
+                            .debug_selector(|| "album-confirm".into()),
+                        ),
                 ),
         )
     }
