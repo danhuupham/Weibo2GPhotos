@@ -101,15 +101,20 @@ impl Selection {
         self.anchor = Some(target.clone());
     }
 
-    pub(super) fn is_page_selected(&self, photos: &[PhotoItem]) -> bool {
-        !photos.is_empty()
-            && photos
-                .iter()
-                .all(|p| self.selected.contains_key(&photo_key(p)))
+    pub(super) fn page_counts(&self, photos: &[PhotoItem]) -> (usize, usize) {
+        let mut selected = 0;
+        let mut uploaded = 0;
+        for photo in photos {
+            if self.selected.contains_key(&photo_key(photo)) {
+                selected += 1;
+                uploaded += usize::from(photo.status == "uploaded");
+            }
+        }
+        (selected, uploaded)
     }
 
     pub(super) fn toggle_page(&mut self, photos: &[PhotoItem]) {
-        if self.is_page_selected(photos) {
+        if !photos.is_empty() && self.page_counts(photos).0 == photos.len() {
             for photo in photos {
                 self.selected.remove(&photo_key(photo));
             }
@@ -132,7 +137,7 @@ impl Selection {
         }
     }
 
-    pub(super) fn targets(&self, kind: PhotoActionKind) -> Vec<PhotoKey> {
+    pub(super) fn targets(&self, kind: PhotoActionKind) -> impl Iterator<Item = &PhotoKey> {
         let status = match kind {
             PhotoActionKind::Restore => "trashed",
             PhotoActionKind::Trash | PhotoActionKind::Archive | PhotoActionKind::Unarchive => {
@@ -141,9 +146,8 @@ impl Selection {
         };
         self.selected
             .iter()
-            .filter(|(_, value)| *value == status)
-            .map(|(key, _)| key.clone())
-            .collect()
+            .filter(move |(_, value)| *value == status)
+            .map(|(key, _)| key)
     }
 }
 
@@ -173,9 +177,12 @@ mod tests {
             selected,
             anchor: None,
         };
-        let trash = selection.targets(PhotoActionKind::Trash);
+        let trash: Vec<_> = selection.targets(PhotoActionKind::Trash).cloned().collect();
         assert_eq!(
-            selection.targets(PhotoActionKind::Restore),
+            selection
+                .targets(PhotoActionKind::Restore)
+                .cloned()
+                .collect::<Vec<_>>(),
             [("uid_b".into(), "shared_pid".into())]
         );
         selection.clear();

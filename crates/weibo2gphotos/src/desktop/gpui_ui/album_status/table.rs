@@ -7,9 +7,8 @@ use gpui::{
     div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Sizable,
+    ActiveTheme,
     table::{Column, TableDelegate, TableState},
-    tag::Tag,
     tooltip::Tooltip,
 };
 
@@ -46,21 +45,29 @@ const COLUMNS: [StatusColumn; 9] = [
 ];
 
 impl StatusColumn {
-    fn kit(self) -> Column {
-        let (key, title, width) = match self {
-            Self::Album => ("album", "Album", 170.),
-            Self::Accounts => ("accounts", "Accounts", 70.),
-            Self::Uploaded => ("uploaded", "Uploaded", 72.),
-            Self::Pending => ("pending", "Pending", 62.),
-            Self::Posts => ("posts", "Posts", 46.),
-            Self::Discovery => ("discovery", "Discovery", 104.),
+    fn spec(self) -> (&'static str, &'static str, f32) {
+        match self {
+            Self::Album => ("album", "Album", 152.),
+            Self::Accounts => ("accounts", "Accounts", 78.),
+            Self::Uploaded => ("uploaded", "Uploaded", 86.),
+            Self::Pending => ("pending", "Pending", 78.),
+            Self::Posts => ("posts", "Posts", 60.),
+            Self::Discovery => ("discovery", "Discovery", 116.),
             Self::LastSync => ("last-sync", "Last full sync", 102.),
-            Self::Covers => ("covers", "Covers", 56.),
-            Self::Overrides => ("overrides", "Custom settings overrides", 60.),
-        };
+            Self::Covers => ("covers", "Covers", 62.),
+            Self::Overrides => ("overrides", "Custom settings overrides", 66.),
+        }
+    }
+
+    fn kit(self, scale: f32) -> Column {
+        let (key, title, width) = self.spec();
+        let mut padding = Edges::all(px(4.));
+        if scale > 1.2 && matches!(self, Self::Album | Self::Discovery | Self::Overrides) {
+            padding.left = px(16.);
+        }
         let column = Column::new(key, title)
-            .width(px(width))
-            .paddings(Edges::all(px(4.)));
+            .width(px((width * scale).floor()))
+            .paddings(padding);
         if matches!(
             self,
             Self::Accounts | Self::Uploaded | Self::Pending | Self::Posts | Self::Covers
@@ -148,7 +155,24 @@ impl StatusColumn {
                         .truncate()
                         .child(han.clone())
                 })),
-            Self::Discovery => cell.child(Tag::secondary().small().child(label)),
+            Self::Discovery => {
+                use crate::desktop::gpui_ui::theme::{Tone, paint_scope, tone};
+
+                let _palette = paint_scope(cx);
+                let color = match row.discovery {
+                    Discovery::Complete => Tone::Success,
+                    Discovery::NotStarted => Tone::Muted,
+                    Discovery::Partial | Discovery::Backfill | Discovery::CatchingUp => {
+                        Tone::Warning
+                    }
+                };
+                cell.flex()
+                    .items_center()
+                    .gap_1p5()
+                    .pl_1()
+                    .child(div().size_2().rounded_full().flex_none().bg(tone(color)))
+                    .child(div().text_sm().child(label))
+            }
             _ => cell
                 .truncate()
                 .when(matches!(self, Self::Pending) && row.pending == 0, |cell| {
@@ -162,6 +186,7 @@ impl StatusColumn {
 pub(super) struct StatusTable {
     pub(super) rows: Arc<[AlbumStatus]>,
     pane: WeakEntity<AlbumStatusPane>,
+    scale: f32,
 }
 
 impl StatusTable {
@@ -169,6 +194,27 @@ impl StatusTable {
         Self {
             rows: Arc::default(),
             pane,
+            scale: 1.,
+        }
+    }
+
+    pub(super) fn fit_columns(
+        table: &gpui::Entity<TableState<Self>>,
+        width: gpui::Pixels,
+        cx: &mut App,
+    ) {
+        let minimum: f32 = COLUMNS.iter().map(|column| column.spec().2).sum();
+        // Leave one pixel for each outer border. Kit scrolls below the minimum width.
+        let scale = ((f32::from(width) - 2.) / minimum).max(1.);
+        if (table.read(cx).delegate().scale - scale).abs() > f32::EPSILON {
+            let table = table.clone();
+            cx.defer(move |cx| {
+                table.update(cx, |state, cx| {
+                    state.delegate_mut().scale = scale;
+                    state.refresh(cx);
+                    cx.notify();
+                });
+            });
         }
     }
 }
@@ -183,7 +229,7 @@ impl TableDelegate for StatusTable {
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
-        COLUMNS[col_ix].kit()
+        COLUMNS[col_ix].kit(self.scale)
     }
 
     fn render_th(
@@ -193,7 +239,7 @@ impl TableDelegate for StatusTable {
         cx: &mut Context<'_, TableState<Self>>,
     ) -> impl IntoElement {
         let column = COLUMNS[col_ix];
-        let full_label = column.kit().name;
+        let full_label = SharedString::from(column.spec().1);
         let label = match column {
             StatusColumn::LastSync => SharedString::from("Full sync"),
             StatusColumn::Overrides => SharedString::from("Custom"),
@@ -202,7 +248,8 @@ impl TableDelegate for StatusTable {
         with_tooltip(div().id(("status-column", col_ix)), full_label.to_string())
             .w_full()
             .min_w_0()
-            .text_size(px(12.))
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
             .text_color(cx.theme().foreground)
             .truncate()
             .child(label)
@@ -264,7 +311,7 @@ impl TableDelegate for StatusTable {
 }
 
 fn count_labels(count: i64) -> (String, String) {
-    let value = count.to_string();
+    let value = crate::desktop::gpui_ui::number(count);
     (value.clone(), value)
 }
 

@@ -382,7 +382,7 @@ An existing `trash-pending` backlog stays recorded while the policy is off.
 
 ### Windows startup
 
-- In **Settings** → **Schedule & startup**, select **Start in the tray when I sign in to Windows**, then **Save Schedule**.
+- In **Settings** → **Schedule** → **Startup and window**, select **Start in the tray when I sign in to Windows**, then **Save Schedule**.
 - `startup::set_run_at_login_with_home` manages the `Weibo2GPhotos` value under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. It registers `"<exe>" --home "<app_home>" --minimized`, preferring the sibling `weibo2gphotos-studio.exe` when present.
 - Tray icons reflect live engine state and expose `Live Feed Watch` and `Launch at Windows Login` check states directly in the tray menu.
 

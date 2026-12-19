@@ -15,8 +15,10 @@ Use the [Studio design guide](../../DESIGN.md) for visual and interaction rules.
 
 The resizable [Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs)
 starts at 1600 × 900 with a minimum size of 960 × 560. Select a workspace
-from the left rail, or use the shortcuts below. The current workspace, Quick
-Launcher, appearance and sync controls are in the top bar. The theme control cycles
+from the left rail, or use the shortcuts below. The expanded rail shows
+number shortcuts and local connection status. It collapses to icons in narrow
+windows. The top bar shows the workspace name, Quick Launcher, appearance,
+refresh and sync controls. The theme control cycles
 through Dark, Light and System. System follows the window appearance reported
 by the operating system. You can also search for **Cycle Appearance Theme**
 in Quick Launcher.
@@ -55,8 +57,14 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 #### Dashboard
 
 Dashboard cards open the corresponding Photos filter, Issues, or Albums.
-Use **Upload activity** to change the chart range. **Sync all albums** starts a
-full configured run, regardless of the current workspace or photo filters.
+Use **Upload activity** to change the chart range or toggle the uploaded and
+filtered series. Average, peak and active slots reflect the visible series.
+**Photo status** shows the whole library. Select a row to see those photos.
+**Studio activity** lists the next watch check, sync and cleanup independently.
+**Pending** estimates time from the recent processing rate. For a backlog
+under one day it shows hours or minutes, with a minimum of one minute.
+**Sync all albums** starts a full configured run regardless of the current
+workspace or photo filters.
 On first run, **Open album library** opens the local profiles without starting
 a job. Before uploading, use the CLI to
 [bind a destination](../../README.md#bind-a-google-photos-destination) and
@@ -66,20 +74,34 @@ a job. Before uploading, use the CLI to
 
 Inspect failed or rejected photos and review eligible retry or maintenance
 actions before dispatch. Read the result before widening the selection.
+**Sync history** lists each run’s outcome, counts, local start time and
+duration. Expand **Show error details** to read a longer error.
 
 #### Photos
 
 Browse photos collected from Weibo. Search by note or filter by album or
-account. Grid thumbnails are 1:1 visual crops, centered on a known face when
-available. The photo viewer shows the full frame at its original proportions.
-Neither view changes the source file. In a short window, use **More filters**
+account. The album and account menus open below their controls. Press Escape
+to close the menu and keep the current filter. Use **Select** on a tile or
+**Select page** to reveal the actions for selected photos. Shift-click
+extends a selection across the page.
+Each tile shows the album name when available. Open the photo for
+its full frame, identifiers and filename when available. **Copy PID**,
+**Copy Post ID** and **Copy Media key** copy the complete value even if
+the preview is truncated.
+Grid thumbnails are 1:1 visual crops, centered on a known face when available.
+Neither view changes the source file. In a narrow or short window, use **More filters**
 for sorting and status. In the viewer, **Set as cover** saves a local pick and
 requests an update to its exact Google Photos collection. In **Albums** →
 **Library** → **Cover**, picking only saves locally until you apply it.
 
-**Archive** and **Trash** first list the selected photos on the current page,
-their tracked albums, and the number of distinct Google Photos items that can
-change. Hidden selections stay selected but are excluded. An item shared
+**Unarchive** and **Restore** act on eligible selections across pages. Their
+counts include eligible photos on other pages.
+
+**Review Archive** and **Review Trash** become available when at least one
+selected photo on the current page has uploaded status. The review lists
+the selected photos on that page, their tracked albums, and the number of
+distinct Google Photos items that can change. Hidden selections stay selected
+but are excluded. An item shared
 with an unselected tracked photo, or whose destination is also assigned to
 another saved album slot, is blocked. The preview checks local keys and
 bindings; it does not list albums added outside the app. Cancel makes no changes.
@@ -88,24 +110,33 @@ If the checked selection or its saved bindings change, preview it again.
 #### Albums
 
 Open **Albums** → **Library** to search profiles by title, Han name or Weibo UID.
-Select an album to edit its profile or choose a local cover. The cover footer
-shows the scope and separates preview from apply. Changing the scope or
+Switching between **Cover**, **Profile** and **Name and UID tools** starts
+at the top of that view. In **Profile**, **Save profile** and **Revert** stay
+visible while the fields scroll. Use the top bar to refresh the library.
+In **Cover**, select one album or all albums, then choose whether to force
+a re-apply. Preview and apply are separate actions. Changing the scope or
 **Force re-apply**, starting a preview or local pick, or leaving Cover closes
 an open Apply confirmation. Select **Apply covers…** again to review the
 current choice. **Sync Album** uses the saved selected album, not the current
 draft name. Binding a Google Photos destination is an [explicit CLI step](../../README.md#bind-a-google-photos-destination).
+
+In **Album Status**, the columns expand with the window. Use the left and
+right arrow keys to scroll when the columns no longer fit. Select a row and
+press Enter to inspect its saved destination. Escape closes the details.
 
 #### Settings
 
 **Connections** checks status without fetching account data from either
 service. Windows uses the OS keyring for editing credentials. Linux shows
 [read-only mounted credentials](../../README.md#set-up-linux-sync).
-**Schedule & startup** (Windows) or **Schedule** (Linux) offers recurring jobs.
-The tray and login launcher are Windows-only.
+**Schedule** offers recurring jobs. On Windows, **Startup and window**
+contains the tray and login options. **Local files** below **Connections**
+shows the configuration and database paths.
 
 ### Fonts, textures, and background workers
 
-The shell registers the bundled IBM Plex fonts with GPUI. Workspaces run
+Studio inherits GPUI Kit’s system font in every appearance mode. The shell
+also registers the bundled IBM Plex fonts with GPUI. Workspaces run
 blocking queries, thumbnail fetches and cover work on the background
 executor. Photos limits in-flight thumbnail work and drops evicted images
 from the GPU cache. The

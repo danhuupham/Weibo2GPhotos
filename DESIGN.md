@@ -26,10 +26,11 @@ Show keyboard focus even on a selected control.
 
 ## Typography
 
-Use the Kit font and text scale. Distinguish workspace titles, section
-headings, and supporting details without inventing one-off sizes. Check
-Vietnamese and Han text. If a name must truncate, keep the full name available
-without requiring a mouse.
+Use GPUI Kit’s system font for navigation, headings, charts and counts.
+Use the Kit text scale and weight to distinguish titles from supporting text.
+Check Vietnamese diacritics, Han characters and grouped seven-digit counts
+at the display scale used for the native window. When a name is truncated,
+keep the full name available from the keyboard.
 
 ## Layout
 
@@ -37,6 +38,17 @@ Keep the workspace rail and top controls stable. Give the main content room to
 resize; put secondary controls in a labeled overflow menu only when it helps
 the layout. Let each work area own its scrolling. Avoid horizontal scrolling
 when the content already fits, including when a vertical scrollbar appears.
+
+Keep profile actions visible as the form scrolls. Reset scroll position when
+switching between album tasks. Separate destructive actions from Save and
+Revert. Use a checkbox for an independent setting such as **Force re-apply**.
+Show bulk actions in Photos when a selection exists, including off-page picks.
+
+Let Album Status columns share the available width and retain their minimum
+widths in small windows. Keep numeric cells aligned with their headings.
+Fill each square cover preview with its image and keep the pick button below
+it. In Sync history, keep the outcome, time and counts together so users can
+compare consecutive runs. Let long details wrap or expand.
 
 ## Components
 
@@ -56,7 +68,8 @@ behavior. Show one clearly emphasized action per decision area.
 - Give essential actions visible labels and keyboard access. Don’t leave the
   only control or explanation in a hover state.
 - Verify changed screens in the native app at 960×560 and 1440×900 in Light
-  and Dark. Use populated and empty synthetic data, check loading and errors,
+  and Dark. Check the default 1600×900 window with all three schedules and
+  large library counts. Use populated and empty synthetic data, check loading and errors,
   and run the actual keyboard and pointer paths, including focus return.
   Report the tested platform and any limitations. For accessibility testing,
   see [GPUI Kit’s accessibility guide](https://gpui-kit.com/docs/accessibility/).

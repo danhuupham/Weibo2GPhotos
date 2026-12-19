@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, tone};
 use gpui::{ClipboardItem, Context, Div, ObjectFit, RenderImage, Role, div, img, prelude::*, px};
+use gpui_component::checkbox::Checkbox;
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_db::ReadOnlyDb;
 use w2g_db::records::CoverSlotKey;
@@ -433,7 +434,8 @@ impl AlbumsPane {
             .current()
             .filter(|album| !album.cells.is_empty());
         card()
-            .when(compact, |sheet| sheet.gap_2().p_3())
+            .gap_2()
+            .p_3()
             .child(
                 div()
                     .flex()
@@ -441,29 +443,16 @@ impl AlbumsPane {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_lg()
-                            .child("Album cover"),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(tone(Tone::Inset))
-                            .child(eyebrow(binding)),
-                    ),
+                    .child(self.render_cover_targets(cx))
+                    .child(eyebrow(binding)),
             )
             .child(
                 div().text_sm().text_color(tone(Tone::Muted)).child(if compact {
                     "Picking a cover saves it locally."
                 } else {
-                    "Choose an uploaded photo as a local cover. Updating Google Photos is a separate action."
+                    "Pick a local cover here. Use Preview and Apply below to update Google Photos."
                 }),
             )
-            .child(self.render_cover_targets(cx))
             .when_some(self.covers.focus_error.as_ref().filter(|_| gallery.is_some()), |sheet, error| {
                 sheet.child(
                     div().text_sm().text_color(tone(Tone::Danger)).child(format!(
@@ -473,7 +462,7 @@ impl AlbumsPane {
             })
             .child(gallery.map_or_else(
                 || self.render_cover_empty(),
-                |album| self.render_cover_grid(album, compact, columns, cx),
+                |album| self.render_cover_grid(album, columns, cx),
             ))
     }
 
@@ -588,7 +577,7 @@ impl AlbumsPane {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(eyebrow("CHANGE SCOPE"))
+                    .child(eyebrow("APPLY TO"))
                     .child(
                         div()
                             .text_xs()
@@ -682,20 +671,20 @@ impl AlbumsPane {
                 .aria_toggled(self.covers.all_albums.into()),
             )
             .child(
-                button(
-                    "cover-force",
-                    "Force re-apply",
-                    true,
-                    self.covers.force,
-                    cx,
-                    |pane, cx| {
-                        pane.covers.force = !pane.covers.force;
-                        pane.dismiss_cover_review(cx);
-                        cx.notify();
-                    },
-                )
-                .debug_selector(|| "cover-force".into())
-                .aria_toggled(self.covers.force.into()),
+                div()
+                    .debug_selector(|| "cover-force".into())
+                    .flex()
+                    .items_center()
+                    .child(
+                        Checkbox::new("cover-force")
+                            .label("Force re-apply")
+                            .checked(self.covers.force)
+                            .on_change(cx.listener(|pane, checked, _, cx| {
+                                pane.covers.force = *checked;
+                                pane.dismiss_cover_review(cx);
+                                cx.notify();
+                            })),
+                    ),
             )
     }
 
@@ -710,7 +699,6 @@ impl AlbumsPane {
     fn render_cover_grid(
         &self,
         album: &PickerAlbum,
-        compact: bool,
         columns: u16,
         cx: &mut Context<'_, Self>,
     ) -> Div {
@@ -744,7 +732,6 @@ impl AlbumsPane {
                     .bg(tone(Tone::Inset))
                     .child(cover_candidate_preview(
                         self.covers.thumbnails.get(&cell.pid),
-                        compact,
                     ))
                     .child(
                         button(
@@ -764,7 +751,7 @@ impl AlbumsPane {
 
 const COVER_PREVIEW_IMAGE_SELECTOR: &str = "cover-preview-image";
 
-fn cover_candidate_preview(thumbnail: Option<&Option<Arc<RenderImage>>>, compact: bool) -> Div {
+fn cover_candidate_preview(thumbnail: Option<&Option<Arc<RenderImage>>>) -> Div {
     let content = match thumbnail {
         Some(Some(image)) => div().child(
             img(Arc::clone(image))
@@ -787,7 +774,6 @@ fn cover_candidate_preview(thumbnail: Option<&Option<Arc<RenderImage>>>, compact
     };
     content
         .w_full()
-        .max_w(px(if compact { 100. } else { 128. }))
         .aspect_square()
         .self_center()
         .flex_none()
@@ -893,9 +879,7 @@ mod tests {
         click_cover_control(cx, "cover-force");
         assert!(cx.debug_bounds("album-confirm").is_none(), "changed force");
         click_cover_control(cx, "apply-covers");
-        click_cover_control(cx, "album-stage-1");
-        assert!(cx.debug_bounds("album-confirm").is_none(), "left Cover");
-        click_cover_control(cx, "album-stage-0");
+        check_stage_scroll(cx, &albums);
         let enter = Keystroke::parse("enter").expect("valid activation key");
         cancel_cover_review_by_keyboard(cx, &albums, &enter)
             .expect("Apply review keyboard controls and focus");
@@ -956,6 +940,22 @@ mod tests {
             db.albums.get_album_id(ALBUM).expect("read local binding"),
             None
         );
+    }
+
+    fn check_stage_scroll(cx: &mut VisualTestContext, albums: &gpui::Entity<AlbumsPane>) {
+        click_cover_control(cx, "album-stage-1");
+        assert!(cx.debug_bounds("album-confirm").is_none(), "left Cover");
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.run_until_parked();
+        let scroll = albums.read_with(cx, |pane, _| pane.stage_scroll.clone());
+        scroll.set_offset(point(px(0.), px(-120.)));
+        assert!(scroll.offset().y < px(0.));
+        click_cover_control(cx, "album-stage-2");
+        assert_eq!(scroll.offset().y, px(0.), "Tools start at the top");
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        click_cover_control(cx, "album-stage-0");
+        assert_eq!(scroll.offset().y, px(0.), "Cover starts at the top");
     }
 
     fn click_cover_control(cx: &mut VisualTestContext, selector: &'static str) {
@@ -1075,7 +1075,6 @@ mod tests {
     ];
 
     struct CandidatePreviews {
-        compact: bool,
         width: f32,
         image_width: u32,
         image_height: u32,
@@ -1110,7 +1109,7 @@ mod tests {
                 .flex_col()
                 .children(PREVIEW_SELECTORS.into_iter().zip(thumbnails).map(
                     |(selector, thumbnail)| {
-                        cover_candidate_preview(thumbnail.as_ref(), self.compact)
+                        cover_candidate_preview(thumbnail.as_ref())
                             .debug_selector(|| selector.to_owned())
                     },
                 ))
@@ -1118,16 +1117,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cover_preview_wells_stay_centered_and_square_in_narrow_tracks(cx: &mut TestAppContext) {
-        for (compact, width, edge) in [
-            (true, 240., 100.),
-            (false, 240., 128.),
-            (true, 76., 76.),
-            (false, 92., 92.),
-        ] {
+    fn cover_previews_fill_their_tracks_and_stay_square(cx: &mut TestAppContext) {
+        for width in [76., 92., 100., 128., 148., 174., 240.] {
             for (image_width, image_height) in [(24, 48), (48, 24)] {
                 let (_, cx) = cx.add_window_view(move |_, _| CandidatePreviews {
-                    compact,
                     width,
                     image_width,
                     image_height,
@@ -1142,7 +1135,7 @@ mod tests {
                         .expect("paint the candidate preview");
                     assert_eq!(
                         preview.size,
-                        size(px(edge), px(edge)),
+                        size(px(width), px(width)),
                         "tile width {width}, {selector}"
                     );
                     assert_eq!(

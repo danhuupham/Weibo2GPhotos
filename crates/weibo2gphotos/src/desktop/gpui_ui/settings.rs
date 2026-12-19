@@ -1,10 +1,14 @@
 //! GPUI Settings: local connection readiness and editable schedule timers.
-use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, tone};
+use crate::desktop::gpui_ui::theme::{Tone, card, paint_scope, tone};
 use gpui::{
     App, ClickEvent, Context, Div, Entity, IntoElement, Render, Subscription, Window, div,
     prelude::*, px,
 };
-use gpui_component::{Disableable, switch::Switch};
+use gpui_component::{
+    Disableable, Icon, IconName,
+    button::{Button, ButtonVariants},
+    switch::Switch,
+};
 use w2g_core::config_profiles::{
     MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
 };
@@ -701,7 +705,7 @@ impl SettingsPane {
                 "Mounted credentials"
             });
         let mut content = section_card(
-            "ACCOUNTS",
+            IconName::Network,
             "Connections",
             &format!("{backend} · Credential readiness checked locally"),
         );
@@ -711,16 +715,26 @@ impl SettingsPane {
         for service in Service::ALL {
             let status = service.state(auth);
             let mut section = block()
-                .child(title(service.name()))
-                .child(note(format!(
-                    "{}{}",
-                    status.status.label(),
-                    if status.source == CredentialSource::Unset {
-                        String::new()
-                    } else {
-                        format!(" · {}", status.source.label())
-                    }
-                )))
+                .child(
+                    row()
+                        .justify_between()
+                        .flex_wrap()
+                        .child(title(service.name()))
+                        .child(
+                            note(format!(
+                                "{}{}",
+                                status.status.label(),
+                                if status.source == CredentialSource::Unset {
+                                    String::new()
+                                } else {
+                                    format!(" · {}", status.source.label())
+                                }
+                            ))
+                            .when(status.status == ConnectionStatus::Configured, |label| {
+                                label.text_color(tone(Tone::Success))
+                            }),
+                        ),
+                )
                 .child(note(status.detail.to_owned()));
             if let Some(form) = self.credentials.as_ref() {
                 let i = service.index();
@@ -744,14 +758,21 @@ impl SettingsPane {
                                     this.update_credentials(CredentialEdit::Save(service), cx);
                                 }),
                             ))
-                            .child(button(
-                                ("credential-clear", i),
-                                "Clear Saved Credential",
-                                !form.saving && status.has_keyring_entry,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.update_credentials(CredentialEdit::Clear(service), cx);
+                            .child(div().flex_1())
+                            .child(
+                                button(
+                                    ("credential-clear", i),
+                                    "Clear Saved Credential",
+                                    !form.saving && status.has_keyring_entry,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.update_credentials(CredentialEdit::Clear(service), cx);
+                                    }),
+                                )
+                                .ghost()
+                                .when(status.has_keyring_entry && !form.saving, |button| {
+                                    button.text_color(tone(Tone::Danger))
                                 }),
-                            )),
+                            ),
                     );
             }
             content = content.child(section);
@@ -828,12 +849,12 @@ impl SettingsPane {
     fn watch_card(&self, cx: &mut Context<'_, Self>) -> Div {
         let watch = self.app.as_ref().map(|a| &a.live_watch);
         let mut watch_card = block()
-            .child(row().flex_wrap()
+            .child(row().flex_wrap().justify_between()
                 .child(self.toggle_control("watch-toggle", "Live Feed Watch", Toggle::Watch, cx))
-                .child(note(watch.map_or_else(
-                    || "Watch status: Checking…".to_owned(),
-                    |status| format!("Watch status: {}", status.state.display_label()),
-                ))))
+                .when_some(watch, |row, status| row.when(
+                    status.state != LiveWatchState::Disabled || self.flags.watch,
+                    |row| row.child(note(status.state.display_label())),
+                )))
             .child(row().flex_wrap().items_end().gap_3()
                 .child(self.timer_input(
                     format!("Poll minutes ({MIN_WATCH_INTERVAL_MINUTES}–{MAX_WATCH_INTERVAL_MINUTES})"),
@@ -891,6 +912,7 @@ impl SettingsPane {
                 .child(
                     row()
                         .flex_wrap()
+                        .justify_between()
                         .child(self.toggle_control(id, label, toggle, cx))
                         .children(next.map(|s| note(format!("Next {}", display_stamp(s))))),
                 )
@@ -933,7 +955,7 @@ impl SettingsPane {
 
     fn schedule(&self, cx: &mut Context<'_, Self>) -> Div {
         let mut result = section_card(
-            "PREFERENCES",
+            IconName::Calendar,
             "Schedule",
             "Choose when Studio checks your feed, syncs photos and runs cleanup.",
         )
@@ -974,16 +996,19 @@ impl SettingsPane {
                 .border_t_1()
                 .border_color(tone(Tone::Border))
                 .pt_3()
-                .child(button(
-                    "schedule-save",
-                    if self.saving_schedule {
-                        "Saving…"
-                    } else {
-                        "Save Schedule"
-                    },
-                    self.schedule_dirty && !self.saving_schedule,
-                    cx.listener(|this, _, _, cx| this.save_schedule(cx)),
-                ))
+                .child(
+                    button(
+                        "schedule-save",
+                        if self.saving_schedule {
+                            "Saving…"
+                        } else {
+                            "Save Schedule"
+                        },
+                        self.schedule_dirty && !self.saving_schedule,
+                        cx.listener(|this, _, _, cx| this.save_schedule(cx)),
+                    )
+                    .primary(),
+                )
                 .child(button(
                     "schedule-revert",
                     "Revert Draft",
@@ -998,7 +1023,7 @@ impl SettingsPane {
 
     fn local_paths(app: &AppStateDto) -> Div {
         section_card(
-            "WORKSPACE",
+            IconName::HardDrive,
             "Local files",
             "Studio stores its settings and photo history on this computer.",
         )
@@ -1019,14 +1044,19 @@ impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
         let schedule = self.schedule(cx);
-        let connections = self.connections(cx);
-        let sections = if window.viewport_size().width >= px(1160.) {
+        let connections = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(self.connections(cx))
+            .children(self.app.as_ref().map(Self::local_paths));
+        let sections = if window.viewport_size().width >= px(960.) {
             div()
                 .flex()
                 .items_start()
                 .gap_4()
                 .child(schedule.flex_1())
-                .child(connections.w(px(350.)).flex_none())
+                .child(connections.flex_1().min_w_0())
         } else {
             div()
                 .flex()
@@ -1044,31 +1074,14 @@ impl Render for SettingsPane {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(1080.))
+                    .max_w(px(1320.))
                     .mx_auto()
                     .flex()
                     .flex_col()
                     .gap_4()
                     .p_5()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .id("settings-heading")
-                                    .role(gpui::Role::Heading)
-                                    .text_size(px(28.))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .child("Settings"),
-                            )
-                            .child(note(
-                                "Manage Studio preferences, connected accounts and local files.",
-                            )),
-                    )
-                    .child(sections)
-                    .children(self.app.as_ref().map(Self::local_paths)),
+                    .pt_1()
+                    .child(sections),
             )
     }
 }
@@ -1078,14 +1091,17 @@ fn display_stamp(raw: &str) -> String {
     text.get(..16).map_or_else(|| text.clone(), str::to_owned)
 }
 
-fn section_card(category: &'static str, heading: &str, subtitle: &str) -> Div {
+fn section_card(icon: IconName, heading: &str, subtitle: &str) -> Div {
     card().min_w_0().child(
         div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(eyebrow(category))
-            .child(title(heading))
+            .child(
+                row()
+                    .child(Icon::new(icon).size_5().text_color(tone(Tone::Accent)))
+                    .child(title(heading).text_lg()),
+            )
             .child(note(subtitle.to_owned())),
     )
 }
@@ -1123,30 +1139,15 @@ fn feedback((ok, text): &(bool, String)) -> Div {
 
 fn button(
     id: impl Into<gpui::ElementId>,
-    label: impl IntoElement,
+    label: &'static str,
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .child(label)
-        .role(gpui::Role::Button)
-        .tab_index(0)
-        .tab_stop(enabled)
-        .rounded_md()
-        .text_size(px(13.))
-        .px_3()
-        .py_1()
-        .border_1()
-        .border_color(tone(Tone::Border))
-        .when(enabled, |d| {
-            d.bg(tone(Tone::Surface))
-                .cursor_pointer()
-                .hover(|d| d.bg(tone(Tone::Hover)))
-                .focus_visible(|style| style.border_color(tone(Tone::Accent)))
-                .on_click(on_click)
-        })
-        .when(!enabled, |d| d.opacity(0.55))
+) -> Button {
+    Button::new(id)
+        .label(label)
+        .outline()
+        .disabled(!enabled)
+        .on_click(on_click)
 }
 
 #[cfg(test)]

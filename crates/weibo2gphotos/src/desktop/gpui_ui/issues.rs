@@ -21,7 +21,10 @@ use w2g_core::{datetime::parse_stored_datetime, models::RunStatus};
 use w2g_db::queries::overview::RECENT_RUNS_LIMIT;
 use w2g_db::{DbError, FailureClass, FailuresPayload, ReadOnlyDb, SyncRunRecord};
 
-use super::StudioRoute;
+use super::{
+    StudioRoute,
+    theme::{Tone, paint_scope, tone},
+};
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 
@@ -142,12 +145,11 @@ impl IssuesPane {
 
     fn failure_groups(&self, entity: &Entity<Self>, cx: &App) -> GroupBox {
         let mut column = GroupBox::new()
-            .outline()
+            .fill()
             .id("issues-failure-groups")
-            .min_w(px(305.))
-            .flex_1()
-            .title(section_heading("Photos needing attention"))
-            .child(note("Open a group for source errors and photo examples."));
+            .min_w_0()
+            .w_full()
+            .title(section_heading("Photos needing attention"));
         let Some(failures) = self
             .report
             .as_ref()
@@ -173,8 +175,10 @@ impl IssuesPane {
                 "Any problems found during sync will show here.",
             ));
         }
-        column = column.child(
-            div()
+        column = column
+            .child(note("Open a group for source errors and photo examples."))
+            .child(
+                div()
                 .flex()
                 .flex_wrap()
                 .gap_2()
@@ -184,7 +188,7 @@ impl IssuesPane {
                 .when(failures.truncated, |row| {
                     row.child(note("Showing a sample"))
                 }),
-        );
+            );
         column.children(
             failures
                 .classes
@@ -310,7 +314,7 @@ impl IssuesPane {
 
     fn sync_history(&self, entity: &Entity<Self>, cx: &App) -> GroupBox {
         let mut column = GroupBox::new()
-            .outline()
+            .fill()
             .id("issues-sync-history")
             .min_w(px(305.))
             .flex_1()
@@ -335,41 +339,59 @@ impl IssuesPane {
         column.children(report.runs.iter().map(|run| self.run_row(run, entity, cx)))
     }
 
-    fn run_row(&self, run: &SyncRunRecord, entity: &Entity<Self>, cx: &App) -> GroupBox {
+    fn run_row(&self, run: &SyncRunRecord, entity: &Entity<Self>, cx: &App) -> gpui::Stateful<Div> {
+        let id = run.run_id;
         let status = run
             .status
             .map_or("No completion recorded", RunStatus::as_str);
-        let duration = run
-            .duration_sec
-            .map_or_else(|| "—".into(), |seconds| format!("{seconds:.1}s"));
-        let mut row = GroupBox::new()
-            .fill()
-            .id(format!("issues-run-{}", run.run_id))
+        let started = local_db_stamp(&run.started_at);
+        let time = match run.duration_sec {
+            Some(seconds) => format!("{started} · {seconds:.1}s"),
+            None => started,
+        };
+        let color = match run.status {
+            Some(RunStatus::Completed) => tone(Tone::Success),
+            Some(RunStatus::Failed) => tone(Tone::Danger),
+            _ => tone(Tone::Warning),
+        };
+        let mut row = v_flex()
+            .id(format!("issues-run-{id}"))
+            .gap_1()
+            .pt_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_flex()
                     .flex_wrap()
                     .gap_2()
                     .child(
                         div()
+                            .debug_selector(move || format!("run-title-{id}"))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(gpui::text!(format!("Run #{}", run.run_id))),
+                            .child(gpui::text!(format!("Run #{id}"))),
                     )
-                    .child(Tag::secondary().child(gpui::text!(status))),
+                    .children(
+                        run.mode
+                            .as_ref()
+                            .map(|mode| note(mode.clone()).text_color(cx.theme().muted_foreground)),
+                    )
+                    .child(div().flex_1())
+                    .child(note(gpui::text!(status)).text_color(color)),
             )
-            .child(note(format!(
-                "{duration} · {}",
-                local_db_stamp(&run.started_at)
-            )))
-            .child(note(gpui::text!(format!(
-                "{} uploaded · {} filtered · {} errors",
-                run.photos_uploaded, run.photos_rejected, run.photos_failed
-            ))))
-            .children(run.mode.as_ref().map(|mode| note(mode.clone())));
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(note(gpui::text!(format!(
+                        "{} uploaded · {} filtered · {} errors",
+                        super::number(run.photos_uploaded),
+                        super::number(run.photos_rejected),
+                        super::number(run.photos_failed)
+                    ))))
+                    .child(div().flex_1())
+                    .child(note(time).text_color(cx.theme().muted_foreground)),
+            );
         if let Some(error) = &run.error_message {
-            let id = run.run_id;
             let open = self.expanded_errors.contains(&id);
             let entity = entity.clone();
             row = row
@@ -414,6 +436,7 @@ impl IssuesPane {
 
 impl Render for IssuesPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = paint_scope(cx);
         let entity = cx.entity();
         let actions = [
             ("Pending photos", "pending"),
@@ -421,45 +444,27 @@ impl Render for IssuesPane {
             ("Review duplicates", "duplicate"),
             ("Open trash", "trashed"),
         ];
-        let mut content = v_flex()
-            .gap_4()
-            .p_5()
+        let shortcuts = v_flex()
+            .gap_2()
+            .child(section_heading("Open in Photos"))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("issues-heading")
-                            .role(Role::Heading)
-                            .text_size(px(28.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("Issues"),
-                    )
-                    .child(note(
-                        "Find photos that need attention and see how recent syncs ended.",
-                    )),
-            )
-            .child(
-                GroupBox::new()
-                    .outline()
-                    .id("issues-photos-shortcuts")
-                    .title("Open in Photos")
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(actions.into_iter().map(|(label, status)| {
-                                route_button(
-                                    &entity,
-                                    format!("issue-filter-{status}"),
-                                    label.to_owned(),
-                                    StudioRoute::PhotosStatus(status.into()),
-                                )
-                            })),
-                    ),
+                    .grid()
+                    .grid_cols(2)
+                    .gap_2()
+                    .children(actions.into_iter().map(|(label, status)| {
+                        route_button(
+                            &entity,
+                            format!("issue-filter-{status}"),
+                            label.to_owned(),
+                            StudioRoute::PhotosStatus(status.into()),
+                        )
+                        .outline()
+                        .w_full()
+                        .child(Icon::new(IconName::ChevronRight).size_4())
+                    })),
             );
+        let mut content = v_flex().gap_4().px_5().pt_1().pb_5();
         if let Some(app) = &self.app {
             if let Some(job) = app
                 .active_job
@@ -518,7 +523,14 @@ impl Render for IssuesPane {
                 .flex_wrap()
                 .items_start()
                 .gap_4()
-                .child(self.failure_groups(&entity, cx))
+                .child(
+                    v_flex()
+                        .min_w(px(350.))
+                        .w(gpui::relative(0.36))
+                        .gap_4()
+                        .child(shortcuts)
+                        .child(self.failure_groups(&entity, cx)),
+                )
                 .child(self.sync_history(&entity, cx)),
         );
         div()
@@ -535,7 +547,7 @@ fn section_heading(text: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(text)
         .role(Role::Heading)
-        .text_size(px(16.))
+        .text_lg()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(gpui::text!(text))
 }
@@ -598,7 +610,7 @@ fn live_sync(job: &ActiveJobDto) -> GroupBox {
         job.progress.phase.as_str()
     };
     GroupBox::new()
-        .outline()
+        .fill()
         .id("issues-live-sync")
         .title(section_heading(if job.dry_run {
             "Sync preview"
@@ -712,6 +724,7 @@ mod tests {
         );
         cx.update(gpui_component::init);
         let (pane, cx) = cx.add_window_view(|window, cx| IssuesPane::new(runtime, window, cx));
+        cx.simulate_resize(gpui::size(px(1364.), px(820.)));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
 
@@ -750,6 +763,13 @@ mod tests {
             let visible = |label: &str| nodes.values().any(|node| node["aria"]["value"] == label);
             assert!(visible(&format!("Run #{run_id}")));
             assert!(visible(&format!("Run #{completed}")));
+            #[cfg(debug_assertions)]
+            if heading.is_none() {
+                assert_eq!((run_id, completed), (2, 1));
+                let first = cx.debug_bounds("run-title-2").unwrap();
+                let next = cx.debug_bounds("run-title-1").unwrap();
+                assert!(next.top() >= first.bottom() && next.top() - first.top() <= px(100.));
+            }
             assert!(visible("No completion recorded"));
             assert!(!visible("running"));
             assert!(visible("4 uploaded · 3 filtered · 2 errors"));
