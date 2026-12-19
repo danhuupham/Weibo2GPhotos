@@ -7,27 +7,29 @@ use gpui::{
 use super::{PhotosPane, gpui_tests::make_cleanup_fixture, photo_key};
 use crate::desktop::gpui_ui::{StudioRoot, StudioRoute, Workspace};
 use crate::desktop::runtime::DesktopRuntime;
-use w2g_db::queries::PhotosPage;
+use w2g_db::queries::{PhotoItem, PhotosPage};
 
 const WIDE_VIEWPORT: [f32; 2] = [1280., 800.];
 const COMPACT_VIEWPORT: [f32; 2] = [960., 560.];
 
-fn fixture(
-    cx: &mut TestAppContext,
-    [width, height]: [f32; 2],
-) -> (
+type LoupeFixture<'a> = (
     tempfile::TempDir,
     Entity<StudioRoot>,
     Entity<PhotosPane>,
-    &mut VisualTestContext,
-) {
-    let temp = tempfile::tempdir().expect("isolated Loupe home");
+    &'a mut VisualTestContext,
+);
+
+fn fixture(
+    cx: &mut TestAppContext,
+    [width, height]: [f32; 2],
+) -> Result<LoupeFixture<'_>, Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
     let db_path = temp.path().join("empty.sqlite3");
-    drop(w2g_db::SyncDatabase::open(&db_path).expect("empty read-only catalog"));
-    let first = make_cleanup_fixture(&temp.path().join("photo-fixture.sqlite3"));
+    drop(w2g_db::SyncDatabase::open(&db_path)?);
+    let first = make_cleanup_fixture(&temp.path().join("photo-fixture.sqlite3"))?;
     let mut second = first.clone();
     // Same PID, different UID: an index or PID alone cannot restore the opener.
-    second.uid = "200".to_owned();
+    "200".clone_into(&mut second.uid);
     let runtime = DesktopRuntime::with_credential_store(
         temp.path().to_path_buf(),
         temp.path().join("config.toml"),
@@ -39,7 +41,7 @@ fn fixture(
     let (root, cx) = cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
     let studio = root
         .read_with(cx, |root, _| StudioRoot::entity(root))
-        .expect("Kit Root contains Studio");
+        .ok_or("Kit Root did not contain Studio")?;
     cx.simulate_resize(size(px(width), px(height)));
     cx.update(|window, app| {
         window.activate_window();
@@ -48,9 +50,20 @@ fn fixture(
         });
     });
     cx.run_until_parked();
-    let pane = studio.read_with(cx, |studio, _| {
-        studio.photos.clone().expect("Photos mounted")
-    });
+    let pane = studio
+        .read_with(cx, |studio, _| studio.photos.clone())
+        .ok_or("Photos did not mount")?;
+    install_tiles(&pane, cx, first, second);
+    cx.run_until_parked();
+    Ok((temp, studio, pane, cx))
+}
+
+fn install_tiles(
+    pane: &Entity<PhotosPane>,
+    cx: &mut VisualTestContext,
+    first: PhotoItem,
+    second: PhotoItem,
+) {
     pane.update(cx, |pane, cx| {
         assert!(!pane.loading);
         for photo in [&first, &second] {
@@ -67,36 +80,40 @@ fn fixture(
         });
         cx.notify();
     });
-    cx.run_until_parked();
-    (temp, studio, pane, cx)
 }
 
-fn focused(cx: &mut VisualTestContext) -> FocusHandle {
+fn focused(cx: &mut VisualTestContext) -> Option<FocusHandle> {
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
-        window
-            .focused(cx)
-            .expect("interaction has a rendered focus target")
+        window.focused(cx)
     })
 }
 
-fn open_first_tile(cx: &mut VisualTestContext) -> FocusHandle {
+fn open_first_tile(cx: &mut VisualTestContext) -> Result<FocusHandle, &'static str> {
     let position = cx
         .debug_bounds("photos-media-0")
-        .expect("first real Inspect tile")
+        .ok_or("first Inspect tile missing")?
         .center();
     let modifiers = Modifiers::default();
     cx.simulate_mouse_move(position, None, modifiers);
     cx.simulate_mouse_down(position, MouseButton::Left, modifiers);
-    let opener = focused(cx);
+    let opener = focused(cx).ok_or("Inspect tile did not take focus")?;
     cx.simulate_mouse_up(position, MouseButton::Left, modifiers);
-    opener
+    Ok(opener)
 }
 
 fn assert_photo(pane: &Entity<PhotosPane>, cx: &mut VisualTestContext, expected_uid: &str) {
     pane.read_with(cx, |pane, _| {
-        let (uid, pid) = pane.loupe.target.as_ref().expect("Loupe is open");
-        assert_eq!((uid.as_str(), pid.as_str()), (expected_uid, "current-page"));
+        let target = pane
+            .loupe
+            .target
+            .as_ref()
+            .map(|(uid, pid)| (uid.as_str(), pid.as_str()));
+        assert_eq!(
+            target,
+            Some((expected_uid, "current-page")),
+            "Loupe is open"
+        );
     });
 }
 
@@ -104,19 +121,18 @@ fn load_fixture_detail(
     temp: &tempfile::TempDir,
     pane: &Entity<PhotosPane>,
     cx: &mut VisualTestContext,
-) {
+) -> Result<(), Box<dyn std::error::Error>> {
     cx.run_until_parked();
-    let detail = w2g_db::ReadOnlyDb::open(&temp.path().join("photo-fixture.sqlite3"))
-        .expect("real offline fixture catalog")
-        .query_photo_detail("100", "current-page")
-        .expect("offline photo query")
-        .expect("persisted full photo detail");
+    let detail = w2g_db::ReadOnlyDb::open(temp.path().join("photo-fixture.sqlite3"))?
+        .query_photo_detail("100", "current-page")?
+        .ok_or("missing persisted photo detail")?;
     pane.update(cx, |pane, cx| {
         pane.loupe.error = None;
         pane.loupe.detail = Some(detail);
         cx.notify();
     });
     cx.run_until_parked();
+    Ok(())
 }
 
 #[gpui::test]
@@ -125,9 +141,9 @@ fn loupe_image_is_bounded_by_the_actual_rectangular_viewport(cx: &mut TestAppCon
     use gpui::RenderImage;
     use image::{Frame, Rgba, RgbaImage};
 
-    let (temp, _studio, pane, cx) = fixture(cx, WIDE_VIEWPORT);
-    open_first_tile(cx);
-    load_fixture_detail(&temp, &pane, cx);
+    let (temp, _studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).expect("mount Loupe fixture");
+    open_first_tile(cx).expect("open first Inspect tile");
+    load_fixture_detail(&temp, &pane, cx).expect("load offline photo detail");
     for (width, height) in [(960., 560.), (1440., 900.)] {
         cx.simulate_resize(size(px(width), px(height)));
         cx.run_until_parked();
@@ -160,36 +176,35 @@ fn loupe_image_is_bounded_by_the_actual_rectangular_viewport(cx: &mut TestAppCon
     }
 }
 
-fn assert_detail_visible(cx: &mut VisualTestContext, selector: &'static str) {
+fn assert_detail_visible(cx: &mut VisualTestContext, selector: &'static str) -> Option<()> {
     use super::view::LOUPE_DETAILS_SELECTOR;
 
-    let panel = cx
-        .debug_bounds(LOUPE_DETAILS_SELECTOR)
-        .expect("real scroll viewport");
-    let item = cx.debug_bounds(selector).expect("focused detail control");
+    let panel = cx.debug_bounds(LOUPE_DETAILS_SELECTOR)?;
+    let item = cx.debug_bounds(selector)?;
     assert_eq!(
         panel.intersect(&item),
         item,
         "{selector}: {item:?} within {panel:?}"
     );
+    Some(())
 }
 
-fn focus_after_reveal_frame(cx: &mut VisualTestContext) -> FocusHandle {
+fn assert_focus_after_reveal_frame(cx: &mut VisualTestContext, expected: &FocusHandle) {
     // Deliver the requested frame through the test platform; do not force a draw
     // here. Without the focus listener scheduling it, X11 waited for another key.
     cx.run_until_parked();
-    let scheduled = cx.update(|window, app| window.simulate_next_frame(app));
+    let scheduled = cx.update(gpui::Window::simulate_next_frame);
     assert_eq!(
         scheduled, 1,
         "one focus transition must request one follow-up frame"
     );
     cx.run_until_parked();
     assert_eq!(
-        cx.update(|window, app| window.simulate_next_frame(app)),
+        cx.update(gpui::Window::simulate_next_frame),
         0,
         "a settled reveal must not request another frame"
     );
-    cx.update(|window, app| window.focused(app).expect("focused detail control"))
+    cx.update(|window, app| assert_eq!(window.focused(app).as_ref(), Some(expected)));
 }
 
 #[gpui::test]
@@ -200,9 +215,9 @@ fn loupe_keyboard_reveals_clipped_copy_buttons_without_scrolling_visible_rows(
         LOUPE_COPY_SELECTORS, LOUPE_DETAILS_ACTIONS_SELECTOR, LOUPE_DETAILS_SELECTOR,
     };
 
-    let (temp, _studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT);
-    open_first_tile(cx);
-    load_fixture_detail(&temp, &pane, cx);
+    let (temp, _studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT).expect("mount Loupe fixture");
+    open_first_tile(cx).expect("open first Inspect tile");
+    load_fixture_detail(&temp, &pane, cx).expect("load offline photo detail");
     let panel = cx
         .debug_bounds(LOUPE_DETAILS_SELECTOR)
         .expect("compact scroll viewport");
@@ -223,8 +238,8 @@ fn loupe_keyboard_reveals_clipped_copy_buttons_without_scrolling_visible_rows(
     let initial_offset = scroll.offset();
     // This offline fixture has no cover slot: Next, Close, then Open on Weibo.
     cx.simulate_keystrokes("tab tab tab");
-    assert_eq!(focus_after_reveal_frame(cx), action);
-    assert_detail_visible(cx, LOUPE_DETAILS_ACTIONS_SELECTOR);
+    assert_focus_after_reveal_frame(cx, &action);
+    assert_detail_visible(cx, LOUPE_DETAILS_ACTIONS_SELECTOR).expect("rendered detail control");
     assert_eq!(
         scroll.offset(),
         initial_offset,
@@ -232,8 +247,8 @@ fn loupe_keyboard_reveals_clipped_copy_buttons_without_scrolling_visible_rows(
     );
     for (selector, expected) in LOUPE_COPY_SELECTORS.into_iter().zip(&copies) {
         cx.simulate_keystrokes("tab");
-        assert_eq!(&focus_after_reveal_frame(cx), expected);
-        assert_detail_visible(cx, selector);
+        assert_focus_after_reveal_frame(cx, expected);
+        assert_detail_visible(cx, selector).expect("rendered detail control");
     }
     assert!(
         scroll.offset().y < initial_offset.y,
@@ -241,15 +256,15 @@ fn loupe_keyboard_reveals_clipped_copy_buttons_without_scrolling_visible_rows(
     );
     for (selector, expected) in LOUPE_COPY_SELECTORS.into_iter().zip(&copies).rev().skip(1) {
         cx.simulate_keystrokes("shift-tab");
-        assert_eq!(&focus_after_reveal_frame(cx), expected);
-        assert_detail_visible(cx, selector);
+        assert_focus_after_reveal_frame(cx, expected);
+        assert_detail_visible(cx, selector).expect("rendered detail control");
     }
     cx.simulate_keystrokes("shift-tab");
-    assert_eq!(focus_after_reveal_frame(cx), action);
-    assert_detail_visible(cx, LOUPE_DETAILS_ACTIONS_SELECTOR);
+    assert_focus_after_reveal_frame(cx, &action);
+    assert_detail_visible(cx, LOUPE_DETAILS_ACTIONS_SELECTOR).expect("rendered detail control");
     let revealed = scroll.offset();
     cx.simulate_keystrokes("shift-tab tab");
-    assert_eq!(focus_after_reveal_frame(cx), action);
+    assert_focus_after_reveal_frame(cx, &action);
     assert_eq!(
         scroll.offset(),
         revealed,
@@ -259,9 +274,9 @@ fn loupe_keyboard_reveals_clipped_copy_buttons_without_scrolling_visible_rows(
 
 #[gpui::test]
 fn loupe_step_from_copy_keeps_escape_live_when_new_detail_is_missing(cx: &mut TestAppContext) {
-    let (temp, _studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT);
-    let opener = open_first_tile(cx);
-    load_fixture_detail(&temp, &pane, cx);
+    let (temp, _studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT).expect("mount Loupe fixture");
+    let opener = open_first_tile(cx).expect("open first Inspect tile");
+    load_fixture_detail(&temp, &pane, cx).expect("load offline photo detail");
     let (dialog, media_key) = pane.read_with(cx, |pane, _| {
         (
             pane.loupe_focus.clone(),
@@ -270,31 +285,32 @@ fn loupe_step_from_copy_keeps_escape_live_when_new_detail_is_missing(cx: &mut Te
     });
     // Next, Close, Open on Weibo, then all three real Copy controls.
     cx.simulate_keystrokes("tab tab tab tab tab tab");
-    assert_eq!(focused(cx), media_key);
-    assert_detail_visible(cx, super::view::LOUPE_COPY_SELECTORS[2]);
+    assert_eq!(focused(cx).as_ref(), Some(&media_key));
+    assert_detail_visible(cx, super::view::LOUPE_COPY_SELECTORS[2])
+        .expect("rendered detail control");
     cx.simulate_keystrokes("left");
     assert_photo(&pane, cx, "100");
     assert_eq!(
-        focused(cx),
-        media_key,
+        focused(cx).as_ref(),
+        Some(&media_key),
         "a nonwrapping step cannot move focus"
     );
     cx.simulate_keystrokes("right");
     assert_photo(&pane, cx, "200");
     pane.read_with(cx, |pane, _| assert!(pane.loupe.detail.is_none()));
     assert_eq!(
-        focused(cx),
-        dialog,
+        focused(cx).as_ref(),
+        Some(&dialog),
         "unmounted copy control must not orphan focus"
     );
     cx.simulate_keystrokes("escape");
     pane.read_with(cx, |pane, _| assert!(!pane.loupe_is_open()));
-    assert_eq!(focused(cx), opener);
+    assert_eq!(focused(cx).as_ref(), Some(&opener));
 }
 
 #[gpui::test]
 fn loupe_busy_cover_keeps_escape_and_tab_without_applying_a_cover(cx: &mut TestAppContext) {
-    let (temp, _studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT);
+    let (temp, _studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT).expect("mount Loupe fixture");
     let photo_db = temp.path().join("photo-fixture.sqlite3");
     let db = w2g_db::ReadOnlyPool::with_actor(&photo_db, "studio-loupe-cover-fixture");
     let (detail, slot) = db
@@ -304,7 +320,7 @@ fn loupe_busy_cover_keeps_escape_and_tab_without_applying_a_cover(cx: &mut TestA
     let slot = slot.expect("fixture has a locally eligible cover");
     let before = w2g_db::db_version_token(&photo_db);
     for tab_while_busy in [false, true] {
-        let opener = open_first_tile(cx);
+        let opener = open_first_tile(cx).expect("open first Inspect tile");
         cx.run_until_parked();
         pane.update(cx, |pane, cx| {
             pane.loupe.error = None;
@@ -321,34 +337,38 @@ fn loupe_busy_cover_keeps_escape_and_tab_without_applying_a_cover(cx: &mut TestA
             )
         });
         cx.simulate_keystrokes("tab tab tab");
-        assert_eq!(focused(cx), cover);
+        assert_eq!(focused(cx).as_ref(), Some(&cover));
         // Model the in-flight rendering transition, without activating the action.
         pane.update(cx, |pane, cx| {
             pane.loupe.cover_busy = true;
             cx.notify();
         });
         cx.run_until_parked();
-        assert_eq!(focused(cx), cover);
+        assert_eq!(focused(cx).as_ref(), Some(&cover));
         cx.update(|window, cx| {
             assert!(cover.is_rendered(window));
             assert!(dialog.contains_focused(window, cx));
         });
         if tab_while_busy {
             cx.simulate_keystrokes("tab");
-            assert_eq!(focused(cx), weibo, "busy Cover is not a Tab stop");
+            assert_eq!(
+                focused(cx).as_ref(),
+                Some(&weibo),
+                "busy Cover is not a Tab stop"
+            );
         }
         cx.simulate_keystrokes("escape");
         pane.read_with(cx, |pane, _| assert!(!pane.loupe_is_open()));
-        assert_eq!(focused(cx), opener);
+        assert_eq!(focused(cx).as_ref(), Some(&opener));
     }
     assert_eq!(w2g_db::db_version_token(&photo_db), before);
 }
 
 #[gpui::test]
 fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut TestAppContext) {
-    let (_temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT);
-    let opener = open_first_tile(cx);
-    let initial = focused(cx);
+    let (_temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).expect("mount Loupe fixture");
+    let opener = open_first_tile(cx).expect("open first Inspect tile");
+    let initial = focused(cx).expect("interaction has a rendered focus target");
     let dialog = pane.read_with(cx, |pane, _| pane.loupe_focus.clone());
     assert_eq!(initial, dialog);
     assert_ne!(initial, opener);
@@ -368,30 +388,34 @@ fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut Te
         );
         assert_eq!(studio.page, Workspace::Photos);
     });
-    assert_eq!(focused(cx), dialog);
+    assert_eq!(focused(cx).as_ref(), Some(&dialog));
 
     cx.simulate_keystrokes("tab");
-    let first = focused(cx);
+    let first = focused(cx).expect("interaction has a rendered focus target");
     cx.simulate_keystrokes("tab");
-    let last = focused(cx);
+    let last = focused(cx).expect("interaction has a rendered focus target");
     assert_ne!(first, last);
     cx.update(|window, cx| assert!(dialog.contains_focused(window, cx)));
     cx.simulate_keystrokes("tab");
     assert_eq!(
-        focused(cx),
-        first,
+        focused(cx).as_ref(),
+        Some(&first),
         "forward Tab wraps before reaching background"
     );
     cx.simulate_keystrokes("shift-tab");
-    assert_eq!(focused(cx), last, "reverse Tab wraps inside Loupe");
+    assert_eq!(
+        focused(cx).as_ref(),
+        Some(&last),
+        "reverse Tab wraps inside Loupe"
+    );
 
     cx.simulate_keystrokes("left");
     assert_photo(&pane, cx, "100");
     cx.simulate_keystrokes("right");
     assert_photo(&pane, cx, "200");
     assert_eq!(
-        focused(cx),
-        last,
+        focused(cx).as_ref(),
+        Some(&last),
         "navigation must not reset the focused control"
     );
     cx.simulate_keystrokes("right");
@@ -404,12 +428,16 @@ fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut Te
     cx.run_until_parked();
     cx.simulate_keystrokes("escape");
     assert_eq!(
-        focused(cx),
-        opener,
+        focused(cx).as_ref(),
+        Some(&opener),
         "return to the original photo, not the old index"
     );
     cx.simulate_keystrokes("tab shift-tab");
-    assert_eq!(focused(cx), opener, "the restored tile remains a Tab stop");
+    assert_eq!(
+        focused(cx).as_ref(),
+        Some(&opener),
+        "the restored tile remains a Tab stop"
+    );
     // A focused Div activates on release; simulate_keystrokes only sends key-down.
     let keystroke = gpui::Keystroke::parse("enter").expect("valid Enter keystroke");
     cx.simulate_event(gpui::KeyDownEvent {
@@ -420,12 +448,12 @@ fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut Te
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
     cx.run_until_parked();
     assert_photo(&pane, cx, "100");
-    assert_eq!(focused(cx), dialog);
+    assert_eq!(focused(cx).as_ref(), Some(&dialog));
 }
 
 #[gpui::test]
 fn loupe_does_not_activate_a_replacement_tile_on_stale_pointer_release(cx: &mut TestAppContext) {
-    let (_temp, _studio, pane, cx) = fixture(cx, WIDE_VIEWPORT);
+    let (_temp, _studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).expect("mount Loupe fixture");
     let selection = pane.update(cx, |pane, cx| {
         let keep = photo_key(&pane.page_items()[1]);
         pane.selection.selected.insert(keep, "uploaded".to_owned());
@@ -481,8 +509,8 @@ fn loupe_does_not_activate_a_replacement_tile_on_stale_pointer_release(cx: &mut 
 
 #[gpui::test]
 fn loupe_close_falls_back_for_a_removed_opener_without_restoring_on_route(cx: &mut TestAppContext) {
-    let (_temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT);
-    let opener = open_first_tile(cx);
+    let (_temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).expect("mount Loupe fixture");
+    let opener = open_first_tile(cx).expect("open first Inspect tile");
     assert_photo(&pane, cx, "100");
     pane.update(cx, |pane, cx| {
         pane.page.as_mut().expect("fixture page").items.remove(0);
@@ -494,7 +522,7 @@ fn loupe_close_falls_back_for_a_removed_opener_without_restoring_on_route(cx: &m
         .expect("actual Close button");
     cx.simulate_click(close.center(), Modifiers::default());
     pane.read_with(cx, |pane, _| assert!(!pane.loupe_is_open()));
-    let fallback = focused(cx);
+    let fallback = focused(cx).expect("interaction has a rendered focus target");
     assert_eq!(fallback, pane.read_with(cx, |pane, _| pane.focus.clone()));
     assert_ne!(fallback, opener);
 
@@ -520,6 +548,6 @@ fn loupe_close_falls_back_for_a_removed_opener_without_restoring_on_route(cx: &m
     pane.read_with(cx, |pane, _| assert!(!pane.loupe_is_open()));
     assert_eq!(
         focused(cx),
-        studio.read_with(cx, |studio, _| studio.focus.clone())
+        Some(studio.read_with(cx, |studio, _| studio.focus.clone()))
     );
 }

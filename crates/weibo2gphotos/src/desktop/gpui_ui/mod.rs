@@ -359,6 +359,9 @@ impl StudioRoot {
         if self.page == Workspace::Photos && destination != Workspace::Photos {
             refresh(self.photos.as_ref(), cx, PhotosPane::close_loupe);
         }
+        if self.page == Workspace::Albums && destination != Workspace::Albums {
+            refresh(self.albums.as_ref(), cx, AlbumsPane::dismiss_cover_review);
+        }
         self.page = destination;
         self.focus.focus(window, cx);
         match self.page {
@@ -773,7 +776,7 @@ mod interaction_tests {
         });
         cx.run_until_parked();
         studio.update(cx, |studio, cx| {
-            assert!(studio.dashboard.read(cx).has_loaded_state())
+            assert!(studio.dashboard.read(cx).has_loaded_state());
         });
     }
 
@@ -783,7 +786,7 @@ mod interaction_tests {
     ) {
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         // Render enabled sync/cover and selected-album controls, not only the empty shell.
-        let db = w2g_db::SyncDatabase::open(&temp.path().join("state.sqlite3"))
+        let db = w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3"))
             .expect("open fixture database");
         db.albums
             .create_album_entry(&w2g_core::config_profiles::AlbumEntry::new(

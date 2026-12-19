@@ -981,7 +981,7 @@ mod gpui_tests {
 
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         let db_path = temp.path().join("state.sqlite3");
-        let key = photo_key(&make_cleanup_fixture(&db_path));
+        let key = photo_key(&make_cleanup_fixture(&db_path).expect("seed the current photo"));
         let version = w2g_db::db_version_token(&db_path);
         let runtime = DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
@@ -1059,16 +1059,56 @@ mod gpui_tests {
     }
 
     #[cfg(debug_assertions)]
+    fn populate_grid(
+        pane: &mut PhotosPane,
+        fixture: &PhotoItem,
+    ) -> Result<(), std::num::TryFromIntError> {
+        use image::{Frame, Rgba, RgbaImage};
+
+        let per_page = pane.filters.per_page;
+        // The actual test window renders a normal page with in-memory pixels
+        // instead of asking the CDN to resolve any of the synthetic item keys.
+        let items: Vec<_> = [(120, 180), (150, 200), (180, 120)]
+            .into_iter()
+            .cycle()
+            .take(usize::try_from(per_page)?)
+            .enumerate()
+            .map(|(i, (width, height))| {
+                let mut photo = fixture.clone();
+                photo.pid = format!("fixture-{i}");
+                photo.filename = Some(format!("Ảnh mùa đông 微博精选 {i}.jpg"));
+                photo.album_name = Some("Mùa thu Hà Nội 微博精选".to_owned());
+                photo.width = Some(i64::from(width));
+                photo.height = Some(i64::from(height));
+                let image = RgbaImage::from_pixel(width, height, Rgba([60, 90, 130, 255]));
+                pane.thumbnails.insert(
+                    photo_key(&photo),
+                    Ok(Arc::new(RenderImage::new([Frame::new(image)]))),
+                );
+                photo
+            })
+            .collect();
+        pane.page = Some(PhotosPage {
+            items,
+            total: per_page * 3,
+            page: 1,
+            per_page,
+            pages: 3,
+        });
+        Ok(())
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestAppContext) {
         use crate::desktop::gpui_ui::{StudioRoot, StudioRoute, Workspace};
         use gpui::{Decorations, Modifiers, Tiling, px, size};
-        use image::{Frame, Rgba, RgbaImage};
 
         let temp = tempfile::tempdir().unwrap();
         let db_path = temp.path().join("empty.sqlite3");
         drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
-        let fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3"));
+        let fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3"))
+            .expect("seed the grid photo");
         let runtime = DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
@@ -1128,36 +1168,7 @@ mod gpui_tests {
             cx.run_until_parked();
             pane.update(cx, |pane, cx| {
                 assert!(!pane.loading && pane.error.is_none());
-                let per_page = pane.filters.per_page;
-                // The actual test window renders a normal page with in-memory pixels
-                // instead of asking the CDN to resolve any of the synthetic item keys.
-                let items: Vec<_> = [(120, 180), (150, 200), (180, 120)]
-                    .into_iter()
-                    .cycle()
-                    .take(usize::try_from(per_page).unwrap())
-                    .enumerate()
-                    .map(|(i, (width, height))| {
-                        let mut photo = fixture.clone();
-                        photo.pid = format!("fixture-{i}");
-                        photo.filename = Some(format!("Ảnh mùa đông 微博精选 {i}.jpg"));
-                        photo.album_name = Some("Mùa thu Hà Nội 微博精选".to_owned());
-                        photo.width = Some(i64::from(width));
-                        photo.height = Some(i64::from(height));
-                        let image = RgbaImage::from_pixel(width, height, Rgba([60, 90, 130, 255]));
-                        pane.thumbnails.insert(
-                            photo_key(&photo),
-                            Ok(Arc::new(RenderImage::new([Frame::new(image)]))),
-                        );
-                        photo
-                    })
-                    .collect();
-                pane.page = Some(PhotosPage {
-                    items,
-                    total: per_page * 3,
-                    page: 1,
-                    per_page,
-                    pages: 3,
-                });
+                populate_grid(pane, &fixture).expect("valid fixture page size");
                 cx.notify();
             });
             cx.run_until_parked();
@@ -1229,7 +1240,7 @@ mod gpui_tests {
         );
         let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
         cx.run_until_parked();
-        let item = make_cleanup_fixture(&db_path);
+        let item = make_cleanup_fixture(&db_path).expect("seed the current photo");
         let version = w2g_db::db_version_token(&db_path);
 
         for kind in [PhotoActionKind::Archive, PhotoActionKind::Trash] {
@@ -1269,36 +1280,33 @@ mod gpui_tests {
         }
     }
 
-    pub(super) fn make_cleanup_fixture(path: &std::path::Path) -> PhotoItem {
+    pub(super) fn make_cleanup_fixture(
+        path: &std::path::Path,
+    ) -> Result<PhotoItem, Box<dyn std::error::Error>> {
         use w2g_core::config_profiles::AlbumEntry;
         use w2g_core::models::PhotoStatus;
         use w2g_db::records::{PhotoRecord, PostRecord};
 
-        let db = w2g_db::SyncDatabase::open(path).unwrap();
+        let db = w2g_db::SyncDatabase::open(path)?;
         db.albums
-            .upsert_album_entry(None, AlbumEntry::new("Album A", vec!["100".to_owned()]))
-            .unwrap();
-        db.albums.set_album_id("Album A", "saved-fixture").unwrap();
+            .upsert_album_entry(None, AlbumEntry::new("Album A", vec!["100".to_owned()]))?;
+        db.albums.set_album_id("Album A", "saved-fixture")?;
         let mut photo = PhotoRecord::new("current-page", "post", PhotoStatus::Uploaded);
         photo.dedup_key = Some("dedup-fixture".to_owned());
         photo.media_key = Some("media-fixture".to_owned());
-        db.photos
-            .record_batch_sync(
-                "100",
-                1,
-                &["post"],
-                &[photo],
-                Some("Album A"),
-                &[PostRecord::new("post")],
-            )
-            .unwrap();
+        db.photos.record_batch_sync(
+            "100",
+            1,
+            &["post"],
+            &[photo],
+            Some("Album A"),
+            &[PostRecord::new("post")],
+        )?;
         // This fixture is installed directly as a loaded page to avoid fetching thumbnails.
-        w2g_db::ReadOnlyDb::open(path)
-            .unwrap()
-            .query_photo_detail("100", "current-page")
-            .unwrap()
-            .unwrap()
-            .item
+        let detail = w2g_db::ReadOnlyDb::open(path)?
+            .query_photo_detail("100", "current-page")?
+            .ok_or("missing current-page fixture photo")?;
+        Ok(detail.item)
     }
 
     #[gpui::test]
