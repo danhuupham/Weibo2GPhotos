@@ -337,12 +337,13 @@ impl PhotosPane {
     }
 
     fn reset_filters_button(cx: &mut Context<'_, Self>) -> Stateful<Div> {
-        button("photos-reset", "Reset filters", true, false).on_click(cx.listener(
-            |this, _, _, cx| {
+        button("photos-reset", "Reset filters", true, false)
+            .debug_selector(|| "photos-reset-filters".to_owned())
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.reset(cx);
-                this.refresh(cx);
-            },
-        ))
+                // This changes the query even when a filtered page is still loading.
+                this.load(true, cx);
+            }))
     }
 
     fn sort_row(&self, cx: &mut Context<'_, Self>) -> Div {
