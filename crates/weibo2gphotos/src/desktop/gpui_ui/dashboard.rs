@@ -27,6 +27,7 @@ use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind, SyncStartReq, SyncStopReq};
 
+const ALL_ALBUMS_SYNC_LABEL: &str = "Sync all albums";
 const DEFAULT_RANGE: (&str, i64, Option<i64>) = ("3D", 3, None);
 const RANGES: [(&str, i64, Option<i64>); 7] = [
     ("12H", 1, Some(12)),
@@ -204,13 +205,16 @@ impl DashboardPane {
             if let Some(job) = sync {
                 buttons = buttons.child(stop_control(entity, job, disabled));
             } else {
-                buttons = buttons.child(job_button(
-                    entity,
-                    "studio-sync",
-                    "Sync Now",
-                    disabled || !can_start(app),
-                    JobAction::Start,
-                ));
+                buttons = buttons.child(
+                    job_button(
+                        entity,
+                        "studio-sync",
+                        ALL_ALBUMS_SYNC_LABEL,
+                        disabled || !can_start(app),
+                        JobAction::Start,
+                    )
+                    .debug_selector(|| ALL_ALBUMS_SYNC_LABEL.to_owned()),
+                );
             }
             controls = controls.child(buttons);
             if app.external_lock_holder.is_some() {
@@ -549,20 +553,7 @@ impl Render for DashboardPane {
                 );
             }
             if !app.db_exists {
-                body = body.child(
-                    GroupBox::new()
-                        .outline()
-                        .id("dashboard-library-setup")
-                        .child(
-                            Empty::new().header(
-                                EmptyHeader::new()
-                                    .title(EmptyTitle::new().child("Set up your library"))
-                                    .description(EmptyDescription::new().child(
-                                        "Add albums in Albums, then select Sync Now when ready.",
-                                    )),
-                            ),
-                        ),
-                );
+                body = body.child(library_setup(&entity));
             }
         }
         if let Some(error) = &self.overview_error {
@@ -688,6 +679,36 @@ impl DashboardPane {
         }
         plot
     }
+}
+
+fn library_setup(entity: &Entity<DashboardPane>) -> GroupBox {
+    let entity = entity.clone();
+    GroupBox::new()
+        .outline()
+        .id("dashboard-library-setup")
+        .child(
+            Empty::new().header(
+                EmptyHeader::new()
+                    .title(EmptyTitle::new().child("Set up your library"))
+                    .description(EmptyDescription::new().child(concat!(
+                        "Save a local album profile first. Before uploading, use the CLI to ",
+                        "bind its Google Photos destination and preview one album.",
+                    ))),
+            ),
+        )
+        .child(
+            div().flex().justify_center().child(
+                Button::new("dashboard-open-album-library")
+                    .outline()
+                    .label("Open album library")
+                    .debug_selector(|| "dashboard-open-album-library".to_owned())
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |_, cx| {
+                            cx.emit(StudioRoute::Workspace(Workspace::Albums));
+                        });
+                    }),
+            ),
+        )
 }
 
 fn render_activity(app: &AppStateDto) -> GroupBox {
