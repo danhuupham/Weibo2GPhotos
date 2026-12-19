@@ -976,6 +976,90 @@ mod gpui_tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn clicking_reset_replaces_an_in_flight_photo_filter_query(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, px, size};
+
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let db_path = temp.path().join("state.sqlite3");
+        let key = photo_key(&make_cleanup_fixture(&db_path));
+        let version = w2g_db::db_version_token(&db_path);
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path.clone(),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let mut pane = PhotosPane::new(runtime, window, cx);
+            // Settle the local catalog normally but never ask the CDN for this fixture.
+            pane.thumbnails
+                .insert(key.clone(), Err("offline fixture".to_owned()));
+            pane
+        });
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        let position = cx
+            .debug_bounds("photos-reset-filters")
+            .expect("show Reset filters in the wide layout")
+            .center();
+        cx.update(|window, app| {
+            let filtered_query = pane.update(app, |pane, cx| {
+                assert!(!pane.loading);
+                assert_eq!(pane.page_items().first().map(photo_key), Some(key.clone()));
+                pane.selection
+                    .selected
+                    .insert(key.clone(), "uploaded".to_owned());
+                pane.filters.note = "no matching note".to_owned();
+                pane.note
+                    .update(cx, |input, cx| input.set_text("no matching note", cx));
+                pane.change_filter(cx);
+                assert!(pane.loading);
+                pane.query_id
+            });
+            // VisualTestContext::simulate_click parks after each event, which would settle
+            // the first query before release. Deliver both halves in this app update.
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                app,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                app,
+            );
+            pane.read_with(app, |pane, app| {
+                assert_eq!(pane.query_id, filtered_query.wrapping_add(1));
+                assert!(pane.loading);
+                assert!(pane.filters.note.is_empty() && pane.note.read(app).text().is_empty());
+                assert!(pane.selection.selected.is_empty());
+            });
+        });
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert!(!pane.loading && pane.error.is_none());
+            assert_eq!(
+                pane.page.as_ref().map(|page| (page.page, page.total)),
+                Some((1, 1))
+            );
+            assert_eq!(pane.page_items().first().map(photo_key), Some(key));
+        });
+        assert_eq!(w2g_db::db_version_token(&db_path), version);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestAppContext) {
         use crate::desktop::gpui_ui::{StudioRoot, StudioRoute, Workspace};
         use gpui::{Decorations, Modifiers, Tiling, px, size};
