@@ -73,7 +73,7 @@ impl StatusReader for Fixture {
 async fn open_fixture(
     cx: &mut TestAppContext,
     reader: Arc<dyn StatusReader>,
-) -> WindowHandle<AlbumStatusPane> {
+) -> gpui::Result<WindowHandle<AlbumStatusPane>> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(0.), px(0.)),
@@ -94,12 +94,13 @@ async fn open_fixture(
         })
     })
     .await
-    .unwrap()
 }
 
 #[gpui::test]
 async fn keys_select_inspect_retry_and_close_in_virtualized_status(cx: &mut TestAppContext) {
-    let window = open_fixture(cx, Arc::new(Fixture::default())).await;
+    let window = open_fixture(cx, Arc::new(Fixture::default()))
+        .await
+        .expect("open Album Status fixture");
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();
     let view = window.root(&mut cx).unwrap();
@@ -124,7 +125,9 @@ async fn keys_select_inspect_retry_and_close_in_virtualized_status(cx: &mut Test
 async fn enter_and_escape_on_the_focused_close_button_restore_grid_navigation(
     cx: &mut TestAppContext,
 ) {
-    let window = open_fixture(cx, Arc::new(Fixture::default())).await;
+    let window = open_fixture(cx, Arc::new(Fixture::default()))
+        .await
+        .expect("open Album Status fixture");
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();
     let view = window.root(&mut cx).unwrap();
@@ -175,7 +178,9 @@ async fn refreshed_status_retains_the_scrolled_album_until_keyboard_navigation(
 ) {
     let fixture = Arc::new(Fixture::default());
     let reader = Arc::clone(&fixture);
-    let window = open_fixture(cx, reader).await;
+    let window = open_fixture(cx, reader)
+        .await
+        .expect("open Album Status fixture");
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();
     let view = window.root(&mut cx).unwrap();
@@ -220,7 +225,9 @@ async fn refreshed_status_retains_the_scrolled_album_until_keyboard_navigation(
 
 #[gpui::test]
 async fn status_columns_share_a_horizontal_viewport_only_when_too_narrow(cx: &mut TestAppContext) {
-    let window = open_fixture(cx, Arc::new(Fixture::default())).await;
+    let window = open_fixture(cx, Arc::new(Fixture::default()))
+        .await
+        .expect("open Album Status fixture");
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();
     let view = window.root(&mut cx).unwrap();

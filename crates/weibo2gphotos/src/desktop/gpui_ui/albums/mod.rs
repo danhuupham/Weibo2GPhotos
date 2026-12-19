@@ -1391,7 +1391,8 @@ mod gpui_tests {
         cx.simulate_input(" draft");
         assert_dirty_library(cx, &studio, &albums, None);
 
-        let library = focus_library_without_activation(cx);
+        let library = focus_library_without_activation(cx)
+            .expect("focus the Library tab without activating it");
         cx.simulate_keystrokes("right");
         let status = cx.update(|window, app| window.focused(app).expect("focus Album Status"));
         assert_ne!(status, library);
@@ -1407,7 +1408,12 @@ mod gpui_tests {
             assert_dirty_library(cx, &studio, &albums, None);
         }
 
-        activate_album_tab(cx, "enter", &studio, &albums);
+        activate_album_tab(
+            cx,
+            gpui::Keystroke::parse("enter").expect("valid activation key"),
+            &studio,
+            &albums,
+        );
         cx.simulate_keystrokes("tab enter");
         assert_dirty_library(cx, &studio, &albums, None);
         let launcher = if cfg!(target_os = "macos") {
@@ -1421,9 +1427,14 @@ mod gpui_tests {
         assert!(studio.read_with(cx, |studio, _| studio.launcher.is_none()));
         assert_dirty_library(cx, &studio, &albums, None);
 
-        focus_library_without_activation(cx);
+        focus_library_without_activation(cx).expect("focus the Library tab without activating it");
         cx.simulate_keystrokes("end");
-        activate_album_tab(cx, "space", &studio, &albums);
+        activate_album_tab(
+            cx,
+            gpui::Keystroke::parse("space").expect("valid activation key"),
+            &studio,
+            &albums,
+        );
         cx.simulate_keystrokes("escape");
         assert_dirty_library(cx, &studio, &albums, None);
 
@@ -1459,10 +1470,8 @@ mod gpui_tests {
         });
     }
 
-    fn focus_library_without_activation(cx: &mut VisualTestContext) -> gpui::FocusHandle {
-        let library = cx
-            .debug_bounds(ALBUM_TABS[0].2)
-            .expect("visible Library tab");
+    fn focus_library_without_activation(cx: &mut VisualTestContext) -> Option<gpui::FocusHandle> {
+        let library = cx.debug_bounds(ALBUM_TABS[0].2)?;
         let modifiers = gpui::Modifiers::none();
         let outside = gpui::point(px(2.), px(2.));
         // Stock tabs take focus at pointer-down. Release away from the tab so
@@ -1471,16 +1480,15 @@ mod gpui_tests {
         cx.simulate_mouse_down(library.center(), gpui::MouseButton::Left, modifiers);
         cx.simulate_mouse_move(outside, Some(gpui::MouseButton::Left), modifiers);
         cx.simulate_mouse_up(outside, gpui::MouseButton::Left, modifiers);
-        cx.update(|window, app| window.focused(app).expect("focus the Library tab"))
+        cx.update(|window, app| window.focused(app))
     }
 
     fn activate_album_tab(
         cx: &mut VisualTestContext,
-        key: &'static str,
+        keystroke: gpui::Keystroke,
         studio: &Entity<StudioRoot>,
         albums: &Entity<AlbumsPane>,
     ) {
-        let keystroke = gpui::Keystroke::parse(key).expect("valid activation key");
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
