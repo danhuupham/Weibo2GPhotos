@@ -119,7 +119,10 @@ Switching between **Cover**, **Profile** and **Name and UID tools** starts
 at the top of that view. In **Profile**, **Save profile** and **Revert** stay
 visible while the fields scroll. Use the top bar to refresh the library.
 In **Cover**, click or activate any square photo tile to save it as the local
-cover; standard desktop windows fit the full candidate sheet on one screen.
+cover; standard desktop windows fit each page of candidates on one screen,
+showing **Next** only when a second page exists, resetting to page 1 when
+changing albums or year slots, and keeping a saved cover visible even when it
+lies outside the current page or ranked shortlist.
 Select one album or all albums, then choose whether to force
 a re-apply. Preview and apply are separate actions. Changing the scope or
 **Force re-apply**, starting a preview or local pick, or leaving Cover closes

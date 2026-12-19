@@ -132,6 +132,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 - [`cover_picker.rs`](../../crates/w2g-sync/src/maint/cover_picker.rs) loads cover candidates and saves local picks for Studio and the CLI.
 - A split album shows one chip per Google Photos album (`Main`, then each year range) above the grid.
+- Desktop Studio paginates the ranked shortlist across pages of square tiles (showing **Next** only when a second page exists and resetting to page 1 when switching albums or slots) and keeps a saved cover visible even when it falls outside the ranked shortlist.
 - Selecting a tile writes the pick to `state.sqlite3`; on success the sheet advances to the next unpicked chip of the group, then to the next unpicked album below the current one in the roster, and stops at the end. A failed pick stays put.
 - The Cover Sheet requests fresh cells when the workspace opens, the selection changes or the user refreshes. It skips superseded requests.
 

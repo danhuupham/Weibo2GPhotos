@@ -1128,7 +1128,7 @@ impl Render for AlbumsPane {
             (f32::from(viewport.width) - rail - ROSTER_WIDTH - outer_x - 4.).max(200.);
         // Reserve room for the notice line so picking a cover never resizes the sheet.
         let cover_height =
-            (f32::from(viewport.height) - if compact { 308. } else { 336. }).max(140.);
+            (f32::from(viewport.height) - if compact { 326. } else { 336. }).max(140.);
         let content = match self.stage {
             Stage::Covers => self.render_covers(compact, (cover_width, cover_height), cx),
             Stage::Profile => card().child(self.render_profile(cx)),

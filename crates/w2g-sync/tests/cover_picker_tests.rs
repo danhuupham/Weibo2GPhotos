@@ -96,13 +96,32 @@ fn focused_album_fills_the_cover_sheet_with_the_highest_ranked_candidates() {
             &[PostRecord::new("p1")],
         )
         .expect("record candidates");
-    let focused = PickerState::new(db_path)
+    let picker = PickerState::new(db_path);
+    let focused = picker
         .albums_blocking(Some("Album A"))
         .expect("rank candidates");
     let cells = &focused.albums[0].cells;
+    assert_eq!(COVER_CELL_LIMIT, 36);
     assert_eq!(cells.len(), COVER_CELL_LIMIT);
     assert_eq!(cells[0].pid, format!("photo-{COVER_CELL_LIMIT}"));
     assert_eq!(cells[COVER_CELL_LIMIT - 1].pid, "photo-1");
+
+    // A saved cover outside the ranked 36 remains available in `cover_cell` without displacing rank 36.
+    db.albums
+        .set_cover_pick("u1", "photo-0")
+        .expect("pick cover outside top 36");
+    let after_pick = picker
+        .albums_blocking(Some("Album A"))
+        .expect("reload ranked candidates with saved cover");
+    let album = &after_pick.albums[0];
+    assert_eq!(album.cells.len(), COVER_CELL_LIMIT);
+    assert!(album.cells.iter().all(|cell| cell.pid != "photo-0"));
+    let saved = album
+        .cover_cell
+        .as_ref()
+        .expect("saved cover photo outside ranked 36");
+    assert_eq!(saved.pid, "photo-0");
+    assert_eq!(saved.media_key.as_deref(), Some("key-0"));
 }
 
 #[test]

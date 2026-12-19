@@ -44,8 +44,8 @@ pub use queries::{
     MAX_CHART_DAYS, MAX_CHART_HOURS, MAX_FAILURE_ROWS, MAX_PER_PAGE, OverviewPayload,
     OverviewSummary, PendingSummary, PhotoCursorDirection, PhotoCursorHint, PhotoCursorKey,
     PhotoDetail, PhotoFilterParams, PhotoItem, PhotoPageBoundary, PhotoSortOrder, PhotosPage,
-    PhotosPageWithBoundary, SyncRunRow, UploadBucket, UploadSeries, UserRow, classify_error,
-    upload_step_minutes, upload_window_minutes, uploads_axis, uploads_axis_at,
+    PhotosPageWithBoundary, SavedCoverPhoto, SyncRunRow, UploadBucket, UploadSeries, UserRow,
+    classify_error, upload_step_minutes, upload_window_minutes, uploads_axis, uploads_axis_at,
 };
 pub use readonly::{DbAccess, ReadOnlyDb, ReadOnlyPool, db_version_token, require_current_schema};
 pub use records::{

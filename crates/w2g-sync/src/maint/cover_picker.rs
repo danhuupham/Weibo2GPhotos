@@ -10,7 +10,7 @@ use w2g_db::{AlbumCoverRecord, DbAccess, DbError, ReadOnlyDb};
 /// Primary Google Photos album target sentinel matching `w2g-db`'s `album_covers` key.
 const PRIMARY_START_YEAR: i32 = i32::MIN;
 /// Maximum candidate cells returned for one Google Photos album target.
-pub const COVER_CELL_LIMIT: usize = 18;
+pub const COVER_CELL_LIMIT: usize = 36;
 
 /// Errors returned by cover database access and cover picking.
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +38,8 @@ pub struct PickerAlbum {
     pub album_name: String,
     pub cells: Vec<PickerCell>,
     pub cover: Option<String>,
+    #[serde(default)]
+    pub cover_cell: Option<PickerCell>,
     pub picked: bool,
 }
 
@@ -199,6 +201,13 @@ fn albums_payload(
                     media_key: Some(candidate.media_key),
                 })
                 .collect();
+            let cover_cell = target.cover_photo.map(|saved| PickerCell {
+                cell: 0,
+                uid: saved.uid,
+                pid: saved.pid,
+                ext: saved.ext,
+                media_key: Some(saved.media_key),
+            });
             PickerAlbum {
                 album_num: target.album_num,
                 start_year: target.start_year,
@@ -207,6 +216,7 @@ fn albums_payload(
                 cells,
                 picked: target.media_key.is_some(),
                 cover: target.media_key,
+                cover_cell,
             }
         })
         .collect();
