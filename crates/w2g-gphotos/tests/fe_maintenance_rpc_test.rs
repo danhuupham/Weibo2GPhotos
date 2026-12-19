@@ -402,7 +402,9 @@ fn trash_listing_and_restore_batch_wire_encoding() {
             let v: Value = serde_json::from_slice(body).unwrap();
             let resp = match v[0].as_str() {
                 None => json!([[["p1", null, null, "t-dk1"]], "trash-p2"]),
-                Some("trash-p2") => json!([[["p2", null, null, "t-dk2"]], Value::Null]),
+                Some("trash-p2") => json!([[], "trash-p3"]),
+                Some("trash-p3") => json!([[["p1", null, null, "t-dk1"]], "trash-p4"]),
+                Some("trash-p4") => json!([[["p2", null, null, "t-dk2"]], Value::Null]),
                 _ => json!([[], Value::Null]),
             };
             Ok(json_ok(url, &resp))
@@ -434,7 +436,14 @@ fn trash_listing_and_restore_batch_wire_encoding() {
     .unwrap();
 
     let calls = transport.calls();
-    let restore_call = calls.last().unwrap();
+    let (restore_call, page_calls) = calls.split_last().unwrap();
+    let expected_cursors = [
+        Value::Null,
+        json!("trash-p2"),
+        json!("trash-p3"),
+        json!("trash-p4"),
+    ];
+    assert_eq!(trash_list_request_cursors(page_calls), expected_cursors);
     assert_eq!(restore_call.url, MOVE_TO_TRASH_URL);
     let expected = encode_restore_from_trash_request(
         &["t-dk1".to_owned(), "t-dk2".to_owned()],
@@ -443,6 +452,84 @@ fn trash_listing_and_restore_batch_wire_encoding() {
     )
     .unwrap();
     assert_eq!(restore_call.body, expected);
+}
+
+fn trash_list_request_cursors(calls: &[RecordedCall]) -> Vec<Value> {
+    calls
+        .iter()
+        .map(|call| {
+            assert_eq!(call.url, PHOTOS_FE_GET_USER_TRASH_URL);
+            let request: Value = serde_json::from_slice(&call.body).unwrap();
+            request[0].clone()
+        })
+        .collect()
+}
+
+#[test]
+fn trash_listing_rejects_an_earlier_cursor_after_empty_pages() {
+    let transport = MockFeTransport::new(|_m, url, _h, body| {
+        if url != PHOTOS_FE_GET_USER_TRASH_URL {
+            return Err(RpcError::Other("unexpected fixture RPC".to_owned()));
+        }
+        let request: Value = serde_json::from_slice(body).unwrap();
+        let page = match request[0].as_str() {
+            None => json!([[["p1", null, null, "t-dk1"]], "trash-a"]),
+            Some("trash-a") => json!([[], "trash-b"]),
+            Some("trash-b") => json!([[], "trash-a"]),
+            _ => return Err(RpcError::Other("unexpected fixture cursor".to_owned())),
+        };
+        Ok(json_ok(url, &page))
+    });
+    let client = mock_client(Arc::clone(&transport));
+
+    let err = list_trash_dedup_keys(&client, 6, 0.0, None).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Trash walk is incomplete: Google Photos repeated a page token."
+    );
+    let expected_cursors = [Value::Null, json!("trash-a"), json!("trash-b")];
+    assert_eq!(
+        trash_list_request_cursors(&transport.calls()),
+        expected_cursors
+    );
+}
+
+#[test]
+fn trash_listing_completes_at_page_cap_only_with_a_terminal_page() {
+    for terminal in [true, false] {
+        let transport = MockFeTransport::new(move |_m, url, _h, body| {
+            if url != PHOTOS_FE_GET_USER_TRASH_URL {
+                return Err(RpcError::Other("unexpected fixture RPC".to_owned()));
+            }
+            let request: Value = serde_json::from_slice(body).unwrap();
+            let after = (!terminal).then_some("cap-p3");
+            let page = match request[0].as_str() {
+                None => json!([[["p1", null, null, "cap-dk1"]], "cap-p2"]),
+                Some("cap-p2") => json!([[["p2", null, null, "cap-dk2"]], after]),
+                Some("cap-p3") => json!([[["p3", null, null, "cap-dk3"]], Value::Null]),
+                _ => return Err(RpcError::Other("unexpected fixture cursor".to_owned())),
+            };
+            Ok(json_ok(url, &page))
+        });
+        let client = mock_client(Arc::clone(&transport));
+
+        let result = list_trash_dedup_keys(&client, 2, 0.0, None);
+        assert_eq!(
+            trash_list_request_cursors(&transport.calls()),
+            [Value::Null, json!("cap-p2")]
+        );
+        if terminal {
+            assert_eq!(
+                result.unwrap(),
+                HashSet::from(["cap-dk1".to_owned(), "cap-dk2".to_owned()])
+            );
+        } else {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "Trash walk did not finish within 2 pages."
+            );
+        }
+    }
 }
 
 #[test]

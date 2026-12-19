@@ -17,7 +17,6 @@ const TRASH_WALK_LABELS: JspbWalkLabels = JspbWalkLabels {
     log_target: "mobile.trash",
     page_subject: "bin",
     repeated_token_event: "trash_repeated_token",
-    no_new_items_event: "trash_no_new_items",
     walk_name: "Trash",
 };
 
