@@ -746,27 +746,82 @@ fn render_activity(app: &AppStateDto) -> GroupBox {
                 .children(outcome.error.clone()),
         );
     }
-    if app.live_watch.enabled {
-        output = output
-            .child(format!(
-                "Live Feed Watch · {} · Every {} min",
-                app.live_watch.state.display_label(),
-                app.live_watch.interval_minutes
-            ))
-            .children(
-                app.live_watch
+    output.child(render_schedules(app))
+}
+
+fn render_schedules(app: &AppStateDto) -> Stateful<Div> {
+    let watch = &app.live_watch;
+    let schedule = &app.schedule;
+    let config_valid = app.config_error.is_none();
+    let watch_status = if !config_valid {
+        "Live Feed Watch · Paused by configuration".to_owned()
+    } else if watch.enabled {
+        format!(
+            "Live Feed Watch · {} · Every {} min",
+            watch.state.display_label(),
+            watch.interval_minutes
+        )
+    } else {
+        "Live Feed Watch · Off".to_owned()
+    };
+    let sync_status = match (
+        config_valid,
+        schedule.auto_sync_enabled,
+        schedule.next_sync_at.as_deref(),
+    ) {
+        (false, ..) => "Scheduled sync · Paused by configuration".to_owned(),
+        (_, false, _) => "Scheduled sync · Off".to_owned(),
+        (_, _, Some(due)) => format!("Next sync: {due}"),
+        _ => "Scheduled sync · No next run available".to_owned(),
+    };
+    let cleanup_status = match (
+        config_valid,
+        schedule.auto_trash_enabled,
+        schedule.cleanup_scope,
+        schedule.next_trash_at.as_deref(),
+    ) {
+        (false, ..) => "Scheduled cleanup · Paused by configuration".to_owned(),
+        (_, false, ..) => "Scheduled cleanup · Off".to_owned(),
+        (_, _, None, _) => "Scheduled cleanup · Scope unavailable".to_owned(),
+        (_, _, Some(scope), _) if scope.allowed_mode.is_none() => {
+            "Scheduled cleanup · Blocked".to_owned()
+        }
+        (_, _, _, Some(due)) => format!("Next cleanup: {due}"),
+        _ => "Scheduled cleanup · No next run available".to_owned(),
+    };
+    div()
+        .id("dashboard-schedules")
+        .debug_selector(|| "dashboard-schedules".to_owned())
+        .role(Role::Group)
+        .aria_label("Studio schedules")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .min_w_0()
+        .child(schedule_line("dashboard-watch-status", watch_status))
+        .when(config_valid && watch.enabled, |rows| {
+            rows.children(
+                watch
                     .next_check_at
                     .as_ref()
-                    .map(|due| format!("Next check: {due}")),
+                    .map(|due| schedule_line("dashboard-watch-next", format!("Next check: {due}"))),
             )
-            .children(app.live_watch.last_error.clone());
-    } else {
-        output = output.child(app.schedule.next_sync_at.as_ref().map_or_else(
-            || "Manual sync".to_owned(),
-            |due| format!("Next sync: {due}"),
-        ));
-    }
-    output
+            .children(
+                watch
+                    .last_error
+                    .as_ref()
+                    .map(|error| schedule_line("dashboard-watch-error", error.clone())),
+            )
+        })
+        .child(schedule_line("dashboard-sync-status", sync_status))
+        .child(schedule_line("dashboard-cleanup-status", cleanup_status))
+}
+
+fn schedule_line(id: &'static str, text: String) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .child(gpui::Text::new("label".into(), text.into()))
 }
 
 fn summary_cards(
@@ -1070,9 +1125,8 @@ mod tests {
         assert_eq!((confirmed.force, confirmed.job_id), (true, Some(42)));
     }
 
-    #[test]
-    fn stop_confirmation_does_not_follow_a_replaced_or_maintenance_job() {
-        let mut app = AppStateDto {
+    fn fixture_app() -> AppStateDto {
+        AppStateDto {
             active_job: None,
             maintenance_job: None,
             last_outcome: None,
@@ -1087,7 +1141,12 @@ mod tests {
             album_count: 0,
             rev: 0,
             db_version: String::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn stop_confirmation_does_not_follow_a_replaced_or_maintenance_job() {
+        let mut app = fixture_app();
         let mut job = ActiveJobDto {
             id: 42,
             kind: JobKind::Sync,
@@ -1111,6 +1170,198 @@ mod tests {
         app.maintenance_job = Some(job);
         assert!(!can_force(&app, 43));
         assert!(!can_start(&app));
+    }
+
+    // The 960 px Studio loses 172 px to its rail and 40 px to Dashboard
+    // insets. Reserve another 18 px for the scrollbar.
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    const COMPACT_ACTIVITY_WIDTH: f32 = 730.;
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    struct ActivityFixture(AppStateDto);
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    impl Render for ActivityFixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+            let _palette = paint_scope(cx);
+            div().size_full().p_3().child(
+                div()
+                    .debug_selector(|| "dashboard-activity-fixture".to_owned())
+                    .w(px(COMPACT_ACTIVITY_WIDTH))
+                    .child(render_activity(&self.0)),
+            )
+        }
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn dashboard_activity_shows_independent_times_and_omits_blocked_runs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let result = check_dashboard_activity_schedules(cx);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn check_dashboard_activity_schedules(cx: &mut gpui::TestAppContext) -> Result<(), String> {
+        use crate::desktop::types::{CleanupScopeDto, LiveWatchState, ScheduledCleanup};
+
+        const WATCH: &str = "2026-12-19 09:00:15";
+        const SYNC: &str = "2026-12-19 10:00";
+        const CLEANUP: &str = "2026-12-19 11:00";
+        let mut app = fixture_app();
+        app.db_exists = true;
+        app.live_watch.enabled = true;
+        app.live_watch.state = LiveWatchState::Watching;
+        app.live_watch.next_check_at = Some(WATCH.to_owned());
+        app.schedule.auto_sync_enabled = true;
+        app.schedule.next_sync_at = Some(SYNC.to_owned());
+        app.schedule.auto_trash_enabled = true;
+        app.schedule.next_trash_at = Some(CLEANUP.to_owned());
+        app.schedule.cleanup_scope = Some(CleanupScopeDto {
+            configured_mode: ScheduledCleanup::ArchiveToTrash,
+            allowed_mode: Some(ScheduledCleanup::ArchiveToTrash),
+        });
+
+        cx.update(gpui_component::init);
+        let (activity, cx) = cx.add_window_view(|_, _| ActivityFixture(app));
+        cx.simulate_resize(gpui::size(px(960.), px(560.)));
+        cx.simulate_accessibility_activation();
+        let next_sync = format!("Next sync: {SYNC}");
+        check_activity_text(
+            &activity_tree(cx)?,
+            &[
+                &format!("Next check: {WATCH}"),
+                &next_sync,
+                &format!("Next cleanup: {CLEANUP}"),
+            ],
+            &[],
+        )?;
+        check_activity_layout(cx)?;
+
+        activity.update(cx, |fixture, cx| {
+            fixture.0.live_watch.state = LiveWatchState::AuthExpired;
+            fixture.0.live_watch.next_check_at = None;
+            fixture.0.live_watch.last_error = Some("Watch needs a fresh login".to_owned());
+            fixture.0.schedule.cleanup_scope = Some(CleanupScopeDto {
+                configured_mode: ScheduledCleanup::ArchiveToTrash,
+                allowed_mode: None,
+            });
+            cx.notify();
+        });
+        check_activity_text(
+            &activity_tree(cx)?,
+            &[
+                "Watch needs a fresh login",
+                &next_sync,
+                "Scheduled cleanup · Blocked",
+            ],
+            &[WATCH, CLEANUP],
+        )?;
+
+        activity.update(cx, |fixture, cx| {
+            fixture.0.schedule.cleanup_scope = None;
+            fixture.0.schedule.next_sync_at = None;
+            cx.notify();
+        });
+        check_activity_text(
+            &activity_tree(cx)?,
+            &[
+                "Scheduled cleanup · Scope unavailable",
+                "Scheduled sync · No next run available",
+            ],
+            &[CLEANUP],
+        )?;
+
+        activity.update(cx, |fixture, cx| {
+            fixture.0.config_error = Some("Invalid synthetic settings".to_owned());
+            fixture.0.live_watch.next_check_at = Some(WATCH.to_owned());
+            fixture.0.schedule.next_sync_at = Some(SYNC.to_owned());
+            cx.notify();
+        });
+        check_activity_text(
+            &activity_tree(cx)?,
+            &[
+                "Scheduled sync · Paused by configuration",
+                "Scheduled cleanup · Paused by configuration",
+            ],
+            &["Watch needs a fresh login", WATCH, SYNC, CLEANUP],
+        )
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn check_activity_text(tree: &str, expected: &[&str], absent: &[&str]) -> Result<(), String> {
+        for &text in expected {
+            if !tree.contains(text) {
+                return Err(format!("Missing activity text {text:?}: {tree}"));
+            }
+        }
+        for &text in absent {
+            if tree.contains(text) {
+                return Err(format!("Unexpected activity text {text:?}: {tree}"));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn check_activity_layout(cx: &mut gpui::VisualTestContext) -> Result<(), String> {
+        fn check(holds: bool, failure: impl FnOnce() -> String) -> Result<(), String> {
+            holds.then_some(()).ok_or_else(failure)
+        }
+
+        let card = cx
+            .debug_bounds("dashboard-activity-fixture")
+            .ok_or("render the compact activity card")?;
+        check(card.size.width == px(COMPACT_ACTIVITY_WIDTH), || {
+            format!("Unexpected compact card bounds: {card:?}")
+        })?;
+        let area = cx
+            .debug_bounds("dashboard-schedules")
+            .ok_or("render the schedule rows")?;
+        check(
+            area.left() >= card.left() && area.right() <= card.right(),
+            || format!("Schedule area {area:?} exceeds card {card:?}"),
+        )?;
+        let mut bottom = area.top();
+        for selector in [
+            "dashboard-watch-status",
+            "dashboard-watch-next",
+            "dashboard-sync-status",
+            "dashboard-cleanup-status",
+        ] {
+            let row = cx
+                .debug_bounds(selector)
+                .ok_or_else(|| format!("render schedule row {selector}"))?;
+            check(
+                row.left() >= area.left() && row.right() <= area.right(),
+                || format!("Schedule row {selector} at {row:?} exceeds area {area:?}"),
+            )?;
+            check(row.top() >= bottom, || {
+                format!(
+                    "Schedule row {selector} at {row:?} overlaps previous row ending at {bottom:?}"
+                )
+            })?;
+            bottom = row.bottom();
+        }
+        check(bottom <= area.bottom(), || {
+            format!("Last row ends at {bottom:?}, beyond schedule area {area:?}")
+        })?;
+        check(
+            area.right() <= px(960.) && area.bottom() <= px(560.),
+            || format!("Schedule area {area:?} exceeds the compact viewport"),
+        )
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn activity_tree(cx: &mut gpui::VisualTestContext) -> Result<String, &'static str> {
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            window
+                .debug_a11y_tree_json()
+                .ok_or("render the schedule accessibility tree")
+        })
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
