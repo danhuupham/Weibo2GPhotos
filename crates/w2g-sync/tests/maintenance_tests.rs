@@ -581,11 +581,11 @@ mod tests {
         assert_eq!(*backend.restored.lock().unwrap(), expected);
 
         let db_check = w2g_db::ReadOnlyDb::open(&settings.db_path).unwrap();
-        assert!(
+        assert_eq!(
             db_check
                 .trashed_dedup_keys_with_note("search:undo-kw")
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            Vec::<String>::new()
         );
         for key in &expected {
             assert!(
