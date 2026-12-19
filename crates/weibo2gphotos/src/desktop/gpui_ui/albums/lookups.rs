@@ -1,7 +1,8 @@
 //! On-demand Hán–Việt and Weibo lookups. Results never save a profile automatically.
 
-use crate::desktop::gpui_ui::theme::rgb;
-use gpui::{Context, Div, Entity, Subscription, div, prelude::*};
+use crate::desktop::gpui_ui::theme::{Tone, tone};
+use gpui::{Context, Div, Entity, Subscription, div, prelude::*, px};
+use gpui_component::{Disableable, checkbox::Checkbox};
 use w2g_core::config_profiles::split_comma_tokens;
 use w2g_weibo::find_uid::DEFAULT_FIND_UID_LIMIT;
 
@@ -117,10 +118,21 @@ impl AlbumsPane {
 
     pub(super) fn render_lookups(&self, cx: &mut Context<'_, Self>) -> Div {
         let can_edit = (self.creating || self.draft.original_name.is_some()) && !self.writing;
-        div().flex().flex_col().gap_4()
-            .child("Optional lookup tools. Verify results before adding them to your draft; these actions never save a profile.")
-            .child(self.render_sino(can_edit, cx))
-            .child(self.render_uid(can_edit, cx))
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(div().text_sm().text_color(tone(Tone::Muted)).child(
+                "Verify results before adding them to your draft. Lookups never save a profile.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_4()
+                    .child(self.render_sino(can_edit, cx))
+                    .child(self.render_uid(can_edit, cx)),
+            )
     }
 
     fn render_sino(&self, can_edit: bool, cx: &mut Context<'_, Self>) -> Div {
@@ -247,9 +259,15 @@ impl AlbumsPane {
         card("Weibo UID Finder")
             .child(div().text_sm().child("Search Weibo by exact UID or name. Check the account details, then add the source explicitly."))
             .child(self.lookups.uid_input.clone())
-            .child(div().flex().gap_2()
-                .child(button("uid-organizations", "Organizations only", enabled, self.lookups.org_only, cx,
-                    |pane, cx| { pane.lookups.org_only = !pane.lookups.org_only; cx.notify(); }))
+            .child(div().flex().items_center().flex_wrap().gap_3()
+                .child(Checkbox::new("uid-organizations")
+                    .label("Organizations only")
+                    .disabled(!enabled)
+                    .checked(self.lookups.org_only)
+                    .on_change(cx.listener(|pane, checked, _, cx| {
+                        pane.lookups.org_only = *checked;
+                        cx.notify();
+                    })))
                 .child(button("run-uid-lookup", if enabled { "Find UID" } else { "Searching…" },
                     enabled && can_search, false, cx, Self::lookup_uid)))
             .when_some(self.lookups.uid_result.as_ref(), |this, result| match result {
@@ -288,7 +306,7 @@ impl AlbumsPane {
                     .p_2()
                     .text_sm()
                     .border_b_1()
-                    .border_color(rgb(0x0034_4250))
+                    .border_color(tone(Tone::Border))
                     .child(format!("{} · UID {}", user.screen_name, user.uid))
                     .child(format!(
                         "{} followers · {}{}",
@@ -323,19 +341,21 @@ impl AlbumsPane {
 
 fn card(title: &'static str) -> Div {
     div()
+        .flex_1()
+        .min_w(px(410.))
         .flex()
         .flex_col()
         .gap_2()
         .p_3()
         .border_1()
         .rounded_md()
-        .border_color(rgb(0x0034_4250))
+        .border_color(tone(Tone::Border))
         .child(div().font_weight(gpui::FontWeight::BOLD).child(title))
 }
 
 fn error_line(err: &str) -> Div {
     div()
         .text_sm()
-        .text_color(rgb(0x00ff_a7a7))
+        .text_color(tone(Tone::Danger))
         .child(err.to_owned())
 }

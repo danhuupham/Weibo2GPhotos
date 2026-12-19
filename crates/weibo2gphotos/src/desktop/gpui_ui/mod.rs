@@ -15,14 +15,15 @@ mod theme;
 mod thumbnails;
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use self::theme::{Tone, card, paint_scope, tone};
 use gpui::{
-    AnyView, Context, Entity, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent, Render, Role,
-    Subscription, Window, actions, div, prelude::*, px,
+    AnyView, Context, Decorations, Entity, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent,
+    Pixels, Render, Role, Size, Subscription, Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::{
-    ActiveTheme, Root, Theme,
+    ActiveTheme, Icon, IconName, Root, Theme,
     button::{Button, ButtonVariants},
     h_flex,
     sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
@@ -42,7 +43,26 @@ use self::{
     settings::SettingsPane,
 };
 
-const STUDIO_RAIL_WIDTH: f32 = 172.;
+const STUDIO_RAIL_WIDTH: f32 = 196.;
+const COMPACT_RAIL_BREAKPOINT: f32 = 1100.;
+
+fn number(value: i64) -> String {
+    crate::formatting::format_u64(u64::try_from(value).unwrap_or_default())
+}
+
+fn content_viewport(window: &Window) -> Size<Pixels> {
+    let viewport = window.viewport_size();
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return viewport;
+    };
+    let shadow = gpui_component::window_paddings(window);
+    // Kit 1.0's Root adds a 1px border on each untiled edge, inside its public shadow paddings.
+    let border = |tiled: bool| if tiled { px(0.) } else { px(1.) };
+    size(
+        viewport.width - shadow.left - shadow.right - border(tiling.left) - border(tiling.right),
+        viewport.height - shadow.top - shadow.bottom - border(tiling.top) - border(tiling.bottom),
+    )
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Workspace {
@@ -69,6 +89,16 @@ impl Workspace {
             Self::Albums
         } else {
             self
+        }
+    }
+
+    const fn icon(self) -> IconName {
+        match self {
+            Self::Dashboard => IconName::LayoutDashboard,
+            Self::Issues => IconName::CircleAlert,
+            Self::Photos => IconName::GalleryVerticalEnd,
+            Self::Albums | Self::AlbumStatus => IconName::FolderOpen,
+            Self::Settings => IconName::Settings,
         }
     }
 
@@ -131,6 +161,7 @@ actions!(
 pub(crate) struct StudioRoot {
     runtime: DesktopRuntime,
     focus: FocusHandle,
+    logo: Arc<gpui::Image>,
     page: Workspace,
     pending_route: Option<StudioRoute>,
     dashboard: Entity<DashboardPane>,
@@ -215,6 +246,10 @@ impl StudioRoot {
         let mut studio = Self {
             runtime,
             focus,
+            logo: Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                crate::platform::assets::W2G_LOGO_PNG.to_vec(),
+            )),
             page: Workspace::Dashboard,
             pending_route: None,
             dashboard,
@@ -426,57 +461,74 @@ impl StudioRoot {
         cx.notify();
     }
 
-    fn render_rail(&self, cx: &Context<'_, Self>) -> Sidebar<SidebarMenu> {
+    fn render_rail(&self, compact: bool, cx: &Context<'_, Self>) -> Sidebar<SidebarMenu> {
+        let brand = h_flex()
+            .gap_2()
+            .py_2()
+            .child(gpui::img(Arc::clone(&self.logo)).size_8())
+            .when(!compact, |row| {
+                row.child(
+                    v_flex()
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child("Weibo2GPhotos"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().primary)
+                                .child("STUDIO"),
+                        ),
+                )
+            });
+        let menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
+            SidebarMenuItem::new(page.label())
+                .id(page.label())
+                .icon(Icon::new(page.icon()).size_4())
+                .when(!compact, |item| item.min_h(px(40.)).text_base().px_3())
+                .suffix(move |_, cx| {
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child((ix + 1).to_string())
+                })
+                .active(page == self.page.tab())
+                .on_click(cx.listener(move |root, _, window, cx| {
+                    root.navigate(StudioRoute::Workspace(page), window, cx);
+                }))
+        });
         Sidebar::new("studio-navigation")
-            .w(px(STUDIO_RAIL_WIDTH))
-            .collapsible(false)
-            .header(
-                v_flex()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Studio"),
-                    )
-                    .child(div().text_xs().child("Weibo2GPhotos")),
-            )
-            .child(
-                SidebarMenu::new().children(Workspace::MAIN.into_iter().map(|page| {
-                    SidebarMenuItem::new(page.label())
-                        .id(page.label())
-                        .active(page == self.page.tab())
-                        .on_click(cx.listener(move |root, _, window, cx| {
-                            root.navigate(StudioRoute::Workspace(page), window, cx);
-                        }))
-                })),
-            )
+            // Snap to the same width the gallery uses, without Kit's animated pixel wrapper.
+            .when_else(compact, |rail| rail.w_auto().collapsed(true),
+                |rail| rail.w(px(STUDIO_RAIL_WIDTH)).collapsible(false))
+            .header(brand)
+            .child(SidebarMenu::new().children(menu))
+            .when(!compact, |rail| {
+                rail.footer(self.dashboard.read(cx).connections())
+            })
     }
 
     fn render_toolbar(&self, cx: &Context<'_, Self>) -> gpui::Div {
+        let appearance = match self.theme {
+            theme::Preference::Light => IconName::Sun,
+            theme::Preference::Dark => IconName::Moon,
+            theme::Preference::System => IconName::Palette,
+        };
         h_flex()
             .px_5()
-            .py_2()
+            .py_3()
+            .flex_none()
             .flex_wrap()
             .justify_between()
             .gap_2()
-            .bg(cx.theme().background)
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(
-                h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Workspace /"),
-                    )
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(self.page.tab().label()),
-                    ),
+                div()
+                    .id("workspace-heading")
+                    .role(Role::Heading)
+                    .text_2xl()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.page.tab().label()),
             )
             .child(
                 h_flex()
@@ -485,20 +537,38 @@ impl StudioRoot {
                     .gap_2()
                     .child(
                         Button::new("open-studio-launcher")
-                            .secondary()
+                            .outline()
+                            .icon(IconName::Search)
                             .label("Quick launcher")
+                            .child(
+                                div()
+                                    .ml_3()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Ctrl+K"),
+                            )
                             .on_click(cx.listener(|studio, _, window, cx| {
                                 studio.toggle_launcher(window, cx);
                             })),
                     )
                     .child(
                         Button::new("studio-theme")
-                            .secondary()
-                            .label(self.theme.label())
+                            .ghost()
+                            .icon(appearance)
+                            .accessibility_label(self.theme.label())
+                            .tooltip(self.theme.label())
                             .debug_selector(|| "studio-theme".to_owned())
                             .on_click(cx.listener(|studio, _, window, cx| {
                                 studio.cycle_theme(window, cx);
                             })),
+                    )
+                    .child(
+                        Button::new("refresh-studio")
+                            .ghost()
+                            .icon(IconName::RefreshCw)
+                            .accessibility_label("Refresh Studio")
+                            .tooltip("Refresh Studio (Ctrl+R)")
+                            .on_click(cx.listener(|studio, _, _, cx| studio.refresh_status(cx))),
                     )
                     .child(DashboardPane::controls(&self.dashboard, cx)),
             )
@@ -561,7 +631,7 @@ fn refresh<T: 'static>(
 }
 
 impl Render for StudioRoot {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
         let frame = div()
             .id("studio")
@@ -597,7 +667,8 @@ impl Render for StudioRoot {
                 .photos
                 .as_ref()
                 .is_some_and(|pane| pane.read(cx).loupe_is_open());
-        let rail = self.render_rail(cx).into_any_element();
+        let compact = content_viewport(window).width < px(COMPACT_RAIL_BREAKPOINT);
+        let rail = self.render_rail(compact, cx).into_any_element();
         let rail = if loupe_open {
             div()
                 .relative()
@@ -913,8 +984,8 @@ mod interaction_tests {
         cx.debug_bounds("dashboard-open-album-library")
             .expect("show a first-run navigation button at compact size");
 
-        // Sidebar, launcher, appearance, global sync, then the setup button.
-        cx.simulate_keystrokes("tab tab tab tab tab");
+        // Sidebar, launcher, appearance, refresh, global sync, then the setup button.
+        cx.simulate_keystrokes("tab tab tab tab tab tab");
         let keystroke = gpui::Keystroke::parse("enter").expect("valid activation key");
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
@@ -1033,13 +1104,13 @@ mod interaction_tests {
         cx.run_until_parked();
         let system_appearance = cx.update(|window, _| window.appearance());
         let system_background = match system_appearance {
-            WindowAppearance::Light | WindowAppearance::VibrantLight => 0x00f8_f9f5,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => 0x0011_1a17,
+            WindowAppearance::Light | WindowAppearance::VibrantLight => 0x00f3_f5fb,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => 0x000f_131d,
         };
         for (expected, background) in [
-            (theme::Preference::Light, 0x00f8_f9f5),
+            (theme::Preference::Light, 0x00f3_f5fb),
             (theme::Preference::System, system_background),
-            (theme::Preference::Dark, 0x0011_1a17),
+            (theme::Preference::Dark, 0x000f_131d),
         ] {
             let button = cx
                 .debug_bounds("studio-theme")
@@ -1049,6 +1120,11 @@ mod interaction_tests {
                 let _palette = paint_scope(cx);
                 assert_eq!(studio.theme, expected);
                 assert_eq!(tone(Tone::Canvas), gpui::rgb(background));
+                assert_eq!(cx.theme().background, gpui::Hsla::from(tone(Tone::Canvas)));
+                assert_eq!(
+                    cx.theme().button_primary,
+                    gpui::Hsla::from(tone(Tone::Accent))
+                );
                 assert_eq!(
                     Theme::global(cx).mode,
                     match expected {
@@ -1161,7 +1237,7 @@ mod interaction_tests {
         studio.update(cx, |studio, cx| {
             let _palette = paint_scope(cx);
             assert_eq!(studio.theme, theme::Preference::Light);
-            assert_eq!(tone(Tone::Canvas), gpui::rgb(0x00f8_f9f5));
+            assert_eq!(tone(Tone::Canvas), gpui::rgb(0x00f3_f5fb));
             assert_eq!(studio.page, Workspace::Settings);
             assert!(studio.launcher.is_none());
         });
