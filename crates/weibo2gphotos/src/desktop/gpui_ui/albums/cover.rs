@@ -896,7 +896,9 @@ mod tests {
         click_cover_control(cx, "album-stage-1");
         assert!(cx.debug_bounds("album-confirm").is_none(), "left Cover");
         click_cover_control(cx, "album-stage-0");
-        cancel_cover_review_by_keyboard(cx, &albums);
+        let enter = Keystroke::parse("enter").expect("valid activation key");
+        cancel_cover_review_by_keyboard(cx, &albums, &enter)
+            .expect("Apply review keyboard controls and focus");
         click_cover_control(cx, "apply-covers");
         cx.simulate_keystrokes("3");
         cx.run_until_parked();
@@ -910,7 +912,8 @@ mod tests {
 
         click_cover_control(cx, "cover-all-albums");
         click_cover_control(cx, "apply-covers");
-        stale_cover_press_does_not_apply(cx, &albums);
+        stale_cover_press_does_not_apply(cx, &albums)
+            .expect("both Apply reviews are visible and identifiable");
         albums.read_with(cx, |pane, _| {
             assert!(pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty));
             assert!(matches!(
@@ -956,45 +959,43 @@ mod tests {
     }
 
     fn click_cover_control(cx: &mut VisualTestContext, selector: &'static str) {
-        let bounds = cx
+        let clicked = cx
             .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("expected visible {selector}"));
-        cx.simulate_click(bounds.center(), Modifiers::none());
+            .map(|bounds| cx.simulate_click(bounds.center(), Modifiers::none()));
+        assert!(clicked.is_some(), "expected visible {selector}");
         cx.run_until_parked();
     }
 
     fn cancel_cover_review_by_keyboard(
         cx: &mut VisualTestContext,
         albums: &gpui::Entity<AlbumsPane>,
-    ) {
-        let apply = cx.debug_bounds("apply-covers").expect("Apply is visible");
+        enter: &Keystroke,
+    ) -> Option<()> {
+        let apply = cx.debug_bounds("apply-covers")?;
         let outside = point(px(2.), px(2.));
         let modifiers = Modifiers::none();
         cx.simulate_mouse_move(apply.center(), None, modifiers);
         cx.simulate_mouse_down(apply.center(), MouseButton::Left, modifiers);
         cx.simulate_mouse_move(outside, Some(MouseButton::Left), modifiers);
         cx.simulate_mouse_up(outside, MouseButton::Left, modifiers);
-        let apply = cx.update(|window, app| window.focused(app).expect("Apply took focus"));
+        let apply = cx.update(|window, app| window.focused(app))?;
         assert!(
             cx.debug_bounds("album-confirm").is_none(),
             "no mouse activation"
         );
 
-        press_enter(cx);
+        press_enter(cx, enter);
         let review = albums.read_with(cx, |pane, _| {
-            pane.confirmation
-                .as_ref()
-                .and_then(Confirmation::cover_id)
-                .expect("Enter opened Apply review")
-        });
+            pane.confirmation.as_ref().and_then(Confirmation::cover_id)
+        })?;
         cx.update(|window, _| assert!(apply.is_focused(window), "Apply still has focus"));
 
         cx.simulate_keystrokes("tab");
-        let next = cx.update(|window, app| window.focused(app).expect("Tab moved focus"));
+        let next = cx.update(|window, app| window.focused(app))?;
         assert_ne!(next, apply);
         cx.simulate_keystrokes("shift-tab");
         cx.update(|window, _| assert!(apply.is_focused(window), "Shift+Tab returns to Apply"));
-        press_enter(cx);
+        press_enter(cx, enter);
         albums.read_with(cx, |pane, _| {
             assert_eq!(
                 pane.confirmation.as_ref().and_then(Confirmation::cover_id),
@@ -1007,7 +1008,7 @@ mod tests {
         for _ in 0..7 {
             cx.simulate_keystrokes("shift-tab");
         }
-        press_enter(cx);
+        press_enter(cx, enter);
         assert!(
             cx.debug_bounds("album-confirm").is_none(),
             "keyboard Cancel closed review"
@@ -1015,33 +1016,29 @@ mod tests {
         albums.read_with(cx, |pane, _| {
             assert!(pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty));
         });
+        Some(())
     }
 
-    fn press_enter(cx: &mut VisualTestContext) {
-        let keystroke = Keystroke::parse("enter").expect("valid activation key");
+    fn press_enter(cx: &mut VisualTestContext, keystroke: &Keystroke) {
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
             prefer_character_input: false,
         });
-        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.simulate_event(KeyUpEvent {
+            keystroke: keystroke.clone(),
+        });
         cx.run_until_parked();
     }
 
     fn stale_cover_press_does_not_apply(
         cx: &mut VisualTestContext,
         albums: &gpui::Entity<AlbumsPane>,
-    ) {
+    ) -> Option<()> {
         let first_review = albums.read_with(cx, |pane, _| {
-            pane.confirmation
-                .as_ref()
-                .and_then(Confirmation::cover_id)
-                .expect("broad review has an identity")
-        });
-        let pressed = cx
-            .debug_bounds("album-confirm")
-            .expect("broad review is visible")
-            .center();
+            pane.confirmation.as_ref().and_then(Confirmation::cover_id)
+        })?;
+        let pressed = cx.debug_bounds("album-confirm")?.center();
         cx.simulate_mouse_move(pressed, None, Modifiers::none());
         cx.simulate_mouse_down(pressed, MouseButton::Left, Modifiers::none());
         // Invalidate the review while the pointer is held, then reopen the
@@ -1061,15 +1058,14 @@ mod tests {
             ));
         });
         cx.run_until_parked();
-        let fresh = cx
-            .debug_bounds("album-confirm")
-            .expect("fresh broad review is visible");
+        let fresh = cx.debug_bounds("album-confirm")?;
         assert!(
             fresh.contains(&pressed),
             "replacement bounds {fresh:?} must overlap the original press {pressed:?}"
         );
         cx.simulate_mouse_up(pressed, MouseButton::Left, Modifiers::none());
         cx.run_until_parked();
+        Some(())
     }
 
     const PREVIEW_SELECTORS: [&str; 3] = [

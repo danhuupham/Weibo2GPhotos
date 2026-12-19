@@ -137,6 +137,9 @@ jobs:
       - name: Workspace tests and doctests
         run: cargo gate --tests-only
 
+      - name: Lint GPUI workspaces and tests
+        run: cargo clippy --locked -p weibo2gphotos --all-targets --features gpui-ui-test -- -D warnings
+
       - name: Exercise GPUI workspaces with synthetic fixtures
         run: |
           cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui | Tee-Object -Variable gpuiTests
