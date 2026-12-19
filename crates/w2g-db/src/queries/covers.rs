@@ -58,12 +58,14 @@ pub(crate) fn query_cover_targets(
             let pid: Option<String> = row.get(6)?;
             let ext: Option<String> = row.get(7)?;
             let cover_photo = match (uid, pid, media_key.as_ref()) {
-                (Some(uid), Some(pid), Some(key)) => Some(SavedCoverPhoto {
-                    uid,
-                    pid,
-                    ext: ext.unwrap_or_else(|| ".jpg".to_owned()),
-                    media_key: key.clone(),
-                }),
+                (Some(uid), Some(pid), Some(key)) if !uid.is_empty() && !pid.is_empty() => {
+                    Some(SavedCoverPhoto {
+                        uid,
+                        pid,
+                        ext: ext.unwrap_or_else(|| ".jpg".to_owned()),
+                        media_key: key.clone(),
+                    })
+                }
                 _ => None,
             };
             Ok(CoverTargetRow {

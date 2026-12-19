@@ -4,10 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, tone};
+use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, tone};
 use gpui::{
-    ClipboardItem, Context, Div, ElementId, ObjectFit, RenderImage, Role, SharedString, Stateful,
-    div, img, prelude::*, px,
+    ClipboardItem, Context, Div, ElementId, ObjectFit, Render, RenderImage, Role, SharedString,
+    Stateful, Window, div, img, prelude::*, px,
 };
 use gpui_component::{Icon, IconName};
 use w2g_core::net::sina_cdn::ThumbSize;
@@ -535,16 +535,8 @@ impl AlbumsPane {
             current.map_or((0, 1, &[][..]), |album| self.covers.page_slice(album));
         let pagination = Self::render_cover_pagination(page, total_pages, cx);
         let current_cover =
-            current.and_then(|album| self.render_current_cover_strip(album, visible, cx));
-        let grid_available = if current_cover.is_some() {
-            (
-                available.0,
-                (available.1 - CURRENT_COVER_STRIP_RESERVE).max(140.),
-            )
-        } else {
-            available
-        };
-        let show_hint = !compact || pagination.is_none();
+            current.and_then(|album| self.render_current_cover_pill(album, visible, cx));
+        let show_hint = current_cover.is_none() && (!compact || pagination.is_none());
         div()
             .w_full()
             .flex()
@@ -557,7 +549,15 @@ impl AlbumsPane {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(self.render_cover_targets(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(self.render_cover_targets(cx))
+                            .when_some(current_cover, ParentElement::child),
+                    )
                     .child(
                         div()
                             .flex()
@@ -576,7 +576,6 @@ impl AlbumsPane {
                             .when_some(pagination, ParentElement::child),
                     ),
             )
-            .when_some(current_cover, ParentElement::child)
             .when_some(
                 self.covers
                     .focus_error
@@ -592,7 +591,7 @@ impl AlbumsPane {
             )
             .child(gallery.map_or_else(
                 || self.render_cover_empty(),
-                |album| self.render_cover_grid(album, visible, grid_available, cx),
+                |album| self.render_cover_grid(album, visible, available, cx),
             ))
     }
 
@@ -643,127 +642,122 @@ impl AlbumsPane {
         )
     }
 
-    fn render_current_cover_strip(
+    fn render_current_cover_pill(
         &self,
         album: &PickerAlbum,
         visible_cells: &[PickerCell],
         cx: &mut Context<'_, Self>,
-    ) -> Option<Stateful<Div>> {
+    ) -> Option<Div> {
         let saved = album.cover_cell.as_ref()?;
-        let shown_in_grid = album.cover.is_some()
-            && visible_cells
-                .iter()
-                .any(|cell| cell.media_key == album.cover);
-        if shown_in_grid {
+        if visible_cells
+            .iter()
+            .any(|cell| cell_matches_saved_cover(album, cell))
+        {
             return None;
         }
-        let saved_rank = album.cover.as_ref().and_then(|cover| {
-            album
-                .cells
-                .iter()
-                .position(|cell| cell.media_key.as_deref() == Some(cover.as_str()))
-        });
-        let mut detail = match saved_rank {
+        let saved_rank = album
+            .cells
+            .iter()
+            .position(|cell| cell_matches_saved_cover(album, cell));
+        let jump_page = saved_rank.map(|rank_idx| rank_idx / COVER_PAGE_SIZE);
+        let thumbnail = self.covers.thumbnails.get(&saved.pid);
+        let unavailable = matches!(thumbnail, Some(None));
+        let pill_label = match saved_rank {
+            Some(rank_idx) => format!("Current cover · Page {}", rank_idx / COVER_PAGE_SIZE + 1),
+            None if album.cells.len() >= COVER_CELL_LIMIT => {
+                format!("Current cover · outside top {COVER_CELL_LIMIT}")
+            }
+            None => "Current cover · saved".to_owned(),
+        };
+        let mut caption = match saved_rank {
             Some(rank_idx) => format!(
-                "Rank #{} · on page {}",
+                "Current cover · Rank #{} on page {} (click to view)",
                 rank_idx + 1,
                 rank_idx / COVER_PAGE_SIZE + 1
             ),
             None if album.cells.len() >= COVER_CELL_LIMIT => {
-                format!("Saved outside top {COVER_CELL_LIMIT} · {}", saved.pid)
+                format!(
+                    "Current cover · outside top {COVER_CELL_LIMIT} · {}",
+                    saved.pid
+                )
             }
-            None => format!("Saved cover · {}", saved.pid),
+            None => format!("Current cover · {}", saved.pid),
         };
-        let thumbnail = self.covers.thumbnails.get(&saved.pid);
-        if matches!(thumbnail, Some(None)) {
-            detail.push_str(" · preview unavailable");
+        if unavailable {
+            caption.push_str(" · preview unavailable");
         }
-        let jump_page = saved_rank.map(|rank_idx| rank_idx / COVER_PAGE_SIZE);
-        Some(
-            div()
-                .id("cover-current-saved")
+        let tooltip_caption = SharedString::from(caption.clone());
+        let tooltip_image = thumbnail.and_then(|entry| entry.as_ref().map(Arc::clone));
+        let base = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .h(px(29.))
+            .px_1p5()
+            .rounded_md()
+            .border_1()
+            .border_color(tone(Tone::Accent))
+            .bg(tone(Tone::Selected))
+            .child(
+                div()
+                    .debug_selector(|| "cover-current-saved-preview".to_owned())
+                    .size(px(22.))
+                    .flex_none()
+                    .overflow_hidden()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(tone(Tone::Accent))
+                    .bg(tone(Tone::Inset))
+                    .child(current_cover_thumbnail(thumbnail)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "cover-picked-badge".to_owned())
+                    .flex_none()
+                    .text_color(tone(Tone::Accent))
+                    .child(Icon::new(IconName::Check).size_3()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(tone(Tone::Text))
+                    .whitespace_nowrap()
+                    .child(pill_label),
+            );
+        let pill = if let Some(target_page) = jump_page {
+            base.id("cover-jump-saved")
+                .debug_selector(|| "cover-jump-saved".to_owned())
+                .role(Role::Button)
+                .aria_label(caption)
+                .tooltip(move |_, cx| {
+                    let image = tooltip_image.clone();
+                    let caption = tooltip_caption.clone();
+                    cx.new(|_| CurrentCoverTooltip { image, caption }).into()
+                })
+                .focusable()
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(|style| style.bg(tone(Tone::Hover)))
+                .focus_visible(|style| style.border_color(tone(Tone::Text)))
+                .on_click(cx.listener(move |pane, _, _, cx| pane.set_cover_page(target_page, cx)))
+        } else {
+            base.id("cover-current-saved")
                 .debug_selector(|| "cover-current-saved".to_owned())
                 .role(Role::Status)
-                .aria_label(format!("Current cover: {detail}"))
-                .flex_none()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px_2p5()
-                .py_1p5()
-                .rounded_md()
-                .border_1()
-                .border_color(tone(Tone::Accent))
-                .bg(tone(Tone::Selected))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2p5()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .debug_selector(|| "cover-current-saved-preview".to_owned())
-                                .relative()
-                                .size(px(44.))
-                                .flex_none()
-                                .overflow_hidden()
-                                .rounded_md()
-                                .border_2()
-                                .border_color(tone(Tone::Accent))
-                                .bg(tone(Tone::Inset))
-                                .child(current_cover_thumbnail(thumbnail))
-                                .child(
-                                    div()
-                                        .debug_selector(|| "cover-picked-badge".to_owned())
-                                        .absolute()
-                                        .top_0p5()
-                                        .right_0p5()
-                                        .size_4()
-                                        .rounded_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(tone(Tone::Accent))
-                                        .text_color(tone(Tone::OnAccent))
-                                        .child(Icon::new(IconName::Check).size_2p5()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(tone(Tone::Text))
-                                        .child("Current cover"),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(tone(Tone::Muted))
-                                        .truncate()
-                                        .child(detail),
-                                ),
-                        ),
-                )
-                .when_some(jump_page, |strip, target_page| {
-                    strip.child(
-                        cover_page_button(
-                            "cover-jump-saved",
-                            format!("Show page {}", target_page + 1),
-                            true,
-                            cx,
-                            move |pane, cx| pane.set_cover_page(target_page, cx),
-                        )
-                        .debug_selector(|| "cover-jump-saved".to_owned()),
-                    )
-                }),
+                .aria_label(caption)
+                .tooltip(move |_, cx| {
+                    let image = tooltip_image.clone();
+                    let caption = tooltip_caption.clone();
+                    cx.new(|_| CurrentCoverTooltip { image, caption }).into()
+                })
+        };
+        Some(
+            div()
+                .when(jump_page.is_some(), |wrap| {
+                    wrap.debug_selector(|| "cover-current-saved".to_owned())
+                })
+                .child(pill),
         )
     }
 
@@ -1070,7 +1064,7 @@ impl AlbumsPane {
         tile_size: f32,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
-        let picked = album.cover.is_some() && cell.media_key == album.cover;
+        let picked = cell_matches_saved_cover(album, cell);
         let can_pick = !self.covers.picking
             && !self.covers.applying
             && !self.covers.loading
@@ -1144,12 +1138,60 @@ impl AlbumsPane {
 }
 
 const COVER_PAGE_SIZE: usize = 18;
-const CURRENT_COVER_STRIP_RESERVE: f32 = 68.;
 const COVER_GRID_GAP: f32 = 8.;
 const MIN_COVER_TILE: f32 = 72.;
 const FALLBACK_COVER_TILE: f32 = 96.;
 const MAX_COVER_TILE: f32 = 224.;
 const MAX_COVER_COLUMNS: usize = 8;
+
+/// Match the exact saved source photo `(uid, pid)` when `cover_cell` is present;
+/// fall back to matching by Google Photos `media_key` only for legacy payloads without `cover_cell`.
+fn cell_matches_saved_cover(album: &PickerAlbum, cell: &PickerCell) -> bool {
+    if let Some(saved) = &album.cover_cell {
+        cell.uid == saved.uid && cell.pid == saved.pid
+    } else {
+        album.cover.is_some() && cell.media_key == album.cover
+    }
+}
+
+struct CurrentCoverTooltip {
+    image: Option<Arc<RenderImage>>,
+    caption: SharedString,
+}
+
+impl Render for CurrentCoverTooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = paint_scope(cx);
+        card()
+            .p_2()
+            .gap_1p5()
+            .max_w(px(220.))
+            .when_some(self.image.as_ref(), |el, image| {
+                el.child(
+                    div()
+                        .size(px(140.))
+                        .self_center()
+                        .overflow_hidden()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(tone(Tone::Border))
+                        .child(
+                            img(Arc::clone(image))
+                                .size_full()
+                                .aspect_square()
+                                .object_fit(ObjectFit::Cover),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(tone(Tone::Text))
+                    .whitespace_normal()
+                    .child(self.caption.clone()),
+            )
+    }
+}
 
 fn cover_page_button(
     id: impl Into<ElementId>,
@@ -1225,7 +1267,7 @@ fn current_cover_thumbnail(thumbnail: Option<&Option<Arc<RenderImage>>>) -> Div 
         ),
         _ => div().flex().items_center().justify_center().child(
             Icon::new(IconName::GalleryVerticalEnd)
-                .size_4()
+                .size_3()
                 .text_color(tone(Tone::Muted)),
         ),
     };
@@ -2413,24 +2455,172 @@ mod tests {
             cx.run_until_parked();
             assert!(
                 cx.debug_bounds("cover-current-saved").is_some(),
-                "{width}x{height}: missing Current cover strip"
+                "{width}x{height}: missing inline Current cover pill"
             );
             let stage = cx
                 .debug_bounds("album-stage-content")
                 .expect("stage bounds");
+            let outside_first = cx
+                .debug_bounds("cover-candidate-1")
+                .expect("first tile with outside-36 cover");
             let last = cx
                 .debug_bounds("cover-candidate-18")
                 .expect("last tile on page 1");
             if must_fit {
                 assert!(
                     last.bottom() <= stage.bottom(),
-                    "{width}x{height}: last {last:?} overflows stage {stage:?} with strip + notice"
+                    "{width}x{height}: last {last:?} overflows stage {stage:?} with pill + notice"
                 );
                 assert!(
                     last.right() <= stage.right(),
                     "{width}x{height}: last {last:?} overflows stage right {stage:?}"
                 );
+                // Switching to page 2 keeps the exact same grid origin and tile size.
+                click_cover_control(cx, "cover-page-next");
+                let page2_first = cx
+                    .debug_bounds("cover-candidate-19")
+                    .expect("first tile on page 2");
+                assert_eq!(
+                    page2_first, outside_first,
+                    "{width}x{height}: Current cover pill must not shift or shrink the grid"
+                );
+                click_cover_control(cx, "cover-page-prev");
             }
         }
+
+        // Switching from a page-1 cover (pill hidden) to page 2 (pill visible) causes zero layout shift.
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        cx.run_until_parked();
+        click_cover_control(cx, "cover-candidate-5");
+        assert!(cx.debug_bounds("cover-current-saved").is_none());
+        let p1_first = cx.debug_bounds("cover-candidate-1").expect("page 1 first");
+        click_cover_control(cx, "cover-page-next");
+        assert!(cx.debug_bounds("cover-current-saved").is_some());
+        let p2_first = cx.debug_bounds("cover-candidate-19").expect("page 2 first");
+        assert_eq!(
+            p2_first, p1_first,
+            "showing inline Current cover pill on page 2 must not shift or shrink tiles"
+        );
+    }
+
+    #[gpui::test]
+    fn saved_cover_matches_exact_source_photo_when_media_key_is_shared(cx: &mut TestAppContext) {
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::records::{PhotoRecord, PostRecord};
+
+        const ALBUM: &str = "Shared key";
+        let (_temp, db_path, albums, cx) =
+            open_cover_fixture(cx, &[(ALBUM, "800001")]).expect("open shared-key fixture");
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
+        let photos: Vec<_> = (1..=40)
+            .map(|n| {
+                let mut photo =
+                    PhotoRecord::new(format!("dup-pid-{n:02}"), "dup-post", PhotoStatus::Uploaded);
+                let shared = matches!(n, 1 | 25 | 40);
+                photo.media_key = Some(if shared {
+                    "shared-mk".to_owned()
+                } else {
+                    format!("unique-mk-{n:02}")
+                });
+                photo.dedup_key = Some(format!("dup-dedup-{n:02}"));
+                photo.photo_score = 100.0 - f64::from(n);
+                photo
+            })
+            .collect();
+        db.photos
+            .record_batch_sync(
+                "800001",
+                1,
+                &["dup-post"],
+                &photos,
+                Some(ALBUM),
+                &[PostRecord::new("dup-post")],
+            )
+            .expect("seed 40 photos with shared media_key");
+        // Case A: save rank-40 photo outside top 36 while rank 1 & rank 25 share its media_key.
+        db.albums
+            .set_cover_pick("800001", "dup-pid-40")
+            .expect("pick rank-40 cover");
+        drop(db);
+        cx.simulate_accessibility_activation();
+        albums.update(cx, |pane, cx| {
+            pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
+            pane.refresh(cx);
+        });
+        cx.run_until_parked();
+
+        let pill = cx
+            .debug_bounds("cover-current-saved")
+            .expect("saved rank-40 photo must remain visible even though rank 1 shares its key");
+        let badge = cx.debug_bounds("cover-picked-badge").expect("picked badge");
+        let rank1 = cx.debug_bounds("cover-candidate-1").expect("rank 1 tile");
+        assert!(pill.contains(&badge.center()));
+        assert!(!rank1.contains(&badge.center()));
+        assert!(cx.debug_bounds("cover-jump-saved").is_none());
+        albums.read_with(cx, |pane, _| {
+            assert!(
+                pane.covers
+                    .thumbnails
+                    .get("dup-pid-40")
+                    .is_some_and(Option::is_some)
+            );
+        });
+        let a11y = cx.update(|window, _| window.debug_a11y_tree_json().expect("a11y tree"));
+        assert!(a11y.contains("Cover candidate 1: pick locally"));
+        assert!(!a11y.contains("Cover candidate 1: local pick"));
+
+        // Page 2 must also keep rank-40 in Current cover and not badge rank 25.
+        click_cover_control(cx, "cover-page-next");
+        let pill_p2 = cx.debug_bounds("cover-current-saved").expect("page 2 pill");
+        let badge_p2 = cx.debug_bounds("cover-picked-badge").expect("page 2 badge");
+        let rank25 = cx.debug_bounds("cover-candidate-25").expect("rank 25 tile");
+        assert!(pill_p2.contains(&badge_p2.center()));
+        assert!(!rank25.contains(&badge_p2.center()));
+        assert!(cx.debug_bounds("cover-jump-saved").is_none());
+
+        // Case B: save rank-25 on page 2 while rank-1 on page 1 shares its media_key.
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
+        db.albums
+            .set_cover_pick("800001", "dup-pid-25")
+            .expect("pick rank-25 cover");
+        drop(db);
+        click_cover_control(cx, "cover-page-prev");
+        albums.update(cx, AlbumsPane::refresh);
+        cx.run_until_parked();
+        let pill_b = cx
+            .debug_bounds("cover-current-saved")
+            .expect("rank-25 pill on page 1");
+        let badge_b = cx.debug_bounds("cover-picked-badge").expect("badge");
+        let rank1_b = cx.debug_bounds("cover-candidate-1").expect("rank 1");
+        assert!(pill_b.contains(&badge_b.center()));
+        assert!(!rank1_b.contains(&badge_b.center()));
+        click_cover_control(cx, "cover-jump-saved");
+        albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
+        assert!(cx.debug_bounds("cover-current-saved").is_none());
+        let rank25_tile = cx.debug_bounds("cover-candidate-25").expect("rank 25");
+        let tile_badge = cx
+            .debug_bounds("cover-picked-badge")
+            .expect("rank 25 badge");
+        assert!(rank25_tile.contains(&tile_badge.center()));
+
+        // Case C: legacy payloads without `cover_cell` still fall back to matching `media_key`.
+        let legacy_cell = PickerCell {
+            cell: 1,
+            uid: "800001".to_owned(),
+            pid: "legacy-pid".to_owned(),
+            ext: ".jpg".to_owned(),
+            media_key: Some("legacy-mk".to_owned()),
+        };
+        let legacy_album = PickerAlbum {
+            album_num: 1,
+            start_year: i32::MIN,
+            end_year: i32::MAX,
+            album_name: "Legacy".to_owned(),
+            cells: vec![legacy_cell.clone()],
+            cover: Some("legacy-mk".to_owned()),
+            cover_cell: None,
+            picked: true,
+        };
+        assert!(cell_matches_saved_cover(&legacy_album, &legacy_cell));
     }
 }
