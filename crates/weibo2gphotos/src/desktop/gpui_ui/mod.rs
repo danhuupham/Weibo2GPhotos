@@ -836,6 +836,111 @@ mod interaction_tests {
     }
 
     #[gpui::test]
+    fn full_sync_is_labeled_for_all_albums_even_in_scoped_views(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, size};
+
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let db_path = temp.path().join("state.sqlite3");
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open the fixture catalog");
+        for (name, uid) in [("Studio fixture", "99000001"), ("Other album", "99000002")] {
+            db.albums
+                .create_album_entry(&w2g_core::config_profiles::AlbumEntry::new(
+                    name,
+                    vec![uid.to_owned()],
+                ))
+                .expect("seed a distinct local album");
+        }
+        db.close();
+        let version = w2g_db::db_version_token(&db_path);
+        let runtime = fixture_runtime(temp.path());
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.run_until_parked();
+        let studio = root.read_with(cx, |root, _| {
+            StudioRoot::entity(root).expect("mount Studio inside Kit")
+        });
+        cx.simulate_keystrokes("4");
+        cx.run_until_parked();
+        let row = cx
+            .debug_bounds("album-roster-row-0")
+            .expect("show a configured album");
+        cx.simulate_click(row.center(), Modifiers::default());
+        cx.run_until_parked();
+
+        let all = cx
+            .debug_bounds("Sync all albums")
+            .expect("the global action states its full scope");
+        let scoped = cx
+            .debug_bounds("sync-selected-album")
+            .expect("the selected album keeps its separate action");
+        assert_ne!(all.center(), scoped.center());
+
+        cx.update(|window, cx| {
+            studio.update(cx, |studio, cx| {
+                studio.navigate(
+                    StudioRoute::PhotosAlbum("Studio fixture".to_owned()),
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Photos));
+        assert!(cx.debug_bounds("Sync all albums").is_some());
+        assert!(cx.debug_bounds("sync-selected-album").is_none());
+        let app = runtime.app_state_sync();
+        assert!(app.active_job.is_none() && app.last_outcome.is_none());
+        assert_eq!(w2g_db::db_version_token(&db_path), version);
+    }
+
+    #[gpui::test]
+    fn dashboard_setup_opens_album_library_without_starting_sync(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, size};
+
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let runtime = fixture_runtime(temp.path());
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.run_until_parked();
+        let studio = root.read_with(cx, |root, _| {
+            StudioRoot::entity(root).expect("mount Studio inside Kit")
+        });
+        cx.debug_bounds("dashboard-open-album-library")
+            .expect("show a first-run navigation button at compact size");
+
+        // Sidebar, launcher, appearance, global sync, then the setup button.
+        cx.simulate_keystrokes("tab tab tab tab tab");
+        let keystroke = gpui::Keystroke::parse("enter").expect("valid activation key");
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Dashboard));
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        cx.run_until_parked();
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.page, Workspace::Albums);
+            assert!(studio.pending_route.is_none());
+        });
+
+        cx.simulate_keystrokes("1");
+        cx.run_until_parked();
+        let setup = cx
+            .debug_bounds("dashboard-open-album-library")
+            .expect("show setup after returning to the Dashboard");
+        cx.simulate_click(setup.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Albums));
+        let app = runtime.app_state_sync();
+        assert!(app.active_job.is_none() && app.last_outcome.is_none());
+        assert!(!temp.path().join("config.toml").exists());
+        assert!(!temp.path().join("state.sqlite3").exists());
+    }
+
+    #[gpui::test]
     fn kit_issues_disclosures_and_routes_open_the_synthetic_photo(cx: &mut TestAppContext) {
         use gpui::{Modifiers, size};
         use w2g_core::models::{PhotoStatus, RunStatus};

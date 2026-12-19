@@ -55,8 +55,12 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 #### Dashboard
 
 Dashboard cards open the corresponding Photos filter, Issues, or Albums.
-Use **Upload activity** to change the chart range. **Sync Now** starts a full
-configured run rather than implicitly adopting another workspace's filter.
+Use **Upload activity** to change the chart range. **Sync all albums** starts a
+full configured run, regardless of the current workspace or photo filters.
+On first run, **Open album library** opens the local profiles without starting
+a job. Before uploading, use the CLI to
+[bind a destination](../../README.md#bind-a-google-photos-destination) and
+[preview one album](../../README.md#preview-one-album).
 
 #### Issues
 
