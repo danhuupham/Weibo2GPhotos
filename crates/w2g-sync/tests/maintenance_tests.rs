@@ -547,6 +547,52 @@ mod tests {
         // Batch 1 (50 items) committed before batch 2 (2 items) failed remotely.
         assert_eq!(remaining.len(), 2);
         assert_eq!(backend.restored.lock().unwrap().len(), 50);
+        drop(db_check);
+        check_partial_restore_retry(&settings, &gp, &backend, remaining);
+    }
+
+    fn check_partial_restore_retry(
+        settings: &Settings,
+        gp: &GPhotosClient,
+        backend: &MockFeMaintenanceBackend,
+        mut remaining: Vec<String>,
+    ) {
+        let first_batch = backend.restored.lock().unwrap().clone();
+        let mut pending = backend.bin_keys.lock().unwrap().clone();
+        pending.retain(|key| !first_batch.contains(key));
+        pending.sort_unstable();
+        remaining.sort_unstable();
+        assert_eq!(remaining, pending);
+
+        // Keep the stale bin listing intact: only local state excludes the
+        // successfully persisted first batch from this retry.
+        let before_retry = backend.restore_calls.load(Ordering::SeqCst);
+        *backend.fail_restore_on_call.lock().unwrap() = None;
+        assert_eq!(
+            restore_test_source(settings, gp, "undo-kw", false).unwrap(),
+            2
+        );
+        assert_eq!(
+            backend.restore_calls.load(Ordering::SeqCst),
+            before_retry + 1
+        );
+        let mut expected = first_batch;
+        expected.extend(remaining);
+        assert_eq!(*backend.restored.lock().unwrap(), expected);
+
+        let db_check = w2g_db::ReadOnlyDb::open(&settings.db_path).unwrap();
+        assert!(
+            db_check
+                .trashed_dedup_keys_with_note("search:undo-kw")
+                .unwrap()
+                .is_empty()
+        );
+        for key in &expected {
+            assert!(
+                db_check.has_uploaded_dedup_key(key).unwrap(),
+                "restored key {key} must remain locally uploaded"
+            );
+        }
     }
 
     fn seed_cover_pick(
