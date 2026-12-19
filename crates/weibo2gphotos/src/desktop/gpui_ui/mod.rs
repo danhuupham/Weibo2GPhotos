@@ -161,14 +161,15 @@ impl StudioRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let scope = Some("Studio && !StudioLauncher");
-        let outside_input = Some("Studio && !StudioInput && !StudioLauncher");
+        let scope = Some("Studio && !StudioLauncher && !StudioPhotoLoupe");
+        let outside_input = Some("Studio && !StudioInput && !StudioLauncher && !StudioPhotoLoupe");
         let (refresh_key, save_key, launcher_key) = if cfg!(target_os = "macos") {
             ("cmd-r", "cmd-s", "cmd-k")
         } else {
             ("ctrl-r", "ctrl-s", "ctrl-k")
         };
-        let focus_scope = Some("Studio || StudioDiscard");
+        // Kit Root owns Tab inside the Loupe so traversal honors its focus trap.
+        let focus_scope = Some("(Studio || StudioDiscard) && !StudioPhotoLoupe");
         cx.bind_keys([
             KeyBinding::new("1", DashboardTab, outside_input),
             KeyBinding::new("2", IssuesTab, outside_input),
@@ -182,7 +183,11 @@ impl StudioRoot {
             KeyBinding::new("alt-5", SettingsTab, scope),
             KeyBinding::new(refresh_key, RefreshStudio, scope),
             KeyBinding::new(save_key, SaveWorkspace, scope),
-            KeyBinding::new(launcher_key, ToggleLauncher, Some("Studio")),
+            KeyBinding::new(
+                launcher_key,
+                ToggleLauncher,
+                Some("Studio && !StudioPhotoLoupe"),
+            ),
             KeyBinding::new("tab", FocusNext, focus_scope),
             KeyBinding::new("shift-tab", FocusPrev, focus_scope),
             KeyBinding::new("escape", DismissDiscard, Some("StudioDiscard")),
@@ -344,7 +349,11 @@ impl StudioRoot {
     }
 
     fn apply_route(&mut self, route: StudioRoute, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.page = route.workspace();
+        let destination = route.workspace();
+        if self.page == Workspace::Photos && destination != Workspace::Photos {
+            refresh(self.photos.as_ref(), cx, PhotosPane::close_loupe);
+        }
+        self.page = destination;
         self.focus.focus(window, cx);
         match self.page {
             Workspace::Dashboard => self.dashboard.update(cx, DashboardPane::refresh),
@@ -374,7 +383,14 @@ impl StudioRoot {
             }
             Workspace::Photos => {
                 let pane = self.photos.get_or_insert_with(|| {
-                    cx.new(|cx| PhotosPane::new(self.runtime.clone(), window, cx))
+                    let pane = cx.new(|cx| PhotosPane::new(self.runtime.clone(), window, cx));
+                    self.subscriptions.push(cx.subscribe(
+                        &pane,
+                        |_, _, _: &photos::LoupeVisibilityChanged, cx| {
+                            cx.notify();
+                        },
+                    ));
+                    pane
                 });
                 pane.update(cx, |pane, cx| match route {
                     StudioRoute::PhotosAlbum(album) => pane.show_album(album, cx),
@@ -571,6 +587,23 @@ impl Render for StudioRoot {
         }
 
         let page = self.page;
+        let loupe_open = page == Workspace::Photos
+            && self
+                .photos
+                .as_ref()
+                .is_some_and(|pane| pane.read(cx).loupe_is_open());
+        let rail = self.render_rail(cx).into_any_element();
+        let rail = if loupe_open {
+            div()
+                .relative()
+                .flex()
+                .flex_none()
+                .child(rail)
+                .child(loupe_input_shield("studio-loupe-rail-shield"))
+                .into_any_element()
+        } else {
+            rail
+        };
         frame
             .on_action(cx.listener(|root, _: &DashboardTab, w, cx| {
                 root.navigate(StudioRoute::Workspace(Workspace::Dashboard), w, cx);
@@ -596,29 +629,32 @@ impl Render for StudioRoot {
                 }),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_rail(cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(self.render_toolbar(cx))
-                            .when(page.tab() == Workspace::Albums, |workspace| {
-                                workspace.child(self.render_album_navigation(cx))
-                            })
-                            .children(
-                                self.active_pane()
-                                    .map(|pane| div().flex_1().min_h_0().child(pane)),
-                            ),
-                    ),
+                div().flex().flex_1().min_h_0().child(rail).child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(self.render_toolbar(cx).when(loupe_open, |toolbar| {
+                            toolbar
+                                .relative()
+                                .child(loupe_input_shield("studio-loupe-toolbar-shield"))
+                        }))
+                        .when(page.tab() == Workspace::Albums, |workspace| {
+                            workspace.child(self.render_album_navigation(cx))
+                        })
+                        .children(
+                            self.active_pane()
+                                .map(|pane| div().flex_1().min_h_0().child(pane)),
+                        ),
+                ),
             )
     }
+}
+
+fn loupe_input_shield(id: &'static str) -> impl IntoElement {
+    div().id(id).absolute().inset_0().occlude()
 }
 
 fn discard_dialog(cx: &Context<'_, StudioRoot>) -> impl IntoElement {

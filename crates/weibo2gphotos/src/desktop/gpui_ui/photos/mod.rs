@@ -4,13 +4,16 @@ mod faces;
 mod state;
 mod view;
 
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+mod loupe_tests;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, Focusable as _, RenderImage, Subscription,
-    Window,
+    AppContext as _, Context, Entity, FocusHandle, Focusable as _, RenderImage, ScrollHandle,
+    Subscription, WeakFocusHandle, Window,
 };
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_core::shutdown::StopEvent;
@@ -31,6 +34,44 @@ use state::{Filters, PhotoKey, Selection, photo_key};
 
 const THUMB_WORKERS: usize = 4;
 const MAX_THUMB_CACHE: usize = 256;
+
+pub(super) struct LoupeVisibilityChanged;
+
+struct LoupeDetailsScroll {
+    handle: ScrollHandle,
+    actions: [FocusHandle; 2],
+    copies: [FocusHandle; 3],
+}
+
+impl LoupeDetailsScroll {
+    // The detail panel's children are heading, summary, actions, metadata, then copy rows.
+    const ACTIONS_ROW: usize = 2;
+    const FIRST_COPY_ROW: usize = 4;
+
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<'_, PhotosPane>,
+        subscriptions: &mut Vec<Subscription>,
+    ) -> Self {
+        let actions = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+        let copies = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+        for handle in &actions {
+            subscriptions.push(cx.on_focus(handle, window, |pane, window, cx| {
+                pane.reveal_loupe_details_row(Self::ACTIONS_ROW, window, cx);
+            }));
+        }
+        for (index, handle) in copies.iter().enumerate() {
+            subscriptions.push(cx.on_focus(handle, window, move |pane, window, cx| {
+                pane.reveal_loupe_details_row(Self::FIRST_COPY_ROW + index, window, cx);
+            }));
+        }
+        Self {
+            handle: ScrollHandle::new(),
+            actions,
+            copies,
+        }
+    }
+}
 
 type ThumbResult = Result<Arc<RenderImage>, String>;
 
@@ -89,7 +130,11 @@ pub(crate) struct PhotosPane {
     preview_active: bool,
     preview_pending: Option<(String, String, u64)>,
     focus: FocusHandle,
+    loupe_focus: FocusHandle,
+    loupe_details_scroll: LoupeDetailsScroll,
+    loupe_opener: Option<(PhotoKey, WeakFocusHandle)>,
     focus_loupe: bool,
+    focus_cleanup_review: bool,
     fields_disabled: bool,
     thumbnails: HashMap<PhotoKey, ThumbResult>,
     queue: VecDeque<(PhotoKey, String)>,
@@ -100,16 +145,18 @@ pub(crate) struct PhotosPane {
     _subscriptions: Vec<Subscription>,
 }
 
+impl gpui::EventEmitter<LoupeVisibilityChanged> for PhotosPane {}
+
 impl PhotosPane {
     pub(crate) fn new(
         runtime: DesktopRuntime,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let note = cx.new(|cx| Input::new("", "Find by note…", false, cx));
         let picker_search = cx.new(|cx| Input::new("", "Filter choices…", false, cx));
         let jump = cx.new(|cx| Input::new("1", "Page", false, cx));
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe(&note, |this, field, _: &InputChanged, cx| {
                 this.note_changed(&field, cx);
             }),
@@ -120,6 +167,7 @@ impl PhotosPane {
             cdn_fetcher(),
         ));
         let loupe_reader = ReadOnlyPool::with_actor(runtime.db_path(), "studio-loupe");
+        let loupe_details_scroll = LoupeDetailsScroll::new(window, cx, &mut subscriptions);
         let mut photos = Self {
             runtime,
             data,
@@ -149,7 +197,11 @@ impl PhotosPane {
             preview_active: false,
             preview_pending: None,
             focus: cx.focus_handle(),
+            loupe_focus: cx.focus_handle(),
+            loupe_details_scroll,
+            loupe_opener: None,
             focus_loupe: false,
+            focus_cleanup_review: false,
             fields_disabled: false,
             thumbnails: HashMap::new(),
             queue: VecDeque::new(),
@@ -459,10 +511,61 @@ impl PhotosPane {
             .is_some_and(|detail| detail.item.uid == uid && detail.item.pid == pid)
     }
 
+    pub(super) const fn loupe_is_open(&self) -> bool {
+        self.loupe.target.is_some()
+    }
+
     pub(crate) fn open_photo(&mut self, uid: String, pid: String, cx: &mut Context<'_, Self>) {
-        self.close_loupe(cx);
-        self.loupe.target = Some((uid.clone(), pid.clone()));
+        let first_open = !self.loupe_is_open();
+        self.loupe_opener = None;
         self.focus_loupe = true;
+        self.load_loupe_photo(uid, pid, cx);
+        if first_open {
+            self.loupe_details_scroll.handle = ScrollHandle::new();
+            cx.emit(LoupeVisibilityChanged);
+        }
+    }
+
+    fn reveal_loupe_details_row(&self, row: usize, window: &Window, cx: &Context<'_, Self>) {
+        if self.loupe.detail.is_some() {
+            // Focus listeners run after prepaint. Request a follow-up frame so
+            // the minimal reveal is applied even if there is no further input.
+            self.loupe_details_scroll.handle.scroll_to_item(row);
+            let pane = cx.entity_id();
+            window.on_next_frame(move |_, app| app.notify(pane));
+        }
+    }
+
+    fn open_photo_from_tile(
+        &mut self,
+        key: PhotoKey,
+        opener: WeakFocusHandle,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.open_photo(key.0.clone(), key.1.clone(), cx);
+        self.loupe_opener = Some((key, opener));
+    }
+
+    fn step_loupe(&mut self, delta: isize, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some((uid, pid)) = self.neighbour(delta) {
+            // The loaded controls unmount while the detail changes. Keep the key
+            // dispatch path in the modal without disturbing the persistent header.
+            if self
+                .loupe_details_scroll
+                .actions
+                .iter()
+                .chain(&self.loupe_details_scroll.copies)
+                .any(|handle| handle.is_focused(window))
+            {
+                self.loupe_focus.focus(window, cx);
+            }
+            self.load_loupe_photo(uid, pid, cx);
+        }
+    }
+
+    fn load_loupe_photo(&mut self, uid: String, pid: String, cx: &mut Context<'_, Self>) {
+        self.clear_loupe_photo(cx);
+        self.loupe.target = Some((uid.clone(), pid.clone()));
         let version = self.loupe.version;
         let reader = self.loupe_reader.clone();
         let db_path = self.runtime.db_path().to_path_buf();
@@ -529,7 +632,7 @@ impl PhotosPane {
         .detach();
     }
 
-    fn close_loupe(&mut self, cx: &mut Context<'_, Self>) {
+    fn clear_loupe_photo(&mut self, cx: &mut Context<'_, Self>) {
         self.preview_pending = None;
         if let Some(Ok(image)) = self.loupe.preview.take() {
             cx.drop_image(image, None);
@@ -538,6 +641,35 @@ impl PhotosPane {
             version: self.loupe.version.wrapping_add(1),
             ..Loupe::default()
         };
+    }
+
+    pub(super) fn close_loupe(&mut self, cx: &mut Context<'_, Self>) {
+        let was_open = self.loupe_is_open();
+        self.clear_loupe_photo(cx);
+        self.focus_loupe = false;
+        self.loupe_opener = None;
+        if was_open {
+            cx.emit(LoupeVisibilityChanged);
+            cx.notify();
+        }
+    }
+
+    fn dismiss_loupe(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let opener = self.loupe_opener.take();
+        self.close_loupe(cx);
+        let restore = opener
+            .filter(|(key, _)| {
+                !self.loading
+                    && !self.busy
+                    && self.error.is_none()
+                    && self
+                        .page_items()
+                        .iter()
+                        .any(|photo| photo.uid == key.0 && photo.pid == key.1)
+            })
+            .and_then(|(_, handle)| handle.upgrade())
+            .filter(|handle| handle.is_rendered(window));
+        restore.as_ref().unwrap_or(&self.focus).focus(window, cx);
     }
 
     fn neighbour(&self, delta: isize) -> Option<PhotoKey> {
@@ -661,7 +793,7 @@ impl PhotosPane {
             hidden,
             result: empty.then(|| Err("No selected photos are on this page.".to_owned())),
         });
-        self.focus_loupe = true;
+        self.focus_cleanup_review = true;
         cx.notify();
         if empty {
             return;
@@ -1053,7 +1185,7 @@ mod gpui_tests {
         }
     }
 
-    fn make_cleanup_fixture(path: &std::path::Path) -> PhotoItem {
+    pub(super) fn make_cleanup_fixture(path: &std::path::Path) -> PhotoItem {
         use w2g_core::config_profiles::AlbumEntry;
         use w2g_core::models::PhotoStatus;
         use w2g_db::records::{PhotoRecord, PostRecord};

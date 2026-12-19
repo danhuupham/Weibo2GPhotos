@@ -9,6 +9,7 @@ use gpui::{
     FontWeight, KeyDownEvent, ObjectFit, Pixels, Role, SharedString, Size, Stateful, Window, div,
     img, prelude::*, px, size,
 };
+use gpui_component::FocusTrapElement as _;
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
 use w2g_db::queries::{PhotoDetail, PhotoItem, PhotoSortOrder};
@@ -23,6 +24,15 @@ const PHOTO_GUTTER: f32 = 20.;
 const TILE_FOOTER_HEIGHT: f32 = 56.;
 const GRID_IMAGE_FIT: ObjectFit = ObjectFit::Cover;
 const LOUPE_IMAGE_FIT: ObjectFit = ObjectFit::Contain;
+pub(super) const LOUPE_WELL_SELECTOR: &str = "photos-loupe-well";
+pub(super) const LOUPE_IMAGE_SELECTOR: &str = "photos-loupe-image";
+pub(super) const LOUPE_DETAILS_SELECTOR: &str = "photos-loupe-details";
+pub(super) const LOUPE_DETAILS_ACTIONS_SELECTOR: &str = "photos-loupe-details-actions";
+pub(super) const LOUPE_COPY_SELECTORS: [&str; 3] = [
+    "photos-loupe-pid",
+    "photos-loupe-post-id",
+    "photos-loupe-media-key",
+];
 
 const SORTS: &[(PhotoSortOrder, &str)] = &[
     (PhotoSortOrder::Newest, "Newest taken"),
@@ -179,7 +189,7 @@ impl PhotosPane {
         if key == "escape" {
             if self.cleanup_review.take().is_none() {
                 if self.loupe.target.is_some() {
-                    self.close_loupe(cx);
+                    self.dismiss_loupe(window, cx);
                 } else if self.picker.take().is_none() {
                     self.selection.clear();
                 }
@@ -192,10 +202,8 @@ impl PhotosPane {
                 "right" => 1,
                 _ => 0,
             };
-            if delta != 0
-                && let Some((uid, pid)) = self.neighbour(delta)
-            {
-                self.open_photo(uid, pid, cx);
+            if delta != 0 {
+                self.step_loupe(delta, window, cx);
                 cx.stop_propagation();
             }
         } else if self.cleanup_review.is_none() && ctrl {
@@ -659,7 +667,13 @@ impl PhotosPane {
             })
     }
 
-    fn gallery(&self, card_width: f32, compact: bool, cx: &mut Context<'_, Self>) -> Stateful<Div> {
+    fn gallery(
+        &self,
+        card_width: f32,
+        compact: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Stateful<Div> {
         let root = div()
             .id("photos-gallery")
             .debug_selector(|| "photos-gallery".to_owned())
@@ -715,15 +729,31 @@ impl PhotosPane {
                     self.page_items()
                         .iter()
                         .enumerate()
-                        .map(|(index, photo)| self.tile(index, card_width, photo, cx)),
+                        .map(|(index, photo)| self.tile(index, card_width, photo, window, cx)),
                 ),
         )
     }
 
-    fn tile(&self, index: usize, size: f32, photo: &PhotoItem, cx: &mut Context<'_, Self>) -> Div {
+    fn tile(
+        &self,
+        index: usize,
+        size: f32,
+        photo: &PhotoItem,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let key = photo_key(photo);
         let selected = self.selection.selected.contains_key(&key);
         let enabled = !self.loading && !self.busy;
+        let account = ElementId::from((ElementId::from("photo-tile"), key.0.clone()));
+        // Keep both the focus handle and pending input state attached to the same photo.
+        let tile_id = ElementId::from((account, key.1.clone()));
+        let focus = window
+            .use_keyed_state(tile_id.clone(), cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone()
+            .tab_stop(enabled);
+        let opener = focus.downgrade();
         // The card and media each have a 1 px border. The footer is separate:
         // the image's inner width and height must both be size minus both borders.
         let media_side = size - 2.;
@@ -735,7 +765,7 @@ impl PhotosPane {
         };
         let identify = photo.filename.as_deref().unwrap_or(&photo.pid).to_owned();
         let open = div()
-            .id(("photo-tile", index))
+            .id(tile_id)
             .debug_selector(|| format!("photos-media-{index}"))
             .role(Role::Button)
             .aria_label(format!("Inspect {identify}"))
@@ -745,8 +775,7 @@ impl PhotosPane {
             .border_1()
             .border_color(tone(Tone::Inset))
             .bg(tone(Tone::Inset))
-            .focusable()
-            .tab_stop(enabled)
+            .track_focus(&focus)
             .child(preview)
             .when(enabled, |el| {
                 el.cursor_pointer()
@@ -755,10 +784,10 @@ impl PhotosPane {
                         let modifiers = event.modifiers();
                         if modifiers.shift || modifiers.control || modifiers.platform {
                             this.select_tile(&key, modifiers.shift, cx);
+                            this.focus.focus(window, cx);
                         } else {
-                            this.open_photo(key.0.clone(), key.1.clone(), cx);
+                            this.open_photo_from_tile(key.clone(), opener.clone(), cx);
                         }
-                        this.focus.focus(window, cx);
                     }))
             });
         div()
@@ -1070,7 +1099,8 @@ impl PhotosPane {
         modal("photos-preview-overlay")
             .child(
                 card()
-                    .id("photo-loupe")
+                    .focus_trap("photo-loupe", &self.loupe_focus)
+                    .key_context("StudioPhotoLoupe")
                     .role(Role::Dialog)
                     .aria_label("Photo preview")
                     .w_full()
@@ -1112,12 +1142,8 @@ impl PhotosPane {
                                                 enabled,
                                                 |el| {
                                                     el.on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            if let Some((uid, pid)) =
-                                                                this.neighbour(delta)
-                                                            {
-                                                                this.open_photo(uid, pid, cx);
-                                                            }
+                                                        move |this, _, window, cx| {
+                                                            this.step_loupe(delta, window, cx);
                                                         },
                                                     ))
                                                 },
@@ -1127,9 +1153,9 @@ impl PhotosPane {
                                     .child(
                                         button("photos-loupe-close", "Close", true, false)
                                             .aria_keyshortcuts("Escape")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.close_loupe(cx);
-                                                cx.notify();
+                                            .debug_selector(|| "photos-loupe-close".to_owned())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.dismiss_loupe(window, cx);
                                             })),
                                     ),
                             ),
@@ -1173,25 +1199,6 @@ impl PhotosPane {
             None => "Loading preview…",
         };
         let has_preview = preview.is_some();
-        let image = preview.map_or_else(
-            || {
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(hint(preview_status))
-                    .into_any_element()
-            },
-            |image| {
-                img(Arc::clone(image))
-                    .size_full()
-                    .object_fit(LOUPE_IMAGE_FIT)
-                    .into_any_element()
-            },
-        );
-        let can_pick = !self.loupe.cover_busy && self.loupe.cover_slot.is_some();
-        let weibo_url = crate::cli::photo::format_weibo_url(detail);
         div()
             .flex()
             .gap_3()
@@ -1203,62 +1210,81 @@ impl PhotosPane {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(
-                        div()
-                            .h(px(height - 96.))
-                            .border_1()
-                            .border_color(tone(Tone::Border))
-                            .rounded_lg()
-                            .overflow_hidden()
-                            .bg(tone(Tone::Inset))
-                            .child(image),
-                    )
+                    .child(loupe_media_well(preview, preview_status, height - 96.))
                     .when(has_preview && !preview_status.is_empty(), |panel| {
                         panel.child(hint(preview_status))
                     }),
             )
+            .child(self.loupe_details(detail, height, cx))
+    }
+
+    fn loupe_details(
+        &self,
+        detail: &PhotoDetail,
+        height: f32,
+        cx: &mut Context<'_, Self>,
+    ) -> Stateful<Div> {
+        let photo = &detail.item;
+        let can_pick = !self.loupe.cover_busy && self.loupe.cover_slot.is_some();
+        let weibo_url = crate::cli::photo::format_weibo_url(detail);
+        let scroll = &self.loupe_details_scroll;
+        div()
+            .id(LOUPE_DETAILS_SELECTOR)
+            .debug_selector(|| LOUPE_DETAILS_SELECTOR.to_owned())
+            .flex()
+            .flex_col()
+            .gap_1()
+            .overflow_y_scroll()
+            .track_scroll(&scroll.handle)
+            .w(px(300.))
+            .max_h(px(height - 70.))
+            .p_2()
+            .child(eyebrow("LOCAL RECORD").mb_1())
+            .child(
+                hint(format!(
+                    "{} · {} · {}",
+                    photo.status.replace('_', " "),
+                    photo.album_name.as_deref().unwrap_or("Unassigned"),
+                    detail.screen_name.as_deref().unwrap_or(&photo.uid)
+                ))
+                .mb_1(),
+            )
+            .child(
+                row()
+                    .mb_1()
+                    .debug_selector(|| LOUPE_DETAILS_ACTIONS_SELECTOR.to_owned())
+                    .child(
+                        button(
+                            "photos-loupe-cover",
+                            if self.loupe.cover_busy {
+                                "Setting cover…"
+                            } else {
+                                "Set as cover"
+                            },
+                            can_pick,
+                            false,
+                        )
+                        .track_focus(&scroll.actions[0].clone().tab_stop(can_pick))
+                        .when(can_pick, |el| {
+                            el.on_click(cx.listener(|this, _, _, cx| this.pick_cover(cx)))
+                        }),
+                    )
+                    .child(
+                        button("photos-loupe-weibo", "Open on Weibo", true, false)
+                            .track_focus(&scroll.actions[1])
+                            .on_click(move |_, _, cx| cx.open_url(&weibo_url)),
+                    ),
+            )
             .child(
                 div()
-                    .id("photos-loupe-details")
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .overflow_y_scroll()
-                    .w(px(300.))
-                    .max_h(px(height - 70.))
-                    .p_2()
-                    .child(eyebrow("LOCAL RECORD"))
-                    .child(hint(format!(
-                        "{} · {} · {}",
-                        photo.status.replace('_', " "),
-                        photo.album_name.as_deref().unwrap_or("Unassigned"),
-                        detail.screen_name.as_deref().unwrap_or(&photo.uid)
-                    )))
-                    .child(
-                        row()
-                            .child(
-                                button(
-                                    "photos-loupe-cover",
-                                    if self.loupe.cover_busy {
-                                        "Setting cover…"
-                                    } else {
-                                        "Set as cover"
-                                    },
-                                    can_pick,
-                                    false,
-                                )
-                                .when(can_pick, |el| {
-                                    el.on_click(cx.listener(|this, _, _, cx| this.pick_cover(cx)))
-                                }),
-                            )
-                            .child(
-                                button("photos-loupe-weibo", "Open on Weibo", true, false)
-                                    .on_click(move |_, _, cx| cx.open_url(&weibo_url)),
-                            ),
-                    )
                     .when_some(self.loupe.cover_result.clone(), ParentElement::child)
-                    .child(ledger(detail)),
+                    .child(ledger_metadata(detail)),
             )
+            .children(ledger_copy_rows(detail, &scroll.copies))
+            .children(ledger_tail(detail))
     }
 }
 
@@ -1302,6 +1328,47 @@ fn thumbnail(render: &Arc<gpui::RenderImage>, square_edge: f32, photo: &PhotoIte
         .into_any_element()
 }
 
+fn loupe_media_well(
+    preview: Option<&Arc<gpui::RenderImage>>,
+    preview_status: &'static str,
+    height: f32,
+) -> Div {
+    let image = preview.map_or_else(
+        || {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(hint(preview_status))
+                .into_any_element()
+        },
+        |image| {
+            // Pin the loaded child to this viewport before Contain uses the source ratio.
+            // An in-flow Img can acquire its intrinsic ratio and overflow the well.
+            img(Arc::clone(image))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .max_w_full()
+                .max_h_full()
+                .object_fit(LOUPE_IMAGE_FIT)
+                .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned())
+                .into_any_element()
+        },
+    );
+    div()
+        .relative()
+        .h(px(height))
+        .border_1()
+        .border_color(tone(Tone::Border))
+        .rounded_lg()
+        .overflow_hidden()
+        .bg(tone(Tone::Inset))
+        .debug_selector(|| LOUPE_WELL_SELECTOR.to_owned())
+        .child(image)
+}
+
 fn modal(id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
@@ -1315,7 +1382,7 @@ fn modal(id: &'static str) -> Stateful<Div> {
         .p_4()
 }
 
-fn ledger(detail: &PhotoDetail) -> Div {
+fn ledger_metadata(detail: &PhotoDetail) -> Div {
     let p = &detail.item;
     let none = "—";
     let metadata = vec![
@@ -1380,55 +1447,71 @@ fn ledger(detail: &PhotoDetail) -> Div {
             detail.phash.clone().unwrap_or_else(|| none.to_owned()),
         ),
     ];
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .children(
-            metadata
-                .into_iter()
-                .map(|(label, value)| div().child(format!("{label}: {value}"))),
-        )
-        .children(
-            [
-                ("PID", Some(&p.pid)),
-                ("Post ID", Some(&p.post_id)),
-                ("Media key", detail.media_key.as_ref()),
-            ]
+    div().flex().flex_col().gap_1().children(
+        metadata
             .into_iter()
-            .filter_map(|(label, value)| value.map(|value| (label, value.clone())))
-            .map(|(label, value)| {
-                button(
-                    SharedString::from(format!("photos-copy-{label}")),
-                    format!("{label}: {value} (copy)"),
-                    true,
-                    false,
-                )
-                .truncate()
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                })
+            .map(|(label, value)| div().child(format!("{label}: {value}"))),
+    )
+}
+
+fn ledger_copy_rows(
+    detail: &PhotoDetail,
+    handles: &[gpui::FocusHandle; 3],
+) -> impl Iterator<Item = Stateful<Div>> {
+    let photo = &detail.item;
+    [
+        ("PID", Some(&photo.pid)),
+        ("Post ID", Some(&photo.post_id)),
+        ("Media key", detail.media_key.as_ref()),
+    ]
+    .into_iter()
+    .zip(handles)
+    .zip(LOUPE_COPY_SELECTORS)
+    .filter_map(|(((label, value), handle), selector)| {
+        let value = value?.clone();
+        Some(
+            button(
+                SharedString::from(format!("photos-copy-{label}")),
+                format!("{label}: {value} (copy)"),
+                true,
+                false,
+            )
+            .track_focus(handle)
+            .debug_selector(move || selector.to_owned())
+            .truncate()
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
             }),
         )
-        .when_some(p.last_error.clone(), |el, last_error| {
-            el.child(
-                div()
-                    .text_color(tone(Tone::Danger))
-                    .child(format!("Last error (attempt {}): {last_error}", p.attempts)),
-            )
-        })
-        .when_some(detail.post_content.clone(), |el, post| {
-            el.child(div().p_2().child(post))
-        })
+    })
+}
+
+fn ledger_tail(detail: &PhotoDetail) -> impl Iterator<Item = Div> {
+    let photo = &detail.item;
+    let error = photo.last_error.as_ref().map(|error| {
+        div()
+            .text_color(tone(Tone::Danger))
+            .child(format!("Last error (attempt {}): {error}", photo.attempts))
+    });
+    error.into_iter().chain(
+        detail
+            .post_content
+            .clone()
+            .map(|post| div().p_2().child(post)),
+    )
 }
 
 impl Render for PhotosPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
         self.sync_field_availability(cx);
-        if self.focus_loupe {
-            self.focus_loupe = false;
-            self.focus.focus(window, cx);
+        let focus_cleanup_review = std::mem::take(&mut self.focus_cleanup_review);
+        if self.cleanup_review.is_some() {
+            if focus_cleanup_review {
+                self.focus.focus(window, cx);
+            }
+        } else if std::mem::take(&mut self.focus_loupe) {
+            self.loupe_focus.focus(window, cx);
         }
         let viewport = content_viewport(window);
         let (cols, rows, tile, compact) =
@@ -1478,7 +1561,7 @@ impl Render for PhotosPane {
                         .child(hint(result)),
                 )
             })
-            .child(self.gallery(tile, compact, cx));
+            .child(self.gallery(tile, compact, window, cx));
         div()
             .id("photos-pane")
             .track_focus(&self.focus)
