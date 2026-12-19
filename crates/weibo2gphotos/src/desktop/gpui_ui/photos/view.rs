@@ -20,10 +20,14 @@ use w2g_sync::maint::photo_actions::{PhotoActionKind, PhotoActionOutcome};
 use super::state::{PhotoKey, photo_key};
 use super::{CleanupReview, PhotosPane, PickerChoices, STATUSES};
 
-const GRID_GAP: f32 = 12.;
+const GRID_GAP: f32 = 10.;
 // Studio's rail and the Photos pane's two 20 px insets are outside the gallery.
 const PHOTO_GUTTER: f32 = 20.;
-const TILE_FOOTER_HEIGHT: f32 = 56.;
+const PHOTO_BOTTOM_INSET: f32 = 12.;
+const TILE_FOOTER_HEIGHT: f32 = 46.;
+const WIDE_CHROME_HEIGHT: f32 = 268.;
+const WIDE_MIN_TILE: f32 = 148.;
+const WIDE_MAX_TILE: f32 = 224.;
 const GRID_IMAGE_FIT: ObjectFit = ObjectFit::Cover;
 const LOUPE_IMAGE_FIT: ObjectFit = ObjectFit::Contain;
 pub(super) const LOUPE_WELL_SELECTOR: &str = "photos-loupe-well";
@@ -140,20 +144,45 @@ fn gallery_metrics(viewport_width: f32, viewport_height: f32) -> (i64, i64, f32,
     // square plus the selection footer even inside the client-drawn frame.
     // The search controls and the sort group share a row above this width.
     let compact = width < 992. || viewport_height < 660.;
-    let first_row_budget = (viewport_height - 300.).max(180.);
-    let columns = ((width / 176.).floor() as i64).clamp(2, 10);
-    let max_tile = if compact {
-        (first_row_budget - TILE_FOOTER_HEIGHT - 2. * GRID_GAP).clamp(130., 224.)
-    } else {
-        224.
-    };
-    let tile = ((width - GRID_GAP * (columns as f32 - 1.)) / columns as f32)
-        .floor()
-        .clamp(130., max_tile);
-    let visible_height = (viewport_height - if compact { 236. } else { 296. }).max(180.);
-    let row_stride = tile + TILE_FOOTER_HEIGHT + GRID_GAP;
-    let rows = ((visible_height / row_stride).ceil() as i64).clamp(2, 10);
-    (columns, rows, tile, compact)
+    if compact {
+        let first_row_budget = (viewport_height - 300.).max(180.);
+        let columns = ((width / 176.).floor() as i64).clamp(2, 10);
+        let max_tile =
+            (first_row_budget - TILE_FOOTER_HEIGHT - 2. * GRID_GAP).clamp(130., WIDE_MAX_TILE);
+        let tile = ((width - GRID_GAP * (columns as f32 - 1.)) / columns as f32)
+            .floor()
+            .clamp(130., max_tile);
+        let visible_height = (viewport_height - 236.).max(180.);
+        let row_stride = tile + TILE_FOOTER_HEIGHT + GRID_GAP;
+        let rows = ((visible_height / row_stride).ceil() as i64).clamp(2, 10);
+        return (columns, rows, tile, true);
+    }
+    let visible_height = (viewport_height - WIDE_CHROME_HEIGHT).max(200.);
+    // Choose complete (columns, rows) that fit entirely inside the gallery without
+    // scrolling while maximizing filled card area across standard desktop windows.
+    let mut best: Option<(i64, i64, f32, f32)> = None;
+    for rows in 1_i64..=6 {
+        let tile_h = ((visible_height - GRID_GAP * (rows - 1) as f32) / rows as f32
+            - TILE_FOOTER_HEIGHT)
+            .floor();
+        if tile_h < WIDE_MIN_TILE {
+            continue;
+        }
+        for cols in 2_i64..=10 {
+            let tile_w = ((width - GRID_GAP * (cols - 1) as f32) / cols as f32).floor();
+            let tile = tile_w.min(tile_h).min(WIDE_MAX_TILE);
+            if tile < WIDE_MIN_TILE {
+                continue;
+            }
+            let filled = (cols * rows) as f32 * tile * (tile + TILE_FOOTER_HEIGHT);
+            if best.is_none_or(|(_, _, _, best_filled)| filled > best_filled) {
+                best = Some((cols, rows, tile, filled));
+            }
+        }
+    }
+    best.map_or((2, 1, WIDE_MIN_TILE, false), |(cols, rows, tile, _)| {
+        (cols, rows, tile, false)
+    })
 }
 
 impl PhotosPane {
@@ -201,8 +230,9 @@ impl PhotosPane {
 
     fn filter_card(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         card()
-            .p_3()
-            .gap_2()
+            .px_3()
+            .py_2()
+            .gap_1p5()
             .when(compact, |filters| filters.p_2().gap_1())
             .flex_none()
             .child(
@@ -211,7 +241,7 @@ impl PhotosPane {
                     .child(
                         self.filter_scope_row(compact, cx)
                             .flex_1()
-                            .min_w(px(if compact { 240. } else { 530. })),
+                            .min_w(px(if compact { 240. } else { 380. })),
                     )
                     .when(!compact || self.compact_filters_open, |el| {
                         el.child(self.sort_row(cx))
@@ -287,6 +317,9 @@ impl PhotosPane {
 
     fn reset_filters_button(cx: &mut Context<'_, Self>) -> Stateful<Div> {
         button("photos-reset", "Reset filters", true, false)
+            .min_h(px(26.))
+            .px_2()
+            .text_xs()
             .debug_selector(|| "photos-reset-filters".to_owned())
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reset(cx);
@@ -331,7 +364,9 @@ impl PhotosPane {
                 button(("photos-status", index), *text, true, selected)
                     .rounded_full()
                     .px_2()
-                    .min_h(px(30.))
+                    .py_0p5()
+                    .min_h(px(26.))
+                    .text_xs()
                     .when(!selected, |el| {
                         el.border_color(gpui::transparent_black())
                             .text_color(tone(Tone::Muted))
@@ -577,6 +612,7 @@ impl PhotosPane {
             can_select,
             page_selected,
         )
+        .min_h(px(30.))
         .when(can_select, |el| {
             el.on_click(cx.listener(|this, _, _, cx| {
                 if let Some(page) = &this.page {
@@ -591,6 +627,7 @@ impl PhotosPane {
             ));
         }
         let clear = button("photos-clear", "Clear", !self.busy, false)
+            .min_h(px(30.))
             .aria_label("Clear selection")
             .when(!self.busy, |el| {
                 el.on_click(cx.listener(|this, _, _, cx| {
@@ -652,6 +689,7 @@ impl PhotosPane {
                     };
                     controls = controls.child(
                         button(("photos-action", index), label, enabled, false)
+                            .min_h(px(30.))
                             .debug_selector(move || text.to_owned())
                             .px_2()
                             .when(review, |el| {
@@ -678,6 +716,7 @@ impl PhotosPane {
 
     fn gallery(
         &self,
+        columns: usize,
         card_width: f32,
         compact: bool,
         window: &mut Window,
@@ -699,6 +738,8 @@ impl PhotosPane {
             if compact {
                 div().w_full().flex_none().child(content)
             } else {
+                // Kit's vertical scrollbar hides itself when the grid fits without overflow,
+                // and appears only if transient notices or wrapped filters shrink the gallery.
                 div()
                     .relative()
                     .w_full()
@@ -750,20 +791,24 @@ impl PhotosPane {
         }
         let items = self.page_items();
         let last_index = items.len().saturating_sub(1);
+        let grid_width = columns as f32 * card_width + columns.saturating_sub(1) as f32 * GRID_GAP;
         wrap(
             scroll.child(
-                div()
-                    .w_full()
-                    .pb_1()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(GRID_GAP))
-                    .children(items.iter().enumerate().map(|(index, photo)| {
-                        self.tile(index, card_width, photo, window, cx)
-                            .when(index == last_index, |tile| {
-                                tile.debug_selector(|| "photos-tile-last".to_owned())
-                            })
-                    })),
+                div().w_full().flex().justify_center().child(
+                    div()
+                        .w(px(grid_width))
+                        .max_w_full()
+                        .when(compact, Styled::pb_1)
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(GRID_GAP))
+                        .children(items.iter().enumerate().map(|(index, photo)| {
+                            self.tile(index, card_width, photo, window, cx)
+                                .when(index == last_index, |tile| {
+                                    tile.debug_selector(|| "photos-tile-last".to_owned())
+                                })
+                        })),
+                ),
             ),
         )
     }
@@ -849,7 +894,7 @@ impl PhotosPane {
         enabled: bool,
         selected: bool,
         cx: &mut Context<'_, Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let identify = photo.filename.as_deref().unwrap_or(&photo.pid);
         let title = photo
             .album_name
@@ -858,6 +903,10 @@ impl PhotosPane {
             .unwrap_or(identify);
         let label = if selected { "Deselect" } else { "Select" };
         let key = photo_key(photo);
+        let footer_id = ElementId::from((
+            ElementId::from((ElementId::from("photo-tile-footer"), key.0.clone())),
+            key.1.clone(),
+        ));
         let flags = format!(
             "{:.1}{}{}",
             photo.photo_score,
@@ -873,12 +922,13 @@ impl PhotosPane {
             },
         );
         div()
+            .id(footer_id)
             .flex()
             .h(px(TILE_FOOTER_HEIGHT))
             .flex_none()
             .flex_col()
             .justify_center()
-            .px_2()
+            .px_1p5()
             .child(
                 div()
                     .truncate()
@@ -910,9 +960,9 @@ impl PhotosPane {
                         button(("photos-checkbox", index), label, enabled, selected)
                             .debug_selector(|| format!("photos-select-{index}"))
                             .flex_none()
-                            .min_h(px(26.))
+                            .min_h(px(22.))
                             .py_0()
-                            .px_2()
+                            .px_1p5()
                             .text_xs()
                             .aria_label(format!("{label} {identify}"))
                             .aria_toggled(selected.into())
@@ -965,7 +1015,7 @@ impl PhotosPane {
             .justify_between()
             .flex_none()
             .min_w_0()
-            .pt_2()
+            .pt_1p5()
             .border_t_1()
             .border_color(tone(Tone::Border))
             .child(
@@ -999,14 +1049,13 @@ impl PhotosPane {
                         nav.into_iter()
                             .enumerate()
                             .map(|(id, (label, page, enabled))| {
-                                button(("photos-page", id), label, enabled, false).when(
-                                    enabled,
-                                    |el| {
+                                button(("photos-page", id), label, enabled, false)
+                                    .min_h(px(30.))
+                                    .when(enabled, |el| {
                                         el.on_click(cx.listener(move |this, _, _, cx| {
                                             this.set_page(page, cx);
                                         }))
-                                    },
-                                )
+                                    })
                             }),
                     )
                     .child(
@@ -1021,6 +1070,7 @@ impl PhotosPane {
                     )
                     .child(
                         button("photos-page-go", "Go", true, false)
+                            .min_h(px(30.))
                             .aria_label("Go to page")
                             .on_click(cx.listener(|this, _, _, cx| this.jump_to_page(cx))),
                     ),
@@ -1582,7 +1632,7 @@ impl Render for PhotosPane {
             .w_full()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .when(!compact, Styled::size_full)
             .child(self.filter_card(compact, cx))
             .when(
@@ -1597,7 +1647,7 @@ impl Render for PhotosPane {
                         .child(hint(result)),
                 )
             })
-            .child(self.gallery(tile, compact, window, cx));
+            .child(self.gallery(columns, tile, compact, window, cx));
         div()
             .id("photos-pane")
             .track_focus(&self.focus)
@@ -1609,9 +1659,10 @@ impl Render for PhotosPane {
             .flex_col()
             .size_full()
             .min_h_0()
-            .gap_3()
+            .gap_2()
             .px(px(PHOTO_GUTTER))
-            .pt_1().pb(px(if compact { 12. } else { PHOTO_GUTTER }))
+            .pt_1()
+            .pb(px(PHOTO_BOTTOM_INSET))
             .bg(tone(Tone::Canvas))
             .text_color(tone(Tone::Text))
             .child(
@@ -1648,24 +1699,31 @@ mod tests {
 
     #[test]
     fn gallery_tracks_fit_the_remainder_beside_the_workspace_rail() {
-        for (width, height, expected_columns) in [
-            (960., 560., 4),
-            (1024., 768., 5),
-            (1440., 900., 6),
-            (1600., 900., 7),
+        for (width, height, expected_columns, expected_rows) in [
+            (960., 560., 4, 2),
+            (1024., 768., 5, 3),
+            (1280., 720., 6, 2),
+            (1440., 900., 7, 3),
+            (1600., 900., 8, 3),
+            (1920., 1080., 7, 3),
         ] {
             let (columns, rows, tile, compact) = gallery_metrics(width, height);
-            assert_eq!(columns, expected_columns);
-            assert!(rows >= 2);
+            assert_eq!(
+                (columns, rows),
+                (expected_columns, expected_rows),
+                "{width}x{height}"
+            );
             let gallery = gallery_width(width);
             assert!(tile * columns as f32 + GRID_GAP * (columns - 1) as f32 <= gallery);
-            let visible_height = (height - if compact { 236. } else { 296. }).max(180.);
-            let grid_height =
-                rows as f32 * (tile + TILE_FOOTER_HEIGHT) + (rows - 1) as f32 * GRID_GAP;
-            assert!(
-                grid_height + GRID_GAP >= visible_height,
-                "{width}x{height}: grid {grid_height} leaves empty bottom space inside {visible_height}"
-            );
+            if !compact {
+                let visible_height = (height - WIDE_CHROME_HEIGHT).max(200.);
+                let grid_height =
+                    rows as f32 * (tile + TILE_FOOTER_HEIGHT) + (rows - 1) as f32 * GRID_GAP;
+                assert!(
+                    grid_height <= visible_height + 0.01,
+                    "{width}x{height}: grid {grid_height} overflows {visible_height}"
+                );
+            }
         }
     }
 

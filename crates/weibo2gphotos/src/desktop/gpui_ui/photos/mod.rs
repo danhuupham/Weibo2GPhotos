@@ -1191,13 +1191,14 @@ mod gpui_tests {
         let five = ("photos-media-4", "photos-select-4");
         let six = ("photos-media-5", "photos-select-5");
         let seven = ("photos-media-6", "photos-select-6");
+        let eight = ("photos-media-7", "photos-select-7");
         for (width, height, client, compact, (last_tile, last_select)) in [
             (960., 560., false, true, four),
             (1024., 768., false, true, five),
             (1100., 660., false, true, four),
-            (1280., 720., false, false, five),
-            (1440., 900., false, false, six),
-            (1600., 900., false, false, seven),
+            (1280., 720., false, false, six),
+            (1440., 900., false, false, seven),
+            (1600., 900., false, false, eight),
             (960., 560., true, true, four),
         ] {
             cx.simulate_resize(size(px(width), px(height)));
@@ -1253,14 +1254,13 @@ mod gpui_tests {
                 "{width}x{height}, scale {scale}: Select {select:?} extends outside its card width {last:?}"
             );
             assert!(footer.origin.y >= body.bottom());
-            let bottom_inset = if compact { 12. } else { 20. };
             // Kit's client border is one pixel plus its 20px Linux shadow.
             let frame_bottom = if client {
                 if cfg!(target_os = "linux") { 21. } else { 1. }
             } else {
                 0.
             };
-            assert_eq!(footer.bottom(), px(height - bottom_inset - frame_bottom));
+            assert_eq!(footer.bottom(), px(height - 12. - frame_bottom));
             check_grid_position(cx, select.center())
                 .expect("open and close both filters before selecting a photo");
             pane.update(cx, |pane, cx| {
@@ -1324,17 +1324,48 @@ mod gpui_tests {
             let last_tile = cx
                 .debug_bounds("photos-tile-last")
                 .expect("last photo tile");
-            let container_bottom = if cx.debug_bounds("photos-more-filters").is_some() {
+            let compact = cx.debug_bounds("photos-more-filters").is_some();
+            let container_bottom = if compact {
                 body.bottom()
             } else {
                 gallery.bottom()
             };
             let slack = container_bottom - last_tile.bottom();
-            assert!(
-                slack <= px(12.),
-                "{width}x{height}: gallery {gallery:?}, body {body:?}, last_tile {last_tile:?}, slack {slack:?} (per_page={count})"
-            );
+            if compact {
+                assert!(
+                    slack <= px(12.),
+                    "{width}x{height}: gallery {gallery:?}, body {body:?}, last_tile {last_tile:?}, slack {slack:?} (per_page={count})"
+                );
+            } else {
+                assert!(
+                    last_tile.bottom() <= gallery.bottom(),
+                    "{width}x{height}: last tile {last_tile:?} overflows gallery {gallery:?} (per_page={count})"
+                );
+                assert!(
+                    slack <= px(64.),
+                    "{width}x{height}: gallery {gallery:?}, last_tile {last_tile:?}, slack {slack:?} (per_page={count})"
+                );
+                let max_scroll = pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y);
+                assert_eq!(
+                    max_scroll,
+                    px(0.),
+                    "{width}x{height}: wide gallery should fit without vertical scroll"
+                );
+            }
         }
+        // A transient action outcome banner shrinks the gallery; the scrollbar fallback stays reachable.
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            populate_grid(pane, &fixture).expect("valid fixture page size");
+            pane.outcome = Some("Trash: 1 applied, 0 skipped, 0 failed".to_owned());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y > px(0.)),
+            "outcome banner should expose vertical scroll fallback on 1440x900"
+        );
         // Changing pages resets the scrolled gallery back to the top.
         pane.update(cx, |pane, cx| {
             pane.gallery_scroll
@@ -1462,6 +1493,78 @@ mod gpui_tests {
             .query_photo_detail("100", "current-page")?
             .ok_or("missing current-page fixture photo")?;
         Ok(detail.item)
+    }
+
+    #[gpui::test]
+    fn photos_grid_assigns_unique_accessibility_ids_for_same_pid_across_uids(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{px, size};
+        use image::{Frame, Rgba, RgbaImage};
+
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let db_path = temp.path().join("empty.sqlite3");
+        drop(w2g_db::SyncDatabase::open(&db_path).expect("create empty db"));
+        let fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3"))
+            .expect("seed the grid photo");
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path,
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        pane.update(cx, |pane, cx| {
+            let mut first = fixture.clone();
+            first.uid = "100".to_owned();
+            first.pid = "shared-pid".to_owned();
+            first.album_name = Some("Album Alpha".to_owned());
+            let mut second = fixture.clone();
+            second.uid = "200".to_owned();
+            second.pid = "shared-pid".to_owned();
+            second.album_name = Some("Album Beta".to_owned());
+            for item in [&first, &second] {
+                let image = RgbaImage::from_pixel(32, 32, Rgba([60, 90, 130, 255]));
+                pane.thumbnails.insert(
+                    photo_key(item),
+                    Ok(Arc::new(RenderImage::new([Frame::new(image)]))),
+                );
+            }
+            pane.page = Some(PhotosPage {
+                items: vec![first, second],
+                total: 2,
+                page: 1,
+                per_page: pane.filters.per_page,
+                pages: 1,
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let text = cx.update(|window, _| {
+            window
+                .debug_a11y_tree_json()
+                .expect("render accessibility tree with two tiles sharing a PID")
+        });
+        let tree: serde_json::Value = serde_json::from_str(&text).expect("parse a11y tree");
+        let nodes = tree["nodes"].as_object().expect("a11y node map");
+        let has_value =
+            |expected: &str| nodes.values().any(|node| node["aria"]["value"] == expected);
+        assert!(
+            has_value("Album Alpha"),
+            "missing first tile title in {text}"
+        );
+        assert!(
+            has_value("Album Beta"),
+            "missing second tile title in {text}"
+        );
     }
 
     #[gpui::test]

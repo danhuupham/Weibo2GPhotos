@@ -75,7 +75,9 @@ a job. Before uploading, use the CLI to
 Inspect failed or rejected photos and review eligible retry or maintenance
 actions before dispatch. Read the result before widening the selection.
 **Sync history** lists each run’s outcome, counts, local start time and
-duration. Expand **Show error details** to read a longer error.
+duration, scrolling locally inside its panel in wide windows while triage
+shortcuts and failure groups stay pinned in their own column. Expand
+**Show error details** to read a longer error.
 
 #### Photos
 
@@ -89,12 +91,13 @@ its full frame, identifiers and filename when available. **Copy PID**,
 **Copy Post ID** and **Copy Media key** copy the complete value even if
 the preview is truncated.
 Grid thumbnails are 1:1 visual crops, centered on a known face when available.
-Neither view changes the source file. Each page fills the visible gallery height
-and resets scroll position when switching pages or filters. In a narrow or short
-window, use **More filters**
-for sorting and status. In the viewer, **Set as cover** saves a local pick and
-requests an update to its exact Google Photos collection. In **Albums** →
-**Library** → **Cover**, picking only saves locally until you apply it.
+Neither view changes the source file. Standard desktop windows size each page
+to complete rows that fit the visible gallery without scrolling; narrow or
+short windows scroll results alongside the collapsed filter bar, where
+**More filters** holds sorting and status. In the viewer, **Set as cover** saves
+a local pick and requests an update to its exact Google Photos collection. In
+**Albums** → **Library** → **Cover**, picking only saves locally until you apply
+it.
 
 **Unarchive** and **Restore** act on eligible selections across pages. Their
 counts include eligible photos on other pages.

@@ -26,7 +26,7 @@ use cover::CoverSheet;
 use draft::{AlbumDraft, TriBool};
 use lookups::LookupTools;
 
-const ROSTER_WIDTH: f32 = 272.;
+const ROSTER_WIDTH: f32 = 236.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum RailFilter {
@@ -563,8 +563,8 @@ impl AlbumsPane {
             .flex_none()
             .flex()
             .flex_col()
-            .gap_3()
-            .p_3()
+            .gap_2p5()
+            .p_2p5()
             .bg(tone(Tone::Rail))
             .border_r_1()
             .border_color(tone(Tone::Border))
@@ -887,14 +887,14 @@ impl AlbumsPane {
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .when(compact, Styled::gap_1)
             .flex_none()
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_3()
+                    .gap_2()
                     .items_center()
                     .justify_between()
                     .child(
@@ -902,8 +902,10 @@ impl AlbumsPane {
                             .min_w_0()
                             .flex_1()
                             .flex()
-                            .flex_col()
-                            .gap_1()
+                            .flex_wrap()
+                            .items_baseline()
+                            .gap_x_2()
+                            .gap_y_0p5()
                             .child(
                                 div()
                                     .id("selected-album-heading")
@@ -912,15 +914,17 @@ impl AlbumsPane {
                                     .tooltip(move |_, cx| {
                                         cx.new(|_| AlbumRosterTooltip(title_tooltip.clone())).into()
                                     })
-                                    .when_else(compact, Styled::text_lg, Styled::text_xl)
+                                    .text_lg()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .when_else(compact, Styled::truncate, |heading| {
-                                        heading.whitespace_normal().line_clamp(2)
-                                    })
+                                    .truncate()
                                     .child(title),
                             )
                             .children(source_detail.map(|text| {
-                                div().text_sm().text_color(tone(Tone::Muted)).child(text)
+                                div()
+                                    .text_xs()
+                                    .text_color(tone(Tone::Muted))
+                                    .whitespace_nowrap()
+                                    .child(text)
                             })),
                     )
                     .child(self.render_album_tools(cx)),
@@ -964,16 +968,13 @@ impl AlbumsPane {
             ))
     }
 
-    fn render_stage_tabs(&self, cx: &mut Context<'_, Self>) -> Stateful<Div> {
-        div()
+    fn render_stage_tabs(&self, cx: &mut Context<'_, Self>) -> Div {
+        let tabs = div()
             .id("album-stage-navigation")
             .role(Role::TabList)
             .flex()
             .flex_wrap()
-            .gap_2()
-            .pb_2()
-            .border_b_1()
-            .border_color(tone(Tone::Border))
+            .gap_1p5()
             .children(
                 [
                     (Stage::Covers, "Cover"),
@@ -1017,7 +1018,22 @@ impl AlbumsPane {
                     .aria_selected(active)
                     .debug_selector(move || format!("album-stage-{idx}"))
                 }),
-            )
+            );
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pb_1p5()
+            .border_b_1()
+            .border_color(tone(Tone::Border))
+            .child(tabs)
+            .when(self.stage == Stage::Covers, |row| {
+                row.child(crate::desktop::gpui_ui::theme::eyebrow(
+                    self.cover_binding_label(),
+                ))
+            })
     }
 
     fn render_confirmation(&self, cx: &mut Context<'_, Self>) -> Option<Div> {
@@ -1107,12 +1123,12 @@ impl Render for AlbumsPane {
         } else {
             STUDIO_RAIL_WIDTH
         };
-        let outer_x = if compact { 24. } else { 40. };
+        let outer_x = if compact { 16. } else { 32. };
         let cover_width =
-            (f32::from(viewport.width) - rail - ROSTER_WIDTH - outer_x - 22.).max(200.);
+            (f32::from(viewport.width) - rail - ROSTER_WIDTH - outer_x - 4.).max(200.);
         // Reserve room for the notice line so picking a cover never resizes the sheet.
         let cover_height =
-            (f32::from(viewport.height) - if compact { 444. } else { 476. }).max(140.);
+            (f32::from(viewport.height) - if compact { 308. } else { 336. }).max(140.);
         let content = match self.stage {
             Stage::Covers => self.render_covers(compact, (cover_width, cover_height), cx),
             Stage::Profile => card().child(self.render_profile(cx)),
@@ -1131,10 +1147,10 @@ impl Render for AlbumsPane {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .px_5()
-                    .py_3()
-                    .when(compact, |pane| pane.gap_2().p_3())
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .when(compact, |pane| pane.gap_1p5().p_2())
                     .child(self.render_header(compact, cx))
                     .when_some(self.render_confirmation(cx), |this, prompt| {
                         this.child(prompt)

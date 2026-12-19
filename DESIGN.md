@@ -46,10 +46,13 @@ Show bulk actions in Photos when a selection exists, including off-page picks.
 
 Let Album Status columns share the available width and retain their minimum
 widths in small windows. Keep numeric cells aligned with their headings.
+Size the Photos grid to complete rows that fit standard desktop windows without
+vertical scrolling; let compact windows scroll results with the collapsed filter bar.
 Fill each square cover tile with its image so clicking or activating the tile
 picks it locally without a caption below, fitting the full cover sheet on screen
 at standard desktop sizes. In Sync history, keep the outcome, time and counts
-together so users can compare consecutive runs. Let long details wrap or expand.
+together so users can compare consecutive runs, and scroll Sync history locally
+inside its panel in wide windows. Let long details wrap or expand.
 
 ## Components
 

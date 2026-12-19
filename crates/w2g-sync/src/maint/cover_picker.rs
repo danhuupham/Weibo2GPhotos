@@ -10,7 +10,7 @@ use w2g_db::{AlbumCoverRecord, DbAccess, DbError, ReadOnlyDb};
 /// Primary Google Photos album target sentinel matching `w2g-db`'s `album_covers` key.
 const PRIMARY_START_YEAR: i32 = i32::MIN;
 /// Maximum candidate cells returned for one Google Photos album target.
-pub const COVER_CELL_LIMIT: usize = 40;
+pub const COVER_CELL_LIMIT: usize = 18;
 
 /// Errors returned by cover database access and cover picking.
 #[derive(Debug, thiserror::Error)]
