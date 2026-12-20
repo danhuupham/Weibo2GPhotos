@@ -11,6 +11,8 @@ use data::Discovery;
 #[derive(Default)]
 struct Fixture {
     detail_attempts: AtomicUsize,
+    binding_reads: AtomicUsize,
+    binding_saved: AtomicBool,
     reads: AtomicUsize,
     prepend_album: AtomicBool,
 }
@@ -62,6 +64,12 @@ impl StatusReader for Fixture {
     }
 
     fn destination(&self, album: &str) -> Result<SavedDestination, String> {
+        if album == fixture_name(1) {
+            self.binding_reads.fetch_add(1, Ordering::Relaxed);
+            if !self.binding_saved.load(Ordering::Relaxed) {
+                return Ok(SavedDestination::Unbound);
+            }
+        }
         if album == fixture_name(2) && self.detail_attempts.fetch_add(1, Ordering::Relaxed) == 0 {
             Err("temporary local fixture error".to_owned())
         } else {
@@ -137,6 +145,78 @@ async fn refreshing_while_inspecting_reloads_the_saved_destination(cx: &mut Test
         pane.selected == 3 && matches!(pane.detail, Detail::Ready(_))
     }));
     assert_eq!(reader.detail_attempts.load(Ordering::Relaxed), 2);
+}
+
+#[gpui::test]
+async fn refreshing_an_open_destination_reads_the_new_local_binding(cx: &mut TestAppContext) {
+    let reader = Arc::new(Fixture::default());
+    let source = Arc::clone(&reader);
+    let window = open_fixture(cx, source)
+        .await
+        .expect("open Album Status fixture");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let view = window.root(&mut cx).unwrap();
+
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    view.read_with(&cx, |pane, _| {
+        assert_eq!(pane.detail, Detail::Ready(SavedDestination::Unbound));
+    });
+
+    reader.binding_saved.store(true, Ordering::Relaxed);
+    reader.prepend_album.store(true, Ordering::Relaxed);
+    cx.simulate_keystrokes("f5");
+    cx.run_until_parked();
+    view.read_with(&cx, |pane, app| {
+        assert_eq!(pane.value.rows[pane.selected].name, fixture_name(1));
+        assert_eq!(pane.table.read(app).selected_row(), Some(2));
+        assert_eq!(
+            pane.detail,
+            Detail::Ready(SavedDestination::Saved { shard_count: 1 }),
+        );
+    });
+    assert_eq!(reader.binding_reads.load(Ordering::Relaxed), 2);
+}
+
+#[gpui::test]
+async fn switching_or_closing_drops_pending_destination_reads(cx: &mut TestAppContext) {
+    let window = open_fixture(cx, Arc::new(Fixture::default()))
+        .await
+        .expect("open Album Status fixture");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let view = window.root(&mut cx).unwrap();
+
+    // Switch before the first read can deliver its result, then drain the executor.
+    window
+        .update(&mut cx, |pane, _, cx| {
+            pane.open_details(cx);
+            assert_eq!(pane.detail, Detail::Loading);
+            pane.select(1, cx);
+            assert_eq!(pane.detail, Detail::Closed);
+            pane.open_details(cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    view.read_with(&cx, |pane, app| {
+        assert_eq!(pane.table.read(app).selected_row(), Some(1));
+        assert_eq!(pane.detail, Detail::Ready(SavedDestination::Unbound));
+    });
+
+    // Keep the same album selected: a name check alone cannot guard dismissal.
+    window
+        .update(&mut cx, |pane, window, cx| {
+            pane.open_details(cx);
+            assert_eq!(pane.detail, Detail::Loading);
+            pane.dismiss_details(window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    view.read_with(&cx, |pane, app| {
+        assert_eq!(pane.table.read(app).selected_row(), Some(1));
+        assert_eq!(pane.detail, Detail::Closed);
+    });
 }
 
 #[gpui::test]
