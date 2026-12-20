@@ -7,7 +7,7 @@ use gpui::{
     KeyBinding, Render, Role, SharedString, Task, Window, actions, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, IndexPath, Sizable,
+    ActiveTheme, IconName, IndexPath, Sizable,
     alert::Alert,
     button::Button,
     command::{Command, CommandItem, CommandState},
@@ -303,7 +303,14 @@ impl Launcher {
             .bordered(true)
             .max_h(px(345.))
             .items(self.entries.iter().map(|entry| {
+                let icon = match &entry.action {
+                    LauncherAction::Navigate(route) => route.workspace().icon(),
+                    LauncherAction::Sync(_) => IconName::RefreshCw,
+                    LauncherAction::CycleTheme => IconName::Palette,
+                    LauncherAction::Close => IconName::Close,
+                };
                 CommandItem::new()
+                    .icon(icon)
                     .label(entry.text.clone())
                     .action(Box::new(ChooseEntry {
                         generation,
@@ -331,13 +338,17 @@ impl Launcher {
 impl EventEmitter<LauncherAction> for Launcher {}
 
 impl Render for Launcher {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         div()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .p_3()
             .flex()
+            .items_start()
+            .when(window.viewport_size().height > px(720.), |frame| {
+                frame.pt(px(85.))
+            })
             .justify_center()
             .child(
                 v_flex()
@@ -360,13 +371,20 @@ impl Render for Launcher {
                     .w_full()
                     .max_w(px(700.))
                     .min_h_0()
-                    .gap_2()
+                    .max_h_full()
+                    .p_4()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().group_box)
+                    .shadow_lg()
+                    .gap_3()
                     .child(
                         div()
                             .flex()
                             .justify_between()
                             .items_center()
-                            .child(div().text_xl().child("Quick launcher"))
+                            .child(super::theme::section_title("Quick launcher"))
                             .child(
                                 Button::new("launcher-close")
                                     .small()
@@ -402,7 +420,7 @@ impl Render for Launcher {
                         v_flex()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("↑/↓ Navigate · Enter Open or run · Esc Close")
+                            .child("↑/↓ Navigate    ·    Enter Open or run    ·    Esc Close")
                             .child("hv: sends lookup text to HVDic (hvdic.thivien.net)."),
                     )
                     .children(self.config_warning.as_ref().map(|warning| {

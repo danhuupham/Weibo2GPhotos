@@ -95,8 +95,8 @@ that Google Photos will allow an upload or album attachment.
 
 ### A schedule didn't run
 
-In Studio **Settings**, open **Schedule & startup** on Windows or **Schedule** on
-Linux. Enable **Scheduled Sync**, choose a time or interval and select
+In Studio **Settings** → **Schedule**, enable **Scheduled Sync**,
+choose a time or interval and select
 **Save Schedule**. An enabled Sync or Search & Trash schedule needs a fixed time or a nonzero
 interval. If an older schedule is enabled without either, add a time or disable it and save.
 The [scheduler](design/operations.md#built-in-scheduler-and-windows-startup)

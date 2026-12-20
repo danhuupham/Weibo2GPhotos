@@ -322,79 +322,36 @@ impl AlbumStatusPane {
 impl AlbumStatusPane {
     fn toolbar(&self, cx: &Context<'_, Self>) -> Div {
         let count = self.value.rows.len();
-        let profile_count = if count == 1 {
-            "1 album profile".into()
+        let heading = if self.loading {
+            "Refreshing album profiles…".to_owned()
+        } else if count == 1 {
+            "1 album profile".to_owned()
         } else {
             format!("{count} album profiles")
         };
         div()
             .flex()
-            .flex_col()
-            .gap_1()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_end()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div().flex().flex_col().gap_1().child(
-                            div()
-                                .id("album-status-title")
-                                .role(Role::Heading)
-                                .text_size(px(28.))
-                                .line_height(px(34.))
-                                .font_weight(FontWeight::BOLD)
-                                .child("Album Status"),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("status-profile-count")
-                                    .role(Role::Status)
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(if self.loading {
-                                        "Refreshing…".into()
-                                    } else {
-                                        profile_count
-                                    }),
-                            )
-                            .child(
-                                Button::new("refresh-status")
-                                    .outline()
-                                    .label("Refresh")
-                                    .accessibility_label("Refresh album status, F5")
-                                    .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
-                            )
-                            .when(count > 0, |controls| {
-                                controls.child(
-                                    Button::new("album-details")
-                                        .outline()
-                                        .label("Saved destination")
-                                        .accessibility_label(
-                                            "Saved destination for the selected album",
-                                        )
-                                        .on_click(
-                                            cx.listener(|view, _, _, cx| view.open_details(cx)),
-                                        ),
-                                )
-                            }),
-                    ),
+                    .id("album-status-title")
+                    .role(Role::Heading)
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(heading),
             )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Review discovery, uploads, and saved destinations."),
-            )
+            .when(count > 0, |controls| {
+                controls.child(
+                    Button::new("album-details")
+                        .outline()
+                        .label("Saved destination")
+                        .accessibility_label("Saved destination for the selected album")
+                        .on_click(cx.listener(|view, _, _, cx| view.open_details(cx))),
+                )
+            })
     }
 
     fn empty_panel(&self, cx: &Context<'_, Self>) -> GroupBox {
@@ -532,7 +489,9 @@ impl Render for AlbumStatusPane {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .p_5()
+            .px_5()
+            .pt_3()
+            .pb_5()
             .gap_4()
             .flex()
             .flex_col()
@@ -575,8 +534,14 @@ impl Render for AlbumStatusPane {
             .when_else(
                 has_rows,
                 |page| {
+                    let table = self.table.clone();
                     page.child(
                         div()
+                            .on_children_prepainted(move |bounds, _, cx| {
+                                if let Some(grid) = bounds.first() {
+                                    StatusTable::fit_columns(&table, grid.size.width, cx);
+                                }
+                            })
                             .id("album-status-roster")
                             .flex_1()
                             .min_w_0()

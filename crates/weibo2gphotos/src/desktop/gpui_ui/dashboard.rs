@@ -5,27 +5,33 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, rgb, tone};
+use crate::desktop::gpui_ui::theme::{
+    Tone, card, empty_state, eyebrow, paint_scope, section_title, tone,
+};
 use gpui::{
     App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, IntoElement, ParentElement,
     Render, Role, SharedString, Stateful, Styled, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    Selectable, Sizable,
+    Disableable, Icon, IconName, Selectable, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    chart::PieChart,
     group_box::{GroupBox, GroupBoxVariants},
+    h_flex,
     scroll::ScrollableElement,
     tooltip::Tooltip,
+    v_flex,
 };
 use w2g_core::net::sina_cdn::CdnClient;
 use w2g_db::queries::{OverviewPayload, OverviewSummary, UploadBucket};
 
-use super::{StudioRoute, Workspace, launcher::LauncherJob};
+use super::{StudioRoute, Workspace, launcher::LauncherJob, number};
 use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::runtime::DesktopRuntime;
-use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind, SyncStartReq, SyncStopReq};
+use crate::desktop::types::{
+    ActiveJobDto, AppStateDto, ConnectionStatus, JobKind, SyncStartReq, SyncStopReq,
+};
 
 const ALL_ALBUMS_SYNC_LABEL: &str = "Sync all albums";
 const DEFAULT_RANGE: (&str, i64, Option<i64>) = ("3D", 3, None);
@@ -38,10 +44,7 @@ const RANGES: [(&str, i64, Option<i64>); 7] = [
     ("24D", 24, None),
     ("72D", 72, None),
 ];
-const PANEL: u32 = 0x0022_2b38;
 const DB_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
-const MUTED: u32 = 0x00a9_bacd;
-const UPLOADED: u32 = 0x004c_b496;
 
 type OverviewRead = Result<Arc<OverviewPayload>, String>;
 
@@ -192,9 +195,51 @@ impl DashboardPane {
         cx.notify();
     }
 
+    pub(super) fn connections(&self) -> Div {
+        let mut footer = v_flex()
+            .w_full()
+            .gap_2()
+            .px_1()
+            .py_2()
+            .border_t_1()
+            .border_color(tone(Tone::Border))
+            .text_sm()
+            .child(eyebrow("CONNECTIONS"));
+        if let Some(app) = &self.app {
+            for (name, status) in [
+                ("Weibo", app.auth.weibo_status),
+                ("Photos", app.auth.gp_auth_status),
+            ] {
+                let color = match status {
+                    ConnectionStatus::Configured => Tone::Success,
+                    ConnectionStatus::Checking | ConnectionStatus::Visitor => Tone::Muted,
+                    _ => Tone::Warning,
+                };
+                footer = footer.child(
+                    h_flex().justify_between().gap_1().child(name).child(
+                        div()
+                            .text_sm()
+                            .text_color(tone(color))
+                            .child(status.label()),
+                    ),
+                );
+            }
+        }
+        if let Some(bytes) = self.overview.as_ref().and_then(|data| data.db_size_bytes) {
+            footer = footer.child(
+                h_flex().justify_between().child("Database").child(
+                    div()
+                        .text_color(tone(Tone::Muted))
+                        .child(storage_size(bytes)),
+                ),
+            );
+        }
+        footer
+    }
+
     pub(super) fn controls(entity: &Entity<Self>, cx: &App) -> Div {
         let pane = entity.read(cx);
-        let mut controls = div().flex().flex_col().gap_2();
+        let mut controls = div().min_w_0().flex().flex_col().gap_2();
         if let Some(app) = &pane.app {
             let disabled = pane.action_task.is_some() || pane.confirm_force.is_some();
             let (sync, maintenance) = active_jobs(app);
@@ -220,7 +265,7 @@ impl DashboardPane {
             if app.external_lock_holder.is_some() {
                 controls = controls.child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(tone(Tone::Muted))
                         .child("Library locked by another process"),
                 );
             }
@@ -230,24 +275,33 @@ impl DashboardPane {
         } else {
             controls = controls.child(
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_color(tone(Tone::Muted))
                     .child("Checking Studio status…"),
             );
         }
         if let Some((ok, notice)) = &pane.job_notice {
             controls = controls.child(
-                div()
+                h_flex()
                     .id("studio-job-notice")
                     .role(Role::Status)
-                    .text_color(rgb(if *ok { UPLOADED } else { 0x00ff_9994 }))
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(tone(if *ok { Tone::Success } else { Tone::Danger }))
                     .child(notice.clone())
-                    .child(job_button(
-                        entity,
-                        "dismiss-job-notice",
-                        "Dismiss",
-                        false,
-                        JobAction::Dismiss,
-                    )),
+                    .child(
+                        job_button(
+                            entity,
+                            "dismiss-job-notice",
+                            "Dismiss",
+                            false,
+                            JobAction::Dismiss,
+                        )
+                        .small()
+                        .compact()
+                        .ghost(),
+                    ),
             );
         }
         controls
@@ -378,17 +432,21 @@ fn job_button(
     label: impl Into<SharedString>,
     disabled: bool,
     action: JobAction,
-) -> Stateful<Div> {
+) -> Button {
     let entity = entity.clone();
-    styled_button(
-        id,
-        label,
-        disabled,
-        matches!(action, JobAction::Start),
-        move |ctx| {
-            entity.update(ctx, |pane, cx| pane.handle_job_action(action, cx));
-        },
-    )
+    Button::new(id)
+        .label(label)
+        .when(matches!(action, JobAction::Start), |item| {
+            item.primary().icon(IconName::RefreshCw)
+        })
+        .when(
+            matches!(action, JobAction::ConfirmForce(_)),
+            ButtonVariants::danger,
+        )
+        .disabled(disabled)
+        .on_click(move |_, _, cx| {
+            entity.update(cx, |pane, cx| pane.handle_job_action(action, cx));
+        })
 }
 
 fn stop_control(entity: &Entity<DashboardPane>, job: &ActiveJobDto, disabled: bool) -> Div {
@@ -400,10 +458,13 @@ fn stop_control(entity: &Entity<DashboardPane>, job: &ActiveJobDto, disabled: bo
     } else {
         (format!("Stop {label}"), JobAction::Stop(job.id), false)
     };
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
+    h_flex()
+        .gap_2()
+        .child(div().text_sm().text_color(tone(Tone::Muted)).child(format!(
+            "{}: {}",
+            label,
+            job.progress.phase.as_str().replace('_', " ")
+        )))
         .child(job_button(
             entity,
             ("studio-job", job.id),
@@ -411,15 +472,10 @@ fn stop_control(entity: &Entity<DashboardPane>, job: &ActiveJobDto, disabled: bo
             disabled || unavailable,
             action,
         ))
-        .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
-            "{}: {}",
-            label,
-            job.progress.phase.as_str().replace('_', " ")
-        )))
 }
 
 fn force_confirmation(entity: &Entity<DashboardPane>, id: u64) -> Stateful<Div> {
-    panel()
+    card()
         .id("force-stop-confirmation")
         .role(Role::AlertDialog)
         .aria_label("Force stop this sync job?")
@@ -446,44 +502,6 @@ fn force_confirmation(entity: &Entity<DashboardPane>, id: u64) -> Stateful<Div> 
         )
 }
 
-pub(super) fn panel() -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(rgb(PANEL))
-}
-
-fn styled_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    disabled: bool,
-    primary: bool,
-    action: impl Fn(&mut App) + 'static,
-) -> Stateful<Div> {
-    let label = label.into();
-    let item = action_control(id, label.clone(), disabled, action)
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .child(label);
-    if primary && !disabled {
-        item.bg(tone(Tone::Accent))
-            .text_color(tone(Tone::OnAccent))
-            .border_1()
-            .border_color(tone(Tone::Accent))
-            .hover(|style| style.border_color(tone(Tone::OnAccent)))
-            .focus_visible(|style| style.border_color(tone(Tone::OnAccent)))
-    } else {
-        item.bg(rgb(0x0035_4257)).when(!disabled, |item| {
-            item.hover(|style| style.bg(rgb(0x0049_6085)))
-                .focus(|style| style.bg(rgb(0x0049_6085)))
-        })
-    }
-}
-
 fn chart_control(
     id: impl Into<ElementId>,
     label: &'static str,
@@ -493,35 +511,11 @@ fn chart_control(
     Button::new(id)
         .small()
         .compact()
+        .ghost()
         .selected(selected)
         .label(label)
         .debug_selector(move || format!("dashboard-chart-{label}"))
         .on_click(move |_, _, cx| action(cx))
-}
-
-fn action_control(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    disabled: bool,
-    action: impl Fn(&mut App) + 'static,
-) -> Stateful<Div> {
-    let item = div().id(id).role(Role::Button).aria_label(label);
-    if disabled {
-        item.text_color(tone(Tone::Disabled))
-    } else {
-        let action = Rc::new(action);
-        let key_action = Rc::clone(&action);
-        item.focusable()
-            .tab_index(0)
-            .cursor_pointer()
-            .on_click(move |_: &ClickEvent, _, cx| action(cx))
-            .on_key_down(move |event, _, cx| {
-                if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                    key_action(cx);
-                }
-            })
-    }
 }
 
 impl Render for DashboardPane {
@@ -529,22 +523,10 @@ impl Render for DashboardPane {
         let _palette = paint_scope(cx);
         let entity = cx.entity();
         let overview = self.overview.as_ref().map(|data| &data.summary);
-        let wide = window.viewport_size().width >= px(1160.);
-        let mut body = div().flex().flex_col().gap_4().p_5().child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(eyebrow("STUDIO OVERVIEW"))
-                .child(
-                    div()
-                        .id("dashboard-heading")
-                        .role(Role::Heading)
-                        .text_size(px(28.))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child("Dashboard"),
-                ),
-        );
+        let width = super::content_viewport(window).width;
+        let wide = width >= px(900.);
+        let is_new = self.app.as_ref().is_some_and(|app| !app.db_exists);
+        let mut body = v_flex().gap_4().px_5().pt_1().pb_5();
         if let Some(app) = &self.app {
             if let Some(error) = &app.config_error {
                 body = body.child(
@@ -552,7 +534,7 @@ impl Render for DashboardPane {
                         .title("Configuration parse warning"),
                 );
             }
-            if !app.db_exists {
+            if is_new {
                 body = body.child(library_setup(&entity));
             }
         }
@@ -582,26 +564,31 @@ impl Render for DashboardPane {
             .id("dashboard-scroll")
             .size_full()
             .child(
-                body.child(summary_cards(overview, self.app.as_ref(), &entity))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_4()
-                            .when(!wide, Styled::flex_col)
-                            .child(self.chart(&entity).flex_1().min_w_0())
-                            .child(
-                                photo_status(overview, &entity)
-                                    .when(wide, |status| status.w(px(318.)).flex_none()),
-                            ),
-                    )
-                    .children(self.app.as_ref().map(render_activity)),
+                body.when(!is_new, |body| {
+                    body.child(summary_cards(overview, self.app.as_ref(), &entity))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_4()
+                                .when(!wide, Styled::flex_col)
+                                .child(self.chart(&entity).flex_1().min_w_0())
+                                .child(photo_status(overview, &entity).when(wide, |status| {
+                                    status.w(gpui::relative(0.34)).min_w(px(300.)).flex_none()
+                                })),
+                        )
+                })
+                .children(
+                    self.app
+                        .as_ref()
+                        .map(|app| render_activity(app, width >= px(1200.))),
+                ),
             )
             .overflow_y_scrollbar()
     }
 }
 
 impl DashboardPane {
-    fn chart(&self, entity: &Entity<Self>) -> GroupBox {
+    fn chart(&self, entity: &Entity<Self>) -> Div {
         let ranges = RANGES.into_iter().enumerate().map(|(ix, range)| {
             let entity = entity.clone();
             chart_control(
@@ -640,6 +627,7 @@ impl DashboardPane {
                 });
             })
             .toggled(visible)
+            .when(visible, Button::outline)
             .when(visible, |item| {
                 item.child(div().w(px(7.)).h(px(7.)).rounded_md().bg(tone(if uploaded {
                     Tone::Success
@@ -648,9 +636,7 @@ impl DashboardPane {
                 })))
             })
         });
-        let mut plot = GroupBox::new()
-            .outline()
-            .id("dashboard-upload-activity")
+        let mut plot = card()
             .child(
                 div()
                     .flex()
@@ -659,14 +645,50 @@ impl DashboardPane {
                     .justify_between()
                     .gap_2()
                     .child(section_title("Upload activity"))
-                    .child(div().flex().flex_wrap().gap_1().children(ranges)),
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_0p5()
+                            .p_1()
+                            .rounded_md()
+                            .bg(tone(Tone::Inset))
+                            .children(ranges),
+                    ),
             )
-            .child(div().flex().flex_wrap().gap_2().children(series));
-        if self.overview_task.is_some() {
+            .child(h_flex().flex_wrap().gap_2().children(series).when_some(
+                self.overview.as_ref(),
+                |row, data| {
+                    let (stored, screened) = data.series.uploads_per_day.iter().fold(
+                        (0_i64, 0_i64),
+                        |(kept, total), b| {
+                            (
+                                kept.saturating_add(b.count),
+                                total.saturating_add(b.processed),
+                            )
+                        },
+                    );
+                    row.when(screened > 0, |row| {
+                        row.child(
+                            div()
+                                .ml_auto()
+                                .text_sm()
+                                .text_color(tone(Tone::Muted))
+                                .child(format!(
+                                    "{} uploaded of {} screened",
+                                    number(stored),
+                                    number(screened)
+                                )),
+                        )
+                    })
+                },
+            ));
+        if self.overview_task.is_some() && self.overview.is_none() {
             plot = plot.child(
                 div()
                     .id("chart-loading")
                     .role(Role::Status)
+                    .text_sm()
+                    .text_color(tone(Tone::Muted))
                     .child("Loading activity…"),
             );
         }
@@ -681,25 +703,23 @@ impl DashboardPane {
     }
 }
 
-fn library_setup(entity: &Entity<DashboardPane>) -> GroupBox {
+fn library_setup(entity: &Entity<DashboardPane>) -> Stateful<Div> {
     let entity = entity.clone();
-    GroupBox::new()
-        .outline()
+    card()
         .id("dashboard-library-setup")
-        .child(
-            Empty::new().header(
-                EmptyHeader::new()
-                    .title(EmptyTitle::new().child("Set up your library"))
-                    .description(EmptyDescription::new().child(concat!(
-                        "Save a local album profile first. Before uploading, use the CLI to ",
-                        "bind its Google Photos destination and preview one album.",
-                    ))),
+        .child(empty_state(
+            IconName::FolderOpen,
+            "Set up your library",
+            concat!(
+                "Save a local album profile first. Before uploading, use the CLI to ",
+                "bind its Google Photos destination and preview one album.",
             ),
-        )
+        ))
         .child(
             div().flex().justify_center().child(
                 Button::new("dashboard-open-album-library")
-                    .outline()
+                    .secondary()
+                    .icon(IconName::FolderOpen)
                     .label("Open album library")
                     .debug_selector(|| "dashboard-open-album-library".to_owned())
                     .on_click(move |_, _, cx| {
@@ -711,12 +731,21 @@ fn library_setup(entity: &Entity<DashboardPane>) -> GroupBox {
         )
 }
 
-fn render_activity(app: &AppStateDto) -> GroupBox {
+fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
     let (sync, maintenance) = active_jobs(app);
-    let mut output = GroupBox::new()
-        .outline()
+    let mut output = card()
+        .gap_2()
         .id("dashboard-studio-activity")
-        .child(section_title("Studio activity"))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    Icon::new(IconName::Calendar)
+                        .size_4()
+                        .text_color(tone(Tone::Accent)),
+                )
+                .child(section_title("Studio activity")),
+        )
         .text_sm();
     for job in [sync, maintenance].into_iter().flatten() {
         output = output.child(
@@ -746,10 +775,10 @@ fn render_activity(app: &AppStateDto) -> GroupBox {
                 .children(outcome.error.clone()),
         );
     }
-    output.child(render_schedules(app))
+    output.child(render_schedules(app, wide))
 }
 
-fn render_schedules(app: &AppStateDto) -> Stateful<Div> {
+fn render_schedules(app: &AppStateDto, wide: bool) -> Stateful<Div> {
     let watch = &app.live_watch;
     let schedule = &app.schedule;
     let config_valid = app.config_error.is_none();
@@ -794,27 +823,41 @@ fn render_schedules(app: &AppStateDto) -> Stateful<Div> {
         .debug_selector(|| "dashboard-schedules".to_owned())
         .role(Role::Group)
         .aria_label("Studio schedules")
+        .text_color(tone(Tone::Muted))
         .flex()
-        .flex_col()
-        .gap_1()
+        .when_else(wide, gpui::Styled::gap_4, |row| row.flex_col().gap_1())
         .min_w_0()
-        .child(schedule_line("dashboard-watch-status", watch_status))
-        .when(config_valid && watch.enabled, |rows| {
-            rows.children(
-                watch
-                    .next_check_at
-                    .as_ref()
-                    .map(|due| schedule_line("dashboard-watch-next", format!("Next check: {due}"))),
-            )
-            .children(
-                watch
-                    .last_error
-                    .as_ref()
-                    .map(|error| schedule_line("dashboard-watch-error", error.clone())),
-            )
-        })
-        .child(schedule_line("dashboard-sync-status", sync_status))
-        .child(schedule_line("dashboard-cleanup-status", cleanup_status))
+        .child(
+            v_flex()
+                .min_w_0()
+                .when(wide, Styled::flex_1)
+                .child(schedule_line("dashboard-watch-status", watch_status))
+                .when(config_valid && watch.enabled, |rows| {
+                    rows.children(watch.next_check_at.as_ref().map(|due| {
+                        schedule_line("dashboard-watch-next", format!("Next check: {due}"))
+                    }))
+                    .children(
+                        watch
+                            .last_error
+                            .as_ref()
+                            .map(|error| schedule_line("dashboard-watch-error", error.clone())),
+                    )
+                }),
+        )
+        .children(
+            [
+                schedule_line("dashboard-sync-status", sync_status),
+                schedule_line("dashboard-cleanup-status", cleanup_status),
+            ]
+            .map(|line| {
+                line.when(wide, |line| {
+                    line.flex_1()
+                        .pl_4()
+                        .border_l_1()
+                        .border_color(tone(Tone::Border))
+                })
+            }),
+        )
 }
 
 fn schedule_line(id: &'static str, text: String) -> Stateful<Div> {
@@ -824,82 +867,107 @@ fn schedule_line(id: &'static str, text: String) -> Stateful<Div> {
         .child(gpui::Text::new("label".into(), text.into()))
 }
 
+fn storage_size(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.;
+    if mb >= 1_000_000. {
+        format!("{:.2} TB", mb / 1_000_000.)
+    } else if mb >= 1_000. {
+        format!("{:.2} GB", mb / 1_000.)
+    } else {
+        format!("{mb:.1} MB")
+    }
+}
+
+fn backlog_eta(days: f64) -> String {
+    if days < 1. / 24. {
+        format!("ETA {:.0} min", (days * 1440.).ceil().max(1.))
+    } else if days < 1. {
+        format!("ETA {:.1} h", days * 24.)
+    } else {
+        format!("ETA {days:.1} d")
+    }
+}
+
 fn summary_cards(
     summary: Option<&OverviewSummary>,
     app: Option<&AppStateDto>,
     entity: &Entity<DashboardPane>,
 ) -> Div {
-    let blank = || "—".to_owned();
-    let upload = summary.map_or_else(blank, |s| count(s, "uploaded").to_string());
-    let upload_detail = summary.map_or_else(blank, |s| {
-        format!(
-            "{:.1} MiB · {} favorites · {}/{} live",
-            s.uploaded_bytes.max(0) as f64 / 1_048_576.0,
-            s.favorites,
-            s.live.embedded,
-            s.live.clips
-        )
-    });
-    let pending = summary.map_or_else(blank, |s| count(s, "pending").to_string());
-    let pending_detail = summary.map_or_else(blank, |s| {
-        let eta = s
-            .backlog
-            .eta_days
-            .map_or_else(blank, |days| format!("{days:.1}d"));
-        format!(
-            "{} retrying · {:.1}/day · ETA {eta}",
-            s.pending.stuck, s.backlog.rate_per_day
-        )
-    });
-    let filtered = summary.map_or_else(blank, |s| {
+    let uploaded = summary.map(|s| count(s, "uploaded"));
+    let pending = summary.map(|s| count(s, "pending"));
+    let failed = summary.map(|s| count(s, "failed"));
+    let filtered = summary.map(|s| {
         s.photos_by_status
             .iter()
             .filter(|(key, _)| !matches!(key.as_str(), "uploaded" | "pending" | "trashed"))
             .map(|(_, value)| *value)
             .sum::<i64>()
-            .to_string()
     });
-    let failure_detail = summary.map_or_else(blank, |s| {
-        format!(
-            "{} failed photos · captions: {} applied, {} missing, {} errors",
-            count(s, "failed"),
-            s.captions.applied,
-            s.captions.missing,
-            s.captions.failed
-        )
-    });
-    let albums = summary.map_or_else(
-        || app.map_or_else(blank, |s| s.album_count.to_string()),
-        |s| s.albums_total.to_string(),
-    );
-    let sources = summary.map_or_else(blank, |s| format!("{} source accounts", s.users_total));
+    let albums = summary
+        .map(|s| number(s.albums_total))
+        .or_else(|| app.map(|s| number(i64::try_from(s.album_count).unwrap_or_default())));
     let metrics = [
         (
             "Uploaded",
-            upload,
-            upload_detail,
+            IconName::CircleCheck,
             Tone::Success,
+            uploaded.map(number),
+            summary.map(|s| storage_size(u64::try_from(s.uploaded_bytes).unwrap_or_default())),
+            summary.map(|s| {
+                format!(
+                    "{} favorites · {}/{} live",
+                    number(s.favorites),
+                    number(s.live.embedded),
+                    number(s.live.clips)
+                )
+            }),
             StudioRoute::PhotosStatus("uploaded".into()),
         ),
         (
             "Pending",
-            pending,
-            pending_detail,
-            Tone::Accent,
+            IconName::Inbox,
+            Tone::Warning,
+            pending.map(number),
+            summary
+                .filter(|s| count(s, "pending") > 0)
+                .and_then(|s| s.backlog.eta_days)
+                .map(backlog_eta),
+            summary.map(|s| {
+                format!(
+                    "{:.1}/day · {} retrying",
+                    s.backlog.rate_per_day,
+                    number(s.pending.stuck)
+                )
+            }),
             StudioRoute::PhotosStatus("pending".into()),
         ),
         (
             "Filtered & errors",
-            filtered,
-            failure_detail,
-            Tone::Warning,
+            IconName::TriangleAlert,
+            if failed.is_some_and(|n| n > 0) {
+                Tone::Danger
+            } else {
+                Tone::Accent
+            },
+            filtered.map(number),
+            failed.map(|n| format!("{} failed", number(n))),
+            summary.map(|s| {
+                format!(
+                    "{} captioned · {} missing · {} errors",
+                    number(s.captions.applied),
+                    number(s.captions.missing),
+                    number(s.captions.failed)
+                )
+            }),
             StudioRoute::Workspace(Workspace::Issues),
         ),
         (
             "Albums",
+            IconName::FolderOpen,
+            Tone::Accent,
             albums,
-            sources,
-            Tone::Text,
+            None,
+            summary.map(|s| format!("{} source accounts", number(s.users_total))),
             StudioRoute::Workspace(Workspace::Albums),
         ),
     ];
@@ -910,39 +978,77 @@ fn summary_cards(
         .children(
             metrics
                 .into_iter()
-                .map(|(label, value, detail, color, route)| {
-                    route_control(
-                        entity,
-                        format!("metric-{label}"),
-                        format!("{label}: {value}. {detail}"),
-                        route,
-                    )
-                    .flex_1()
-                    .min_w(px(168.))
-                    .min_h(px(112.))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_3()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(tone(Tone::Border))
-                    .bg(tone(Tone::Surface))
-                    .child(eyebrow(label))
-                    .child(
-                        div()
-                            .text_size(px(25.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(tone(color))
-                            .child(value),
-                    )
-                    .child(div().text_sm().text_color(tone(Tone::Muted)).child(detail))
+                .map(|(label, icon, color, value, badge, detail, route)| {
+                    let value = value.unwrap_or_else(|| "—".into());
+                    let detail = detail.unwrap_or_default();
+                    let title = format!(
+                        "{label}: {value}. {} {detail}",
+                        badge.as_deref().unwrap_or_default()
+                    );
+                    route_control(entity, format!("metric-{label}"), title, route)
+                        .flex_1()
+                        .min_w(px(175.))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(tone(Tone::Border))
+                        .bg(tone(Tone::Surface))
+                        .child(metric_heading(label, icon, color))
+                        .child(metric_value(value, badge, color))
+                        .child(div().text_xs().text_color(tone(Tone::Muted)).child(detail))
                 }),
         )
 }
 
-fn section_title(label: &'static str) -> Div {
-    div().font_weight(gpui::FontWeight::SEMIBOLD).child(label)
+fn metric_heading(label: &'static str, icon: IconName, color: Tone) -> Div {
+    h_flex()
+        .gap_2()
+        .text_sm()
+        .child(
+            h_flex()
+                .size_7()
+                .justify_center()
+                .rounded_md()
+                .bg(gpui::Hsla::from(tone(color)).opacity(0.12))
+                .text_color(tone(color))
+                .child(Icon::new(icon).size_4()),
+        )
+        .child(div().flex_1().child(label))
+        .child(
+            Icon::new(IconName::ChevronRight)
+                .size_4()
+                .text_color(tone(Tone::Muted)),
+        )
+}
+
+fn metric_value(value: String, badge: Option<String>, color: Tone) -> Div {
+    h_flex()
+        .flex_wrap()
+        .justify_between()
+        .gap_1()
+        .child(display_number(value))
+        .when_some(badge, |row, text| {
+            row.child(
+                div()
+                    .rounded_md()
+                    .px_1p5()
+                    .py_0p5()
+                    .bg(gpui::Hsla::from(tone(color)).opacity(0.10))
+                    .text_xs()
+                    .text_color(tone(color))
+                    .child(text),
+            )
+        })
+}
+
+fn display_number(value: String) -> Div {
+    div()
+        .text_2xl()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(value)
 }
 
 fn route_control(
@@ -952,20 +1058,49 @@ fn route_control(
     route: StudioRoute,
 ) -> Stateful<Div> {
     let entity = entity.clone();
-    action_control(id, label, false, move |cx| {
+    let navigate = Rc::new(move |cx: &mut App| {
         entity.update(cx, |_, cx| cx.emit(route.clone()));
-    })
-    .hover(|style| style.bg(tone(Tone::Hover)))
-    .focus(|style| style.bg(tone(Tone::Selected)))
-    .focus_visible(|style| style.border_color(tone(Tone::Accent)))
+    });
+    let key_action = Rc::clone(&navigate);
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .focusable()
+        .tab_index(0)
+        .cursor_pointer()
+        .on_click(move |_: &ClickEvent, _, cx| navigate(cx))
+        .on_key_down(move |event, _, cx| {
+            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                key_action(cx);
+            }
+        })
+        .hover(|style| style.bg(tone(Tone::Hover)))
+        .focus(|style| style.bg(tone(Tone::Selected)))
+        .focus_visible(|style| style.border_color(tone(Tone::Accent)))
 }
 
 fn count(summary: &OverviewSummary, key: &str) -> i64 {
     summary.photos_by_status.get(key).copied().unwrap_or(0)
 }
 
+fn status_tone(key: &str) -> Tone {
+    match key {
+        "uploaded" => Tone::Success,
+        "pending" => Tone::Warning,
+        "failed" => Tone::Danger,
+        "no_face" => Tone::ChartFiltered,
+        "multi_face" => Tone::Blue,
+        "invalid_ratio" => Tone::Orange,
+        "duplicate" => Tone::Pink,
+        "trashed" => Tone::Disabled,
+        _ => Tone::Muted,
+    }
+}
+
 fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane>) -> Div {
-    let mut widget = card().child(section_title("Photo status"));
+    let widget = card().gap_2().child(section_title("Photo status"));
     let Some(summary) = summary else {
         return widget.child(
             div()
@@ -986,52 +1121,83 @@ fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane
         }
     }
     rows.sort_by_key(|(_, total)| Reverse(*total));
-    widget = widget
+    let total = summary.photos_total;
+    let slices = rows
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(key, n)| (*n as f32, tone(status_tone(key))));
+    widget
         .child(
-            div()
-                .text_sm()
-                .text_color(tone(Tone::Muted))
-                .child(format!("{} total photos", summary.photos_total)),
+            v_flex()
+                .relative()
+                .h(px(186.))
+                .items_center()
+                .justify_center()
+                .when(total > 0, |ring| {
+                    ring.child(
+                        div().absolute().inset_0().child(
+                            PieChart::new(slices)
+                                .value(|(n, _)| *n)
+                                .color(|(_, color)| *color)
+                                .appear(false)
+                                .interactive(false)
+                                .inner_radius_ratio(0.84)
+                                .outer_radius(90.),
+                        ),
+                    )
+                })
+                .child(display_number(number(total)).when(total >= 10_000_000, Styled::text_lg))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(tone(Tone::Muted))
+                        .child("Total photos"),
+                ),
         )
-        .children(rows.into_iter().map(|(key, total)| {
-            let percent = 100.0 * total as f64 / summary.photos_total.max(1) as f64;
-            let share = if total > 0 && percent < 0.1 {
+        .child(v_flex().children(rows.into_iter().map(|(key, count)| {
+            let percent = 100.0 * count as f64 / total.max(1) as f64;
+            let share = if count > 0 && percent < 0.1 {
                 "<0.1%".to_owned()
             } else {
                 format!("{percent:.1}%")
             };
-            let status = key.replace('_', " ");
-            let state_tone = match key {
-                "uploaded" => Tone::Success,
-                "pending" => Tone::Accent,
-                "failed" => Tone::Danger,
-                _ => Tone::Muted,
-            };
+            let status = super::photos::STATUSES
+                .iter()
+                .find(|(id, _)| *id == key)
+                .map_or(key, |(_, label)| label);
+            let count = number(count);
             route_control(
                 entity,
                 format!("photo-status-{key}"),
-                format!("{status}: {total} ({share})"),
+                format!("{status}: {count} ({share})"),
                 StudioRoute::PhotosStatus(key.into()),
             )
             .flex()
             .items_center()
-            .justify_between()
             .gap_2()
-            .px_2()
-            .py_1()
+            .px_1()
+            .min_h(px(31.))
             .rounded_md()
             .border_1()
             .border_color(tone(Tone::Surface))
             .text_sm()
-            .child(div().text_color(tone(state_tone)).child(status))
+            .child(div().size_2().rounded_full().bg(tone(status_tone(key))))
+            .child(div().flex_1().child(status.to_owned()))
+            .child(div().text_xs().child(count))
             .child(
                 div()
-                    .flex_none()
+                    .text_right()
+                    .w(px(54.))
+                    .text_xs()
                     .text_color(tone(Tone::Muted))
-                    .child(format!("{total} · {share}")),
+                    .child(share),
             )
-        }));
-    widget
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .size_3()
+                    .text_color(tone(Tone::Muted)),
+            )
+        })))
 }
 
 fn visible_counts(bucket: &UploadBucket, uploaded: bool, filtered: bool) -> (i64, i64) {
@@ -1068,14 +1234,15 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
                 "Select Uploaded or Filtered to show activity."
             });
     }
-    let scale = |n: i64| px(148.0 * n as f32 / peak as f32);
+    let step = (peak - 1) / 4 + 1;
+    let scale = |n: i64| gpui::relative(n as f32 / step as f32 / 4.);
     let bars = buckets.iter().enumerate().map(|(ix, bucket)| {
         let (stored, removed) = visible_counts(bucket, uploaded, filtered);
         let label = format!(
             "{} · {} uploaded · {} filtered",
             bucket.day,
-            bucket.count,
-            bucket.processed.saturating_sub(bucket.count).max(0)
+            number(bucket.count),
+            number(bucket.processed.saturating_sub(bucket.count).max(0)),
         );
         div()
             .id(("upload-bucket", ix))
@@ -1086,36 +1253,119 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
             .flex()
             .flex_col()
             .justify_end()
-            .h(px(148.0))
-            .child(div().h(scale(removed)).bg(tone(Tone::ChartFiltered)))
-            .child(div().h(scale(stored)).bg(tone(Tone::Success)))
+            .h_full()
+            .hover(|bar| bar.bg(tone(Tone::Hover)))
+            .child(
+                div()
+                    .h(scale(removed))
+                    .bg(tone(Tone::ChartFiltered))
+                    .rounded_t_sm(),
+            )
+            .child(
+                div()
+                    .h(scale(stored))
+                    .bg(tone(Tone::Success))
+                    .when(removed == 0, Styled::rounded_t_sm),
+            )
     });
-    let span = buckets
-        .first()
-        .zip(buckets.last())
-        .map(|(first, last)| format!("{} to {}", first.day, last.day));
-    div()
-        .flex()
-        .flex_col()
+    let ticks = (0..=4).rev().map(|ix| {
+        h_flex()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(56.))
+                    .text_right()
+                    .child(number(step.saturating_mul(ix))),
+            )
+            .child(div().flex_1().h_px().bg(tone(Tone::Border)))
+    });
+    let dates = [0, buckets.len() / 2, buckets.len() - 1]
+        .into_iter()
+        .filter_map(|ix| {
+            buckets
+                .get(ix)
+                .map(|bucket| div().child(bucket.day.get(5..).unwrap_or(&bucket.day).to_owned()))
+        });
+    v_flex()
+        .flex_1()
         .gap_2()
         .child(
-            div()
-                .flex()
-                .gap_1()
-                .p_2()
-                .rounded_md()
-                .bg(tone(Tone::Inset))
-                .border_1()
-                .border_color(tone(Tone::Border))
-                .children(bars),
+            v_flex()
+                .flex_1()
+                .min_h(px(196.))
+                .relative()
+                .justify_between()
+                .text_xs()
+                .text_color(tone(Tone::Muted))
+                .children(ticks)
+                .child(
+                    div()
+                        .absolute()
+                        .top_2()
+                        .bottom_2()
+                        .left_16()
+                        .right_0()
+                        .flex()
+                        .gap_2()
+                        .children(bars),
+                ),
         )
-        .children(span.map(|label| div().text_xs().text_color(tone(Tone::Muted)).child(label)))
+        .child(
+            h_flex()
+                .ml_16()
+                .justify_between()
+                .text_xs()
+                .text_color(tone(Tone::Muted))
+                .children(dates),
+        )
+        .child(upload_stats(buckets, uploaded, filtered, peak))
+}
+
+fn upload_stats(buckets: &[UploadBucket], uploaded: bool, filtered: bool, peak: i64) -> Div {
+    let mut active = 0;
+    let mut total = 0_i64;
+    for bucket in buckets {
+        let (kept, skipped) = visible_counts(bucket, uploaded, filtered);
+        total = total.saturating_add(kept).saturating_add(skipped);
+        active += i64::from(kept > 0 || skipped > 0);
+    }
+    let stats = [
+        (
+            "Average",
+            format!("{:.1}", total as f64 / buckets.len() as f64),
+        ),
+        ("Peak", number(peak)),
+        ("Active slots", format!("{active} / {}", buckets.len())),
+    ];
+    h_flex()
+        .border_t_1()
+        .border_color(tone(Tone::Border))
+        .pt_3()
+        .mt_2()
+        .children(stats.into_iter().map(|(label, value)| {
+            v_flex()
+                .flex_1()
+                .items_center()
+                .child(div().text_xs().text_color(tone(Tone::Muted)).child(label))
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(value))
+        }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::desktop::types::{AuthStatusDto, JobProgressDto, LiveWatchStatusDto, ScheduleDto};
+
+    #[test]
+    fn library_figures_keep_grouping_and_scale_to_terabytes() {
+        assert_eq!(backlog_eta(0.0001), "ETA 1 min");
+        assert_eq!(backlog_eta(0.5), "ETA 12.0 h");
+        assert_eq!(backlog_eta(1.5), "ETA 1.5 d");
+        assert_eq!(number(2_734_501), "2,734,501");
+        assert_eq!(storage_size(17_900_000), "17.9 MB");
+        assert_eq!(storage_size(4_530_000_000), "4.53 GB");
+        assert_eq!(storage_size(6_120_000_000_000), "6.12 TB");
+    }
 
     #[test]
     fn stop_keeps_job_identity_and_is_graceful_by_default() {
@@ -1172,8 +1422,7 @@ mod tests {
         assert!(!can_start(&app));
     }
 
-    // The 960 px Studio loses 172 px to its rail and 40 px to Dashboard
-    // insets. Reserve another 18 px for the scrollbar.
+    // A conservative width for long schedules, including scrollbar and frame insets.
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
     const COMPACT_ACTIVITY_WIDTH: f32 = 730.;
 
@@ -1188,7 +1437,7 @@ mod tests {
                 div()
                     .debug_selector(|| "dashboard-activity-fixture".to_owned())
                     .w(px(COMPACT_ACTIVITY_WIDTH))
-                    .child(render_activity(&self.0)),
+                    .child(render_activity(&self.0, false)),
             )
         }
     }
@@ -1425,6 +1674,84 @@ mod tests {
             (("6D", 6, None), false, false),
         );
         assert!(!home.path().join("config.toml").exists());
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn wide_dashboard_keeps_schedules_visible_with_large_counts(cx: &mut gpui::TestAppContext) {
+        use super::super::StudioRoot;
+        use crate::desktop::types::{LastJobOutcomeDto, LiveWatchState};
+
+        let home = tempfile::tempdir().expect("isolated Studio");
+        let runtime = DesktopRuntime::with_credential_store(
+            home.path().to_path_buf(),
+            home.path().join("config.toml"),
+            home.path().join("state.sqlite3"),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let mut data = DashboardState::new(
+            runtime.db_path().to_path_buf(),
+            Arc::new(CdnClient::try_new().expect("construct offline client")),
+        )
+        .overview_blocking(3, None, false)
+        .expect("empty library");
+        let summary = &mut Arc::make_mut(&mut data).summary;
+        summary.uploaded_bytes = 6_120_000_000_000;
+        summary.photos_by_status = [
+            ("uploaded", 1_624_105),
+            ("no_face", 410_028),
+            ("trashed", 344_204),
+            ("duplicate", 201_154),
+            ("gif", 104_003),
+        ]
+        .into_iter()
+        .map(|(key, n)| (key.to_owned(), n))
+        .collect();
+        summary.photos_total = summary.photos_by_status.values().sum();
+        let mut app = fixture_app();
+        app.db_exists = true;
+        app.live_watch.enabled = true;
+        app.live_watch.state = LiveWatchState::Watching;
+        app.live_watch.next_check_at = Some("2026-01-01 12:30:00".into());
+        app.last_outcome = Some(LastJobOutcomeDto {
+            id: 1,
+            kind: JobKind::Sync,
+            ok: true,
+            started_at: String::new(),
+            finished_at: String::new(),
+            summary: "12 uploaded, 0 failed".into(),
+            error: None,
+        });
+
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, false, window, cx));
+        cx.simulate_resize(gpui::size(px(1600.), px(900.)));
+        cx.simulate_accessibility_activation();
+        let dashboard = root.read_with(cx, |root, cx| {
+            StudioRoot::entity(root)
+                .expect("mounted Studio")
+                .read(cx)
+                .dashboard
+                .clone()
+        });
+        dashboard.update(cx, |pane, cx| {
+            pane.overview = Some(data);
+            pane.app = Some(app);
+            cx.notify();
+        });
+        let tree = activity_tree(cx).expect("dashboard tree");
+        assert!(tree.contains("1,624,105") && tree.contains("6.12 TB"));
+        let watch = cx.debug_bounds("dashboard-watch-next").expect("next watch");
+        let sync = cx
+            .debug_bounds("dashboard-sync-status")
+            .expect("sync schedule");
+        let cleanup = cx
+            .debug_bounds("dashboard-cleanup-status")
+            .expect("cleanup schedule");
+        assert!(watch.right() <= sync.left() && sync.right() <= cleanup.left());
+        assert!(watch.bottom() <= px(900.) && cleanup.right() <= px(1600.));
     }
 
     #[test]

@@ -29,7 +29,7 @@
   <img src="docs/assets/studio-light.png" width="100%" alt="Desktop Studio dashboard showing upload activity, pending photos, and a breakdown of photos by status">
 </picture>
 <p align="center">
-  <sub>Earlier Windows Studio interface with sample data · <a href="docs/assets/studio-light.png">Light</a> / <a href="docs/assets/studio-dark.png">Dark</a></sub>
+  <sub>GPUI Studio on Windows with sample data · <a href="docs/assets/studio-light.png">Light</a> / <a href="docs/assets/studio-dark.png">Dark</a></sub>
 </p>
 
 > [!IMPORTANT]
@@ -237,7 +237,7 @@ summary, `uploaded` counts photos that would be uploaded.
 2. Use the [CLI preview](#preview-one-album) before your first upload. Select **Sync all albums** in the Studio toolbar (**Sync Now** in legacy Studio), or **Sync Album** in **Albums** to sync only the selected saved album.
 3. Follow progress in **Dashboard**, inspect photos in **Photos** and review retries in **Issues**.
 
-In **Settings**, open **Schedule & startup** on Windows or **Schedule** on Linux. Enable [Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
+In **Settings** → **Schedule**, enable [Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
 choose a time or interval and select **Save Schedule**. Keep Studio running
 for its schedules and Watch. On Windows, it can stay in the system tray; on
 Linux, closing its window exits Studio.

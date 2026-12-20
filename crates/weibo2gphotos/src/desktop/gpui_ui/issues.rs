@@ -21,7 +21,10 @@ use w2g_core::{datetime::parse_stored_datetime, models::RunStatus};
 use w2g_db::queries::overview::RECENT_RUNS_LIMIT;
 use w2g_db::{DbError, FailureClass, FailuresPayload, ReadOnlyDb, SyncRunRecord};
 
-use super::StudioRoute;
+use super::{
+    StudioRoute,
+    theme::{Tone, paint_scope, tone},
+};
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 
@@ -58,6 +61,8 @@ pub(super) struct IssuesPane {
     pending: bool,
     expanded_groups: HashSet<String>,
     expanded_errors: HashSet<i64>,
+    triage_scroll: gpui::ScrollHandle,
+    history_scroll: gpui::ScrollHandle,
 }
 
 impl gpui::EventEmitter<StudioRoute> for IssuesPane {}
@@ -75,6 +80,8 @@ impl IssuesPane {
             pending: false,
             expanded_groups: HashSet::new(),
             expanded_errors: HashSet::new(),
+            triage_scroll: gpui::ScrollHandle::new(),
+            history_scroll: gpui::ScrollHandle::new(),
         };
         pane.refresh(cx);
         pane
@@ -142,12 +149,11 @@ impl IssuesPane {
 
     fn failure_groups(&self, entity: &Entity<Self>, cx: &App) -> GroupBox {
         let mut column = GroupBox::new()
-            .outline()
+            .fill()
             .id("issues-failure-groups")
-            .min_w(px(305.))
-            .flex_1()
-            .title(section_heading("Photos needing attention"))
-            .child(note("Open a group for source errors and photo examples."));
+            .min_w_0()
+            .w_full()
+            .title(section_heading("Photos needing attention"));
         let Some(failures) = self
             .report
             .as_ref()
@@ -173,8 +179,10 @@ impl IssuesPane {
                 "Any problems found during sync will show here.",
             ));
         }
-        column = column.child(
-            div()
+        column = column
+            .child(note("Open a group for source errors and photo examples."))
+            .child(
+                div()
                 .flex()
                 .flex_wrap()
                 .gap_2()
@@ -184,7 +192,7 @@ impl IssuesPane {
                 .when(failures.truncated, |row| {
                     row.child(note("Showing a sample"))
                 }),
-        );
+            );
         column.children(
             failures
                 .classes
@@ -308,68 +316,188 @@ impl IssuesPane {
             )
     }
 
-    fn sync_history(&self, entity: &Entity<Self>, cx: &App) -> GroupBox {
-        let mut column = GroupBox::new()
-            .outline()
-            .id("issues-sync-history")
-            .min_w(px(305.))
-            .flex_1()
-            .title(section_heading("Sync history"));
-        let Some(report) = &self.report else {
-            return column.child(if self.error.is_some() {
+    fn sync_history(&self, wide: bool, entity: &Entity<Self>, cx: &App) -> gpui::Stateful<Div> {
+        let title = div()
+            .text_color(cx.theme().muted_foreground)
+            .line_height(gpui::relative(1.25))
+            .child(section_heading("Sync history"));
+        let mut surface = v_flex()
+            .w_full()
+            .bg(cx.theme().group_box)
+            .text_color(cx.theme().group_box_foreground)
+            .p_4()
+            .gap_3()
+            .rounded(cx.theme().radius)
+            .when(wide, |box_| box_.flex_1().min_h_0());
+        surface = match &self.report {
+            None => surface.child(if self.error.is_some() {
                 empty_state(
                     "Sync history is unavailable",
                     "Use Retry to read the library again.",
                 )
             } else {
                 empty_state("Loading sync history…", "Reading recent runs.")
-            });
-        };
-        if report.runs.is_empty() {
-            return column.child(empty_state(
+            }),
+            Some(report) if report.runs.is_empty() => surface.child(empty_state(
                 "No sync history yet",
                 "Completed and interrupted runs will appear here.",
-            ));
-        }
-        column = column.child(note(format!("Last {} runs", report.runs.len())));
-        column.children(report.runs.iter().map(|run| self.run_row(run, entity, cx)))
+            )),
+            Some(report) => {
+                let rows = v_flex()
+                    .w_full()
+                    .gap_3()
+                    .when(wide, Styled::pr_3)
+                    .children(report.runs.iter().map(|run| self.run_row(run, entity, cx)));
+                let list = if wide {
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            div()
+                                .id("issues-sync-history-scroll")
+                                .debug_selector(|| "issues-sync-history-scroll".to_owned())
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.history_scroll)
+                                .child(rows),
+                        )
+                        .vertical_scrollbar(&self.history_scroll)
+                } else {
+                    rows
+                };
+                surface
+                    .child(note(format!("Last {} runs", report.runs.len())).flex_none())
+                    .child(list)
+            }
+        };
+        v_flex()
+            .id("issues-sync-history")
+            .debug_selector(|| "issues-sync-history".to_owned())
+            .gap_3()
+            .min_w_0()
+            .when_else(
+                wide,
+                |col| col.flex_1().min_w(px(305.)).h_full().min_h_0(),
+                Styled::w_full,
+            )
+            .child(title)
+            .child(surface)
     }
 
-    fn run_row(&self, run: &SyncRunRecord, entity: &Entity<Self>, cx: &App) -> GroupBox {
+    fn status_banners(&self, entity: &Entity<Self>) -> Vec<gpui::AnyElement> {
+        let mut banners = Vec::new();
+        if let Some(app) = &self.app {
+            if let Some(job) = app
+                .active_job
+                .as_ref()
+                .filter(|job| job.kind == JobKind::Sync)
+            {
+                banners.push(live_sync(job).into_any_element());
+            }
+            if let Some(config_error) = &app.config_error {
+                banners.push(
+                    Alert::warning("issues-config-warning", config_error.clone())
+                        .title("Configuration parse warning")
+                        .into_any_element(),
+                );
+            }
+            if !app.db_exists {
+                banners.push(
+                    Alert::info(
+                        "issues-new-library",
+                        "Add an album and run a sync to start tracking issues.",
+                    )
+                    .title("New workspace")
+                    .into_any_element(),
+                );
+            }
+        }
+        if let Some(error) = &self.error {
+            let retry = entity.clone();
+            banners.push(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        Alert::error("issues-read-error", error.clone())
+                            .title("Could not load issues"),
+                    )
+                    .when(self.report.is_some(), |layout| {
+                        layout.child(note("Showing the last available results."))
+                    })
+                    .child(
+                        h_flex().child(
+                            Button::new("issue-retry-read")
+                                .secondary()
+                                .label("Retry")
+                                .on_click(move |_, _, cx| {
+                                    retry.update(cx, |pane, cx| {
+                                        pane.loaded_version = None;
+                                        pane.last_read = None;
+                                        pane.refresh(cx);
+                                    });
+                                }),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        banners
+    }
+
+    fn run_row(&self, run: &SyncRunRecord, entity: &Entity<Self>, cx: &App) -> gpui::Stateful<Div> {
+        let id = run.run_id;
         let status = run
             .status
             .map_or("No completion recorded", RunStatus::as_str);
-        let duration = run
-            .duration_sec
-            .map_or_else(|| "—".into(), |seconds| format!("{seconds:.1}s"));
-        let mut row = GroupBox::new()
-            .fill()
-            .id(format!("issues-run-{}", run.run_id))
+        let started = local_db_stamp(&run.started_at);
+        let time = match run.duration_sec {
+            Some(seconds) => format!("{started} · {seconds:.1}s"),
+            None => started,
+        };
+        let color = match run.status {
+            Some(RunStatus::Completed) => tone(Tone::Success),
+            Some(RunStatus::Failed) => tone(Tone::Danger),
+            _ => tone(Tone::Warning),
+        };
+        let mut row = v_flex()
+            .id(format!("issues-run-{id}"))
+            .gap_1()
+            .pt_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                h_flex()
                     .flex_wrap()
                     .gap_2()
                     .child(
                         div()
+                            .debug_selector(move || format!("run-title-{id}"))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(gpui::text!(format!("Run #{}", run.run_id))),
+                            .child(gpui::text!(format!("Run #{id}"))),
                     )
-                    .child(Tag::secondary().child(gpui::text!(status))),
+                    .children(
+                        run.mode
+                            .as_ref()
+                            .map(|mode| note(mode.clone()).text_color(cx.theme().muted_foreground)),
+                    )
+                    .child(div().flex_1())
+                    .child(note(gpui::text!(status)).text_color(color)),
             )
-            .child(note(format!(
-                "{duration} · {}",
-                local_db_stamp(&run.started_at)
-            )))
-            .child(note(gpui::text!(format!(
-                "{} uploaded · {} filtered · {} errors",
-                run.photos_uploaded, run.photos_rejected, run.photos_failed
-            ))))
-            .children(run.mode.as_ref().map(|mode| note(mode.clone())));
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(note(gpui::text!(format!(
+                        "{} uploaded · {} filtered · {} errors",
+                        super::number(run.photos_uploaded),
+                        super::number(run.photos_rejected),
+                        super::number(run.photos_failed)
+                    ))))
+                    .child(div().flex_1())
+                    .child(note(time).text_color(cx.theme().muted_foreground)),
+            );
         if let Some(error) = &run.error_message {
-            let id = run.run_id;
             let open = self.expanded_errors.contains(&id);
             let entity = entity.clone();
             row = row
@@ -413,114 +541,100 @@ impl IssuesPane {
 }
 
 impl Render for IssuesPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = paint_scope(cx);
         let entity = cx.entity();
+        let viewport = super::content_viewport(window);
+        let wide = viewport.width >= px(960.) && viewport.height >= px(660.);
         let actions = [
             ("Pending photos", "pending"),
             ("Failed photos", "failed"),
             ("Review duplicates", "duplicate"),
             ("Open trash", "trashed"),
         ];
-        let mut content = v_flex()
-            .gap_4()
-            .p_5()
+        let shortcuts = GroupBox::new()
+            .fill()
+            .id("issues-open-in-photos")
+            .min_w_0()
+            .w_full()
+            .title(section_heading("Open in Photos"))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("issues-heading")
-                            .role(Role::Heading)
-                            .text_size(px(28.))
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("Issues"),
-                    )
-                    .child(note(
-                        "Find photos that need attention and see how recent syncs ended.",
-                    )),
-            )
-            .child(
-                GroupBox::new()
-                    .outline()
-                    .id("issues-photos-shortcuts")
-                    .title("Open in Photos")
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(actions.into_iter().map(|(label, status)| {
-                                route_button(
-                                    &entity,
-                                    format!("issue-filter-{status}"),
-                                    label.to_owned(),
-                                    StudioRoute::PhotosStatus(status.into()),
-                                )
-                            })),
-                    ),
-            );
-        if let Some(app) = &self.app {
-            if let Some(job) = app
-                .active_job
-                .as_ref()
-                .filter(|job| job.kind == JobKind::Sync)
-            {
-                content = content.child(live_sync(job));
-            }
-            if let Some(config_error) = &app.config_error {
-                content = content.child(
-                    Alert::warning("issues-config-warning", config_error.clone())
-                        .title("Configuration parse warning"),
-                );
-            }
-            if !app.db_exists {
-                content = content.child(
-                    Alert::info(
-                        "issues-new-library",
-                        "Add an album and run a sync to start tracking issues.",
-                    )
-                    .title("New workspace"),
-                );
-            }
-        }
-        if let Some(error) = &self.error {
-            let retry = entity.clone();
-            content = content.child(
-                v_flex()
+                    .grid()
+                    .grid_cols(2)
                     .gap_2()
-                    .child(
-                        Alert::error("issues-read-error", error.clone())
-                            .title("Could not load issues"),
-                    )
-                    .when(self.report.is_some(), |layout| {
-                        layout.child(note("Showing the last available results."))
-                    })
-                    .child(
-                        h_flex().child(
-                            Button::new("issue-retry-read")
-                                .secondary()
-                                .label("Retry")
-                                .on_click(move |_, _, cx| {
-                                    retry.update(cx, |pane, cx| {
-                                        pane.loaded_version = None;
-                                        pane.last_read = None;
-                                        pane.refresh(cx);
-                                    });
-                                }),
-                        ),
-                    ),
+                    .children(actions.into_iter().map(|(label, status)| {
+                        route_button(
+                            &entity,
+                            format!("issue-filter-{status}"),
+                            label.to_owned(),
+                            StudioRoute::PhotosStatus(status.into()),
+                        )
+                        .outline()
+                        .w_full()
+                        .child(Icon::new(IconName::ChevronRight).size_4())
+                    })),
             );
-        }
-        content = content.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_start()
+        let banners = self.status_banners(&entity);
+        let triage = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_4()
+            .child(shortcuts)
+            .child(self.failure_groups(&entity, cx));
+        if wide {
+            let left = div()
+                .relative()
+                .w(gpui::relative(0.36))
+                .min_w(px(350.))
+                .h_full()
+                .min_h_0()
+                .flex_none()
+                .child(
+                    div()
+                        .id("issues-triage-scroll")
+                        .debug_selector(|| "issues-triage-scroll".to_owned())
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.triage_scroll)
+                        .child(triage),
+                )
+                .vertical_scrollbar(&self.triage_scroll);
+            return v_flex()
+                .id("issues-scroll")
+                .size_full()
+                .min_h_0()
+                .bg(cx.theme().background)
+                .text_color(cx.theme().foreground)
                 .gap_4()
-                .child(self.failure_groups(&entity, cx))
-                .child(self.sync_history(&entity, cx)),
-        );
+                .px_5()
+                .pt_1()
+                .pb_5()
+                .children(
+                    banners
+                        .into_iter()
+                        .map(|banner| div().flex_none().child(banner)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .gap_4()
+                        .child(left)
+                        .child(self.sync_history(true, &entity, cx)),
+                )
+                .into_any_element();
+        }
+        let content = v_flex()
+            .gap_4()
+            .px_5()
+            .pt_1()
+            .pb_5()
+            .children(banners)
+            .child(triage)
+            .child(self.sync_history(false, &entity, cx));
         div()
             .id("issues-scroll")
             .size_full()
@@ -528,6 +642,7 @@ impl Render for IssuesPane {
             .text_color(cx.theme().foreground)
             .child(content)
             .overflow_y_scrollbar()
+            .into_any_element()
     }
 }
 
@@ -535,7 +650,7 @@ fn section_heading(text: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(text)
         .role(Role::Heading)
-        .text_size(px(16.))
+        .text_lg()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(gpui::text!(text))
 }
@@ -598,7 +713,7 @@ fn live_sync(job: &ActiveJobDto) -> GroupBox {
         job.progress.phase.as_str()
     };
     GroupBox::new()
-        .outline()
+        .fill()
         .id("issues-live-sync")
         .title(section_heading(if job.dry_run {
             "Sync preview"
@@ -712,6 +827,7 @@ mod tests {
         );
         cx.update(gpui_component::init);
         let (pane, cx) = cx.add_window_view(|window, cx| IssuesPane::new(runtime, window, cx));
+        cx.simulate_resize(gpui::size(px(1364.), px(820.)));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
 
@@ -750,6 +866,13 @@ mod tests {
             let visible = |label: &str| nodes.values().any(|node| node["aria"]["value"] == label);
             assert!(visible(&format!("Run #{run_id}")));
             assert!(visible(&format!("Run #{completed}")));
+            #[cfg(debug_assertions)]
+            if heading.is_none() {
+                assert_eq!((run_id, completed), (2, 1));
+                let first = cx.debug_bounds("run-title-2").unwrap();
+                let next = cx.debug_bounds("run-title-1").unwrap();
+                assert!(next.top() >= first.bottom() && next.top() - first.top() <= px(100.));
+            }
             assert!(visible("No completion recorded"));
             assert!(!visible("running"));
             assert!(visible("4 uploaded · 3 filtered · 2 errors"));
@@ -765,6 +888,109 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[gpui::test]
+    fn sync_history_scrolls_locally_in_wide_layout_without_moving_triage(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::Arc;
+        use w2g_core::credentials::MemoryCredentialStore;
+        use w2g_db::FinishSyncRunParams;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let path = home.join("issues.sqlite3");
+        let db = SyncDatabase::open(&path).unwrap();
+        for n in 1..=25 {
+            let run_id = db.runs.start_sync_run(Some("fixture")).unwrap();
+            db.runs
+                .finish_sync_run(&FinishSyncRunParams {
+                    photos_uploaded: n,
+                    ..FinishSyncRunParams::completed(run_id)
+                })
+                .unwrap();
+        }
+        db.close();
+
+        let runtime = DesktopRuntime::with_credential_store(
+            home.to_owned(),
+            home.join("config.toml"),
+            path,
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|window, cx| IssuesPane::new(runtime, window, cx));
+        cx.simulate_resize(gpui::size(px(1364.), px(820.)));
+        cx.run_until_parked();
+
+        let history_scroll = cx
+            .debug_bounds("issues-sync-history-scroll")
+            .expect("wide sync history local scroll viewport");
+        let shortcuts_before = cx
+            .debug_bounds("issue-filter-pending")
+            .expect("left triage shortcut button");
+        let top_run_before = cx.debug_bounds("run-title-25").expect("latest run title");
+        assert!(
+            history_scroll.bottom() <= px(820.),
+            "history scroll {history_scroll:?} must stay bounded within the viewport"
+        );
+        let max_scroll = pane.read_with(cx, |pane, _| pane.history_scroll.max_offset().y);
+        assert!(
+            max_scroll > px(200.),
+            "25 sync runs should overflow locally inside {history_scroll:?} (max_scroll={max_scroll:?})"
+        );
+
+        pane.update(cx, |pane, cx| {
+            pane.history_scroll
+                .set_offset(gpui::point(px(0.), px(-240.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            cx.debug_bounds("issue-filter-pending"),
+            Some(shortcuts_before),
+            "scrolling Sync history must not move left-column triage cards"
+        );
+        let top_run_after = cx.debug_bounds("run-title-25").expect("latest run title");
+        assert!(
+            top_run_after.origin.y < top_run_before.origin.y,
+            "Sync history content should scroll inside its local container"
+        );
+
+        // At the 960x560 minimum size with active banners, fall back to stacked scrolling
+        // so Sync history is never crushed to an unusable sliver.
+        pane.update(cx, |pane, cx| {
+            let app = pane.app.as_mut().expect("loaded app state");
+            app.config_error = Some("Sample configuration warning".to_owned());
+            app.active_job = Some(ActiveJobDto {
+                id: 99,
+                kind: JobKind::Sync,
+                started_at: String::new(),
+                stop_requested: false,
+                dry_run: false,
+                progress: crate::desktop::types::JobProgressDto::default(),
+            });
+            pane.error = Some("Sample read error".to_owned());
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(px(960.), px(560.)));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("issues-sync-history-scroll").is_none(),
+            "960x560 must use the outer stacked scroll instead of pinning banners above Sync history"
+        );
+        let history_panel = cx
+            .debug_bounds("issues-sync-history")
+            .expect("stacked Sync history panel");
+        assert!(
+            history_panel.size.height >= px(200.),
+            "stacked Sync history panel should retain full readable height: {history_panel:?}"
+        );
     }
 
     #[test]

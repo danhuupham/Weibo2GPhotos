@@ -1,7 +1,7 @@
 //! Single-line Studio field. Native text services use UTF-16; the draft stays in UTF-8.
 use std::ops::Range;
 
-use crate::desktop::gpui_ui::theme::{paint_scope, rgb};
+use crate::desktop::gpui_ui::theme::{Tone, paint_scope, tone};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global, GlobalElementId,
@@ -99,6 +99,10 @@ impl Input {
 
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    pub(crate) const fn is_composing(&self) -> bool {
+        self.marked.is_some()
     }
 
     /// Not a user edit: does not emit `InputChanged`.
@@ -468,7 +472,7 @@ impl Element for InputLine {
         let input = self.0.read(cx);
         let style = window.text_style();
         let (display, color) = if input.text.is_empty() {
-            (input.placeholder.clone(), rgb(0x0066_7085).into())
+            (input.placeholder.clone(), tone(Tone::Muted).into())
         } else if input.masked() {
             ("•".repeat(input.text.chars().count()).into(), style.color)
         } else {
@@ -584,12 +588,12 @@ impl Render for Input {
             .w_full()
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(0x00cb_d5e1))
+            .border_color(tone(Tone::Border))
             .rounded_md()
             .text_size(px(14.))
             .line_height(px(22.))
-            .bg(rgb(0x00ff_ffff))
-            .text_color(rgb(0x0018_2335))
+            .bg(tone(Tone::Surface))
+            .text_color(tone(Tone::Text))
             .px_2()
             .py_1()
             .child(InputLine(cx.entity()));
@@ -599,7 +603,7 @@ impl Render for Input {
         field
             .key_context("StudioInput")
             .track_focus(&self.focus)
-            .focus(|d| d.border_color(rgb(0x0025_63eb)))
+            .focus(|d| d.border_color(tone(Tone::Accent)))
             .cursor(CursorStyle::IBeam)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))

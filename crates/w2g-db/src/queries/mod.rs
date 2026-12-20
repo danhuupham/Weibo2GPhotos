@@ -5,7 +5,7 @@ pub mod overview;
 pub mod photos;
 pub mod rollups;
 
-pub use covers::CoverTargetRow;
+pub use covers::{CoverTargetRow, SavedCoverPhoto};
 pub use overview::{
     BacklogSummary, CaptionsSummary, DEFAULT_CHART_DAYS, LiveSummary, MAX_CHART_DAYS,
     MAX_CHART_HOURS, OverviewPayload, OverviewSummary, PendingSummary, SyncRunRow, UploadBucket,

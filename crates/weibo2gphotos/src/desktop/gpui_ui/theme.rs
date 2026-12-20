@@ -1,9 +1,12 @@
-//! The legacy three-way Studio theme preference, using GPUI's window appearance.
+//! Studio's shared GPUI Kit colors, type and three-way appearance preference.
 
 use std::cell::Cell;
 
 use gpui::{App, Div, Global, Rgba, SharedString, WindowAppearance, div, prelude::*, px};
-use gpui_component::{Theme, ThemeMode};
+use gpui_component::{
+    Icon, IconName, Theme, ThemeMode,
+    empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Preference {
@@ -57,13 +60,13 @@ pub(super) fn update(cx: &mut App, preference: Preference, appearance: WindowApp
     } else {
         ThemeMode::Dark
     };
-    if Theme::global(cx).mode != mode {
+    let mode_changed = Theme::global(cx).mode != mode;
+    if mode_changed {
         Theme::change(mode, None, cx);
     }
-    // The remaining legacy workspaces use this until their Kit conversion.
-    if cx.try_global::<Palette>().copied() != Some(palette) {
+    if mode_changed || cx.try_global::<Palette>().copied() != Some(palette) {
         cx.set_global(palette);
-        cx.refresh_windows();
+        Theme::update(cx, |theme| palette.apply(theme));
     }
 }
 
@@ -85,10 +88,6 @@ impl Drop for PaintScope {
     }
 }
 
-pub(super) fn rgb(original: u32) -> Rgba {
-    gpui::rgb(PAINT_PALETTE.get().color(original))
-}
-
 /// Semantic surfaces and foregrounds shared by the Studio workspaces.
 #[derive(Clone, Copy)]
 pub(super) enum Tone {
@@ -106,6 +105,9 @@ pub(super) enum Tone {
     Selected,
     Success,
     ChartFiltered,
+    Blue,
+    Pink,
+    Orange,
     Warning,
     Danger,
 }
@@ -126,9 +128,32 @@ pub(super) fn card() -> Div {
         .bg(tone(Tone::Surface))
 }
 
+pub(super) fn section_title(label: &'static str) -> Div {
+    div()
+        .text_lg()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(label)
+}
+
+pub(super) fn empty_state(icon: IconName, title: &'static str, detail: &'static str) -> Empty {
+    Empty::new().header(
+        EmptyHeader::new()
+            .media(
+                EmptyMedia::new()
+                    .size_12()
+                    .rounded_lg()
+                    .bg(tone(Tone::Selected))
+                    .text_color(tone(Tone::Accent))
+                    .child(Icon::new(icon).size_6()),
+            )
+            .title(EmptyTitle::new().child(section_title(title)))
+            .description(EmptyDescription::new().child(detail)),
+    )
+}
+
 pub(super) fn eyebrow(label: impl Into<SharedString>) -> Div {
     div()
-        .text_size(px(11.))
+        .text_xs()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(tone(Tone::Muted))
         .child(label.into())
@@ -137,59 +162,84 @@ pub(super) fn eyebrow(label: impl Into<SharedString>) -> Div {
 impl Palette {
     const fn tone(self, role: Tone) -> u32 {
         let (dark, light) = match role {
-            Tone::Canvas => (0x0011_1a17, 0x00f8_f9f5),
-            Tone::Rail => (0x0018_302b, 0x00f0_f2e9),
-            Tone::Surface => (0x001d_2c25, 0x00ff_fefa),
-            Tone::Inset => (0x0015_221c, 0x00ed_f3e8),
-            Tone::Border => (0x003a_4e43, 0x00d1_dccf),
-            Tone::Hover => (0x0027_3d33, 0x00e8_efe1),
-            Tone::Text => (0x00f2_f6ee, 0x0026_3529),
-            Tone::Muted => (0x00ab_bfb0, 0x004e_6052),
-            Tone::Disabled => (0x007e_9384, 0x007b_8a7e),
-            Tone::Accent => (0x00c8_e0a3, 0x0037_5b42),
-            Tone::OnAccent => (0x0019_2d23, 0x00ff_ffff),
-            Tone::Selected => (0x0030_4d40, 0x00e0_eadb),
-            Tone::Success => (0x007e_dbbb, 0x0017_694f),
-            Tone::ChartFiltered => (0x00aa_b5fd, 0x0049_65b2),
-            Tone::Warning => (0x00ef_cb8b, 0x0083_490d),
-            Tone::Danger => (0x00ff_a2a4, 0x00a3_2b3b),
+            Tone::Canvas => (0x000f_131d, 0x00f3_f5fb),
+            Tone::Rail => (0x0016_1c29, 0x00ff_ffff),
+            Tone::Surface => (0x001a_2130, 0x00ff_ffff),
+            Tone::Inset => (0x0023_2c3e, 0x00ed_f0f8),
+            Tone::Border => (0x0032_3d52, 0x00d8_deed),
+            Tone::Hover => (0x0029_3349, 0x00e9_edf8),
+            Tone::Text => (0x00ef_f2ff, 0x001c_243b),
+            Tone::Muted => (0x00ae_bbd4, 0x0053_617e),
+            Tone::Disabled => (0x008b_9ab5, 0x0066_7189),
+            Tone::Accent => (0x00b3_a6ff, 0x0056_41bf),
+            Tone::OnAccent => (0x0019_1536, 0x00ff_ffff),
+            Tone::Selected => (0x0037_3358, 0x00ed_eaff),
+            Tone::Success => (0x0057_d9b8, 0x0000_735e),
+            Tone::ChartFiltered => (0x00ab_9efa, 0x0074_61d6),
+            Tone::Blue => (0x007e_bfff, 0x002e_74c6),
+            Tone::Pink => (0x00ed_9ad3, 0x00c6_428e),
+            Tone::Orange => (0x00fa_9870, 0x00b6_4f1c),
+            Tone::Warning => (0x00ff_c46d, 0x0091_5504),
+            Tone::Danger => (0x00ff_899a, 0x00ba_2948),
         };
         if self.light { light } else { dark }
     }
 
-    const fn color(self, color: u32) -> u32 {
-        if self.light {
-            match color {
-                0x0016_1f29 => 0x00f3_f6fa,                             // window
-                0x001a_2734 | 0x0026_3746 => 0x00e7_eff7,               // headers
-                0x0017_2638 | 0x0022_2b38 | 0x001f_2a36 => 0x00ff_ffff, // panels
-                0x0023_3545 | 0x0026_3644 | 0x002d_3949 | 0x0035_4257 => 0x00e4_ecf6, // controls
-                0x002a_4056 | 0x0024_4565 | 0x0032_5e7d | 0x003b_5f84 => 0x00d8_e7f5, // hover
-                0x0034_577f | 0x0024_5c81 | 0x0049_6085 => 0x00c1_d8f2, // selection
-                0x0034_4250 | 0x0034_4b64 => 0x00b5_c4d4,               // outline
-                0x00aa_cfff | 0x0079_b8ff | 0x0077_98ed => 0x001b_5bbb, // focus, plot
-                0x00e9_eef5 | 0x00e5_edf7 | 0x00f0_f5fa => 0x0018_2335, // text
-                0x00aa_b9c7 | 0x00a9_bacd | 0x00a4_b6cc | 0x00aa_b0b6 => 0x0047_5569, // muted
-                0x00ff_a7a7 | 0x00ff_9994 | 0x00ff_a1a1 => 0x0099_2020, // error
-                0x00f8_d37e | 0x00ed_bd70 => 0x008a_4308,               // warning
-                0x0095_d6a3 | 0x004c_b496 => 0x0016_6534,               // success
-                _ => color,
-            }
-        } else {
-            // Settings and text inputs originally carried a light palette. Keep their
-            // roles legible when the surrounding Studio surface uses its dark palette.
-            match color {
-                0x00ff_ffff => 0x0022_2b38,
-                0x00f6_f8fb => 0x0016_1f29,
-                0x00ee_f4fb => 0x0035_4257,
-                0x0018_2335 => 0x00e9_eef5,
-                0x0047_5569 | 0x0066_7085 => 0x00a9_bacd,
-                0x00cb_d5e1 | 0x00d9_e2ef => 0x0050_6174,
-                0x0016_6534 => 0x0095_d6a3,
-                0x0092_400e => 0x00f8_d37e,
-                _ => color,
-            }
-        }
+    fn apply(self, theme: &mut Theme) {
+        let color = |role| gpui::Hsla::from(gpui::rgb(self.tone(role)));
+        theme.radius = px(7.);
+        let c = &mut theme.colors;
+        c.background = color(Tone::Canvas);
+        c.foreground = color(Tone::Text);
+        c.border = color(Tone::Border);
+        c.muted = color(Tone::Inset);
+        c.muted_foreground = color(Tone::Muted);
+        c.accent = color(Tone::Selected);
+        c.accent_foreground = c.foreground;
+        c.input = c.border;
+        c.group_box = color(Tone::Surface);
+        c.popover = c.group_box;
+        c.popover_foreground = c.foreground;
+        c.secondary = c.muted;
+        c.secondary_foreground = c.foreground;
+        c.secondary_hover = color(Tone::Hover);
+        c.secondary_active = c.accent;
+        c.list_hover = c.secondary_hover;
+        c.list_active = c.accent;
+        c.list_active_border = c.accent_foreground;
+        c.switch = color(Tone::Disabled);
+        c.switch_thumb = color(Tone::Canvas);
+        c.group_box_foreground = c.foreground;
+        c.sidebar = color(Tone::Rail);
+        c.sidebar_border = c.border;
+        c.sidebar_foreground = c.foreground;
+        c.sidebar_accent = color(Tone::Selected);
+        c.sidebar_accent_foreground = color(Tone::Accent);
+        c.primary = color(Tone::Accent);
+        c.primary_foreground = color(Tone::OnAccent);
+        c.ring = c.primary;
+        c.button_primary = c.primary;
+        c.button_primary_foreground = c.primary_foreground;
+        c.button_primary_hover = color(Tone::ChartFiltered);
+        c.button_primary_active = c.button_primary_hover;
+        c.button = c.group_box;
+        c.button_foreground = c.foreground;
+        c.button_hover = color(Tone::Hover);
+        c.button_active = c.sidebar_accent;
+        c.button_secondary = c.muted;
+        c.button_secondary_foreground = c.foreground;
+        c.button_secondary_hover = c.button_hover;
+        c.button_secondary_active = c.button_active;
+        c.tab_bar = c.background;
+        c.tab_active_foreground = c.primary;
+        c.tab_foreground = c.muted_foreground;
+        c.table = c.group_box;
+        c.table_head = c.muted;
+        c.table_even = c.background;
+        c.table_head_foreground = c.foreground;
+        c.table_row_border = c.border;
+        c.table_hover = c.button_hover;
+        c.table_active = c.sidebar_accent;
     }
 }
 
@@ -211,9 +261,6 @@ mod tests {
             dark,
         );
 
-        assert_eq!(dark.color(0x0016_1f29), 0x0016_1f29);
-        assert_eq!(light.color(0x0016_1f29), 0x00f3_f6fa);
-        assert_eq!(dark.color(0x00ff_ffff), 0x0022_2b38);
-        assert_eq!(light.color(0x00ff_ffff), 0x00ff_ffff);
+        assert_ne!(dark.tone(Tone::Canvas), light.tone(Tone::Canvas));
     }
 }

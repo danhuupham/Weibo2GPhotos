@@ -12,6 +12,15 @@ use crate::error::DbError;
 use crate::records::CoverCandidate;
 use crate::values::iso_to_ts;
 
+/// Identity of the saved cover photo for one target, even when it falls outside the ranked shortlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedCoverPhoto {
+    pub uid: String,
+    pub pid: String,
+    pub ext: String,
+    pub media_key: String,
+}
+
 /// One configured album target. The name is the logical album name, even for a shard.
 #[derive(Debug, PartialEq)]
 pub struct CoverTargetRow {
@@ -20,6 +29,7 @@ pub struct CoverTargetRow {
     pub start_year: i32,
     pub end_year: i32,
     pub media_key: Option<String>,
+    pub cover_photo: Option<SavedCoverPhoto>,
     pub candidates: Vec<CoverCandidate>,
 }
 
@@ -35,17 +45,36 @@ pub(crate) fn query_cover_targets(
             SELECT a.album_num, a.name, s.start_year, s.end_year
             FROM album_shards s JOIN albums a USING (album_num) WHERE a.configured = 1
          )
-         SELECT t.album_num, t.name, t.start_year, t.end_year, c.media_key
-         FROM targets t LEFT JOIN album_covers c USING (album_num, start_year)",
+         SELECT t.album_num, t.name, t.start_year, t.end_year, c.media_key,
+                c.uid, c.pid, p.ext
+         FROM targets t
+         LEFT JOIN album_covers c USING (album_num, start_year)
+         LEFT JOIN photos p ON p.uid = c.uid AND p.pid = c.pid",
     )?;
     let mut targets = stmt
         .query_map(params![PRIMARY_START_YEAR, i32::MAX], |row| {
+            let media_key: Option<String> = row.get(4)?;
+            let uid: Option<String> = row.get(5)?;
+            let pid: Option<String> = row.get(6)?;
+            let ext: Option<String> = row.get(7)?;
+            let cover_photo = match (uid, pid, media_key.as_ref()) {
+                (Some(uid), Some(pid), Some(key)) if !uid.is_empty() && !pid.is_empty() => {
+                    Some(SavedCoverPhoto {
+                        uid,
+                        pid,
+                        ext: ext.unwrap_or_else(|| ".jpg".to_owned()),
+                        media_key: key.clone(),
+                    })
+                }
+                _ => None,
+            };
             Ok(CoverTargetRow {
                 album_num: row.get(0)?,
                 album_name: row.get(1)?,
                 start_year: row.get(2)?,
                 end_year: row.get(3)?,
-                media_key: row.get(4)?,
+                media_key,
+                cover_photo,
                 candidates: Vec::new(),
             })
         })?

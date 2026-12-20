@@ -232,7 +232,7 @@ async fn status_columns_share_a_horizontal_viewport_only_when_too_narrow(cx: &mu
     cx.run_until_parked();
     let view = window.root(&mut cx).unwrap();
 
-    // The Album Status pane has 852px at 1024px beside Studio's 172px rail.
+    // Exercise the pane at several available widths, independent of the rail.
     for (width, does_overflow) in [
         (1280., false),
         (1024., false),
@@ -369,11 +369,20 @@ fn kit_status_uses_one_virtual_grid_with_full_labels_in_the_compact_studio(
         assert_eq!(pane.detail, Detail::Closed);
         assert_eq!(pane.table.read(app).selected_row(), Some(2));
     });
-    cx.simulate_resize(size(px(1024.), px(768.)));
-    cx.run_until_parked();
-    pane.read_with(cx, |pane, app| {
-        assert_eq!(pane.value.rows[pane.selected].name, fixture_name(2));
-        assert_eq!(pane.table.read(app).selected_row(), Some(2));
-        assert_eq!(pane.horizontal_scroll.max_offset().x, px(0.));
-    });
+    for (width, height) in [(1024., 768.), (1600., 900.), (960., 560.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, app| {
+            let table = pane.table.read(app);
+            assert_eq!(pane.value.rows[pane.selected].name, fixture_name(2));
+            assert_eq!(table.selected_row(), Some(2));
+            assert_eq!(pane.horizontal_scroll.max_offset().x, px(0.));
+            let used: f32 = (0..9).map(|i| f32::from(table.col_width(i).unwrap())).sum();
+            let available = f32::from(pane.horizontal_scroll.bounds().size.width);
+            assert!(
+                (0.0..12.0).contains(&(available - used)),
+                "{used} of {available} at {width}"
+            );
+        });
+    }
 }

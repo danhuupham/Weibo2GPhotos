@@ -4,12 +4,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, tone};
-use gpui::{ClipboardItem, Context, Div, ObjectFit, RenderImage, Role, div, img, prelude::*, px};
+use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, tone};
+use gpui::{
+    ClipboardItem, Context, Div, ElementId, ObjectFit, Render, RenderImage, Role, SharedString,
+    Stateful, Window, div, img, prelude::*, px,
+};
+use gpui_component::{Icon, IconName};
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_db::ReadOnlyDb;
 use w2g_db::records::CoverSlotKey;
-use w2g_sync::maint::cover_picker::{PickerAlbum, PickerAlbumsPayload, PickerCell};
+use w2g_sync::maint::cover_picker::{
+    COVER_CELL_LIMIT, PickerAlbum, PickerAlbumsPayload, PickerCell,
+};
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 use crate::desktop::dashboard_cache::DashboardState;
@@ -34,6 +40,9 @@ impl FocusedCovers {
     }
 }
 
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+type ThumbnailStub = Arc<dyn Fn(&str) -> Option<Arc<RenderImage>> + Send + Sync>;
+
 pub(super) struct CoverSheet {
     pub(super) roster: PickerAlbumsPayload,
     dashboard: DashboardState,
@@ -42,6 +51,7 @@ pub(super) struct CoverSheet {
     focus_error: Option<String>,
     generation: u64,
     target: Option<i32>,
+    page: usize,
     tile_generation: u64,
     thumbnails_running: usize,
     thumbnail_queue: Vec<PickerCell>,
@@ -54,6 +64,8 @@ pub(super) struct CoverSheet {
     review_id: u64,
     #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
     job_trace: Option<Vec<(Option<ExactCoverScope>, bool, bool)>>,
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    thumbnail_stub: Option<ThumbnailStub>,
 }
 
 impl CoverSheet {
@@ -66,6 +78,7 @@ impl CoverSheet {
             focus_error: None,
             generation: 0,
             target: None,
+            page: 0,
             tile_generation: 0,
             thumbnails_running: 0,
             thumbnail_queue: Vec::new(),
@@ -78,6 +91,8 @@ impl CoverSheet {
             review_id: 0,
             #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
             job_trace: None,
+            #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+            thumbnail_stub: None,
         }
     }
 
@@ -119,6 +134,15 @@ impl CoverSheet {
             .targets()
             .find(|album| Some(album.start_year) == self.target)
     }
+
+    fn page_slice<'a>(&self, album: &'a PickerAlbum) -> (usize, usize, &'a [PickerCell]) {
+        let total_pages = album.cells.len().div_ceil(COVER_PAGE_SIZE).max(1);
+        let page = self.page.min(total_pages - 1);
+        let start = page * COVER_PAGE_SIZE;
+        let end = (start + COVER_PAGE_SIZE).min(album.cells.len());
+        let visible = album.cells.get(start..end).unwrap_or_default();
+        (page, total_pages, visible)
+    }
 }
 
 impl AlbumsPane {
@@ -129,6 +153,7 @@ impl AlbumsPane {
         let name = (!self.creating).then(|| self.selected.clone()).flatten();
         if previous != name.as_ref() {
             self.covers.target = None;
+            self.covers.page = 0;
             self.covers.focused = FocusedCovers::default();
             self.queue_thumbnails(cx);
         }
@@ -170,31 +195,96 @@ impl AlbumsPane {
             .or_else(|| focus.targets().find(|album| !album.cells.is_empty()))
             .or_else(|| focus.targets().next())
             .map(|album| album.start_year);
-        let previous_cells = self.covers.current().map(|album| &album.cells);
-        let current_cells = focus
+        let previous_state = self
+            .covers
+            .current()
+            .map(|album| (&album.cells, &album.cover_cell));
+        let current_state = focus
             .targets()
             .find(|album| Some(album.start_year) == target)
-            .map(|album| &album.cells);
-        let changed = previous_cells != current_cells;
+            .map(|album| (&album.cells, &album.cover_cell));
+        let changed = previous_state != current_state;
         self.covers.focused = focus;
         self.covers.target = target;
+        if target != previous_target {
+            self.covers.page = 0;
+        } else if let Some(album) = self.covers.current() {
+            let max_page = album
+                .cells
+                .len()
+                .div_ceil(COVER_PAGE_SIZE)
+                .saturating_sub(1);
+            self.covers.page = self.covers.page.min(max_page);
+        } else {
+            self.covers.page = 0;
+        }
         if target != previous_target || changed {
             self.queue_thumbnails(cx);
         }
     }
 
+    fn set_cover_page(&mut self, page: usize, cx: &mut Context<'_, Self>) {
+        let max_page = self.covers.current().map_or(0, |album| {
+            album
+                .cells
+                .len()
+                .div_ceil(COVER_PAGE_SIZE)
+                .saturating_sub(1)
+        });
+        let clamped = page.min(max_page);
+        if self.covers.page != clamped {
+            self.covers.page = clamped;
+            self.stage_scroll.set_offset(gpui::Point::default());
+            self.queue_thumbnails(cx);
+            cx.notify();
+        }
+    }
+
     fn queue_thumbnails(&mut self, cx: &mut Context<'_, Self>) {
         self.covers.tile_generation = self.covers.tile_generation.wrapping_add(1);
-        for image in self
+        let target = self.covers.target;
+        let wanted: HashSet<&str> = self
+            .covers
+            .focused
+            .targets()
+            .find(|album| Some(album.start_year) == target)
+            .map_or_default(|album| {
+                album
+                    .cells
+                    .iter()
+                    .map(|cell| cell.pid.as_str())
+                    .chain(album.cover_cell.as_ref().map(|cell| cell.pid.as_str()))
+                    .collect()
+            });
+        for (_, image) in self
             .covers
             .thumbnails
-            .drain()
-            .filter_map(|(_, image)| image)
+            .extract_if(|pid, image| image.is_none() || !wanted.contains(pid.as_str()))
         {
-            cx.drop_image(image, None);
+            if let Some(image) = image {
+                cx.drop_image(image, None);
+            }
         }
         self.covers.thumbnail_queue = self.covers.current().map_or_else(Vec::new, |album| {
-            album.cells.iter().rev().cloned().collect()
+            let (_, _, visible) = self.covers.page_slice(album);
+            let mut queued_pids = HashSet::new();
+            let mut queue: Vec<_> = visible
+                .iter()
+                .rev()
+                .filter(|cell| {
+                    !self.covers.thumbnails.contains_key(&cell.pid)
+                        && queued_pids.insert(cell.pid.as_str())
+                })
+                .cloned()
+                .collect();
+            if let Some(saved) = &album.cover_cell
+                && !self.covers.thumbnails.contains_key(&saved.pid)
+                && queued_pids.insert(saved.pid.as_str())
+            {
+                // Push last so `pop()` loads an off-grid saved cover first.
+                queue.push(saved.clone());
+            }
+            queue
         });
         self.next_thumbnail(cx);
     }
@@ -214,8 +304,15 @@ impl AlbumsPane {
     fn fetch_thumbnail(&mut self, cell: PickerCell, cx: &mut Context<'_, Self>) {
         self.covers.thumbnails_running += 1;
         let generation = self.covers.tile_generation;
+        #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+        let stub = self.covers.thumbnail_stub.clone();
         let dashboard = self.covers.dashboard.clone();
         let task = cx.background_spawn(async move {
+            #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+            if let Some(stub) = stub {
+                let result = stub(&cell.pid).ok_or_else(|| "offline thumbnail stub".to_owned());
+                return (cell.pid, result);
+            }
             let result = load_thumbnail(&dashboard, &cell.pid, Some(&cell.ext), ThumbSize::Small);
             (cell.pid, result)
         });
@@ -291,6 +388,7 @@ impl AlbumsPane {
             .or_else(|| siblings().next());
         if let Some(next) = next {
             self.covers.target = Some(next.start_year);
+            self.covers.page = 0;
             self.queue_thumbnails(cx);
             return;
         }
@@ -413,13 +511,8 @@ impl AlbumsPane {
                 })))
     }
 
-    pub(super) fn render_covers(
-        &self,
-        compact: bool,
-        columns: u16,
-        cx: &mut Context<'_, Self>,
-    ) -> Div {
-        let binding = if self.covers.loading {
+    pub(super) const fn cover_binding_label(&self) -> &'static str {
+        if self.covers.loading {
             "Checking saved destination…"
         } else if self.covers.focus_error.is_some() || self.selected.is_none() {
             "Destination not available"
@@ -427,13 +520,28 @@ impl AlbumsPane {
             "Main binding saved · not checked online"
         } else {
             "No main binding saved · year slots are separate"
-        };
-        let gallery = self
-            .covers
-            .current()
-            .filter(|album| !album.cells.is_empty());
-        card()
-            .when(compact, |sheet| sheet.gap_2().p_3())
+        }
+    }
+
+    pub(super) fn render_covers(
+        &self,
+        compact: bool,
+        available: (f32, f32),
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let current = self.covers.current();
+        let gallery = current.filter(|album| !album.cells.is_empty());
+        let (page, total_pages, visible) =
+            current.map_or((0, 1, &[][..]), |album| self.covers.page_slice(album));
+        let pagination = Self::render_cover_pagination(page, total_pages, cx);
+        let current_cover =
+            current.and_then(|album| self.render_current_cover_pill(album, visible, cx));
+        let show_hint = current_cover.is_none() && (!compact || pagination.is_none());
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(
                 div()
                     .flex()
@@ -443,38 +551,214 @@ impl AlbumsPane {
                     .gap_2()
                     .child(
                         div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_lg()
-                            .child("Album cover"),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(self.render_cover_targets(cx))
+                            .when_some(current_cover, ParentElement::child),
                     )
                     .child(
                         div()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(tone(Tone::Inset))
-                            .child(eyebrow(binding)),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .when(show_hint, |row| {
+                                row.child(div().text_xs().text_color(tone(Tone::Muted)).child(
+                                    if compact || pagination.is_some() {
+                                        "Click a photo to pick locally."
+                                    } else {
+                                        "Click a photo to pick locally · Preview and Apply below."
+                                    },
+                                ))
+                            })
+                            .when_some(pagination, ParentElement::child),
                     ),
             )
-            .child(
-                div().text_sm().text_color(tone(Tone::Muted)).child(if compact {
-                    "Picking a cover saves it locally."
-                } else {
-                    "Choose an uploaded photo as a local cover. Updating Google Photos is a separate action."
-                }),
-            )
-            .child(self.render_cover_targets(cx))
-            .when_some(self.covers.focus_error.as_ref().filter(|_| gallery.is_some()), |sheet, error| {
-                sheet.child(
+            .when_some(
+                self.covers
+                    .focus_error
+                    .as_ref()
+                    .filter(|_| gallery.is_some()),
+                |sheet, error| {
+                    sheet.child(
                     div().text_sm().text_color(tone(Tone::Danger)).child(format!(
                         "Could not refresh cover candidates. Showing the last loaded set. {error}"
                     )),
                 )
-            })
+                },
+            )
             .child(gallery.map_or_else(
                 || self.render_cover_empty(),
-                |album| self.render_cover_grid(album, compact, columns, cx),
+                |album| self.render_cover_grid(album, visible, available, cx),
             ))
+    }
+
+    fn render_cover_pagination(
+        page: usize,
+        total_pages: usize,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Div> {
+        if total_pages <= 1 {
+            return None;
+        }
+        let prev_page = page.saturating_sub(1);
+        let next_page = (page + 1).min(total_pages - 1);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .id("cover-page-summary")
+                        .debug_selector(|| "cover-page-summary".to_owned())
+                        .role(Role::Status)
+                        .text_xs()
+                        .text_color(tone(Tone::Muted))
+                        .child(format!("Page {} of {total_pages}", page + 1)),
+                )
+                .child(
+                    cover_page_button(
+                        "cover-page-prev",
+                        "Previous",
+                        page > 0,
+                        cx,
+                        move |pane, cx| pane.set_cover_page(prev_page, cx),
+                    )
+                    .debug_selector(|| "cover-page-prev".to_owned()),
+                )
+                .child(
+                    cover_page_button(
+                        "cover-page-next",
+                        "Next",
+                        page + 1 < total_pages,
+                        cx,
+                        move |pane, cx| pane.set_cover_page(next_page, cx),
+                    )
+                    .debug_selector(|| "cover-page-next".to_owned()),
+                ),
+        )
+    }
+
+    fn render_current_cover_pill(
+        &self,
+        album: &PickerAlbum,
+        visible_cells: &[PickerCell],
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Div> {
+        let saved = album.cover_cell.as_ref()?;
+        if visible_cells
+            .iter()
+            .any(|cell| cell_matches_saved_cover(album, cell))
+        {
+            return None;
+        }
+        let saved_rank = album
+            .cells
+            .iter()
+            .position(|cell| cell_matches_saved_cover(album, cell));
+        let jump_page = saved_rank.map(|rank_idx| rank_idx / COVER_PAGE_SIZE);
+        let thumbnail = self.covers.thumbnails.get(&saved.pid);
+        let unavailable = matches!(thumbnail, Some(None));
+        let pill_label = match saved_rank {
+            Some(rank_idx) => format!("Current cover · Page {}", rank_idx / COVER_PAGE_SIZE + 1),
+            None if album.cells.len() >= COVER_CELL_LIMIT => {
+                format!("Current cover · outside top {COVER_CELL_LIMIT}")
+            }
+            None => "Current cover · saved".to_owned(),
+        };
+        let mut caption = match saved_rank {
+            Some(rank_idx) => format!(
+                "Current cover · Rank #{} on page {} (click to view)",
+                rank_idx + 1,
+                rank_idx / COVER_PAGE_SIZE + 1
+            ),
+            None if album.cells.len() >= COVER_CELL_LIMIT => {
+                format!(
+                    "Current cover · outside top {COVER_CELL_LIMIT} · {}",
+                    saved.pid
+                )
+            }
+            None => format!("Current cover · {}", saved.pid),
+        };
+        if unavailable {
+            caption.push_str(" · preview unavailable");
+        }
+        let tooltip_caption = SharedString::from(caption.clone());
+        let tooltip_image = thumbnail.and_then(|entry| entry.as_ref().map(Arc::clone));
+        let base = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .h(px(29.))
+            .px_1p5()
+            .rounded_md()
+            .border_1()
+            .border_color(tone(Tone::Accent))
+            .bg(tone(Tone::Selected))
+            .child(
+                div()
+                    .debug_selector(|| "cover-current-saved-preview".to_owned())
+                    .size(px(22.))
+                    .flex_none()
+                    .overflow_hidden()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(tone(Tone::Accent))
+                    .bg(tone(Tone::Inset))
+                    .child(current_cover_thumbnail(thumbnail)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "cover-picked-badge".to_owned())
+                    .flex_none()
+                    .text_color(tone(Tone::Accent))
+                    .child(Icon::new(IconName::Check).size_3()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(tone(Tone::Text))
+                    .whitespace_nowrap()
+                    .child(pill_label),
+            );
+        let pill = if let Some(target_page) = jump_page {
+            base.id("cover-jump-saved")
+                .debug_selector(|| "cover-jump-saved".to_owned())
+                .role(Role::Button)
+                .aria_label(caption)
+                .tooltip(move |_, cx| {
+                    let image = tooltip_image.clone();
+                    let caption = tooltip_caption.clone();
+                    cx.new(|_| CurrentCoverTooltip { image, caption }).into()
+                })
+                .focusable()
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(|style| style.bg(tone(Tone::Hover)))
+                .focus_visible(|style| style.border_color(tone(Tone::Text)))
+                .on_click(cx.listener(move |pane, _, _, cx| pane.set_cover_page(target_page, cx)))
+        } else {
+            base.id("cover-current-saved")
+                .debug_selector(|| "cover-current-saved".to_owned())
+                .role(Role::Status)
+                .aria_label(caption)
+                .tooltip(move |_, cx| {
+                    let image = tooltip_image.clone();
+                    let caption = tooltip_caption.clone();
+                    cx.new(|_| CurrentCoverTooltip { image, caption }).into()
+                })
+        };
+        Some(
+            div()
+                .when(jump_page.is_some(), |wrap| {
+                    wrap.debug_selector(|| "cover-current-saved".to_owned())
+                })
+                .child(pill),
+        )
     }
 
     fn render_cover_targets(&self, cx: &mut Context<'_, Self>) -> Div {
@@ -509,11 +793,16 @@ impl AlbumsPane {
                             active,
                             cx,
                             move |pane, cx| {
-                                pane.covers.target = Some(year);
-                                pane.queue_thumbnails(cx);
-                                cx.notify();
+                                if pane.covers.target != Some(year) {
+                                    pane.covers.target = Some(year);
+                                    pane.covers.page = 0;
+                                    pane.stage_scroll.set_offset(gpui::Point::default());
+                                    pane.queue_thumbnails(cx);
+                                    cx.notify();
+                                }
                             },
                         )
+                        .debug_selector(move || format!("cover-target-{idx}"))
                         .aria_toggled(active.into())
                     }),
             )
@@ -578,9 +867,9 @@ impl AlbumsPane {
             && !self.covers.picking;
         card()
             .flex_none()
-            .gap_2()
-            .p_3()
-            .when(compact, |row| row.p_2().gap_1())
+            .px_3()
+            .py_2()
+            .when(compact, Styled::p_2)
             .child(
                 div()
                     .flex()
@@ -588,30 +877,20 @@ impl AlbumsPane {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(eyebrow("CHANGE SCOPE"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(tone(Tone::Muted))
-                            .child(if compact {
-                                "Preview is read-only · Apply asks first"
-                            } else {
-                                "Preview makes no changes. Apply asks for confirmation."
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(self.render_cover_scope(compact, cx))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .when(!compact, |row| row.child(eyebrow("APPLY")))
+                            .child(self.render_cover_scope(compact, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
                             .gap_2()
                             .child(
                                 primary_button(
@@ -681,22 +960,64 @@ impl AlbumsPane {
                 .debug_selector(|| "cover-all-albums".into())
                 .aria_toggled(self.covers.all_albums.into()),
             )
+            .child(self.render_force_toggle(cx))
+    }
+
+    fn render_force_toggle(&self, cx: &mut Context<'_, Self>) -> Stateful<Div> {
+        let checked = self.covers.force;
+        // Use a focus-taking control so clicking Force moves keyboard focus off
+        // Preview/Apply before any subsequent Enter or Space press.
+        div()
+            .id("cover-force")
+            .debug_selector(|| "cover-force".into())
+            .role(Role::CheckBox)
+            .aria_label("Force re-apply")
+            .aria_toggled(checked.into())
+            .focusable()
+            .tab_index(0)
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .min_h(px(29.))
+            .rounded_md()
+            .border_1()
+            .border_color(tone(if checked { Tone::Accent } else { Tone::Border }))
+            .bg(tone(if checked {
+                Tone::Selected
+            } else {
+                Tone::Surface
+            }))
+            .text_sm()
+            .text_color(tone(Tone::Text))
+            .hover(|style| style.bg(tone(Tone::Hover)))
+            .focus_visible(move |style| {
+                style.border_color(tone(if checked { Tone::Text } else { Tone::Accent }))
+            })
+            .on_click(cx.listener(|pane, _, _, cx| {
+                pane.covers.force = !pane.covers.force;
+                pane.dismiss_cover_review(cx);
+                cx.notify();
+            }))
             .child(
-                button(
-                    "cover-force",
-                    "Force re-apply",
-                    true,
-                    self.covers.force,
-                    cx,
-                    |pane, cx| {
-                        pane.covers.force = !pane.covers.force;
-                        pane.dismiss_cover_review(cx);
-                        cx.notify();
-                    },
-                )
-                .debug_selector(|| "cover-force".into())
-                .aria_toggled(self.covers.force.into()),
+                div()
+                    .size(px(15.))
+                    .flex_none()
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(tone(if checked { Tone::Accent } else { Tone::Muted }))
+                    .bg(tone(if checked { Tone::Accent } else { Tone::Inset }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(checked, |box_| {
+                        box_.text_color(tone(Tone::OnAccent))
+                            .child(Icon::new(IconName::Check).size_3())
+                    }),
             )
+            .child("Force re-apply")
     }
 
     fn change_cover_scope(&mut self, all_albums: bool, cx: &mut Context<'_, Self>) {
@@ -710,61 +1031,254 @@ impl AlbumsPane {
     fn render_cover_grid(
         &self,
         album: &PickerAlbum,
-        compact: bool,
-        columns: u16,
+        visible_cells: &[PickerCell],
+        available: (f32, f32),
         cx: &mut Context<'_, Self>,
     ) -> Div {
         let expected_slot = CoverSlotKey {
             album_num: album.album_num,
             start_year: album.start_year,
         };
-        div()
-            .w_full()
-            .grid()
-            .grid_cols(columns)
-            .gap_3()
-            .children(album.cells.iter().map(|cell| {
-                let picked = album.cover.is_some() && cell.media_key == album.cover;
-                let can_pick = !self.covers.picking
-                    && !self.covers.applying
-                    && !self.covers.loading
-                    && cell.media_key.as_ref().is_some_and(|key| !key.is_empty());
-                let label = if picked { "Local pick" } else { "Pick locally" };
-                let item = cell.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .w_full()
-                    .min_w_0()
-                    .p_1()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(tone(if picked { Tone::Accent } else { Tone::Border }))
-                    .bg(tone(Tone::Inset))
-                    .child(cover_candidate_preview(
-                        self.covers.thumbnails.get(&cell.pid),
-                        compact,
-                    ))
-                    .child(
-                        button(
-                            ("cover-candidate", cell.cell),
-                            label,
-                            can_pick,
-                            picked,
-                            cx,
-                            move |pane, cx| pane.pick_cover(item.clone(), expected_slot, cx),
-                        )
-                        .aria_label(format!("Cover candidate {}: {label}", cell.cell))
-                        .aria_toggled(picked.into()),
-                    )
+        let (cols, tile_size) = cover_grid_metrics(available.0, available.1, visible_cells.len());
+        let grid_width = cols as f32 * tile_size + cols.saturating_sub(1) as f32 * COVER_GRID_GAP;
+        div().w_full().flex().justify_center().child(
+            div()
+                .w(px(grid_width))
+                .max_w_full()
+                .flex()
+                .flex_wrap()
+                .gap(px(COVER_GRID_GAP))
+                .children(
+                    visible_cells.iter().map(|cell| {
+                        self.render_cover_tile(album, cell, expected_slot, tile_size, cx)
+                    }),
+                ),
+        )
+    }
+
+    fn render_cover_tile(
+        &self,
+        album: &PickerAlbum,
+        cell: &PickerCell,
+        expected_slot: CoverSlotKey,
+        tile_size: f32,
+        cx: &mut Context<'_, Self>,
+    ) -> Stateful<Div> {
+        let picked = cell_matches_saved_cover(album, cell);
+        let can_pick = !self.covers.picking
+            && !self.covers.applying
+            && !self.covers.loading
+            && cell.media_key.as_ref().is_some_and(|key| !key.is_empty());
+        let state = if picked { "local pick" } else { "pick locally" };
+        let cell_num = cell.cell;
+        // Key by target slot + photo identity so advancing shards/albums or replacing
+        // cells drops stale pointer/keyboard state rather than activating another photo.
+        let slot_id = ElementId::from((
+            ElementId::from(SharedString::from(format!(
+                "cover-candidate:{}:{}",
+                expected_slot.album_num, expected_slot.start_year
+            ))),
+            cell.uid.clone(),
+        ));
+        let tile_id = ElementId::from((slot_id, cell.pid.clone()));
+        let tile = div()
+            .id(tile_id)
+            .debug_selector(move || format!("cover-candidate-{cell_num}"))
+            .role(Role::Button)
+            .aria_label(format!("Cover candidate {cell_num}: {state}"))
+            .aria_toggled(picked.into())
+            .relative()
+            .size(px(tile_size))
+            .flex_none()
+            .overflow_hidden()
+            .rounded_md()
+            .bg(tone(Tone::Inset))
+            .when_else(
+                picked,
+                |el| el.border_2().border_color(tone(Tone::Accent)),
+                |el| el.border_1().border_color(tone(Tone::Border)).p(px(1.)),
+            )
+            .child(cover_candidate_preview(
+                self.covers.thumbnails.get(&cell.pid),
+            ))
+            .when(picked, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "cover-picked-badge".to_owned())
+                        .absolute()
+                        .top_1()
+                        .right_1()
+                        .size_5()
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(tone(Tone::Accent))
+                        .text_color(tone(Tone::OnAccent))
+                        .child(Icon::new(IconName::Check).size_3()),
+                )
+            });
+        if !can_pick {
+            return tile;
+        }
+        let item = cell.clone();
+        // GPUI's focusable `on_click` natively handles pointer release plus unmodified
+        // Enter/Space key-up with focus-generation checking.
+        tile.focusable()
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|style| style.border_color(tone(Tone::Accent)))
+            .focus_visible(move |style| {
+                style.border_color(tone(if picked { Tone::Text } else { Tone::Accent }))
+            })
+            .on_click(cx.listener(move |pane, _, _, cx| {
+                pane.pick_cover(item.clone(), expected_slot, cx);
             }))
     }
 }
 
+const COVER_PAGE_SIZE: usize = 18;
+const COVER_GRID_GAP: f32 = 8.;
+const MIN_COVER_TILE: f32 = 72.;
+const FALLBACK_COVER_TILE: f32 = 96.;
+const MAX_COVER_TILE: f32 = 224.;
+const MAX_COVER_COLUMNS: usize = 8;
+
+/// Match the exact saved source photo `(uid, pid)` when `cover_cell` is present;
+/// fall back to matching by Google Photos `media_key` only for legacy payloads without `cover_cell`.
+fn cell_matches_saved_cover(album: &PickerAlbum, cell: &PickerCell) -> bool {
+    if let Some(saved) = &album.cover_cell {
+        cell.uid == saved.uid && cell.pid == saved.pid
+    } else {
+        album.cover.is_some() && cell.media_key == album.cover
+    }
+}
+
+struct CurrentCoverTooltip {
+    image: Option<Arc<RenderImage>>,
+    caption: SharedString,
+}
+
+impl Render for CurrentCoverTooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = paint_scope(cx);
+        card()
+            .p_2()
+            .gap_1p5()
+            .max_w(px(220.))
+            .when_some(self.image.as_ref(), |el, image| {
+                el.child(
+                    div()
+                        .size(px(140.))
+                        .self_center()
+                        .overflow_hidden()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(tone(Tone::Border))
+                        .child(
+                            img(Arc::clone(image))
+                                .size_full()
+                                .aspect_square()
+                                .object_fit(ObjectFit::Cover),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(tone(Tone::Text))
+                    .whitespace_normal()
+                    .child(self.caption.clone()),
+            )
+    }
+}
+
+fn cover_page_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    cx: &mut Context<'_, AlbumsPane>,
+    action: impl Fn(&mut AlbumsPane, &mut Context<'_, AlbumsPane>) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    let item = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .px_2()
+        .py_0p5()
+        .min_h(px(27.))
+        .rounded_md()
+        .border_1()
+        .border_color(tone(Tone::Border))
+        .bg(tone(Tone::Surface))
+        .text_xs()
+        .text_color(tone(if enabled { Tone::Text } else { Tone::Disabled }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(label);
+    if !enabled {
+        return item;
+    }
+    item.focusable()
+        .tab_index(0)
+        .cursor_pointer()
+        .hover(|style| style.bg(tone(Tone::Hover)))
+        .focus_visible(|style| style.border_color(tone(Tone::Accent)))
+        .on_click(cx.listener(move |pane, _, _, cx| action(pane, cx)))
+}
+
+fn cover_grid_metrics(width: f32, height: f32, count: usize) -> (usize, f32) {
+    let count = count.max(1);
+    let max_cols = count.clamp(1, MAX_COVER_COLUMNS);
+    let mut best: Option<(usize, f32)> = None;
+    for cols in 1..=max_cols {
+        let rows = count.div_ceil(cols);
+        let tile_w = (width - COVER_GRID_GAP * (cols - 1) as f32) / cols as f32;
+        let tile_h = (height - COVER_GRID_GAP * (rows - 1) as f32) / rows as f32;
+        let fit = tile_w.min(tile_h).floor().min(MAX_COVER_TILE);
+        // Iterating cols upward lets `>=` break equal-size ties toward wider grids.
+        if fit >= MIN_COVER_TILE && best.is_none_or(|(_, best_tile)| fit >= best_tile) {
+            best = Some((cols, fit));
+        }
+    }
+    if let Some(found) = best {
+        return found;
+    }
+    let cols = (((width + COVER_GRID_GAP) / (FALLBACK_COVER_TILE + COVER_GRID_GAP)).floor()
+        as usize)
+        .clamp(2.min(max_cols), max_cols);
+    let tile = ((width - COVER_GRID_GAP * (cols - 1) as f32) / cols as f32)
+        .floor()
+        .clamp(MIN_COVER_TILE, MAX_COVER_TILE);
+    (cols, tile)
+}
+
 const COVER_PREVIEW_IMAGE_SELECTOR: &str = "cover-preview-image";
 
-fn cover_candidate_preview(thumbnail: Option<&Option<Arc<RenderImage>>>, compact: bool) -> Div {
+fn current_cover_thumbnail(thumbnail: Option<&Option<Arc<RenderImage>>>) -> Div {
+    let content = match thumbnail {
+        Some(Some(image)) => div().child(
+            img(Arc::clone(image))
+                .size_full()
+                .aspect_square()
+                .object_fit(ObjectFit::Cover),
+        ),
+        _ => div().flex().items_center().justify_center().child(
+            Icon::new(IconName::GalleryVerticalEnd)
+                .size_3()
+                .text_color(tone(Tone::Muted)),
+        ),
+    };
+    content
+        .size_full()
+        .flex_none()
+        .overflow_hidden()
+        .bg(tone(Tone::Hover))
+}
+
+fn cover_candidate_preview(thumbnail: Option<&Option<Arc<RenderImage>>>) -> Div {
     let content = match thumbnail {
         Some(Some(image)) => div().child(
             img(Arc::clone(image))
@@ -787,7 +1301,6 @@ fn cover_candidate_preview(thumbnail: Option<&Option<Arc<RenderImage>>>, compact
     };
     content
         .w_full()
-        .max_w(px(if compact { 100. } else { 128. }))
         .aspect_square()
         .self_center()
         .flex_none()
@@ -893,9 +1406,7 @@ mod tests {
         click_cover_control(cx, "cover-force");
         assert!(cx.debug_bounds("album-confirm").is_none(), "changed force");
         click_cover_control(cx, "apply-covers");
-        click_cover_control(cx, "album-stage-1");
-        assert!(cx.debug_bounds("album-confirm").is_none(), "left Cover");
-        click_cover_control(cx, "album-stage-0");
+        check_stage_scroll(cx, &albums);
         let enter = Keystroke::parse("enter").expect("valid activation key");
         cancel_cover_review_by_keyboard(cx, &albums, &enter)
             .expect("Apply review keyboard controls and focus");
@@ -956,6 +1467,22 @@ mod tests {
             db.albums.get_album_id(ALBUM).expect("read local binding"),
             None
         );
+    }
+
+    fn check_stage_scroll(cx: &mut VisualTestContext, albums: &gpui::Entity<AlbumsPane>) {
+        click_cover_control(cx, "album-stage-1");
+        assert!(cx.debug_bounds("album-confirm").is_none(), "left Cover");
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.run_until_parked();
+        let scroll = albums.read_with(cx, |pane, _| pane.stage_scroll.clone());
+        scroll.set_offset(point(px(0.), px(-120.)));
+        assert!(scroll.offset().y < px(0.));
+        click_cover_control(cx, "album-stage-2");
+        assert_eq!(scroll.offset().y, px(0.), "Tools start at the top");
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        click_cover_control(cx, "album-stage-0");
+        assert_eq!(scroll.offset().y, px(0.), "Cover starts at the top");
     }
 
     fn click_cover_control(cx: &mut VisualTestContext, selector: &'static str) {
@@ -1075,7 +1602,6 @@ mod tests {
     ];
 
     struct CandidatePreviews {
-        compact: bool,
         width: f32,
         image_width: u32,
         image_height: u32,
@@ -1110,7 +1636,7 @@ mod tests {
                 .flex_col()
                 .children(PREVIEW_SELECTORS.into_iter().zip(thumbnails).map(
                     |(selector, thumbnail)| {
-                        cover_candidate_preview(thumbnail.as_ref(), self.compact)
+                        cover_candidate_preview(thumbnail.as_ref())
                             .debug_selector(|| selector.to_owned())
                     },
                 ))
@@ -1118,16 +1644,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn cover_preview_wells_stay_centered_and_square_in_narrow_tracks(cx: &mut TestAppContext) {
-        for (compact, width, edge) in [
-            (true, 240., 100.),
-            (false, 240., 128.),
-            (true, 76., 76.),
-            (false, 92., 92.),
-        ] {
+    fn cover_previews_fill_their_tracks_and_stay_square(cx: &mut TestAppContext) {
+        for width in [76., 92., 100., 128., 148., 174., 240.] {
             for (image_width, image_height) in [(24, 48), (48, 24)] {
                 let (_, cx) = cx.add_window_view(move |_, _| CandidatePreviews {
-                    compact,
                     width,
                     image_width,
                     image_height,
@@ -1142,7 +1662,7 @@ mod tests {
                         .expect("paint the candidate preview");
                     assert_eq!(
                         preview.size,
-                        size(px(edge), px(edge)),
+                        size(px(width), px(width)),
                         "tile width {width}, {selector}"
                     );
                     assert_eq!(
@@ -1163,5 +1683,944 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn seed_cover_sheet_candidates(
+        db_path: &Path,
+        album: &str,
+        albums: &gpui::Entity<AlbumsPane>,
+        cx: &mut VisualTestContext,
+    ) -> Result<(), w2g_db::DbError> {
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::records::{PhotoRecord, PostRecord};
+        use w2g_sync::maint::cover_picker::COVER_CELL_LIMIT;
+
+        let db = w2g_db::SyncDatabase::open(db_path)?;
+        let photos: Vec<_> = (1..=COVER_CELL_LIMIT)
+            .map(|n| {
+                let mut photo = PhotoRecord::new(
+                    format!("cover-pid-{n:02}"),
+                    "cover-post",
+                    PhotoStatus::Uploaded,
+                );
+                photo.media_key = Some(format!("media-{n:02}"));
+                photo.dedup_key = Some(format!("dedup-{n:02}"));
+                photo.photo_score = 100.0 - n as f64;
+                photo
+            })
+            .collect();
+        db.photos.record_batch_sync(
+            "222222",
+            1,
+            &["cover-post"],
+            &photos,
+            Some(album),
+            &[PostRecord::new("cover-post")],
+        )?;
+        drop(db);
+
+        // Use a local thumbnail stub so tests never touch Sina CDN across reloads.
+        albums.update(cx, |pane, cx| {
+            pane.covers.thumbnail_stub = Some(Arc::new(|pid| {
+                let even = pid
+                    .rsplit('-')
+                    .next()
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .is_some_and(|n| n % 2 == 0);
+                let (w, h) = if even { (24, 48) } else { (48, 24) };
+                Some(border_fixture(w, h))
+            }));
+            pane.refresh(cx);
+        });
+        cx.run_until_parked();
+        Ok(())
+    }
+
+    #[gpui::test]
+    fn cover_sheet_fits_all_square_candidates_on_one_screen(cx: &mut TestAppContext) {
+        const ALBUM: &str = "Full cover sheet";
+        let temp = tempfile::tempdir().expect("isolated Studio home");
+        let config = temp.path().join("config.toml");
+        let db_path = temp.path().join("state.sqlite3");
+        save_config_doc(&config, &ConfigDocument::default()).expect("seed empty config");
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open fixture catalog");
+        db.albums
+            .create_album_entry(&AlbumEntry::new(ALBUM, vec!["222222".to_owned()]))
+            .expect("seed local profile");
+        drop(db);
+
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            config,
+            db_path.clone(),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        cx.run_until_parked();
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("stock Kit Root contains Studio");
+        cx.simulate_keystrokes("4");
+        cx.run_until_parked();
+        let albums = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
+        seed_cover_sheet_candidates(&db_path, ALBUM, &albums, cx).expect("seed cover sheet");
+
+        assert_eq!(COVER_CELL_LIMIT, 36);
+        assert_eq!(COVER_PAGE_SIZE, 18);
+        for (width, height, must_fit_all, min_tile) in [
+            (1600., 900., true, 160.),
+            (1440., 900., true, 145.),
+            (1280., 720., true, 120.),
+            (1920., 1080., true, 200.),
+            (960., 560., false, 72.),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let stage = cx
+                .debug_bounds("album-stage-content")
+                .expect("visible album stage content");
+            let first = cx
+                .debug_bounds("cover-candidate-1")
+                .expect("first cover candidate tile");
+            let last = cx
+                .debug_bounds("cover-candidate-18")
+                .expect("last cover candidate tile on page 1");
+            assert!(
+                cx.debug_bounds("cover-candidate-19").is_none(),
+                "{width}x{height}: page 1 should cap at 18 tiles"
+            );
+            assert!(
+                cx.debug_bounds("cover-page-next").is_some(),
+                "{width}x{height}: 36 candidates should show Next"
+            );
+            assert_eq!(first.size.width, first.size.height, "{width}x{height}");
+            assert_eq!(first.size, last.size);
+            assert!(
+                first.size.width >= px(min_tile),
+                "{width}x{height}: tile {:?} smaller than {min_tile}",
+                first.size
+            );
+            if must_fit_all {
+                assert!(
+                    last.bottom() <= stage.bottom(),
+                    "{width}x{height}: last {last:?} overflows stage {stage:?}"
+                );
+                assert!(
+                    last.right() <= stage.right(),
+                    "{width}x{height}: last {last:?} overflows stage right {stage:?}"
+                );
+            }
+        }
+
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        cx.run_until_parked();
+        let before_size = cx
+            .debug_bounds("cover-candidate-1")
+            .expect("first cover tile")
+            .size;
+        click_cover_control(cx, "cover-candidate-5");
+        assert!(cx.debug_bounds("cover-picked-badge").is_some());
+        let stage = cx
+            .debug_bounds("album-stage-content")
+            .expect("visible stage with notice");
+        let after_first = cx
+            .debug_bounds("cover-candidate-1")
+            .expect("first cover tile after pick");
+        let after_last = cx
+            .debug_bounds("cover-candidate-18")
+            .expect("last cover tile after pick");
+        assert_eq!(after_first.size, before_size);
+        assert!(
+            after_last.bottom() <= stage.bottom(),
+            "after pick: last {after_last:?} overflows stage {stage:?}"
+        );
+
+        // Keyboard Tab + Enter from the picked tile selects the next candidate.
+        cx.simulate_keystrokes("tab");
+        let enter = Keystroke::parse("enter").expect("valid activation key");
+        press_enter(cx, &enter);
+        let picked_cover = ReadOnlyDb::open(&db_path)
+            .expect("read updated DB")
+            .query_cover_targets(Some(ALBUM), 1)
+            .expect("query saved cover")
+            .into_iter()
+            .next()
+            .and_then(|target| target.media_key);
+        assert_eq!(picked_cover.as_deref(), Some("media-06"));
+    }
+
+    #[test]
+    fn cover_grid_metrics_maximizes_square_tiles_within_budget() {
+        for (width, height, count, must_fit_height) in [
+            (1132., 564., 18, true),
+            (972., 564., 18, true),
+            (828., 412., 18, true),
+            (1452., 744., 18, true),
+            (1132., 564., 12, true),
+            (1132., 564., 3, true),
+            (594., 140., 18, false),
+            (60., 60., 1, false),
+            (60., 60., 0, false),
+        ] {
+            let (cols, tile) = cover_grid_metrics(width, height, count);
+            assert!((1..=MAX_COVER_COLUMNS).contains(&cols));
+            assert!((MIN_COVER_TILE..=MAX_COVER_TILE).contains(&tile));
+            let grid_w = cols as f32 * tile + cols.saturating_sub(1) as f32 * COVER_GRID_GAP;
+            assert!(
+                width < MIN_COVER_TILE || grid_w <= width + 0.01,
+                "{width}x{height} ({count}): grid width {grid_w} exceeds {width}"
+            );
+            if must_fit_height {
+                let rows = count.div_ceil(cols);
+                let grid_h = rows as f32 * tile + rows.saturating_sub(1) as f32 * COVER_GRID_GAP;
+                assert!(
+                    grid_h <= height + 0.01,
+                    "{width}x{height} ({count}): grid height {grid_h} exceeds {height}"
+                );
+            }
+        }
+    }
+
+    fn seed_album_photos(
+        db_path: &Path,
+        album: &str,
+        uid: &str,
+        prefix: &str,
+        count: usize,
+    ) -> Result<(), w2g_db::DbError> {
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::records::{PhotoRecord, PostRecord};
+
+        let db = w2g_db::SyncDatabase::open(db_path)?;
+        let photos: Vec<_> = (1..=count)
+            .map(|n| {
+                let mut photo = PhotoRecord::new(
+                    format!("{prefix}-pid-{n:02}"),
+                    format!("{prefix}-post"),
+                    PhotoStatus::Uploaded,
+                );
+                photo.media_key = Some(format!("{prefix}-media-{n:02}"));
+                photo.dedup_key = Some(format!("{prefix}-dedup-{n:02}"));
+                photo.photo_score = 100.0 - n as f64;
+                photo
+            })
+            .collect();
+        db.photos.record_batch_sync(
+            uid,
+            1,
+            &[&format!("{prefix}-post")],
+            &photos,
+            Some(album),
+            &[PostRecord::new(format!("{prefix}-post"))],
+        )?;
+        Ok(())
+    }
+
+    fn read_album_cover(db_path: &Path, album: &str) -> Result<Option<String>, w2g_db::DbError> {
+        Ok(ReadOnlyDb::open(db_path)?
+            .query_cover_targets(Some(album), 1)?
+            .into_iter()
+            .find(|t| t.album_name == album)
+            .and_then(|t| t.media_key))
+    }
+
+    fn swap_first_cover_cells(albums: &gpui::Entity<AlbumsPane>, cx: &mut VisualTestContext) {
+        albums.update(cx, |pane, cx| {
+            let album_num = pane.covers.focused.album_num;
+            let target = pane.covers.target;
+            if let Some(album) = pane
+                .covers
+                .focused
+                .picker
+                .albums
+                .iter_mut()
+                .find(|a| Some(a.album_num) == album_num && Some(a.start_year) == target)
+            {
+                album.cells.swap(0, 1);
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn focus_control_without_click(
+        cx: &mut VisualTestContext,
+        selector: &'static str,
+    ) -> Option<()> {
+        let pos = cx.debug_bounds(selector)?.center();
+        let outside = point(px(2.), px(2.));
+        let mods = Modifiers::none();
+        cx.simulate_mouse_move(pos, None, mods);
+        cx.simulate_mouse_down(pos, MouseButton::Left, mods);
+        cx.simulate_mouse_move(outside, Some(MouseButton::Left), mods);
+        cx.simulate_mouse_up(outside, MouseButton::Left, mods);
+        Some(())
+    }
+
+    type CoverFixture<'a> = (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        gpui::Entity<AlbumsPane>,
+        &'a mut VisualTestContext,
+    );
+
+    fn open_cover_fixture<'a>(
+        cx: &'a mut TestAppContext,
+        albums_to_seed: &[(&str, &str)],
+    ) -> Result<CoverFixture<'a>, Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().join("config.toml");
+        let db_path = temp.path().join("state.sqlite3");
+        save_config_doc(&config, &ConfigDocument::default())?;
+        let db = w2g_db::SyncDatabase::open(&db_path)?;
+        for &(name, uid) in albums_to_seed {
+            db.albums
+                .create_album_entry(&AlbumEntry::new(name, vec![uid.to_owned()]))?;
+        }
+        drop(db);
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            config,
+            db_path.clone(),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        cx.run_until_parked();
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .ok_or("Kit hosts Studio")?;
+        cx.simulate_keystrokes("4");
+        cx.run_until_parked();
+        let albums = studio
+            .read_with(cx, |studio, _| studio.albums.clone())
+            .ok_or("Library pane")?;
+        Ok((temp, db_path, albums, cx))
+    }
+
+    #[gpui::test]
+    fn cover_tile_rejects_stale_release_single_picks_on_enter_and_retries_failed_thumbs(
+        cx: &mut TestAppContext,
+    ) {
+        const ALBUM_A: &str = "Album Alpha";
+        const ALBUM_B: &str = "Album Beta";
+        let (_temp, db_path, albums, cx) =
+            open_cover_fixture(cx, &[(ALBUM_A, "300001"), (ALBUM_B, "300002")])
+                .expect("open two-album cover fixture");
+
+        seed_album_photos(&db_path, ALBUM_A, "300001", "a", 4).expect("seed A photos");
+        seed_album_photos(&db_path, ALBUM_B, "300002", "b", 4).expect("seed B photos");
+        albums.update(cx, |pane, cx| {
+            pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
+            pane.refresh(cx);
+        });
+        cx.run_until_parked();
+
+        // 1. Stale mouse release after replacing slot 0's photo must not save any pick.
+        let pos = cx
+            .debug_bounds("cover-candidate-1")
+            .expect("cell 1 bounds")
+            .center();
+        let mods = Modifiers::none();
+        cx.simulate_mouse_move(pos, None, mods);
+        cx.simulate_mouse_down(pos, MouseButton::Left, mods);
+        swap_first_cover_cells(&albums, cx);
+        assert_eq!(
+            cx.debug_bounds("cover-candidate-2").map(|b| b.center()),
+            Some(pos)
+        );
+        cx.simulate_mouse_up(pos, MouseButton::Left, mods);
+        cx.run_until_parked();
+        assert_eq!(read_album_cover(&db_path, ALBUM_A).expect("read A"), None);
+        swap_first_cover_cells(&albums, cx);
+
+        // 2. Held Enter repeats do not pick early; key-up picks Album A once and leaves Album B untouched.
+        focus_control_without_click(cx, "cover-candidate-1").expect("focus Album A cell 1");
+        let enter = Keystroke::parse("enter").expect("enter keystroke");
+        cx.simulate_event(KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        for _ in 0..2 {
+            cx.simulate_event(KeyDownEvent {
+                keystroke: enter.clone(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+        }
+        cx.run_until_parked();
+        assert_eq!(read_album_cover(&db_path, ALBUM_A).expect("read A"), None);
+        assert_eq!(read_album_cover(&db_path, ALBUM_B).expect("read B"), None);
+        cx.simulate_event(KeyUpEvent {
+            keystroke: enter.clone(),
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            read_album_cover(&db_path, ALBUM_A)
+                .expect("read A")
+                .as_deref(),
+            Some("a-media-01")
+        );
+        assert_eq!(read_album_cover(&db_path, ALBUM_B).expect("read B"), None);
+        albums.read_with(cx, |pane, _| {
+            assert_eq!(pane.selected.as_deref(), Some(ALBUM_B));
+        });
+
+        // 3. Changing focus or switching albums between key-down and key-up must not pick.
+        focus_control_without_click(cx, "cover-candidate-1").expect("focus Album B cell 1");
+        cx.simulate_event(KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_keystrokes("tab");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: enter.clone(),
+        });
+        cx.run_until_parked();
+        assert_eq!(read_album_cover(&db_path, ALBUM_B).expect("read B"), None);
+
+        focus_control_without_click(cx, "cover-candidate-2").expect("focus Album B cell 2");
+        cx.simulate_event(KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        albums.update(cx, |pane, cx| {
+            pane.select(Some(ALBUM_A.to_owned()), cx);
+            pane.load_covers(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_event(KeyUpEvent { keystroke: enter });
+        cx.run_until_parked();
+        assert_eq!(read_album_cover(&db_path, ALBUM_B).expect("read B"), None);
+        assert_eq!(
+            read_album_cover(&db_path, ALBUM_A)
+                .expect("read A")
+                .as_deref(),
+            Some("a-media-01")
+        );
+        albums.update(cx, |pane, cx| {
+            pane.select(Some(ALBUM_B.to_owned()), cx);
+            pane.load_covers(cx);
+        });
+        cx.run_until_parked();
+
+        // 4. queue_thumbnails clears failed `None` entries while keeping valid cached thumbnails.
+        albums.update(cx, |pane, cx| {
+            pane.stage = super::super::Stage::Profile;
+            pane.covers
+                .thumbnails
+                .insert("b-pid-01".to_owned(), Some(border_fixture(24, 24)));
+            pane.covers.thumbnails.insert("b-pid-02".to_owned(), None);
+            pane.queue_thumbnails(cx);
+            assert!(pane.covers.thumbnails.contains_key("b-pid-01"));
+            assert!(!pane.covers.thumbnails.contains_key("b-pid-02"));
+            assert!(
+                pane.covers
+                    .thumbnail_queue
+                    .iter()
+                    .any(|c| c.pid == "b-pid-02")
+            );
+            assert!(
+                pane.covers
+                    .thumbnail_queue
+                    .iter()
+                    .all(|c| c.pid != "b-pid-01")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn clicking_force_moves_keyboard_focus_off_previous_cover_action(cx: &mut TestAppContext) {
+        let (_temp, _db_path, albums, cx) =
+            open_cover_fixture(cx, &[("Focus fixture", "400001")]).expect("open cover fixture");
+        albums.update(cx, |pane, _| {
+            pane.covers.job_trace = Some(Vec::new());
+        });
+
+        let enter = Keystroke::parse("enter").expect("enter keystroke");
+        let space = Keystroke::parse("space").expect("space keystroke");
+        for previous in ["apply-covers", "preview-covers"] {
+            focus_control_without_click(cx, previous).expect("focus previous cover action");
+            click_cover_control(cx, "cover-force");
+            let after_click = albums.read_with(cx, |pane, _| {
+                assert!(pane.confirmation.is_none());
+                assert!(pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty));
+                pane.covers.force
+            });
+            press_enter(cx, &enter);
+            albums.read_with(cx, |pane, _| {
+                assert_eq!(pane.covers.force, !after_click, "Enter after {previous}");
+                assert!(pane.confirmation.is_none());
+                assert!(
+                    pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty),
+                    "Enter after clicking Force must not start {previous}"
+                );
+            });
+            press_enter(cx, &space);
+            albums.read_with(cx, |pane, _| {
+                assert_eq!(pane.covers.force, after_click, "Space after {previous}");
+                assert!(pane.confirmation.is_none());
+                assert!(
+                    pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty),
+                    "Space after clicking Force must not start {previous}"
+                );
+            });
+        }
+    }
+
+    fn assert_outside_ranked_cover_visible(
+        albums: &gpui::Entity<AlbumsPane>,
+        cx: &mut VisualTestContext,
+        pid: &str,
+        expect_last: &'static str,
+    ) -> Option<()> {
+        assert!(cx.debug_bounds("cover-current-saved").is_some());
+        assert!(cx.debug_bounds("cover-picked-badge").is_some());
+        assert!(cx.debug_bounds("cover-jump-saved").is_none());
+        albums.read_with(cx, |pane, _| {
+            assert!(
+                pane.covers.thumbnails.get(pid).is_some_and(Option::is_some),
+                "saved outside-36 cover thumbnail must load"
+            );
+        });
+        let stage = cx.debug_bounds("album-stage-content")?;
+        let last = cx.debug_bounds(expect_last)?;
+        assert!(last.bottom() <= stage.bottom());
+        Some(())
+    }
+
+    #[gpui::test]
+    fn cover_pagination_shows_ranks_19_to_36_resets_on_album_switch_and_keeps_saved_cover(
+        cx: &mut TestAppContext,
+    ) {
+        const FULL: &str = "Album Full";
+        const SMALL: &str = "Album Small";
+        let (_temp, db_path, albums, cx) =
+            open_cover_fixture(cx, &[(FULL, "500001"), (SMALL, "500002")])
+                .expect("open two-album pagination fixture");
+        seed_album_photos(&db_path, FULL, "500001", "full", 40).expect("seed 40 photos");
+        seed_album_photos(&db_path, SMALL, "500002", "small", 12).expect("seed 12 photos");
+        albums.update(cx, |pane, cx| {
+            pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
+            pane.refresh(cx);
+        });
+        cx.run_until_parked();
+
+        // Page 1 shows ranks 1..=18 and Next; clicking Next shows ranks 19..=36 without repeats.
+        let page1_pids = albums.read_with(cx, |pane, _| {
+            let album = pane.covers.current().expect("focused full album");
+            assert_eq!(album.cells.len(), 36);
+            let (page, total, slice) = pane.covers.page_slice(album);
+            assert_eq!((page, total, slice.len()), (0, 2, 18));
+            slice.iter().map(|c| c.pid.clone()).collect::<Vec<_>>()
+        });
+        assert!(cx.debug_bounds("cover-candidate-1").is_some());
+        assert!(cx.debug_bounds("cover-candidate-18").is_some());
+        assert!(cx.debug_bounds("cover-candidate-19").is_none());
+        click_cover_control(cx, "cover-page-next");
+        let page2_pids = albums.read_with(cx, |pane, _| {
+            let album = pane.covers.current().expect("focused full album");
+            let (page, total, slice) = pane.covers.page_slice(album);
+            assert_eq!((page, total, slice.len()), (1, 2, 18));
+            slice.iter().map(|c| c.pid.clone()).collect::<Vec<_>>()
+        });
+        assert_eq!(page1_pids.first().map(String::as_str), Some("full-pid-01"));
+        assert_eq!(page1_pids.last().map(String::as_str), Some("full-pid-18"));
+        assert_eq!(page2_pids.first().map(String::as_str), Some("full-pid-19"));
+        assert_eq!(page2_pids.last().map(String::as_str), Some("full-pid-36"));
+        assert!(page2_pids.iter().all(|pid| !page1_pids.contains(pid)));
+        assert!(cx.debug_bounds("cover-candidate-18").is_none());
+        let stage = cx
+            .debug_bounds("album-stage-content")
+            .expect("stage bounds");
+        let last_p2 = cx.debug_bounds("cover-candidate-36").expect("rank 36 tile");
+        assert!(last_p2.bottom() <= stage.bottom());
+
+        // Switching to a <=18 album resets to page 1 and hides Next; switching back stays on page 1.
+        click_cover_control(cx, "album-roster-row-1");
+        albums.read_with(cx, |pane, _| {
+            assert_eq!(pane.selected.as_deref(), Some(SMALL));
+            assert_eq!(pane.covers.page, 0);
+        });
+        assert!(cx.debug_bounds("cover-page-next").is_none());
+        assert!(cx.debug_bounds("cover-candidate-12").is_some());
+
+        click_cover_control(cx, "album-roster-row-0");
+        albums.read_with(cx, |pane, _| {
+            assert_eq!(pane.selected.as_deref(), Some(FULL));
+            assert_eq!(pane.covers.page, 0);
+        });
+        assert!(cx.debug_bounds("cover-candidate-1").is_some());
+        assert!(cx.debug_bounds("cover-candidate-19").is_none());
+
+        // A saved cover outside the ranked 36 stays visible as Current cover on page 1 and page 2.
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
+        db.albums
+            .set_cover_pick("500001", "full-pid-40")
+            .expect("pick rank-40 cover outside top 36");
+        drop(db);
+        albums.update(cx, AlbumsPane::refresh);
+        cx.run_until_parked();
+        assert_outside_ranked_cover_visible(&albums, cx, "full-pid-40", "cover-candidate-18")
+            .expect("page 1 outside-36 saved cover");
+        click_cover_control(cx, "cover-page-next");
+        assert_outside_ranked_cover_visible(&albums, cx, "full-pid-40", "cover-candidate-36")
+            .expect("page 2 outside-36 saved cover");
+
+        // Picking rank 25 on page 2 saves it, auto-advances to Album Small on page 1,
+        // and returning to Album Full starts on page 1 with a Show page 2 shortcut to rank 25.
+        click_cover_control(cx, "cover-candidate-25");
+        assert_eq!(
+            read_album_cover(&db_path, FULL)
+                .expect("read saved rank 25 cover")
+                .as_deref(),
+            Some("full-media-25")
+        );
+        albums.read_with(cx, |pane, _| {
+            assert_eq!(pane.selected.as_deref(), Some(SMALL));
+            assert_eq!(pane.covers.page, 0);
+        });
+        click_cover_control(cx, "album-roster-row-0");
+        albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 0));
+        assert!(cx.debug_bounds("cover-current-saved").is_some());
+        click_cover_control(cx, "cover-jump-saved");
+        albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
+        assert!(cx.debug_bounds("cover-current-saved").is_none());
+        assert!(cx.debug_bounds("cover-picked-badge").is_some());
+        click_cover_control(cx, "cover-page-prev");
+        albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 0));
+        assert!(cx.debug_bounds("cover-current-saved").is_some());
+    }
+
+    fn seed_year_photos(
+        db_path: &Path,
+        album: &str,
+        uid: &str,
+        prefix: &str,
+        year: i32,
+        base_score: f64,
+        count: usize,
+    ) -> Result<(), w2g_db::DbError> {
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::records::{PhotoRecord, PostRecord};
+
+        let db = w2g_db::SyncDatabase::open(db_path)?;
+        let ts = w2g_core::datetime::display_year_start_unix_secs(year).unwrap_or_default() as f64;
+        let photos: Vec<_> = (1..=count)
+            .map(|n| {
+                let mut photo = PhotoRecord::new(
+                    format!("{prefix}-pid-{n:02}"),
+                    format!("{prefix}-post"),
+                    PhotoStatus::Uploaded,
+                );
+                photo.media_key = Some(format!("{prefix}-media-{n:02}"));
+                photo.dedup_key = Some(format!("{prefix}-dedup-{n:02}"));
+                photo.photo_score = base_score - n as f64;
+                photo.taken_ts = Some(ts + n as f64);
+                photo
+            })
+            .collect();
+        db.photos.record_batch_sync(
+            uid,
+            1,
+            &[&format!("{prefix}-post")],
+            &photos,
+            Some(album),
+            &[PostRecord::new(format!("{prefix}-post"))],
+        )?;
+        Ok(())
+    }
+
+    #[gpui::test]
+    fn cover_pagination_boundary_keyboard_and_shard_reset(cx: &mut TestAppContext) {
+        const ALBUM: &str = "Boundary & shards";
+        let (_temp, db_path, albums, cx) =
+            open_cover_fixture(cx, &[(ALBUM, "600001")]).expect("open boundary fixture");
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
+        let album_num = db
+            .albums
+            .album_num_for_name(ALBUM)
+            .expect("query album num")
+            .expect("saved album num");
+        db.albums
+            .upsert_album_shard(ALBUM, 2020, 2021, "shard-id-2020", false)
+            .expect("insert year shard");
+        drop(db);
+        seed_year_photos(&db_path, ALBUM, "600001", "main", 2025, 100.0, 18).expect("seed 18 main");
+        seed_year_photos(&db_path, ALBUM, "600001", "y20", 2020, 100.0, 20).expect("seed 20 shard");
+        albums.update(cx, |pane, cx| {
+            pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
+            pane.refresh(cx);
+        });
+        cx.run_until_parked();
+
+        // Exact 18-candidate boundary hides Next; adding a 19th shows Next with rank 19 on page 2.
+        assert!(cx.debug_bounds("cover-page-next").is_none());
+        seed_year_photos(&db_path, ALBUM, "600001", "extra", 2025, 50.0, 1)
+            .expect("seed 19th main");
+        albums.update(cx, AlbumsPane::refresh);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("cover-page-next").is_some());
+
+        // Keyboard Enter on Next, disabled button no-ops, Space on Previous, Enter on Show page 2.
+        let enter = Keystroke::parse("enter").expect("enter");
+        let space = Keystroke::parse("space").expect("space");
+        click_cover_control(cx, "cover-page-prev");
+        albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 0));
+        focus_control_without_click(cx, "cover-page-next").expect("focus Next");
+        press_enter(cx, &enter);
+        albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
+        assert!(cx.debug_bounds("cover-candidate-19").is_some());
+        assert!(cx.debug_bounds("cover-candidate-18").is_none());
+        assert!(cx.debug_bounds("cover-candidate-20").is_none());
+        click_cover_control(cx, "cover-page-next");
+        albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
+        focus_control_without_click(cx, "cover-page-prev").expect("focus Previous");
+        press_enter(cx, &space);
+        albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 0));
+
+        // Save rank 19 and jump to page 2 via keyboard Enter on Show page 2.
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
+        db.albums
+            .set_cover_pick("600001", "extra-pid-01")
+            .expect("pick rank 19");
+        drop(db);
+        albums.update(cx, AlbumsPane::refresh);
+        cx.run_until_parked();
+        focus_control_without_click(cx, "cover-jump-saved").expect("focus Show page 2");
+        press_enter(cx, &enter);
+        albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
+
+        // Switching to the year-shard chip resets page 2 -> page 1.
+        click_cover_control(cx, "cover-target-1");
+        albums.read_with(cx, |pane, _| {
+            assert_eq!(pane.covers.target, Some(2020));
+            assert_eq!(pane.covers.page, 0);
+        });
+        // Auto-advancing from page 2 of a shard to an unpicked primary slot also resets to page 1.
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
+        db.albums
+            .remove_cover(album_num, i32::MIN)
+            .expect("clear primary cover");
+        drop(db);
+        albums.update(cx, AlbumsPane::refresh);
+        cx.run_until_parked();
+        click_cover_control(cx, "cover-page-next");
+        albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
+        click_cover_control(cx, "cover-candidate-19");
+        albums.read_with(cx, |pane, _| {
+            assert_eq!(pane.covers.target, Some(i32::MIN));
+            assert_eq!(pane.covers.page, 0);
+        });
+    }
+
+    #[gpui::test]
+    fn cover_current_strip_and_notice_fit_all_standard_desktop_sizes(cx: &mut TestAppContext) {
+        const ALBUM: &str = "Strip fit";
+        let (_temp, db_path, albums, cx) =
+            open_cover_fixture(cx, &[(ALBUM, "700001")]).expect("open strip fit fixture");
+        seed_album_photos(&db_path, ALBUM, "700001", "fit", 40).expect("seed 40 photos");
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
+        db.albums
+            .set_cover_pick("700001", "fit-pid-40")
+            .expect("pick outside top 36");
+        drop(db);
+        albums.update(cx, |pane, cx| {
+            pane.covers.thumbnail_stub = Some(Arc::new(|pid| {
+                (pid != "fit-pid-40").then(|| border_fixture(24, 24))
+            }));
+            pane.notice = Some(Ok("Picked a cover locally for Strip fit.".to_owned()));
+            pane.refresh(cx);
+        });
+        cx.run_until_parked();
+
+        for (width, height, must_fit) in [
+            (1280., 720., true),
+            (1440., 900., true),
+            (1600., 900., true),
+            (1920., 1080., true),
+            (960., 560., false),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            assert!(
+                cx.debug_bounds("cover-current-saved").is_some(),
+                "{width}x{height}: missing inline Current cover pill"
+            );
+            let stage = cx
+                .debug_bounds("album-stage-content")
+                .expect("stage bounds");
+            let outside_first = cx
+                .debug_bounds("cover-candidate-1")
+                .expect("first tile with outside-36 cover");
+            let last = cx
+                .debug_bounds("cover-candidate-18")
+                .expect("last tile on page 1");
+            if must_fit {
+                assert!(
+                    last.bottom() <= stage.bottom(),
+                    "{width}x{height}: last {last:?} overflows stage {stage:?} with pill + notice"
+                );
+                assert!(
+                    last.right() <= stage.right(),
+                    "{width}x{height}: last {last:?} overflows stage right {stage:?}"
+                );
+                // Switching to page 2 keeps the exact same grid origin and tile size.
+                click_cover_control(cx, "cover-page-next");
+                let page2_first = cx
+                    .debug_bounds("cover-candidate-19")
+                    .expect("first tile on page 2");
+                assert_eq!(
+                    page2_first, outside_first,
+                    "{width}x{height}: Current cover pill must not shift or shrink the grid"
+                );
+                click_cover_control(cx, "cover-page-prev");
+            }
+        }
+
+        // Switching from a page-1 cover (pill hidden) to page 2 (pill visible) causes zero layout shift.
+        cx.simulate_resize(size(px(1600.), px(900.)));
+        cx.run_until_parked();
+        click_cover_control(cx, "cover-candidate-5");
+        assert!(cx.debug_bounds("cover-current-saved").is_none());
+        let p1_first = cx.debug_bounds("cover-candidate-1").expect("page 1 first");
+        click_cover_control(cx, "cover-page-next");
+        assert!(cx.debug_bounds("cover-current-saved").is_some());
+        let p2_first = cx.debug_bounds("cover-candidate-19").expect("page 2 first");
+        assert_eq!(
+            p2_first, p1_first,
+            "showing inline Current cover pill on page 2 must not shift or shrink tiles"
+        );
+    }
+
+    #[gpui::test]
+    fn saved_cover_matches_exact_source_photo_when_media_key_is_shared(cx: &mut TestAppContext) {
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::records::{PhotoRecord, PostRecord};
+
+        const ALBUM: &str = "Shared key";
+        let (_temp, db_path, albums, cx) =
+            open_cover_fixture(cx, &[(ALBUM, "800001")]).expect("open shared-key fixture");
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
+        let photos: Vec<_> = (1..=40)
+            .map(|n| {
+                let mut photo =
+                    PhotoRecord::new(format!("dup-pid-{n:02}"), "dup-post", PhotoStatus::Uploaded);
+                let shared = matches!(n, 1 | 25 | 40);
+                photo.media_key = Some(if shared {
+                    "shared-mk".to_owned()
+                } else {
+                    format!("unique-mk-{n:02}")
+                });
+                photo.dedup_key = Some(format!("dup-dedup-{n:02}"));
+                photo.photo_score = 100.0 - f64::from(n);
+                photo
+            })
+            .collect();
+        db.photos
+            .record_batch_sync(
+                "800001",
+                1,
+                &["dup-post"],
+                &photos,
+                Some(ALBUM),
+                &[PostRecord::new("dup-post")],
+            )
+            .expect("seed 40 photos with shared media_key");
+        // Case A: save rank-40 photo outside top 36 while rank 1 & rank 25 share its media_key.
+        db.albums
+            .set_cover_pick("800001", "dup-pid-40")
+            .expect("pick rank-40 cover");
+        drop(db);
+        cx.simulate_accessibility_activation();
+        albums.update(cx, |pane, cx| {
+            pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
+            pane.refresh(cx);
+        });
+        cx.run_until_parked();
+
+        let pill = cx
+            .debug_bounds("cover-current-saved")
+            .expect("saved rank-40 photo must remain visible even though rank 1 shares its key");
+        let badge = cx.debug_bounds("cover-picked-badge").expect("picked badge");
+        let rank1 = cx.debug_bounds("cover-candidate-1").expect("rank 1 tile");
+        assert!(pill.contains(&badge.center()));
+        assert!(!rank1.contains(&badge.center()));
+        assert!(cx.debug_bounds("cover-jump-saved").is_none());
+        albums.read_with(cx, |pane, _| {
+            assert!(
+                pane.covers
+                    .thumbnails
+                    .get("dup-pid-40")
+                    .is_some_and(Option::is_some)
+            );
+        });
+        let a11y = cx.update(|window, _| window.debug_a11y_tree_json().expect("a11y tree"));
+        assert!(a11y.contains("Cover candidate 1: pick locally"));
+        assert!(!a11y.contains("Cover candidate 1: local pick"));
+
+        // Page 2 must also keep rank-40 in Current cover and not badge rank 25.
+        click_cover_control(cx, "cover-page-next");
+        let pill_p2 = cx.debug_bounds("cover-current-saved").expect("page 2 pill");
+        let badge_p2 = cx.debug_bounds("cover-picked-badge").expect("page 2 badge");
+        let rank25 = cx.debug_bounds("cover-candidate-25").expect("rank 25 tile");
+        assert!(pill_p2.contains(&badge_p2.center()));
+        assert!(!rank25.contains(&badge_p2.center()));
+        assert!(cx.debug_bounds("cover-jump-saved").is_none());
+
+        // Case B: save rank-25 on page 2 while rank-1 on page 1 shares its media_key.
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open db");
+        db.albums
+            .set_cover_pick("800001", "dup-pid-25")
+            .expect("pick rank-25 cover");
+        drop(db);
+        click_cover_control(cx, "cover-page-prev");
+        albums.update(cx, AlbumsPane::refresh);
+        cx.run_until_parked();
+        let pill_b = cx
+            .debug_bounds("cover-current-saved")
+            .expect("rank-25 pill on page 1");
+        let badge_b = cx.debug_bounds("cover-picked-badge").expect("badge");
+        let rank1_b = cx.debug_bounds("cover-candidate-1").expect("rank 1");
+        assert!(pill_b.contains(&badge_b.center()));
+        assert!(!rank1_b.contains(&badge_b.center()));
+        click_cover_control(cx, "cover-jump-saved");
+        albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
+        assert!(cx.debug_bounds("cover-current-saved").is_none());
+        let rank25_tile = cx.debug_bounds("cover-candidate-25").expect("rank 25");
+        let tile_badge = cx
+            .debug_bounds("cover-picked-badge")
+            .expect("rank 25 badge");
+        assert!(rank25_tile.contains(&tile_badge.center()));
+
+        // Case C: legacy payloads without `cover_cell` still fall back to matching `media_key`.
+        let legacy_cell = PickerCell {
+            cell: 1,
+            uid: "800001".to_owned(),
+            pid: "legacy-pid".to_owned(),
+            ext: ".jpg".to_owned(),
+            media_key: Some("legacy-mk".to_owned()),
+        };
+        let legacy_album = PickerAlbum {
+            album_num: 1,
+            start_year: i32::MIN,
+            end_year: i32::MAX,
+            album_name: "Legacy".to_owned(),
+            cells: vec![legacy_cell.clone()],
+            cover: Some("legacy-mk".to_owned()),
+            cover_cell: None,
+            picked: true,
+        };
+        assert!(cell_matches_saved_cover(&legacy_album, &legacy_cell));
     }
 }

@@ -3,19 +3,20 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, rgb, tone};
+use crate::desktop::gpui_ui::theme::{Tone, card, paint_scope, section_title, tone};
 use gpui::{
     Context, Div, EventEmitter, KeyDownEvent, Render, Role, SharedString, Stateful, Subscription,
     Window, div, prelude::*, px, uniform_list,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use w2g_core::text::vietnamese_fold;
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{AlbumConfigDto, AlbumDeleteReq, ConfigViewDto, SyncStartReq};
 
-use super::StudioRoute;
 use super::input::{Input, InputChanged};
+use super::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, StudioRoute, content_viewport, number};
 
 mod cover;
 mod draft;
@@ -24,6 +25,8 @@ mod lookups;
 use cover::CoverSheet;
 use draft::{AlbumDraft, TriBool};
 use lookups::LookupTools;
+
+const ROSTER_WIDTH: f32 = 236.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum RailFilter {
@@ -136,6 +139,7 @@ pub(crate) struct AlbumsPane {
     albums: Vec<AlbumConfigDto>,
     filter: RailFilter,
     stage: Stage,
+    stage_scroll: gpui::ScrollHandle,
     selected: Option<String>,
     creating: bool,
     loading: bool,
@@ -204,6 +208,7 @@ impl AlbumsPane {
             albums: Vec::new(),
             filter: RailFilter::All,
             stage: Stage::Covers,
+            stage_scroll: gpui::ScrollHandle::new(),
             selected: None,
             creating: false,
             loading: false,
@@ -295,6 +300,9 @@ impl AlbumsPane {
     }
 
     fn select(&mut self, name: Option<String>, cx: &mut Context<'_, Self>) {
+        if self.selected != name || self.creating {
+            self.stage_scroll.set_offset(gpui::Point::default());
+        }
         self.selected = name;
         self.creating = false;
         let current = self
@@ -343,6 +351,7 @@ impl AlbumsPane {
             Destination::Existing(name) => self.select(Some(name), cx),
             Destination::New => {
                 self.creating = true;
+                self.stage_scroll.set_offset(gpui::Point::default());
                 self.stage = Stage::Profile;
                 self.baseline = AlbumDraft::default();
                 self.revert(cx);
@@ -548,14 +557,14 @@ impl AlbumsPane {
         .min_w_0()
         .min_h_0();
         div()
-            .w(px(236.))
+            .w(px(ROSTER_WIDTH))
             .h_full()
             .min_h_0()
             .flex_none()
             .flex()
             .flex_col()
-            .gap_3()
-            .p_3()
+            .gap_2p5()
+            .p_2p5()
             .bg(tone(Tone::Rail))
             .border_r_1()
             .border_color(tone(Tone::Border))
@@ -565,13 +574,9 @@ impl AlbumsPane {
                     .items_center()
                     .justify_between()
                     .gap_2()
+                    .child(section_title("Album library"))
                     .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Album library"),
-                    )
-                    .child(
-                        button("add-album", "New", !self.writing, false, cx, |pane, cx| {
+                        primary_button("add-album", "New", !self.writing, cx, |pane, cx| {
                             pane.request_destination(Destination::New, cx);
                         })
                         .debug_selector(|| "add-album".into()),
@@ -600,10 +605,15 @@ impl AlbumsPane {
                     .border_color(tone(Tone::Border))
                     .text_xs()
                     .text_color(tone(Tone::Muted))
-                    .child(format!("{visible} of {} albums", self.albums.len()))
+                    .child(format!(
+                        "{} of {} albums",
+                        number(i64::try_from(visible).unwrap_or_default()),
+                        number(i64::try_from(self.albums.len()).unwrap_or_default()),
+                    ))
                     .child(format!(
                         "{} of {} covers picked",
-                        self.covers.roster.picked, self.covers.roster.total,
+                        number(i64::try_from(self.covers.roster.picked).unwrap_or_default()),
+                        number(i64::try_from(self.covers.roster.total).unwrap_or_default()),
                     )),
             )
     }
@@ -629,6 +639,9 @@ impl AlbumsPane {
                         cx.notify();
                     },
                 )
+                .text_xs()
+                .px_2()
+                .rounded_full()
                 .aria_toggled((self.filter == filter).into())
             }),
         )
@@ -678,6 +691,7 @@ impl AlbumsPane {
                 .items_center()
                 .gap_2()
                 .bg(tone(if current { Tone::Selected } else { Tone::Rail }))
+                .when(!current, |row| row.border_color(tone(Tone::Rail)))
                 .child(
                     div()
                         .w(px(29.))
@@ -716,24 +730,35 @@ impl AlbumsPane {
     }
 
     fn render_profile(&self, cx: &mut Context<'_, Self>) -> Div {
-        let overrides = Field::ALL.into_iter().skip(3).map(|kind| self.field(kind));
+        let fields = |items: &[Field]| {
+            div().flex().flex_wrap().gap_3().children(
+                items
+                    .iter()
+                    .map(|&kind| self.field(kind).flex_1().min_w(px(224.))),
+            )
+        };
         let can_edit = self.creating || self.draft.original_name.is_some();
         let content = div().flex().flex_col().gap_3()
-            .child(if self.creating { "Create local profile" } else { "Edit local profile" })
-            .child(div().text_sm().text_color(rgb(0x00aa_b9c7)).child(
+            .child(section_title(if self.creating { "Create local profile" } else { "Edit local profile" }))
+            .child(div().text_sm().text_color(tone(Tone::Muted)).child(
                 if self.creating {
                     "Choose an unused title. Creating this profile does not change Google Photos."
                 } else {
                     "Saving edits only the local profile. The UID list replaces all current Weibo sources; verify every UID before saving."
                 },
             ))
-            .child(self.field(Field::Name)).child(self.field(Field::Han)).child(self.field(Field::Uids))
-            .child(div().text_sm().child("Screening and favorite overrides"))
-            .child(self.render_choice("solo", "Solo portraits only", self.draft.solo_only, |draft, value| draft.solo_only = value, cx))
-            .child(self.render_choice("favorite", "Favorite best photos", self.draft.favorite_best_photos, |draft, value| draft.favorite_best_photos = value, cx))
-            .children(overrides)
-            .child(self.profile_buttons(cx));
+            .child(fields(&[Field::Name, Field::Han]))
+            .child(self.field(Field::Uids))
+            .child(div().border_t_1().border_color(tone(Tone::Border)).pt_3().child(section_title("Screening and favorites")))
+            .child(div().flex().flex_wrap().gap_3()
+                .child(self.render_choice("solo", "Solo portraits only", self.draft.solo_only, |draft, value| draft.solo_only = value, cx))
+                .child(self.render_choice("favorite", "Favorite best photos", self.draft.favorite_best_photos, |draft, value| draft.favorite_best_photos = value, cx)))
+            .child(fields(&[Field::Face, Field::Ratio, Field::Multi]))
+            .child(fields(&[Field::Favorite, Field::Aspects]));
         div()
+            .flex()
+            .flex_col()
+            .gap_4()
             .when(can_edit, |this| this.child(content))
             .when(!can_edit, |this| {
                 this.child("Select an album, or choose New.")
@@ -767,7 +792,9 @@ impl AlbumsPane {
             .items_center()
             .gap_2()
             .text_sm()
-            .child(label)
+            .flex_1()
+            .min_w(px(310.))
+            .child(div().mr_2().child(label))
             .children(
                 [TriBool::Inherit, TriBool::True, TriBool::False]
                     .into_iter()
@@ -789,11 +816,10 @@ impl AlbumsPane {
     }
 
     fn profile_buttons(&self, cx: &mut Context<'_, Self>) -> Div {
-        let save = button(
+        let save = primary_button(
             "save-profile",
             "Save profile",
             !self.writing && self.config_error.is_none() && (self.is_dirty() || self.creating),
-            true,
             cx,
             Self::save,
         );
@@ -825,17 +851,22 @@ impl AlbumsPane {
                 },
             ))
             .when_some(self.draft.original_name.clone(), |this, name| {
-                this.child(button(
-                    "remove-profile",
-                    "Remove local profile…",
-                    !self.writing,
-                    false,
-                    cx,
-                    move |pane, cx| {
-                        pane.confirmation = Some(Confirmation::Remove(name.clone()));
-                        cx.notify();
-                    },
-                ))
+                this.child(div().flex_1()).child(
+                    button(
+                        "remove-profile",
+                        "Remove local profile…",
+                        !self.writing,
+                        false,
+                        cx,
+                        move |pane, cx| {
+                            pane.confirmation = Some(Confirmation::Remove(name.clone()));
+                            cx.notify();
+                        },
+                    )
+                    .when(!self.writing, |remove| {
+                        remove.text_color(tone(Tone::Danger))
+                    }),
+                )
             })
     }
 
@@ -843,17 +874,10 @@ impl AlbumsPane {
         let title = if self.creating {
             "New album profile"
         } else {
-            self.selected.as_deref().unwrap_or("Albums")
+            self.selected.as_deref().unwrap_or("Choose an album")
         };
         let title = SharedString::from(title.to_owned());
         let title_tooltip = title.clone();
-        let selection = if self.creating {
-            "NEW LOCAL PROFILE"
-        } else if self.selected.is_some() {
-            "SELECTED ALBUM"
-        } else {
-            "ALBUM LIBRARY"
-        };
         let source_detail = self
             .selected
             .as_ref()
@@ -863,14 +887,14 @@ impl AlbumsPane {
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .when(compact, Styled::gap_1)
             .flex_none()
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_3()
+                    .gap_2()
                     .items_center()
                     .justify_between()
                     .child(
@@ -878,9 +902,10 @@ impl AlbumsPane {
                             .min_w_0()
                             .flex_1()
                             .flex()
-                            .flex_col()
-                            .gap_1()
-                            .when(!compact, |heading| heading.child(eyebrow(selection)))
+                            .flex_wrap()
+                            .items_baseline()
+                            .gap_x_2()
+                            .gap_y_0p5()
                             .child(
                                 div()
                                     .id("selected-album-heading")
@@ -889,15 +914,17 @@ impl AlbumsPane {
                                     .tooltip(move |_, cx| {
                                         cx.new(|_| AlbumRosterTooltip(title_tooltip.clone())).into()
                                     })
-                                    .text_size(px(if compact { 22. } else { 28. }))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .when_else(compact, Styled::truncate, |heading| {
-                                        heading.whitespace_normal().line_clamp(2)
-                                    })
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .truncate()
                                     .child(title),
                             )
                             .children(source_detail.map(|text| {
-                                div().text_sm().text_color(tone(Tone::Muted)).child(text)
+                                div()
+                                    .text_xs()
+                                    .text_color(tone(Tone::Muted))
+                                    .whitespace_nowrap()
+                                    .child(text)
                             })),
                     )
                     .child(self.render_album_tools(cx)),
@@ -920,14 +947,6 @@ impl AlbumsPane {
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(button(
-                "album-refresh",
-                "Refresh",
-                !self.loading && !self.writing,
-                false,
-                cx,
-                Self::refresh,
-            ))
             .child(
                 button(
                     "sync-selected-album",
@@ -949,16 +968,13 @@ impl AlbumsPane {
             ))
     }
 
-    fn render_stage_tabs(&self, cx: &mut Context<'_, Self>) -> Stateful<Div> {
-        div()
+    fn render_stage_tabs(&self, cx: &mut Context<'_, Self>) -> Div {
+        let tabs = div()
             .id("album-stage-navigation")
             .role(Role::TabList)
             .flex()
             .flex_wrap()
-            .gap_2()
-            .pb_2()
-            .border_b_1()
-            .border_color(tone(Tone::Border))
+            .gap_1p5()
             .children(
                 [
                     (Stage::Covers, "Cover"),
@@ -976,7 +992,10 @@ impl AlbumsPane {
                         active,
                         cx,
                         move |pane, cx| {
-                            pane.stage = stage;
+                            if pane.stage != stage {
+                                pane.stage_scroll.set_offset(gpui::Point::default());
+                                pane.stage = stage;
+                            }
                             if stage != Stage::Covers {
                                 pane.dismiss_cover_review(cx);
                             }
@@ -985,10 +1004,36 @@ impl AlbumsPane {
                         },
                     )
                     .role(Role::Tab)
+                    .px_3()
+                    .when(!active, |tab| {
+                        tab.bg(tone(Tone::Canvas))
+                            .border_color(tone(Tone::Canvas))
+                            .text_color(tone(Tone::Muted))
+                    })
+                    .when(active, |tab| {
+                        tab.text_color(tone(Tone::Accent))
+                            .border_color(tone(Tone::Selected))
+                    })
+                    .focus_visible(|tab| tab.border_color(tone(Tone::Accent)))
                     .aria_selected(active)
                     .debug_selector(move || format!("album-stage-{idx}"))
                 }),
-            )
+            );
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pb_1p5()
+            .border_b_1()
+            .border_color(tone(Tone::Border))
+            .child(tabs)
+            .when(self.stage == Stage::Covers, |row| {
+                row.child(crate::desktop::gpui_ui::theme::eyebrow(
+                    self.cover_binding_label(),
+                ))
+            })
     }
 
     fn render_confirmation(&self, cx: &mut Context<'_, Self>) -> Option<Div> {
@@ -1071,20 +1116,21 @@ impl Render for AlbumRosterTooltip {
 impl Render for AlbumsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        let viewport = window.viewport_size();
+        let viewport = content_viewport(window);
         let compact = viewport.height < px(810.) || viewport.width < px(1160.);
-        // Leave room for the Studio rail, album roster and sheet insets.
-        let columns = if viewport.width >= px(1650.) {
-            5
-        } else if viewport.width >= px(1360.) {
-            4
-        } else if viewport.width >= px(1150.) {
-            3
+        let rail = if viewport.width < px(COMPACT_RAIL_BREAKPOINT) {
+            f32::from(gpui_component::sidebar::COLLAPSED_WIDTH)
         } else {
-            2
+            STUDIO_RAIL_WIDTH
         };
+        let outer_x = if compact { 16. } else { 32. };
+        let cover_width =
+            (f32::from(viewport.width) - rail - ROSTER_WIDTH - outer_x - 4.).max(200.);
+        // Reserve room for the notice line so picking a cover never resizes the sheet.
+        let cover_height =
+            (f32::from(viewport.height) - if compact { 330. } else { 336. }).max(140.);
         let content = match self.stage {
-            Stage::Covers => self.render_covers(compact, columns, cx),
+            Stage::Covers => self.render_covers(compact, (cover_width, cover_height), cx),
             Stage::Profile => card().child(self.render_profile(cx)),
             Stage::Lookups => card().child(self.render_lookups(cx)),
         };
@@ -1101,30 +1147,51 @@ impl Render for AlbumsPane {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .p_5()
-                    .when(compact, |pane| pane.gap_2().p_3())
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .when(compact, |pane| pane.gap_1p5().p_2())
                     .child(self.render_header(compact, cx))
                     .when_some(self.render_confirmation(cx), |this, prompt| {
                         this.child(prompt)
                     })
                     .when_some(self.config_error.clone(), |this, err| {
-                        this.child(div().text_color(rgb(0x00ff_a7a7)).child(err))
+                        this.child(div().text_color(tone(Tone::Danger)).child(err))
                     })
                     .when_some(self.notice.clone(), |this, text| {
                         let (color, label) = match text {
-                            Ok(label) => (0x0095_d6a3, label),
-                            Err(label) => (0x00ff_a7a7, label),
+                            Ok(label) => (Tone::Success, label),
+                            Err(label) => (Tone::Danger, label),
                         };
-                        this.child(div().text_sm().text_color(rgb(color)).child(label))
+                        this.child(div().text_sm().text_color(tone(color)).child(label))
                     })
                     .child(
                         div()
-                            .id("album-stage-content")
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .child(content),
+                            .child(
+                                div()
+                                    .id("album-stage-content")
+                                    .debug_selector(|| "album-stage-content".into())
+                                    .size_full()
+                                    .track_scroll(&self.stage_scroll)
+                                    .overflow_y_scroll()
+                                    .child(content),
+                            )
+                            .vertical_scrollbar(&self.stage_scroll),
+                    )
+                    .when(
+                        self.stage == Stage::Profile
+                            && (self.creating || self.draft.original_name.is_some()),
+                        |workspace| {
+                            workspace.child(
+                                self.profile_buttons(cx)
+                                    .pt_2()
+                                    .border_t_1()
+                                    .border_color(tone(Tone::Border)),
+                            )
+                        },
                     )
                     .when(self.stage == Stage::Covers, |workspace| {
                         workspace.child(self.render_cover_actions(compact, cx))
@@ -1188,6 +1255,9 @@ fn labeled_control(
 ) -> Stateful<Div> {
     let label = label.into();
     album_control(id, enabled, look, cx, action)
+        .flex()
+        .items_center()
+        .justify_center()
         .aria_label(label.clone())
         .child(label)
 }
@@ -1501,6 +1571,7 @@ mod gpui_tests {
 
     #[gpui::test]
     async fn clicked_sync_album_uses_only_the_exact_saved_title(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
         let result = check_sync_album_action(cx).await;
         assert!(result.is_ok(), "{result:?}");
     }
@@ -1604,6 +1675,7 @@ mod gpui_tests {
 
     #[gpui::test]
     async fn clicked_new_preserves_bound_profile_on_title_conflict(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
         let result = check_new_title_conflict(cx).await;
         assert!(result.is_ok(), "{result:?}");
     }
@@ -1680,6 +1752,7 @@ mod gpui_tests {
     async fn typed_album_edits_guard_navigation_and_preserve_original_values(
         cx: &mut TestAppContext,
     ) {
+        cx.update(gpui_component::init);
         let result = check_edit_navigation(cx).await;
         assert!(result.is_ok(), "{result:?}");
     }

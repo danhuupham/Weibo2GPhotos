@@ -32,6 +32,19 @@ use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::runtime::DesktopRuntime;
 use state::{Filters, PhotoKey, Selection, photo_key};
 
+pub(super) const STATUSES: &[(&str, &str)] = &[
+    ("", "All statuses"),
+    ("uploaded", "Uploaded"),
+    ("pending", "Pending"),
+    ("failed", "Failed"),
+    ("duplicate", "Duplicate"),
+    ("gif", "GIF"),
+    ("no_face", "No face"),
+    ("multi_face", "Multiple faces"),
+    ("invalid_ratio", "Invalid ratio"),
+    ("trashed", "Trashed"),
+];
+
 const THUMB_WORKERS: usize = 4;
 const MAX_THUMB_CACHE: usize = 256;
 
@@ -131,6 +144,8 @@ pub(crate) struct PhotosPane {
     preview_pending: Option<(String, String, u64)>,
     focus: FocusHandle,
     loupe_focus: FocusHandle,
+    gallery_scroll: ScrollHandle,
+    body_scroll: ScrollHandle,
     loupe_details_scroll: LoupeDetailsScroll,
     loupe_opener: Option<(PhotoKey, WeakFocusHandle)>,
     focus_loupe: bool,
@@ -198,6 +213,8 @@ impl PhotosPane {
             preview_pending: None,
             focus: cx.focus_handle(),
             loupe_focus: cx.focus_handle(),
+            gallery_scroll: ScrollHandle::new(),
+            body_scroll: ScrollHandle::new(),
             loupe_details_scroll,
             loupe_opener: None,
             focus_loupe: false,
@@ -243,7 +260,13 @@ impl PhotosPane {
         self.selection.clear();
         self.picker = None;
         self.cleanup_review = None;
+        self.reset_scroll();
         self.close_loupe(cx);
+    }
+
+    fn reset_scroll(&self) {
+        self.gallery_scroll.set_offset(gpui::Point::default());
+        self.body_scroll.set_offset(gpui::Point::default());
     }
 
     fn note_changed(&mut self, field: &Entity<Input>, cx: &mut Context<'_, Self>) {
@@ -266,6 +289,7 @@ impl PhotosPane {
     fn change_filter(&mut self, cx: &mut Context<'_, Self>) {
         self.filters.page = 1;
         self.filters.resize_anchor = 0;
+        self.reset_scroll();
         self.load(false, cx);
     }
 
@@ -344,6 +368,7 @@ impl PhotosPane {
         let chosen = page.clamp(1, pages);
         if chosen != self.filters.page {
             self.filters.page = chosen;
+            self.reset_scroll();
             self.load(false, cx);
         }
     }
@@ -765,7 +790,7 @@ impl PhotosPane {
             self.request_cleanup_review(kind, cx);
             return;
         }
-        let targets = self.selection.targets(kind);
+        let targets: Vec<_> = self.selection.targets(kind).cloned().collect();
         if targets.is_empty() {
             return;
         }
@@ -949,6 +974,7 @@ mod gpui_tests {
             Arc::new(|| {}),
             Arc::new(|| {}),
         );
+        cx.update(gpui_component::init);
         let (pane, cx) = cx.add_window_view(|window, cx| {
             let mut pane = PhotosPane::new(runtime, window, cx);
             assert_eq!(pane.picker_choices, PickerChoices::Loading);
@@ -991,6 +1017,7 @@ mod gpui_tests {
             Arc::new(|| {}),
             Arc::new(|| {}),
         );
+        cx.update(gpui_component::init);
         let (pane, cx) = cx.add_window_view(|window, cx| {
             let mut pane = PhotosPane::new(runtime, window, cx);
             // Settle the local catalog normally but never ask the CDN for this fixture.
@@ -1099,10 +1126,36 @@ mod gpui_tests {
     }
 
     #[cfg(debug_assertions)]
+    fn check_grid_position(
+        cx: &mut gpui::VisualTestContext,
+        select: gpui::Point<gpui::Pixels>,
+    ) -> Option<()> {
+        let before = cx.debug_bounds("photos-media-0")?;
+        for id in ["photos-album", "photos-account"] {
+            let trigger = cx.debug_bounds(id)?;
+            cx.simulate_click(trigger.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            let picker = cx.debug_bounds("photos-picker")?;
+            assert!(picker.top() >= trigger.bottom());
+            assert!(picker.left() < trigger.right() && picker.right() >= trigger.left());
+            assert_eq!(cx.debug_bounds("photos-media-0"), Some(before));
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("photos-picker").is_none());
+        }
+        assert!(cx.debug_bounds("photos-selection-actions").is_none());
+        cx.simulate_click(select, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("photos-selection-actions").is_some());
+        assert_eq!(cx.debug_bounds("photos-media-0"), Some(before));
+        Some(())
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn studio_photo_grid_renders_square_media_and_first_row_actions(cx: &mut TestAppContext) {
         use crate::desktop::gpui_ui::{StudioRoot, StudioRoute, Workspace};
-        use gpui::{Decorations, Modifiers, Tiling, px, size};
+        use gpui::{Decorations, Tiling, px, size};
 
         let temp = tempfile::tempdir().unwrap();
         let db_path = temp.path().join("empty.sqlite3");
@@ -1134,25 +1187,19 @@ mod gpui_tests {
             assert!(studio.dashboard.read(cx).has_loaded_state());
             studio.photos.as_ref().unwrap().clone()
         });
-        for (width, height, client, compact, last_tile, last_select) in [
-            (960., 560., false, true, "photos-media-3", "photos-select-3"),
-            (
-                1024.,
-                768.,
-                false,
-                true,
-                "photos-media-3",
-                "photos-select-3",
-            ),
-            (
-                1440.,
-                900.,
-                false,
-                false,
-                "photos-media-5",
-                "photos-select-5",
-            ),
-            (960., 560., true, true, "photos-media-3", "photos-select-3"),
+        let four = ("photos-media-3", "photos-select-3");
+        let five = ("photos-media-4", "photos-select-4");
+        let six = ("photos-media-5", "photos-select-5");
+        let seven = ("photos-media-6", "photos-select-6");
+        let eight = ("photos-media-7", "photos-select-7");
+        for (width, height, client, compact, (last_tile, last_select)) in [
+            (960., 560., false, true, four),
+            (1024., 768., false, true, five),
+            (1100., 660., false, true, four),
+            (1280., 720., false, false, six),
+            (1440., 900., false, false, seven),
+            (1600., 900., false, false, eight),
+            (960., 560., true, true, four),
         ] {
             cx.simulate_resize(size(px(width), px(height)));
             platform.simulate_window_decorations_change(
@@ -1207,21 +1254,126 @@ mod gpui_tests {
                 "{width}x{height}, scale {scale}: Select {select:?} extends outside its card width {last:?}"
             );
             assert!(footer.origin.y >= body.bottom());
-            let bottom_inset = if compact { 12. } else { 20. };
             // Kit's client border is one pixel plus its 20px Linux shadow.
             let frame_bottom = if client {
                 if cfg!(target_os = "linux") { 21. } else { 1. }
             } else {
                 0.
             };
-            assert_eq!(footer.bottom(), px(height - bottom_inset - frame_bottom));
-            cx.simulate_click(select.center(), Modifiers::default());
+            assert_eq!(footer.bottom(), px(height - 12. - frame_bottom));
+            check_grid_position(cx, select.center())
+                .expect("open and close both filters before selecting a photo");
             pane.update(cx, |pane, cx| {
                 assert_eq!(pane.selection.selected.len(), 1);
                 pane.selection.clear();
                 cx.notify();
             });
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn photos_gallery_fills_viewport_height_without_bottom_void(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::{StudioRoot, StudioRoute, Workspace};
+        use gpui::{px, size};
+
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("empty.sqlite3");
+        drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
+        let fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3"))
+            .expect("seed the grid photo");
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path,
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("Kit hosts the typed Studio view");
+        cx.update(|window, app| {
+            studio.update(app, |studio, cx| {
+                studio.navigate(StudioRoute::Workspace(Workspace::Photos), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let pane = studio.read_with(cx, |studio, _| studio.photos.as_ref().unwrap().clone());
+        for (width, height) in [
+            (960., 560.),
+            (1024., 768.),
+            (1100., 720.),
+            (1280., 720.),
+            (1440., 900.),
+            (1600., 900.),
+            (1920., 1080.),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let count = pane.update(cx, |pane, cx| {
+                populate_grid(pane, &fixture).expect("valid fixture page size");
+                cx.notify();
+                pane.page_items().len()
+            });
+            cx.run_until_parked();
+            let body = cx.debug_bounds("photos-body").expect("photos body");
+            let gallery = cx.debug_bounds("photos-gallery").expect("photos gallery");
+            let last_tile = cx
+                .debug_bounds("photos-tile-last")
+                .expect("last photo tile");
+            let compact = cx.debug_bounds("photos-more-filters").is_some();
+            let container_bottom = if compact {
+                body.bottom()
+            } else {
+                gallery.bottom()
+            };
+            let slack = container_bottom - last_tile.bottom();
+            if compact {
+                assert!(
+                    slack <= px(12.),
+                    "{width}x{height}: gallery {gallery:?}, body {body:?}, last_tile {last_tile:?}, slack {slack:?} (per_page={count})"
+                );
+            } else {
+                assert!(
+                    last_tile.bottom() <= gallery.bottom(),
+                    "{width}x{height}: last tile {last_tile:?} overflows gallery {gallery:?} (per_page={count})"
+                );
+                assert!(
+                    slack <= px(64.),
+                    "{width}x{height}: gallery {gallery:?}, last_tile {last_tile:?}, slack {slack:?} (per_page={count})"
+                );
+                let max_scroll = pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y);
+                assert_eq!(
+                    max_scroll,
+                    px(0.),
+                    "{width}x{height}: wide gallery should fit without vertical scroll"
+                );
+            }
+        }
+        // A transient action outcome banner shrinks the gallery; the scrollbar fallback stays reachable.
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            populate_grid(pane, &fixture).expect("valid fixture page size");
+            pane.outcome = Some("Trash: 1 applied, 0 skipped, 0 failed".to_owned());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y > px(0.)),
+            "outcome banner should expose vertical scroll fallback on 1440x900"
+        );
+        // Changing pages resets the scrolled gallery back to the top.
+        pane.update(cx, |pane, cx| {
+            pane.gallery_scroll
+                .set_offset(gpui::point(px(0.), px(-120.)));
+            assert!(pane.gallery_scroll.offset().y < px(0.));
+            pane.set_page(2, cx);
+            assert_eq!(pane.gallery_scroll.offset().y, px(0.));
+        });
     }
 
     #[gpui::test]
@@ -1238,6 +1390,7 @@ mod gpui_tests {
             Arc::new(|| {}),
             Arc::new(|| {}),
         );
+        cx.update(gpui_component::init);
         let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
         cx.run_until_parked();
         let item = make_cleanup_fixture(&db_path).expect("seed the current photo");
@@ -1248,10 +1401,10 @@ mod gpui_tests {
                 assert!(!pane.loading);
                 pane.page = Some(PhotosPage {
                     items: vec![item.clone()],
-                    total: 1,
-                    page: 1,
+                    total: pane.filters.per_page + 1,
+                    page: 2,
                     per_page: pane.filters.per_page,
-                    pages: 1,
+                    pages: 2,
                 });
                 pane.selection
                     .selected
@@ -1260,6 +1413,39 @@ mod gpui_tests {
                     ("200".to_owned(), "off-page".to_owned()),
                     "uploaded".to_owned(),
                 );
+                cx.notify();
+            });
+            cx.run_until_parked();
+            #[cfg(debug_assertions)]
+            {
+                assert!(cx.debug_bounds("photos-all-pages").is_some());
+                let label = if kind == PhotoActionKind::Archive {
+                    "Review Archive"
+                } else {
+                    "Review Trash"
+                };
+                for status in ["pending", "trashed", "uploaded"] {
+                    pane.update(cx, |pane, cx| {
+                        let items = &mut pane.page.as_mut().unwrap().items;
+                        items[0].status = status.to_owned();
+                        pane.selection.update_statuses(items);
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                    let button = cx.debug_bounds(label).unwrap();
+                    cx.simulate_click(button.center(), gpui::Modifiers::default());
+                    cx.run_until_parked();
+                    pane.read_with(cx, |pane, _| {
+                        assert_eq!(
+                            pane.cleanup_review.as_ref().map(|r| r.kind),
+                            (status == "uploaded").then_some(kind),
+                            "{label} with {status}"
+                        );
+                    });
+                }
+            }
+            #[cfg(not(debug_assertions))]
+            pane.update(cx, |pane, cx| {
                 pane.request_action(kind, cx);
             });
             cx.run_until_parked();
@@ -1310,6 +1496,78 @@ mod gpui_tests {
     }
 
     #[gpui::test]
+    fn photos_grid_assigns_unique_accessibility_ids_for_same_pid_across_uids(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{px, size};
+        use image::{Frame, Rgba, RgbaImage};
+
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let db_path = temp.path().join("empty.sqlite3");
+        drop(w2g_db::SyncDatabase::open(&db_path).expect("create empty db"));
+        let fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3"))
+            .expect("seed the grid photo");
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path,
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        pane.update(cx, |pane, cx| {
+            let mut first = fixture.clone();
+            first.uid = "100".to_owned();
+            first.pid = "shared-pid".to_owned();
+            first.album_name = Some("Album Alpha".to_owned());
+            let mut second = fixture.clone();
+            second.uid = "200".to_owned();
+            second.pid = "shared-pid".to_owned();
+            second.album_name = Some("Album Beta".to_owned());
+            for item in [&first, &second] {
+                let image = RgbaImage::from_pixel(32, 32, Rgba([60, 90, 130, 255]));
+                pane.thumbnails.insert(
+                    photo_key(item),
+                    Ok(Arc::new(RenderImage::new([Frame::new(image)]))),
+                );
+            }
+            pane.page = Some(PhotosPage {
+                items: vec![first, second],
+                total: 2,
+                page: 1,
+                per_page: pane.filters.per_page,
+                pages: 1,
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let text = cx.update(|window, _| {
+            window
+                .debug_a11y_tree_json()
+                .expect("render accessibility tree with two tiles sharing a PID")
+        });
+        let tree: serde_json::Value = serde_json::from_str(&text).expect("parse a11y tree");
+        let nodes = tree["nodes"].as_object().expect("a11y node map");
+        let has_value =
+            |expected: &str| nodes.values().any(|node| node["aria"]["value"] == expected);
+        assert!(
+            has_value("Album Alpha"),
+            "missing first tile title in {text}"
+        );
+        assert!(
+            has_value("Album Beta"),
+            "missing second tile title in {text}"
+        );
+    }
+
+    #[gpui::test]
     fn thumbnail_cache_evicts_off_page_entries_at_the_limit(cx: &mut TestAppContext) {
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         let runtime = DesktopRuntime::with_credential_store(
@@ -1320,6 +1578,7 @@ mod gpui_tests {
             Arc::new(|| {}),
             Arc::new(|| {}),
         );
+        cx.update(gpui_component::init);
         let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
         cx.run_until_parked();
         pane.update(cx, |pane, cx| {

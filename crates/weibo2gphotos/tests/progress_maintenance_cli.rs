@@ -2379,3 +2379,62 @@ fn cli_auth_status_json_reports_local_readiness() {
             .is_some_and(|m| m.contains("OS keyring"))
     );
 }
+
+#[test]
+fn album_cover_candidates_cli_returns_up_to_36_ranked_candidates_without_repeats() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("state.sqlite3");
+    let db = SyncDatabase::open(&db_path).expect("open db");
+    db.albums
+        .upsert_album_entry(
+            None,
+            w2g_core::config_profiles::AlbumEntry::new("Ranked", vec!["100".to_owned()]),
+        )
+        .expect("seed album");
+    let photos: Vec<_> = (1..=40)
+        .map(|n| {
+            let mut photo =
+                PhotoRecord::new(format!("pid_{n:02}"), "post_1", PhotoStatus::Uploaded);
+            photo.media_key = Some(format!("secret_key_{n:02}"));
+            photo.photo_score = 100.0 - f64::from(n);
+            photo
+        })
+        .collect();
+    db.photos
+        .record_batch_sync(
+            "100",
+            1,
+            &["post_1"],
+            &photos,
+            Some("Ranked"),
+            &[PostRecord::new("post_1")],
+        )
+        .expect("seed 40 candidates");
+    drop(db);
+
+    let home = dir.path().to_string_lossy().into_owned();
+    let (code, payload, stderr) = run_json_cli([
+        "weibo2gphotos",
+        "--home",
+        &home,
+        "album",
+        "cover-candidates",
+        "--album",
+        "Ranked",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(payload["ok"], true);
+    let candidates = payload["targets"][0]["candidates"]
+        .as_array()
+        .expect("candidates array");
+    assert_eq!(candidates.len(), 36);
+    assert_eq!(candidates[0]["pid"], "pid_01");
+    assert_eq!(candidates[35]["pid"], "pid_36");
+    let unique: BTreeSet<&str> = candidates
+        .iter()
+        .map(|c| c["pid"].as_str().expect("pid string"))
+        .collect();
+    assert_eq!(unique.len(), 36);
+    assert!(!payload.to_string().contains("secret_key_"));
+}
