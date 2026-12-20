@@ -971,7 +971,7 @@ mod interaction_tests {
     use std::sync::Arc;
 
     use gpui::TestAppContext;
-    use w2g_core::credentials::MemoryCredentialStore;
+    use w2g_core::credentials::{CredentialStore, MemoryCredentialStore};
 
     use super::*;
 
@@ -1611,30 +1611,87 @@ mod interaction_tests {
 
     #[cfg(all(windows, debug_assertions))]
     #[gpui::test]
-    fn clearing_a_credential_needs_confirmation_and_only_affects_one_service(
+    fn simulated_native_credential_answer_clears_only_the_chosen_service_once(
         cx: &mut TestAppContext,
     ) {
-        use w2g_core::credentials::{CredentialKey, CredentialStore};
+        use std::sync::Mutex;
+        use w2g_core::{
+            credentials::{CredentialError, CredentialKey},
+            lock_mutex,
+        };
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Mutation {
+            Set(CredentialKey),
+            Delete(CredentialKey),
+        }
+
+        #[derive(Debug, Default)]
+        struct RecordingStore {
+            entries: MemoryCredentialStore,
+            mutations: Mutex<Vec<Mutation>>,
+        }
+
+        impl CredentialStore for RecordingStore {
+            fn get(&self, key: CredentialKey) -> Result<Option<String>, CredentialError> {
+                self.entries.get(key)
+            }
+
+            fn set(&self, key: CredentialKey, value: &str) -> Result<(), CredentialError> {
+                lock_mutex(&self.mutations).push(Mutation::Set(key));
+                self.entries.set(key, value)
+            }
+
+            fn delete(&self, key: CredentialKey) -> Result<(), CredentialError> {
+                lock_mutex(&self.mutations).push(Mutation::Delete(key));
+                self.entries.delete(key)
+            }
+
+            fn backend_label(&self) -> &'static str {
+                self.entries.backend_label()
+            }
+        }
+
         let temp = tempfile::tempdir().unwrap();
-        let store = Arc::new(MemoryCredentialStore::new());
+        let store = Arc::new(RecordingStore::default());
         store
+            .entries
             .set(CredentialKey::WeiboCookie, "SUB=fixture")
             .unwrap();
-        store.set(CredentialKey::GpAuthData, "fixture").unwrap();
-        let runtime = fixture_with_store(temp.path(), Arc::clone(&store));
+        store
+            .entries
+            .set(CredentialKey::GpAuthData, "fixture")
+            .unwrap();
+        let injected_store = Arc::clone(&store);
+        let runtime = fixture_with_store(temp.path(), injected_store);
         let (_, cx) =
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.run_until_parked();
         cx.simulate_keystrokes("5");
-        for (answer, preserved) in [("Cancel", true), ("Clear credential", false)] {
+        // TestPlatform can answer the native prompt but cannot deliver its
+        // keyboard events. This checks the app's answer handling, not Windows keys.
+        let clear_weibo = [Mutation::Delete(CredentialKey::WeiboCookie)];
+        for (answer, remaining_weibo, expected_mutations) in [
+            ("Cancel", Some("SUB=fixture"), &[][..]),
+            ("Clear credential", None, &clear_weibo[..]),
+        ] {
             click(cx, "clear-credential-0");
-            assert!(cx.has_pending_prompt());
+            assert_eq!(
+                cx.pending_prompt().unwrap().0,
+                "Clear the saved Weibo credential on this computer?"
+            );
+            assert_eq!(lock_mutex(&store.mutations).len(), 0);
             cx.simulate_prompt_answer(answer);
             cx.run_until_parked();
             assert_eq!(
-                store.get(CredentialKey::WeiboCookie).unwrap().is_some(),
-                preserved
+                lock_mutex(&store.mutations).as_slice(),
+                expected_mutations,
+                "{answer}"
+            );
+            assert_eq!(
+                store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+                remaining_weibo
             );
             assert_eq!(
                 store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
@@ -1649,7 +1706,7 @@ mod interaction_tests {
 
     fn fixture_with_store(
         home: &std::path::Path,
-        store: Arc<MemoryCredentialStore>,
+        store: Arc<dyn CredentialStore>,
     ) -> DesktopRuntime {
         DesktopRuntime::with_credential_store(
             home.to_path_buf(),
