@@ -6,6 +6,9 @@ license.workspace = true
 publish = false
 description = "SQLite WAL v19 state database and domain stores for Weibo2GPhotos"
 
+[features]
+demo = []
+
 [dependencies]
 blake2.workspace = true
 chrono.workspace = true

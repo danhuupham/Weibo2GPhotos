@@ -193,6 +193,10 @@ Service responses and technical error details can retain their original language
 
 ### Fonts, textures, and background workers
 
+Use the [offline Studio demo](../../CONTRIBUTING.md#offline-studio-demo) to
+exercise the native workspaces with temporary data. Its local image provider
+feeds the same cover, grid and Loupe loaders as a regular session.
+
 Studio defaults to the system font. The shell registers the bundled IBM
 Plex fonts for the Sans and Serif options. Workspaces run
 blocking queries, thumbnail fetches and cover work on the background

@@ -40,6 +40,7 @@ Commands:
   commit-msg <file>       Validate Conventional Commits subject in a git commit-msg file
   check-docs [--json]     Validate links, anchors, source paths, crate table, and index
   check-fixtures          Flag private album labels/UIDs/media IDs in tests, docs, and skills
+  demo [scenario]         Open Studio offline (empty, normal, large, errors, edge)
   check-versions          Check stable Rust and locked dependencies online
   help                    Show this help message
 
@@ -70,6 +71,31 @@ fn main() -> ExitCode {
     };
 
     match cmd {
+        "demo" => {
+            let status = std::process::Command::new(cargo_bin())
+                .current_dir(&root)
+                .args([
+                    "run",
+                    "--locked",
+                    "-p",
+                    "weibo2gphotos",
+                    "--features",
+                    "studio-demo",
+                    "--example",
+                    "studio-demo",
+                    "--",
+                ])
+                .args(&args[1..])
+                .status();
+            match status {
+                Ok(code) if code.success() => ExitCode::SUCCESS,
+                Ok(_) => ExitCode::FAILURE,
+                Err(error) => {
+                    write_stderr_line(&format!("demo: {error}"));
+                    ExitCode::FAILURE
+                }
+            }
+        }
         "gate" => run_gate(&root, &args[1..]),
         "pre-commit" => run_pre_commit(&root),
         "check-docs" => run_check_docs_cmd(&root, &args[1..]),

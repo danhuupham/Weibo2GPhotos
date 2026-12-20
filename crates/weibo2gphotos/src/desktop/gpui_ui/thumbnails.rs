@@ -17,7 +17,15 @@ impl CdnFetcher for UnavailableCdn {
     }
 }
 
-pub(super) fn cdn_fetcher() -> Arc<dyn CdnFetcher> {
+pub(super) fn cdn_fetcher(
+    runtime: &crate::desktop::runtime::DesktopRuntime,
+) -> Arc<dyn CdnFetcher> {
+    #[cfg(not(feature = "studio-demo"))]
+    let _ = runtime;
+    #[cfg(feature = "studio-demo")]
+    if runtime.is_demo() {
+        return Arc::new(crate::desktop::demo::Artwork);
+    }
     match CdnClient::try_new() {
         Ok(client) => Arc::new(client),
         Err(_) => Arc::new(UnavailableCdn),

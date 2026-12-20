@@ -218,7 +218,7 @@ impl AlbumsPane {
             );
             field
         });
-        let covers = CoverSheet::new(runtime.db_path());
+        let covers = CoverSheet::new(&runtime);
         let destination = cx.new(|cx| Input::new("", "Google Photos album ID", false, cx));
         subscriptions.push(cx.subscribe(&destination, |pane, _, _: &InputChanged, cx| {
             if matches!(pane.confirmation, Some(Confirmation::Bind { .. })) {

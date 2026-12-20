@@ -37,7 +37,9 @@ use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
 use w2g_weibo::session::normalize_weibo_cookie;
 
 use crate::desktop::auth_probe::AuthProbe;
-use crate::desktop::config_service::{AlbumSave, ConfigService, validate_schedule_req};
+use crate::desktop::config_service::{
+    AlbumSave, ConfigService, RuntimeMode, validate_schedule_req,
+};
 use crate::desktop::ipc_server::AppBackend;
 pub use crate::desktop::jobs::{DesktopJobError, TrayStatusSnapshot, TrayVisualState};
 use crate::desktop::jobs::{JobFailure, JobRunner};
@@ -125,13 +127,52 @@ impl DesktopRuntime {
         on_state_change: Arc<dyn Fn() + Send + Sync>,
         on_show_window: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
-        let log_dir = app_home.join("logs");
-        let _ = setup_logging(&LoggerInitOptions {
-            log_dir: Some(&log_dir),
-            job: Some("desktop"),
-            enable_stderr: false,
-            singleton_threads: Some(SINGLETON_LOG_THREADS),
-        });
+        Self::build(
+            app_home,
+            config_path,
+            db_path,
+            credentials,
+            on_state_change,
+            on_show_window,
+            RuntimeMode::Live,
+        )
+    }
+
+    #[cfg(feature = "studio-demo")]
+    pub(super) fn demo(home: &Path, scenario: w2g_db::demo::Scenario) -> Self {
+        Self::build(
+            home.to_path_buf(),
+            home.join("config.toml"),
+            home.join("demo.sqlite3"),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+            RuntimeMode::Demo(scenario),
+        )
+    }
+
+    pub(super) fn is_demo(&self) -> bool {
+        !matches!(self.inner.config.mode, RuntimeMode::Live)
+    }
+
+    fn build(
+        app_home: PathBuf,
+        config_path: PathBuf,
+        db_path: PathBuf,
+        credentials: Arc<dyn CredentialStore>,
+        on_state_change: Arc<dyn Fn() + Send + Sync>,
+        on_show_window: Arc<dyn Fn() + Send + Sync>,
+        mode: RuntimeMode,
+    ) -> Self {
+        if matches!(mode, RuntimeMode::Live) {
+            let log_dir = app_home.join("logs");
+            let _ = setup_logging(&LoggerInitOptions {
+                log_dir: Some(&log_dir),
+                job: Some("desktop"),
+                enable_stderr: false,
+                singleton_threads: Some(SINGLETON_LOG_THREADS),
+            });
+        }
         let state_rev = Arc::new(AtomicU64::new(1));
         let rev_for_notify = Arc::clone(&state_rev);
         let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -143,12 +184,14 @@ impl DesktopRuntime {
             rev_for_progress.fetch_add(1, Ordering::Relaxed);
         });
 
-        let config = Arc::new(ConfigService::with_credential_store(
+        let mut config = ConfigService::with_credential_store(
             app_home.clone(),
             config_path.clone(),
             db_path.clone(),
             Arc::clone(&credentials),
-        ));
+        );
+        config.mode = mode;
+        let config = Arc::new(config);
         let auth = Arc::new(AuthProbe::with_credential_store(
             app_home.clone(),
             Arc::clone(&credentials),
@@ -240,6 +283,10 @@ impl DesktopRuntime {
     }
 
     fn effective_watch_status(&self) -> LiveWatchStatusDto {
+        #[cfg(feature = "studio-demo")]
+        if let RuntimeMode::Demo(scenario) = self.inner.config.mode {
+            return super::demo::watch_status(scenario);
+        }
         let mut status = self.inner.watcher.snapshot();
         if status.state == LiveWatchState::Syncing && !self.inner.jobs.is_sync_active() {
             status.state = LiveWatchState::Watching;
@@ -261,6 +308,10 @@ impl DesktopRuntime {
 
     /// Toggle the Windows Run-at-Login registry entry from the tray menu.
     pub fn toggle_run_at_login(&self) -> Result<bool, DesktopJobError> {
+        self.inner
+            .config
+            .require_live()
+            .map_err(|err| DesktopJobError::Settings(err.message))?;
         self.inner.jobs.toggle_run_at_login()
     }
 
@@ -282,6 +333,7 @@ impl DesktopRuntime {
 
     /// Trigger an immediate Live Feed Watch check on the background watcher thread.
     pub fn trigger_watch_check_sync(&self) -> Result<ActionRespDto, BackendError> {
+        self.inner.config.require_live()?;
         self.inner.watcher.trigger_check_now(&self.inner.config)
     }
 
@@ -293,6 +345,9 @@ impl DesktopRuntime {
 
     /// Start the built-in background clock scheduler and live feed watcher threads (idempotent).
     pub fn start_scheduler(&self) {
+        if self.is_demo() {
+            return;
+        }
         if let Err(err) = self.start_clock_scheduler(true) {
             w2g_core::logging::log_warn(
                 "desktop.scheduler",
@@ -411,6 +466,7 @@ impl DesktopRuntime {
         &self,
         req: &ScheduleUpdateReq,
     ) -> Result<ScheduleDto, BackendError> {
+        self.inner.config.require_live()?;
         let (desktop, _) = validate_schedule_req(req).map_err(BackendError::bad_request)?;
         self.inner.config.save_desktop_settings(&desktop)?;
         let exe = std::env::current_exe()
@@ -441,6 +497,7 @@ impl DesktopRuntime {
         &self,
         req: &CredentialsUpdateReq,
     ) -> Result<CredentialsUpdateResp, BackendError> {
+        self.inner.config.require_live()?;
         let gp_plan = match req.gp_auth_data.as_deref() {
             Some(raw) => Some(normalize_gp_auth_data(raw).map_err(BackendError::bad_request)?),
             None => None,
@@ -545,11 +602,13 @@ impl DesktopRuntime {
         dry_run: bool,
         force: bool,
     ) -> Result<ActionRespDto, BackendError> {
+        self.inner.config.require_live()?;
         self.inner.jobs.start_exact_cover_job(scope, dry_run, force)
     }
 
     /// Start a background maintenance (or scoped sync) job synchronously.
     pub fn start_job_sync(&self, req: JobStartReq) -> Result<ActionRespDto, BackendError> {
+        self.inner.config.require_live()?;
         self.inner.jobs.start_job(req)
     }
 
@@ -617,7 +676,12 @@ impl DesktopRuntime {
 
     #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
     pub(super) fn retry_failed_sync(&self, failure: &w2g_db::FailureExample) -> Result<(), String> {
-        let _locks = self.acquire_photo_action_locks().map_err(|e| e.message)?;
+        // The disposable library has no sync workers or competing maintenance jobs.
+        let _locks = if self.is_demo() {
+            None
+        } else {
+            Some(self.acquire_photo_action_locks().map_err(|e| e.message)?)
+        };
         w2g_db::SyncDatabase::open(self.db_path())
             .and_then(|db| db.photos.retry_failed_photo(failure))
             .map_err(|e| e.to_string())?;
@@ -652,6 +716,7 @@ impl DesktopRuntime {
     }
 
     fn acquire_photo_action_locks(&self) -> Result<(ProcessLock, ProcessLock), BackendError> {
+        self.inner.config.require_live()?;
         // Serialize with sync (DB run lock) and other Google Photos
         // maintenance jobs (maint lock), acquired in db->maint order.
         let mut db_lock = ProcessLock::new(self.inner.config.lock_path_default());
@@ -670,6 +735,7 @@ impl DesktopRuntime {
 
     /// Execute a forward or reverse Sino-Vietnamese dictionary lookup synchronously.
     pub fn lookup_sino_sync(&self, req: &SinoLookupReq) -> Result<SinoLookupRespDto, BackendError> {
+        self.inner.config.require_live()?;
         if req.reverse {
             let mode = req.hanmode.unwrap_or(HanMode::Trad);
             let res = sino_vietnamese_to_han(&req.text, mode)
@@ -684,6 +750,7 @@ impl DesktopRuntime {
 
     /// Search Weibo accounts or inspect UIDs synchronously via [`WeiboClient`].
     pub fn lookup_find_uid_sync(&self, req: &FindUidReq) -> Result<FindUidRespDto, BackendError> {
+        self.inner.config.require_live()?;
         let album_map = self.inner.config.uid_to_album_map();
         let client = WeiboClient::builder()
             .app_home(&self.inner.app_home)
@@ -734,7 +801,11 @@ impl DesktopRuntime {
         let rev = self.inner.state_rev.load(Ordering::Relaxed);
         let (doc, config_error) = self.inner.config.load_cached();
         let lock_path = self.inner.config.lock_path_default();
-        let auth = self.inner.auth.check_cached();
+        let auth = match self.inner.config.mode {
+            RuntimeMode::Live => self.inner.auth.check_cached(),
+            #[cfg(feature = "studio-demo")]
+            RuntimeMode::Demo(scenario) => super::demo::auth_status(scenario),
+        };
         let now = Local::now().naive_local();
         let (sync_anchor, trash_anchor) = self.inner.scheduler.sync_and_anchors(&doc.desktop, now);
         let job_snap = self.inner.jobs.snapshot_for_app_state();

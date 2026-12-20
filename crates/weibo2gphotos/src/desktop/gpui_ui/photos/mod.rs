@@ -183,7 +183,7 @@ impl PhotosPane {
         ];
         let data = Arc::new(DashboardState::new(
             runtime.db_path().to_path_buf(),
-            cdn_fetcher(),
+            cdn_fetcher(&runtime),
         ));
         let loupe_reader = ReadOnlyPool::with_actor(runtime.db_path(), "studio-loupe");
         let loupe_details_scroll = LoupeDetailsScroll::new(window, cx, &mut subscriptions);

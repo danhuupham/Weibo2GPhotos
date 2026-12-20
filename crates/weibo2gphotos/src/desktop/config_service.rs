@@ -75,8 +75,16 @@ struct CachedConfigMeta {
     config_error: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RuntimeMode {
+    Live,
+    #[cfg(feature = "studio-demo")]
+    Demo(w2g_db::demo::Scenario),
+}
+
 /// Thread-safe configuration reader/writer with file-stamp caching for Desktop Studio.
 pub(crate) struct ConfigService {
+    pub(super) mode: RuntimeMode,
     app_home: PathBuf,
     config_path: PathBuf,
     db_path: PathBuf,
@@ -109,6 +117,7 @@ impl ConfigService {
             |doc| doc.desktop.close_to_tray,
         );
         Self {
+            mode: RuntimeMode::Live,
             app_home,
             config_path,
             db_path,
@@ -118,6 +127,15 @@ impl ConfigService {
             album_count_cache: Mutex::new(None),
             close_to_tray: AtomicBool::new(initial_close_to_tray),
         }
+    }
+
+    pub(super) fn require_live(&self) -> Result<(), BackendError> {
+        if !matches!(self.mode, RuntimeMode::Live) {
+            return Err(BackendError::unavailable(
+                "Unavailable in the offline Studio demo.",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn invalidate_cache(&self) {
@@ -224,6 +242,7 @@ impl ConfigService {
         dry_run: bool,
         maintenance: bool,
     ) -> Result<Settings, BackendError> {
+        self.require_live()?;
         let configured_albums = if self.db_path.is_file() {
             ReadOnlyDb::open(&self.db_path)
                 .and_then(|ro| ro.list_configured_albums())
