@@ -69,7 +69,9 @@ behavior. Show one clearly emphasized action per decision area.
 ## Do's and Don'ts
 
 - Keep the Photos grid square for browsing and show the full frame in Loupe.
-  The grid crop is display-only and never changes the source file.
+  Keep the Loupe frame still while details or previews load or fail. Use loading
+  skeletons without visible loading text and keep an available thumbnail in place
+  until the full preview arrives. The grid crop never changes the source file.
 - Keep the existing review, confirmation, and cancel behavior for library
   changes. Show what will change and never silently widen an action’s scope.
 - Give essential actions visible labels and keyboard access. Don’t leave the

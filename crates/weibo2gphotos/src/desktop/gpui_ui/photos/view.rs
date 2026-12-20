@@ -10,8 +10,8 @@ use gpui::{
     KeyDownEvent, ObjectFit, Role, SharedString, Stateful, Window, div, img, prelude::*, px,
 };
 use gpui_component::{
-    FocusTrapElement as _, IconName, Selectable as _, button::Button, popover::Popover,
-    scroll::ScrollableElement as _,
+    ActiveTheme as _, FocusTrapElement as _, IconName, Selectable as _, button::Button,
+    popover::Popover, scroll::ScrollableElement as _, skeleton::Skeleton,
 };
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
@@ -31,8 +31,13 @@ const WIDE_MIN_TILE: f32 = 148.;
 const WIDE_MAX_TILE: f32 = 224.;
 const GRID_IMAGE_FIT: ObjectFit = ObjectFit::Cover;
 const LOUPE_IMAGE_FIT: ObjectFit = ObjectFit::Contain;
+const LOUPE_STATUS_HEIGHT: f32 = 26.;
 pub(super) const LOUPE_WELL_SELECTOR: &str = "photos-loupe-well";
 pub(super) const LOUPE_IMAGE_SELECTOR: &str = "photos-loupe-image";
+pub(super) const LOUPE_WELL_LOADING_SELECTOR: &str = "photos-loupe-well-loading";
+pub(super) const LOUPE_PREVIEW_LOADING_SELECTOR: &str = "photos-loupe-preview-loading";
+pub(super) const LOUPE_PREVIEW_ERROR_SELECTOR: &str = "photos-loupe-preview-error";
+pub(super) const LOUPE_DETAILS_LOADING_SELECTOR: &str = "photos-loupe-details-loading";
 pub(super) const LOUPE_DETAILS_SELECTOR: &str = "photos-loupe-details";
 pub(super) const LOUPE_DETAILS_ACTIONS_SELECTOR: &str = "photos-loupe-details-actions";
 pub(super) const LOUPE_COPY_SELECTORS: [&str; 3] = [
@@ -51,6 +56,50 @@ const SORTS: &[(PhotoSortOrder, &str)] = &[
 pub(super) enum Picker {
     Album,
     Account,
+}
+
+fn photo_grid(columns: usize, card_width: f32, compact: bool) -> Div {
+    let grid_width = columns as f32 * card_width + columns.saturating_sub(1) as f32 * GRID_GAP;
+    div()
+        .w(px(grid_width))
+        .max_w_full()
+        .when(compact, Styled::pb_1)
+        .flex()
+        .flex_wrap()
+        .gap(px(GRID_GAP))
+}
+
+fn loading_photo_grid(
+    columns: usize,
+    card_width: f32,
+    compact: bool,
+    cx: &gpui::App,
+) -> Stateful<Div> {
+    let background = cx.theme().skeleton;
+    let squares = (0..columns).map(|index| {
+        let square = div()
+            .id(("photos-loading-tile", index))
+            .size(px(card_width))
+            .flex_none()
+            .rounded_lg()
+            .overflow_hidden();
+        // One Kit pulse is enough. Other cells use the same theme color without animating.
+        if index == 0 {
+            square
+                .debug_selector(|| "photos-loading-square".to_owned())
+                .child(Skeleton::new().size_full())
+        } else {
+            square.bg(background)
+        }
+    });
+    div()
+        .id("photos-state")
+        .role(Role::Status)
+        .aria_label(tr("Loading photos"))
+        .w_full()
+        .flex()
+        .justify_center()
+        .child(photo_grid(columns, card_width, compact).children(squares))
 }
 
 fn row() -> Div {
@@ -525,7 +574,8 @@ impl PhotosPane {
                         div()
                             .id("photos-picker-status")
                             .role(Role::Status)
-                            .child(hint(tr("Loading local choices…"))),
+                            .aria_label(tr("Loading local choices…"))
+                            .child(div().w(px(144.)).h_4().rounded_md().bg(cx.theme().skeleton)),
                     )
                     .into_any_element();
             }
@@ -818,20 +868,7 @@ impl PhotosPane {
             }
         };
         if self.results_loading(cx) && self.page_items().is_empty() {
-            let title = tr("Loading photos");
-            return wrap(
-                scroll.child(
-                    div()
-                        .id("photos-state")
-                        .role(Role::Status)
-                        .aria_label(title)
-                        .child(status_message(
-                            title,
-                            tr("Reading the local Weibo catalog.").to_owned(),
-                            Tone::Text,
-                        )),
-                ),
-            );
+            return wrap(scroll.child(loading_photo_grid(columns, card_width, compact, cx)));
         }
         if let Some(error) = &self.error {
             return wrap(
@@ -865,26 +902,15 @@ impl PhotosPane {
         }
         let items = self.page_items();
         let last_index = items.len().saturating_sub(1);
-        let grid_width = columns as f32 * card_width + columns.saturating_sub(1) as f32 * GRID_GAP;
-        wrap(
-            scroll.child(
-                div().w_full().flex().justify_center().child(
-                    div()
-                        .w(px(grid_width))
-                        .max_w_full()
-                        .when(compact, Styled::pb_1)
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(GRID_GAP))
-                        .children(items.iter().enumerate().map(|(index, photo)| {
-                            self.tile(index, card_width, photo, window, cx)
-                                .when(index == last_index, |tile| {
-                                    tile.debug_selector(|| "photos-tile-last".to_owned())
-                                })
-                        })),
-                ),
-            ),
-        )
+        let grid = photo_grid(columns, card_width, compact).children(items.iter().enumerate().map(
+            |(index, photo)| {
+                self.tile(index, card_width, photo, window, cx)
+                    .when(index == last_index, |tile| {
+                        tile.debug_selector(|| "photos-tile-last".to_owned())
+                    })
+            },
+        ));
+        wrap(scroll.child(div().w_full().flex().justify_center().child(grid)))
     }
 
     fn tile(
@@ -911,10 +937,16 @@ impl PhotosPane {
         // the image's inner width and height must both be size minus both borders.
         let media_side = size - 2.;
         let image_side = media_side - 2.;
-        let preview = match self.thumbnails.get(&key) {
-            Some(Ok(render)) => thumbnail(render, image_side, photo),
-            Some(Err(_)) => thumbnail_message(tr("Thumbnail unavailable")),
-            None => thumbnail_message(tr("Loading thumbnail…")),
+        let (preview, description) = match self.thumbnails.get(&key) {
+            Some(Ok(render)) => (thumbnail(render, image_side, photo), None),
+            Some(Err(_)) => {
+                let label = tr("Thumbnail unavailable");
+                (thumbnail_message(label), Some(label))
+            }
+            None => (
+                div().size_full().bg(cx.theme().skeleton).into_any_element(),
+                Some(tr("Loading thumbnail…")),
+            ),
         };
         let identify = photo.filename.as_deref().unwrap_or(&photo.pid);
         let album = photo.album_name.as_deref().unwrap_or_default();
@@ -923,6 +955,7 @@ impl PhotosPane {
             .debug_selector(|| format!("photos-media-{index}"))
             .role(Role::Button)
             .aria_label(message("Inspect {} {}", &[&identify, &album]))
+            .when_some(description, StatefulInteractiveElement::aria_description)
             .size(px(media_side))
             .flex_none()
             .overflow_hidden()
@@ -1082,18 +1115,20 @@ impl PhotosPane {
                 .get(&photo_key(photo))
                 .is_some_and(Result::is_err)
         });
-        let summary: SharedString = if self.results_loading(cx) {
+        let pending = self.results_loading(cx);
+        let summary: SharedString = message(
+            if total == 1 {
+                "{} photo · Page {} of {}"
+            } else {
+                "{} photos · Page {} of {}"
+            },
+            &[&number(total), &number(current), &number(pages)],
+        )
+        .into();
+        let announcement = if pending {
             tr("Loading photos…").into()
         } else {
-            message(
-                if total == 1 {
-                    "{} photo · Page {} of {}"
-                } else {
-                    "{} photos · Page {} of {}"
-                },
-                &[&number(total), &number(current), &number(pages)],
-            )
-            .into()
+            summary.clone()
         };
         let nav = [
             (tr("First"), 1, current > 1),
@@ -1115,8 +1150,22 @@ impl PhotosPane {
                         div()
                             .id("photos-page-summary")
                             .role(Role::Status)
-                            .aria_label(summary.clone())
-                            .child(hint(summary)),
+                            .aria_label(announcement)
+                            .relative()
+                            // Reserve the settled count's width, including in translated layouts.
+                            .child(hint(summary).when(pending, |label| label.opacity(0.)))
+                            .when(pending, |summary| {
+                                summary.child(
+                                    div().absolute().inset_0().flex().items_center().child(
+                                        div()
+                                            .debug_selector(|| "photos-pending-summary".to_owned())
+                                            .w_full()
+                                            .h_2()
+                                            .rounded_full()
+                                            .bg(cx.theme().skeleton),
+                                    ),
+                                )
+                            }),
                     )
                     .when(load_failed, |el| {
                         el.child(
@@ -1292,7 +1341,6 @@ impl PhotosPane {
             .and_then(|detail| detail.item.filename.clone())
             .unwrap_or_else(|| format!("{uid} / {pid}"));
         let nav = [(-1, tr("Previous (←)")), (1, tr("Next (→)"))];
-        let detail = self.loupe.detail.as_ref();
         let max_height = f32::from(window.viewport_size().height) * 0.75;
         modal("photos-preview-overlay")
             .child(
@@ -1358,33 +1406,13 @@ impl PhotosPane {
                                     ),
                             ),
                     )
-                    .when_some(self.loupe.error.clone(), |el, error| {
-                        el.child(status_message(
-                            tr("Photo details unavailable"),
-                            error,
-                            Tone::Danger,
-                        ))
-                    })
-                    .child(self.loupe_body(detail, max_height, cx)),
+                    .child(self.loupe_body(max_height - 70., cx)),
             )
             .into_any_element()
     }
 
-    fn loupe_body(
-        &self,
-        detail: Option<&PhotoDetail>,
-        height: f32,
-        cx: &mut Context<'_, Self>,
-    ) -> Div {
-        let Some(detail) = detail else {
-            return if self.loupe.error.is_none() {
-                div().child(hint(tr("Loading photo details…")))
-            } else {
-                div()
-            };
-        };
-        let photo = &detail.item;
-        let key = photo_key(photo);
+    fn loupe_body(&self, height: f32, cx: &mut Context<'_, Self>) -> Div {
+        let detail = self.loupe.detail.as_ref();
         let preview = self
             .loupe
             .preview
@@ -1392,45 +1420,76 @@ impl PhotosPane {
             .and_then(|result| result.as_ref().ok())
             .or_else(|| {
                 self.thumbnails
-                    .get(&key)
+                    .get(self.loupe.target.as_ref()?)
                     .and_then(|result| result.as_ref().ok())
             });
-        let preview_status = match &self.loupe.preview {
-            Some(Err(_)) => tr("Full preview unavailable from Sina CDN"),
-            Some(Ok(_)) => "",
-            None => tr("Loading preview…"),
+        let (loading_label, preview_error) = match (detail, &self.loupe.preview) {
+            (None, _) if self.loupe.error.is_none() => (Some(tr("Loading photo details…")), None),
+            (Some(_), None) => (Some(tr("Loading preview…")), None),
+            (Some(_), Some(Err(_))) => (None, Some(tr("Full preview unavailable from Sina CDN"))),
+            _ => (None, None),
         };
-        let has_preview = preview.is_some();
+
+        // The dialog is centered. Detail and preview updates must not resize it.
         div()
             .flex()
             .gap_3()
             .min_h_0()
+            .h(px(height))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .child(loupe_media_well(preview, preview_status, height - 96.))
-                    .when(has_preview && !preview_status.is_empty(), |panel| {
-                        panel.child(hint(preview_status))
-                    }),
+                    .child(loupe_media_well(
+                        preview,
+                        height - LOUPE_STATUS_HEIGHT,
+                        loading_label.is_some(),
+                    ))
+                    .child(
+                        div()
+                            .id("photos-loupe-preview-status")
+                            .role(Role::Status)
+                            .h(px(LOUPE_STATUS_HEIGHT))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .text_sm()
+                            .text_color(tone(Tone::Muted))
+                            .when_some(loading_label, StatefulInteractiveElement::aria_label)
+                            .when(loading_label.is_some() && preview.is_some(), |slot| {
+                                slot.child(
+                                    div()
+                                        .id(LOUPE_PREVIEW_LOADING_SELECTOR)
+                                        .debug_selector(|| {
+                                            LOUPE_PREVIEW_LOADING_SELECTOR.to_owned()
+                                        })
+                                        .w_16()
+                                        .child(Skeleton::new().h_2().rounded_full()),
+                                )
+                            })
+                            .when_some(preview_error, |slot, label| {
+                                slot.aria_label(label).child(
+                                    div()
+                                        .debug_selector(|| LOUPE_PREVIEW_ERROR_SELECTOR.to_owned())
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(label),
+                                )
+                            }),
+                    ),
             )
-            .child(self.loupe_details(detail, height, cx))
+            .child(self.loupe_details(detail, cx))
     }
 
     fn loupe_details(
         &self,
-        detail: &PhotoDetail,
-        height: f32,
+        detail: Option<&PhotoDetail>,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
-        let photo = &detail.item;
-        let can_pick = !self.loupe.cover_busy && self.loupe.cover_slot.is_some();
-        let weibo_url = crate::cli::photo::format_weibo_url(detail);
         let scroll = &self.loupe_details_scroll;
-        div()
+        let panel = div()
             .id(LOUPE_DETAILS_SELECTOR)
             .debug_selector(|| LOUPE_DETAILS_SELECTOR.to_owned())
             .flex()
@@ -1439,9 +1498,41 @@ impl PhotosPane {
             .overflow_y_scroll()
             .track_scroll(&scroll.handle)
             .w(px(300.))
-            .max_h(px(height - 70.))
+            .h_full()
             .p_2()
-            .child(eyebrow(tr("LOCAL RECORD")).mb_1())
+            .child(eyebrow(tr("LOCAL RECORD")).mb_1());
+        let Some(detail) = detail else {
+            return if let Some(error) = &self.loupe.error {
+                panel.child(
+                    status_message(tr("Photo details unavailable"), error.clone(), Tone::Danger)
+                        .id("photos-loupe-details-error")
+                        .role(Role::Alert)
+                        .aria_label(tr("Photo details unavailable")),
+                )
+            } else {
+                let color = cx.theme().skeleton;
+                panel.child(
+                    div()
+                        .debug_selector(|| LOUPE_DETAILS_LOADING_SELECTOR.to_owned())
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .py_2()
+                        .children([164., 112., 198.].map(|width| {
+                            div()
+                                .w(px(width))
+                                .max_w_full()
+                                .h_2()
+                                .rounded_full()
+                                .bg(color)
+                        })),
+                )
+            };
+        };
+        let photo = &detail.item;
+        let can_pick = !self.loupe.cover_busy && self.loupe.cover_slot.is_some();
+        let weibo_url = crate::cli::photo::format_weibo_url(detail);
+        panel
             .child(
                 hint(format!(
                     "{} · {} · {}",
@@ -1532,35 +1623,19 @@ fn thumbnail(render: &Arc<gpui::RenderImage>, square_edge: f32, photo: &PhotoIte
         .into_any_element()
 }
 
-fn loupe_media_well(
-    preview: Option<&Arc<gpui::RenderImage>>,
-    preview_status: &'static str,
-    height: f32,
-) -> Div {
-    let image = preview.map_or_else(
-        || {
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(hint(preview_status))
-                .into_any_element()
-        },
-        |image| {
-            // Pin the loaded child to this viewport before Contain uses the source ratio.
-            // An in-flow Img can acquire its intrinsic ratio and overflow the well.
-            img(Arc::clone(image))
-                .absolute()
-                .inset_0()
-                .size_full()
-                .max_w_full()
-                .max_h_full()
-                .object_fit(LOUPE_IMAGE_FIT)
-                .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned())
-                .into_any_element()
-        },
-    );
+fn loupe_media_well(preview: Option<&Arc<gpui::RenderImage>>, height: f32, loading: bool) -> Div {
+    let image = preview.map(|image| {
+        // Pin the loaded child to this viewport before Contain uses the source ratio.
+        // An in-flow Img can acquire its intrinsic ratio and overflow the well.
+        img(Arc::clone(image))
+            .absolute()
+            .inset_0()
+            .size_full()
+            .max_w_full()
+            .max_h_full()
+            .object_fit(LOUPE_IMAGE_FIT)
+            .debug_selector(|| LOUPE_IMAGE_SELECTOR.to_owned())
+    });
     div()
         .relative()
         .h(px(height))
@@ -1570,7 +1645,18 @@ fn loupe_media_well(
         .overflow_hidden()
         .bg(tone(Tone::Inset))
         .debug_selector(|| LOUPE_WELL_SELECTOR.to_owned())
-        .child(image)
+        .children(image)
+        .when(loading && preview.is_none(), |well| {
+            well.child(
+                div()
+                    .id(LOUPE_WELL_LOADING_SELECTOR)
+                    .debug_selector(|| LOUPE_WELL_LOADING_SELECTOR.to_owned())
+                    .absolute()
+                    .inset_0()
+                    .p_3()
+                    .child(Skeleton::new().secondary().size_full().rounded_md()),
+            )
+        })
 }
 
 fn modal(id: &'static str) -> Stateful<Div> {
