@@ -306,6 +306,24 @@ fn loupe_keeps_its_frame_in_place_while_loading_or_switching_photos(cx: &mut Tes
     }
 }
 
+fn visible_loupe_loader_parts(cx: &mut VisualTestContext) -> Vec<&'static str> {
+    use super::view::{
+        LOUPE_DETAILS_LOADING_SELECTOR, LOUPE_IMAGE_SELECTOR, LOUPE_PREVIEW_ERROR_SELECTOR,
+        LOUPE_PREVIEW_LOADING_SELECTOR, LOUPE_WELL_LOADING_SELECTOR,
+    };
+
+    [
+        LOUPE_WELL_LOADING_SELECTOR,
+        LOUPE_IMAGE_SELECTOR,
+        LOUPE_DETAILS_LOADING_SELECTOR,
+        LOUPE_PREVIEW_LOADING_SELECTOR,
+        LOUPE_PREVIEW_ERROR_SELECTOR,
+    ]
+    .into_iter()
+    .filter(|selector| cx.debug_bounds(selector).is_some())
+    .collect()
+}
+
 #[gpui::test]
 fn loupe_loaders_keep_cached_photos_visible_and_replace_loading_copy(cx: &mut TestAppContext) {
     use super::view::{
@@ -338,9 +356,11 @@ fn loupe_loaders_keep_cached_photos_visible_and_replace_loading_copy(cx: &mut Te
         .debug_bounds(LOUPE_WELL_LOADING_SELECTOR)
         .expect("photo skeleton while no image is available");
     assert_eq!(initial[1].intersect(&placeholder), placeholder);
-    assert!(cx.debug_bounds(LOUPE_DETAILS_LOADING_SELECTOR).is_some());
-    assert!(cx.debug_bounds(LOUPE_PREVIEW_LOADING_SELECTOR).is_none());
-    assert!(cx.debug_bounds(LOUPE_PREVIEW_ERROR_SELECTOR).is_none());
+    assert_eq!(
+        visible_loupe_loader_parts(cx),
+        [LOUPE_WELL_LOADING_SELECTOR, LOUPE_DETAILS_LOADING_SELECTOR],
+        "waiting for details and an uncached photo",
+    );
     assert!(loupe_has_status(cx, "Status", "Loading photo details…"));
 
     let image = Arc::new(RenderImage::new([Frame::new(RgbaImage::from_pixel(
@@ -354,21 +374,26 @@ fn loupe_loaders_keep_cached_photos_visible_and_replace_loading_copy(cx: &mut Te
         cx.notify();
     });
     assert_eq!(loupe_layout(cx), Some(initial));
-    assert!(cx.debug_bounds(LOUPE_WELL_LOADING_SELECTOR).is_none());
-    assert!(cx.debug_bounds(LOUPE_IMAGE_SELECTOR).is_some());
-    assert!(cx.debug_bounds(LOUPE_DETAILS_LOADING_SELECTOR).is_some());
-    assert!(cx.debug_bounds(LOUPE_PREVIEW_LOADING_SELECTOR).is_some());
+    assert_eq!(
+        visible_loupe_loader_parts(cx),
+        [
+            LOUPE_IMAGE_SELECTOR,
+            LOUPE_DETAILS_LOADING_SELECTOR,
+            LOUPE_PREVIEW_LOADING_SELECTOR
+        ],
+        "cached photo stays visible while details load",
+    );
 
     pane.update(cx, |pane, cx| {
         pane.loupe.detail = Some(detail);
         cx.notify();
     });
     assert_eq!(loupe_layout(cx), Some(initial));
-    assert!(cx.debug_bounds(LOUPE_WELL_LOADING_SELECTOR).is_none());
-    assert!(cx.debug_bounds(LOUPE_IMAGE_SELECTOR).is_some());
-    assert!(cx.debug_bounds(LOUPE_DETAILS_LOADING_SELECTOR).is_none());
-    assert!(cx.debug_bounds(LOUPE_PREVIEW_LOADING_SELECTOR).is_some());
-    assert!(cx.debug_bounds(LOUPE_PREVIEW_ERROR_SELECTOR).is_none());
+    assert_eq!(
+        visible_loupe_loader_parts(cx),
+        [LOUPE_IMAGE_SELECTOR, LOUPE_PREVIEW_LOADING_SELECTOR],
+        "details are ready while the full preview loads",
+    );
     assert!(loupe_has_status(cx, "Status", "Loading preview…"));
 
     pane.update(cx, |pane, cx| {
@@ -376,9 +401,11 @@ fn loupe_loaders_keep_cached_photos_visible_and_replace_loading_copy(cx: &mut Te
         cx.notify();
     });
     assert_eq!(loupe_layout(cx), Some(initial));
-    assert!(cx.debug_bounds(LOUPE_IMAGE_SELECTOR).is_some());
-    assert!(cx.debug_bounds(LOUPE_PREVIEW_LOADING_SELECTOR).is_none());
-    assert!(cx.debug_bounds(LOUPE_PREVIEW_ERROR_SELECTOR).is_some());
+    assert_eq!(
+        visible_loupe_loader_parts(cx),
+        [LOUPE_IMAGE_SELECTOR, LOUPE_PREVIEW_ERROR_SELECTOR],
+        "failed preview leaves the cached photo and an error",
+    );
     assert!(loupe_has_status(
         cx,
         "Status",
@@ -390,9 +417,11 @@ fn loupe_loaders_keep_cached_photos_visible_and_replace_loading_copy(cx: &mut Te
         cx.notify();
     });
     assert_eq!(loupe_layout(cx), Some(initial));
-    assert!(cx.debug_bounds(LOUPE_IMAGE_SELECTOR).is_some());
-    assert!(cx.debug_bounds(LOUPE_PREVIEW_ERROR_SELECTOR).is_none());
-    assert!(cx.debug_bounds(LOUPE_PREVIEW_LOADING_SELECTOR).is_none());
+    assert_eq!(
+        visible_loupe_loader_parts(cx),
+        [LOUPE_IMAGE_SELECTOR],
+        "ready preview has no placeholders or error",
+    );
     assert!(!loupe_has_status(cx, "Status", "Loading preview…"));
 }
 
