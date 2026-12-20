@@ -15,6 +15,7 @@ use gpui_component::{
     group_box::{GroupBox, GroupBoxVariants},
     h_flex,
     scroll::ScrollableElement,
+    skeleton::Skeleton,
     tag::Tag,
     v_flex,
 };
@@ -162,19 +163,24 @@ impl IssuesPane {
             .as_ref()
             .and_then(|report| report.failures.as_ref())
         else {
-            return column.child(if self.report.is_some() {
-                empty_state(
+            return if self.report.is_some() {
+                column.child(empty_state(
                     tr("No retrying or failed photos"),
                     tr("Any problems found during sync will show here."),
-                )
+                ))
             } else if self.error.is_some() {
-                empty_state(
+                column.child(empty_state(
                     tr("Photo issues are unavailable"),
                     tr("Use Retry to read the library again."),
-                )
+                ))
             } else {
-                empty_state(tr("Checking for issues…"), tr("Reading the local library."))
-            });
+                column.child(report_placeholder(
+                    "issues-failures-loading",
+                    tr("Checking for issues…"),
+                    false,
+                    cx,
+                ))
+            };
         };
         if failures.classes.is_empty() {
             return column.child(empty_state(
@@ -397,14 +403,16 @@ impl IssuesPane {
             .rounded(cx.theme().radius)
             .when(wide, |box_| box_.flex_1().min_h_0());
         surface = match &self.report {
-            None => surface.child(if self.error.is_some() {
-                empty_state(
-                    tr("Sync history is unavailable"),
-                    tr("Use Retry to read the library again."),
-                )
-            } else {
-                empty_state(tr("Loading sync history…"), tr("Reading recent runs."))
-            }),
+            None if self.error.is_some() => surface.child(empty_state(
+                tr("Sync history is unavailable"),
+                tr("Use Retry to read the library again."),
+            )),
+            None => surface.child(report_placeholder(
+                "issues-history-loading",
+                tr("Loading sync history…"),
+                true,
+                cx,
+            )),
             Some(report) if report.runs.is_empty() => surface.child(empty_state(
                 tr("No sync history yet"),
                 tr("Completed and interrupted runs will appear here."),
@@ -737,6 +745,35 @@ fn section_heading(text: &'static str) -> gpui::Stateful<Div> {
         .child(gpui::text!(text))
 }
 
+fn report_placeholder(
+    id: &'static str,
+    label: &'static str,
+    pulse: bool,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let row = || {
+        div()
+            .w_full()
+            .h(px(30.))
+            .rounded_md()
+            .bg(cx.theme().skeleton)
+    };
+    let panel = v_flex()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Status)
+        .aria_label(label)
+        .w_full()
+        .gap_2();
+    // The two reports can load together. Only the history column pulses.
+    let panel = if pulse {
+        panel.child(Skeleton::new().h(px(30.)).rounded_md())
+    } else {
+        panel.child(row())
+    };
+    panel.child(row())
+}
+
 fn note(text: impl IntoElement) -> Div {
     div().text_sm().child(text)
 }
@@ -867,6 +904,69 @@ mod tests {
         let first = report.runs.first().unwrap();
         assert_eq!(first.run_id, id);
         assert_eq!(first.mode.as_deref(), Some("fixture"));
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn issues_loaders_are_only_shown_before_a_report_or_an_error(cx: &mut gpui::TestAppContext) {
+        use std::sync::Arc;
+        use w2g_core::credentials::MemoryCredentialStore;
+
+        let home = tempfile::tempdir().expect("create an offline Studio home");
+        let db_path = home.path().join("state.sqlite3");
+        let runtime = DesktopRuntime::with_credential_store(
+            home.path().to_path_buf(),
+            home.path().join("config.toml"),
+            db_path.clone(),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_reduce_motion(true);
+        });
+        let (pane, cx) = cx.add_window_view(|window, cx| IssuesPane::new(runtime, window, cx));
+        cx.simulate_resize(gpui::size(px(1364.), px(820.)));
+        cx.run_until_parked();
+
+        let render = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, app| {
+                window.refresh();
+                window.draw(app).clear(app);
+            });
+        };
+        let loading = ["issues-failures-loading", "issues-history-loading"];
+        pane.update(cx, |pane, cx| {
+            pane.report = None;
+            pane.task = Some(cx.spawn(async |_, _| std::future::pending().await));
+            cx.notify();
+        });
+        render(cx);
+        for selector in loading {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+        }
+
+        // A later refresh must leave the last report in place, including an empty one.
+        pane.update(cx, |pane, cx| {
+            pane.report = Some(IssuesReport::default());
+            cx.notify();
+        });
+        render(cx);
+        for selector in loading {
+            assert!(cx.debug_bounds(selector).is_none(), "{selector}");
+        }
+
+        pane.update(cx, |pane, cx| {
+            pane.report = None;
+            pane.error = Some("offline fixture error".to_owned());
+            cx.notify();
+        });
+        render(cx);
+        for selector in loading {
+            assert!(cx.debug_bounds(selector).is_none(), "{selector}");
+        }
+        assert!(!db_path.exists());
     }
 
     #[cfg(feature = "gpui-ui-test")]

@@ -4,9 +4,11 @@ use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::types::AppStateDto;
 use gpui::{ClipboardItem, Context, Role, Window, div, prelude::*, px};
 use gpui_component::{
+    ActiveTheme,
     button::{Button, ButtonVariants},
     h_flex,
     scroll::ScrollableElement,
+    skeleton::Skeleton,
     v_flex,
 };
 
@@ -131,7 +133,7 @@ impl StudioRoot {
                         .child(h_flex().gap_2().flex_wrap().child(copy).child(refresh)),
                 );
         } else {
-            panel = panel.child(tr("Checking Studio status…"));
+            panel = panel.child(activity_status_placeholder(cx.theme().skeleton));
         }
         div()
             .id("studio-activity")
@@ -141,6 +143,21 @@ impl StudioRoot {
             .child(panel)
             .overflow_y_scrollbar()
     }
+}
+
+// A single Kit pulse leaves the rest of the initial Activity card static.
+fn activity_status_placeholder(fill: gpui::Hsla) -> gpui::Stateful<gpui::Div> {
+    card()
+        .id("activity-status-loading")
+        .debug_selector(|| "activity-status-loading".to_owned())
+        .role(Role::Status)
+        .aria_label(tr("Checking Studio status…"))
+        .child(Skeleton::new().w(px(152.)).max_w_full().h_3().rounded_md())
+        .children(
+            [0.66, 0.42]
+                .into_iter()
+                .map(|width| div().w(gpui::relative(width)).h_3().rounded_md().bg(fill)),
+        )
 }
 
 // Use only typed fields. Provider errors and progress messages can contain private data.

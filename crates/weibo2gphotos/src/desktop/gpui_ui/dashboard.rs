@@ -14,13 +14,14 @@ use gpui::{
     Render, Role, SharedString, Stateful, Styled, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    Disableable, Icon, IconName, Selectable, Sizable,
+    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
     chart::PieChart,
     group_box::{GroupBox, GroupBoxVariants},
     h_flex,
     scroll::ScrollableElement,
+    skeleton::Skeleton,
     tooltip::Tooltip,
     v_flex,
 };
@@ -46,6 +47,9 @@ const RANGES: [(&str, i64, Option<i64>); 7] = [
     ("72D", 72, None),
 ];
 const DB_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+const CHART_PLOT_HEIGHT: gpui::Pixels = px(196.);
+const PHOTO_STATUS_HEIGHT: gpui::Pixels = px(186.);
+const PHOTO_STATUS_ROW_HEIGHT: gpui::Pixels = px(31.);
 
 type OverviewRead = Result<Arc<OverviewPayload>, String>;
 
@@ -156,6 +160,7 @@ impl DashboardPane {
             self.pending_overview = Some(force || self.pending_overview == Some(true));
             return;
         }
+        self.overview_error = None;
         self.overview_db_version = self.app.as_ref().map(|app| app.db_version.clone());
         self.last_overview_start = Some(Instant::now());
         let range = self.range;
@@ -200,6 +205,12 @@ impl DashboardPane {
             });
         }));
         cx.notify();
+    }
+
+    fn overview_loading(&self) -> bool {
+        self.overview.is_none()
+            && self.overview_error.is_none()
+            && (self.overview_task.is_some() || (self.app.is_none() && self.state_task.is_some()))
     }
 
     pub(super) fn connections(&self) -> Div {
@@ -280,10 +291,18 @@ impl DashboardPane {
                 controls = controls.child(force_confirmation(entity, id));
             }
         } else {
+            // The toolbar can be shown alongside another loader. Keep its block static.
             controls = controls.child(
                 div()
-                    .text_color(tone(Tone::Muted))
-                    .child(tr("Checking Studio status…")),
+                    .id("studio-controls-loading")
+                    .debug_selector(|| "studio-controls-loading".to_owned())
+                    .role(Role::Status)
+                    .aria_label(tr("Checking Studio status…"))
+                    .w(px(136.))
+                    .max_w_full()
+                    .h(px(32.))
+                    .rounded_md()
+                    .bg(cx.theme().skeleton),
             );
         }
         if let Some((ok, notice)) = &pane.job_notice {
@@ -552,6 +571,8 @@ impl Render for DashboardPane {
         let _palette = paint_scope(cx);
         let entity = cx.entity();
         let overview = self.overview.as_ref().map(|data| &data.summary);
+        let loading = self.overview_loading();
+        let placeholder = cx.theme().skeleton;
         let width = super::content_viewport(window).width;
         let wide = width >= px(900.);
         let is_new = self.app.as_ref().is_some_and(|app| !app.db_exists);
@@ -586,6 +607,7 @@ impl Render for DashboardPane {
                             Button::new("retry-dashboard")
                                 .outline()
                                 .label(tr("Retry"))
+                                .debug_selector(|| "dashboard-retry-overview".to_owned())
                                 .on_click(move |_, _, cx| {
                                     entity.update(cx, Self::reload);
                                 }),
@@ -598,17 +620,27 @@ impl Render for DashboardPane {
             .size_full()
             .child(
                 body.when(!is_new, |body| {
-                    body.child(summary_cards(overview, self.app.as_ref(), &entity))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_4()
-                                .when(!wide, Styled::flex_col)
-                                .child(self.chart(&entity).flex_1().min_w_0())
-                                .child(photo_status(overview, &entity).when(wide, |status| {
-                                    status.w(gpui::relative(0.34)).min_w(px(300.)).flex_none()
-                                })),
-                        )
+                    body.child(summary_cards(
+                        overview,
+                        self.app.as_ref(),
+                        loading.then_some(placeholder),
+                        &entity,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_4()
+                            .when(!wide, Styled::flex_col)
+                            .child(self.chart(&entity).flex_1().min_w_0())
+                            .child(
+                                photo_status(overview, loading, placeholder, &entity).when(
+                                    wide,
+                                    |status| {
+                                        status.w(gpui::relative(0.34)).min_w(px(300.)).flex_none()
+                                    },
+                                ),
+                            ),
+                    )
                 })
                 .children(
                     self.app
@@ -714,14 +746,15 @@ impl DashboardPane {
                     })
                 },
             ));
-        if self.overview_task.is_some() && self.overview.is_none() {
+        if self.overview_loading() {
             plot = plot.child(
                 div()
                     .id("chart-loading")
+                    .debug_selector(|| "chart-loading".to_owned())
                     .role(Role::Status)
-                    .text_sm()
-                    .text_color(tone(Tone::Muted))
-                    .child(tr("Loading activity…")),
+                    .aria_label(tr("Loading activity…"))
+                    .w_full()
+                    .child(Skeleton::new().h(CHART_PLOT_HEIGHT).rounded_md()),
             );
         }
         if let Some(data) = &self.overview {
@@ -922,6 +955,7 @@ fn backlog_eta(days: f64) -> String {
 fn summary_cards(
     summary: Option<&OverviewSummary>,
     app: Option<&AppStateDto>,
+    placeholder: Option<gpui::Hsla>,
     entity: &Entity<DashboardPane>,
 ) -> Div {
     let uploaded = summary.map(|s| count(s, "uploaded"));
@@ -1008,36 +1042,28 @@ fn summary_cards(
             StudioRoute::Workspace(Workspace::Albums),
         ),
     ];
-    div()
-        .flex()
-        .flex_wrap()
-        .gap_3()
-        .children(
-            metrics
-                .into_iter()
-                .map(|(label, icon, color, value, badge, detail, route)| {
-                    let value = value.unwrap_or_else(|| "—".into());
-                    let detail = detail.unwrap_or_default();
-                    let title = format!(
-                        "{label}: {value}. {} {detail}",
-                        badge.as_deref().unwrap_or_default()
-                    );
-                    route_control(entity, format!("metric-{label}"), title, route)
-                        .flex_1()
-                        .min_w(px(175.))
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .p_3()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(tone(Tone::Border))
-                        .bg(tone(Tone::Surface))
-                        .child(metric_heading(label, icon, color))
-                        .child(metric_value(value, badge, color))
-                        .child(div().text_xs().text_color(tone(Tone::Muted)).child(detail))
-                }),
-        )
+    let cards = metrics
+        .into_iter()
+        .map(|(label, icon, color, value, badge, detail, route)| {
+            let detail = detail.unwrap_or_default();
+            let (title, value_row) =
+                metric_display(label, value, badge, &detail, color, placeholder);
+            route_control(entity, format!("metric-{label}"), title, route)
+                .flex_1()
+                .min_w(px(175.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(tone(Tone::Border))
+                .bg(tone(Tone::Surface))
+                .child(metric_heading(label, icon, color))
+                .child(value_row)
+                .child(div().text_xs().text_color(tone(Tone::Muted)).child(detail))
+        });
+    div().flex().flex_wrap().gap_3().children(cards)
 }
 
 fn source_accounts(count: i64) -> String {
@@ -1068,6 +1094,30 @@ fn metric_heading(label: &'static str, icon: IconName, color: Tone) -> Div {
                 .size_4()
                 .text_color(tone(Tone::Muted)),
         )
+}
+
+fn metric_display(
+    label: &str,
+    value: Option<String>,
+    badge: Option<String>,
+    detail: &str,
+    color: Tone,
+    placeholder: Option<gpui::Hsla>,
+) -> (String, Div) {
+    if let Some(fill) = placeholder.filter(|_| value.is_none()) {
+        return (
+            format!("{label}. {}", tr("Checking Studio status…")),
+            h_flex()
+                .h_8()
+                .child(div().w(px(72.)).h_4().rounded_md().bg(fill)),
+        );
+    }
+    let value = value.unwrap_or_else(|| "—".into());
+    let title = format!(
+        "{label}: {value}. {} {detail}",
+        badge.as_deref().unwrap_or_default()
+    );
+    (title, metric_value(value, badge, color))
 }
 
 fn metric_value(value: String, badge: Option<String>, color: Tone) -> Div {
@@ -1145,9 +1195,20 @@ fn status_tone(key: &str) -> Tone {
     }
 }
 
-fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane>) -> Div {
-    let widget = card().gap_2().child(section_title(tr("Photo status")));
+fn photo_status(
+    summary: Option<&OverviewSummary>,
+    loading: bool,
+    placeholder: gpui::Hsla,
+    entity: &Entity<DashboardPane>,
+) -> Div {
+    let widget = card()
+        .gap_2()
+        .debug_selector(|| "dashboard-photo-status".to_owned())
+        .child(section_title(tr("Photo status")));
     let Some(summary) = summary else {
+        if loading {
+            return widget.child(photo_status_placeholder(placeholder));
+        }
         return widget.child(
             div()
                 .text_sm()
@@ -1176,7 +1237,7 @@ fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane
         .child(
             v_flex()
                 .relative()
-                .h(px(186.))
+                .h(PHOTO_STATUS_HEIGHT)
                 .items_center()
                 .justify_center()
                 .when(total > 0, |ring| {
@@ -1222,7 +1283,7 @@ fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane
             .items_center()
             .gap_2()
             .px_1()
-            .min_h(px(31.))
+            .min_h(PHOTO_STATUS_ROW_HEIGHT)
             .rounded_md()
             .border_1()
             .border_color(tone(Tone::Surface))
@@ -1243,6 +1304,35 @@ fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane
                     .size_3()
                     .text_color(tone(Tone::Muted)),
             )
+        })))
+}
+
+fn photo_status_placeholder(fill: gpui::Hsla) -> Stateful<Div> {
+    v_flex()
+        .id("photo-status-loading")
+        .debug_selector(|| "photo-status-loading".to_owned())
+        .role(Role::Status)
+        .aria_label(tr("Checking Studio status…"))
+        .gap_2()
+        .child(
+            v_flex()
+                .h(PHOTO_STATUS_HEIGHT)
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .size(px(128.))
+                        .rounded_full()
+                        .border_4()
+                        .border_color(fill),
+                ),
+        )
+        .child(v_flex().children((0..3).map(|_| {
+            h_flex()
+                .w_full()
+                .h(PHOTO_STATUS_ROW_HEIGHT)
+                .px_1()
+                .child(div().w(px(72.)).h_2().rounded_md().bg(fill))
         })))
 }
 
@@ -1269,6 +1359,8 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
         .unwrap_or(0);
     if peak == 0 {
         return div()
+            .debug_selector(|| "chart-settled-empty".to_owned())
+            .min_h(CHART_PLOT_HEIGHT)
             .rounded_md()
             .bg(tone(Tone::Inset))
             .p_4()
@@ -1340,7 +1432,7 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
         .child(
             v_flex()
                 .flex_1()
-                .min_h(px(196.))
+                .min_h(CHART_PLOT_HEIGHT)
                 .relative()
                 .justify_between()
                 .text_xs()
@@ -1699,6 +1791,232 @@ mod tests {
                 .debug_a11y_tree_json()
                 .ok_or("render the schedule accessibility tree")
         })
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn dispatch_retry_click(cx: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+
+        cx.update(|window, app| {
+            // Exercise the real button but leave both queued reads unpolled.
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                app,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                }),
+                app,
+            );
+        });
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn empty_dashboard_overview(
+        path: &std::path::Path,
+    ) -> Result<Arc<OverviewPayload>, Box<dyn std::error::Error>> {
+        use w2g_core::config_profiles::AlbumEntry;
+        let db = w2g_db::SyncDatabase::open(path)?;
+        db.albums.upsert_album_entry(
+            None,
+            AlbumEntry::new("Fixture album", vec!["100".to_owned()]),
+        )?;
+        db.close();
+        let db = w2g_db::ReadOnlyDb::open(path)?;
+        Ok(Arc::new(OverviewPayload {
+            summary: db.query_overview_summary()?,
+            series: db.query_upload_series(DEFAULT_RANGE.1, DEFAULT_RANGE.2)?,
+            db_path: String::new(),
+            db_size_bytes: None,
+        }))
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn dashboard_plot_layout(
+        cx: &mut gpui::VisualTestContext,
+        selector: &'static str,
+    ) -> Option<(gpui::Pixels, gpui::Pixels)> {
+        let plot = cx.debug_bounds(selector)?;
+        let next = cx.debug_bounds("dashboard-photo-status")?;
+        Some((plot.size.height, next.top() - plot.bottom()))
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    type StudioLoaderFixture<'a> = (
+        tempfile::TempDir,
+        Entity<super::super::StudioRoot>,
+        Entity<DashboardPane>,
+        &'a mut gpui::VisualTestContext,
+    );
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn studio_loader_fixture(
+        cx: &mut gpui::TestAppContext,
+        viewport: gpui::Size<gpui::Pixels>,
+    ) -> Result<StudioLoaderFixture<'_>, Box<dyn std::error::Error>> {
+        use super::super::{
+            StudioRoot,
+            preferences::{Language, Style},
+        };
+
+        let home = tempfile::tempdir()?;
+        let runtime = DesktopRuntime::with_credential_store(
+            home.path().to_path_buf(),
+            home.path().join("config.toml"),
+            home.path().join("state.sqlite3"),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(|app| {
+            let mut style = Style::current(app);
+            style.language = Language::En;
+            style.reduce_motion = true;
+            app.set_global(style);
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, false, window, cx));
+        cx.simulate_resize(viewport);
+        cx.simulate_accessibility_activation();
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .ok_or("mount Studio")?;
+        let dashboard = studio.read_with(cx, |studio, _| studio.dashboard.clone());
+        Ok((home, studio, dashboard, cx))
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn studio_loader_labels(cx: &mut gpui::VisualTestContext) -> Option<String> {
+        cx.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+            window.debug_a11y_tree_json()
+        })
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn hydrated_loader_app() -> AppStateDto {
+        let mut app = fixture_app();
+        app.db_exists = true;
+        app.album_count = 1;
+        app
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn initial_studio_loaders_give_way_to_ready_controls(cx: &mut gpui::TestAppContext) {
+        let (home, studio, dashboard, cx) =
+            studio_loader_fixture(cx, gpui::size(px(1440.), px(900.))).expect("mount Studio");
+        dashboard.update(cx, |pane, cx| {
+            pane.overview_task = Some(cx.spawn(async |_, _| std::future::pending().await));
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let tree = studio_loader_labels(cx).expect("read Studio accessibility tree");
+        assert!(tree.contains("Checking Studio status…"));
+        assert!(tree.contains("Loading activity…"));
+        assert!(tree.contains("Uploaded. Checking Studio status…"));
+        assert!(cx.debug_bounds("photo-status-loading").is_some());
+        let chart = cx
+            .debug_bounds("chart-loading")
+            .expect("reserve plot space");
+        assert!(chart.size.height >= CHART_PLOT_HEIGHT);
+        assert!(cx.debug_bounds("dashboard-chart-3D").is_some());
+        assert!(cx.debug_bounds("studio-controls-loading").is_some());
+        assert!(cx.debug_bounds(ALL_ALBUMS_SYNC_LABEL).is_none());
+
+        studio.update(cx, |studio, cx| {
+            // Open the real panel before any asynchronous snapshot can settle.
+            studio.activity_open = true;
+            cx.notify();
+        });
+        let activity = studio_loader_labels(cx).expect("read the pending Activity panel");
+        assert!(activity.contains("Checking Studio status…"));
+        assert!(cx.debug_bounds("activity-status-loading").is_some());
+
+        dashboard.update(cx, |pane, cx| {
+            pane.app = Some(hydrated_loader_app());
+            pane.overview_task = None;
+            cx.notify();
+        });
+        let activity = studio_loader_labels(cx).expect("read the loaded Activity panel");
+        assert!(!activity.contains("Checking Studio status…"));
+        assert!(cx.debug_bounds("activity-status-loading").is_none());
+        assert!(cx.debug_bounds("copy-diagnostics").is_some());
+
+        studio.update(cx, |studio, cx| {
+            studio.activity_open = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dashboard-chart-3D").is_some());
+        assert!(cx.debug_bounds("studio-controls-loading").is_none());
+        assert!(cx.debug_bounds(ALL_ALBUMS_SYNC_LABEL).is_some());
+        assert!(!home.path().join("config.toml").exists());
+        assert!(!home.path().join("state.sqlite3").exists());
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn dashboard_retry_keeps_the_compact_plot_footprint_until_empty_settles(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (home, _studio, dashboard, cx) =
+            studio_loader_fixture(cx, gpui::size(px(880.), px(900.))).expect("mount Studio");
+        dashboard.update(cx, |pane, cx| {
+            pane.app = Some(hydrated_loader_app());
+            pane.overview_error = Some("offline fixture error".to_owned());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let failed = studio_loader_labels(cx).expect("read the settled error view");
+        assert!(!failed.contains("Uploaded. Checking Studio status…"));
+        assert!(cx.debug_bounds("chart-loading").is_none());
+        assert!(cx.debug_bounds("photo-status-loading").is_none());
+
+        let retry = cx
+            .debug_bounds("dashboard-retry-overview")
+            .expect("offer Retry after a settled error")
+            .center();
+        dispatch_retry_click(cx, retry);
+        let loading = studio_loader_labels(cx).expect("read the retry view");
+        assert!(loading.contains("Loading activity…"));
+        assert!(cx.debug_bounds("chart-loading").is_some());
+        assert!(cx.debug_bounds("dashboard-retry-overview").is_none());
+
+        let pending = dashboard_plot_layout(cx, "chart-loading").expect("measure the pending plot");
+        assert!(
+            pending.1 > px(0.),
+            "Photo status follows the chart in compact mode"
+        );
+        let overview = empty_dashboard_overview(&home.path().join("fixture.sqlite3"))
+            .expect("read a local zero-activity snapshot");
+        dashboard.update(cx, |pane, cx| {
+            assert!(pane.overview_task.is_some() && pane.overview_error.is_none());
+            pane.overview_task = None;
+            pane.state_task = None;
+            pane.overview = Some(overview);
+            cx.notify();
+        });
+        let settled = studio_loader_labels(cx).expect("read the settled empty view");
+        assert!(!settled.contains("Loading activity…"));
+        assert_eq!(
+            dashboard_plot_layout(cx, "chart-settled-empty"),
+            Some(pending)
+        );
+        assert!(!home.path().join("config.toml").exists());
+        assert!(!home.path().join("state.sqlite3").exists());
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
