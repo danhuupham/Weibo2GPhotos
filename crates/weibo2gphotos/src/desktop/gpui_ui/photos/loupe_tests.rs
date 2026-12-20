@@ -464,7 +464,17 @@ fn loupe_keyboard_reveals_clipped_copy_buttons_without_scrolling_visible_rows(
         LOUPE_COPY_SELECTORS, LOUPE_DETAILS_ACTIONS_SELECTOR, LOUPE_DETAILS_SELECTOR,
     };
 
+    use crate::desktop::gpui_ui::preferences::Style;
+
+    // This fixture deliberately leaves the preview pending. Its skeleton pulse also
+    // queues frames, which would obscure the focus listener's follow-up request.
+    cx.update(|app| {
+        let mut style = Style::current(app);
+        style.reduce_motion = true;
+        app.set_global(style);
+    });
     let (temp, _studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT).expect("mount Loupe fixture");
+    assert!(cx.update(|_, app| app.reduce_motion()));
     open_first_tile(cx).expect("open first Inspect tile");
     load_fixture_detail(&temp, &pane, cx).expect("load offline photo detail");
     let panel = cx
