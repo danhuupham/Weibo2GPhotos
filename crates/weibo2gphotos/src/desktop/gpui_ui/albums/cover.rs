@@ -11,7 +11,7 @@ use gpui::{
     ClipboardItem, Context, Div, ElementId, ObjectFit, Render, RenderImage, Role, SharedString,
     Stateful, Window, div, img, prelude::*, px,
 };
-use gpui_component::{Icon, IconName};
+use gpui_component::{ActiveTheme as _, Icon, IconName, skeleton::Skeleton};
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_db::ReadOnlyDb;
 use w2g_db::records::CoverSlotKey;
@@ -24,7 +24,9 @@ use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::types::JobStartReq;
 
 use super::super::thumbnails::{cdn_fetcher, load_thumbnail};
-use super::{AlbumsPane, Confirmation, RailFilter, button, matches_query, primary_button};
+use super::{
+    AlbumsPane, Confirmation, RailFilter, album_read_status, button, matches_query, primary_button,
+};
 
 #[derive(Default)]
 struct FocusedCovers {
@@ -493,9 +495,7 @@ impl AlbumsPane {
     }
 
     pub(super) fn render_binding(&self, cx: &mut Context<'_, Self>) -> Div {
-        let label = if self.covers.loading {
-            tr("Checking local binding…")
-        } else if self.covers.focus_error.is_some() {
+        let label = if self.covers.focus_error.is_some() {
             tr("Local binding status unavailable.")
         } else if self.covers.focused.primary_id.is_some() {
             tr("Saved binding (not checked online).")
@@ -509,7 +509,11 @@ impl AlbumsPane {
                 && self.selected == self.covers.focus_name
         });
         div().mt_3().p_3().rounded_md().border_1().border_color(tone(Tone::Border))
-            .flex().flex_col().gap_2().text_sm().child(label)
+            .flex().flex_col().gap_2().text_sm().when_else(
+                self.reading_first_binding(),
+                |panel| panel.child(binding_placeholder("album-binding-loading", tr("Checking local binding…"), cx)),
+                |panel| panel.child(label),
+            )
             .when_some(target, |this, album_num| {
                 this.child(tr("Save your profile first. Paste an existing album ID to verify access and link it locally."))
                     .child(self.destination.clone())
@@ -536,8 +540,10 @@ impl AlbumsPane {
     }
 
     pub(super) fn preview_destination(&self) -> String {
+        if self.covers.loading {
+            return tr("Checking saved destination…").to_owned();
+        }
         if self.covers.focus_name == self.selected
-            && !self.covers.loading
             && self.covers.focus_error.is_none()
             && let Some(id) = &self.covers.focused.primary_id
         {
@@ -546,10 +552,24 @@ impl AlbumsPane {
         self.cover_binding_label().to_owned()
     }
 
-    pub(super) fn cover_binding_label(&self) -> &'static str {
-        if self.covers.loading {
-            tr("Checking saved destination…")
-        } else if self.covers.focus_error.is_some() || self.selected.is_none() {
+    fn reading_first_binding(&self) -> bool {
+        self.covers.loading && self.covers.focused.album_num.is_none()
+    }
+
+    pub(super) fn render_cover_binding_badge(&self, cx: &gpui::App) -> Div {
+        if self.reading_first_binding() {
+            div().child(binding_placeholder(
+                "cover-binding-loading",
+                tr("Checking saved destination…"),
+                cx,
+            ))
+        } else {
+            eyebrow(self.cover_binding_label())
+        }
+    }
+
+    fn cover_binding_label(&self) -> &'static str {
+        if self.covers.focus_error.is_some() || self.selected.is_none() {
             tr("Destination not available")
         } else if self.covers.focused.primary_id.is_some() {
             tr("Main binding saved · not checked online")
@@ -622,10 +642,13 @@ impl AlbumsPane {
                 )
                 },
             )
-            .child(gallery.map_or_else(
-                || self.render_cover_empty(),
-                |album| self.render_cover_grid(album, visible, available, cx),
-            ))
+            .child(if let Some(album) = gallery {
+                self.render_cover_grid(album, visible, available, cx)
+            } else if self.covers.loading && !self.creating && self.selected.is_some() {
+                cover_grid_placeholder(available, cx)
+            } else {
+                self.render_cover_empty()
+            })
     }
 
     fn render_cover_pagination(
@@ -846,12 +869,6 @@ impl AlbumsPane {
             (
                 tr("No album selected"),
                 tr("Choose a saved album from the library to view its cover candidates."),
-                Tone::Muted,
-            )
-        } else if self.covers.loading {
-            (
-                tr("Loading cover candidates…"),
-                tr("Reading uploaded photos for the selected destination."),
                 Tone::Muted,
             )
         } else if let Some(error) = &self.covers.focus_error {
@@ -1076,19 +1093,39 @@ impl AlbumsPane {
         };
         let (cols, tile_size) = cover_grid_metrics(available.0, available.1, visible_cells.len());
         let grid_width = cols as f32 * tile_size + cols.saturating_sub(1) as f32 * COVER_GRID_GAP;
-        div().w_full().flex().justify_center().child(
-            div()
-                .w(px(grid_width))
-                .max_w_full()
-                .flex()
-                .flex_wrap()
-                .gap(px(COVER_GRID_GAP))
-                .children(
-                    visible_cells.iter().map(|cell| {
-                        self.render_cover_tile(album, cell, expected_slot, tile_size, cx)
-                    }),
-                ),
-        )
+        let pending = visible_cells
+            .iter()
+            .position(|cell| !self.covers.thumbnails.contains_key(&cell.pid));
+        div()
+            .relative()
+            .w_full()
+            .flex()
+            .justify_center()
+            .when(pending.is_some(), |outer| {
+                outer.child(
+                    album_read_status("cover-thumbnails-loading", tr("Loading cover candidates…"))
+                        .absolute()
+                        .size_1(),
+                )
+            })
+            .child(
+                div()
+                    .w(px(grid_width))
+                    .max_w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(COVER_GRID_GAP))
+                    .children(visible_cells.iter().enumerate().map(|(idx, cell)| {
+                        self.render_cover_tile(
+                            album,
+                            cell,
+                            expected_slot,
+                            tile_size,
+                            pending == Some(idx),
+                            cx,
+                        )
+                    })),
+            )
     }
 
     fn render_cover_tile(
@@ -1097,6 +1134,7 @@ impl AlbumsPane {
         cell: &PickerCell,
         expected_slot: CoverSlotKey,
         tile_size: f32,
+        pulse: bool,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
         let picked = cell_matches_saved_cover(album, cell);
@@ -1135,6 +1173,8 @@ impl AlbumsPane {
             )
             .child(cover_candidate_preview(
                 self.covers.thumbnails.get(&cell.pid),
+                pulse,
+                cx,
             ))
             .when(picked, |el| {
                 el.child(
@@ -1313,7 +1353,46 @@ fn current_cover_thumbnail(thumbnail: Option<&Option<Arc<RenderImage>>>) -> Div 
         .bg(tone(Tone::Hover))
 }
 
-fn cover_candidate_preview(thumbnail: Option<&Option<Arc<RenderImage>>>) -> Div {
+fn binding_placeholder(id: &'static str, label: &'static str, cx: &gpui::App) -> Stateful<Div> {
+    album_read_status(id, label)
+        .h(px(18.))
+        .w(px(128.))
+        .max_w_full()
+        .flex()
+        .items_center()
+        .child(div().w_full().h_2().rounded_sm().bg(cx.theme().skeleton))
+}
+
+fn cover_grid_placeholder(available: (f32, f32), cx: &gpui::App) -> Div {
+    let (columns, side) = cover_grid_metrics(available.0, available.1, COVER_PAGE_SIZE);
+    let color = cx.theme().skeleton;
+    div().w_full().child(
+        album_read_status("cover-candidates-loading", tr("Loading cover candidates…"))
+            .w_full()
+            .overflow_hidden()
+            .flex()
+            .justify_center()
+            .gap(px(COVER_GRID_GAP))
+            .children((0..columns).map(|column| {
+                div()
+                    .flex_none()
+                    .size(px(side))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .when_else(
+                        column == 0,
+                        |tile| tile.child(Skeleton::new().size_full()),
+                        |tile| tile.bg(color),
+                    )
+            })),
+    )
+}
+
+fn cover_candidate_preview(
+    thumbnail: Option<&Option<Arc<RenderImage>>>,
+    pulse: bool,
+    cx: &gpui::App,
+) -> Div {
     let content = match thumbnail {
         Some(Some(image)) => div().child(
             img(Arc::clone(image))
@@ -1324,15 +1403,24 @@ fn cover_candidate_preview(thumbnail: Option<&Option<Arc<RenderImage>>>) -> Div 
                 .object_fit(ObjectFit::Cover)
                 .debug_selector(|| COVER_PREVIEW_IMAGE_SELECTOR.to_owned()),
         ),
-        fallback => div()
+        Some(None) => div()
             .flex()
             .items_center()
             .justify_center()
-            .child(if fallback.is_some() {
-                tr("Image unavailable")
-            } else {
-                tr("Loading…")
-            }),
+            .child(tr("Image unavailable")),
+        None => div().child(
+            div()
+                .id("cover-thumbnail-placeholder")
+                .size_full()
+                .when_else(
+                    pulse,
+                    |tile| {
+                        tile.debug_selector(|| "cover-thumbnail-pulse".to_owned())
+                            .child(Skeleton::new().size_full())
+                    },
+                    |tile| tile.bg(cx.theme().skeleton),
+                ),
+        ),
     };
     content
         .w_full()
@@ -1656,7 +1744,7 @@ mod tests {
     }
 
     impl Render for CandidatePreviews {
-        fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
             let thumbnails = [
                 Some(Some(border_fixture(self.image_width, self.image_height))),
                 Some(None),
@@ -1669,7 +1757,7 @@ mod tests {
                 .flex_col()
                 .children(PREVIEW_SELECTORS.into_iter().zip(thumbnails).map(
                     |(selector, thumbnail)| {
-                        cover_candidate_preview(thumbnail.as_ref())
+                        cover_candidate_preview(thumbnail.as_ref(), true, cx)
                             .debug_selector(|| selector.to_owned())
                     },
                 ))
@@ -1678,6 +1766,12 @@ mod tests {
 
     #[gpui::test]
     fn cover_previews_fill_their_tracks_and_stay_square(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            if !cx.has_global::<gpui_component::Theme>() {
+                gpui_component::init(cx);
+            }
+            cx.set_reduce_motion(true);
+        });
         for width in [76., 92., 100., 128., 148., 174., 240.] {
             for (image_width, image_height) in [(24, 48), (48, 24)] {
                 let (_, cx) = cx.add_window_view(move |_, _| CandidatePreviews {
@@ -1704,6 +1798,10 @@ mod tests {
                         "tile width {width}, {selector}"
                     );
                 }
+                assert_eq!(
+                    cx.debug_bounds("cover-thumbnail-pulse"),
+                    cx.debug_bounds(PREVIEW_SELECTORS[2])
+                );
                 let well = cx
                     .debug_bounds(PREVIEW_SELECTORS[0])
                     .expect("paint the ready preview well");
@@ -2036,6 +2134,118 @@ mod tests {
             .read_with(cx, |studio, _| studio.albums.clone())
             .ok_or("Library pane")?;
         Ok((temp, db_path, albums, cx))
+    }
+
+    fn draw_album_frame(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn album_skeletons_only_replace_missing_content_and_leave_controls_in_place(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::desktop::gpui_ui::preferences::{Language, Style};
+        cx.update(|cx| {
+            let mut style = Style::current(cx);
+            style.language = Language::En;
+            style.reduce_motion = true;
+            cx.set_global(style);
+        });
+        let (_temp, db_path, albums, cx) =
+            open_cover_fixture(cx, &[("Album", "500001")]).expect("open an offline album fixture");
+        cx.simulate_accessibility_activation();
+        seed_album_photos(&db_path, "Album", "500001", "local", 2).expect("seed local candidates");
+        albums.update(cx, |pane, cx| {
+            pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
+            pane.refresh(cx);
+        });
+        cx.run_until_parked();
+        draw_album_frame(cx);
+        let tile = cx.debug_bounds("cover-candidate-1").expect("ready tile");
+        let action = cx
+            .debug_bounds("cover-this-album")
+            .expect("fixed scope control");
+
+        let (roster, focused, thumbs) = albums.update(cx, |pane, cx| {
+            pane.loading = true;
+            pane.covers.loading = true;
+            cx.notify();
+            (
+                std::mem::take(&mut pane.albums),
+                std::mem::take(&mut pane.covers.focused),
+                std::mem::take(&mut pane.covers.thumbnails),
+            )
+        });
+        draw_album_frame(cx);
+        for selector in [
+            "album-roster-loading",
+            "cover-candidates-loading",
+            "cover-binding-loading",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+        }
+        assert!(cx.debug_bounds("cover-candidate-1").is_none());
+        assert_eq!(cx.debug_bounds("cover-this-album"), Some(action));
+        let a11y = cx.update(|window, _| {
+            window
+                .debug_a11y_tree_json()
+                .expect("pending accessibility tree")
+        });
+        let tree: serde_json::Value =
+            serde_json::from_str(&a11y).expect("parse Album accessibility tree");
+        let nodes = tree["nodes"].as_object().expect("accessibility node map");
+        for (id, label) in [
+            ("album-roster-loading", "Loading albums…"),
+            ("cover-candidates-loading", "Loading cover candidates…"),
+            ("cover-binding-loading", "Checking saved destination…"),
+        ] {
+            let element = format!("{:?}", ElementId::from(id));
+            assert!(
+                nodes.values().any(|node| node["element_id"] == element
+                    && node["aria"]["role"] == "Status"
+                    && node["aria"]["label"] == label),
+                "missing semantic status: {id}"
+            );
+        }
+
+        albums.update(cx, |pane, cx| {
+            pane.albums = roster;
+            pane.covers.focused = focused;
+            cx.notify();
+        });
+        draw_album_frame(cx);
+        for selector in [
+            "album-roster-loading",
+            "cover-candidates-loading",
+            "cover-binding-loading",
+        ] {
+            assert!(
+                cx.debug_bounds(selector).is_none(),
+                "refresh retains data: {selector}"
+            );
+        }
+        assert!(cx.debug_bounds("album-roster-row-0").is_some());
+        assert!(cx.debug_bounds("cover-thumbnails-loading").is_some());
+        assert!(cx.debug_bounds("cover-thumbnail-pulse").is_some());
+        assert_eq!(cx.debug_bounds("cover-candidate-1"), Some(tile));
+
+        albums.update(cx, |pane, cx| {
+            pane.loading = false;
+            pane.covers.loading = false;
+            pane.covers.thumbnails = thumbs;
+            pane.covers
+                .thumbnails
+                .insert("local-pid-01".to_owned(), None);
+            cx.notify();
+        });
+        draw_album_frame(cx);
+        assert!(cx.debug_bounds("cover-thumbnails-loading").is_none());
+        assert!(cx.debug_bounds("cover-thumbnail-pulse").is_none());
+        assert_eq!(cx.debug_bounds("cover-candidate-1"), Some(tile));
+        assert_eq!(cx.debug_bounds("cover-this-album"), Some(action));
     }
 
     #[gpui::test]

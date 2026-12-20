@@ -82,6 +82,14 @@ async fn open_fixture(
     cx: &mut TestAppContext,
     reader: Arc<dyn StatusReader>,
 ) -> gpui::Result<WindowHandle<AlbumStatusPane>> {
+    open_status_window(cx, reader, true).await
+}
+
+async fn open_status_window(
+    cx: &mut TestAppContext,
+    reader: Arc<dyn StatusReader>,
+    start_refresh: bool,
+) -> gpui::Result<WindowHandle<AlbumStatusPane>> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(0.), px(0.)),
@@ -93,10 +101,23 @@ async fn open_fixture(
         gpui_component::init(cx);
         AlbumStatusPane::bind_keys(cx);
         cx.open_window(options, move |window, cx| {
+            if !start_refresh {
+                use crate::desktop::gpui_ui::{
+                    preferences::{Language, Style},
+                    theme,
+                };
+
+                let mut style = Style::current(cx);
+                style.language = Language::En;
+                style.reduce_motion = true;
+                theme::update(cx, style, window.appearance());
+            }
             let view = cx.new(|cx| AlbumStatusPane::with_reader(reader, window, cx));
             view.update(cx, |screen, cx| {
                 screen.focus.focus(window, cx);
-                screen.refresh(cx);
+                if start_refresh {
+                    screen.refresh(cx);
+                }
             });
             view
         })
@@ -483,4 +504,167 @@ fn kit_status_uses_one_virtual_grid_with_full_labels_in_the_compact_studio(
             );
         });
     }
+}
+
+#[cfg(debug_assertions)]
+fn press_and_draw_before_loading_completes(
+    cx: &mut VisualTestContext,
+    key: &'static str,
+) -> gpui::Result<()> {
+    let key = gpui::Keystroke::parse(key)?;
+    cx.update(|window, app| {
+        // Use the same keys as the ordinary fixture, without draining the executor.
+        window.dispatch_keystroke(key, app);
+        window.draw(app).clear(app);
+    });
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+fn draw_status_frame(cx: &mut VisualTestContext) {
+    cx.update(|window, app| window.draw(app).clear(app));
+}
+
+#[cfg(debug_assertions)]
+fn has_loading_status(cx: &mut VisualTestContext, label: &str) -> bool {
+    cx.update(|window, _| window.debug_a11y_tree_json())
+        .and_then(|tree| serde_json::from_str::<serde_json::Value>(&tree).ok())
+        .is_some_and(|tree| {
+            tree["nodes"].as_object().is_some_and(|nodes| {
+                nodes.values().any(|node| {
+                    let aria = &node["aria"];
+                    aria["role"].as_str() == Some("Status") && aria["label"].as_str() == Some(label)
+                })
+            })
+        })
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn album_status_only_uses_a_roster_skeleton_before_rows_arrive(cx: &mut TestAppContext) {
+    let fixture = Arc::new(Fixture::default());
+    let reader = Arc::clone(&fixture);
+    let window = open_status_window(cx, reader, false)
+        .await
+        .expect("open before starting the initial read");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_resize(size(px(960.), px(560.)));
+    cx.simulate_accessibility_activation();
+    draw_status_frame(&mut cx);
+    let view = window.root(&mut cx).expect("Album Status pane");
+
+    press_and_draw_before_loading_completes(&mut cx, "f5").expect("start initial read by key");
+    assert!(view.read_with(&cx, |pane, _| pane.loading && pane.value.rows.is_empty()));
+    let loading = cx
+        .debug_bounds("album-status-roster-loading")
+        .expect("table-shaped placeholder while rows are absent");
+    let loading_title = cx
+        .debug_bounds("album-status-title")
+        .expect("normal Album Status heading");
+    assert!(cx.debug_bounds("album-status-roster").is_none());
+    assert!(has_loading_status(&mut cx, "Refreshing album profiles…"));
+
+    cx.run_until_parked();
+    draw_status_frame(&mut cx);
+    assert_eq!(fixture.reads.load(Ordering::Relaxed), 1);
+    assert_eq!(cx.debug_bounds("album-status-roster"), Some(loading));
+    assert_eq!(
+        cx.debug_bounds("album-status-title")
+            .map(|bounds| bounds.origin),
+        Some(loading_title.origin),
+    );
+    assert!(cx.debug_bounds("album-status-roster-loading").is_none());
+    assert!(!has_loading_status(&mut cx, "Refreshing album profiles…"));
+
+    cx.simulate_keystrokes("down down");
+    let scroll_bounds = view.read_with(&cx, |pane, _| pane.scroll.0.borrow().base_handle.bounds());
+    cx.simulate_event(ScrollEvent {
+        position: scroll_bounds.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-(ROW_H * 18. + 9.)))),
+        ..Default::default()
+    });
+    let offset = view.read_with(&cx, |pane, _| pane.scroll.0.borrow().base_handle.offset());
+    assert!(offset.y < px(0.));
+    let title = cx
+        .debug_bounds("album-status-title")
+        .expect("profile count heading");
+
+    press_and_draw_before_loading_completes(&mut cx, "f5").expect("refresh populated roster");
+    assert_eq!(cx.debug_bounds("album-status-roster"), Some(loading));
+    assert_eq!(cx.debug_bounds("album-status-title"), Some(title));
+    assert!(cx.debug_bounds("album-status-roster-loading").is_none());
+    assert!(has_loading_status(&mut cx, "Refreshing album profiles…"));
+    view.read_with(&cx, |pane, app| {
+        assert!(pane.loading);
+        assert_eq!(pane.value.rows.len(), 560);
+        assert_eq!(pane.table.read(app).selected_row(), Some(2));
+        assert_eq!(pane.scroll.0.borrow().base_handle.offset(), offset);
+    });
+
+    cx.run_until_parked();
+    assert_eq!(fixture.reads.load(Ordering::Relaxed), 2);
+    view.read_with(&cx, |pane, app| {
+        assert!(!pane.loading);
+        assert_eq!(pane.table.read(app).selected_row(), Some(2));
+        assert_eq!(pane.scroll.0.borrow().base_handle.offset(), offset);
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn album_destination_skeleton_keeps_controls_in_place_without_hiding_errors(
+    cx: &mut TestAppContext,
+) {
+    let window = open_status_window(cx, Arc::new(Fixture::default()), false)
+        .await
+        .expect("open Album Status fixture");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_resize(size(px(960.), px(560.)));
+    cx.simulate_accessibility_activation();
+    cx.simulate_keystrokes("f5");
+    cx.simulate_keystrokes("down down");
+    let view = window.root(&mut cx).expect("Album Status pane");
+
+    press_and_draw_before_loading_completes(&mut cx, "enter").expect("inspect selected album");
+    let header = cx
+        .debug_bounds("status-destination-header")
+        .expect("selected name and controls");
+    assert!(cx.debug_bounds("status-destination-loading").is_some());
+    assert!(cx.debug_bounds("status-destination-message").is_none());
+    assert!(has_loading_status(
+        &mut cx,
+        "Reading the saved destination…"
+    ));
+    assert!(view.read_with(&cx, |pane, _| pane.selected == 2
+        && pane.detail == Detail::Loading));
+
+    cx.run_until_parked();
+    draw_status_frame(&mut cx);
+    assert_eq!(cx.debug_bounds("status-destination-header"), Some(header));
+    assert!(cx.debug_bounds("status-destination-loading").is_none());
+    assert!(cx.debug_bounds("status-destination-message").is_some());
+    assert!(!has_loading_status(
+        &mut cx,
+        "Reading the saved destination…"
+    ));
+    assert!(view.read_with(&cx, |pane, _| {
+        matches!(&pane.detail, Detail::Error(error) if error == "temporary local fixture error")
+    }));
+
+    press_and_draw_before_loading_completes(&mut cx, "enter")
+        .expect("retry local destination read");
+    assert_eq!(cx.debug_bounds("status-destination-header"), Some(header));
+    assert!(cx.debug_bounds("status-destination-loading").is_some());
+    assert!(cx.debug_bounds("status-destination-message").is_none());
+    cx.run_until_parked();
+    draw_status_frame(&mut cx);
+    assert_eq!(cx.debug_bounds("status-destination-header"), Some(header));
+    assert!(cx.debug_bounds("status-destination-loading").is_none());
+    assert!(cx.debug_bounds("status-destination-message").is_some());
+    assert!(view.read_with(&cx, |pane, _| {
+        pane.detail == Detail::Ready(SavedDestination::Saved { shard_count: 1 })
+    }));
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(&cx, |pane, _| pane.selected == 2
+        && pane.detail == Detail::Closed));
 }
