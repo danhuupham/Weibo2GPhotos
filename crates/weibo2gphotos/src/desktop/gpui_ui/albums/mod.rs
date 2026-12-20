@@ -1725,6 +1725,12 @@ mod gpui_tests {
         cx.simulate_keystrokes("end");
         cx.simulate_input(" draft");
         assert_dirty_library(cx, &studio, &albums, None);
+        assert!(!cx.simulate_close());
+        assert!(studio.read_with(cx, |studio, _| studio.close_review.is_some()));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |studio, _| studio.close_review.is_none()));
+        assert_dirty_library(cx, &studio, &albums, None);
 
         let library = focus_library_without_activation(cx)
             .expect("focus the Library tab without activating it");
