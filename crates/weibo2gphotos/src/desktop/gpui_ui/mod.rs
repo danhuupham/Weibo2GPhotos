@@ -1601,13 +1601,11 @@ mod interaction_tests {
         });
         assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
 
+        let window = cx.update(|window, _| window.window_handle());
         assert!(!cx.simulate_close());
         cx.run_until_parked();
         cx.simulate_keystrokes("tab enter");
-        assert!(
-            root.update(cx, |_, _, _| ()).is_err(),
-            "explicit discard closes"
-        );
+        assert!(!cx.windows().contains(&window), "explicit discard closes");
         assert!(!temp.path().join("config.toml").exists());
     }
 
