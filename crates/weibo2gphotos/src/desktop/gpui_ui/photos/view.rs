@@ -955,7 +955,10 @@ impl PhotosPane {
             .debug_selector(|| format!("photos-media-{index}"))
             .role(Role::Button)
             .aria_label(message("Inspect {} {}", &[&identify, &album]))
-            .when_some(description, |el, label| el.aria_description(label))
+            .when_some(
+                description,
+                gpui::StatefulInteractiveElement::aria_description,
+            )
             .size(px(media_side))
             .flex_none()
             .overflow_hidden()
@@ -1457,7 +1460,7 @@ impl PhotosPane {
                             .items_center()
                             .text_sm()
                             .text_color(tone(Tone::Muted))
-                            .when_some(loading_label, |slot, label| slot.aria_label(label))
+                            .when_some(loading_label, gpui::StatefulInteractiveElement::aria_label)
                             .when(loading_label.is_some() && preview.is_some(), |slot| {
                                 slot.child(
                                     div()
