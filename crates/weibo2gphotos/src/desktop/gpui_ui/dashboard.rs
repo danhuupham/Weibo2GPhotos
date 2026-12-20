@@ -1,5 +1,6 @@
 //! GPUI Dashboard and Studio-wide sync controls; all reads and job requests use the existing backend.
 
+use crate::desktop::gpui_ui::locale::{message, tr};
 use std::cmp::Reverse;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -50,7 +51,7 @@ type OverviewRead = Result<Arc<OverviewPayload>, String>;
 
 pub(super) struct DashboardPane {
     runtime: DesktopRuntime,
-    app: Option<AppStateDto>,
+    pub(super) app: Option<AppStateDto>,
     cache: Option<DashboardState>,
     overview: Option<Arc<OverviewPayload>>,
     overview_error: Option<String>,
@@ -204,11 +205,11 @@ impl DashboardPane {
             .border_t_1()
             .border_color(tone(Tone::Border))
             .text_sm()
-            .child(eyebrow("CONNECTIONS"));
+            .child(eyebrow(tr("Connections").to_uppercase()));
         if let Some(app) = &self.app {
             for (name, status) in [
                 ("Weibo", app.auth.weibo_status),
-                ("Photos", app.auth.gp_auth_status),
+                (tr("Photos"), app.auth.gp_auth_status),
             ] {
                 let color = match status {
                     ConnectionStatus::Configured => Tone::Success,
@@ -220,14 +221,14 @@ impl DashboardPane {
                         div()
                             .text_sm()
                             .text_color(tone(color))
-                            .child(status.label()),
+                            .child(tr(status.label())),
                     ),
                 );
             }
         }
         if let Some(bytes) = self.overview.as_ref().and_then(|data| data.db_size_bytes) {
             footer = footer.child(
-                h_flex().justify_between().child("Database").child(
+                h_flex().justify_between().child(tr("Database")).child(
                     div()
                         .text_color(tone(Tone::Muted))
                         .child(storage_size(bytes)),
@@ -254,7 +255,7 @@ impl DashboardPane {
                     job_button(
                         entity,
                         "studio-sync",
-                        ALL_ALBUMS_SYNC_LABEL,
+                        tr(ALL_ALBUMS_SYNC_LABEL),
                         disabled || !can_start(app),
                         JobAction::Start,
                     )
@@ -266,7 +267,7 @@ impl DashboardPane {
                 controls = controls.child(
                     div()
                         .text_color(tone(Tone::Muted))
-                        .child("Library locked by another process"),
+                        .child(tr("Library locked by another process")),
                 );
             }
             if let Some(id) = pane.confirm_force {
@@ -276,7 +277,7 @@ impl DashboardPane {
             controls = controls.child(
                 div()
                     .text_color(tone(Tone::Muted))
-                    .child("Checking Studio status…"),
+                    .child(tr("Checking Studio status…")),
             );
         }
         if let Some((ok, notice)) = &pane.job_notice {
@@ -294,7 +295,7 @@ impl DashboardPane {
                         job_button(
                             entity,
                             "dismiss-job-notice",
-                            "Dismiss",
+                            tr("Dismiss"),
                             false,
                             JobAction::Dismiss,
                         )
@@ -396,7 +397,15 @@ enum JobAction {
     Dismiss,
 }
 
-fn active_jobs(app: &AppStateDto) -> (Option<&ActiveJobDto>, Option<&ActiveJobDto>) {
+pub(super) fn job_phase(job: &ActiveJobDto) -> String {
+    if job.stop_requested {
+        tr("stopping").to_owned()
+    } else {
+        tr(&job.progress.phase.as_str().replace('_', " ")).to_owned()
+    }
+}
+
+pub(super) fn active_jobs(app: &AppStateDto) -> (Option<&ActiveJobDto>, Option<&ActiveJobDto>) {
     let active = app.active_job.as_ref();
     (
         active.filter(|job| job.kind == JobKind::Sync),
@@ -450,20 +459,32 @@ fn job_button(
 }
 
 fn stop_control(entity: &Entity<DashboardPane>, job: &ActiveJobDto, disabled: bool) -> Div {
-    let label = job.kind.display_label();
+    let label = tr(job.kind.display_label());
     let (text, action, unavailable) = if job.stop_requested && job.kind == JobKind::Sync {
-        ("Force Stop".to_owned(), JobAction::AskForce(job.id), false)
+        (
+            tr("Force Stop").to_owned(),
+            JobAction::AskForce(job.id),
+            false,
+        )
     } else if job.stop_requested {
-        (format!("Stopping {label}…"), JobAction::Stop(job.id), true)
+        (
+            message("Stopping {}…", &[&label]),
+            JobAction::Stop(job.id),
+            true,
+        )
     } else {
-        (format!("Stop {label}"), JobAction::Stop(job.id), false)
+        (
+            message("Stop {}", &[&label]),
+            JobAction::Stop(job.id),
+            false,
+        )
     };
     h_flex()
         .gap_2()
         .child(div().text_sm().text_color(tone(Tone::Muted)).child(format!(
             "{}: {}",
             label,
-            job.progress.phase.as_str().replace('_', " ")
+            job_phase(job)
         )))
         .child(job_button(
             entity,
@@ -478,9 +499,11 @@ fn force_confirmation(entity: &Entity<DashboardPane>, id: u64) -> Stateful<Div> 
     card()
         .id("force-stop-confirmation")
         .role(Role::AlertDialog)
-        .aria_label("Force stop this sync job?")
-        .child("Force stop this sync job?")
-        .child("The in-flight batch is aborted and stays unuploaded. Use Stop to finish it safely.")
+        .aria_label(tr("Force stop this sync job?"))
+        .child(tr("Force stop this sync job?"))
+        .child(tr(
+            "The in-flight batch is aborted and stays unuploaded. Use Stop to finish it safely.",
+        ))
         .child(
             div()
                 .flex()
@@ -488,14 +511,14 @@ fn force_confirmation(entity: &Entity<DashboardPane>, id: u64) -> Stateful<Div> 
                 .child(job_button(
                     entity,
                     "cancel-force-stop",
-                    "Cancel",
+                    tr("Cancel"),
                     false,
                     JobAction::CancelForce,
                 ))
                 .child(job_button(
                     entity,
                     "confirm-force-stop",
-                    "Force Stop",
+                    tr("Force Stop"),
                     false,
                     JobAction::ConfirmForce(id),
                 )),
@@ -531,10 +554,14 @@ impl Render for DashboardPane {
             if let Some(error) = &app.config_error {
                 body = body.child(
                     Alert::new("dashboard-config-warning", error.clone())
-                        .title("Configuration parse warning"),
+                        .title(tr("Configuration parse warning")),
                 );
             }
-            if is_new {
+            if is_new
+                || (app.album_count == 0
+                    && app.config_error.is_none()
+                    && overview.is_some_and(|s| s.photos_total == 0))
+            {
                 body = body.child(library_setup(&entity));
             }
         }
@@ -546,13 +573,13 @@ impl Render for DashboardPane {
                     .id("dashboard-overview-error")
                     .child(
                         Alert::new("dashboard-read-error", error.clone())
-                            .title("Could not load dashboard"),
+                            .title(tr("Could not load dashboard")),
                     )
                     .child(
                         div().flex().child(
                             Button::new("retry-dashboard")
                                 .outline()
-                                .label("Retry")
+                                .label(tr("Retry"))
                                 .on_click(move |_, _, cx| {
                                     entity.update(cx, Self::reload);
                                 }),
@@ -609,8 +636,8 @@ impl DashboardPane {
             .aria_selected(range == self.range)
         });
         let series = [
-            ("Uploaded", true, self.show_uploaded),
-            ("Filtered", false, self.show_filtered),
+            (tr("Uploaded"), true, self.show_uploaded),
+            (tr("Filtered"), false, self.show_filtered),
         ]
         .into_iter()
         .map(|(label, uploaded, visible)| {
@@ -644,7 +671,7 @@ impl DashboardPane {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(section_title("Upload activity"))
+                    .child(section_title(tr("Upload activity")))
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -673,10 +700,9 @@ impl DashboardPane {
                                 .ml_auto()
                                 .text_sm()
                                 .text_color(tone(Tone::Muted))
-                                .child(format!(
+                                .child(message(
                                     "{} uploaded of {} screened",
-                                    number(stored),
-                                    number(screened)
+                                    &[&number(stored), &number(screened)],
                                 )),
                         )
                     })
@@ -689,7 +715,7 @@ impl DashboardPane {
                     .role(Role::Status)
                     .text_sm()
                     .text_color(tone(Tone::Muted))
-                    .child("Loading activity…"),
+                    .child(tr("Loading activity…")),
             );
         }
         if let Some(data) = &self.overview {
@@ -704,34 +730,35 @@ impl DashboardPane {
 }
 
 fn library_setup(entity: &Entity<DashboardPane>) -> Stateful<Div> {
+    let setup = entity.clone();
     let entity = entity.clone();
     card()
         .id("dashboard-library-setup")
         .child(empty_state(
             IconName::FolderOpen,
-            "Set up your library",
-            concat!(
-                "Save a local album profile first. Before uploading, use the CLI to ",
-                "bind its Google Photos destination and preview one album.",
-            ),
+            tr("Set up your library"),
+            tr("Check Connections in Settings. In Albums, choose New, add your Weibo UIDs and save the profile. Link an existing Google Photos album in Profile, then preview one page before syncing."),
         ))
         .child(
-            div().flex().justify_center().child(
+            div().flex().gap_2().justify_center().child(
                 Button::new("dashboard-open-album-library")
-                    .secondary()
+                    .primary()
                     .icon(IconName::FolderOpen)
-                    .label("Open album library")
+                    .label(tr("Open album library"))
                     .debug_selector(|| "dashboard-open-album-library".to_owned())
                     .on_click(move |_, _, cx| {
                         entity.update(cx, |_, cx| {
                             cx.emit(StudioRoute::Workspace(Workspace::Albums));
                         });
                     }),
-            ),
+            ).child({
+                Button::new("setup-connections").outline().label(tr("Check connections"))
+                    .on_click(move |_, _, cx| setup.update(cx, |_, cx| cx.emit(StudioRoute::Connections)))
+            }),
         )
 }
 
-fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
+pub(super) fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
     let (sync, maintenance) = active_jobs(app);
     let mut output = card()
         .gap_2()
@@ -744,7 +771,7 @@ fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
                         .size_4()
                         .text_color(tone(Tone::Accent)),
                 )
-                .child(section_title("Studio activity")),
+                .child(section_title(tr("Studio activity"))),
         )
         .text_sm();
     for job in [sync, maintenance].into_iter().flatten() {
@@ -752,9 +779,9 @@ fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
             div()
                 .child(format!(
                     "{} · {}{}",
-                    job.kind.display_label(),
-                    job.progress.phase.as_str().replace('_', " "),
-                    if job.dry_run { " · Preview" } else { "" },
+                    tr(job.kind.display_label()),
+                    job_phase(job),
+                    if job.dry_run { tr(" · Preview") } else { "" },
                 ))
                 .child(job.progress.message.clone()),
         );
@@ -767,10 +794,9 @@ fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
                 } else {
                     Tone::Danger
                 }))
-                .child(format!(
+                .child(message(
                     "Last job · {} · {}",
-                    outcome.kind.display_label(),
-                    outcome.summary
+                    &[&tr(outcome.kind.display_label()), &outcome.summary],
                 ))
                 .children(outcome.error.clone()),
         );
@@ -783,25 +809,24 @@ fn render_schedules(app: &AppStateDto, wide: bool) -> Stateful<Div> {
     let schedule = &app.schedule;
     let config_valid = app.config_error.is_none();
     let watch_status = if !config_valid {
-        "Live Feed Watch · Paused by configuration".to_owned()
+        tr("Live Feed Watch · Paused by configuration").to_owned()
     } else if watch.enabled {
-        format!(
+        message(
             "Live Feed Watch · {} · Every {} min",
-            watch.state.display_label(),
-            watch.interval_minutes
+            &[&tr(watch.state.display_label()), &watch.interval_minutes],
         )
     } else {
-        "Live Feed Watch · Off".to_owned()
+        tr("Live Feed Watch · Off").to_owned()
     };
     let sync_status = match (
         config_valid,
         schedule.auto_sync_enabled,
         schedule.next_sync_at.as_deref(),
     ) {
-        (false, ..) => "Scheduled sync · Paused by configuration".to_owned(),
-        (_, false, _) => "Scheduled sync · Off".to_owned(),
-        (_, _, Some(due)) => format!("Next sync: {due}"),
-        _ => "Scheduled sync · No next run available".to_owned(),
+        (false, ..) => tr("Scheduled sync · Paused by configuration").to_owned(),
+        (_, false, _) => tr("Scheduled sync · Off").to_owned(),
+        (_, _, Some(due)) => message("Next sync: {}", &[&due]),
+        _ => tr("Scheduled sync · No next run available").to_owned(),
     };
     let cleanup_status = match (
         config_valid,
@@ -809,20 +834,20 @@ fn render_schedules(app: &AppStateDto, wide: bool) -> Stateful<Div> {
         schedule.cleanup_scope,
         schedule.next_trash_at.as_deref(),
     ) {
-        (false, ..) => "Scheduled cleanup · Paused by configuration".to_owned(),
-        (_, false, ..) => "Scheduled cleanup · Off".to_owned(),
-        (_, _, None, _) => "Scheduled cleanup · Scope unavailable".to_owned(),
+        (false, ..) => tr("Scheduled cleanup · Paused by configuration").to_owned(),
+        (_, false, ..) => tr("Scheduled cleanup · Off").to_owned(),
+        (_, _, None, _) => tr("Scheduled cleanup · Scope unavailable").to_owned(),
         (_, _, Some(scope), _) if scope.allowed_mode.is_none() => {
-            "Scheduled cleanup · Blocked".to_owned()
+            tr("Scheduled cleanup · Blocked").to_owned()
         }
-        (_, _, _, Some(due)) => format!("Next cleanup: {due}"),
-        _ => "Scheduled cleanup · No next run available".to_owned(),
+        (_, _, _, Some(due)) => message("Next cleanup: {}", &[&due]),
+        _ => tr("Scheduled cleanup · No next run available").to_owned(),
     };
     div()
         .id("dashboard-schedules")
         .debug_selector(|| "dashboard-schedules".to_owned())
         .role(Role::Group)
-        .aria_label("Studio schedules")
+        .aria_label(tr("Studio schedules"))
         .text_color(tone(Tone::Muted))
         .flex()
         .when_else(wide, gpui::Styled::gap_4, |row| row.flex_col().gap_1())
@@ -834,7 +859,7 @@ fn render_schedules(app: &AppStateDto, wide: bool) -> Stateful<Div> {
                 .child(schedule_line("dashboard-watch-status", watch_status))
                 .when(config_valid && watch.enabled, |rows| {
                     rows.children(watch.next_check_at.as_ref().map(|due| {
-                        schedule_line("dashboard-watch-next", format!("Next check: {due}"))
+                        schedule_line("dashboard-watch-next", message("Next check: {}", &[&due]))
                     }))
                     .children(
                         watch
@@ -880,11 +905,11 @@ fn storage_size(bytes: u64) -> String {
 
 fn backlog_eta(days: f64) -> String {
     if days < 1. / 24. {
-        format!("ETA {:.0} min", (days * 1440.).ceil().max(1.))
+        message("ETA {} min", &[&(days * 1440.).ceil().max(1.)])
     } else if days < 1. {
-        format!("ETA {:.1} h", days * 24.)
+        message("ETA {} h", &[&format_args!("{:.1}", days * 24.)])
     } else {
-        format!("ETA {days:.1} d")
+        message("ETA {} d", &[&format_args!("{days:.1}")])
     }
 }
 
@@ -908,23 +933,25 @@ fn summary_cards(
         .or_else(|| app.map(|s| number(i64::try_from(s.album_count).unwrap_or_default())));
     let metrics = [
         (
-            "Uploaded",
+            tr("Uploaded"),
             IconName::CircleCheck,
             Tone::Success,
             uploaded.map(number),
             summary.map(|s| storage_size(u64::try_from(s.uploaded_bytes).unwrap_or_default())),
             summary.map(|s| {
-                format!(
+                message(
                     "{} favorites · {}/{} live",
-                    number(s.favorites),
-                    number(s.live.embedded),
-                    number(s.live.clips)
+                    &[
+                        &number(s.favorites),
+                        &number(s.live.embedded),
+                        &number(s.live.clips),
+                    ],
                 )
             }),
             StudioRoute::PhotosStatus("uploaded".into()),
         ),
         (
-            "Pending",
+            tr("Pending"),
             IconName::Inbox,
             Tone::Warning,
             pending.map(number),
@@ -933,16 +960,18 @@ fn summary_cards(
                 .and_then(|s| s.backlog.eta_days)
                 .map(backlog_eta),
             summary.map(|s| {
-                format!(
-                    "{:.1}/day · {} retrying",
-                    s.backlog.rate_per_day,
-                    number(s.pending.stuck)
+                message(
+                    "{}/day · {} retrying",
+                    &[
+                        &format_args!("{:.1}", s.backlog.rate_per_day),
+                        &number(s.pending.stuck),
+                    ],
                 )
             }),
             StudioRoute::PhotosStatus("pending".into()),
         ),
         (
-            "Filtered & errors",
+            tr("Filtered & errors"),
             IconName::TriangleAlert,
             if failed.is_some_and(|n| n > 0) {
                 Tone::Danger
@@ -950,24 +979,26 @@ fn summary_cards(
                 Tone::Accent
             },
             filtered.map(number),
-            failed.map(|n| format!("{} failed", number(n))),
+            failed.map(|n| message("{} failed", &[&number(n)])),
             summary.map(|s| {
-                format!(
+                message(
                     "{} captioned · {} missing · {} errors",
-                    number(s.captions.applied),
-                    number(s.captions.missing),
-                    number(s.captions.failed)
+                    &[
+                        &number(s.captions.applied),
+                        &number(s.captions.missing),
+                        &number(s.captions.failed),
+                    ],
                 )
             }),
             StudioRoute::Workspace(Workspace::Issues),
         ),
         (
-            "Albums",
+            tr("Albums"),
             IconName::FolderOpen,
             Tone::Accent,
             albums,
             None,
-            summary.map(|s| format!("{} source accounts", number(s.users_total))),
+            summary.map(|s| source_accounts(s.users_total)),
             StudioRoute::Workspace(Workspace::Albums),
         ),
     ];
@@ -1001,6 +1032,15 @@ fn summary_cards(
                         .child(div().text_xs().text_color(tone(Tone::Muted)).child(detail))
                 }),
         )
+}
+
+fn source_accounts(count: i64) -> String {
+    let key = if count == 1 {
+        "{} source account"
+    } else {
+        "{} source accounts"
+    };
+    message(key, &[&number(count)])
 }
 
 fn metric_heading(label: &'static str, icon: IconName, color: Tone) -> Div {
@@ -1100,13 +1140,13 @@ fn status_tone(key: &str) -> Tone {
 }
 
 fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane>) -> Div {
-    let widget = card().gap_2().child(section_title("Photo status"));
+    let widget = card().gap_2().child(section_title(tr("Photo status")));
     let Some(summary) = summary else {
         return widget.child(
             div()
                 .text_sm()
                 .text_color(tone(Tone::Muted))
-                .child("No status data yet."),
+                .child(tr("No status data yet.")),
         );
     };
     let mut rows: Vec<_> = summary
@@ -1151,7 +1191,7 @@ fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane
                     div()
                         .text_xs()
                         .text_color(tone(Tone::Muted))
-                        .child("Total photos"),
+                        .child(tr("Total photos")),
                 ),
         )
         .child(v_flex().children(rows.into_iter().map(|(key, count)| {
@@ -1164,7 +1204,7 @@ fn photo_status(summary: Option<&OverviewSummary>, entity: &Entity<DashboardPane
             let status = super::photos::STATUSES
                 .iter()
                 .find(|(id, _)| *id == key)
-                .map_or(key, |(_, label)| label);
+                .map_or(key, |(_, label)| tr(label));
             let count = number(count);
             route_control(
                 entity,
@@ -1229,20 +1269,22 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
             .text_sm()
             .text_color(tone(Tone::Muted))
             .child(if uploaded || filtered {
-                "No activity in this range."
+                tr("No activity in this range.")
             } else {
-                "Select Uploaded or Filtered to show activity."
+                tr("Select Uploaded or Filtered to show activity.")
             });
     }
     let step = (peak - 1) / 4 + 1;
     let scale = |n: i64| gpui::relative(n as f32 / step as f32 / 4.);
     let bars = buckets.iter().enumerate().map(|(ix, bucket)| {
         let (stored, removed) = visible_counts(bucket, uploaded, filtered);
-        let label = format!(
+        let label = message(
             "{} · {} uploaded · {} filtered",
-            bucket.day,
-            number(bucket.count),
-            number(bucket.processed.saturating_sub(bucket.count).max(0)),
+            &[
+                &bucket.day,
+                &number(bucket.count),
+                &number(bucket.processed.saturating_sub(bucket.count).max(0)),
+            ],
         );
         div()
             .id(("upload-bucket", ix))
@@ -1331,11 +1373,11 @@ fn upload_stats(buckets: &[UploadBucket], uploaded: bool, filtered: bool, peak: 
     }
     let stats = [
         (
-            "Average",
+            tr("Average"),
             format!("{:.1}", total as f64 / buckets.len() as f64),
         ),
-        ("Peak", number(peak)),
-        ("Active slots", format!("{active} / {}", buckets.len())),
+        (tr("Peak"), number(peak)),
+        (tr("Active slots"), format!("{active} / {}", buckets.len())),
     ];
     h_flex()
         .border_t_1()
@@ -1392,6 +1434,35 @@ mod tests {
             rev: 0,
             db_version: String::new(),
         }
+    }
+
+    #[test]
+    fn copied_diagnostics_omit_provider_text_and_do_not_repeat_a_maintenance_job() {
+        use super::super::activity::diagnostics;
+        let mut app = fixture_app();
+        let private = "private-fixture";
+        app.db_path = private.to_owned();
+        app.auth.gp_auth_detail = private.to_owned();
+        let job = ActiveJobDto {
+            id: 777,
+            kind: JobKind::Vacuum,
+            started_at: private.to_owned(),
+            stop_requested: true,
+            dry_run: false,
+            progress: JobProgressDto {
+                album: Some(private.to_owned()),
+                uid: Some(private.to_owned()),
+                message: private.to_owned(),
+                photos_failed: 3,
+                ..JobProgressDto::default()
+            },
+        };
+        app.active_job = Some(job.clone());
+        app.maintenance_job = Some(job);
+        let report = diagnostics(&app);
+        assert_eq!(report.matches("Vacuum").count(), 1);
+        assert!(report.contains("stopping=true") && report.contains("failed=3"));
+        assert!(!report.contains(private) && !report.contains("777"));
     }
 
     #[test]
@@ -1715,6 +1786,14 @@ mod tests {
         app.live_watch.enabled = true;
         app.live_watch.state = LiveWatchState::Watching;
         app.live_watch.next_check_at = Some("2026-01-01 12:30:00".into());
+        app.schedule.auto_sync_enabled = true;
+        app.schedule.next_sync_at = Some("2026-01-01 13:00".into());
+        app.schedule.auto_trash_enabled = true;
+        app.schedule.next_trash_at = Some("2026-01-01 14:00".into());
+        app.schedule.cleanup_scope = Some(crate::desktop::types::CleanupScopeDto {
+            configured_mode: crate::desktop::types::ScheduledCleanup::SearchAndTrash,
+            allowed_mode: Some(crate::desktop::types::ScheduledCleanup::SearchAndTrash),
+        });
         app.last_outcome = Some(LastJobOutcomeDto {
             id: 1,
             kind: JobKind::Sync,
@@ -1743,6 +1822,7 @@ mod tests {
         });
         let tree = activity_tree(cx).expect("dashboard tree");
         assert!(tree.contains("1,624,105") && tree.contains("6.12 TB"));
+        assert!(tree.contains("2026-01-01 13:00") && tree.contains("2026-01-01 14:00"));
         let watch = cx.debug_bounds("dashboard-watch-next").expect("next watch");
         let sync = cx
             .debug_bounds("dashboard-sync-status")

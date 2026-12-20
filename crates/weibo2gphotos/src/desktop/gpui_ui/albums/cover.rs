@@ -1,5 +1,6 @@
 //! Cover Sheet and binding handoff. Local picks never apply a remote cover.
 
+use crate::desktop::gpui_ui::locale::{message, tr};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -27,7 +28,7 @@ use super::{AlbumsPane, Confirmation, RailFilter, button, matches_query, primary
 #[derive(Default)]
 struct FocusedCovers {
     album_num: Option<u32>,
-    binding_saved: bool,
+    primary_id: Option<String>,
     picker: PickerAlbumsPayload,
 }
 
@@ -61,7 +62,6 @@ pub(super) struct CoverSheet {
     applying: bool,
     all_albums: bool,
     force: bool,
-    review_id: u64,
     #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
     job_trace: Option<Vec<(Option<ExactCoverScope>, bool, bool)>>,
     #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
@@ -88,7 +88,6 @@ impl CoverSheet {
             applying: false,
             all_albums: false,
             force: false,
-            review_id: 0,
             #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
             job_trace: None,
             #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
@@ -341,7 +340,7 @@ impl AlbumsPane {
         if self.covers.picking || self.covers.loading || self.covers.applying {
             return;
         }
-        self.dismiss_cover_review(cx);
+        self.dismiss_review(cx);
         self.covers.picking = true;
         let focus_at_pick = self.covers.focus_name.clone();
         let target_at_pick = self.covers.target;
@@ -361,8 +360,10 @@ impl AlbumsPane {
                         {
                             pane.advance_cover(cx);
                         }
-                        pane.notice =
-                            Some(Ok(format!("Picked a cover locally for {}.", target.title)));
+                        pane.notice = Some(Ok(message(
+                            "Picked a cover locally for {}.",
+                            &[&target.title],
+                        )));
                         pane.load_covers(cx);
                     }
                     Err(error) => pane.notice = Some(Err(error.to_string())),
@@ -422,7 +423,7 @@ impl AlbumsPane {
                 (self.selected.clone(), self.covers.focused.album_num)
             else {
                 self.notice = Some(Err(
-                    "Select a loaded album before applying its covers.".to_owned()
+                    tr("Select a loaded album before applying its covers.").to_owned()
                 ));
                 cx.notify();
                 return;
@@ -433,12 +434,12 @@ impl AlbumsPane {
             Some(ExactCoverScope::LogicalAlbum { name, album_num })
         };
         if dry_run {
-            self.dismiss_cover_review(cx);
+            self.dismiss_review(cx);
             self.start_cover_job(scope, true, self.covers.force, cx);
         } else if !matches!(self.confirmation, Some(Confirmation::ApplyCovers { .. })) {
-            self.covers.review_id = self.covers.review_id.wrapping_add(1);
+            self.review_id = self.review_id.wrapping_add(1);
             self.confirmation = Some(Confirmation::ApplyCovers {
-                id: self.covers.review_id,
+                id: self.review_id,
                 scope,
                 force: self.covers.force,
             });
@@ -492,34 +493,67 @@ impl AlbumsPane {
 
     pub(super) fn render_binding(&self, cx: &mut Context<'_, Self>) -> Div {
         let label = if self.covers.loading {
-            "Checking local binding…"
+            tr("Checking local binding…")
         } else if self.covers.focus_error.is_some() {
-            "Local binding status unavailable."
-        } else if self.covers.focused.binding_saved {
-            "Saved binding (not checked online)."
+            tr("Local binding status unavailable.")
+        } else if self.covers.focused.primary_id.is_some() {
+            tr("Saved binding (not checked online).")
         } else {
-            "No saved primary Google Photos binding."
+            tr("No saved primary Google Photos binding.")
         };
+        let target = self.covers.focused.album_num.filter(|_| {
+            !self.covers.loading
+                && self.covers.focus_error.is_none()
+                && self.covers.focused.primary_id.is_none()
+                && self.selected == self.covers.focus_name
+        });
         div().mt_3().p_3().rounded_md().border_1().border_color(tone(Tone::Border))
             .flex().flex_col().gap_2().text_sm().child(label)
-            .child("Changing the album title or sources here does not select a new Google Photos destination.")
-            .child("To inspect or bind, run weibo2gphotos album bind --name <exact saved title> --json.")
-            .child("Verify the chosen ID using --id and --json without --apply first. Apply only the verified ID, or deliberately choose --create with --apply. Changing an existing ID also requires --replace.")
+            .when_some(target, |this, album_num| {
+                this.child(tr("Save your profile first. Paste an existing album ID to verify access and link it locally."))
+                    .child(self.destination.clone())
+                    .child(button("review-binding", tr("Review destination…"),
+                        !self.writing && !self.is_dirty() && !self.destination.read(cx).text().trim().is_empty(),
+                        false, cx, move |pane, cx| {
+                            let Some(name) = pane.selected.clone() else { return };
+                            if pane.covers.focused.album_num != Some(album_num) || pane.is_dirty() { return; }
+                            let destination = pane.destination.read(cx).text().trim().to_owned();
+                            pane.review_id = pane.review_id.wrapping_add(1);
+                            pane.confirmation = Some(Confirmation::Bind {
+                                id: pane.review_id, name, album_num, destination
+                            });
+                            cx.notify();
+                        }))
+            })
+            .child(tr("Changing the album title or sources here does not select a new Google Photos destination."))
+            .child(tr("To inspect or bind, run weibo2gphotos album bind --name <exact saved title> --json."))
+            .child(tr("Verify the chosen ID using --id and --json without --apply first. Apply only the verified ID, or deliberately choose --create with --apply. Changing an existing ID also requires --replace."))
             .when_some(self.selected.clone(), |this, name| this.child(
-                button("copy-cover-album-name", "Copy exact saved title", true, false, cx, move |_, cx| {
+                button("copy-cover-album-name", tr("Copy exact saved title"), true, false, cx, move |_, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
                 })))
     }
 
-    pub(super) const fn cover_binding_label(&self) -> &'static str {
+    pub(super) fn preview_destination(&self) -> String {
+        if self.covers.focus_name == self.selected
+            && !self.covers.loading
+            && self.covers.focus_error.is_none()
+            && let Some(id) = &self.covers.focused.primary_id
+        {
+            return message("Saved primary destination (unverified) · {}", &[id]);
+        }
+        self.cover_binding_label().to_owned()
+    }
+
+    pub(super) fn cover_binding_label(&self) -> &'static str {
         if self.covers.loading {
-            "Checking saved destination…"
+            tr("Checking saved destination…")
         } else if self.covers.focus_error.is_some() || self.selected.is_none() {
-            "Destination not available"
-        } else if self.covers.focused.binding_saved {
-            "Main binding saved · not checked online"
+            tr("Destination not available")
+        } else if self.covers.focused.primary_id.is_some() {
+            tr("Main binding saved · not checked online")
         } else {
-            "No main binding saved · year slots are separate"
+            tr("No main binding saved · year slots are separate")
         }
     }
 
@@ -567,9 +601,9 @@ impl AlbumsPane {
                             .when(show_hint, |row| {
                                 row.child(div().text_xs().text_color(tone(Tone::Muted)).child(
                                     if compact || pagination.is_some() {
-                                        "Click a photo to pick locally."
+                                        tr("Click a photo to pick locally.")
                                     } else {
-                                        "Click a photo to pick locally · Preview and Apply below."
+                                        tr("Click a photo to pick locally · Preview and Apply below.")
                                     },
                                 ))
                             })
@@ -583,9 +617,7 @@ impl AlbumsPane {
                     .filter(|_| gallery.is_some()),
                 |sheet, error| {
                     sheet.child(
-                    div().text_sm().text_color(tone(Tone::Danger)).child(format!(
-                        "Could not refresh cover candidates. Showing the last loaded set. {error}"
-                    )),
+                    div().text_sm().text_color(tone(Tone::Danger)).child(message("Could not refresh cover candidates. Showing the last loaded set. {}", &[&error])),
                 )
                 },
             )
@@ -617,12 +649,12 @@ impl AlbumsPane {
                         .role(Role::Status)
                         .text_xs()
                         .text_color(tone(Tone::Muted))
-                        .child(format!("Page {} of {total_pages}", page + 1)),
+                        .child(message("Page {} of {}", &[&(page + 1), &total_pages])),
                 )
                 .child(
                     cover_page_button(
                         "cover-page-prev",
-                        "Previous",
+                        tr("Previous"),
                         page > 0,
                         cx,
                         move |pane, cx| pane.set_cover_page(prev_page, cx),
@@ -632,7 +664,7 @@ impl AlbumsPane {
                 .child(
                     cover_page_button(
                         "cover-page-next",
-                        "Next",
+                        tr("Next"),
                         page + 1 < total_pages,
                         cx,
                         move |pane, cx| pane.set_cover_page(next_page, cx),
@@ -663,28 +695,28 @@ impl AlbumsPane {
         let thumbnail = self.covers.thumbnails.get(&saved.pid);
         let unavailable = matches!(thumbnail, Some(None));
         let pill_label = match saved_rank {
-            Some(rank_idx) => format!("Current cover · Page {}", rank_idx / COVER_PAGE_SIZE + 1),
-            None if album.cells.len() >= COVER_CELL_LIMIT => {
-                format!("Current cover · outside top {COVER_CELL_LIMIT}")
-            }
-            None => "Current cover · saved".to_owned(),
-        };
-        let mut caption = match saved_rank {
-            Some(rank_idx) => format!(
-                "Current cover · Rank #{} on page {} (click to view)",
-                rank_idx + 1,
-                rank_idx / COVER_PAGE_SIZE + 1
+            Some(rank_idx) => message(
+                "Current cover · Page {}",
+                &[&(rank_idx / COVER_PAGE_SIZE + 1)],
             ),
             None if album.cells.len() >= COVER_CELL_LIMIT => {
-                format!(
-                    "Current cover · outside top {COVER_CELL_LIMIT} · {}",
-                    saved.pid
-                )
+                message("Current cover · outside top {}", &[&COVER_CELL_LIMIT])
             }
-            None => format!("Current cover · {}", saved.pid),
+            None => tr("Current cover · saved").to_owned(),
+        };
+        let mut caption = match saved_rank {
+            Some(rank_idx) => message(
+                "Current cover · Rank #{} on page {} (click to view)",
+                &[&(rank_idx + 1), &(rank_idx / COVER_PAGE_SIZE + 1)],
+            ),
+            None if album.cells.len() >= COVER_CELL_LIMIT => message(
+                "Current cover · outside top {} · {}",
+                &[&COVER_CELL_LIMIT, &saved.pid],
+            ),
+            None => message("Current cover · {}", &[&saved.pid]),
         };
         if unavailable {
-            caption.push_str(" · preview unavailable");
+            caption.push_str(tr(" · preview unavailable"));
         }
         let tooltip_caption = SharedString::from(caption.clone());
         let tooltip_image = thumbnail.and_then(|entry| entry.as_ref().map(Arc::clone));
@@ -774,14 +806,14 @@ impl AlbumsPane {
                     .map(|(idx, entry)| {
                         let year = entry.start_year;
                         let label = if year == i32::MIN {
-                            "Main".to_owned()
+                            tr("Main").to_owned()
                         } else if year == entry.end_year {
                             year.to_string()
                         } else {
                             format!("{year}–{}", entry.end_year)
                         };
                         let label = if entry.picked {
-                            format!("{label} · local pick")
+                            message("{} · local pick", &[&label])
                         } else {
                             label
                         };
@@ -811,26 +843,28 @@ impl AlbumsPane {
     fn render_cover_empty(&self) -> Div {
         let (title, detail, color) = if self.creating || self.selected.is_none() {
             (
-                "No album selected",
-                "Choose a saved album from the library to view its cover candidates.",
+                tr("No album selected"),
+                tr("Choose a saved album from the library to view its cover candidates."),
                 Tone::Muted,
             )
         } else if self.covers.loading {
             (
-                "Loading cover candidates…",
-                "Reading uploaded photos for the selected destination.",
+                tr("Loading cover candidates…"),
+                tr("Reading uploaded photos for the selected destination."),
                 Tone::Muted,
             )
         } else if let Some(error) = &self.covers.focus_error {
             (
-                "Cover candidates could not be read",
+                tr("Cover candidates could not be read"),
                 error.as_str(),
                 Tone::Danger,
             )
         } else {
             (
-                "No uploaded cover candidates",
-                "Uploaded photos with a saved media key can be picked here. You can check this album in Photos.",
+                tr("No uploaded cover candidates"),
+                tr(
+                    "Uploaded photos with a saved media key can be picked here. You can check this album in Photos.",
+                ),
                 Tone::Muted,
             )
         };
@@ -896,21 +930,21 @@ impl AlbumsPane {
                                 primary_button(
                                     "preview-covers",
                                     if compact {
-                                        "Preview"
+                                        tr("Preview")
                                     } else {
-                                        "Preview cover changes"
+                                        tr("Preview cover changes")
                                     },
                                     scope_ready,
                                     cx,
                                     |pane, cx| pane.plan_cover_job(true, cx),
                                 )
-                                .aria_label("Preview cover changes")
+                                .aria_label(tr("Preview cover changes"))
                                 .debug_selector(|| "preview-covers".into()),
                             )
                             .child(
                                 button(
                                     "apply-covers",
-                                    "Apply covers…",
+                                    tr("Apply covers…"),
                                     scope_ready,
                                     false,
                                     cx,
@@ -931,9 +965,9 @@ impl AlbumsPane {
                 button(
                     "cover-this-album",
                     if compact {
-                        "Selected album"
+                        tr("Selected album")
                     } else {
-                        "Selected album only"
+                        tr("Selected album only")
                     },
                     true,
                     !self.covers.all_albums,
@@ -943,13 +977,13 @@ impl AlbumsPane {
                     },
                 )
                 .debug_selector(|| "cover-this-album".into())
-                .aria_label("Selected album only")
+                .aria_label(tr("Selected album only"))
                 .aria_toggled((!self.covers.all_albums).into()),
             )
             .child(
                 button(
                     "cover-all-albums",
-                    "All albums",
+                    tr("All albums"),
                     true,
                     self.covers.all_albums,
                     cx,
@@ -971,7 +1005,7 @@ impl AlbumsPane {
             .id("cover-force")
             .debug_selector(|| "cover-force".into())
             .role(Role::CheckBox)
-            .aria_label("Force re-apply")
+            .aria_label(tr("Force re-apply"))
             .aria_toggled(checked.into())
             .focusable()
             .tab_index(0)
@@ -998,7 +1032,7 @@ impl AlbumsPane {
             })
             .on_click(cx.listener(|pane, _, _, cx| {
                 pane.covers.force = !pane.covers.force;
-                pane.dismiss_cover_review(cx);
+                pane.dismiss_review(cx);
                 cx.notify();
             }))
             .child(
@@ -1017,13 +1051,13 @@ impl AlbumsPane {
                             .child(Icon::new(IconName::Check).size_3())
                     }),
             )
-            .child("Force re-apply")
+            .child(tr("Force re-apply"))
     }
 
     fn change_cover_scope(&mut self, all_albums: bool, cx: &mut Context<'_, Self>) {
         if self.covers.all_albums != all_albums {
             self.covers.all_albums = all_albums;
-            self.dismiss_cover_review(cx);
+            self.dismiss_review(cx);
             cx.notify();
         }
     }
@@ -1085,7 +1119,7 @@ impl AlbumsPane {
             .id(tile_id)
             .debug_selector(move || format!("cover-candidate-{cell_num}"))
             .role(Role::Button)
-            .aria_label(format!("Cover candidate {cell_num}: {state}"))
+            .aria_label(message("Cover candidate {}: {}", &[&cell_num, &state]))
             .aria_toggled(picked.into())
             .relative()
             .size(px(tile_size))
@@ -1294,9 +1328,9 @@ fn cover_candidate_preview(thumbnail: Option<&Option<Arc<RenderImage>>>) -> Div 
             .items_center()
             .justify_center()
             .child(if fallback.is_some() {
-                "Image unavailable"
+                tr("Image unavailable")
             } else {
-                "Loading…"
+                tr("Loading…")
             }),
     };
     content
@@ -1318,13 +1352,11 @@ fn read_focused(
 ) -> Result<FocusedCovers, w2g_sync::maint::cover_picker::CoverError> {
     let db = ReadOnlyDb::open_for(&picker.db_path, "studio-cover-binding")?;
     let album_num = db.album_num_for_name(name)?;
-    let binding_saved = db
-        .get_album_id(name)?
-        .is_some_and(|id| !id.trim().is_empty());
+    let primary_id = db.get_album_id(name)?.filter(|id| !id.trim().is_empty());
     let picker = picker.albums_blocking(Some(name))?;
     Ok(FocusedCovers {
         album_num,
-        binding_saved,
+        primary_id,
         picker,
     })
 }
@@ -1513,7 +1545,7 @@ mod tests {
 
         press_enter(cx, enter);
         let review = albums.read_with(cx, |pane, _| {
-            pane.confirmation.as_ref().and_then(Confirmation::cover_id)
+            pane.confirmation.as_ref().and_then(Confirmation::review_id)
         })?;
         cx.update(|window, _| assert!(apply.is_focused(window), "Apply still has focus"));
 
@@ -1525,7 +1557,7 @@ mod tests {
         press_enter(cx, enter);
         albums.read_with(cx, |pane, _| {
             assert_eq!(
-                pane.confirmation.as_ref().and_then(Confirmation::cover_id),
+                pane.confirmation.as_ref().and_then(Confirmation::review_id),
                 Some(review)
             );
         });
@@ -1563,7 +1595,7 @@ mod tests {
         albums: &gpui::Entity<AlbumsPane>,
     ) -> Option<()> {
         let first_review = albums.read_with(cx, |pane, _| {
-            pane.confirmation.as_ref().and_then(Confirmation::cover_id)
+            pane.confirmation.as_ref().and_then(Confirmation::review_id)
         })?;
         let pressed = cx.debug_bounds("album-confirm")?.center();
         cx.simulate_mouse_move(pressed, None, Modifiers::none());

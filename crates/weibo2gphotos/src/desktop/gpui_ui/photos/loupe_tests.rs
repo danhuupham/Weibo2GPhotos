@@ -365,6 +365,63 @@ fn loupe_busy_cover_keeps_escape_and_tab_without_applying_a_cover(cx: &mut TestA
 }
 
 #[gpui::test]
+fn cleanup_starts_on_cancel_and_blocks_shell_shortcuts(cx: &mut TestAppContext) {
+    let (_temp, studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT).unwrap();
+    pane.update(cx, |pane, cx| {
+        let photo = photo_key(&pane.page_items()[0]);
+        pane.selection.selected.insert(photo, "uploaded".to_owned());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for key in ["escape", "enter"] {
+        if key == "enter" {
+            use crate::desktop::gpui_ui::preferences::{Language, Style};
+            cx.update(|window, app| {
+                studio.update(app, |studio, cx| {
+                    let mut style = Style::current(cx);
+                    style.size = 18;
+                    style.contrast = true;
+                    style.reduce_motion = true;
+                    style.language = Language::Vi;
+                    studio.change_style(style, window, cx);
+                });
+            });
+            cx.run_until_parked();
+        }
+        let button = cx.debug_bounds(super::tr("Review Trash")).unwrap();
+        cx.simulate_click(button.center(), Modifiers::default());
+        cx.run_until_parked();
+        let cancel = pane.read_with(cx, |pane, _| pane.cleanup_cancel.clone());
+        assert_eq!(focused(cx).as_ref(), Some(&cancel));
+        let bounds = cx.debug_bounds("cleanup-cancel").unwrap();
+        assert!(bounds.bottom() <= px(COMPACT_VIEWPORT[1]));
+        cx.simulate_keystrokes("ctrl-j alt-1 tab shift-tab");
+        assert_eq!(focused(cx).as_ref(), Some(&cancel));
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.page, Workspace::Photos);
+            assert!(!studio.activity_open);
+        });
+        cx.simulate_keystrokes(key);
+        if key == "enter" {
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            });
+        }
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert!(!pane.dialog_is_open(), "{key} must cancel");
+            assert!(!pane.busy);
+            assert_eq!(pane.selection.selected.len(), 1);
+        });
+        assert_ne!(
+            focused(cx).as_ref(),
+            Some(&cancel),
+            "restore focus after {key}"
+        );
+    }
+}
+
+#[gpui::test]
 fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut TestAppContext) {
     let (_temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).expect("mount Loupe fixture");
     let opener = open_first_tile(cx).expect("open first Inspect tile");

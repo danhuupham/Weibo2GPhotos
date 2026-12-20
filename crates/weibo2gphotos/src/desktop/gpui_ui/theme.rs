@@ -1,5 +1,7 @@
 //! Studio's shared GPUI Kit colors, type and three-way appearance preference.
 
+use super::preferences::{Language, Style};
+use crate::desktop::gpui_ui::locale::tr;
 use std::cell::Cell;
 
 use gpui::{App, Div, Global, Rgba, SharedString, WindowAppearance, div, prelude::*, px};
@@ -8,7 +10,8 @@ use gpui_component::{
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum Preference {
     #[default]
     Dark,
@@ -25,16 +28,17 @@ impl Preference {
         }
     }
 
-    pub(super) const fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Dark => "Theme: Dark",
-            Self::Light => "Theme: Light",
-            Self::System => "Theme: System",
+            Self::Dark => tr("Theme: Dark"),
+            Self::Light => tr("Theme: Light"),
+            Self::System => tr("Theme: System"),
         }
     }
 
-    const fn palette(self, appearance: WindowAppearance) -> Palette {
+    fn palette(self, appearance: WindowAppearance) -> Palette {
         Palette {
+            style: Style::default(),
             light: match self {
                 Self::Dark => false,
                 Self::Light => true,
@@ -50,11 +54,20 @@ impl Preference {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Palette {
     light: bool,
+    style: Style,
 }
 impl Global for Palette {}
+struct MotionDefault(bool);
+impl Global for MotionDefault {}
 
-pub(super) fn update(cx: &mut App, preference: Preference, appearance: WindowAppearance) {
-    let palette = preference.palette(appearance);
+pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
+    let mut palette = style.theme.palette(appearance);
+    palette.style = style;
+    if !cx.has_global::<MotionDefault>() {
+        cx.set_global(MotionDefault(cx.reduce_motion()));
+    }
+    cx.set_reduce_motion(style.reduce_motion || cx.global::<MotionDefault>().0);
+    cx.set_global(style);
     let mode = if palette.light {
         ThemeMode::Light
     } else {
@@ -66,6 +79,7 @@ pub(super) fn update(cx: &mut App, preference: Preference, appearance: WindowApp
     }
     if mode_changed || cx.try_global::<Palette>().copied() != Some(palette) {
         cx.set_global(palette);
+        PAINT_PALETTE.set(palette);
         Theme::update(cx, |theme| palette.apply(theme));
     }
 }
@@ -73,7 +87,11 @@ pub(super) fn update(cx: &mut App, preference: Preference, appearance: WindowApp
 thread_local! {
     // Keep short-lived style helpers independent of the view's concrete Context type.
     // Each render, virtual-list callback and custom input prepaint enters its App's scope.
-    static PAINT_PALETTE: Cell<Palette> = const { Cell::new(Palette { light: false }) };
+    static PAINT_PALETTE: Cell<Palette> = Cell::new(Palette::default());
+}
+
+pub(super) fn language() -> Language {
+    PAINT_PALETTE.get().style.language.resolved()
 }
 
 pub(super) struct PaintScope(Palette);
@@ -122,6 +140,7 @@ pub(super) fn card() -> Div {
         .flex_col()
         .gap_3()
         .p_4()
+        .when(PAINT_PALETTE.get().style.compact, |card| card.p_3().gap_2())
         .rounded_lg()
         .border_1()
         .border_color(tone(Tone::Border))
@@ -161,6 +180,19 @@ pub(super) fn eyebrow(label: impl Into<SharedString>) -> Div {
 
 impl Palette {
     const fn tone(self, role: Tone) -> u32 {
+        if self.style.contrast {
+            let foreground = if self.light { 0 } else { 0xff_ffff };
+            match role {
+                Tone::Text | Tone::Muted | Tone::Border => return foreground,
+                Tone::Canvas | Tone::Surface | Tone::Rail => return 0xff_ffff - foreground,
+                _ => {}
+            }
+        }
+        if matches!(role, Tone::Accent | Tone::ChartFiltered)
+            && let Some([dark, light]) = self.style.accent
+        {
+            return if self.light { light } else { dark };
+        }
         let (dark, light) = match role {
             Tone::Canvas => (0x000f_131d, 0x00f3_f5fb),
             Tone::Rail => (0x0016_1c29, 0x00ff_ffff),
@@ -188,6 +220,8 @@ impl Palette {
     fn apply(self, theme: &mut Theme) {
         let color = |role| gpui::Hsla::from(gpui::rgb(self.tone(role)));
         theme.radius = px(7.);
+        theme.font_family = self.style.font.family().into();
+        theme.font_size = px(f32::from(self.style.size));
         let c = &mut theme.colors;
         c.background = color(Tone::Canvas);
         c.foreground = color(Tone::Text);

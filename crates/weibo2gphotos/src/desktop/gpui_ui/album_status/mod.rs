@@ -7,6 +7,7 @@ mod table;
 mod tests;
 
 use super::StudioRoute;
+use crate::desktop::gpui_ui::locale::{message, tr};
 
 use std::sync::Arc;
 
@@ -190,6 +191,10 @@ impl AlbumStatusPane {
         }
         self.selected = retained.unwrap_or_default();
         self.value = snapshot;
+        if self.detail != Detail::Closed {
+            self.close_details();
+            self.open_details(cx);
+        }
         self.table.update(cx, |table, cx| {
             table.delegate_mut().rows = Arc::clone(&self.value.rows);
             table.refresh(cx);
@@ -323,11 +328,11 @@ impl AlbumStatusPane {
     fn toolbar(&self, cx: &Context<'_, Self>) -> Div {
         let count = self.value.rows.len();
         let heading = if self.loading {
-            "Refreshing album profiles…".to_owned()
+            tr("Refreshing album profiles…").to_owned()
         } else if count == 1 {
-            "1 album profile".to_owned()
+            tr("1 album profile").to_owned()
         } else {
-            format!("{count} album profiles")
+            message("{} album profiles", &[&count])
         };
         div()
             .flex()
@@ -347,8 +352,8 @@ impl AlbumStatusPane {
                 controls.child(
                     Button::new("album-details")
                         .outline()
-                        .label("Saved destination")
-                        .accessibility_label("Saved destination for the selected album")
+                        .label(tr("Saved destination"))
+                        .accessibility_label(tr("Saved destination for the selected album"))
                         .on_click(cx.listener(|view, _, _, cx| view.open_details(cx))),
                 )
             })
@@ -357,18 +362,18 @@ impl AlbumStatusPane {
     fn empty_panel(&self, cx: &Context<'_, Self>) -> GroupBox {
         let (title, body) = if self.loading {
             (
-                "Reading album status…",
-                "Loading your local album profiles.",
+                tr("Reading album status…"),
+                tr("Loading your local album profiles."),
             )
         } else if self.error.is_some() {
             (
-                "Album status unavailable",
-                "Try Refresh to read the local library again.",
+                tr("Album status unavailable"),
+                tr("Try Refresh to read the local library again."),
             )
         } else {
             (
-                "No album profiles yet",
-                "Add a profile in Albums. Its sync and discovery status will appear here.",
+                tr("No album profiles yet"),
+                tr("Add a profile in Albums. Its sync and discovery status will appear here."),
             )
         };
         GroupBox::new()
@@ -385,7 +390,7 @@ impl AlbumStatusPane {
                 panel.child(
                     Button::new("status-open-library")
                         .outline()
-                        .label("Open Albums")
+                        .label(tr("Open Albums"))
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(StudioRoute::Workspace(super::Workspace::Albums));
                         })),
@@ -395,27 +400,28 @@ impl AlbumStatusPane {
 
     fn details_panel(&self, cx: &Context<'_, Self>) -> Option<GroupBox> {
         let row = self.value.rows.get(self.selected)?;
-        let message = match &self.detail {
+        let detail_text = match &self.detail {
             Detail::Closed => return None,
-            Detail::Loading => "Reading the saved destination…".to_owned(),
-            Detail::Ready(SavedDestination::Unbound) => {
-                "No Google Photos destination is selected. Choose a destination before uploading."
-                    .to_owned()
-            }
+            Detail::Loading => tr("Reading the saved destination…").to_owned(),
+            Detail::Ready(SavedDestination::Unbound) => tr(
+                "No Google Photos destination is selected. Choose a destination before uploading.",
+            )
+            .to_owned(),
             Detail::Ready(SavedDestination::Saved { shard_count: 0 }) => {
-                "Destination saved locally. Access is checked before a live sync.".to_owned()
+                tr("Destination saved locally. Access is checked before a live sync.").to_owned()
             }
-            Detail::Ready(SavedDestination::Saved { shard_count }) => format!(
-                "Destination saved locally. Year partitions: {shard_count}. Access is checked before a live sync."
+            Detail::Ready(SavedDestination::Saved { shard_count }) => message(
+                "Destination saved locally. Year partitions: {}. Access is checked before a live sync.",
+                &[&shard_count],
             ),
-            Detail::Error(err) => format!("Could not read the destination: {err}"),
+            Detail::Error(err) => message("Could not read the destination: {}", &[&err]),
         };
         let name = row.name.clone();
         Some(
             GroupBox::new()
                 .outline()
                 .id("saved-destination")
-                .title("Saved destination")
+                .title(tr("Saved destination"))
                 .gap_2()
                 .min_w_0()
                 .flex_none()
@@ -437,7 +443,7 @@ impl AlbumStatusPane {
                         .child(
                             Button::new("open-album")
                                 .outline()
-                                .label("Open album")
+                                .label(tr("Open album"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(StudioRoute::SelectAlbum(name.clone()));
                                 })),
@@ -445,8 +451,8 @@ impl AlbumStatusPane {
                         .child(
                             Button::new("close-album-details")
                                 .outline()
-                                .label("Close")
-                                .accessibility_label("Close saved destination details, Escape")
+                                .label(tr("Close"))
+                                .accessibility_label(tr("Close saved destination details, Escape"))
                                 .track_focus(&self.close_details_focus)
                                 .on_click(cx.listener(|view, _, window, cx| {
                                     view.dismiss_details(window, cx);
@@ -454,15 +460,15 @@ impl AlbumStatusPane {
                         ),
                 )
                 .child(
-                    with_tooltip(div().id("status-destination-message"), message.clone())
+                    with_tooltip(div().id("status-destination-message"), detail_text.clone())
                         .min_w_0()
                         .truncate()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(message),
+                        .child(detail_text),
                 )
                 .when(!row.cursor.is_empty(), |panel| {
-                    let cursor = format!("Discovery cursor: {}", row.cursor);
+                    let cursor = message("Discovery cursor: {}", &[&row.cursor]);
                     panel.child(
                         with_tooltip(div().id("status-cursor"), cursor.clone())
                             .w_full()
@@ -525,11 +531,14 @@ impl Render for AlbumStatusPane {
             .children(self.error.as_ref().map(|err| {
                 Alert::error(
                     "album-status-error",
-                    format!("Could not refresh album status: {err}"),
+                    message("Could not refresh album status: {}", &[&err]),
                 )
             }))
             .children(self.value.config_warning.as_ref().map(|warning| {
-                Alert::warning("album-status-warning", format!("Configuration: {warning}"))
+                Alert::warning(
+                    "album-status-warning",
+                    message("Configuration: {}", &[&warning]),
+                )
             }))
             .when_else(
                 has_rows,
@@ -550,9 +559,9 @@ impl Render for AlbumStatusPane {
                                 DataTable::new(&self.table)
                                     .with_size(Size::Size(px(ROW_H)))
                                     .stripe(true)
-                                    .accessibility_label(
+                                    .accessibility_label(tr(
                                         "Album Status: discovery, uploads, and saved destinations",
-                                    ),
+                                    )),
                             ),
                     )
                 },
@@ -563,7 +572,9 @@ impl Render for AlbumStatusPane {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("↑/↓ Select · Enter Details · F5 Refresh · ←/→ Scroll columns"),
+                        .child(tr(
+                            "↑/↓ Select · Enter Details · F5 Refresh · ←/→ Scroll columns",
+                        )),
                 )
             })
             .children(self.details_panel(cx))

@@ -1088,6 +1088,29 @@ mod tests {
     }
 
     #[test]
+    fn changed_sources_block_a_reviewed_sync_before_a_worker_starts() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let db = SyncDatabase::open(&runner.db_path).unwrap();
+        db.albums
+            .create_album_entry(&AlbumEntry::new("Fixture", vec!["100".to_owned()]))
+            .unwrap();
+        let request = SyncStartReq {
+            album: Some("Fixture".to_owned()),
+            dry_run: true,
+            wall_pages: Some(1),
+            uids: None,
+        };
+        let error = runner
+            .start_sync_checked(&request, Some(&["101".to_owned()]))
+            .unwrap_err();
+        assert_eq!(error.kind, BackendErrorKind::Conflict);
+        assert!(error.message.contains("saved sources changed"));
+        assert!(!runner.is_sync_active());
+        assert!(runner.config.acquire_run_lock().is_ok());
+    }
+
+    #[test]
     fn worker_failure_before_sync_reports_one_safe_event() {
         let dir = TempDir::new().unwrap();
         let runner = make_test_runner(dir.path());

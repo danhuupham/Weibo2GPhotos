@@ -1,4 +1,5 @@
 //! Single-line Studio field. Native text services use UTF-16; the draft stays in UTF-8.
+use crate::desktop::gpui_ui::locale::tr;
 use std::ops::Range;
 
 use crate::desktop::gpui_ui::theme::{Tone, paint_scope, tone};
@@ -59,7 +60,8 @@ pub(crate) struct InputChanged;
 
 pub(crate) struct Input {
     text: String,
-    placeholder: SharedString,
+    placeholder: &'static str,
+    label: &'static str,
     secret: bool,
     revealed: bool,
     disabled: bool,
@@ -84,7 +86,8 @@ impl Input {
         install_keys(cx);
         Self {
             text: text.to_owned(),
-            placeholder: placeholder.into(),
+            placeholder,
+            label: placeholder,
             secret,
             revealed: false,
             disabled: false,
@@ -95,6 +98,11 @@ impl Input {
             layout: None,
             selecting: false,
         }
+    }
+
+    pub(super) fn with_label(mut self, label: &'static str) -> Self {
+        self.label = label;
+        self
     }
 
     pub(crate) fn text(&self) -> &str {
@@ -472,7 +480,10 @@ impl Element for InputLine {
         let input = self.0.read(cx);
         let style = window.text_style();
         let (display, color) = if input.text.is_empty() {
-            (input.placeholder.clone(), tone(Tone::Muted).into())
+            (
+                SharedString::from(tr(input.placeholder)),
+                tone(Tone::Muted).into(),
+            )
         } else if input.masked() {
             ("•".repeat(input.text.chars().count()).into(), style.color)
         } else {
@@ -582,7 +593,7 @@ impl Render for Input {
             } else {
                 gpui::Role::TextInput
             })
-            .aria_label(self.placeholder.clone())
+            .aria_label(tr(self.label))
             .when(!self.secret, |d| d.aria_value(self.text.clone()))
             .min_w_0()
             .w_full()
@@ -590,7 +601,7 @@ impl Render for Input {
             .border_1()
             .border_color(tone(Tone::Border))
             .rounded_md()
-            .text_size(px(14.))
+            .text_sm()
             .line_height(px(22.))
             .bg(tone(Tone::Surface))
             .text_color(tone(Tone::Text))

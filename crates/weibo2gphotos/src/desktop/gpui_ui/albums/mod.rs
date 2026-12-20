@@ -1,5 +1,6 @@
 //! GPUI Albums: browse profiles, edit local sources, and curate covers.
 
+use crate::desktop::gpui_ui::locale::{message, tr};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -52,6 +53,17 @@ enum Destination {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Confirmation {
+    Preview {
+        id: u64,
+        name: String,
+        sources: Vec<String>,
+    },
+    Bind {
+        id: u64,
+        name: String,
+        album_num: u32,
+        destination: String,
+    },
     Discard(Destination),
     Remove(String),
     ApplyCovers {
@@ -62,9 +74,11 @@ enum Confirmation {
 }
 
 impl Confirmation {
-    fn cover_id(&self) -> Option<u64> {
+    fn review_id(&self) -> Option<u64> {
         match self {
-            Self::ApplyCovers { id, .. } => Some(*id),
+            Self::ApplyCovers { id, .. } | Self::Preview { id, .. } | Self::Bind { id, .. } => {
+                Some(*id)
+            }
             _ => None,
         }
     }
@@ -130,7 +144,7 @@ impl Field {
     }
 }
 
-type StartScopedSync = Arc<dyn Fn(SyncStartReq) -> Result<String, String> + Send + Sync>;
+type StartScopedSync = Arc<dyn Fn(SyncStartReq, &[String]) -> Result<String, String> + Send + Sync>;
 
 pub(crate) struct AlbumsPane {
     runtime: DesktopRuntime,
@@ -145,6 +159,10 @@ pub(crate) struct AlbumsPane {
     loading: bool,
     writing: bool,
     confirmation: Option<Confirmation>,
+    review_id: u64,
+    cancel_focus: gpui::FocusHandle,
+    pane_focus: gpui::FocusHandle,
+    destination: gpui::Entity<Input>,
     notice: Option<Result<String, String>>,
     config_error: Option<String>,
     search: gpui::Entity<Input>,
@@ -167,9 +185,9 @@ impl AlbumsPane {
         let sync_runtime = runtime.clone();
         Self::with_sync_starter(
             runtime,
-            Arc::new(move |req| {
+            Arc::new(move |req, sources| {
                 sync_runtime
-                    .start_sync_sync(&req)
+                    .start_album_sync(&req, sources)
                     .map(|response| response.message)
                     .map_err(|error| error.message)
             }),
@@ -187,7 +205,8 @@ impl AlbumsPane {
             cx.notify();
         })];
         let fields = Field::ALL.map(|kind| {
-            let field = cx.new(|cx| Input::new("", kind.hint(), false, cx));
+            let field =
+                cx.new(|cx| Input::new("", kind.hint(), false, cx).with_label(kind.label()));
             subscriptions.push(
                 cx.subscribe(&field, move |pane, field, _: &InputChanged, cx| {
                     field
@@ -200,6 +219,13 @@ impl AlbumsPane {
             field
         });
         let covers = CoverSheet::new(runtime.db_path());
+        let destination = cx.new(|cx| Input::new("", "Google Photos album ID", false, cx));
+        subscriptions.push(cx.subscribe(&destination, |pane, _, _: &InputChanged, cx| {
+            if matches!(pane.confirmation, Some(Confirmation::Bind { .. })) {
+                pane.confirmation = None;
+            }
+            cx.notify();
+        }));
         let lookups = LookupTools::new(cx, &mut subscriptions);
         let mut this = Self {
             runtime,
@@ -214,6 +240,10 @@ impl AlbumsPane {
             loading: false,
             writing: false,
             confirmation: None,
+            review_id: 0,
+            cancel_focus: cx.focus_handle().tab_stop(true),
+            pane_focus: cx.focus_handle(),
+            destination,
             notice: None,
             config_error: None,
             search,
@@ -301,6 +331,8 @@ impl AlbumsPane {
 
     fn select(&mut self, name: Option<String>, cx: &mut Context<'_, Self>) {
         if self.selected != name || self.creating {
+            self.destination
+                .update(cx, |input, cx| input.set_text("", cx));
             self.stage_scroll.set_offset(gpui::Point::default());
         }
         self.selected = name;
@@ -391,7 +423,7 @@ impl AlbumsPane {
                     Ok(view) => {
                         pane.revert(cx);
                         pane.set_roster(view, Some(name), cx);
-                        pane.notice = Some(Ok("Saved local album profile.".to_owned()));
+                        pane.notice = Some(Ok(tr("Saved local album profile.").to_owned()));
                         pane.refresh(cx);
                     }
                     Err(err) => pane.notice = Some(Err(err.message)),
@@ -415,9 +447,10 @@ impl AlbumsPane {
                     Ok(view) => {
                         pane.revert(cx);
                         pane.set_roster(view, None, cx);
-                        pane.notice = Some(Ok(
-                            "Removed local profile. Google Photos was not changed.".to_owned(),
-                        ));
+                        pane.notice = Some(Ok(tr(
+                            "Removed local profile. Google Photos was not changed.",
+                        )
+                        .to_owned()));
                         pane.refresh(cx);
                     }
                     Err(err) => pane.notice = Some(Err(err.message)),
@@ -430,14 +463,23 @@ impl AlbumsPane {
 
     fn set_writing(&mut self, writing: bool, cx: &mut Context<'_, Self>) {
         self.writing = writing;
+        self.destination
+            .update(cx, |input, cx| input.set_disabled(writing, cx));
         for field in &self.fields {
             field.update(cx, |field, cx| field.set_disabled(writing, cx));
         }
         cx.notify();
     }
 
-    pub(super) fn dismiss_cover_review(&mut self, cx: &mut Context<'_, Self>) {
-        if matches!(self.confirmation, Some(Confirmation::ApplyCovers { .. })) {
+    pub(super) fn dismiss_review(&mut self, cx: &mut Context<'_, Self>) {
+        if matches!(
+            self.confirmation,
+            Some(
+                Confirmation::ApplyCovers { .. }
+                    | Confirmation::Preview { .. }
+                    | Confirmation::Bind { .. }
+            )
+        ) {
             self.confirmation = None;
             cx.notify();
         }
@@ -445,11 +487,11 @@ impl AlbumsPane {
 
     fn answer_rendered(
         &mut self,
-        cover_id: Option<u64>,
+        review_id: Option<u64>,
         accepted: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.confirmation.as_ref().and_then(Confirmation::cover_id) == cover_id {
+        if self.confirmation.as_ref().and_then(Confirmation::review_id) == review_id {
             self.answer(accepted, cx);
         }
     }
@@ -458,6 +500,29 @@ impl AlbumsPane {
         let confirmation = self.confirmation.take();
         if accepted && !self.writing {
             match confirmation {
+                Some(Confirmation::Preview { name, sources, .. }) => {
+                    if self.selected.as_ref() == Some(&name)
+                        && self
+                            .albums
+                            .iter()
+                            .any(|a| a.name == name && a.uids == sources)
+                    {
+                        self.start_selected_sync(true, cx);
+                    }
+                }
+                Some(Confirmation::Bind {
+                    name,
+                    album_num,
+                    destination,
+                    ..
+                }) => {
+                    if !self.is_dirty()
+                        && self.selected.as_ref() == Some(&name)
+                        && self.destination.read(cx).text().trim() == destination
+                    {
+                        self.bind_destination(name, album_num, destination, cx);
+                    }
+                }
                 Some(Confirmation::Discard(dest)) => self.go(dest, cx),
                 Some(Confirmation::Remove(name)) => self.remove(name, cx),
                 Some(Confirmation::ApplyCovers { scope, force, .. }) => {
@@ -480,14 +545,64 @@ impl AlbumsPane {
                 .is_some_and(|name| self.albums.iter().any(|album| album.name == name))
     }
 
-    fn start_selected_sync(&mut self, cx: &mut Context<'_, Self>) {
+    fn bind_destination(
+        &mut self,
+        name: String,
+        album_num: u32,
+        destination: String,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.set_writing(true, cx);
+        let runtime = self.runtime.clone();
+        let task = cx.background_spawn(async move {
+            runtime.bind_primary_sync(&name, album_num, &destination)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.set_writing(false, cx);
+                if result.is_ok() {
+                    pane.destination
+                        .update(cx, |input, cx| input.set_text("", cx));
+                    pane.load_covers(cx);
+                }
+                pane.notice = Some(result.map(|()| {
+                    tr("Primary destination saved. Preview before uploading.").to_owned()
+                }));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn review_preview(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(name) = self.selected.as_ref() else {
+            return;
+        };
+        let Some(album) = self.albums.iter().find(|a| a.name == *name) else {
+            return;
+        };
+        if let Err(error) = scoped_sync_request(name) {
+            self.notice = Some(Err(error.to_owned()));
+        } else {
+            self.review_id = self.review_id.wrapping_add(1);
+            self.confirmation = Some(Confirmation::Preview {
+                id: self.review_id,
+                name: name.clone(),
+                sources: album.uids.clone(),
+            });
+        }
+        cx.notify();
+    }
+
+    fn start_selected_sync(&mut self, preview: bool, cx: &mut Context<'_, Self>) {
         if !self.can_start_selected_sync() {
             return;
         }
         let Some(name) = self.selected.as_deref() else {
             return;
         };
-        let request = match scoped_sync_request(name) {
+        let mut request = match scoped_sync_request(name) {
             Ok(req) => req,
             Err(error) => {
                 self.notice = Some(Err(error.to_owned()));
@@ -495,14 +610,20 @@ impl AlbumsPane {
                 return;
             }
         };
+        let Some(album) = self.albums.iter().find(|a| a.name == name) else {
+            return;
+        };
+        let sources = album.uids.clone();
+        request.dry_run = preview;
+        request.wall_pages = preview.then_some(1);
         self.sync_starting = true;
         let start = Arc::clone(&self.start_sync);
-        let task = cx.background_spawn(async move { start(request) });
+        let task = cx.background_spawn(async move { start(request, &sources) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _result = this.update(cx, |pane, cx| {
                 pane.sync_starting = false;
-                pane.notice = Some(result);
+                pane.notice = Some(result.map_err(|err| tr(&err).to_owned()));
                 cx.notify();
             });
         })
@@ -574,9 +695,9 @@ impl AlbumsPane {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(section_title("Album library"))
+                    .child(section_title(tr("Album library")))
                     .child(
-                        primary_button("add-album", "New", !self.writing, cx, |pane, cx| {
+                        primary_button("add-album", tr("New"), !self.writing, cx, |pane, cx| {
                             pane.request_destination(Destination::New, cx);
                         })
                         .debug_selector(|| "add-album".into()),
@@ -586,11 +707,11 @@ impl AlbumsPane {
             .child(self.roster_filters(cx))
             .when(visible == 0, |roster| {
                 let message = if self.loading {
-                    "Loading albums…"
+                    tr("Loading albums…")
                 } else if self.albums.is_empty() {
-                    "No albums yet. Select New to add your first local profile."
+                    tr("No albums yet. Select New to add your first local profile.")
                 } else {
-                    "No matching albums. Try a different search or filter."
+                    tr("No matching albums. Try a different search or filter.")
                 };
                 roster.child(div().text_sm().text_color(tone(Tone::Muted)).child(message))
             })
@@ -605,15 +726,27 @@ impl AlbumsPane {
                     .border_color(tone(Tone::Border))
                     .text_xs()
                     .text_color(tone(Tone::Muted))
-                    .child(format!(
-                        "{} of {} albums",
-                        number(i64::try_from(visible).unwrap_or_default()),
-                        number(i64::try_from(self.albums.len()).unwrap_or_default()),
+                    .child(message(
+                        if self.albums.len() == 1 {
+                            "{} of {} album"
+                        } else {
+                            "{} of {} albums"
+                        },
+                        &[
+                            &number(i64::try_from(visible).unwrap_or_default()),
+                            &number(i64::try_from(self.albums.len()).unwrap_or_default()),
+                        ],
                     ))
-                    .child(format!(
-                        "{} of {} covers picked",
-                        number(i64::try_from(self.covers.roster.picked).unwrap_or_default()),
-                        number(i64::try_from(self.covers.roster.total).unwrap_or_default()),
+                    .child(message(
+                        if self.covers.roster.total == 1 {
+                            "{} of {} cover picked"
+                        } else {
+                            "{} of {} covers picked"
+                        },
+                        &[
+                            &number(i64::try_from(self.covers.roster.picked).unwrap_or_default()),
+                            &number(i64::try_from(self.covers.roster.total).unwrap_or_default()),
+                        ],
                     )),
             )
     }
@@ -621,9 +754,9 @@ impl AlbumsPane {
     fn roster_filters(&self, cx: &mut Context<'_, Self>) -> Div {
         div().flex().flex_wrap().gap_1().children(
             [
-                (RailFilter::All, "All"),
-                (RailFilter::NeedsCover, "Needs cover"),
-                (RailFilter::Overrides, "Overrides"),
+                (RailFilter::All, tr("All")),
+                (RailFilter::NeedsCover, tr("Needs cover")),
+                (RailFilter::Overrides, tr("Overrides")),
             ]
             .into_iter()
             .enumerate()
@@ -739,20 +872,20 @@ impl AlbumsPane {
         };
         let can_edit = self.creating || self.draft.original_name.is_some();
         let content = div().flex().flex_col().gap_3()
-            .child(section_title(if self.creating { "Create local profile" } else { "Edit local profile" }))
+            .child(section_title(if self.creating { tr("Create local profile") } else { tr("Edit local profile") }))
             .child(div().text_sm().text_color(tone(Tone::Muted)).child(
                 if self.creating {
-                    "Choose an unused title. Creating this profile does not change Google Photos."
+                    tr("Choose an unused title. Creating this profile does not change Google Photos.")
                 } else {
-                    "Saving edits only the local profile. The UID list replaces all current Weibo sources; verify every UID before saving."
+                    tr("Saving edits only the local profile. The UID list replaces all current Weibo sources; verify every UID before saving.")
                 },
             ))
             .child(fields(&[Field::Name, Field::Han]))
             .child(self.field(Field::Uids))
-            .child(div().border_t_1().border_color(tone(Tone::Border)).pt_3().child(section_title("Screening and favorites")))
+            .child(div().border_t_1().border_color(tone(Tone::Border)).pt_3().child(section_title(tr("Screening and favorites"))))
             .child(div().flex().flex_wrap().gap_3()
-                .child(self.render_choice("solo", "Solo portraits only", self.draft.solo_only, |draft, value| draft.solo_only = value, cx))
-                .child(self.render_choice("favorite", "Favorite best photos", self.draft.favorite_best_photos, |draft, value| draft.favorite_best_photos = value, cx)))
+                .child(self.render_choice("solo", tr("Solo portraits only"), self.draft.solo_only, |draft, value| draft.solo_only = value, cx))
+                .child(self.render_choice("favorite", tr("Favorite best photos"), self.draft.favorite_best_photos, |draft, value| draft.favorite_best_photos = value, cx)))
             .child(fields(&[Field::Face, Field::Ratio, Field::Multi]))
             .child(fields(&[Field::Favorite, Field::Aspects]));
         div()
@@ -761,7 +894,7 @@ impl AlbumsPane {
             .gap_4()
             .when(can_edit, |this| this.child(content))
             .when(!can_edit, |this| {
-                this.child("Select an album, or choose New.")
+                this.child(tr("Select an album, or choose New."))
             })
             .when(self.selected.is_some() && !self.creating, |this| {
                 this.child(self.render_binding(cx))
@@ -774,7 +907,7 @@ impl AlbumsPane {
             .flex_col()
             .gap_1()
             .text_sm()
-            .child(kind.label())
+            .child(tr(kind.label()))
             .child(self.fields[kind as usize].clone())
     }
 
@@ -818,7 +951,7 @@ impl AlbumsPane {
     fn profile_buttons(&self, cx: &mut Context<'_, Self>) -> Div {
         let save = primary_button(
             "save-profile",
-            "Save profile",
+            tr("Save profile"),
             !self.writing && self.config_error.is_none() && (self.is_dirty() || self.creating),
             cx,
             Self::save,
@@ -834,9 +967,9 @@ impl AlbumsPane {
             .child(button(
                 "revert-profile",
                 if self.creating {
-                    "Cancel new profile"
+                    tr("Cancel new profile")
                 } else {
-                    "Revert"
+                    tr("Revert")
                 },
                 !self.writing && (self.is_dirty() || self.creating),
                 false,
@@ -854,7 +987,7 @@ impl AlbumsPane {
                 this.child(div().flex_1()).child(
                     button(
                         "remove-profile",
-                        "Remove local profile…",
+                        tr("Remove local profile…"),
                         !self.writing,
                         false,
                         cx,
@@ -872,9 +1005,9 @@ impl AlbumsPane {
 
     fn render_header(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         let title = if self.creating {
-            "New album profile"
+            tr("New album profile")
         } else {
-            self.selected.as_deref().unwrap_or("Choose an album")
+            self.selected.as_deref().unwrap_or(tr("Choose an album"))
         };
         let title = SharedString::from(title.to_owned());
         let title_tooltip = title.clone();
@@ -931,12 +1064,9 @@ impl AlbumsPane {
             )
             .child(self.render_stage_tabs(cx))
             .when(self.is_dirty(), |this| {
-                this.child(
-                    div()
-                        .text_sm()
-                        .text_color(tone(Tone::Warning))
-                        .child("Unsaved profile changes. Sync Album uses the saved profile."),
-                )
+                this.child(div().text_sm().text_color(tone(Tone::Warning)).child(tr(
+                    "Unsaved profile changes. Sync Album uses the saved profile.",
+                )))
             })
     }
 
@@ -949,18 +1079,29 @@ impl AlbumsPane {
             .gap_2()
             .child(
                 button(
-                    "sync-selected-album",
-                    "Sync Album",
-                    self.can_start_selected_sync(),
+                    "preview-selected-album",
+                    tr("Preview sync…"),
+                    self.can_start_selected_sync() && self.confirmation.is_none(),
                     false,
                     cx,
-                    Self::start_selected_sync,
+                    Self::review_preview,
+                )
+                .debug_selector(|| "preview-selected-album".into()),
+            )
+            .child(
+                button(
+                    "sync-selected-album",
+                    tr("Sync Album"),
+                    self.can_start_selected_sync() && self.confirmation.is_none(),
+                    false,
+                    cx,
+                    |pane, cx| pane.start_selected_sync(false, cx),
                 )
                 .debug_selector(|| "sync-selected-album".into()),
             )
             .child(button(
                 "view-album-photos",
-                "View Photos",
+                tr("View Photos"),
                 has_selection,
                 false,
                 cx,
@@ -977,9 +1118,9 @@ impl AlbumsPane {
             .gap_1p5()
             .children(
                 [
-                    (Stage::Covers, "Cover"),
-                    (Stage::Profile, "Profile"),
-                    (Stage::Lookups, "Name and UID tools"),
+                    (Stage::Covers, tr("Cover")),
+                    (Stage::Profile, tr("Profile")),
+                    (Stage::Lookups, tr("Name and UID tools")),
                 ]
                 .into_iter()
                 .enumerate()
@@ -996,8 +1137,10 @@ impl AlbumsPane {
                                 pane.stage_scroll.set_offset(gpui::Point::default());
                                 pane.stage = stage;
                             }
-                            if stage != Stage::Covers {
-                                pane.dismiss_cover_review(cx);
+                            if stage != Stage::Covers
+                                || matches!(pane.confirmation, Some(Confirmation::Bind { .. }))
+                            {
+                                pane.dismiss_review(cx);
                             }
                             pane.resume_cover_thumbnails(cx);
                             cx.notify();
@@ -1036,38 +1179,58 @@ impl AlbumsPane {
             })
     }
 
-    fn render_confirmation(&self, cx: &mut Context<'_, Self>) -> Option<Div> {
+    fn render_confirmation(&self, cx: &mut Context<'_, Self>) -> Option<Stateful<Div>> {
         let confirmation = self.confirmation.as_ref()?;
-        let cover_id = confirmation.cover_id();
+        let review_id = confirmation.review_id();
         // Do not reuse a pressed control when a different review replaces it.
         let control_id = |name: &'static str| {
-            cover_id.map_or_else(|| gpui::ElementId::from(name), |id| (name, id).into())
+            review_id.map_or_else(|| gpui::ElementId::from(name), |id| (name, id).into())
         };
         let detail = match confirmation {
-            Confirmation::Discard(_) => "Discard unsaved profile changes?".to_owned(),
-            Confirmation::Remove(name) => format!(
-                "Remove local profile “{name}”? Uploaded history and Google Photos items stay unchanged."
+            Confirmation::Preview { name, sources, .. } => message(
+                "Preview “{}” · Weibo UID {} · {}. Read one page per account and save pending photos locally. No uploads or Google Photos access checks.",
+                &[&name, &sources.join(", "), &self.preview_destination()],
+            ),
+            Confirmation::Bind {
+                name, destination, ..
+            } => message(
+                "Check access to Google Photos album “{}” and save it as the primary destination for “{}”? This will not upload photos.",
+                &[&destination, &name],
+            ),
+            Confirmation::Discard(_) => tr("Discard unsaved profile changes?").to_owned(),
+            Confirmation::Remove(name) => message(
+                "Remove local profile “{}”? Uploaded history and Google Photos items stay unchanged.",
+                &[&name],
             ),
             Confirmation::ApplyCovers { scope, force, .. } => {
                 let destination = scope.as_ref().map_or_else(
-                    || "across all saved Google Photos destinations".to_owned(),
-                    |scope| format!(
-                        "to saved Google Photos destinations for “{}”, including its year collections",
-                        scope.name(),
-                    ),
+                    || tr("across all saved Google Photos destinations").to_owned(),
+                    |scope| message("to saved Google Photos destinations for “{}”, including its year collections", &[&scope.name()]),
                 );
                 let force_note = if *force {
-                    " This includes picks that were already applied."
+                    tr(" This includes picks that were already applied.")
                 } else {
                     ""
                 };
-                format!("Apply queued cover picks {destination}?{force_note}")
+                message(
+                    "Apply queued cover picks {}?{}",
+                    &[&destination, &force_note],
+                )
             }
         };
         Some(
             card()
+                .id("album-review")
+                .role(Role::Dialog)
+                .aria_label(detail.clone())
                 .border_color(tone(Tone::Warning))
-                .child(detail)
+                .child(
+                    div()
+                        .id("album-review-detail")
+                        .max_h(px(104.))
+                        .overflow_y_scrollbar()
+                        .child(detail),
+                )
                 .child(
                     div()
                         .flex()
@@ -1075,22 +1238,23 @@ impl AlbumsPane {
                         .child(
                             button(
                                 control_id("album-confirm-cancel"),
-                                "Cancel",
+                                tr("Cancel"),
                                 true,
                                 false,
                                 cx,
-                                move |pane, cx| pane.answer_rendered(cover_id, false, cx),
+                                move |pane, cx| pane.answer_rendered(review_id, false, cx),
                             )
+                            .track_focus(&self.cancel_focus)
                             .debug_selector(|| "album-confirm-cancel".into()),
                         )
                         .child(
                             button(
                                 control_id("album-confirm"),
-                                "Confirm",
+                                tr("Confirm"),
                                 true,
                                 false,
                                 cx,
-                                move |pane, cx| pane.answer_rendered(cover_id, true, cx),
+                                move |pane, cx| pane.answer_rendered(review_id, true, cx),
                             )
                             .debug_selector(|| "album-confirm".into()),
                         ),
@@ -1138,6 +1302,14 @@ impl Render for AlbumsPane {
             .size_full()
             .flex()
             .min_h_0()
+            .track_focus(&self.pane_focus)
+            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && pane.confirmation.is_some() {
+                    cx.stop_propagation();
+                    pane.answer(false, cx);
+                    pane.pane_focus.focus(window, cx);
+                }
+            }))
             .child(self.render_roster(cx))
             .child(
                 div()
@@ -1293,7 +1465,22 @@ fn album_control(
     if !enabled {
         return item;
     }
-    let action = Rc::new(action);
+    let action = Rc::new(
+        move |pane: &mut AlbumsPane, window: &mut Window, cx: &mut Context<'_, AlbumsPane>| {
+            let reviewing = pane.confirmation.is_some();
+            action(pane, cx);
+            if !reviewing
+                && matches!(
+                    pane.confirmation,
+                    Some(Confirmation::Bind { .. } | Confirmation::Preview { .. })
+                )
+            {
+                pane.cancel_focus.focus(window, cx);
+            } else if reviewing && pane.confirmation.is_none() {
+                pane.pane_focus.focus(window, cx);
+            }
+        },
+    );
     let key_action = Rc::clone(&action);
     item.focusable()
         .tab_index(0)
@@ -1313,27 +1500,33 @@ fn album_control(
                 style.bg(tone(Tone::Hover))
             }
         })
-        .on_click(cx.listener(move |pane, _, _, cx| action(pane, cx)))
-        .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, _, cx| {
+        .on_click(cx.listener(move |pane, _, window, cx| action(pane, window, cx)))
+        .on_key_down(cx.listener(move |pane, event: &KeyDownEvent, window, cx| {
             if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
                 cx.stop_propagation();
-                key_action(pane, cx);
+                key_action(pane, window, cx);
             }
         }))
 }
 
 fn source_count(total: usize) -> String {
-    let noun = if total == 1 { "source" } else { "sources" };
-    format!("{total} Weibo {noun}")
+    message(
+        if total == 1 {
+            "{} Weibo source"
+        } else {
+            "{} Weibo sources"
+        },
+        &[&total],
+    )
 }
 
 fn scoped_sync_request(saved_name: &str) -> Result<SyncStartReq, &'static str> {
     // The shared sync resolver treats its album input as a comma-separated
     // list. A literal comma (or discarded whitespace) cannot name this exact profile.
     if saved_name.is_empty() || saved_name.contains(',') || saved_name != saved_name.trim() {
-        return Err(
+        return Err(tr(
             "This exact saved title cannot be used for a single-album sync. No sync was started.",
-        );
+        ));
     }
     Ok(SyncStartReq {
         album: Some(saved_name.to_owned()),
@@ -1606,7 +1799,8 @@ mod gpui_tests {
         let received = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&received);
         let fake_runtime = runtime.clone();
-        let fake: StartScopedSync = Arc::new(move |req| {
+        let fake: StartScopedSync = Arc::new(move |req, sources| {
+            assert_eq!(sources, ["123456"]);
             let albums = fake_runtime
                 .get_config_sync()
                 .albums
@@ -1634,7 +1828,8 @@ mod gpui_tests {
         window.update(&mut cx, |pane, _, cx| {
             pane.show_album("Ảnh,Archive".to_owned(), cx);
         })?;
-        click_sync_album(&mut cx)?;
+        click_album_action(&mut cx, "preview-selected-album")?;
+        click_album_action(&mut cx, "sync-selected-album")?;
         assert_eq!(
             w2g_core::lock_mutex(&received).as_slice(),
             &[],
@@ -1646,7 +1841,32 @@ mod gpui_tests {
             pane.show_album("Ảnh".to_owned(), cx);
             pane.set_field(Field::Name, "Archive", cx);
         })?;
-        click_sync_album(&mut cx)?;
+        click_album_action(&mut cx, "preview-selected-album")?;
+        assert!(w2g_core::lock_mutex(&received).is_empty());
+        window.update(&mut cx, |pane, window, _| {
+            assert!(pane.cancel_focus.is_focused(window));
+        })?;
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("album-confirm").is_none());
+        click_album_action(&mut cx, "preview-selected-album")?;
+        click_album_action(&mut cx, "album-confirm-cancel")?;
+        assert!(w2g_core::lock_mutex(&received).is_empty());
+        click_album_action(&mut cx, "preview-selected-album")?;
+        click_album_action(&mut cx, "album-confirm")?;
+        assert_eq!(
+            w2g_core::lock_mutex(&received).pop(),
+            Some((
+                SyncStartReq {
+                    album: Some("Ảnh".to_owned()),
+                    dry_run: true,
+                    uids: None,
+                    wall_pages: Some(1)
+                },
+                vec![("Ảnh".to_owned(), vec!["123456".to_owned()])],
+            ))
+        );
+        click_album_action(&mut cx, "sync-selected-album")?;
         let seen = w2g_core::lock_mutex(&received);
         assert_eq!(
             seen.as_slice(),
@@ -1663,11 +1883,14 @@ mod gpui_tests {
         Ok(())
     }
 
-    fn click_sync_album(cx: &mut VisualTestContext) -> Result<(), String> {
+    fn click_album_action(
+        cx: &mut VisualTestContext,
+        selector: &'static str,
+    ) -> Result<(), String> {
         cx.run_until_parked();
         let target = cx
-            .debug_bounds("sync-selected-album")
-            .ok_or_else(|| "Sync Album button was not rendered".to_owned())?;
+            .debug_bounds(selector)
+            .ok_or_else(|| format!("{selector} was not rendered"))?;
         cx.simulate_click(target.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         Ok(())

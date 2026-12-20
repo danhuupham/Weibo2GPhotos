@@ -170,6 +170,12 @@ If you use an AI agent, see [setting up an album with an agent](docs/user-guide.
 
 ### Bind a Google Photos destination
 
+For a saved profile without a primary destination, open **Albums** → **Profile**
+in Studio. Paste the ID of an existing Google Photos album, choose **Review
+destination…**, check the ID and title, then confirm. Studio checks access
+online before saving the link locally. Use the CLI below to find an ID, create
+an album or replace an existing binding.
+
 Keep the same app home and album name for the following steps. In PowerShell,
 `$w2g` points to `weibo2gphotos.exe`; on Linux, use `"$w2g"` in place of `& $w2g`.
 
@@ -206,6 +212,9 @@ Keep the same app home and album name for the following steps. In PowerShell,
 
 ### Preview one album
 
+In Studio, select the saved profile under **Albums** and choose **Preview sync…**.
+Check the saved sources and destination, then confirm. The CLI equivalent follows.
+
 In PowerShell, replace `Event Archive` with the name you saved in Studio or the CLI.
 
 ```powershell
@@ -234,10 +243,14 @@ summary, `uploaded` counts photos that would be uploaded.
 ### Desktop Studio
 
 1. Open Studio on [Windows](#open-desktop-studio) or [Linux](#build-linux-studio) and check **Settings** → **Connections**. Look for **Visitor** or **Configured** for Weibo and **Configured** for Google Photos. [Check your settings](docs/user-guide.md#check-your-settings) explains each status.
-2. Use the [CLI preview](#preview-one-album) before your first upload. Select **Sync all albums** in the Studio toolbar (**Sync Now** in legacy Studio), or **Sync Album** in **Albums** to sync only the selected saved album.
-3. Follow progress in **Dashboard**, inspect photos in **Photos** and review retries in **Issues**.
+2. Use the [one-album preview](#preview-one-album) before your first upload. Select **Sync all albums** in the Studio toolbar (**Sync Now** in legacy Studio), or **Sync Album** in **Albums** to sync only the selected saved album.
+3. Press **Ctrl+J** for **Activity**, inspect photos in **Photos** and review retries in **Issues**.
 
-In **Settings** → **Schedule**, enable [Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
+In **Settings** → **Appearance & language**, preview English or Vietnamese,
+a theme, a font and a text size. [Customize Studio](docs/user-guide.md#customize-studio)
+explains how to save or share your choices.
+
+In **Settings** → **Sync & schedules**, enable [Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
 choose a time or interval and select **Save Schedule**. Keep Studio running
 for its schedules and Watch. On Windows, it can stay in the system tray; on
 Linux, closing its window exits Studio.

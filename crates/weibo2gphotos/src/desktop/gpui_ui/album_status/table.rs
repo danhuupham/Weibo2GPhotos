@@ -1,5 +1,6 @@
 //! The Album Status report as a virtual stock GPUI Kit data table.
 
+use crate::desktop::gpui_ui::locale::{message, tr};
 use std::sync::Arc;
 
 use gpui::{
@@ -47,15 +48,15 @@ const COLUMNS: [StatusColumn; 9] = [
 impl StatusColumn {
     fn spec(self) -> (&'static str, &'static str, f32) {
         match self {
-            Self::Album => ("album", "Album", 152.),
-            Self::Accounts => ("accounts", "Accounts", 78.),
-            Self::Uploaded => ("uploaded", "Uploaded", 86.),
-            Self::Pending => ("pending", "Pending", 78.),
-            Self::Posts => ("posts", "Posts", 60.),
-            Self::Discovery => ("discovery", "Discovery", 116.),
-            Self::LastSync => ("last-sync", "Last full sync", 102.),
-            Self::Covers => ("covers", "Covers", 62.),
-            Self::Overrides => ("overrides", "Custom settings overrides", 66.),
+            Self::Album => ("album", "Album", 140.),
+            Self::Accounts => ("accounts", tr("Accounts"), 78.),
+            Self::Uploaded => ("uploaded", tr("Uploaded"), 86.),
+            Self::Pending => ("pending", tr("Pending"), 78.),
+            Self::Posts => ("posts", tr("Posts"), 60.),
+            Self::Discovery => ("discovery", tr("Discovery"), 116.),
+            Self::LastSync => ("last-sync", tr("Last full sync"), 114.),
+            Self::Covers => ("covers", tr("Covers"), 62.),
+            Self::Overrides => ("overrides", tr("Custom settings overrides"), 72.),
         }
     }
 
@@ -89,9 +90,9 @@ impl StatusColumn {
             Self::Accounts => (
                 row.accounts.len().to_string(),
                 if row.accounts.is_empty() {
-                    "No accounts configured".to_owned()
+                    tr("No accounts configured").to_owned()
                 } else {
-                    format!("Account IDs: {}", row.accounts.join(", "))
+                    message("Account IDs: {}", &[&(row.accounts.join(", "))])
                 },
             ),
             Self::Uploaded => count_labels(row.uploaded),
@@ -99,32 +100,35 @@ impl StatusColumn {
             Self::Posts => count_labels(row.posts),
             Self::Discovery => (
                 if row.discovery == Discovery::Backfill {
-                    "Older posts".to_owned()
+                    tr("Older posts").to_owned()
                 } else {
                     row.discovery.label().to_owned()
                 },
                 if row.cursor.is_empty() {
                     row.discovery.label().to_owned()
                 } else {
-                    format!("{} · Cursor: {}", row.discovery.label(), row.cursor)
+                    message("{} · Cursor: {}", &[&row.discovery.label(), &row.cursor])
                 },
             ),
             Self::LastSync => row.last_full_sync.as_deref().map_or_else(
-                || ("—".to_owned(), "No full sync recorded".to_owned()),
+                || ("—".to_owned(), tr("No full sync recorded").to_owned()),
                 sync_date_labels,
             ),
             Self::Covers => {
                 let (picked, targets) = row.covers;
                 (
                     format!("{picked}/{targets}"),
-                    format!("{picked} saved covers out of {targets} targets"),
+                    message("{} saved covers out of {} targets", &[&picked, &targets]),
                 )
             }
             Self::Overrides => {
                 let (value, detail) = if row.overrides {
-                    ("Yes", "Album-specific settings override the defaults")
+                    (
+                        tr("Yes"),
+                        tr("Album-specific settings override the defaults"),
+                    )
                 } else {
-                    ("—", "Uses default album settings")
+                    ("—", tr("Uses default album settings"))
                 };
                 (value.to_owned(), detail.to_owned())
             }
@@ -205,7 +209,8 @@ impl StatusTable {
     ) {
         let minimum: f32 = COLUMNS.iter().map(|column| column.spec().2).sum();
         // Leave one pixel for each outer border. Kit scrolls below the minimum width.
-        let scale = ((f32::from(width) - 2.) / minimum).max(1.);
+        let text_scale = (f32::from(cx.theme().font_size) / 16.).max(1.);
+        let scale = ((f32::from(width) - 2.) / minimum).max(text_scale);
         if (table.read(cx).delegate().scale - scale).abs() > f32::EPSILON {
             let table = table.clone();
             cx.defer(move |cx| {
@@ -241,8 +246,8 @@ impl TableDelegate for StatusTable {
         let column = COLUMNS[col_ix];
         let full_label = SharedString::from(column.spec().1);
         let label = match column {
-            StatusColumn::LastSync => SharedString::from("Full sync"),
-            StatusColumn::Overrides => SharedString::from("Custom"),
+            StatusColumn::LastSync => SharedString::from(tr("Full sync")),
+            StatusColumn::Overrides => SharedString::from(tr("Custom")),
             _ => full_label.clone(),
         };
         with_tooltip(div().id(("status-column", col_ix)), full_label.to_string())

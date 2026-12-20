@@ -198,6 +198,11 @@ impl DesktopRuntime {
         &self.inner.db_path
     }
 
+    #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+    pub(super) fn preferences_path(&self) -> PathBuf {
+        self.inner.app_home.join("studio-preferences.json")
+    }
+
     /// Use the shared detector without loading credentials or downloading a model while browsing.
     #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
     pub(super) fn preview_face_filter(
@@ -519,6 +524,15 @@ impl DesktopRuntime {
         self.inner.jobs.start_sync(req)
     }
 
+    #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+    pub(super) fn start_album_sync(
+        &self,
+        req: &SyncStartReq,
+        sources: &[String],
+    ) -> Result<ActionRespDto, BackendError> {
+        self.inner.jobs.start_sync_checked(req, Some(sources))
+    }
+
     /// Request graceful or force stop on an active sync or maintenance job synchronously.
     pub fn stop_sync_sync(&self, req: &SyncStopReq) -> Result<ActionRespDto, BackendError> {
         self.inner.jobs.stop_sync(req)
@@ -599,6 +613,42 @@ impl DesktopRuntime {
         })?;
         (self.inner.notify_ui)();
         Ok(summary)
+    }
+
+    #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+    pub(super) fn retry_failed_sync(&self, failure: &w2g_db::FailureExample) -> Result<(), String> {
+        let _locks = self.acquire_photo_action_locks().map_err(|e| e.message)?;
+        w2g_db::SyncDatabase::open(self.db_path())
+            .and_then(|db| db.photos.retry_failed_photo(failure))
+            .map_err(|e| e.to_string())?;
+        (self.inner.notify_ui)();
+        Ok(())
+    }
+
+    #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+    pub(super) fn bind_primary_sync(&self, name: &str, num: u32, id: &str) -> Result<(), String> {
+        use w2g_gphotos::rpc::client::GPhotosClient;
+
+        if id.is_empty()
+            || id.len() > 512
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        {
+            return Err("Paste the album ID only, without the Google Photos URL.".into());
+        }
+        let _locks = self.acquire_photo_action_locks().map_err(|e| e.message)?;
+        let auth = crate::app_ops::load_gp_auth_data_with_store(self.inner.credentials.as_ref())
+            .map_err(|e| e.to_string())?;
+        let client = GPhotosClient::new(&auth, "", "", None).map_err(|e| e.to_string())?;
+        client
+            .verify_album_destination(id)
+            .map_err(|e| e.to_string())?;
+        w2g_db::SyncDatabase::open(self.db_path())
+            .and_then(|db| db.albums.bind_empty_primary(num, name, id))
+            .map_err(|e| e.to_string())?;
+        (self.inner.notify_ui)();
+        Ok(())
     }
 
     fn acquire_photo_action_locks(&self) -> Result<(ProcessLock, ProcessLock), BackendError> {
