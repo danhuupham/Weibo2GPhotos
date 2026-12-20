@@ -491,11 +491,12 @@ pub(crate) fn cmd_photo_action_with_reader(
         stop_event,
     )?;
 
+    let ok = summary.is_successful();
     if let Some(format) = args.output.format() {
         format.write(
             out,
             &PhotoActionJson {
-                ok: !summary.has_failures(),
+                ok,
                 db_path: db_path.display().to_string(),
                 summary: &summary,
             },
@@ -503,7 +504,7 @@ pub(crate) fn cmd_photo_action_with_reader(
     } else {
         render_action_text(&summary, out)?;
     }
-    Ok(i32::from(summary.has_failures()))
+    Ok(i32::from(!ok))
 }
 
 /// Reset rejected or failed photos of one status back to `pending` (`weibo2gphotos photo requeue`).

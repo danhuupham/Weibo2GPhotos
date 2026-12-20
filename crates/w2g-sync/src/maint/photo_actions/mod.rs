@@ -120,6 +120,12 @@ impl PhotoActionSummary {
     pub const fn has_failures(&self) -> bool {
         self.failed > 0
     }
+
+    /// Return `true` when a preview found no failures or a live action completed every eligible item.
+    #[must_use]
+    pub const fn is_successful(&self) -> bool {
+        !self.has_failures() && (self.dry_run || self.applied == self.eligible)
+    }
 }
 
 fn normalize_action_note(action: PhotoActionKind, raw_note: Option<&str>) -> Option<String> {

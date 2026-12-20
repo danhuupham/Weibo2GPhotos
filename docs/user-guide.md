@@ -160,6 +160,10 @@ or check a photo by its PID. Both commands read only local state.
     --pid "PHOTO_PID" --json
 ```
 
+If you stop a live `photo` command while eligible changes remain, the command
+exits nonzero. Completed batches stay applied, and the report lists unfinished
+targets as skipped with the reason `aborted`.
+
 To preview removing items from an album, supply its name and the photos'
 deduplication keys. This command uses `GP_AUTH_DATA` to look up the keys in
 Google Photos. It leaves the album unchanged without `--apply`.

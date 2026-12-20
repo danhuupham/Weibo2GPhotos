@@ -6006,6 +6006,7 @@ mod tests {
         assert_eq!(dry_arch.eligible, 2);
         assert_eq!(dry_arch.skipped, 2);
         assert_eq!(dry_arch.failed, 0);
+        assert!(dry_arch.is_successful());
         assert!(backend.archived.lock().unwrap().is_empty());
 
         let arch = apply_photo_action_pass_with_sleep(
@@ -6060,6 +6061,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unarch.applied, 1);
+        assert!(unarch.is_successful());
         assert_eq!(
             ReadOnlyDb::open(&db_path)
                 .unwrap()
@@ -6144,6 +6146,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(trash_again.skipped, 1);
+        assert!(trash_again.is_successful());
         assert_eq!(
             trash_again.items[0].reason.as_deref(),
             Some("already_trashed")
@@ -6194,17 +6197,16 @@ mod tests {
         )
         .unwrap();
         assert!(failed_trash.has_failures());
+        assert!(!failed_trash.is_successful());
         assert_eq!(failed_trash.failed, 1);
     }
 
     #[test]
-    fn photo_actions_missing_db_and_stop_abort_all_chunks() {
-        use w2g_core::shutdown::StopEvent;
-        use w2g_db::{DbError, SyncDatabase};
+    fn photo_actions_missing_db_is_not_created() {
+        use w2g_db::DbError;
         use w2g_sync::maint::MaintError;
         use w2g_sync::maint::photo_actions::{
-            PhotoActionKind, PhotoActionOutcome, PhotoTargetSpec,
-            apply_photo_action_pass_with_sleep,
+            PhotoActionKind, PhotoTargetSpec, apply_photo_action_pass_with_sleep,
         };
 
         let dir = TempDir::new().unwrap();
@@ -6226,7 +6228,16 @@ mod tests {
         .unwrap_err();
         assert!(matches!(missing_err, MaintError::Db(DbError::NotFound(_))));
         assert!(!missing_db.exists());
+    }
 
+    #[test]
+    fn photo_actions_stop_preserves_completed_batches() {
+        use w2g_sync::maint::photo_actions::{
+            PhotoActionKind, PhotoActionOutcome, PhotoTargetSpec,
+            apply_photo_action_pass_with_sleep,
+        };
+
+        let dir = TempDir::new().unwrap();
         let db_path = dir.path().join("photo_actions_stop.sqlite3");
         let db = SyncDatabase::open(&db_path).unwrap();
         let mut records = Vec::new();
@@ -6280,21 +6291,25 @@ mod tests {
 
         let mid_stop = Arc::new(StopEvent::new());
         *backend.stop_after_trash.lock().unwrap() = Some(Arc::clone(&mid_stop));
-        let mid_res = apply_photo_action_pass_with_sleep(
-            "",
-            &db_path,
-            Some(&gp),
-            PhotoActionKind::Trash,
-            &PhotoTargetSpec {
-                pids,
-                ..Default::default()
-            },
-            None,
-            false,
-            Some(mid_stop.as_ref()),
-            false,
-        )
-        .unwrap();
+        let targets = PhotoTargetSpec {
+            pids,
+            ..Default::default()
+        };
+        let run = || {
+            apply_photo_action_pass_with_sleep(
+                "",
+                &db_path,
+                Some(&gp),
+                PhotoActionKind::Trash,
+                &targets,
+                None,
+                false,
+                Some(&mid_stop),
+                false,
+            )
+            .unwrap()
+        };
+        let mid_res = run();
         assert_eq!(mid_res.applied, 50);
         assert_eq!(mid_res.skipped, 55);
         let aborted_count = mid_res
@@ -6305,5 +6320,29 @@ mod tests {
             })
             .count();
         assert_eq!(aborted_count, 55);
+        assert!(!mid_res.has_failures());
+        assert!(
+            !mid_res.is_successful(),
+            "Stop left 55 eligible items unfinished"
+        );
+        assert!(!preset_res.has_failures());
+        assert!(!preset_res.is_successful());
+
+        // The fake sets Stop after each successful RPC. Each retry picks up at the
+        // next unfinished batch, and Stop after the final batch isn't incomplete.
+        mid_stop.clear();
+        let next = run();
+        assert_eq!((next.eligible, next.applied), (55, 50));
+        assert!(!next.is_successful());
+        mid_stop.clear();
+        let last = run();
+        assert_eq!((last.eligible, last.applied), (5, 5));
+        assert!(mid_stop.is_set());
+        assert!(last.is_successful());
+
+        let all_keys: Vec<_> = (0..105).map(|i| format!("dk_{i:03}")).collect();
+        assert_eq!(*backend.trashed.lock().unwrap(), all_keys);
+        let ro = w2g_db::ReadOnlyDb::open(&db_path).unwrap();
+        assert_eq!(ro.trashed_dedup_keys_with_note("manual").unwrap(), all_keys);
     }
 }
