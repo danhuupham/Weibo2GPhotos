@@ -6,9 +6,10 @@ use gpui::{
     prelude::*, px,
 };
 use gpui_component::{
-    Disableable, Icon, IconName,
+    ActiveTheme, Disableable, Icon, IconName,
     button::{Button, ButtonVariants},
     scroll::ScrollableElement as _,
+    skeleton::Skeleton,
     switch::Switch,
 };
 use w2g_core::config_profiles::{
@@ -789,22 +790,34 @@ impl SettingsPane {
                         .justify_between()
                         .flex_wrap()
                         .child(title(service.name()))
-                        .child(
-                            note(format!(
-                                "{}{}",
-                                tr(status.status.label()),
-                                if status.source == CredentialSource::Unset {
-                                    String::new()
-                                } else {
-                                    format!(" · {}", tr(status.source.label()))
-                                }
-                            ))
-                            .when(status.status == ConnectionStatus::Configured, |label| {
-                                label.text_color(tone(Tone::Success))
-                            }),
-                        ),
+                        .when(auth.is_some(), |row| {
+                            row.child(
+                                note(format!(
+                                    "{}{}",
+                                    tr(status.status.label()),
+                                    if status.source == CredentialSource::Unset {
+                                        String::new()
+                                    } else {
+                                        format!(" · {}", tr(status.source.label()))
+                                    }
+                                ))
+                                .when(status.status == ConnectionStatus::Configured, |label| {
+                                    label.text_color(tone(Tone::Success))
+                                }),
+                            )
+                        }),
                 )
-                .child(note(tr(status.detail).to_owned()));
+                .when_else(
+                    auth.is_some(),
+                    |section| section.child(note(tr(status.detail).to_owned())),
+                    |section| {
+                        let (id, announcement) = match service {
+                            Service::Weibo => ("settings-weibo-pending", Some(status.detail)),
+                            Service::GooglePhotos => ("settings-google-pending", None),
+                        };
+                        section.child(pending_line(id, 160., announcement, cx))
+                    },
+                );
             if let Some(form) = self.credentials.as_ref() {
                 let i = service.index();
                 section = section
@@ -1050,7 +1063,16 @@ impl SettingsPane {
             if let Some(mode) = view.mode {
                 rule = rule.child(note(message("Saved mode: {} (config.toml)", &[&mode])));
             }
-            rule = rule.child(note(view.state));
+            rule = if saved.is_some() {
+                rule.child(note(view.state))
+            } else {
+                rule.child(pending_line(
+                    "settings-cleanup-scope-pending",
+                    180.,
+                    Some(&view.state),
+                    cx,
+                ))
+            };
             if view.warning {
                 rule = rule.child(feedback(&(false, tr(ARCHIVE_WARNING).to_owned())));
             }
@@ -1126,22 +1148,34 @@ impl SettingsPane {
         )
     }
 
-    fn local_paths(app: &AppStateDto) -> Div {
-        section_card(
+    fn local_paths(&self, cx: &App) -> Div {
+        let mut card = section_card(
             IconName::HardDrive,
             tr("Local files"),
             tr("Studio stores its settings and photo history on this computer."),
-        )
-        .child(
-            block()
-                .child(title(tr("Configuration file")))
-                .child(note(app.config_path.clone()).min_w_0().whitespace_normal()),
-        )
-        .child(
-            block()
-                .child(title(tr("Local database")))
-                .child(note(app.db_path.clone()).min_w_0().whitespace_normal()),
-        )
+        );
+        for (label, id, path, status) in [
+            (
+                tr("Configuration file"),
+                "settings-config-path-pending",
+                self.app.as_ref().map(|app| app.config_path.as_str()),
+                Some(tr("Checking Studio status…")),
+            ),
+            (
+                tr("Local database"),
+                "settings-db-path-pending",
+                self.app.as_ref().map(|app| app.db_path.as_str()),
+                None,
+            ),
+        ] {
+            let row = block().child(title(label));
+            card = card.child(if let Some(path) = path {
+                row.child(note(path.to_owned()).min_w_0().whitespace_normal())
+            } else {
+                row.child(pending_line(id, 180., status, cx))
+            });
+        }
+        card
     }
 }
 
@@ -1458,10 +1492,7 @@ impl Render for SettingsPane {
                 Section::Appearance => self.appearance(cx),
                 Section::Connections => self.connections(cx),
                 Section::Schedule => self.schedule(cx),
-                Section::Advanced => self
-                    .app
-                    .as_ref()
-                    .map_or_else(|| note(tr("Checking Studio status…")), Self::local_paths),
+                Section::Advanced => self.local_paths(cx),
             });
         }
         if !found {
@@ -1563,6 +1594,32 @@ fn title(text: &str) -> gpui::Stateful<Div> {
         .text_size(px(16.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(text.to_owned())
+}
+
+// One animation/announcement for a related group of placeholder lines.
+fn pending_line(
+    id: &'static str,
+    width: f32,
+    announcement: Option<&str>,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .w(px(width))
+        .max_w_full()
+        .h_5()
+        .flex_none()
+        .flex()
+        .items_center()
+        .when_some(announcement, |line, label| {
+            line.role(gpui::Role::Status).aria_label(label.to_owned())
+        })
+        .when_else(
+            announcement.is_some(),
+            |line| line.child(Skeleton::new().h_3().rounded_sm()),
+            |line| line.child(div().w_full().h_3().rounded_sm().bg(cx.theme().skeleton)),
+        )
 }
 
 fn note(text: impl IntoElement) -> Div {
@@ -1710,6 +1767,92 @@ mod tests {
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn pending_local_settings_only_replace_unknown_values(cx: &mut gpui::TestAppContext) {
+        use std::sync::Arc;
+        use w2g_core::credentials::MemoryCredentialStore;
+
+        let tmp = tempfile::tempdir().expect("create a disposable Settings home");
+        let runtime = DesktopRuntime::with_credential_store(
+            tmp.path().to_owned(),
+            tmp.path().join("config.toml"),
+            tmp.path().join("state.sqlite3"),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(gpui_component::init);
+        let (settings, cx) = cx.add_window_view(|window, cx| {
+            let mut style = Style::current(cx);
+            style.language = Language::En;
+            style.reduce_motion = true;
+            super::super::theme::update(cx, style, window.appearance());
+            SettingsPane::new(runtime, window, cx)
+        });
+        // Keep the advanced Schedule controls in view as well.
+        cx.simulate_resize(gpui::size(px(960.), px(840.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        for (section, id, status, loaded) in [
+            (
+                Section::Connections,
+                "settings-weibo-pending",
+                "Checking local settings…",
+                "Fixture Weibo connection error",
+            ),
+            (
+                Section::Schedule,
+                "settings-cleanup-scope-pending",
+                "Checking saved cleanup scope…",
+                "Saved cleanup scope is unavailable.",
+            ),
+            (
+                Section::Advanced,
+                "settings-config-path-pending",
+                "Checking Studio status…",
+                "fixture/config.toml",
+            ),
+        ] {
+            settings.update(cx, |pane, cx| {
+                pane.section = section;
+                pane.app = None;
+                pane.refreshing = true;
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            assert!(cx.debug_bounds(id).is_some(), "missing {id}");
+            let before = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .expect("collect the pending Settings tree");
+            assert!(before.contains(status));
+            assert!(!before.contains(loaded));
+
+            settings.update(cx, |pane, cx| {
+                let mut snapshot = fixture();
+                snapshot.auth.weibo_status = ConnectionStatus::ReadError;
+                snapshot.auth.weibo_detail = "Fixture Weibo connection error".to_owned();
+                pane.app = Some(snapshot);
+                // A refresh does not hide a previously loaded value or error.
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            assert!(cx.debug_bounds(id).is_none(), "stale {id}");
+            let after = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .expect("collect the refreshed Settings tree");
+            assert!(after.contains(loaded));
+            assert!(!after.contains(status));
+        }
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
     mod schedule_focus {
         use std::{cell::Cell, rc::Rc, sync::Arc};
 
@@ -1785,6 +1928,71 @@ mod tests {
             cx.simulate_event(KeyUpEvent { keystroke });
             cx.run_until_parked();
             Some(())
+        }
+
+        #[gpui::test]
+        fn schedule_input_names_stay_distinct_when_values_change(cx: &mut gpui::TestAppContext) {
+            let tmp = tempfile::tempdir().expect("create a disposable Settings home");
+            let config = tmp.path().join("config.toml");
+            let database = tmp.path().join("state.sqlite3");
+            let runtime = DesktopRuntime::with_credential_store(
+                tmp.path().to_owned(),
+                config.clone(),
+                database.clone(),
+                Arc::new(MemoryCredentialStore::default()),
+                Arc::new(|| {}),
+                Arc::new(|| {}),
+            );
+            cx.update(gpui_component::init);
+            let (pane, cx) = cx.add_window_view(|window, cx| {
+                let mut style = Style::current(cx);
+                style.language = Language::En;
+                crate::desktop::gpui_ui::theme::update(cx, style, window.appearance());
+                SettingsPane::new(runtime, window, cx)
+            });
+            cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+            cx.simulate_accessibility_activation();
+            cx.run_until_parked();
+            pane.update(cx, |pane, cx| {
+                pane.section = Section::Schedule;
+                cx.notify();
+            });
+
+            let names = [
+                "Live Feed Watch interval in minutes",
+                "Daily sync times",
+                "Sync interval in hours",
+                "Daily cleanup times",
+                "Cleanup interval in hours",
+            ];
+            for values in [[""; 5], ["45", "09:15, 20:45", "6", "04:20", "12"]] {
+                pane.update(cx, |pane, cx| {
+                    for (input, value) in pane.timers.iter().zip(values) {
+                        input.update(cx, |input, cx| input.set_text(value, cx));
+                    }
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                redraw(cx);
+                let tree = cx
+                    .update(|window, _| window.debug_a11y_tree_json())
+                    .expect("capture the rendered schedule accessibility tree");
+                let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+                let nodes = tree["nodes"].as_object().expect("find AccessKit nodes");
+                for (name, expected) in names.into_iter().zip(values) {
+                    let present: Vec<_> = nodes
+                        .values()
+                        .filter_map(|node| node.get("aria"))
+                        .filter(|aria| {
+                            aria["role"].as_str() == Some("TextInput")
+                                && aria["label"].as_str() == Some(name)
+                        })
+                        .map(|aria| aria["value"].as_str().unwrap_or_default())
+                        .collect();
+                    assert_eq!(present, [expected], "{name}");
+                }
+            }
+            assert!(!config.exists() && !database.exists());
         }
 
         #[gpui::test]
