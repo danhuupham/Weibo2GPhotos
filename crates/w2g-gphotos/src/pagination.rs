@@ -14,7 +14,6 @@ pub(crate) struct JspbWalkLabels {
     pub log_target: &'static str,
     pub page_subject: &'static str,
     pub repeated_token_event: &'static str,
-    pub no_new_items_event: &'static str,
     pub walk_name: &'static str,
 }
 
@@ -114,7 +113,7 @@ pub(crate) fn walk_jspb_dedup_keys(
 ) -> Result<HashSet<String>, RpcError> {
     let mut found = HashSet::new();
     let mut token: Option<String> = None;
-    let mut previous_token: Option<String> = None;
+    let mut seen_tokens = HashSet::new();
     let sleep_enabled = page_pause_sec > 0.0;
 
     for page in 0..max_pages {
@@ -131,38 +130,24 @@ pub(crate) fn walk_jspb_dedup_keys(
             || fetch_page(token.as_deref()),
         )?;
         let (items, next_token) = decode_jspb_items_and_token(&payload);
-        let new_keys = extract_keys(&items, &mut found);
+        drop(extract_keys(&items, &mut found));
         let Some(nt) = next_token else {
             return Ok(found);
         };
-        if items.is_empty() {
-            return Ok(found);
-        }
-        if Some(nt.as_str()) == previous_token.as_deref() {
+        if !seen_tokens.insert(nt.clone()) {
+            let message = format!(
+                "{} walk is incomplete: Google Photos repeated a page token.",
+                labels.walk_name
+            );
             log_warn(
                 labels.log_target,
                 Some(labels.repeated_token_event),
                 &[],
-                &format!(
-                    "Google Photos {} kept the same page token; stopping {} walk.",
-                    labels.page_subject, labels.page_subject
-                ),
+                &message,
             );
-            return Ok(found);
+            return Err(RpcError::Other(message));
         }
-        if new_keys.is_empty() {
-            log_warn(
-                labels.log_target,
-                Some(labels.no_new_items_event),
-                &[],
-                &format!(
-                    "Google Photos {} returned no new items; stopping {} walk.",
-                    labels.page_subject, labels.page_subject
-                ),
-            );
-            return Ok(found);
-        }
-        previous_token = Some(nt.clone());
+        // A fresh cursor can lead to new keys even after an empty or overlapping page.
         token = Some(nt);
     }
 
