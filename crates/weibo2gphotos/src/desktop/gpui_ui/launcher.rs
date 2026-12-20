@@ -13,6 +13,7 @@ use gpui_component::{
     button::Button,
     command::{Command, CommandItem, CommandState},
     empty::{Empty, EmptyDescription, EmptyHeader},
+    skeleton::Skeleton,
     v_flex,
 };
 use w2g_core::text::vietnamese_fold;
@@ -165,23 +166,19 @@ impl Launcher {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let command = cx.new(|cx| {
-            let mut state = CommandState::new(window, cx);
-            state.set_loading(true, window, cx);
-            state
-        });
+        let command = cx.new(|cx| CommandState::new(window, cx));
         let local = runtime.clone();
         let read = cx.background_spawn(async move { local.get_config_sync() });
         cx.spawn_in(window, async move |this, cx| {
             let config = read.await;
-            let _ = this.update_in(cx, |launcher, window, cx| {
+            let _ = this.update_in(cx, |launcher, _, cx| {
                 launcher.loading_albums = false;
                 launcher.albums = config.albums;
                 launcher.config_warning = config.error;
                 if !is_lookup_query(&launcher.query) {
                     launcher.refresh_entries();
                 }
-                launcher.update_loading(window, cx);
+                cx.notify();
             });
         })
         .detach();
@@ -213,16 +210,6 @@ impl Launcher {
         };
     }
 
-    fn update_loading(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let loading = self.loading_albums || matches!(self.lookup, Lookup::Loading);
-        self.command.update(cx, |command, cx| {
-            if command.is_loading() != loading {
-                command.set_loading(loading, window, cx);
-            }
-        });
-        cx.notify();
-    }
-
     fn update_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
         // Kit reports edits after releasing its command-state borrow. Ignore an
         // older notification if the field has already changed again.
@@ -237,7 +224,7 @@ impl Launcher {
             self.lookup = Lookup::Loading;
             self.start_lookup(term.to_owned(), window, cx);
         }
-        self.update_loading(window, cx);
+        cx.notify();
     }
 
     fn start_lookup(&mut self, text: String, window: &Window, cx: &mut Context<'_, Self>) {
@@ -257,7 +244,7 @@ impl Launcher {
         });
         self.translation_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            let _ = this.update_in(cx, |launcher, window, cx| {
+            let _ = this.update_in(cx, |launcher, _, cx| {
                 if launcher.generation != generation
                     || launcher.command.read(cx).query(cx) != launcher.query
                 {
@@ -267,7 +254,7 @@ impl Launcher {
                     Ok(result) => Lookup::Ready(translation_summary(result)),
                     Err(err) => Lookup::Failed(err.message),
                 };
-                launcher.update_loading(window, cx);
+                cx.notify();
             });
         }));
     }
@@ -303,7 +290,9 @@ impl Launcher {
     fn command(&self, cx: &Context<'_, Self>) -> Command {
         let target = cx.weak_entity();
         let generation = self.generation;
-        let lookup = is_lookup_query(&self.query);
+        // Kit's combined spinner/empty flag isn't needed: only the empty slot depends on
+        // pending results. Keep static actions in the list while saved albums are read.
+        let defer_empty = self.loading_albums || is_lookup_query(&self.query);
         Command::new(&self.command)
             .placeholder(tr("Search Studio, or use hv: for Hán–Việt"))
             .aria_label(tr("Search Studio"))
@@ -330,14 +319,17 @@ impl Launcher {
                 let _ = target.update(cx, |launcher, cx| launcher.update_query(query, window, cx));
             })
             .empty(move |_, _, _| {
-                if lookup {
+                if defer_empty {
                     gpui::Empty.into_any_element()
                 } else {
                     Empty::new()
                         .p_3()
-                        .header(EmptyHeader::new().description(
-                            EmptyDescription::new().child(tr("No matching command or album.")),
-                        ))
+                        .header(
+                            EmptyHeader::new().description(
+                                EmptyDescription::new()
+                                    .child(gpui::text!(tr("No matching command or album."))),
+                            ),
+                        )
                         .into_any_element()
                 }
             })
@@ -413,14 +405,11 @@ impl Render for Launcher {
                             .min_h_0()
                             .child(self.command(cx)),
                     )
-                    .when(self.loading_albums, |el| {
-                        el.child(
-                            div()
-                                .id("launcher-loading-albums")
-                                .role(Role::Status)
-                                .text_sm()
-                                .child(tr("Loading saved album titles…")),
-                        )
+                    .when(self.loading_albums && !is_lookup_query(&self.query), |el| {
+                        el.child(pending_bar(
+                            "launcher-loading-albums",
+                            tr("Loading saved album titles…"),
+                        ))
                     })
                     .when(is_lookup_query(&self.query), |el| {
                         el.child(self.render_lookup(cx))
@@ -445,10 +434,15 @@ impl Launcher {
     fn render_lookup(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let text = match &self.lookup {
             Lookup::Idle => tr("Type Han characters or Vietnamese syllables after hv:."),
-            Lookup::Loading => tr("Looking up Hán–Việt…"),
+            Lookup::Loading => {
+                return v_flex().child(pending_bar(
+                    "launcher-han-viet-pending",
+                    tr("Looking up Hán–Việt…"),
+                ));
+            }
             Lookup::Ready(text) | Lookup::Failed(text) => text.as_str(),
         };
-        v_flex().gap_2().child(text.to_owned()).when(
+        v_flex().gap_2().child(gpui::text!(text.to_owned())).when(
             matches!(self.lookup, Lookup::Ready(_)),
             |el| {
                 el.child(
@@ -467,6 +461,18 @@ impl Launcher {
             },
         )
     }
+}
+
+fn pending_bar(id: &'static str, label: &str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Status)
+        .aria_label(label.to_owned())
+        .h_5()
+        .flex()
+        .items_center()
+        .child(Skeleton::new().w(px(148.)).max_w_full().h_3().rounded_sm())
 }
 
 fn is_lookup_query(query: &str) -> bool {
@@ -646,6 +652,122 @@ mod interaction_tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(*actions.borrow(), [LauncherAction::Close]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn pending_album_lookup_keeps_static_commands_without_claiming_no_matches(
+        cx: &mut TestAppContext,
+    ) {
+        let tmp = tempfile::tempdir().expect("create a disposable launcher home");
+        let runtime = DesktopRuntime::with_credential_store(
+            tmp.path().to_owned(),
+            tmp.path().join("config.toml"),
+            tmp.path().join("state.sqlite3"),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(|app| {
+            gpui_component::init(app);
+            Launcher::bind_keys(app);
+        });
+        let (launcher, cx) = cx.add_window_view(|window, cx| {
+            let mut style = super::super::preferences::Style::current(cx);
+            style.language = super::super::preferences::Language::En;
+            style.reduce_motion = true;
+            super::super::theme::update(cx, style, window.appearance());
+            Launcher::new(runtime, None, window, cx)
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let observed = Rc::clone(&actions);
+        let _subscription = cx.update(|window, cx| {
+            launcher.update(cx, |launcher, cx| launcher.focus(window, cx));
+            cx.subscribe(&launcher, move |_, action, _| {
+                observed.borrow_mut().push(action.clone());
+            })
+        });
+
+        // Hold the local configuration response without doing any online lookups.
+        launcher.update(cx, |palette, cx| {
+            palette.loading_albums = true;
+            palette.refresh_entries();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up enter");
+        cx.run_until_parked();
+        assert_eq!(
+            std::mem::take(&mut *actions.borrow_mut()),
+            [LauncherAction::Navigate(StudioRoute::Workspace(
+                Workspace::Dashboard
+            ))]
+        );
+        cx.update(|window, cx| {
+            let command = launcher.read(cx).command.clone();
+            command.update(cx, |command, cx| {
+                command.set_query("fixture absence", window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(!launcher.read(cx).command.read(cx).is_loading());
+        });
+        assert!(cx.debug_bounds("launcher-loading-albums").is_some());
+        let pending = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("collect the pending launcher tree");
+        assert!(pending.contains("Loading saved album titles…"));
+        assert!(!pending.contains("No matching command or album."));
+        assert!(actions.borrow().is_empty());
+
+        launcher.update(cx, |palette, cx| {
+            palette.loading_albums = false;
+            palette.refresh_entries();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("launcher-loading-albums").is_none());
+        let settled = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("collect the completed launcher tree");
+        assert!(settled.contains("No matching command or album."));
+        assert!(!settled.contains("Loading saved album titles…"));
+        assert!(actions.borrow().is_empty());
+
+        // Model provider replies locally; never start an external lookup in this fixture.
+        for (lookup, text, pending) in [
+            (Lookup::Loading, "Looking up Hán–Việt…", true),
+            (
+                Lookup::Failed("Fixture lookup error".into()),
+                "Fixture lookup error",
+                false,
+            ),
+            (
+                Lookup::Ready("No reading found.".into()),
+                "No reading found.",
+                false,
+            ),
+        ] {
+            launcher.update(cx, |palette, cx| {
+                palette.query = "hv:山".into();
+                palette.refresh_entries();
+                palette.lookup = lookup;
+                assert!(palette.translation_task.is_none());
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(
+                cx.debug_bounds("launcher-han-viet-pending").is_some(),
+                pending
+            );
+            let result = cx.update(|window, _| window.debug_a11y_tree_json());
+            assert!(result.is_some_and(|tree| tree.contains(text)));
+        }
     }
 
     fn assert_old_stop_is_rejected(
