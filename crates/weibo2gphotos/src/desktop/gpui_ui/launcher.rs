@@ -1,5 +1,6 @@
 //! Keyboard command palette. The root owns opening/closing and routes typed actions.
 
+use crate::desktop::gpui_ui::locale::{message, tr};
 use std::time::Duration;
 
 use gpui::{
@@ -40,6 +41,7 @@ pub(super) enum LauncherAction {
     Navigate(StudioRoute),
     Sync(LauncherJob),
     CycleTheme,
+    Activity,
     Close,
 }
 
@@ -57,21 +59,27 @@ fn matching_entries(
     let matches = |text: &str| query.is_empty() || vietnamese_fold(text).contains(&query);
     let mut entries = Workspace::MAIN
         .into_iter()
-        .filter(|workspace| matches(workspace.label()))
+        .filter(|workspace| matches(workspace.label()) || matches(tr(workspace.label())))
         .map(|workspace| Entry {
-            text: workspace.label().into(),
+            text: tr(workspace.label()).into(),
             action: LauncherAction::Navigate(StudioRoute::Workspace(workspace)),
         })
         .collect::<Vec<_>>();
     if let Some(job) = job
-        && matches(job.text())
+        && (matches(job.text()) || matches(tr(job.text())))
     {
         entries.push(Entry {
-            text: job.text().into(),
+            text: tr(job.text()).into(),
             action: LauncherAction::Sync(job),
         });
     }
-    let theme_label = "Cycle Appearance Theme";
+    if matches(tr("Activity")) || matches("jobs diagnostics") {
+        entries.push(Entry {
+            text: tr("Activity").into(),
+            action: LauncherAction::Activity,
+        });
+    }
+    let theme_label = tr("Cycle Appearance Theme");
     if matches(theme_label) || matches("cycle theme dark light system") {
         entries.push(Entry {
             text: theme_label.into(),
@@ -89,13 +97,13 @@ fn matching_entries(
             .flat_map(|album| {
                 [
                     Entry {
-                        text: format!("Open album photos · {}", album.name).into(),
+                        text: message("Open album photos · {}", &[&album.name]).into(),
                         action: LauncherAction::Navigate(StudioRoute::PhotosAlbum(
                             album.name.clone(),
                         )),
                     },
                     Entry {
-                        text: format!("Edit album · {}", album.name).into(),
+                        text: message("Edit album · {}", &[&album.name]).into(),
                         action: LauncherAction::Navigate(StudioRoute::SelectAlbum(
                             album.name.clone(),
                         )),
@@ -297,8 +305,8 @@ impl Launcher {
         let generation = self.generation;
         let lookup = is_lookup_query(&self.query);
         Command::new(&self.command)
-            .placeholder("Search Studio, or use hv: for Hán–Việt")
-            .aria_label("Search Studio")
+            .placeholder(tr("Search Studio, or use hv: for Hán–Việt"))
+            .aria_label(tr("Search Studio"))
             .filterable(false)
             .bordered(true)
             .max_h(px(345.))
@@ -307,6 +315,7 @@ impl Launcher {
                     LauncherAction::Navigate(route) => route.workspace().icon(),
                     LauncherAction::Sync(_) => IconName::RefreshCw,
                     LauncherAction::CycleTheme => IconName::Palette,
+                    LauncherAction::Activity => IconName::Calendar,
                     LauncherAction::Close => IconName::Close,
                 };
                 CommandItem::new()
@@ -327,7 +336,7 @@ impl Launcher {
                     Empty::new()
                         .p_3()
                         .header(EmptyHeader::new().description(
-                            EmptyDescription::new().child("No matching command or album."),
+                            EmptyDescription::new().child(tr("No matching command or album.")),
                         ))
                         .into_any_element()
                 }
@@ -354,7 +363,7 @@ impl Render for Launcher {
                 v_flex()
                     .id("studio-launcher")
                     .role(Role::Dialog)
-                    .aria_label("Studio quick launcher")
+                    .aria_label(tr("Studio quick launcher"))
                     .key_context("StudioLauncher")
                     .on_action(cx.listener(|launcher, _: &MoveUp, window, cx| {
                         launcher.move_selection(false, window, cx);
@@ -384,12 +393,12 @@ impl Render for Launcher {
                             .flex()
                             .justify_between()
                             .items_center()
-                            .child(super::theme::section_title("Quick launcher"))
+                            .child(super::theme::section_title(tr("Quick launcher")))
                             .child(
                                 Button::new("launcher-close")
                                     .small()
                                     .outline()
-                                    .label("Close")
+                                    .label(tr("Close"))
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(LauncherAction::Close);
                                     })),
@@ -410,7 +419,7 @@ impl Render for Launcher {
                                 .id("launcher-loading-albums")
                                 .role(Role::Status)
                                 .text_sm()
-                                .child("Loading saved album titles…"),
+                                .child(tr("Loading saved album titles…")),
                         )
                     })
                     .when(is_lookup_query(&self.query), |el| {
@@ -420,12 +429,13 @@ impl Render for Launcher {
                         v_flex()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("↑/↓ Navigate    ·    Enter Open or run    ·    Esc Close")
-                            .child("hv: sends lookup text to HVDic (hvdic.thivien.net)."),
+                            .child(tr("↑/↓ Navigate    ·    Enter Open or run    ·    Esc Close"))
+                            .child(tr("Alt+1–5 Workspaces    ·    Ctrl+J Activity    ·    Ctrl+R Refresh    ·    Ctrl+S Save"))
+                            .child(tr("hv: sends lookup text to HVDic (hvdic.thivien.net).")),
                     )
                     .children(self.config_warning.as_ref().map(|warning| {
                         Alert::new("launcher-config-warning", warning.clone())
-                            .title("Configuration")
+                            .title(tr("Configuration"))
                     })),
             )
     }
@@ -434,8 +444,8 @@ impl Render for Launcher {
 impl Launcher {
     fn render_lookup(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let text = match &self.lookup {
-            Lookup::Idle => "Type Han characters or Vietnamese syllables after hv:.",
-            Lookup::Loading => "Looking up Hán–Việt…",
+            Lookup::Idle => tr("Type Han characters or Vietnamese syllables after hv:."),
+            Lookup::Loading => tr("Looking up Hán–Việt…"),
             Lookup::Ready(text) | Lookup::Failed(text) => text.as_str(),
         };
         v_flex().gap_2().child(text.to_owned()).when(
@@ -446,7 +456,7 @@ impl Launcher {
                         Button::new("copy-han-viet")
                             .small()
                             .outline()
-                            .label("Copy")
+                            .label(tr("Copy"))
                             .on_click(cx.listener(|launcher, _, _, cx| {
                                 if let Lookup::Ready(text) = &launcher.lookup {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -475,11 +485,11 @@ fn lookup_term(query: &str) -> Option<&str> {
 fn translation_summary(value: SinoLookupRespDto) -> String {
     match value {
         SinoLookupRespDto::Forward(result) if result.text.trim().is_empty() => {
-            "No reading found.".into()
+            tr("No reading found.").into()
         }
         SinoLookupRespDto::Forward(result) => result.text,
         SinoLookupRespDto::Reverse(result) if result.result.is_empty() => {
-            "No Han candidates found.".into()
+            tr("No Han candidates found.").into()
         }
         SinoLookupRespDto::Reverse(result) => result
             .result

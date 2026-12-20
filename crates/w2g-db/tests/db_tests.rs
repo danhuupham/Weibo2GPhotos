@@ -655,6 +655,41 @@ fn seed_dashboard_failure_and_upload_rows(db: &SyncDatabase) -> Result<(), DbErr
 }
 
 #[test]
+fn retry_failed_photo_only_requeues_an_unchanged_unuploaded_failure() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("retry.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    seed_dashboard_failure_and_upload_rows(&db).unwrap();
+    let mut partial = PhotoRecord::new("partial", "p2", PhotoStatus::Failed);
+    partial.media_key = Some("already-uploaded".into());
+    partial.last_error = Some("attach failed".into());
+    db.photos
+        .record_batch_sync("u1", 3, &["p2"], &[partial], None, &[])
+        .unwrap();
+
+    let failures = ReadOnlyPool::new(&path).query_failures().unwrap();
+    let find = |pid: &str| {
+        failures
+            .classes
+            .iter()
+            .flat_map(|c| &c.examples)
+            .find(|f| f.pid == pid)
+            .unwrap()
+    };
+    let failed = find("f4");
+    let mut stale = failed.clone();
+    stale.attempts += 1;
+    assert!(db.photos.retry_failed_photo(&stale).is_err());
+    assert!(db.photos.retry_failed_photo(find("partial")).is_err());
+    db.photos.retry_failed_photo(failed).unwrap();
+    assert!(db.photos.retry_failed_photo(failed).is_err());
+    let item = |pid| db.query_photo_detail("u1", pid).unwrap().unwrap().item;
+    assert_eq!(item("f4").status, "pending");
+    assert_eq!(item("partial").status, "failed");
+    assert_eq!(item("u_ok").status, "uploaded");
+}
+
+#[test]
 fn test_dashboard_queries_failures_and_readonly_pool() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("dashboard.sqlite3");
@@ -3421,6 +3456,36 @@ fn reset_accounts_validates_upfront_and_commits_in_one_transaction() {
     assert!(db.discovery.summarize_account("u1").unwrap().is_none());
     assert!(db.discovery.summarize_account("u2").unwrap().is_none());
     assert!(db.check_integrity().unwrap());
+}
+
+#[test]
+fn first_binding_rechecks_the_configured_profile_and_all_destination_slots() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap();
+    let albums = &db.albums;
+    albums
+        .create_album_entry(&AlbumEntry::new("Fixture", vec!["1000000001".into()]))
+        .unwrap();
+    let num = albums.album_num_for_name("Fixture").unwrap().unwrap();
+    albums.set_album_id("Other", "occupied").unwrap();
+    albums
+        .upsert_album_shard("Other", 2020, 2021, "shard", false)
+        .unwrap();
+    for id in ["occupied", "shard", ""] {
+        assert!(albums.bind_empty_primary(num, "Fixture", id).is_err());
+    }
+    assert!(albums.bind_empty_primary(num, "Other", "free").is_err());
+    assert_eq!(albums.get_album_id("Fixture").unwrap(), None);
+    albums.bind_empty_primary(num, "Fixture", "free").unwrap();
+    assert!(
+        albums
+            .bind_empty_primary(num, "Fixture", "replacement")
+            .is_err()
+    );
+    assert_eq!(
+        albums.get_album_id("Fixture").unwrap().as_deref(),
+        Some("free")
+    );
 }
 
 #[test]

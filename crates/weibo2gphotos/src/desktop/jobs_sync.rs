@@ -10,6 +10,7 @@ use w2g_sync::SyncError;
 use w2g_sync::discovery::watch::{
     WatchBatch, WatchCommitOutcome, build_uid_to_album_map, commit_watch_batch,
 };
+use w2g_sync::models::SyncStats;
 use w2g_sync::ports::FaceAnalyzer;
 use w2g_sync::progress::counters::{BatchProgress, RunActivity};
 use w2g_sync::sync_run::{
@@ -26,6 +27,22 @@ use crate::desktop::types::{
     SyncStopReq,
 };
 use crate::platform::lock::ProcessLock;
+
+fn sync_summary(stats: &SyncStats, dry_run: bool) -> String {
+    let SyncStats {
+        uploaded,
+        matched,
+        failed,
+        ..
+    } = stats;
+    if dry_run {
+        format!(
+            "Preview: {uploaded} would upload, {matched} matched, {failed} failed. No photos uploaded."
+        )
+    } else {
+        format!("Synced: {uploaded} uploaded, {matched} matched, {failed} failed")
+    }
+}
 
 struct SyncLogJobGuard;
 
@@ -259,6 +276,14 @@ impl JobRunner {
         self: &Arc<Self>,
         req: &SyncStartReq,
     ) -> Result<ActionRespDto, BackendError> {
+        self.start_sync_checked(req, None)
+    }
+
+    pub(super) fn start_sync_checked(
+        self: &Arc<Self>,
+        req: &SyncStartReq,
+        expected_sources: Option<&[String]>,
+    ) -> Result<ActionRespDto, BackendError> {
         let mut lock = self.config.acquire_run_lock()?;
         let settings = self.config.load_runtime_settings(
             req.album.clone(),
@@ -267,6 +292,15 @@ impl JobRunner {
             req.dry_run,
             false,
         )?;
+        // A second process may have edited the profile while Studio was showing the review.
+        if let Some(expected) = expected_sources
+            && !matches!(settings.albums.as_slice(), [(name, sources)]
+                if req.album.as_ref() == Some(name) && !expected.is_empty() && sources == expected)
+        {
+            return Err(BackendError::conflict(
+                "The saved sources changed. Refresh the album and review it again.",
+            ));
+        }
 
         let batch_progress = BatchProgress::with_notifier(Arc::clone(&self.notify_progress));
         let activity = RunActivity::with_notifier(Arc::clone(&self.notify_progress));
@@ -335,10 +369,7 @@ impl JobRunner {
                         face_filter_override,
                     },
                 )?;
-                Ok(format!(
-                    "Synced: {} uploaded, {} matched, {} failed",
-                    stats.uploaded, stats.matched, stats.failed
-                ))
+                Ok(sync_summary(&stats, settings.dry_run))
             },
         )?;
 
@@ -443,4 +474,22 @@ pub(super) fn sync_progress_from_trackers(
             }
         }
     }
+}
+
+#[test]
+fn preview_summary_distinguishes_candidates_from_actual_uploads() {
+    let stats = SyncStats {
+        uploaded: 2,
+        matched: 3,
+        failed: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        sync_summary(&stats, true),
+        "Preview: 2 would upload, 3 matched, 1 failed. No photos uploaded."
+    );
+    assert_eq!(
+        sync_summary(&stats, false),
+        "Synced: 2 uploaded, 3 matched, 1 failed"
+    );
 }

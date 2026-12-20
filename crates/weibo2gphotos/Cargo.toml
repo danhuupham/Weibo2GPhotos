@@ -23,6 +23,7 @@ gpui-studio = [
     "dep:gpui-component",
     "dep:gpui-kit-assets",
     "dep:gpui_platform",
+    "dep:sys-locale",
     "dep:unicode-segmentation",
 ]
 gpui-ui-test = ["gpui-studio", "gpui/test-support"]
@@ -50,6 +51,7 @@ unicode-width.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+sys-locale = { version = "0.3", optional = true }
 async-channel = { version = "2.5", optional = true }
 unicode-segmentation = { version = "1", optional = true }
 gpui = { version = "=0.3.0", default-features = false, optional = true }
@@ -65,6 +67,7 @@ gpui-component = { version = "=1.0.0", default-features = false, features = ["gp
 gpui-kit-assets = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "bundled"] }
 gpui_platform = { version = "=0.3.0", default-features = false }
 raw-window-handle = "0.6"
+sys-locale = "0.3"
 unicode-segmentation = "1"
 muda.workspace = true
 tray-icon.workspace = true

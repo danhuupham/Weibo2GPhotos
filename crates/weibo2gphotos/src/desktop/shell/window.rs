@@ -219,12 +219,14 @@ impl NativeLaunch {
     fn run(self) -> bool {
         let started = Rc::new(Cell::new(false));
         let window_started = Rc::clone(&started);
+        let install_preferences = StudioRoot::load_preferences(&self.runtime);
         gpui_platform::application()
             .with_assets(gpui_kit_assets::Assets)
             .with_quit_mode(QuitMode::LastWindowClosed)
             .run(move |cx: &mut App| {
                 use crate::platform::assets::{DISPLAY_FONT_TTF, MONO_FONT_TTF, UI_FONT_TTF};
                 use std::borrow::Cow;
+                install_preferences(cx);
                 if let Err(err) = cx.text_system().add_fonts(vec![
                     Cow::Borrowed(UI_FONT_TTF),
                     Cow::Borrowed(DISPLAY_FONT_TTF),

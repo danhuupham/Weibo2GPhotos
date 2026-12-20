@@ -582,6 +582,30 @@ impl AlbumsStore {
         })
     }
 
+    /// Bind only the reviewed, still-unbound configured profile. Recheck ownership at commit.
+    pub fn bind_empty_primary(&self, num: u32, name: &str, id: &str) -> Result<(), DbError> {
+        self.handle.with_write(|conn| {
+            let mut album = get_album_by_num(conn, num)?
+                .filter(|a| a.configured && a.name == name && a.album_id.is_empty())
+                .ok_or_else(|| {
+                    DbError::InvalidInput(
+                        "Profile or destination changed. Refresh and review again.".into(),
+                    )
+                })?;
+            if id.trim().is_empty() || conflicting_album_binding_tx(conn, id, None)?.is_some() {
+                return Err(DbError::InvalidInput(
+                    "Choose a distinct, unused Google Photos album ID.".into(),
+                ));
+            }
+            id.clone_into(&mut album.album_id);
+            album.sort_synced = false;
+            album.updated_at = now_utc_sql();
+            insert_album(conn, num, &album)?;
+            clear_applied_state_tx(conn, num, PRIMARY_START_YEAR)?;
+            Ok(())
+        })
+    }
+
     /// Store the Google Photos album ID and mark the album as needing its sort order.
     ///
     /// A changed id also clears the applied cover markers of the primary pick (the pick stays).

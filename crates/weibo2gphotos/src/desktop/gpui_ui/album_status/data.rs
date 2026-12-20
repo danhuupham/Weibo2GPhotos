@@ -1,5 +1,6 @@
 //! Read-only album diagnostics. No GPUI, credentials, or remote requests.
 
+use crate::desktop::gpui_ui::locale::tr;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -17,13 +18,13 @@ pub(super) enum Discovery {
 }
 
 impl Discovery {
-    pub(super) const fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
-            Self::NotStarted => "Not started",
-            Self::Partial => "Partial",
-            Self::Backfill => "Reading older posts",
-            Self::CatchingUp => "Catching up",
-            Self::Complete => "Complete",
+            Self::NotStarted => tr("Not started"),
+            Self::Partial => tr("Partial"),
+            Self::Backfill => tr("Reading older posts"),
+            Self::CatchingUp => tr("Catching up"),
+            Self::Complete => tr("Complete"),
         }
     }
 }

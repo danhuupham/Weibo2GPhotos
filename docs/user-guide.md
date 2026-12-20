@@ -33,6 +33,37 @@ authenticated request, a credential change or an app restart. A separate
 `auth status` command checks its own local settings. Use `status --json` to
 inspect a running Studio session. **Clear** removes only the keyring entry.
 
+## Customize Studio
+
+Press **5** outside a text field to open **Settings**. Search in English or
+Vietnamese, with or without accents. A dot marks groups with unsaved edits.
+In **Appearance & language**, try a theme, text size, font, accent, high contrast,
+compact cards or reduced motion. **System** language follows the operating
+system at launch and falls back to English. Album names stay as entered.
+
+**Apply appearance** saves the preview in `studio-preferences.json` in the
+app home. **Cancel** restores the previous look. **Reset to defaults** also
+starts a preview. To share a style, choose **Copy theme JSON** and paste it
+into a text file. On another device, copy that JSON, choose **Preview from
+clipboard**, then apply it if the result looks right. The [format](design/desktop-studio-ui.md#appearance-and-language)
+includes only appearance and language.
+
+## Review activity and recover photos
+
+Press **Ctrl+J** to see jobs and schedules from any workspace. Choose
+**Copy diagnostics** to copy a brief report about this installation and its
+jobs. The last job's error flag covers the job itself. Check **Issues** for
+individual photo failures even if the job finished. Review the text before
+sharing it. Studio sends nothing automatically.
+
+In **Issues**, expand a failure group and inspect the photo before choosing
+**Retry…**. Check both the Weibo UID and photo ID in the prompt.
+Confirming puts that failed photo back in the local queue for a
+future sync. If a photo changed or already has upload progress, refresh and
+inspect it instead. To find trashed photos, choose **Activity** → **Open trash**.
+Select the photos you want to recover and choose **Restore**. Recovery depends
+on the items still being available in Google Photos.
+
 ## Troubleshooting
 
 ### Weibo asks me to sign in again
@@ -95,7 +126,7 @@ that Google Photos will allow an upload or album attachment.
 
 ### A schedule didn't run
 
-In Studio **Settings** → **Schedule**, enable **Scheduled Sync**,
+In Studio **Settings** → **Sync & schedules**, enable **Scheduled Sync**,
 choose a time or interval and select
 **Save Schedule**. An enabled Sync or Search & Trash schedule needs a fixed time or a nonzero
 interval. If an older schedule is enabled without either, add a time or disable it and save.

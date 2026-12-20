@@ -3,17 +3,21 @@
 // GPUI 0.3.0's test macro ignores function return values, including Result.
 #![cfg_attr(test, deny(unused_must_use))]
 
+mod activity;
 mod album_status;
 mod albums;
 mod dashboard;
 mod input;
 mod issues;
 mod launcher;
+mod locale;
 mod photos;
+mod preferences;
 mod settings;
 mod theme;
 mod thumbnails;
 
+use crate::desktop::gpui_ui::locale::tr;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -122,6 +126,7 @@ const ALBUM_TABS: [(Workspace, &str, &str); 2] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum StudioRoute {
     Workspace(Workspace),
+    Connections,
     PhotosAlbum(String),
     PhotosStatus(String),
     OpenPhoto { uid: String, pid: String },
@@ -136,6 +141,7 @@ impl StudioRoute {
                 Workspace::Photos
             }
             Self::SelectAlbum(_) => Workspace::Albums,
+            Self::Connections => Workspace::Settings,
         }
     }
 }
@@ -153,7 +159,8 @@ actions!(
         FocusNext,
         FocusPrev,
         SaveWorkspace,
-        ToggleLauncher
+        ToggleLauncher,
+        ToggleActivity
     ]
 );
 
@@ -172,9 +179,14 @@ pub(crate) struct StudioRoot {
     settings: Option<Entity<SettingsPane>>,
     subscriptions: Vec<Subscription>,
     launcher: Option<(Entity<Launcher>, Subscription)>,
+    activity_open: bool,
+    copied_activity: bool,
     return_focus: Option<FocusHandle>,
     hydration_started: bool,
     theme: theme::Preference,
+    preferences: Arc<preferences::PreferenceWrites>,
+    style_write: Option<gpui::Task<()>>,
+    style_failed: bool,
 }
 
 impl StudioRoot {
@@ -198,15 +210,15 @@ impl StudioRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let scope = Some("Studio && !StudioLauncher && !StudioPhotoLoupe");
-        let outside_input = Some("Studio && !StudioInput && !StudioLauncher && !StudioPhotoLoupe");
+        let scope = Some("Studio && !StudioLauncher && !StudioPhotoDialog");
+        let outside_input = Some("Studio && !StudioInput && !StudioLauncher && !StudioPhotoDialog");
         let (refresh_key, save_key, launcher_key) = if cfg!(target_os = "macos") {
             ("cmd-r", "cmd-s", "cmd-k")
         } else {
             ("ctrl-r", "ctrl-s", "ctrl-k")
         };
-        // Kit Root owns Tab inside the Loupe so traversal honors its focus trap.
-        let focus_scope = Some("(Studio || StudioDiscard) && !StudioPhotoLoupe");
+        // Kit Root owns Tab inside photo dialogs so traversal honors their focus traps.
+        let focus_scope = Some("(Studio || StudioDiscard || StudioActivity) && !StudioPhotoDialog");
         cx.bind_keys([
             KeyBinding::new("1", DashboardTab, outside_input),
             KeyBinding::new("2", IssuesTab, outside_input),
@@ -223,11 +235,14 @@ impl StudioRoot {
             KeyBinding::new(
                 launcher_key,
                 ToggleLauncher,
-                Some("Studio && !StudioPhotoLoupe"),
+                Some("Studio && !StudioPhotoDialog"),
             ),
             KeyBinding::new("tab", FocusNext, focus_scope),
             KeyBinding::new("shift-tab", FocusPrev, focus_scope),
             KeyBinding::new("escape", DismissDiscard, Some("StudioDiscard")),
+            KeyBinding::new("ctrl-j", ToggleActivity, scope),
+            KeyBinding::new("ctrl-j", ToggleActivity, Some("StudioActivity")),
+            KeyBinding::new("escape", ToggleActivity, Some("StudioActivity")),
         ]);
         if !cx.has_global::<Theme>() {
             gpui_component::init(cx);
@@ -238,12 +253,14 @@ impl StudioRoot {
         let controls = cx.observe(&dashboard, |_, _, cx| cx.notify());
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let theme = theme::Preference::default();
-        theme::update(cx, theme, window.appearance());
-        let appearance = cx.observe_window_appearance(window, |studio, window, cx| {
-            theme::update(cx, studio.theme, window.appearance());
+        let style = preferences::Style::current(cx);
+        theme::update(cx, style, window.appearance());
+        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            let style = preferences::Style::current(cx);
+            theme::update(cx, style, window.appearance());
         });
         let mut studio = Self {
+            preferences: preferences::PreferenceWrites::install(runtime.preferences_path(), cx),
             runtime,
             focus,
             logo: Arc::new(gpui::Image::from_bytes(
@@ -260,9 +277,13 @@ impl StudioRoot {
             settings: None,
             subscriptions: vec![route, controls, appearance],
             launcher: None,
+            activity_open: false,
+            copied_activity: false,
             return_focus: None,
             hydration_started: false,
-            theme,
+            theme: style.theme,
+            style_write: None,
+            style_failed: false,
         };
         if initially_visible {
             studio.on_window_shown(cx);
@@ -271,7 +292,7 @@ impl StudioRoot {
     }
 
     fn toggle_launcher(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.pending_route.is_some() {
+        if self.pending_route.is_some() || self.activity_open {
             return;
         }
         if self.launcher.is_some() {
@@ -286,6 +307,7 @@ impl StudioRoot {
             root.close_launcher(window, cx);
             match action {
                 LauncherAction::Close => {}
+                LauncherAction::Activity => root.toggle_activity(window, cx),
                 LauncherAction::Navigate(route) => root.navigate(route.clone(), window, cx),
                 LauncherAction::CycleTheme => root.cycle_theme(window, cx),
                 LauncherAction::Sync(job) => {
@@ -300,9 +322,16 @@ impl StudioRoot {
     }
 
     fn cycle_theme(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
-        self.theme = self.theme.next();
-        theme::update(cx, self.theme, window.appearance());
-        cx.notify();
+        let mut style = preferences::Style::current(cx);
+        style.theme = style.theme.next();
+        self.change_style(style, window, cx);
+        if !self
+            .settings
+            .as_ref()
+            .is_some_and(|pane| pane.read(cx).previewing())
+        {
+            self.save_style(cx);
+        }
     }
 
     fn close_launcher(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -362,6 +391,13 @@ impl StudioRoot {
             _ => false,
         };
         if replaces_draft && dirty {
+            // Kit tabs are rebuilt after the dialog. Only Studio inputs retain their handle.
+            self.return_focus = window.focused(cx).filter(|_| {
+                window
+                    .context_stack()
+                    .iter()
+                    .any(|c| c.contains("StudioInput"))
+            });
             self.pending_route = Some(route);
             self.focus.focus(window, cx);
             cx.notify();
@@ -372,12 +408,15 @@ impl StudioRoot {
 
     fn keep_editing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.pending_route = None;
-        // The confirmation button loses its element when the workspace returns.
-        self.focus.focus(window, cx);
+        self.return_focus
+            .take()
+            .unwrap_or_else(|| self.focus.clone())
+            .focus(window, cx);
         cx.notify();
     }
 
     fn discard_and_continue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.return_focus = None;
         let Some(route) = self.pending_route.take() else {
             return;
         };
@@ -395,7 +434,7 @@ impl StudioRoot {
             refresh(self.photos.as_ref(), cx, PhotosPane::close_loupe);
         }
         if self.page == Workspace::Albums && destination != Workspace::Albums {
-            refresh(self.albums.as_ref(), cx, AlbumsPane::dismiss_cover_review);
+            refresh(self.albums.as_ref(), cx, AlbumsPane::dismiss_review);
         }
         self.page = destination;
         self.focus.focus(window, cx);
@@ -430,7 +469,7 @@ impl StudioRoot {
                     let pane = cx.new(|cx| PhotosPane::new(self.runtime.clone(), window, cx));
                     self.subscriptions.push(cx.subscribe(
                         &pane,
-                        |_, _, _: &photos::LoupeVisibilityChanged, cx| {
+                        |_, _, _: &photos::PhotoDialogChanged, cx| {
                             cx.notify();
                         },
                     ));
@@ -453,9 +492,25 @@ impl StudioRoot {
             }
             Workspace::Settings => {
                 let pane = self.settings.get_or_insert_with(|| {
-                    cx.new(|cx| SettingsPane::new(self.runtime.clone(), window, cx))
+                    let pane = cx.new(|cx| SettingsPane::new(self.runtime.clone(), window, cx));
+                    self.subscriptions.push(cx.subscribe_in(
+                        &pane,
+                        window,
+                        |root, _, event, window, cx| match *event {
+                            preferences::Edit::Preview(style) => {
+                                root.change_style(style, window, cx);
+                            }
+                            preferences::Edit::Apply => root.save_style(cx),
+                        },
+                    ));
+                    pane
                 });
-                pane.update(cx, SettingsPane::refresh);
+                pane.update(cx, |pane, cx| {
+                    if route == StudioRoute::Connections {
+                        pane.open_connections(cx);
+                    }
+                    pane.refresh(cx);
+                });
             }
         }
         cx.notify();
@@ -483,7 +538,7 @@ impl StudioRoot {
                 )
             });
         let menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
-            SidebarMenuItem::new(page.label())
+            SidebarMenuItem::new(tr(page.label()))
                 .id(page.label())
                 .icon(Icon::new(page.icon()).size_4())
                 .when(!compact, |item| item.min_h(px(40.)).text_base().px_3())
@@ -528,7 +583,7 @@ impl StudioRoot {
                     .role(Role::Heading)
                     .text_2xl()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.page.tab().label()),
+                    .child(tr(self.page.tab().label())),
             )
             .child(
                 h_flex()
@@ -539,7 +594,7 @@ impl StudioRoot {
                         Button::new("open-studio-launcher")
                             .outline()
                             .icon(IconName::Search)
-                            .label("Quick launcher")
+                            .label(tr("Quick launcher"))
                             .child(
                                 div()
                                     .ml_3()
@@ -566,9 +621,19 @@ impl StudioRoot {
                         Button::new("refresh-studio")
                             .ghost()
                             .icon(IconName::RefreshCw)
-                            .accessibility_label("Refresh Studio")
-                            .tooltip("Refresh Studio (Ctrl+R)")
+                            .accessibility_label(tr("Refresh Studio"))
+                            .tooltip(tr("Refresh Studio (Ctrl+R)"))
                             .on_click(cx.listener(|studio, _, _, cx| studio.refresh_status(cx))),
+                    )
+                    .child(
+                        Button::new("open-activity")
+                            .outline()
+                            .label(tr("Activity"))
+                            .tooltip(tr("Activity (Ctrl+J)"))
+                            .debug_selector(|| "open-activity".into())
+                            .on_click(
+                                cx.listener(|root, _, window, cx| root.toggle_activity(window, cx)),
+                            ),
                     )
                     .child(DashboardPane::controls(&self.dashboard, cx)),
             )
@@ -591,7 +656,7 @@ impl StudioRoot {
                     .selected_index(selected)
                     .children(ALBUM_TABS.into_iter().map(|(_, label, selector)| {
                         Tab::new()
-                            .label(label)
+                            .label(tr(label))
                             // The label shows focus independently of Kit's selection underline.
                             .focus(|style| {
                                 style
@@ -645,9 +710,18 @@ impl Render for StudioRoot {
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)));
 
-        let frame = frame.on_action(cx.listener(|root, _: &ToggleLauncher, window, cx| {
-            root.toggle_launcher(window, cx);
-        }));
+        let frame = frame
+            .on_action(cx.listener(|root, _: &ToggleActivity, window, cx| {
+                root.toggle_activity(window, cx);
+            }))
+            .on_action(cx.listener(|root, _: &ToggleLauncher, window, cx| {
+                root.toggle_launcher(window, cx);
+            }));
+        if self.activity_open {
+            return frame
+                .key_context("StudioActivity")
+                .child(self.activity_panel(cx));
+        }
         if let Some((launcher, _)) = &self.launcher {
             return frame.child(launcher.clone());
         }
@@ -662,20 +736,20 @@ impl Render for StudioRoot {
         }
 
         let page = self.page;
-        let loupe_open = page == Workspace::Photos
+        let dialog_open = page == Workspace::Photos
             && self
                 .photos
                 .as_ref()
-                .is_some_and(|pane| pane.read(cx).loupe_is_open());
+                .is_some_and(|pane| pane.read(cx).dialog_is_open());
         let compact = content_viewport(window).width < px(COMPACT_RAIL_BREAKPOINT);
         let rail = self.render_rail(compact, cx).into_any_element();
-        let rail = if loupe_open {
+        let rail = if dialog_open {
             div()
                 .relative()
                 .flex()
                 .flex_none()
                 .child(rail)
-                .child(loupe_input_shield("studio-loupe-rail-shield"))
+                .child(dialog_input_shield("studio-loupe-rail-shield"))
                 .into_any_element()
         } else {
             rail
@@ -712,11 +786,14 @@ impl Render for StudioRoot {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(self.render_toolbar(cx).when(loupe_open, |toolbar| {
+                        .child(self.render_toolbar(cx).when(dialog_open, |toolbar| {
                             toolbar
                                 .relative()
-                                .child(loupe_input_shield("studio-loupe-toolbar-shield"))
+                                .child(dialog_input_shield("studio-loupe-toolbar-shield"))
                         }))
+                        .when(self.style_failed, |workspace| workspace.child(
+                            div().px_5().text_color(tone(Tone::Warning)).child(tr("Appearance could not be saved. Changes apply only to this session."))
+                        ))
                         .when(page.tab() == Workspace::Albums, |workspace| {
                             workspace.child(self.render_album_navigation(cx))
                         })
@@ -729,28 +806,31 @@ impl Render for StudioRoot {
     }
 }
 
-fn loupe_input_shield(id: &'static str) -> impl IntoElement {
+fn dialog_input_shield(id: &'static str) -> impl IntoElement {
     div().id(id).absolute().inset_0().occlude()
 }
 
 fn discard_dialog(cx: &Context<'_, StudioRoot>) -> impl IntoElement {
     card()
+        .id("studio-discard-dialog")
+        .role(Role::Dialog)
+        .aria_label(tr("Discard unsaved changes?"))
         .m_5()
         .max_w(px(540.))
         .child(
             div()
                 .text_lg()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child("Discard unsaved changes?"),
+                .child(tr("Discard unsaved changes?")),
         )
-        .child("Your edits in this work area have not been saved.")
+        .child(tr("Your edits in this work area have not been saved."))
         .child(
             div()
                 .flex()
                 .gap_3()
                 .child(nav_button(
                     "keep-editing",
-                    "Keep editing",
+                    tr("Keep editing"),
                     false,
                     tone,
                     cx,
@@ -758,7 +838,7 @@ fn discard_dialog(cx: &Context<'_, StudioRoot>) -> impl IntoElement {
                 ))
                 .child(nav_button(
                     "discard",
-                    "Discard changes",
+                    tr("Discard changes"),
                     false,
                     tone,
                     cx,
@@ -782,6 +862,7 @@ fn nav_button(
     div()
         .id(id)
         .role(Role::Button)
+        .aria_label(label)
         .focusable()
         .tab_stop(true)
         .focus_visible(|style| style.border_color(palette(Tone::Accent)))
@@ -826,6 +907,7 @@ mod tests {
 
 #[cfg(all(test, feature = "gpui-ui-test"))]
 mod interaction_tests {
+
     use std::sync::Arc;
 
     use gpui::TestAppContext;
@@ -984,8 +1066,8 @@ mod interaction_tests {
         cx.debug_bounds("dashboard-open-album-library")
             .expect("show a first-run navigation button at compact size");
 
-        // Sidebar, launcher, appearance, refresh, global sync, then the setup button.
-        cx.simulate_keystrokes("tab tab tab tab tab tab");
+        // Sidebar, launcher, appearance, refresh, activity, global sync, then setup.
+        cx.simulate_keystrokes("tab tab tab tab tab tab tab");
         let keystroke = gpui::Keystroke::parse("enter").expect("valid activation key");
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
@@ -1014,6 +1096,7 @@ mod interaction_tests {
         assert!(!temp.path().join("state.sqlite3").exists());
     }
 
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn kit_issues_disclosures_and_routes_open_the_synthetic_photo(cx: &mut TestAppContext) {
         use gpui::{Modifiers, size};
@@ -1033,9 +1116,18 @@ mod interaction_tests {
             .unwrap();
         let mut failed = PhotoRecord::new("fixture-photo", "fixture-post", PhotoStatus::Failed);
         failed.last_error = Some("HTTP 503: Unavailable".into());
-        db.photos
-            .record_batch_sync("fixture-user", 1, &["fixture-post"], &[failed], None, &[])
-            .unwrap();
+        for uid in ["fixture-user", "other-user"] {
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    &["fixture-post"],
+                    std::slice::from_ref(&failed),
+                    None,
+                    &[],
+                )
+                .unwrap();
+        }
         db.close();
 
         let runtime = fixture_runtime(temp.path());
@@ -1076,6 +1168,20 @@ mod interaction_tests {
         cx.simulate_click(group.center(), Modifiers::default());
         cx.run_until_parked();
 
+        cx.simulate_accessibility_activation();
+        let tree = screen(cx).unwrap();
+        for (uid, button) in [
+            ("fixture-user", "retry-failed-fixture-user-fixture-photo"),
+            ("other-user", "retry-failed-other-user-fixture-photo"),
+        ] {
+            let question =
+                format!("Queue failed photo fixture-photo from Weibo UID {uid} for the next sync?");
+            assert!(tree.contains(&question));
+            click(cx, button);
+            assert_eq!(cx.pending_prompt().unwrap().0, question);
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+        }
         let open = cx
             .debug_bounds("issue-photo-fixture-user-fixture-photo")
             .expect("show Open photo after disclosure expands");
@@ -1243,12 +1349,185 @@ mod interaction_tests {
         });
     }
 
+    #[cfg(debug_assertions)]
+    fn screen(cx: &mut gpui::VisualTestContext) -> Option<String> {
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            window.draw(app).clear(app);
+            window.debug_a11y_tree_json()
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    fn click(cx: &mut gpui::VisualTestContext, control: &'static str) {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(control);
+        assert!(bounds.is_some(), "missing control {control}");
+        let position = bounds.unwrap_or_default().center();
+        cx.simulate_click(position, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn localized_preferences_preview_cancel_and_apply_without_saving_jobs(cx: &mut TestAppContext) {
+        use preferences::{Language, Style};
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let path = runtime.preferences_path();
+        let (_, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5");
+        click(cx, "settings-Appearance");
+        click(cx, "style-Language-2");
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
+        click(cx, "style-Theme-1");
+        click(cx, "cancel-style");
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Appearance & language")));
+        assert!(!path.exists());
+        for (width, height) in [(960., 560.), (1440., 900.), (1600., 900.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            click(cx, "style-Language-2");
+            click(cx, "style-Theme-1");
+            click(cx, "style-Text size-2");
+            let apply = cx.debug_bounds("apply-style").unwrap();
+            assert!(apply.bottom() <= px(height) && apply.right() <= px(width));
+            if width < 1600. {
+                click(cx, "cancel-style");
+            }
+        }
+        click(cx, "apply-style");
+        let saved = Style::parse(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.language, Language::Vi);
+        assert_eq!(saved.theme, theme::Preference::Light);
+        assert_eq!(saved.size, 18);
+        assert!(!temp.path().join("config.toml").exists());
+        assert!(!temp.path().join("state.sqlite3").exists());
+        cx.simulate_keystrokes("ctrl-j");
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Sao chép chẩn đoán")));
+        cx.simulate_keystrokes("ctrl-j");
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
+        cx.simulate_keystrokes("ctrl-j");
+        click(cx, "copy-diagnostics");
+        let report = cx.update(|_, cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap()
+        });
+        assert!(report.contains("Studio") && !report.contains("state.sqlite3"));
+        cx.simulate_keystrokes("escape");
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
+    }
+
+    #[gpui::test]
+    fn quit_flushes_the_last_apply_even_if_the_first_save_is_delayed(cx: &mut TestAppContext) {
+        use preferences::{Language, Style};
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let path = runtime.preferences_path();
+        let (root, window) = cx.add_window_view(|win, cx| StudioRoot::new(runtime, false, win, cx));
+        let mut latest = window.update(|_, cx| Style::current(cx));
+        latest.language = Language::Vi;
+        latest.size = 18;
+        root.update(window, |studio, cx| {
+            // Block the queue before the first save. Neither task can reach disk before quit.
+            studio.style_write = Some(cx.spawn(async |_, _| std::future::pending().await));
+            studio.save_style(cx);
+            cx.set_global(latest);
+            studio.save_style(cx);
+            cx.set_global(Style::default()); // A later uncommitted preview.
+        });
+        assert!(!path.exists());
+        cx.quit();
+        assert_eq!(Style::parse(&std::fs::read(path).unwrap()), Some(latest));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn settings_search_and_discard_return_to_the_named_timer(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let (_, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5");
+        click(cx, "settings-search");
+        cx.simulate_input("dong bo");
+        assert!(screen(cx).is_some_and(
+            |tree| tree.contains("Daily sync times") && !tree.contains("Paste GP_AUTH_DATA")
+        ));
+        click(cx, "settings-Schedule");
+        click(cx, "timer-1");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("12:3");
+        let tree = screen(cx).unwrap();
+        assert!(tree.contains("12:3") && tree.contains("Unsaved changes"));
+        let timer = cx.update(|window, cx| window.focused(cx).unwrap());
+        cx.simulate_keystrokes("alt-1");
+        let tree = screen(cx).unwrap();
+        assert!(tree.contains("Keep editing"));
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, _| assert!(timer.is_focused(window)));
+        cx.simulate_input("4");
+        assert!(
+            screen(cx)
+                .is_some_and(|tree| tree.contains("12:34") && tree.contains("Daily sync times"))
+        );
+        assert!(!temp.path().join("config.toml").exists());
+    }
+
+    #[cfg(all(windows, debug_assertions))]
+    #[gpui::test]
+    fn clearing_a_credential_needs_confirmation_and_only_affects_one_service(
+        cx: &mut TestAppContext,
+    ) {
+        use w2g_core::credentials::{CredentialKey, CredentialStore};
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryCredentialStore::new());
+        store
+            .set(CredentialKey::WeiboCookie, "SUB=fixture")
+            .unwrap();
+        store.set(CredentialKey::GpAuthData, "fixture").unwrap();
+        let runtime = fixture_with_store(temp.path(), Arc::clone(&store));
+        let (_, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5");
+        for (answer, preserved) in [("Cancel", true), ("Clear credential", false)] {
+            click(cx, "clear-credential-0");
+            assert!(cx.has_pending_prompt());
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            assert_eq!(
+                store.get(CredentialKey::WeiboCookie).unwrap().is_some(),
+                preserved
+            );
+            assert_eq!(
+                store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+                Some("fixture")
+            );
+        }
+    }
+
     fn fixture_runtime(home: &std::path::Path) -> DesktopRuntime {
+        fixture_with_store(home, Arc::new(MemoryCredentialStore::default()))
+    }
+
+    fn fixture_with_store(
+        home: &std::path::Path,
+        store: Arc<MemoryCredentialStore>,
+    ) -> DesktopRuntime {
         DesktopRuntime::with_credential_store(
             home.to_path_buf(),
             home.join("config.toml"),
             home.join("state.sqlite3"),
-            Arc::new(MemoryCredentialStore::default()),
+            store,
             Arc::new(|| {}),
             Arc::new(|| {}),
         )

@@ -13,3 +13,4 @@ state.sqlite3*
 Thumbs.db
 /.worktrees/
 /config.toml
+/studio-preferences.json

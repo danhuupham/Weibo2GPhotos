@@ -1,4 +1,5 @@
 //! GPUI Settings: local connection readiness and editable schedule timers.
+use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::gpui_ui::theme::{Tone, card, paint_scope, tone};
 use gpui::{
     App, ClickEvent, Context, Div, Entity, IntoElement, Render, Subscription, Window, div,
@@ -15,6 +16,8 @@ use w2g_core::config_profiles::{
 };
 
 use super::input::{Input, InputChanged};
+use super::preferences::{Edit, Language, Style, Typeface};
+use super::theme::Preference;
 use crate::desktop::{
     config_service::validate_schedule_req,
     runtime::DesktopRuntime,
@@ -24,6 +27,7 @@ use crate::desktop::{
         ScheduledCleanup,
     },
 };
+use w2g_core::text::vietnamese_fold;
 
 const READ_ONLY: &str = "Credentials are read-only on Linux. Mount owner-only credential files in a private directory, set W2G_CREDENTIALS_DIR or CREDENTIALS_DIRECTORY, and restart Studio.";
 const ARCHIVE_WARNING: &str = "Archive to Trash covers all tracked uploads in Archive, including photos you archived manually. Search album exclusions don't limit it.";
@@ -52,6 +56,16 @@ impl TimerField {
             Self::SyncTimes => "08:30, 21:00",
             Self::CleanupTimes => "03:00",
             Self::SyncHours | Self::CleanupHours => "0 to leave unset",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::WatchMinutes => "Live Feed Watch interval in minutes",
+            Self::SyncTimes => "Daily sync times",
+            Self::CleanupTimes => "Daily cleanup times",
+            Self::SyncHours => "Sync interval in hours",
+            Self::CleanupHours => "Cleanup interval in hours",
         }
     }
 
@@ -189,17 +203,19 @@ impl Service {
 
     fn save_label(self) -> &'static str {
         match self {
-            Self::Weibo => "Save Cookie",
-            Self::GooglePhotos => "Save Token",
+            Self::Weibo => tr("Save Cookie"),
+            Self::GooglePhotos => tr("Save Token"),
         }
     }
 
     fn note(self) -> &'static str {
         match self {
-            Self::Weibo => "A personal cookie is required for Live Feed Watch and weibo-follow.",
-            Self::GooglePhotos => {
-                "Required for uploads and maintenance. Only supported authentication fields are retained."
+            Self::Weibo => {
+                tr("A personal cookie is required for Live Feed Watch and weibo-follow.")
             }
+            Self::GooglePhotos => tr(
+                "Required for uploads and maintenance. Only supported authentication fields are retained.",
+            ),
         }
     }
 
@@ -215,7 +231,7 @@ impl Service {
             return ConnectionView {
                 status: ConnectionStatus::Checking,
                 source: CredentialSource::Unset,
-                detail: "Checking local settings…",
+                detail: tr("Checking local settings…"),
                 has_keyring_entry: false,
             };
         };
@@ -308,9 +324,9 @@ struct CleanupView {
 
 fn cleanup_label(mode: ScheduledCleanup) -> &'static str {
     match mode {
-        ScheduledCleanup::SearchAndTrash => "Search & Trash",
-        ScheduledCleanup::ArchiveToTrash => "Archive to Trash",
-        ScheduledCleanup::Both => "Search & Trash + Archive to Trash",
+        ScheduledCleanup::SearchAndTrash => tr("Search & Trash"),
+        ScheduledCleanup::ArchiveToTrash => tr("Archive to Trash"),
+        ScheduledCleanup::Both => tr("Search & Trash + Archive to Trash"),
     }
 }
 
@@ -318,7 +334,7 @@ fn cleanup_view(app: Option<&AppStateDto>, unsaved: bool) -> CleanupView {
     let Some(app) = app else {
         return CleanupView {
             mode: None,
-            state: "Checking saved cleanup scope…".to_owned(),
+            state: tr("Checking saved cleanup scope…").to_owned(),
             warning: false,
             unsaved,
         };
@@ -327,9 +343,9 @@ fn cleanup_view(app: Option<&AppStateDto>, unsaved: bool) -> CleanupView {
         return CleanupView {
             mode: None,
             state: if app.config_error.is_some() {
-                "Cleanup blocked: fix the errors in config.toml."
+                tr("Cleanup blocked: fix the errors in config.toml.")
             } else {
-                "Saved cleanup scope is unavailable."
+                tr("Saved cleanup scope is unavailable.")
             }
             .to_owned(),
             warning: false,
@@ -337,9 +353,9 @@ fn cleanup_view(app: Option<&AppStateDto>, unsaved: bool) -> CleanupView {
         };
     };
     let state = if !app.schedule.auto_trash_enabled {
-        "Saved schedule: Off".to_owned()
+        tr("Saved schedule: Off").to_owned()
     } else if !app.db_exists {
-        "Cleanup blocked: no local library database.".to_owned()
+        tr("Cleanup blocked: no local library database.").to_owned()
     } else {
         match scope.allowed_mode {
             Some(allowed) if allowed != scope.configured_mode => format!(
@@ -347,9 +363,9 @@ fn cleanup_view(app: Option<&AppStateDto>, unsaved: bool) -> CleanupView {
                 cleanup_label(allowed)
             ),
             Some(allowed) if allowed.includes_search() =>
-                "Search & Trash uses the sources and album scopes in config.toml.".to_owned(),
-            Some(_) => "Saved schedule: On".to_owned(),
-            None => "Cleanup blocked: configure a keyword or collection with an allowed album scope in config.toml.".to_owned(),
+                tr("Search & Trash uses the sources and album scopes in config.toml.").to_owned(),
+            Some(_) => tr("Saved schedule: On").to_owned(),
+            None => tr("Cleanup blocked: configure a keyword or collection with an allowed album scope in config.toml.").to_owned(),
         }
     };
     CleanupView {
@@ -366,6 +382,10 @@ fn watch_can_check(status: Option<&LiveWatchStatusDto>) -> bool {
 
 /// All data access uses the current typed runtime API on a background task.
 pub(crate) struct SettingsPane {
+    search: Entity<Input>,
+    section: Section,
+    original: Option<Style>,
+    appearance_message: Option<&'static str>,
     runtime: DesktopRuntime,
     app: Option<AppStateDto>,
     timers: [Entity<Input>; 5],
@@ -386,7 +406,8 @@ impl SettingsPane {
     pub(crate) fn new(runtime: DesktopRuntime, _: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let timers = TimerField::ALL.map(|field| {
             cx.new(|cx| {
-                let mut input = Input::new("", field.placeholder(), false, cx);
+                let mut input =
+                    Input::new("", field.placeholder(), false, cx).with_label(field.name());
                 input.set_disabled(true, cx);
                 input
             })
@@ -401,6 +422,8 @@ impl SettingsPane {
                 })
             })
             .collect::<Vec<_>>();
+        let search = cx.new(|cx| Input::new("", "Search settings", false, cx));
+        subscriptions.push(cx.subscribe(&search, |_, _, _: &InputChanged, cx| cx.notify()));
         let credentials = cfg!(windows).then(|| {
             let inputs =
                 Service::ALL.map(|svc| cx.new(|cx| Input::new("", svc.placeholder(), true, cx)));
@@ -422,6 +445,10 @@ impl SettingsPane {
             }
         });
         let mut pane = Self {
+            search,
+            section: Section::Connections,
+            original: None,
+            appearance_message: None,
             runtime,
             app: None,
             timers,
@@ -507,10 +534,13 @@ impl SettingsPane {
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        self.schedule_dirty || self.credentials.as_ref().is_some_and(|c| c.dirty)
+        self.previewing()
+            || self.schedule_dirty
+            || self.credentials.as_ref().is_some_and(|c| c.dirty)
     }
 
     pub(crate) fn revert(&mut self, cx: &mut Context<'_, Self>) {
+        self.cancel_style(cx);
         self.revert_schedule(cx);
         if let Some(form) = self.credentials.as_mut()
             && !form.saving
@@ -537,6 +567,7 @@ impl SettingsPane {
     }
 
     pub(crate) fn save(&mut self, cx: &mut Context<'_, Self>) {
+        self.apply_style(cx);
         self.save_schedule(cx);
         self.update_credentials(CredentialEdit::SaveAll, cx);
     }
@@ -597,7 +628,7 @@ impl SettingsPane {
                         if let Some(app) = this.app.as_mut() {
                             app.schedule = dto;
                         }
-                        this.schedule_result = Some((true, "Schedule saved.".to_owned()));
+                        this.schedule_result = Some((true, tr("Schedule saved.").to_owned()));
                     }
                     Err(err) => this.schedule_result = Some((false, err.message)),
                 }
@@ -637,6 +668,36 @@ impl SettingsPane {
         })
         .detach();
         cx.notify();
+    }
+
+    fn confirm_clear(&self, service: Service, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let question = message(
+            "Clear the saved {} credential on this computer?",
+            &[&service.name()],
+        );
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &question,
+            Some(tr(
+                "Only the local credential is removed. Reverting a draft cannot restore it.",
+            )),
+            &[
+                gpui::PromptButton::cancel(tr("Cancel")),
+                gpui::PromptButton::new(tr("Clear credential")),
+            ],
+            cx,
+        );
+        let generation = self.save_generation;
+        cx.spawn(async move |this, cx| {
+            if matches!(answer.await, Ok(1)) {
+                let _ = this.update(cx, |pane, cx| {
+                    if generation == pane.save_generation {
+                        pane.update_credentials(CredentialEdit::Clear(service), cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn credentials_saved(
@@ -695,23 +756,29 @@ impl SettingsPane {
         cx.notify();
     }
 
+    pub(super) fn open_connections(&mut self, cx: &mut Context<'_, Self>) {
+        self.section = Section::Connections;
+        self.search.update(cx, |input, cx| input.set_text("", cx));
+        cx.notify();
+    }
+
     fn connections(&self, cx: &mut Context<'_, Self>) -> Div {
         let auth = self.app.as_ref().map(|app| &app.auth);
         let backend = auth
             .map(|a| a.keyring_backend.as_str())
             .filter(|b| !b.is_empty())
             .unwrap_or(if cfg!(windows) {
-                "OS keyring"
+                tr("OS keyring")
             } else {
-                "Mounted credentials"
+                tr("Mounted credentials")
             });
         let mut content = section_card(
             IconName::Network,
-            "Connections",
-            &format!("{backend} · Credential readiness checked locally"),
+            tr("Connections"),
+            &message("{} · Credential readiness checked locally", &[&backend]),
         );
         if self.credentials.is_none() {
-            content = content.child(note(READ_ONLY));
+            content = content.child(note(tr(READ_ONLY)));
         }
         for service in Service::ALL {
             let status = service.state(auth);
@@ -724,11 +791,11 @@ impl SettingsPane {
                         .child(
                             note(format!(
                                 "{}{}",
-                                status.status.label(),
+                                tr(status.status.label()),
                                 if status.source == CredentialSource::Unset {
                                     String::new()
                                 } else {
-                                    format!(" · {}", status.source.label())
+                                    format!(" · {}", tr(status.source.label()))
                                 }
                             ))
                             .when(status.status == ConnectionStatus::Configured, |label| {
@@ -736,7 +803,7 @@ impl SettingsPane {
                             }),
                         ),
                 )
-                .child(note(status.detail.to_owned()));
+                .child(note(tr(status.detail).to_owned()));
             if let Some(form) = self.credentials.as_ref() {
                 let i = service.index();
                 section = section
@@ -747,7 +814,11 @@ impl SettingsPane {
                             .flex_wrap()
                             .child(button(
                                 ("credential-reveal", i),
-                                if form.revealed[i] { "Hide" } else { "Show" },
+                                if form.revealed[i] {
+                                    tr("Hide")
+                                } else {
+                                    tr("Show")
+                                },
                                 !form.saving,
                                 cx.listener(move |this, _, _, cx| this.toggle_secret(service, cx)),
                             ))
@@ -763,12 +834,16 @@ impl SettingsPane {
                             .child(
                                 button(
                                     ("credential-clear", i),
-                                    "Clear Saved Credential",
+                                    match service {
+                                        Service::Weibo => tr("Clear Weibo cookie…"),
+                                        Service::GooglePhotos => tr("Clear Google Photos token…"),
+                                    },
                                     !form.saving && status.has_keyring_entry,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.update_credentials(CredentialEdit::Clear(service), cx);
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.confirm_clear(service, window, cx);
                                     }),
                                 )
+                                .debug_selector(move || format!("clear-credential-{i}"))
                                 .ghost()
                                 .when(status.has_keyring_entry && !form.saving, |button| {
                                     button.text_color(tone(Tone::Danger))
@@ -780,7 +855,7 @@ impl SettingsPane {
         }
         if let Some(form) = self.credentials.as_ref() {
             if form.saving {
-                content = content.child(note("Saving credentials…"));
+                content = content.child(note(tr("Saving credentials…")));
             }
             if let Some(result) = &form.result {
                 content = content.child(feedback(result));
@@ -798,6 +873,7 @@ impl SettingsPane {
             .child(note(label))
             .child(
                 div()
+                    .debug_selector(move || format!("timer-{}", field as usize))
                     .w(px(field.input_width()))
                     .max_w_full()
                     .child(self.timers[field as usize].clone()),
@@ -828,11 +904,11 @@ impl SettingsPane {
         let caption = self.app.as_ref().map_or_else(
             || label.to_owned(),
             |app| {
-                let state = if checked { "On" } else { "Off" };
+                let state = if checked { tr("On") } else { tr("Off") };
                 let suffix = if checked == ScheduleFlags::from_dto(&app.schedule).selected(toggle) {
                     ""
                 } else {
-                    " (draft)"
+                    tr(" (draft)")
                 };
                 format!("{label} · {state}{suffix}")
             },
@@ -850,29 +926,57 @@ impl SettingsPane {
     fn watch_card(&self, cx: &mut Context<'_, Self>) -> Div {
         let watch = self.app.as_ref().map(|a| &a.live_watch);
         let mut watch_card = block()
-            .child(row().flex_wrap().justify_between()
-                .child(self.toggle_control("watch-toggle", "Live Feed Watch", Toggle::Watch, cx))
-                .when_some(watch, |row, status| row.when(
-                    status.state != LiveWatchState::Disabled || self.flags.watch,
-                    |row| row.child(note(status.state.display_label())),
-                )))
-            .child(row().flex_wrap().items_end().gap_3()
-                .child(self.timer_input(
-                    format!("Poll minutes ({MIN_WATCH_INTERVAL_MINUTES}–{MAX_WATCH_INTERVAL_MINUTES})"),
-                    TimerField::WatchMinutes,
-                ))
-                .child(button("watch-check", if self.checking { "Checking…" } else { "Check Now" },
-                    !self.checking && watch_can_check(watch),
-                    cx.listener(|this, _, _, cx| this.check_watch(cx)))));
+            .child(
+                row()
+                    .flex_wrap()
+                    .justify_between()
+                    .child(self.toggle_control(
+                        "watch-toggle",
+                        tr("Live Feed Watch"),
+                        Toggle::Watch,
+                        cx,
+                    ))
+                    .when_some(watch, |row, status| {
+                        row.when(
+                            status.state != LiveWatchState::Disabled || self.flags.watch,
+                            |row| row.child(note(tr(status.state.display_label()))),
+                        )
+                    }),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .items_end()
+                    .gap_3()
+                    .child(self.timer_input(
+                        message(
+                            "Poll minutes ({}–{})",
+                            &[&MIN_WATCH_INTERVAL_MINUTES, &MAX_WATCH_INTERVAL_MINUTES],
+                        ),
+                        TimerField::WatchMinutes,
+                    ))
+                    .child(button(
+                        "watch-check",
+                        if self.checking {
+                            tr("Checking…")
+                        } else {
+                            tr("Check Now")
+                        },
+                        !self.checking && watch_can_check(watch),
+                        cx.listener(|this, _, _, cx| this.check_watch(cx)),
+                    )),
+            );
         if let Some(watch) = watch {
             if let Some(err) = &watch.last_error {
                 watch_card = watch_card.child(feedback(&(false, err.clone())));
             } else if watch.enabled {
-                watch_card = watch_card.child(note(format!(
+                watch_card = watch_card.child(note(message(
                     "Last {} · Next {} · {} new posts this session",
-                    display_stamp(watch.last_check_at.as_deref().unwrap_or("pending")),
-                    display_stamp(watch.next_check_at.as_deref().unwrap_or("—")),
-                    watch.total_new_posts,
+                    &[
+                        &display_stamp(watch.last_check_at.as_deref().unwrap_or("pending")),
+                        &display_stamp(watch.next_check_at.as_deref().unwrap_or("—")),
+                        &watch.total_new_posts,
+                    ],
                 )));
             }
         }
@@ -886,7 +990,7 @@ impl SettingsPane {
         let (id, label, toggle, times, interval) = if cleanup {
             (
                 "cleanup-toggle",
-                "Scheduled Cleanup",
+                tr("Scheduled Cleanup"),
                 Toggle::Cleanup,
                 TimerField::CleanupTimes,
                 TimerField::CleanupHours,
@@ -894,7 +998,7 @@ impl SettingsPane {
         } else {
             (
                 "sync-toggle",
-                "Scheduled Sync",
+                tr("Scheduled Sync"),
                 Toggle::Sync,
                 TimerField::SyncTimes,
                 TimerField::SyncHours,
@@ -908,26 +1012,25 @@ impl SettingsPane {
                 schedule.next_sync_at.as_deref()
             }
         });
-        let mut rule =
-            block()
-                .child(
-                    row()
-                        .flex_wrap()
-                        .justify_between()
-                        .child(self.toggle_control(id, label, toggle, cx))
-                        .children(next.map(|s| note(format!("Next {}", display_stamp(s))))),
-                )
-                .child(
-                    row()
-                        .flex_wrap()
-                        .items_end()
-                        .gap_3()
-                        .child(self.timer_input("Times (HH:MM)", times))
-                        .child(self.timer_input(
-                            format!("Interval hours (0–{MAX_INTERVAL_HOURS})"),
-                            interval,
-                        )),
-                );
+        let mut rule = block()
+            .child(
+                row()
+                    .flex_wrap()
+                    .justify_between()
+                    .child(self.toggle_control(id, label, toggle, cx))
+                    .children(next.map(|s| note(message("Next {}", &[&display_stamp(s)])))),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .items_end()
+                    .gap_3()
+                    .child(self.timer_input(tr("Times (HH:MM)"), times))
+                    .child(self.timer_input(
+                        message("Interval hours (0–{})", &[&MAX_INTERVAL_HOURS]),
+                        interval,
+                    )),
+            );
         if cleanup {
             let unsaved = saved.is_some_and(|dto| {
                 self.flags.cleanup != dto.auto_trash_enabled
@@ -940,15 +1043,15 @@ impl SettingsPane {
             if view.unsaved {
                 rule = rule.child(feedback(&(
                     false,
-                    "Unsaved cleanup changes. Select Save Schedule to apply.".to_owned(),
+                    tr("Unsaved cleanup changes. Select Save Schedule to apply.").to_owned(),
                 )));
             }
             if let Some(mode) = view.mode {
-                rule = rule.child(note(format!("Saved mode: {mode} (config.toml)")));
+                rule = rule.child(note(message("Saved mode: {} (config.toml)", &[&mode])));
             }
             rule = rule.child(note(view.state));
             if view.warning {
-                rule = rule.child(feedback(&(false, ARCHIVE_WARNING.to_owned())));
+                rule = rule.child(feedback(&(false, tr(ARCHIVE_WARNING).to_owned())));
             }
         }
         rule
@@ -957,8 +1060,8 @@ impl SettingsPane {
     fn schedule(&self, cx: &mut Context<'_, Self>) -> Div {
         let mut result = section_card(
             IconName::Calendar,
-            "Schedule",
-            "Choose when Studio checks your feed, syncs photos and runs cleanup.",
+            tr("Schedule"),
+            tr("Choose when Studio checks your feed, syncs photos and runs cleanup."),
         )
         .child(self.watch_card(cx))
         .child(self.schedule_rule(false, cx))
@@ -967,24 +1070,24 @@ impl SettingsPane {
             result = result.child(
                 block()
                     .items_start()
-                    .child(title("Startup and window"))
+                    .child(title(tr("Startup and window")))
                     .child(self.toggle_control(
                         "at-login",
-                        "Start in the tray when I sign in to Windows",
+                        tr("Start in the tray when I sign in to Windows"),
                         Toggle::StartAtLogin,
                         cx,
                     ))
                     .child(self.toggle_control(
                         "close-to-tray",
-                        "Keep Studio in the tray when I close the window",
+                        tr("Keep Studio in the tray when I close the window"),
                         Toggle::CloseToTray,
                         cx,
                     )),
             );
         } else {
             result = result.child(
-                block().child(title("Startup and window")).child(note(
-                    "Recurring jobs run while Studio is open. Linux Studio has no tray or login launcher and quits when you close the window.",
+                block().child(title(tr("Startup and window"))).child(note(
+                    tr("Recurring jobs run while Studio is open. Linux Studio has no tray or login launcher and quits when you close the window."),
                 )),
             );
         }
@@ -1001,9 +1104,9 @@ impl SettingsPane {
                     button(
                         "schedule-save",
                         if self.saving_schedule {
-                            "Saving…"
+                            tr("Saving…")
                         } else {
-                            "Save Schedule"
+                            tr("Save Schedule")
                         },
                         self.schedule_dirty && !self.saving_schedule,
                         cx.listener(|this, _, _, cx| this.save_schedule(cx)),
@@ -1012,12 +1115,12 @@ impl SettingsPane {
                 )
                 .child(button(
                     "schedule-revert",
-                    "Revert Draft",
+                    tr("Revert Draft"),
                     self.schedule_dirty && !self.saving_schedule,
                     cx.listener(|this, _, _, cx| this.revert_schedule(cx)),
                 ))
                 .when(self.schedule_dirty, |row| {
-                    row.child(note("Unsaved preferences"))
+                    row.child(note(tr("Unsaved preferences")))
                 }),
         )
     }
@@ -1025,65 +1128,396 @@ impl SettingsPane {
     fn local_paths(app: &AppStateDto) -> Div {
         section_card(
             IconName::HardDrive,
-            "Local files",
-            "Studio stores its settings and photo history on this computer.",
+            tr("Local files"),
+            tr("Studio stores its settings and photo history on this computer."),
         )
         .child(
             block()
-                .child(title("Configuration file"))
+                .child(title(tr("Configuration file")))
                 .child(note(app.config_path.clone()).min_w_0().whitespace_normal()),
         )
         .child(
             block()
-                .child(title("Local database"))
+                .child(title(tr("Local database")))
                 .child(note(app.db_path.clone()).min_w_0().whitespace_normal()),
         )
     }
 }
 
-impl Render for SettingsPane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let _palette = paint_scope(cx);
-        let schedule = self.schedule(cx);
-        let connections = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(self.connections(cx))
-            .children(self.app.as_ref().map(Self::local_paths));
-        let sections = if super::content_viewport(window).width >= px(1080.) {
-            div()
-                .flex()
-                .items_start()
-                .gap_4()
-                .child(schedule.flex_1().min_w_0())
-                .child(connections.flex_1().min_w_0())
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(schedule)
-                .child(connections)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Section {
+    Connections,
+    Appearance,
+    Schedule,
+    Advanced,
+}
+
+impl Section {
+    const ALL: [Self; 4] = [
+        Self::Connections,
+        Self::Appearance,
+        Self::Schedule,
+        Self::Advanced,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Connections => tr("Connections"),
+            Self::Appearance => tr("Appearance & language"),
+            Self::Schedule => tr("Sync & schedules"),
+            Self::Advanced => tr("Advanced"),
+        }
+    }
+
+    fn matches(self, query: &str) -> bool {
+        let terms = match self {
+            Self::Connections => {
+                "Connections Weibo Google Photos account cookie keyring credential login authentication token \
+                 Kết nối tài khoản đăng nhập kho khóa hệ điều hành mã"
+            }
+            Self::Appearance => {
+                "Appearance & language font text size theme accent high contrast density accessibility compact cards \
+                 reduce motion light dark system English Vietnamese copy JSON preview clipboard reset defaults \
+                 Giao diện và ngôn ngữ phông chữ cỡ chữ màu nhấn tương phản cao thu gọn thẻ giảm chuyển động \
+                 sáng tối hệ thống tiếng Việt sao chép xem thử bộ nhớ tạm đặt lại mặc định"
+            }
+            Self::Schedule => {
+                "Sync & schedules scheduled cleanup archive trash interval hours times live feed watch minutes \
+                 startup and window tray sign in save schedule Đồng bộ và lịch chạy dọn dẹp định kỳ hẹn giờ \
+                 khởi động cửa sổ khay theo dõi bảng tin phút lưu lịch"
+            }
+            Self::Advanced => {
+                "Advanced storage local files paths database configuration SQLite diagnostics \
+                 Nâng cao tệp cấu hình lưu trữ cơ sở dữ liệu trên máy"
+            }
         };
-        div()
+        let haystack = vietnamese_fold(terms);
+        query.split_whitespace().all(|word| haystack.contains(word))
+    }
+}
+
+impl gpui::EventEmitter<Edit> for SettingsPane {}
+
+impl SettingsPane {
+    pub(super) fn previewing(&self) -> bool {
+        self.original.is_some()
+    }
+
+    fn preview(&mut self, style: Style, cx: &mut Context<'_, Self>) {
+        let original = self.original.unwrap_or_else(|| Style::current(cx));
+        self.original = (style != original).then_some(original);
+        self.appearance_message = None;
+        cx.emit(Edit::Preview(style));
+        cx.notify();
+    }
+
+    fn apply_style(&mut self, cx: &mut Context<'_, Self>) {
+        if self.original.take().is_some() {
+            cx.emit(Edit::Apply);
+            self.appearance_message = None;
+            cx.notify();
+        }
+    }
+
+    fn cancel_style(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(style) = self.original.take() {
+            cx.emit(Edit::Preview(style));
+        }
+        self.appearance_message = None;
+        cx.notify();
+    }
+
+    fn choices<T: Copy + Eq + 'static>(
+        label: &'static str,
+        value: T,
+        options: &[(T, &'static str)],
+        set: fn(&mut Style, T),
+        cx: &Context<'_, Self>,
+    ) -> Div {
+        row()
+            .flex_wrap()
+            .justify_between()
+            .child(tr(label))
+            .child(row().flex_wrap().children(options.iter().enumerate().map(
+                |(index, &(choice, text))| {
+                    Button::new((label, index))
+                        .when_else(
+                            choice == value,
+                            |b| b.primary().icon(IconName::Check),
+                            Button::outline,
+                        )
+                        .label(tr(text))
+                        .toggled(choice == value)
+                        .debug_selector(move || format!("style-{label}-{index}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let mut style = Style::current(cx);
+                            set(&mut style, choice);
+                            this.preview(style, cx);
+                        }))
+                },
+            )))
+    }
+
+    fn appearance(&self, cx: &Context<'_, Self>) -> Div {
+        let style = Style::current(cx);
+        let toggle = |label: &'static str, checked, set: fn(&mut Style, bool)| {
+            Switch::new(label)
+                .label(tr(label))
+                .checked(checked)
+                .on_change(cx.listener(move |this, checked, _, cx| {
+                    let mut style = Style::current(cx);
+                    set(&mut style, *checked);
+                    this.preview(style, cx);
+                }))
+        };
+        section_card(
+            IconName::Palette,
+            tr("Appearance & language"),
+            tr("Preview changes throughout Studio. Apply to keep them on this computer."),
+        )
+        .child(Self::choices(
+            "Language",
+            style.language,
+            &Language::CHOICES,
+            |s, v| s.language = v,
+            cx,
+        ))
+        .child(Self::choices(
+            "Theme",
+            style.theme,
+            &[
+                (Preference::System, tr("System")),
+                (Preference::Light, tr("Light")),
+                (Preference::Dark, tr("Dark")),
+            ],
+            |s, v| s.theme = v,
+            cx,
+        ))
+        .child(Self::choices(
+            "Font",
+            style.font,
+            &[
+                (Typeface::System, tr("System")),
+                (Typeface::Sans, "IBM Plex Sans"),
+                (Typeface::Serif, "IBM Plex Serif"),
+            ],
+            |s, v| s.font = v,
+            cx,
+        ))
+        .child(Self::choices(
+            "Text size",
+            style.size,
+            &[(14, tr("Small")), (16, tr("Default")), (18, tr("Large"))],
+            |s, v| s.size = v,
+            cx,
+        ))
+        .child(Self::choices(
+            "Accent",
+            style.accent,
+            &[
+                (None, tr("Violet")),
+                (Some([0x70_e7cf, 0x00_6153]), tr("Teal")),
+                (Some([0x8f_caff, 0x13_519a]), tr("Blue")),
+            ],
+            |s, v| s.accent = v,
+            cx,
+        ))
+        .child(
+            block()
+                .items_start()
+                .child(toggle("High contrast", style.contrast, |s, v| {
+                    s.contrast = v;
+                }))
+                .child(toggle("Compact cards", style.compact, |s, v| s.compact = v))
+                .child(toggle("Reduce motion", style.reduce_motion, |s, v| {
+                    s.reduce_motion = v;
+                })),
+        )
+        .child(
+            row()
+                .flex_wrap()
+                .child(button(
+                    "copy-style",
+                    tr("Copy theme JSON"),
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        if let Ok(json) = serde_json::to_string_pretty(&Style::current(cx)) {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
+                            this.appearance_message = Some(tr("Appearance copied"));
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .child(button(
+                    "paste-style",
+                    tr("Preview from clipboard"),
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(style) = cx
+                            .read_from_clipboard()
+                            .and_then(|item| item.text())
+                            .and_then(|text| Style::parse(text.as_bytes()))
+                        {
+                            this.preview(style, cx);
+                        } else {
+                            this.appearance_message = Some(tr(
+                                "Invalid theme. Use a supported Studio theme JSON document.",
+                            ));
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .child(button(
+                    "reset-style",
+                    tr("Reset to defaults"),
+                    true,
+                    cx.listener(|this, _, _, cx| this.preview(Style::default(), cx)),
+                )),
+        )
+        .children(self.appearance_message.map(note))
+    }
+
+    fn settings_menu(&self, cx: &Context<'_, Self>) -> Div {
+        let searching = !self.search.read(cx).text().is_empty();
+        let mut menu = div().flex().flex_col().gap_3().flex_none().child(
+            row()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .debug_selector(|| "settings-search".into())
+                        .child(self.search.clone()),
+                )
+                .when(searching, |row| {
+                    row.child(button(
+                        "clear-setting-search",
+                        tr("Clear"),
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.search.update(cx, |input, cx| input.set_text("", cx));
+                            cx.notify();
+                        }),
+                    ))
+                }),
+        );
+        for section in Section::ALL {
+            let dirty = match section {
+                Section::Connections => self.credentials.as_ref().is_some_and(|form| form.dirty),
+                Section::Appearance => self.previewing(),
+                Section::Schedule => self.schedule_dirty,
+                Section::Advanced => false,
+            };
+            let label = section.label();
+            let selected = !searching && self.section == section;
+            menu = menu.child(
+                Button::new(label)
+                    .when_else(
+                        selected,
+                        |b| b.primary().icon(IconName::Check),
+                        Button::outline,
+                    )
+                    .w_full()
+                    .label(if dirty {
+                        format!("{label} •")
+                    } else {
+                        label.to_owned()
+                    })
+                    .when(dirty, |b| {
+                        b.accessibility_label(message("{} · Unsaved changes", &[&label]))
+                    })
+                    .toggled(selected)
+                    .debug_selector(move || format!("settings-{section:?}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.section = section;
+                        this.search.update(cx, |input, cx| input.set_text("", cx));
+                        cx.notify();
+                    })),
+            );
+        }
+        menu.when(self.is_dirty(), |menu| {
+            menu.child(note(tr("• Unsaved changes")))
+        })
+    }
+}
+
+impl Render for SettingsPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = paint_scope(cx);
+        let query = vietnamese_fold(self.search.read(cx).text().trim());
+        let mut body = div().w_full().min_w_0().flex().flex_col().gap_4();
+        let mut found = false;
+        for section in Section::ALL {
+            if query.is_empty() && self.section != section
+                || !query.is_empty() && !section.matches(&query)
+            {
+                continue;
+            }
+            found = true;
+            body = body.child(match section {
+                Section::Appearance => self.appearance(cx),
+                Section::Connections => self.connections(cx),
+                Section::Schedule => self.schedule(cx),
+                Section::Advanced => self
+                    .app
+                    .as_ref()
+                    .map_or_else(|| note(tr("Checking Studio status…")), Self::local_paths),
+            });
+        }
+        if !found {
+            body = body.child(card().child(tr(
+                "No settings found. Try another term or clear the search.",
+            )));
+        }
+        let content = div()
             .id("settings-scroll")
             .size_full()
-            .bg(tone(Tone::Canvas))
-            .text_color(tone(Tone::Text))
+            .child(body.pb_5())
+            .overflow_y_scrollbar();
+        div()
+            .size_full()
+            .flex()
+            .gap_4()
+            .px_5()
+            .pt_1()
+            .max_w(px(1200.))
+            .mx_auto()
+            .child(self.settings_menu(cx).w(px(238.)))
             .child(
                 div()
-                    .w_full()
-                    .max_w(px(1320.))
-                    .mx_auto()
                     .flex()
                     .flex_col()
-                    .gap_4()
-                    .p_5()
-                    .pt_1()
-                    .child(sections),
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(div().flex_1().min_h_0().child(content))
+                    .when(self.previewing(), |panel| {
+                        panel.child(
+                            row()
+                                .flex_none()
+                                .flex_wrap()
+                                .py_3()
+                                .child(
+                                    button(
+                                        "apply-style",
+                                        tr("Apply appearance"),
+                                        true,
+                                        cx.listener(|this, _, _, cx| this.apply_style(cx)),
+                                    )
+                                    .primary()
+                                    .debug_selector(|| "apply-style".into()),
+                                )
+                                .child(
+                                    button(
+                                        "cancel-style",
+                                        tr("Cancel"),
+                                        true,
+                                        cx.listener(|this, _, _, cx| this.cancel_style(cx)),
+                                    )
+                                    .debug_selector(|| "cancel-style".into()),
+                                ),
+                        )
+                    }),
             )
-            .overflow_y_scrollbar()
     }
 }
 
@@ -1155,6 +1589,43 @@ fn button(
 mod tests {
     use super::*;
     use crate::desktop::types::CleanupScopeDto;
+
+    #[test]
+    fn search_finds_group_titles_and_controls_in_either_language() {
+        for (section, terms) in [
+            (Section::Connections, &["Connections", "ket noi"][..]),
+            (
+                Section::Appearance,
+                &[
+                    "Appearance & language",
+                    "Giao diện và ngôn ngữ",
+                    "Accent",
+                    "mau nhan",
+                    "Compact cards",
+                    "Thu gọn thẻ",
+                    "Reduce motion",
+                    "Giảm chuyển động",
+                ],
+            ),
+            (
+                Section::Schedule,
+                &[
+                    "Sync & schedules",
+                    "Đồng bộ và lịch chạy",
+                    "theo doi bang tin",
+                ],
+            ),
+            (
+                Section::Advanced,
+                &["Advanced", "Nâng cao", "Dữ liệu trên máy"],
+            ),
+        ] {
+            for query in terms {
+                assert!(section.matches(&vietnamese_fold(query)), "{query}");
+            }
+            assert!(!section.matches("unknown fixture"));
+        }
+    }
 
     #[test]
     fn both_mode_is_saved_even_with_a_pending_timer_edit() {
