@@ -279,12 +279,16 @@ impl PhotosPane {
     fn note_changed(&mut self, field: &Entity<Input>, cx: &mut Context<'_, Self>) {
         self.search_id = self.search_id.wrapping_add(1);
         let id = self.search_id;
-        let text = field.read(cx).text().to_owned();
+        let text = field.read(cx).text().trim().to_owned();
+        cx.notify();
+        if self.filters.note.trim() == text.as_str() {
+            return;
+        }
         let timer = cx.background_executor().timer(Duration::from_millis(250));
         cx.spawn(async move |this, cx| {
             timer.await;
             let _ = this.update(cx, |this, cx| {
-                if this.search_id == id && this.filters.note != text {
+                if this.search_id == id && this.filters.note.trim() != text.as_str() {
                     this.filters.note = text;
                     this.change_filter(cx);
                 }
@@ -1023,6 +1027,162 @@ mod gpui_tests {
     }
 
     #[cfg(debug_assertions)]
+    fn note_search_status(
+        cx: &mut gpui::VisualTestContext,
+    ) -> Result<([String; 2], bool), Box<dyn std::error::Error>> {
+        let tree = cx
+            .update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.debug_a11y_tree_json()
+            })
+            .ok_or("capture the rendered Photos accessibility tree")?;
+        let tree: serde_json::Value = serde_json::from_str(&tree)?;
+        let nodes = tree["nodes"].as_object().ok_or("find AccessKit nodes")?;
+        let read_label = |id: &'static str| {
+            // GPUI stores the Debug form of the leaf ID in the tree snapshot.
+            let element_id = format!("{:?}", gpui::ElementId::from(id));
+            nodes
+                .values()
+                .find(|node| {
+                    node["element_id"].as_str() == Some(element_id.as_str())
+                        && node["aria"]["role"].as_str() == Some("Status")
+                })
+                .and_then(|node| node["aria"]["label"].as_str())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("Photos Status node {id} has no accessible label"))
+        };
+        let labels = [
+            read_label("photos-state")?,
+            read_label("photos-page-summary")?,
+        ];
+        Ok((labels, cx.debug_bounds("clear-note").is_some()))
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn compact_note_search_keeps_no_results_pending_until_the_latest_edit_settles(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::desktop::gpui_ui::{
+            preferences::{Language, Style},
+            theme,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.sqlite3");
+        let item = make_cleanup_fixture(&db_path).expect("seed one uploaded photo");
+        let key = photo_key(&item);
+        let version = w2g_db::db_version_token(&db_path);
+        let runtime = DesktopRuntime::with_credential_store(
+            dir.path().to_path_buf(),
+            dir.path().join("config.toml"),
+            db_path.clone(),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let clock = cx.background_executor.clone();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let mut style = Style::current(cx);
+            style.language = Language::En;
+            theme::update(cx, style, gpui::WindowAppearance::Dark);
+        });
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let mut pane = PhotosPane::new(runtime, window, cx);
+            pane.thumbnails
+                .insert(key.clone(), Err("offline fixture".to_owned()));
+            pane.filters.album = "Album A".to_owned();
+            pane.filters.uid = key.0.clone();
+            pane.filters.status = "uploaded".to_owned();
+            pane.filters.order = w2g_db::queries::PhotoSortOrder::Oldest;
+            pane.selection
+                .selected
+                .insert(key.clone(), "uploaded".to_owned());
+            pane.change_filter(cx);
+            pane
+        });
+        cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(560.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        let status = |cx: &mut gpui::VisualTestContext| {
+            note_search_status(cx).expect("read Photos Status labels")
+        };
+        let settled = (
+            ["No photos match these filters", "0 photos · Page 1 of 1"].map(str::to_owned),
+            true,
+        );
+        let pending = (
+            ["Loading photos", "Loading photos…"].map(str::to_owned),
+            false,
+        );
+        cx.update(|window, app| {
+            pane.update(app, |pane, cx| pane.focus_search(window, cx));
+        });
+        cx.simulate_input("missing");
+        clock.advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+        let first_query = pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.filters.note, "missing");
+            assert!(!pane.loading && pane.error.is_none());
+            assert_eq!(pane.page.as_ref().map(|page| page.total), Some(0));
+            pane.query_id
+        });
+        assert_eq!(status(cx), settled);
+
+        cx.simulate_input("a");
+        assert_eq!(status(cx), pending);
+
+        clock.advance_clock(Duration::from_millis(150));
+        cx.simulate_input("b");
+        clock.advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.query_id, first_query);
+            assert_eq!(pane.filters.note, "missing");
+        });
+        assert_eq!(status(cx), pending);
+
+        clock.advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.query_id, first_query.wrapping_add(1));
+            assert_eq!(pane.filters.note, "missingab");
+            assert!(!pane.loading && pane.error.is_none());
+            assert_eq!(pane.page.as_ref().map(|page| page.total), Some(0));
+        });
+        assert_eq!(status(cx), settled);
+
+        cx.simulate_keystrokes("space");
+        pane.read_with(cx, |pane, app| {
+            assert_eq!(pane.note.read(app).text(), "missingab ");
+        });
+        assert_eq!(status(cx), settled);
+        clock.advance_clock(Duration::from_millis(250));
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.query_id, first_query.wrapping_add(1));
+            assert_eq!(pane.filters.note, "missingab");
+        });
+
+        let clear = cx.debug_bounds("clear-note").unwrap();
+        cx.simulate_click(clear.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, app| {
+            assert_eq!(pane.filters.album, "Album A");
+            assert_eq!(pane.filters.uid, key.0);
+            assert_eq!(pane.filters.status, "uploaded");
+            assert_eq!(pane.filters.order, w2g_db::queries::PhotoSortOrder::Oldest);
+            assert_eq!(pane.note.read(app).text(), "");
+            assert!(pane.filters.note.is_empty() && pane.selection.selected.contains_key(&key));
+            assert_eq!(pane.page_items().first().map(photo_key), Some(key));
+        });
+        assert_eq!(w2g_db::db_version_token(&db_path), version);
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn clicking_reset_replaces_an_in_flight_photo_filter_query(cx: &mut TestAppContext) {
         use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, px, size};
@@ -1503,6 +1663,160 @@ mod gpui_tests {
                 assert!(pane.cleanup_review.is_none());
                 assert!(!pane.busy);
                 assert_eq!(pane.selection.selected.len(), 2);
+            });
+            assert_eq!(w2g_db::db_version_token(&db_path), version);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn seed_cleanup_pages(
+        path: &std::path::Path,
+        per_page: i64,
+    ) -> Result<Vec<PhotoKey>, Box<dyn std::error::Error>> {
+        use w2g_core::config_profiles::AlbumEntry;
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::records::{PhotoRecord, PostRecord};
+
+        let db = w2g_db::SyncDatabase::open(path)?;
+        db.albums
+            .upsert_album_entry(None, AlbumEntry::new("Album A", vec!["100".to_owned()]))?;
+        db.albums.set_album_id("Album A", "saved-fixture")?;
+        let photos: Vec<_> = (0..=per_page)
+            .map(|n| {
+                let mut photo =
+                    PhotoRecord::new(format!("fixture-{n}"), "post", PhotoStatus::Uploaded);
+                photo.dedup_key = Some(format!("dedup-{n}"));
+                photo.media_key = Some(format!("media-{n}"));
+                photo
+            })
+            .collect();
+        db.photos.record_batch_sync(
+            "100",
+            1,
+            &["post"],
+            &photos,
+            Some("Album A"),
+            &[PostRecord::new("post")],
+        )?;
+        Ok(photos
+            .into_iter()
+            .map(|photo| ("100".to_owned(), photo.pid))
+            .collect())
+    }
+
+    #[cfg(debug_assertions)]
+    fn click_cleanup_control(
+        cx: &mut gpui::VisualTestContext,
+        selector: &'static str,
+    ) -> Result<(), String> {
+        let bounds = cx
+            .debug_bounds(selector)
+            .ok_or_else(|| format!("missing {selector}"))?;
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn cleanup_review_requires_a_selected_uploaded_photo_on_this_page(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::{
+            preferences::{Language, Style},
+            theme,
+        };
+        use gpui::{px, size};
+
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let db_path = temp.path().join("state.sqlite3");
+        drop(w2g_db::SyncDatabase::open(&db_path).expect("create empty fixture database"));
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path.clone(),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.update(|window, cx| {
+            let mut style = Style::current(cx);
+            style.language = Language::En;
+            theme::update(cx, style, window.appearance());
+        });
+        cx.run_until_parked();
+        let per_page = pane.read_with(cx, |pane, _| pane.filters.per_page);
+        let keys = seed_cleanup_pages(&db_path, per_page).expect("seed both fixture pages");
+        let version = w2g_db::db_version_token(&db_path);
+        pane.update(cx, |pane, cx| {
+            // Suppress CDN fetches on both pages, including the prefetched page.
+            for key in keys {
+                pane.thumbnails
+                    .insert(key, Err("offline fixture".to_owned()));
+            }
+            pane.refresh(cx);
+        });
+        cx.run_until_parked();
+
+        let previous = pane.read_with(cx, |pane, _| {
+            let snapshot = pane.page.as_ref().expect("read the first fixture page");
+            assert_eq!((snapshot.page, snapshot.pages), (1, 2));
+            photo_key(&snapshot.items[0])
+        });
+        click_cleanup_control(cx, "photos-select-0").expect("select a photo on the first page");
+        cx.update(|window, app| pane.update(app, |pane, cx| pane.focus.focus(window, cx)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-right");
+        cx.run_until_parked();
+
+        let (current, review_id) = pane.read_with(cx, |pane, _| {
+            let snapshot = pane.page.as_ref().expect("read the second fixture page");
+            assert_eq!((snapshot.page, snapshot.items.len()), (2, 1));
+            assert_eq!(pane.selection.selected.len(), 1);
+            assert!(pane.selection.selected.contains_key(&previous));
+            (photo_key(&snapshot.items[0]), pane.cleanup_id)
+        });
+        assert_ne!(current, previous);
+
+        let actions = [
+            (PhotoActionKind::Archive, "Review Archive"),
+            (PhotoActionKind::Trash, "Review Trash"),
+        ];
+        for (_, label) in actions {
+            click_cleanup_control(cx, label).expect("click the disabled review control");
+            pane.read_with(cx, |pane, _| {
+                assert_eq!(
+                    pane.cleanup_id, review_id,
+                    "{label} must not start a review"
+                );
+                assert!(pane.cleanup_review.is_none() && !pane.busy);
+            });
+        }
+        assert_eq!(w2g_db::db_version_token(&db_path), version);
+
+        click_cleanup_control(cx, "photos-select-0").expect("select the photo on the second page");
+        let selected = pane.read_with(cx, |pane, _| pane.selection.selected.clone());
+        assert_eq!(selected.len(), 2);
+        assert!(selected.contains_key(&previous) && selected.contains_key(&current));
+
+        for (kind, label) in actions {
+            click_cleanup_control(cx, label).expect("open the selected-photo review");
+            pane.read_with(cx, |pane, _| {
+                let review = pane.cleanup_review.as_ref().expect("open the review");
+                assert_eq!(review.kind, kind);
+                assert_eq!(review.hidden, 1);
+                let preview = review.result.as_ref().unwrap().as_ref().unwrap();
+                assert_eq!(preview.actionable_count(), 1);
+                assert_eq!(preview.items().len(), 1);
+                let item = &preview.items()[0];
+                assert_eq!(item.uid.as_deref(), Some(current.0.as_str()));
+                assert_eq!(item.pid.as_deref(), Some(current.1.as_str()));
+            });
+            click_cleanup_control(cx, "cleanup-cancel").expect("cancel the review");
+            pane.read_with(cx, |pane, _| {
+                assert!(pane.cleanup_review.is_none() && !pane.busy);
+                assert_eq!(pane.selection.selected, selected);
             });
             assert_eq!(w2g_db::db_version_token(&db_path), version);
         }

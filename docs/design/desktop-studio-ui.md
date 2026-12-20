@@ -88,7 +88,8 @@ cannot be requeued here.
 #### Photos
 
 Browse photos collected from Weibo. Search by note or filter by album or
-account. **Clear note search** in an empty result removes only the note filter.
+account. A pending note search shows a loading state instead of the previous
+empty result. **Clear note search** removes only the note filter.
 The album and account menus open below their controls. Press Escape
 to close the menu and keep the current filter. Use **Select** on a tile or
 **Select page** to reveal the actions for selected photos. Shift-click

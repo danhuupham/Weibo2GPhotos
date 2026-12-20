@@ -228,6 +228,10 @@ impl PhotosPane {
             || !self.filters.note.trim().is_empty()
     }
 
+    fn results_loading(&self, cx: &Context<'_, Self>) -> bool {
+        self.loading || self.note.read(cx).text().trim() != self.filters.note.trim()
+    }
+
     fn filter_card(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         card()
             .px_3()
@@ -283,8 +287,8 @@ impl PhotosPane {
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         if event.keystroke.key == "enter" {
                             this.search_id = this.search_id.wrapping_add(1);
-                            let value = this.note.read(cx).text().to_owned();
-                            if this.filters.note != value {
+                            let value = this.note.read(cx).text().trim().to_owned();
+                            if this.filters.note.trim() != value.as_str() {
                                 this.filters.note = value;
                                 this.change_filter(cx);
                             }
@@ -751,6 +755,7 @@ impl PhotosPane {
         div()
             .id("photos-state")
             .role(Role::Status)
+            .aria_label(title)
             .pt_6()
             .flex()
             .flex_col()
@@ -812,14 +817,16 @@ impl PhotosPane {
                     .vertical_scrollbar(&self.gallery_scroll)
             }
         };
-        if self.loading && self.page_items().is_empty() {
+        if self.results_loading(cx) && self.page_items().is_empty() {
+            let title = tr("Loading photos");
             return wrap(
                 scroll.child(
                     div()
                         .id("photos-state")
                         .role(Role::Status)
+                        .aria_label(title)
                         .child(status_message(
-                            tr("Loading photos"),
+                            title,
                             tr("Reading the local Weibo catalog.").to_owned(),
                             Tone::Text,
                         )),
@@ -1075,6 +1082,19 @@ impl PhotosPane {
                 .get(&photo_key(photo))
                 .is_some_and(Result::is_err)
         });
+        let summary: SharedString = if self.results_loading(cx) {
+            tr("Loading photos…").into()
+        } else {
+            message(
+                if total == 1 {
+                    "{} photo · Page {} of {}"
+                } else {
+                    "{} photos · Page {} of {}"
+                },
+                &[&number(total), &number(current), &number(pages)],
+            )
+            .into()
+        };
         let nav = [
             (tr("First"), 1, current > 1),
             (tr("Previous"), current.saturating_sub(1), current > 1),
@@ -1095,18 +1115,8 @@ impl PhotosPane {
                         div()
                             .id("photos-page-summary")
                             .role(Role::Status)
-                            .child(hint(if self.loading {
-                                tr("Loading photos…").to_owned()
-                            } else {
-                                message(
-                                    if total == 1 {
-                                        "{} photo · Page {} of {}"
-                                    } else {
-                                        "{} photos · Page {} of {}"
-                                    },
-                                    &[&number(total), &number(current), &number(pages)],
-                                )
-                            })),
+                            .aria_label(summary.clone())
+                            .child(hint(summary)),
                     )
                     .when(load_failed, |el| {
                         el.child(
