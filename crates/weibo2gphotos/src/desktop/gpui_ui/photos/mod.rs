@@ -7,6 +7,7 @@ mod view;
 #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 mod loupe_tests;
 
+use crate::desktop::gpui_ui::locale::tr;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,7 +49,7 @@ pub(super) const STATUSES: &[(&str, &str)] = &[
 const THUMB_WORKERS: usize = 4;
 const MAX_THUMB_CACHE: usize = 256;
 
-pub(super) struct LoupeVisibilityChanged;
+pub(super) struct PhotoDialogChanged;
 
 struct LoupeDetailsScroll {
     handle: ScrollHandle,
@@ -144,6 +145,9 @@ pub(crate) struct PhotosPane {
     preview_pending: Option<(String, String, u64)>,
     focus: FocusHandle,
     loupe_focus: FocusHandle,
+    cleanup_focus: FocusHandle,
+    cleanup_cancel: FocusHandle,
+    cleanup_opener: Option<WeakFocusHandle>,
     gallery_scroll: ScrollHandle,
     body_scroll: ScrollHandle,
     loupe_details_scroll: LoupeDetailsScroll,
@@ -160,7 +164,7 @@ pub(crate) struct PhotosPane {
     _subscriptions: Vec<Subscription>,
 }
 
-impl gpui::EventEmitter<LoupeVisibilityChanged> for PhotosPane {}
+impl gpui::EventEmitter<PhotoDialogChanged> for PhotosPane {}
 
 impl PhotosPane {
     pub(crate) fn new(
@@ -213,6 +217,9 @@ impl PhotosPane {
             preview_pending: None,
             focus: cx.focus_handle(),
             loupe_focus: cx.focus_handle(),
+            cleanup_focus: cx.focus_handle(),
+            cleanup_cancel: cx.focus_handle().tab_stop(true),
+            cleanup_opener: None,
             gallery_scroll: ScrollHandle::new(),
             body_scroll: ScrollHandle::new(),
             loupe_details_scroll,
@@ -259,7 +266,7 @@ impl PhotosPane {
         self.search_id = self.search_id.wrapping_add(1);
         self.selection.clear();
         self.picker = None;
-        self.cleanup_review = None;
+        self.close_review(cx);
         self.reset_scroll();
         self.close_loupe(cx);
     }
@@ -294,7 +301,7 @@ impl PhotosPane {
     }
 
     fn load(&mut self, refresh_choices: bool, cx: &mut Context<'_, Self>) {
-        self.cleanup_review = None;
+        self.close_review(cx);
         // A resize can supersede the first page query before it returns. Carry
         // unresolved choices into its replacement; a successful empty list is ready.
         let refresh_choices = refresh_choices || self.picker_choices != PickerChoices::Ready;
@@ -411,7 +418,7 @@ impl PhotosPane {
             let stop = Arc::clone(&self.stop);
             let task = cx.background_spawn(async move {
                 if stop.is_set() {
-                    return Err("Thumbnail request cancelled".to_owned());
+                    return Err(tr("Thumbnail request cancelled").to_owned());
                 }
                 load_thumbnail(&data, &remote, Some(&ext), ThumbSize::Grid)
             });
@@ -528,12 +535,16 @@ impl PhotosPane {
         .detach();
     }
 
-    #[cfg(all(test, feature = "gpui-ui-test"))]
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
     pub(super) fn has_loupe_detail(&self, uid: &str, pid: &str) -> bool {
         self.loupe
             .detail
             .as_ref()
             .is_some_and(|detail| detail.item.uid == uid && detail.item.pid == pid)
+    }
+
+    pub(super) const fn dialog_is_open(&self) -> bool {
+        self.loupe_is_open() || self.cleanup_review.is_some()
     }
 
     pub(super) const fn loupe_is_open(&self) -> bool {
@@ -547,7 +558,7 @@ impl PhotosPane {
         self.load_loupe_photo(uid, pid, cx);
         if first_open {
             self.loupe_details_scroll.handle = ScrollHandle::new();
-            cx.emit(LoupeVisibilityChanged);
+            cx.emit(PhotoDialogChanged);
         }
     }
 
@@ -615,7 +626,7 @@ impl PhotosPane {
                         this.loupe.cover_slot = cover_slot;
                     }
                     Ok(None) => {
-                        this.loupe.error = Some("Photo not found in local state.".to_owned());
+                        this.loupe.error = Some(tr("Photo not found in local state.").to_owned());
                     }
                     Err(error) => this.loupe.error = Some(error),
                 }
@@ -674,7 +685,7 @@ impl PhotosPane {
         self.focus_loupe = false;
         self.loupe_opener = None;
         if was_open {
-            cx.emit(LoupeVisibilityChanged);
+            cx.emit(PhotoDialogChanged);
             cx.notify();
         }
     }
@@ -731,10 +742,10 @@ impl PhotosPane {
                 .pick_cover_target_if_current_blocking(&uid, &pid, expected_slot.key)
                 .map_err(|err| err.to_string())?;
             if target.logical_album != expected_album {
-                return Ok(
-                    "The photo moved to another album. No remote cover change was started."
-                        .to_owned(),
-                );
+                return Ok(tr(
+                    "The photo moved to another album. No remote cover change was started.",
+                )
+                .to_owned());
             }
             let album = target.title;
             if expected_slot.album_id.trim().is_empty() {
@@ -816,9 +827,10 @@ impl PhotosPane {
             id,
             kind,
             hidden,
-            result: empty.then(|| Err("No selected photos are on this page.".to_owned())),
+            result: empty.then(|| Err(tr("No selected photos are on this page.").to_owned())),
         });
         self.focus_cleanup_review = true;
+        cx.emit(PhotoDialogChanged);
         cx.notify();
         if empty {
             return;
@@ -843,6 +855,14 @@ impl PhotosPane {
         .detach();
     }
 
+    fn close_review(&mut self, cx: &mut Context<'_, Self>) {
+        if self.cleanup_review.take().is_some() {
+            self.focus_cleanup_review = true;
+            cx.emit(PhotoDialogChanged);
+            cx.notify();
+        }
+    }
+
     fn confirm_cleanup(&mut self, id: u64, cx: &mut Context<'_, Self>) {
         if self.busy || self.loading || self.cleanup_review.as_ref().is_none_or(|review| {
             review.id != id
@@ -858,6 +878,8 @@ impl PhotosPane {
         else {
             return;
         };
+        self.focus_cleanup_review = true;
+        cx.emit(PhotoDialogChanged);
         self.run_action(kind, cx, move |runtime, stop| {
             runtime
                 .apply_photo_cleanup_sync(preview, Some(stop))
@@ -1027,6 +1049,26 @@ mod gpui_tests {
         });
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            pane.filters.note = "missing note".into();
+            pane.note
+                .update(cx, |input, cx| input.set_text("missing note", cx));
+            pane.filters.status = "uploaded".into();
+            pane.selection
+                .selected
+                .insert(key.clone(), "uploaded".to_owned());
+            pane.change_filter(cx);
+        });
+        cx.run_until_parked();
+        let clear = cx.debug_bounds("clear-note").expect("clear only the note");
+        cx.simulate_click(clear.center(), Modifiers::none());
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, app| {
+            assert_eq!(pane.filters.status, "uploaded");
+            assert_eq!(pane.note.read(app).text(), "");
+            assert!(pane.selection.selected.contains_key(&key));
+            assert_eq!(pane.page_items().first().map(photo_key), Some(key.clone()));
+        });
         let position = cx
             .debug_bounds("photos-reset-filters")
             .expect("show Reset filters in the wide layout")

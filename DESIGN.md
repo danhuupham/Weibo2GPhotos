@@ -26,7 +26,9 @@ Show keyboard focus even on a selected control.
 
 ## Typography
 
-Use GPUI Kit’s system font for navigation, headings, charts and counts.
+Use the selected Studio font for navigation, headings, charts and counts.
+Default to the system font. Check compact and comfortable layouts at all
+three text sizes and leave confirmation actions reachable in both languages.
 Use the Kit text scale and weight to distinguish titles from supporting text.
 Check Vietnamese diacritics, Han characters and grouped seven-digit counts
 at the display scale used for the native window. When a name is truncated,

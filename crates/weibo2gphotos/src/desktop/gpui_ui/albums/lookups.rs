@@ -1,5 +1,6 @@
 //! On-demand Hán–Việt and Weibo lookups. Results never save a profile automatically.
 
+use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::gpui_ui::theme::{Tone, tone};
 use gpui::{Context, Div, Entity, KeyDownEvent, Subscription, div, prelude::*, px};
 use gpui_component::{Disableable, checkbox::Checkbox};
@@ -122,9 +123,9 @@ impl AlbumsPane {
             .flex()
             .flex_col()
             .gap_4()
-            .child(div().text_sm().text_color(tone(Tone::Muted)).child(
+            .child(div().text_sm().text_color(tone(Tone::Muted)).child(tr(
                 "Verify results before adding them to your draft. Lookups never save a profile.",
-            ))
+            )))
             .child(
                 div()
                     .flex()
@@ -139,12 +140,16 @@ impl AlbumsPane {
         let enabled = !self.lookups.sino_busy;
         let reverse = self.lookups.sino_reverse;
         let mode = self.lookups.han_mode;
-        let looking = if enabled { "Look up" } else { "Looking up…" };
+        let looking = if enabled {
+            tr("Look up")
+        } else {
+            tr("Looking up…")
+        };
         let can_search = !self.lookups.sino_input.read(cx).text().trim().is_empty();
-        card("Hán–Việt name lookup")
-            .child(div().text_sm().child(
+        card(tr("Hán–Việt name lookup"))
+            .child(div().text_sm().child(tr(
                 "Sends the entered name to the Hán–Việt dictionary only when you choose Look up.",
-            ))
+            )))
             .child(
                 div()
                     .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _, cx| {
@@ -166,7 +171,7 @@ impl AlbumsPane {
                     .gap_2()
                     .child(button(
                         "han-to-viet",
-                        "Han → Hán–Việt",
+                        tr("Han → Hán–Việt"),
                         enabled,
                         !reverse,
                         cx,
@@ -178,7 +183,7 @@ impl AlbumsPane {
                     ))
                     .child(button(
                         "viet-to-han",
-                        "Hán–Việt → Han",
+                        tr("Hán–Việt → Han"),
                         enabled,
                         reverse,
                         cx,
@@ -191,7 +196,7 @@ impl AlbumsPane {
                     .when(reverse, |this| {
                         this.child(button(
                             "simplified",
-                            "Simplified",
+                            tr("Simplified"),
                             enabled,
                             mode == HanMode::Simp,
                             cx,
@@ -203,7 +208,7 @@ impl AlbumsPane {
                         ))
                         .child(button(
                             "traditional",
-                            "Traditional",
+                            tr("Traditional"),
                             enabled,
                             mode == HanMode::Trad,
                             cx,
@@ -238,17 +243,17 @@ impl AlbumsPane {
                 Some(div().flex().flex_col().gap_2().text_sm()
                     .child(format!("{} → {text}", result.input))
                     .when(!result.unmatched.is_empty(), |this|
-                        this.child(format!("Unmatched: {}", result.unmatched.join(", "))))
+                        this.child(message("Unmatched: {}", &[&(result.unmatched.join(", "))])))
                     .child(div().flex().flex_wrap().gap_2()
-                        .child(button("use-reading", "Use reading as album name", can_edit && has_reading, false, cx,
+                        .child(button("use-reading", tr("Use reading as album name"), can_edit && has_reading, false, cx,
                             move |pane, cx| pane.set_field(Field::Name, &text, cx)))
-                        .child(button("use-han", "Use original Han as name note", can_edit, false, cx,
+                        .child(button("use-han", tr("Use original Han as name note"), can_edit, false, cx,
                             move |pane, cx| pane.set_field(Field::Han, &han, cx)))))
             }
             Ok(SinoLookupRespDto::Reverse(result)) => Some(div().flex().flex_col().gap_2().text_sm()
-                .child(format!("Candidates for “{}”. Choose each symbol to append it to the draft Han name.", result.input))
+                .child(message("Candidates for “{}”. Choose each symbol to append it to the draft Han name.", &[&result.input]))
                 .when(!result.unmatched.is_empty(), |this|
-                    this.child(format!("Unmatched: {}", result.unmatched.join(", "))))
+                    this.child(message("Unmatched: {}", &[&(result.unmatched.join(", "))])))
                 .children(result.result.iter().enumerate().map(|(entry_index, entry)| {
                     div().flex().flex_wrap().gap_2().child(entry.syllable.clone())
                         .children(entry.candidates.iter().take(8).enumerate().map(|(idx, candidate)| {
@@ -269,8 +274,8 @@ impl AlbumsPane {
     fn render_uid(&self, can_edit: bool, cx: &mut Context<'_, Self>) -> Div {
         let enabled = !self.lookups.uid_busy;
         let can_search = !self.lookups.uid_input.read(cx).text().trim().is_empty();
-        card("Weibo UID Finder")
-            .child(div().text_sm().child("Search Weibo by exact UID or name. Check the account details, then add the source explicitly."))
+        card(tr("Weibo UID Finder"))
+            .child(div().text_sm().child(tr("Search Weibo by exact UID or name. Check the account details, then add the source explicitly.")))
             .child(
                 div()
                     .on_key_down(cx.listener(|pane, event: &KeyDownEvent, _, cx| {
@@ -287,14 +292,14 @@ impl AlbumsPane {
             )
             .child(div().flex().items_center().flex_wrap().gap_3()
                 .child(Checkbox::new("uid-organizations")
-                    .label("Organizations only")
+                    .label(tr("Organizations only"))
                     .disabled(!enabled)
                     .checked(self.lookups.org_only)
                     .on_change(cx.listener(|pane, checked, _, cx| {
                         pane.lookups.org_only = *checked;
                         cx.notify();
                     })))
-                .child(button("run-uid-lookup", if enabled { "Find UID" } else { "Searching…" },
+                .child(button("run-uid-lookup", if enabled { tr("Find UID") } else { tr("Searching…") },
                     enabled && can_search, false, cx, Self::lookup_uid)))
             .when_some(self.lookups.uid_result.as_ref(), |this, result| match result {
                 Err(err) => this.child(error_line(err)),
@@ -314,7 +319,7 @@ impl AlbumsPane {
             .flex_col()
             .gap_2()
             .when(result.users.is_empty(), |this| {
-                this.child("No matching accounts.")
+                this.child(tr("No matching accounts."))
             })
             .children(
                 result
@@ -347,14 +352,14 @@ impl AlbumsPane {
                         this.child(user.description.clone())
                     })
                     .when_some(user.album.clone(), |this, album| {
-                        this.child(format!("Already linked: {album}"))
+                        this.child(message("Already linked: {}", &[&album]))
                     })
                     .child(button(
                         ("add-found-uid", index),
                         if added {
-                            "Added to draft"
+                            tr("Added to draft")
                         } else {
-                            "Add UID to draft"
+                            tr("Add UID to draft")
                         },
                         can_edit && !added,
                         false,

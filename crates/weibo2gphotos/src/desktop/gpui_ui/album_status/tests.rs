@@ -122,6 +122,24 @@ async fn keys_select_inspect_retry_and_close_in_virtualized_status(cx: &mut Test
 }
 
 #[gpui::test]
+async fn refreshing_while_inspecting_reloads_the_saved_destination(cx: &mut TestAppContext) {
+    let reader = Arc::new(Fixture::default());
+    let source = Arc::clone(&reader);
+    let window = open_fixture(cx, source).await.unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let view = window.root(&mut cx).unwrap();
+    cx.simulate_keystrokes("down down enter");
+    assert!(view.read_with(&cx, |pane, _| matches!(pane.detail, Detail::Error(_))));
+    reader.prepend_album.store(true, Ordering::Relaxed);
+    cx.simulate_keystrokes("f5");
+    assert!(view.read_with(&cx, |pane, _| {
+        pane.selected == 3 && matches!(pane.detail, Detail::Ready(_))
+    }));
+    assert_eq!(reader.detail_attempts.load(Ordering::Relaxed), 2);
+}
+
+#[gpui::test]
 async fn enter_and_escape_on_the_focused_close_button_restore_grid_navigation(
     cx: &mut TestAppContext,
 ) {

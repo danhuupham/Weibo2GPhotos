@@ -1,5 +1,6 @@
 //! Album form draft and validation, carried forward from the previous Studio editor.
 
+use crate::desktop::gpui_ui::locale::tr;
 use crate::desktop::types::{AlbumConfigDto, AlbumOverrides, AlbumUpsertReq};
 use w2g_core::config_profiles::{
     normalize_aspect_ratio_list, parse_aspect_ratio_item, parse_uid_list_str, split_comma_tokens,
@@ -35,11 +36,11 @@ impl TriBool {
     }
 
     #[must_use]
-    pub(super) const fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Inherit => "Inherit",
-            Self::True => "On",
-            Self::False => "Off",
+            Self::Inherit => tr("Inherit"),
+            Self::True => tr("On"),
+            Self::False => tr("Off"),
         }
     }
 }
@@ -120,11 +121,11 @@ impl AlbumDraft {
     pub(super) fn to_upsert_req(&self) -> Result<AlbumUpsertReq, String> {
         let name = self.name.trim();
         if name.is_empty() {
-            return Err("Album name must not be empty.".to_owned());
+            return Err(tr("Album name must not be empty.").to_owned());
         }
         let uids = parse_uid_list_str(&self.uids_text).map_err(|e| e.to_string())?;
         if uids.is_empty() {
-            return Err("At least one Weibo UID is required.".to_owned());
+            return Err(tr("At least one Weibo UID is required.").to_owned());
         }
         let ctx = format!("for album '{name}'");
         let fc = parse_opt_float_field(&self.face_confidence, "face_confidence_threshold", &ctx)?;
@@ -141,7 +142,7 @@ impl AlbumDraft {
         } else {
             let parsed = normalize_aspect_ratio_list(&[ratios_trimmed.to_owned()]);
             if parsed.is_empty() {
-                return Err("Aspect ratios override yielded no valid entries.".to_owned());
+                return Err(tr("Aspect ratios override yielded no valid entries.").to_owned());
             }
             for item in &parsed {
                 parse_aspect_ratio_item(item).map_err(|reason| {

@@ -1,5 +1,6 @@
 //! Retry and failure triage plus recent sync history. Recovery itself stays in Photos.
 
+use crate::desktop::gpui_ui::locale::{message, tr};
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -57,6 +58,7 @@ pub(super) struct IssuesPane {
     last_read: Option<Instant>,
     report: Option<IssuesReport>,
     error: Option<String>,
+    retry_result: Option<Result<(), String>>,
     task: Option<Task<()>>,
     pending: bool,
     expanded_groups: HashSet<String>,
@@ -76,6 +78,7 @@ impl IssuesPane {
             last_read: None,
             report: None,
             error: None,
+            retry_result: None,
             task: None,
             pending: false,
             expanded_groups: HashSet::new(),
@@ -153,7 +156,7 @@ impl IssuesPane {
             .id("issues-failure-groups")
             .min_w_0()
             .w_full()
-            .title(section_heading("Photos needing attention"));
+            .title(section_heading(tr("Photos needing attention")));
         let Some(failures) = self
             .report
             .as_ref()
@@ -161,36 +164,38 @@ impl IssuesPane {
         else {
             return column.child(if self.report.is_some() {
                 empty_state(
-                    "No retrying or failed photos",
-                    "Any problems found during sync will show here.",
+                    tr("No retrying or failed photos"),
+                    tr("Any problems found during sync will show here."),
                 )
             } else if self.error.is_some() {
                 empty_state(
-                    "Photo issues are unavailable",
-                    "Use Retry to read the library again.",
+                    tr("Photo issues are unavailable"),
+                    tr("Use Retry to read the library again."),
                 )
             } else {
-                empty_state("Checking for issues…", "Reading the local library.")
+                empty_state(tr("Checking for issues…"), tr("Reading the local library."))
             });
         };
         if failures.classes.is_empty() {
             return column.child(empty_state(
-                "No retrying or failed photos",
-                "Any problems found during sync will show here.",
+                tr("No retrying or failed photos"),
+                tr("Any problems found during sync will show here."),
             ));
         }
         column = column
-            .child(note("Open a group for source errors and photo examples."))
+            .child(note(tr(
+                "Open a group for source errors and photo examples.",
+            )))
             .child(
                 div()
                 .flex()
                 .flex_wrap()
                 .gap_2()
                 // Use Kit's neutral foreground in both themes; text names each state.
-                .child(Tag::secondary().child(format!("{} retrying", failures.retrying_total)))
-                .child(Tag::secondary().child(format!("{} failed", failures.dead_total)))
+                .child(Tag::secondary().child(message("{} retrying", &[&failures.retrying_total])))
+                .child(Tag::secondary().child(message("{} failed", &[&failures.dead_total])))
                 .when(failures.truncated, |row| {
-                    row.child(note("Showing a sample"))
+                    row.child(note(tr("Showing a sample")))
                 }),
             );
         column.children(
@@ -207,7 +212,7 @@ impl IssuesPane {
         entity: &Entity<Self>,
         cx: &App,
     ) -> gpui::Stateful<Div> {
-        let counts = format!("{} retrying · {} failed", group.retrying, group.dead);
+        let counts = message("{} retrying · {} failed", &[&group.retrying, &group.dead]);
         let label = format!("{} · {counts}", group.class);
         let open = self.expanded_groups.contains(&group.class);
         let group_key = group.class.clone();
@@ -249,7 +254,7 @@ impl IssuesPane {
                 GroupBox::new()
                     .fill()
                     .id("failure-photo-examples")
-                    .title("Photo examples")
+                    .title(tr("Photo examples"))
                     .children(
                         group
                             .examples
@@ -257,23 +262,78 @@ impl IssuesPane {
                             .map(|photo| Self::photo_example(photo, entity, cx)),
                     )
                     .when(group.examples.is_empty(), |detail| {
-                        detail.child(note("No photo examples in this group."))
+                        detail.child(note(tr("No photo examples in this group.")))
                     }),
             );
         }
         row
     }
 
+    fn retry_button(photo: &w2g_db::FailureExample, entity: &Entity<Self>) -> Button {
+        let target = photo.clone();
+        let entity = entity.clone();
+        let selector = format!("retry-failed-{}-{}", photo.uid, photo.pid);
+        let question = message(
+            "Queue failed photo {} from Weibo UID {} for the next sync?",
+            &[&target.pid, &target.uid],
+        );
+        Button::new(selector.clone())
+            .outline()
+            .label(tr("Retry…"))
+            .accessibility_label(question.clone())
+            .debug_selector(move || selector)
+            .on_click(move |_, window, cx| {
+                let answer = window.prompt(
+                    gpui::PromptLevel::Warning,
+                    &question,
+                    Some(tr(
+                        "Only this photo will return to Pending. A future sync can upload it.",
+                    )),
+                    &[
+                        gpui::PromptButton::cancel(tr("Cancel")),
+                        gpui::PromptButton::new(tr("Queue retry")),
+                    ],
+                    cx,
+                );
+                let target = target.clone();
+                entity.update(cx, |pane, cx| {
+                    let runtime = pane.runtime.clone();
+                    cx.spawn(async move |this, cx| {
+                        if !matches!(answer.await, Ok(1)) {
+                            return;
+                        }
+                        let result = cx
+                            .background_spawn(async move { runtime.retry_failed_sync(&target) })
+                            .await;
+                        let _ = this.update(cx, |pane, cx| {
+                            pane.retry_result = Some(result);
+                            pane.loaded_version = None;
+                            pane.refresh(cx);
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                });
+            })
+    }
+
     fn photo_example(photo: &w2g_db::FailureExample, entity: &Entity<Self>, cx: &App) -> Div {
         let filename = photo.filename.as_deref().unwrap_or(&photo.pid);
-        let attempts = format!("{} attempts", photo.attempts);
+        let attempts = message(
+            if photo.attempts == 1 {
+                "{} attempt"
+            } else {
+                "{} attempts"
+            },
+            &[&photo.attempts],
+        );
         let stamp = local_db_stamp(&photo.updated_at);
         let metadata = if stamp.trim().is_empty() {
             attempts
         } else {
             format!("{attempts} · {stamp}")
         };
-        let accessible_name = format!("Open photo: {filename} · {metadata}");
+        let accessible_name = message("Open photo: {} · {}", &[&filename, &metadata]);
         div()
             .flex()
             .flex_col()
@@ -294,7 +354,7 @@ impl IssuesPane {
                     .flex_col()
                     .gap_1()
                     .min_w_0()
-                    .child(note("Source error"))
+                    .child(note(tr("Source error")))
                     .child(
                         div()
                             .text_sm()
@@ -304,15 +364,22 @@ impl IssuesPane {
                     )
             }))
             .child(
-                div().flex().child(
-                    route_button(
-                        entity,
-                        format!("issue-photo-{}-{}", photo.uid, photo.pid),
-                        "Open photo".to_owned(),
-                        failure_example_route(photo),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        route_button(
+                            entity,
+                            format!("issue-photo-{}-{}", photo.uid, photo.pid),
+                            tr("Open photo").to_owned(),
+                            failure_example_route(photo),
+                        )
+                        .accessibility_label(accessible_name),
                     )
-                    .accessibility_label(accessible_name),
-                ),
+                    .when(photo.status == "failed", |row| {
+                        row.child(Self::retry_button(photo, entity))
+                    }),
             )
     }
 
@@ -320,7 +387,7 @@ impl IssuesPane {
         let title = div()
             .text_color(cx.theme().muted_foreground)
             .line_height(gpui::relative(1.25))
-            .child(section_heading("Sync history"));
+            .child(section_heading(tr("Sync history")));
         let mut surface = v_flex()
             .w_full()
             .bg(cx.theme().group_box)
@@ -332,15 +399,15 @@ impl IssuesPane {
         surface = match &self.report {
             None => surface.child(if self.error.is_some() {
                 empty_state(
-                    "Sync history is unavailable",
-                    "Use Retry to read the library again.",
+                    tr("Sync history is unavailable"),
+                    tr("Use Retry to read the library again."),
                 )
             } else {
-                empty_state("Loading sync history…", "Reading recent runs.")
+                empty_state(tr("Loading sync history…"), tr("Reading recent runs."))
             }),
             Some(report) if report.runs.is_empty() => surface.child(empty_state(
-                "No sync history yet",
-                "Completed and interrupted runs will appear here.",
+                tr("No sync history yet"),
+                tr("Completed and interrupted runs will appear here."),
             )),
             Some(report) => {
                 let rows = v_flex()
@@ -367,7 +434,7 @@ impl IssuesPane {
                     rows
                 };
                 surface
-                    .child(note(format!("Last {} runs", report.runs.len())).flex_none())
+                    .child(note(message("Last {} runs", &[&report.runs.len()])).flex_none())
                     .child(list)
             }
         };
@@ -387,6 +454,19 @@ impl IssuesPane {
 
     fn status_banners(&self, entity: &Entity<Self>) -> Vec<gpui::AnyElement> {
         let mut banners = Vec::new();
+        if let Some(result) = &self.retry_result {
+            let text = match result {
+                Ok(()) => tr("Photo queued for the next sync.").to_owned(),
+                Err(message) => message.clone(),
+            };
+            banners.push(
+                div()
+                    .id("retry-result")
+                    .role(Role::Status)
+                    .child(text)
+                    .into_any_element(),
+            );
+        }
         if let Some(app) = &self.app {
             if let Some(job) = app
                 .active_job
@@ -398,7 +478,7 @@ impl IssuesPane {
             if let Some(config_error) = &app.config_error {
                 banners.push(
                     Alert::warning("issues-config-warning", config_error.clone())
-                        .title("Configuration parse warning")
+                        .title(tr("Configuration parse warning"))
                         .into_any_element(),
                 );
             }
@@ -406,9 +486,9 @@ impl IssuesPane {
                 banners.push(
                     Alert::info(
                         "issues-new-library",
-                        "Add an album and run a sync to start tracking issues.",
+                        tr("Add an album and run a sync to start tracking issues."),
                     )
-                    .title("New workspace")
+                    .title(tr("New workspace"))
                     .into_any_element(),
                 );
             }
@@ -420,16 +500,16 @@ impl IssuesPane {
                     .gap_2()
                     .child(
                         Alert::error("issues-read-error", error.clone())
-                            .title("Could not load issues"),
+                            .title(tr("Could not load issues")),
                     )
                     .when(self.report.is_some(), |layout| {
-                        layout.child(note("Showing the last available results."))
+                        layout.child(note(tr("Showing the last available results.")))
                     })
                     .child(
                         h_flex().child(
                             Button::new("issue-retry-read")
                                 .secondary()
-                                .label("Retry")
+                                .label(tr("Retry"))
                                 .on_click(move |_, _, cx| {
                                     retry.update(cx, |pane, cx| {
                                         pane.loaded_version = None;
@@ -449,7 +529,7 @@ impl IssuesPane {
         let id = run.run_id;
         let status = run
             .status
-            .map_or("No completion recorded", RunStatus::as_str);
+            .map_or(tr("No completion recorded"), RunStatus::as_str);
         let started = local_db_stamp(&run.started_at);
         let time = match run.duration_sec {
             Some(seconds) => format!("{started} · {seconds:.1}s"),
@@ -474,7 +554,7 @@ impl IssuesPane {
                         div()
                             .debug_selector(move || format!("run-title-{id}"))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(gpui::text!(format!("Run #{id}"))),
+                            .child(gpui::text!(message("Run #{}", &[&id]))),
                     )
                     .children(
                         run.mode
@@ -488,11 +568,13 @@ impl IssuesPane {
                 h_flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(note(gpui::text!(format!(
+                    .child(note(gpui::text!(message(
                         "{} uploaded · {} filtered · {} errors",
-                        super::number(run.photos_uploaded),
-                        super::number(run.photos_rejected),
-                        super::number(run.photos_failed)
+                        &[
+                            &super::number(run.photos_uploaded),
+                            &super::number(run.photos_rejected),
+                            &super::number(run.photos_failed)
+                        ]
                     ))))
                     .child(div().flex_1())
                     .child(note(time).text_color(cx.theme().muted_foreground)),
@@ -507,9 +589,9 @@ impl IssuesPane {
                             .ghost()
                             .aria_expanded(open)
                             .label(if open {
-                                "Hide error details"
+                                tr("Hide error details")
                             } else {
-                                "Show error details"
+                                tr("Show error details")
                             })
                             .icon(if open {
                                 IconName::ChevronDown
@@ -547,17 +629,17 @@ impl Render for IssuesPane {
         let viewport = super::content_viewport(window);
         let wide = viewport.width >= px(960.) && viewport.height >= px(660.);
         let actions = [
-            ("Pending photos", "pending"),
-            ("Failed photos", "failed"),
-            ("Review duplicates", "duplicate"),
-            ("Open trash", "trashed"),
+            (tr("Pending photos"), "pending"),
+            (tr("Failed photos"), "failed"),
+            (tr("Review duplicates"), "duplicate"),
+            (tr("Open trash"), "trashed"),
         ];
         let shortcuts = GroupBox::new()
             .fill()
             .id("issues-open-in-photos")
             .min_w_0()
             .w_full()
-            .title(section_heading("Open in Photos"))
+            .title(section_heading(tr("Open in Photos")))
             .child(
                 div()
                     .grid()
@@ -707,22 +789,22 @@ fn toggle<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, value: T) {
 }
 
 fn live_sync(job: &ActiveJobDto) -> GroupBox {
-    let phase = if job.stop_requested {
-        "stopping"
-    } else {
-        job.progress.phase.as_str()
-    };
+    let phase = super::dashboard::job_phase(job);
     GroupBox::new()
         .fill()
         .id("issues-live-sync")
         .title(section_heading(if job.dry_run {
-            "Sync preview"
+            tr("Sync preview")
         } else {
-            "Current sync"
+            tr("Current sync")
         }))
-        .child(note(gpui::text!(format!(
-            "{phase} · {} filtered · {} errors",
-            job.progress.photos_rejected, job.progress.photos_failed
+        .child(note(gpui::text!(message(
+            "{} · {} filtered · {} errors",
+            &[
+                &phase,
+                &job.progress.photos_rejected,
+                &job.progress.photos_failed
+            ]
         ))))
 }
 

@@ -18,7 +18,7 @@ starts at 1600 × 900 with a minimum size of 960 × 560. Select a workspace
 from the left rail, or use the shortcuts below. The expanded rail shows
 number shortcuts and local connection status. It collapses to icons in narrow
 windows. The top bar shows the workspace name, Quick Launcher, appearance,
-refresh and sync controls. The theme control cycles
+refresh, Activity and sync controls. The theme control cycles
 through Dark, Light and System. System follows the window appearance reported
 by the operating system. You can also search for **Cycle Appearance Theme**
 in Quick Launcher.
@@ -28,6 +28,7 @@ in Quick Launcher.
 | `1` through `5` | Dashboard, Issues, Photos, Albums, Settings when no input or modal holds focus |
 | `Alt+1` through `Alt+5` | Switch workspace without taking the number key away from text entry |
 | `Ctrl+K` | Open Quick Launcher |
+| `Ctrl+J` | Open or close Activity. Escape also closes it. |
 | `Ctrl+R` | Refresh Studio |
 | `Ctrl+S` | Save the active workspace's eligible edits |
 
@@ -39,6 +40,9 @@ actions use the same runtime as the visible controls.
 
 Studio shows progress and exposes the stop actions for running jobs. The
 runtime owns graceful shutdown and rejects jobs blocked by other work.
+Activity uses the same job snapshot as the toolbar. Its diagnostics copy
+uses typed job and connection states, version, platform and counts. Keep
+raw errors, progress messages, paths, identifiers and names out of the report.
 See [job lanes](operations.md#window-tray-and-job-lanes).
 
 ### Design rules
@@ -66,7 +70,7 @@ under one day it shows hours or minutes, with a minimum of one minute.
 **Sync all albums** starts a full configured run regardless of the current
 workspace or photo filters.
 On first run, **Open album library** opens the local profiles without starting
-a job. Before uploading, use the CLI to
+a job. Before uploading, use **Albums** or the CLI to
 [bind a destination](../../README.md#bind-a-google-photos-destination) and
 [preview one album](../../README.md#preview-one-album).
 
@@ -77,12 +81,15 @@ actions before dispatch. Read the result before widening the selection.
 **Sync history** lists each run’s outcome, counts, local start time and
 duration, scrolling locally inside its panel in wide windows while triage
 shortcuts and failure groups stay pinned in their own column. Expand
-**Show error details** to read a longer error.
+**Show error details** to read a longer error. **Retry…** queues one failed
+photo after confirmation. A stale failure or an item with upload progress
+cannot be requeued here.
 
 #### Photos
 
 Browse photos collected from Weibo. Search by note or filter by album or
-account. The album and account menus open below their controls. Press Escape
+account. **Clear note search** in an empty result removes only the note filter.
+The album and account menus open below their controls. Press Escape
 to close the menu and keep the current filter. Use **Select** on a tile or
 **Select page** to reveal the actions for selected photos. Shift-click
 extends a selection across the page.
@@ -128,7 +135,11 @@ a re-apply. Preview and apply are separate actions. Changing the scope or
 **Force re-apply**, starting a preview or local pick, or leaving Cover closes
 an open Apply confirmation. Select **Apply covers…** again to review the
 current choice. **Sync Album** uses the saved selected album, not the current
-draft name. Binding a Google Photos destination is an [explicit CLI step](../../README.md#bind-a-google-photos-destination).
+draft name. **Preview sync…** reads up to one Weibo wall page per saved source.
+It can save local pending items. It skips Google Photos access checks and uploads.
+**Profile** can verify and link an existing Google Photos ID to an unbound
+primary slot after confirmation. Use the [binding CLI](../../README.md#bind-a-google-photos-destination)
+for discovery, creation and replacement.
 
 In **Album Status**, the columns expand with the window. Use the left and
 right arrow keys to scroll when the columns no longer fit. Select a row and
@@ -139,14 +150,51 @@ press Enter to inspect its saved destination. Escape closes the details.
 **Connections** checks status without fetching account data from either
 service. Windows uses the OS keyring for editing credentials. Linux shows
 [read-only mounted credentials](../../README.md#set-up-linux-sync).
-**Schedule** offers recurring jobs. On Windows, **Startup and window**
-contains the tray and login options. **Local files** below **Connections**
-shows the configuration and database paths.
+**Sync & schedules** offers recurring jobs. On Windows, **Startup and window**
+contains the tray and login options. **Advanced** shows local file paths.
+Search matches groups in English and Vietnamese, including unaccented input.
+
+#### Appearance and language
+
+[Preferences](../../crates/weibo2gphotos/src/desktop/gpui_ui/preferences.rs)
+live in the app home as `studio-preferences.json`. Normal exit flushes the
+latest applied choice even if a previous write is still running. Clipboard import accepts
+the same UTF-8 JSON up to 4096 bytes and rejects extra fields. A valid example
+uses the system language and the default accent.
+
+```json
+{
+  "version": 1,
+  "theme": "dark",
+  "language": "system",
+  "font": "system",
+  "size": 16,
+  "compact": false,
+  "contrast": false,
+  "reduce_motion": false,
+  "accent": null
+}
+```
+
+Choose `dark`, `light` or `system` for theme, `en`, `vi` or `system` for
+language, `system`, `sans` or `serif` for font, and 14, 16 or 18 for size.
+A custom accent is an array of two decimal RGB integers in dark then light
+order. The parser checks their relative luminance for legibility. Invalid
+imports leave the current style intact. An unreadable file uses defaults.
+
+Use English interface strings as keys. In the [Vietnamese catalog](../../crates/weibo2gphotos/src/desktop/gpui_ui/vi.tsv),
+put the key and translation on one line separated by a tab. Preserve the order
+and count of `{}` placeholders and provide complete singular and plural phrases
+where the language needs them. Register each new language in preferences and
+[locale lookup](../../crates/weibo2gphotos/src/desktop/gpui_ui/locale.rs).
+Run `cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui`
+and check wrapping and focus in the native app. Missing entries use English.
+Service responses and technical error details can retain their original language.
 
 ### Fonts, textures, and background workers
 
-Studio inherits GPUI Kit’s system font in every appearance mode. The shell
-also registers the bundled IBM Plex fonts with GPUI. Workspaces run
+Studio defaults to the system font. The shell registers the bundled IBM
+Plex fonts for the Sans and Serif options. Workspaces run
 blocking queries, thumbnail fetches and cover work on the background
 executor. Photos limits in-flight thumbnail work and drops evicted images
 from the GPU cache. The

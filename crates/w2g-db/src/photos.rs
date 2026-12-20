@@ -1151,6 +1151,31 @@ impl PhotosStore {
         })
     }
 
+    /// Retry only the reviewed failure. Preserve any partial upload for reconciliation.
+    pub fn retry_failed_photo(&self, failure: &crate::FailureExample) -> Result<(), DbError> {
+        self.handle.with_write(|conn| {
+            let current = get_photo(conn, &failure.uid, &failure.pid)?;
+            if !current.is_some_and(|photo| {
+                failure.status == "failed"
+                    && photo.status == PhotoStatus::Failed
+                    && photo.updated_at == failure.updated_at
+                    && photo.attempts == failure.attempts
+                    && photo.last_error == failure.last_error
+                    && photo.uploaded_at.is_none()
+                    && photo.media_key.is_none()
+                    && photo.dedup_key.is_none()
+            }) {
+                return Err(DbError::InvalidInput(
+                    "This failure changed or has upload progress. Inspect it before retrying."
+                        .into(),
+                ));
+            }
+            let keys = [(failure.uid.clone(), failure.pid.clone())];
+            requeue_photo_chunk(conn, &keys, PhotoStatus::Failed, &mut HashSet::new())?;
+            Ok(())
+        })
+    }
+
     /// Transition rejected or failed photos of `from_status` back to `Pending` in chunked transactions.
     pub fn requeue_photos_by_status(
         &self,
