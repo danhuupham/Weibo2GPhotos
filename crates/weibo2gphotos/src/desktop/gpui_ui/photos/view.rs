@@ -755,6 +755,7 @@ impl PhotosPane {
         div()
             .id("photos-state")
             .role(Role::Status)
+            .aria_label(title)
             .pt_6()
             .flex()
             .flex_col()
@@ -817,13 +818,15 @@ impl PhotosPane {
             }
         };
         if self.results_loading(cx) && self.page_items().is_empty() {
+            let title = tr("Loading photos");
             return wrap(
                 scroll.child(
                     div()
                         .id("photos-state")
                         .role(Role::Status)
+                        .aria_label(title)
                         .child(status_message(
-                            tr("Loading photos"),
+                            title,
                             tr("Reading the local Weibo catalog.").to_owned(),
                             Tone::Text,
                         )),
@@ -1079,6 +1082,19 @@ impl PhotosPane {
                 .get(&photo_key(photo))
                 .is_some_and(Result::is_err)
         });
+        let summary: SharedString = if self.results_loading(cx) {
+            tr("Loading photos…").into()
+        } else {
+            message(
+                if total == 1 {
+                    "{} photo · Page {} of {}"
+                } else {
+                    "{} photos · Page {} of {}"
+                },
+                &[&number(total), &number(current), &number(pages)],
+            )
+            .into()
+        };
         let nav = [
             (tr("First"), 1, current > 1),
             (tr("Previous"), current.saturating_sub(1), current > 1),
@@ -1099,18 +1115,8 @@ impl PhotosPane {
                         div()
                             .id("photos-page-summary")
                             .role(Role::Status)
-                            .child(hint(if self.results_loading(cx) {
-                                tr("Loading photos…").to_owned()
-                            } else {
-                                message(
-                                    if total == 1 {
-                                        "{} photo · Page {} of {}"
-                                    } else {
-                                        "{} photos · Page {} of {}"
-                                    },
-                                    &[&number(total), &number(current), &number(pages)],
-                                )
-                            })),
+                            .aria_label(summary.clone())
+                            .child(hint(summary)),
                     )
                     .when(load_failed, |el| {
                         el.child(

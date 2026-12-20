@@ -1027,10 +1027,48 @@ mod gpui_tests {
     }
 
     #[cfg(debug_assertions)]
+    fn note_search_status(
+        cx: &mut gpui::VisualTestContext,
+    ) -> Result<([String; 2], bool), Box<dyn std::error::Error>> {
+        let tree = cx
+            .update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.debug_a11y_tree_json()
+            })
+            .ok_or("capture the rendered Photos accessibility tree")?;
+        let tree: serde_json::Value = serde_json::from_str(&tree)?;
+        let nodes = tree["nodes"].as_object().ok_or("find AccessKit nodes")?;
+        let read_label = |id: &'static str| {
+            // GPUI stores the Debug form of the leaf ID in the tree snapshot.
+            let element_id = format!("{:?}", gpui::ElementId::from(id));
+            nodes
+                .values()
+                .find(|node| {
+                    node["element_id"].as_str() == Some(element_id.as_str())
+                        && node["aria"]["role"].as_str() == Some("Status")
+                })
+                .and_then(|node| node["aria"]["label"].as_str())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("Photos Status node {id} has no accessible label"))
+        };
+        let labels = [
+            read_label("photos-state")?,
+            read_label("photos-page-summary")?,
+        ];
+        Ok((labels, cx.debug_bounds("clear-note").is_some()))
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn compact_note_search_keeps_no_results_pending_until_the_latest_edit_settles(
         cx: &mut TestAppContext,
     ) {
+        use crate::desktop::gpui_ui::{
+            preferences::{Language, Style},
+            theme,
+        };
+
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("state.sqlite3");
         let item = make_cleanup_fixture(&db_path).expect("seed one uploaded photo");
@@ -1045,7 +1083,17 @@ mod gpui_tests {
             Arc::new(|| {}),
         );
         let clock = cx.background_executor.clone();
-        cx.update(gpui_component::init);
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            theme::update(
+                cx,
+                Style {
+                    language: Language::En,
+                    ..Style::default()
+                },
+                gpui::WindowAppearance::Dark,
+            );
+        });
         let (pane, cx) = cx.add_window_view(|window, cx| {
             let mut pane = PhotosPane::new(runtime, window, cx);
             pane.thumbnails
@@ -1064,15 +1112,17 @@ mod gpui_tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
 
-        let screen = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-                window
-                    .debug_a11y_tree_json()
-                    .expect("inspect photos accessibility tree")
-            })
+        let status = |cx: &mut gpui::VisualTestContext| {
+            note_search_status(cx).expect("read Photos Status labels")
         };
+        let settled = (
+            ["No photos match these filters", "0 photos · Page 1 of 1"].map(str::to_owned),
+            true,
+        );
+        let pending = (
+            ["Loading photos", "Loading photos…"].map(str::to_owned),
+            false,
+        );
         cx.update(|window, app| {
             pane.update(app, |pane, cx| pane.focus_search(window, cx));
         });
@@ -1081,17 +1131,14 @@ mod gpui_tests {
         cx.run_until_parked();
         let first_query = pane.read_with(cx, |pane, _| {
             assert_eq!(pane.filters.note, "missing");
-            assert!(pane.page_items().is_empty());
+            assert!(!pane.loading && pane.error.is_none());
+            assert_eq!(pane.page.as_ref().map(|page| page.total), Some(0));
             pane.query_id
         });
-        assert!(screen(cx).contains("No photos match these filters"));
+        assert_eq!(status(cx), settled);
 
         cx.simulate_input("a");
-        let pending = screen(cx);
-        assert!(pending.contains("Loading photos…"));
-        assert!(!pending.contains("No photos match these filters"));
-        assert!(!pending.contains("0 photos · Page"));
-        assert!(cx.debug_bounds("clear-note").is_none());
+        assert_eq!(status(cx), pending);
 
         clock.advance_clock(Duration::from_millis(150));
         cx.simulate_input("b");
@@ -1101,21 +1148,23 @@ mod gpui_tests {
             assert_eq!(pane.query_id, first_query);
             assert_eq!(pane.filters.note, "missing");
         });
-        assert!(screen(cx).contains("Loading photos…"));
+        assert_eq!(status(cx), pending);
 
         clock.advance_clock(Duration::from_millis(150));
         cx.run_until_parked();
         pane.read_with(cx, |pane, _| {
             assert_eq!(pane.query_id, first_query.wrapping_add(1));
             assert_eq!(pane.filters.note, "missingab");
+            assert!(!pane.loading && pane.error.is_none());
+            assert_eq!(pane.page.as_ref().map(|page| page.total), Some(0));
         });
-        assert!(screen(cx).contains("No photos match these filters"));
+        assert_eq!(status(cx), settled);
 
         cx.simulate_keystrokes("space");
         pane.read_with(cx, |pane, app| {
             assert_eq!(pane.note.read(app).text(), "missingab ");
         });
-        assert!(screen(cx).contains("No photos match these filters"));
+        assert_eq!(status(cx), settled);
         clock.advance_clock(Duration::from_millis(250));
         cx.run_until_parked();
         pane.read_with(cx, |pane, _| {
