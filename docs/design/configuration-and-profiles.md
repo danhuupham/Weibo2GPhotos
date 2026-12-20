@@ -209,6 +209,7 @@ A hard Search error or a stop request prevents that sweep.
   new keys. If a cursor repeats, `archive-to-trash` and live `restore-trash`
   report an incomplete scan and send no mutation batches.
 - Restore acts on existing Google Photos items without re-uploading. After a successful restore batch, it resets trashed local rows sharing the exact key to `uploaded`, clears `last_error` and keeps `uploaded_at`. A remote failure leaves those rows unchanged.
+- If Stop interrupts a restore, completed batches stay restored. Run the same command again to retry only the remaining matches.
 - `weibo2gphotos restore-trash --dry-run` reads `state.sqlite3` only without `GP_AUTH_DATA`. Live runs take the paired DB-then-maint locks, authenticate with `GP_AUTH_DATA`, and update `state.sqlite3`.
 
 | Key | Default | Effect |
