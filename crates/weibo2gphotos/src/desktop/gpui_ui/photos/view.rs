@@ -228,6 +228,10 @@ impl PhotosPane {
             || !self.filters.note.trim().is_empty()
     }
 
+    fn results_loading(&self, cx: &Context<'_, Self>) -> bool {
+        self.loading || self.note.read(cx).text().trim() != self.filters.note.trim()
+    }
+
     fn filter_card(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         card()
             .px_3()
@@ -283,8 +287,8 @@ impl PhotosPane {
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                         if event.keystroke.key == "enter" {
                             this.search_id = this.search_id.wrapping_add(1);
-                            let value = this.note.read(cx).text().to_owned();
-                            if this.filters.note != value {
+                            let value = this.note.read(cx).text().trim().to_owned();
+                            if this.filters.note.trim() != value.as_str() {
                                 this.filters.note = value;
                                 this.change_filter(cx);
                             }
@@ -812,7 +816,7 @@ impl PhotosPane {
                     .vertical_scrollbar(&self.gallery_scroll)
             }
         };
-        if self.loading && self.page_items().is_empty() {
+        if self.results_loading(cx) && self.page_items().is_empty() {
             return wrap(
                 scroll.child(
                     div()
@@ -1095,7 +1099,7 @@ impl PhotosPane {
                         div()
                             .id("photos-page-summary")
                             .role(Role::Status)
-                            .child(hint(if self.loading {
+                            .child(hint(if self.results_loading(cx) {
                                 tr("Loading photos…").to_owned()
                             } else {
                                 message(
