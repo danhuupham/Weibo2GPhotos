@@ -81,6 +81,8 @@ mod tests {
         gated_collection_album: Mutex<Option<String>>,
         bin_keys: Mutex<Vec<String>>,
         repeat_bin_cursor: bool,
+        stop_bin_listing: Mutex<Option<Arc<StopEvent>>>,
+        stop_after_restore: Option<Arc<StopEvent>>,
         archive_keys: Mutex<Vec<String>>,
         stop_after_archive_list: Mutex<Option<Arc<StopEvent>>>,
         proto_search_dk: Mutex<Option<String>>,
@@ -155,6 +157,10 @@ mod tests {
             Ok(w.into_bytes())
         }
         fn get_user_trash_page(&self, _: Option<&str>) -> Result<Value, RpcError> {
+            if let Some(stop) = self.stop_bin_listing.lock().unwrap().as_ref() {
+                stop.set();
+                return Ok(json!([[], "next-page"]));
+            }
             let bin = self.bin_keys.lock().unwrap();
             let next_token = self.repeat_bin_cursor.then_some("fixture-repeat");
             if bin.is_empty() {
@@ -177,6 +183,9 @@ mod tests {
                 .is_some_and(|n| call_num >= n)
             {
                 return Err(RpcError::Other("simulated restore batch error".to_owned()));
+            }
+            if let Some(stop) = &self.stop_after_restore {
+                stop.set();
             }
             self.restored
                 .lock()
@@ -599,6 +608,89 @@ mod tests {
                 "restored key {key} must remain locally uploaded"
             );
         }
+    }
+
+    #[test]
+    fn interrupted_restore_preserves_committed_rows_and_retries_only_unfinished_keys() {
+        use w2g_sync::maint::error::MaintError;
+        use w2g_sync::maint::search_trash::restore_trash_sources_pass_with_sleep;
+
+        let dir = TempDir::new().unwrap();
+        let (settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let keys: Vec<_> = (0..51).map(|i| format!("restore-{i:02}")).collect();
+        for key in &keys {
+            record_budget_fixture(&db, key, key);
+        }
+        let notes = keys
+            .iter()
+            .map(|key| (key.clone(), "search:undo".to_owned()))
+            .collect();
+        assert_eq!(db.photos.mark_trashed_by_dedup_keys(&notes).unwrap(), 51);
+        drop(db);
+
+        let stop = Arc::new(StopEvent::new());
+        let backend = Arc::new(MockFeMaintenanceBackend {
+            bin_keys: Mutex::new(keys.clone()),
+            stop_after_restore: Some(Arc::clone(&stop)),
+            ..MockFeMaintenanceBackend::default()
+        });
+        let gp = mock_gp_client(&backend);
+        let sources = ["search:undo".to_owned()];
+        let run = || {
+            restore_trash_sources_pass_with_sleep(
+                &settings.gp_auth_data,
+                &settings.db_path,
+                Some(&gp),
+                &sources,
+                false,
+                Some(&stop),
+                false,
+            )
+        };
+        let ro = w2g_db::ReadOnlyDb::open(&settings.db_path).unwrap();
+        let pending = || ro.trashed_dedup_keys_with_note("search:undo").unwrap();
+
+        *backend.bin_keys.lock().unwrap() = vec!["unrelated".to_owned()];
+        assert_eq!(
+            run().unwrap(),
+            0,
+            "completed bin scan with no matching keys"
+        );
+        *backend.bin_keys.lock().unwrap() = keys.clone();
+        stop.set();
+        let before_listing = run();
+        stop.clear();
+        *backend.stop_bin_listing.lock().unwrap() = Some(Arc::clone(&stop));
+        let during_listing = run();
+        assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(pending(), keys);
+
+        stop.clear();
+        *backend.stop_bin_listing.lock().unwrap() = None;
+        let partial = run();
+        assert_eq!(backend.restored.lock().unwrap().as_slice(), &keys[..50]);
+        assert_eq!(pending().as_slice(), &keys[50..]);
+        assert!(
+            matches!(&partial, Err(MaintError::Interrupted(message)) if message.contains("50 database row")),
+            "{partial:?}"
+        );
+        assert!(matches!(before_listing, Err(MaintError::Interrupted(_))));
+        assert!(matches!(during_listing, Err(MaintError::Interrupted(_))));
+
+        // The fake bin remains stale and Stop fires again on the final successful batch.
+        stop.clear();
+        assert_eq!(run().unwrap(), 1);
+        assert!(stop.is_set());
+        assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(*backend.restored.lock().unwrap(), keys);
+        assert_eq!(pending(), Vec::<String>::new());
+        for key in &keys {
+            assert!(ro.has_uploaded_dedup_key(key).unwrap());
+        }
+
+        stop.clear();
+        assert_eq!(run().unwrap(), 0);
+        assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 2);
     }
 
     fn seed_cover_pick(

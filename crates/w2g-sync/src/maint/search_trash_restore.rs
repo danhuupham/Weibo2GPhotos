@@ -154,7 +154,7 @@ trait TrashPassSpec {
     fn is_empty(&self, prepared: &Self::Prepared) -> bool;
     fn on_dry_run(&self, prepared: &Self::Prepared) -> Self::Summary;
     fn on_empty(&self, prepared: &Self::Prepared) -> Self::Summary;
-    fn on_stopped(&self, prepared: &Self::Prepared) -> Self::Summary;
+    fn on_stopped(&self, prepared: &Self::Prepared) -> Result<Self::Summary, MaintError>;
 
     fn execute(
         &self,
@@ -182,7 +182,7 @@ fn run_trash_pass<P: TrashPassSpec>(
         return Ok(spec.on_empty(&prepared));
     }
     if client.stop_event.is_some_and(StopEvent::is_set) {
-        return Ok(spec.on_stopped(&prepared));
+        return spec.on_stopped(&prepared);
     }
     spec.execute(rw_db, client, prepared)
 }
@@ -279,10 +279,10 @@ impl TrashPassSpec for ArchiveTrashPass {
         summary.clone()
     }
 
-    fn on_stopped(&self, prepared: &Self::Prepared) -> Self::Summary {
+    fn on_stopped(&self, prepared: &Self::Prepared) -> Result<Self::Summary, MaintError> {
         let mut summary = prepared.summary.clone();
         summary.record_apply_outcome(0, 0);
-        summary
+        Ok(summary)
     }
 
     fn execute(
@@ -461,6 +461,12 @@ struct RestoreTrashPrepared {
     label: String,
 }
 
+fn restore_interrupted(persisted: usize) -> MaintError {
+    MaintError::Interrupted(format!(
+        "Restore stopped; {persisted} database row(s) already restored."
+    ))
+}
+
 struct RestoreTrashPass<'a> {
     normalized: &'a [String],
 }
@@ -510,8 +516,8 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
         0
     }
 
-    fn on_stopped(&self, _prepared: &Self::Prepared) -> Self::Summary {
-        0
+    fn on_stopped(&self, _prepared: &Self::Prepared) -> Result<Self::Summary, MaintError> {
+        Err(restore_interrupted(0))
     }
 
     fn execute(
@@ -523,8 +529,12 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
         let Some(bin_keys) = client
             .list_keys(|c, pause, stop| list_trash_dedup_keys(c, MAX_TRASH_PAGES, pause, stop))?
         else {
-            return Ok(0);
+            return Err(restore_interrupted(0));
         };
+        // A stopped bin walk may return keys from only the pages already seen.
+        if client.stop_event.is_some_and(StopEvent::is_set) {
+            return Err(restore_interrupted(0));
+        }
 
         let to_restore: Vec<String> = prepared
             .candidates
@@ -550,7 +560,7 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
         let mut updated = 0usize;
         for chunk in to_restore.chunks(RESTORE_BATCH_SIZE) {
             if stop_event.is_some_and(StopEvent::is_set) {
-                break;
+                return Err(restore_interrupted(updated));
             }
             match restore_trash_batch(client_ref, chunk, sleep_enabled, stop_event) {
                 Ok(()) => match rw_db.photos.restore_trashed_by_dedup_keys_any_note(chunk) {
@@ -573,7 +583,7 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
                         return Err(MaintError::from(db_err));
                     }
                 },
-                Err(RpcError::Aborted(_)) => break,
+                Err(RpcError::Aborted(_)) => return Err(restore_interrupted(updated)),
                 Err(err) => return Err(err.into()),
             }
         }
