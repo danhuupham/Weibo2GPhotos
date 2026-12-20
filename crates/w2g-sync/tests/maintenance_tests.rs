@@ -71,6 +71,7 @@ mod tests {
         cover_test_failure: Option<CoverTestFailure>,
         scripted_cover_pages: Mutex<std::collections::VecDeque<Value>>,
         reordered: Mutex<Vec<(String, bool)>>,
+        after_reorder: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         fail_cover_album: Mutex<Option<String>>,
         fail_restore_on_call: Mutex<Option<usize>>,
         fail_trash_calls: Mutex<bool>,
@@ -306,7 +307,59 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((album_id.to_owned(), descending));
+            let after_reorder = self.after_reorder.lock().unwrap().take();
+            if let Some(after_reorder) = after_reorder {
+                after_reorder();
+            }
             Ok(json!([]))
+        }
+    }
+
+    #[test]
+    fn set_sort_order_retries_the_replacement_after_a_binding_changes_during_rpc() {
+        for is_shard in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+            let album = "Sort fixture";
+            if is_shard {
+                db.albums.set_album_id(album, "primary").unwrap();
+                db.albums.mark_sorted(album).unwrap();
+            }
+            let set_binding = move |db: &SyncDatabase, id: &str| {
+                if is_shard {
+                    db.albums.upsert_album_shard(album, 2015, 2020, id, false)
+                } else {
+                    db.albums.set_album_id(album, id)
+                }
+                .unwrap();
+            };
+            set_binding(&db, "original");
+
+            let backend = Arc::new(MockFeMaintenanceBackend::default());
+            let peer = Arc::clone(&db);
+            *backend.after_reorder.lock().unwrap() =
+                Some(Box::new(move || set_binding(&peer, "replacement")));
+            let gp = mock_gp_client(&backend);
+            let run = || set_sort_order_with_client(&db.db_path, &[], false, Some(&gp), "", false);
+            let first = run().unwrap();
+            let retry = run().unwrap();
+            let settled = run().unwrap();
+
+            assert_eq!(
+                *backend.reordered.lock().unwrap(),
+                [
+                    ("original".to_owned(), true),
+                    ("replacement".to_owned(), true)
+                ],
+                "the replacement must not inherit the previous binding's success"
+            );
+            assert!(first.has_failures());
+            assert_eq!(first.updated, Vec::<String>::new());
+            assert_eq!(first.failed.len(), 1);
+            assert_eq!(retry.updated, first.failed);
+            assert!(!retry.has_failures());
+            assert_eq!(settled.targets, Vec::<(String, String)>::new());
+            assert!(!settled.has_failures());
         }
     }
 
