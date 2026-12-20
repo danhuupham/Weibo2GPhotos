@@ -33,12 +33,26 @@ Follow the [review and merge process](#review-and-merge) for CI and branch clean
 2. Create a branch following the [branch naming guidance](#branch-names).
 3. Use synthetic names, account IDs and media. Run tests with mocks and
    temporary databases. Keep real accounts and library data out of development and CI.
-4. Run `cargo gate --fast` while iterating. For behavior changes, add an offline
-   regression test and update the [documentation](docs/README.md#writing-rules) in the same commit.
+4. Run `cargo gate --fast` while iterating. For Rust changes, run
+   `cargo fmt --all --check` and a focused test for the affected code first. For behavior
+   changes, add an offline regression test and update the
+   [documentation](docs/README.md#writing-rules) in the same commit.
 
 On x86_64 Linux, follow the [headless build instructions](README.md#headless-linux-x86_64)
 and run `cargo test --locked --workspace`. Windows remains the validation target
 for Studio, its tray, and the Windows launcher.
+
+For a Studio behavior or visual change, start with one user task and its
+expected result. Walk the whole task in the native app with synthetic data,
+including relevant Cancel and error paths. In the PR, name the platform, the steps
+you tried, and what you observed. For visual changes, attach before-and-after
+screenshots from the running app using the same fixture and window size. Follow
+the [Studio design guide](DESIGN.md). Label simulated checks separately. If
+native verification is unavailable, record which paths still need it.
+
+If a check blocks one task, record the blocker and who will follow it up. Move
+to independent work while the check runs rather than rerunning an unchanged
+build.
 
 ## Development tools
 
