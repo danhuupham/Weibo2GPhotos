@@ -2,6 +2,7 @@
 
 use crate::desktop::gpui_ui::locale::{message, tr};
 use std::collections::{HashMap, HashSet};
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 use std::path::Path;
 use std::sync::Arc;
 
@@ -69,10 +70,10 @@ pub(super) struct CoverSheet {
 }
 
 impl CoverSheet {
-    pub(super) fn new(database: &Path) -> Self {
+    pub(super) fn new(runtime: &crate::desktop::runtime::DesktopRuntime) -> Self {
         Self {
             roster: PickerAlbumsPayload::default(),
-            dashboard: DashboardState::new(database.to_path_buf(), cdn_fetcher()),
+            dashboard: DashboardState::new(runtime.db_path().to_path_buf(), cdn_fetcher(runtime)),
             focused: FocusedCovers::default(),
             focus_name: None,
             focus_error: None,

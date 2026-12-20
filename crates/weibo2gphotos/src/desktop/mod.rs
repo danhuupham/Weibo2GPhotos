@@ -3,6 +3,8 @@
 pub(crate) mod auth_probe;
 pub(crate) mod config_service;
 pub mod dashboard_cache;
+#[cfg(feature = "studio-demo")]
+pub mod demo;
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 pub(crate) mod gpui_ui;
 pub mod ipc;

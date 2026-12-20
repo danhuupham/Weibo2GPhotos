@@ -78,7 +78,21 @@ impl ShellSignals {
     }
 }
 
-fn window_options(cx: &App, minimized: bool) -> WindowOptions {
+pub(crate) fn window_options(cx: &App, minimized: bool) -> WindowOptions {
+    use crate::platform::assets::{DISPLAY_FONT_TTF, MONO_FONT_TTF, UI_FONT_TTF};
+    use std::borrow::Cow;
+    if let Err(err) = cx.text_system().add_fonts(vec![
+        Cow::Borrowed(UI_FONT_TTF),
+        Cow::Borrowed(DISPLAY_FONT_TTF),
+        Cow::Borrowed(MONO_FONT_TTF),
+    ]) {
+        log_error(
+            "desktop.window",
+            Some("studio_fonts_failed"),
+            &[],
+            &err.to_string(),
+        );
+    }
     let icon = image::load_from_memory(crate::platform::assets::W2G_LOGO_PNG)
         .ok()
         .map(|logo| Arc::new(logo.to_rgba8()));
@@ -224,21 +238,7 @@ impl NativeLaunch {
             .with_assets(gpui_kit_assets::Assets)
             .with_quit_mode(QuitMode::LastWindowClosed)
             .run(move |cx: &mut App| {
-                use crate::platform::assets::{DISPLAY_FONT_TTF, MONO_FONT_TTF, UI_FONT_TTF};
-                use std::borrow::Cow;
                 install_preferences(cx);
-                if let Err(err) = cx.text_system().add_fonts(vec![
-                    Cow::Borrowed(UI_FONT_TTF),
-                    Cow::Borrowed(DISPLAY_FONT_TTF),
-                    Cow::Borrowed(MONO_FONT_TTF),
-                ]) {
-                    log_error(
-                        "desktop.window",
-                        Some("studio_fonts_failed"),
-                        &[],
-                        &err.to_string(),
-                    );
-                }
                 let options = window_options(cx, self.minimized);
                 let runtime = self.runtime.clone();
                 let initially_visible = !self.minimized;

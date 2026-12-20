@@ -138,11 +138,11 @@ jobs:
         run: cargo gate --tests-only
 
       - name: Lint GPUI workspaces and tests
-        run: cargo clippy --locked -p weibo2gphotos --all-targets --features gpui-ui-test -- -D warnings
+        run: cargo clippy --locked -p weibo2gphotos --all-targets --features gpui-ui-test,studio-demo -- -D warnings
 
       - name: Exercise GPUI workspaces with synthetic fixtures
         run: |
-          cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui | Tee-Object -Variable gpuiTests
+          cargo test --locked -p weibo2gphotos --features gpui-ui-test,studio-demo --lib | Tee-Object -Variable gpuiTests
           if ($LASTEXITCODE -ne 0) {
             throw "GPUI workspace tests failed."
           }

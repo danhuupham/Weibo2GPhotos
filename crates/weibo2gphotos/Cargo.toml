@@ -15,7 +15,12 @@ path = "src/main.rs"
 name = "weibo2gphotos-studio"
 path = "src/bin/weibo2gphotos-studio.rs"
 
+[[example]]
+name = "studio-demo"
+required-features = ["studio-demo"]
+
 [features]
+studio-demo = ["gpui-studio", "w2g-db/demo"]
 # Linux headless installs do not link GPUI.
 gpui-studio = [
     "dep:async-channel",

@@ -424,7 +424,7 @@ impl SettingsPane {
             .collect::<Vec<_>>();
         let search = cx.new(|cx| Input::new("", "Search settings", false, cx));
         subscriptions.push(cx.subscribe(&search, |_, _, _: &InputChanged, cx| cx.notify()));
-        let credentials = cfg!(windows).then(|| {
+        let credentials = (cfg!(windows) && !runtime.is_demo()).then(|| {
             let inputs =
                 Service::ALL.map(|svc| cx.new(|cx| Input::new("", svc.placeholder(), true, cx)));
             subscriptions.extend(inputs.iter().map(|input| {
@@ -772,12 +772,13 @@ impl SettingsPane {
             } else {
                 tr("Mounted credentials")
             });
-        let mut content = section_card(
-            IconName::Network,
-            tr("Connections"),
-            &message("{} · Credential readiness checked locally", &[&backend]),
-        );
-        if self.credentials.is_none() {
+        let subtitle = if self.runtime.is_demo() {
+            tr("Offline demo. Credentials and online actions are disabled.").to_owned()
+        } else {
+            message("{} · Credential readiness checked locally", &[&backend])
+        };
+        let mut content = section_card(IconName::Network, tr("Connections"), &subtitle);
+        if self.credentials.is_none() && !self.runtime.is_demo() {
             content = content.child(note(tr(READ_ONLY)));
         }
         for service in Service::ALL {

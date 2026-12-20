@@ -284,6 +284,7 @@ impl JobRunner {
         req: &SyncStartReq,
         expected_sources: Option<&[String]>,
     ) -> Result<ActionRespDto, BackendError> {
+        self.config.require_live()?;
         let mut lock = self.config.acquire_run_lock()?;
         let settings = self.config.load_runtime_settings(
             req.album.clone(),

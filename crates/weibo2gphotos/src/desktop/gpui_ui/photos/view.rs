@@ -1461,11 +1461,13 @@ impl PhotosPane {
                             el.on_click(cx.listener(|this, _, _, cx| this.pick_cover(cx)))
                         }),
                     )
-                    .child(
-                        button("photos-loupe-weibo", tr("Open on Weibo"), true, false)
-                            .track_focus(&scroll.actions[1])
-                            .on_click(move |_, _, cx| cx.open_url(&weibo_url)),
-                    ),
+                    .when(!self.runtime.is_demo(), |row| {
+                        row.child(
+                            button("photos-loupe-weibo", tr("Open on Weibo"), true, false)
+                                .track_focus(&scroll.actions[1])
+                                .on_click(move |_, _, cx| cx.open_url(&weibo_url)),
+                        )
+                    }),
             )
             .child(
                 div()

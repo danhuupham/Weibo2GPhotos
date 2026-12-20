@@ -597,6 +597,7 @@ before changing local state.
 ## Development
 
 Use synthetic data for development and keep live accounts out of CI.
+Run `cargo xtask demo normal` to explore Studio with an [offline sample library](CONTRIBUTING.md#offline-studio-demo).
 Use the [codebase map](docs/CODEBASE_MAP.md) to find source and offline tests.
 
 ### Run checks

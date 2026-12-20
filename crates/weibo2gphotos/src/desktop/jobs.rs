@@ -319,6 +319,8 @@ impl JobRunner {
         notify_ui: Arc<dyn Fn() + Send + Sync>,
         notify_progress: Arc<dyn Fn() + Send + Sync>,
     ) -> Arc<Self> {
+        let run_at_login = matches!(config.mode, super::config_service::RuntimeMode::Live)
+            && is_run_at_login_enabled();
         Arc::new(Self {
             app_home,
             db_path,
@@ -333,7 +335,7 @@ impl JobRunner {
                 next_job_id: 1,
                 spawning_jobs: 0,
                 shutting_down: false,
-                run_at_login: is_run_at_login_enabled(),
+                run_at_login,
             }),
             spawn_cv: Condvar::new(),
             failure_events: Mutex::new(None),

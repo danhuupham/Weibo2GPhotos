@@ -11,6 +11,8 @@ pub(crate) mod album_covers;
 pub(crate) mod album_shards;
 pub mod albums;
 pub mod core;
+#[cfg(any(test, feature = "demo"))]
+pub mod demo;
 pub mod discovery;
 pub mod error;
 pub mod metadata;

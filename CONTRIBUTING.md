@@ -76,6 +76,38 @@ line still triggers full CI if changed or missing. See the
 [quality gate](docs/design/architecture.md#quality-gate) for the hosted checks
 and packaged Linux CLI.
 
+## Offline Studio demo
+
+Run these commands from the checkout on a [supported Studio build](README.md#development).
+The first build may need to download Rust dependencies.
+
+```sh
+cargo xtask demo normal
+cargo xtask demo edge --size 960x560
+cargo xtask demo errors --size 1440x900
+cargo xtask demo normal --check
+```
+
+| Scenario | Albums | Photos | What to check |
+| :--- | ---: | ---: | :--- |
+| `empty` | 0 | 0 | First launch, empty lists and missing credentials |
+| `normal` | 20 | 500 | Charts, mixed statuses, multi-account albums, year shards, covers and schedules |
+| `large` | 100 | 2,000,000 | Large counts, scrolling, pagination and filters at 1600×900 |
+| `errors` | 8 | 400 | Expired sessions, missing previews, failed runs and retries for the same photo ID across accounts |
+| `edge` | 12 | 900 | Long and short titles, accents and mixed scripts |
+
+Each run creates a temporary SQLite library and settings folder. Photos and
+previews use locally generated illustrations. The demo simulates connection
+and watch status. It skips the OS keyring, tray, IPC server and background
+schedules. Online actions and changes to credentials or schedules are blocked.
+Try a local edit or retry, then close the window to discard changes.
+
+Use `--check` to validate counts and run the dashboard and failure queries
+without opening a window. The large scenario builds real rows and indexes,
+so allow several GB of free temporary disk space. Tests can pass a fixed UTC
+time to the [generator](crates/w2g-db/src/demo.rs) to reproduce dates.
+The launcher anchors activity to the current time to populate recent charts.
+
 ## Publish a pull request
 
 1. Review `git diff --cached` before each commit. Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/),

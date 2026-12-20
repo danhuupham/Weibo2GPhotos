@@ -73,10 +73,16 @@ impl EventEmitter<StudioRoute> for DashboardPane {}
 
 impl DashboardPane {
     pub(super) fn new(runtime: DesktopRuntime) -> Self {
+        let cache = runtime.is_demo().then(|| {
+            DashboardState::new(
+                runtime.db_path().to_path_buf(),
+                super::thumbnails::cdn_fetcher(&runtime),
+            )
+        });
         Self {
             runtime,
             app: None,
-            cache: None,
+            cache,
             overview: None,
             overview_error: None,
             state_task: None,
@@ -1756,6 +1762,34 @@ mod tests {
             (("6D", 6, None), false, false),
         );
         assert!(!home.path().join("config.toml").exists());
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+    #[gpui::test]
+    fn demo_sync_button_reports_the_offline_boundary(cx: &mut gpui::TestAppContext) {
+        use super::super::StudioRoot;
+        use w2g_db::demo::{Scenario, create};
+
+        let home = tempfile::tempdir().unwrap();
+        let runtime = DesktopRuntime::demo(home.path(), Scenario::Normal);
+        create(runtime.db_path(), Scenario::Normal, chrono::Utc::now()).unwrap();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
+        cx.simulate_resize(gpui::size(px(960.), px(560.)));
+        cx.run_until_parked();
+        let sync = cx.debug_bounds(ALL_ALBUMS_SYNC_LABEL).unwrap();
+        cx.simulate_click(sync.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .unwrap();
+        studio.read_with(cx, |studio, cx| {
+            let pane = studio.dashboard.read(cx);
+            let (ok, notice) = pane.job_notice.as_ref().unwrap();
+            assert!(!ok && notice.contains("offline Studio demo"));
+            assert_eq!(pane.overview.as_ref().unwrap().summary.photos_total, 500);
+        });
+        assert!(runtime.app_state_sync().active_job.is_none());
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
