@@ -324,9 +324,12 @@ impl Launcher {
                 } else {
                     Empty::new()
                         .p_3()
-                        .header(EmptyHeader::new().description(
-                            EmptyDescription::new().child(tr("No matching command or album.")),
-                        ))
+                        .header(
+                            EmptyHeader::new().description(
+                                EmptyDescription::new()
+                                    .child(gpui::text!(tr("No matching command or album."))),
+                            ),
+                        )
                         .into_any_element()
                 }
             })
@@ -439,7 +442,7 @@ impl Launcher {
             }
             Lookup::Ready(text) | Lookup::Failed(text) => text.as_str(),
         };
-        v_flex().gap_2().child(text.to_owned()).when(
+        v_flex().gap_2().child(gpui::text!(text.to_owned())).when(
             matches!(self.lookup, Lookup::Ready(_)),
             |el| {
                 el.child(

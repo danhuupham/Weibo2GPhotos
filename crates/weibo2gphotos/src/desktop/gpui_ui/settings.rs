@@ -809,7 +809,12 @@ impl SettingsPane {
                 )
                 .when_else(
                     auth.is_some(),
-                    |section| section.child(note(tr(status.detail).to_owned())),
+                    |section| {
+                        section.child(note(gpui::text!(
+                            id = ("settings-connection-detail", service.index()),
+                            tr(status.detail).to_owned()
+                        )))
+                    },
                     |section| {
                         let (id, announcement) = match service {
                             Service::Weibo => ("settings-weibo-pending", Some(status.detail)),
@@ -1064,7 +1069,7 @@ impl SettingsPane {
                 rule = rule.child(note(message("Saved mode: {} (config.toml)", &[&mode])));
             }
             rule = if saved.is_some() {
-                rule.child(note(view.state))
+                rule.child(note(gpui::text!(view.state)))
             } else {
                 rule.child(pending_line(
                     "settings-cleanup-scope-pending",
@@ -1170,7 +1175,11 @@ impl SettingsPane {
         ] {
             let row = block().child(title(label));
             card = card.child(if let Some(path) = path {
-                row.child(note(path.to_owned()).min_w_0().whitespace_normal())
+                row.child(
+                    note(gpui::text!(id = id, path.to_owned()))
+                        .min_w_0()
+                        .whitespace_normal(),
+                )
             } else {
                 row.child(pending_line(id, 180., status, cx))
             });
@@ -1847,7 +1856,7 @@ mod tests {
             let after = cx
                 .update(|window, _| window.debug_a11y_tree_json())
                 .expect("collect the refreshed Settings tree");
-            assert!(after.contains(loaded));
+            assert!(after.contains(loaded), "missing {loaded} after {id}");
             assert!(!after.contains(status));
         }
     }
