@@ -763,6 +763,32 @@ impl AlbumsStore {
         })
     }
 
+    /// Credit a successful reorder only if the selected slot still points at the RPC target.
+    pub fn mark_sort_applied(
+        &self,
+        album_name: &str,
+        start_year: Option<i32>,
+        album_id: &str,
+    ) -> Result<bool, DbError> {
+        self.handle.with_write(|conn| {
+            let now = now_utc_sql();
+            let changed = match start_year {
+                None => conn.execute(
+                    "UPDATE albums SET sort_synced = 1, updated_at = ?1
+                     WHERE name = ?2 AND album_id = ?3",
+                    params![now, album_name, album_id],
+                )?,
+                Some(start) => conn.execute(
+                    "UPDATE album_shards SET sort_synced = 1, updated_at = ?1
+                     WHERE album_num = (SELECT album_num FROM albums WHERE name = ?2)
+                       AND start_year = ?3 AND album_id = ?4",
+                    params![now, album_name, start, album_id],
+                )?,
+            };
+            Ok(changed == 1)
+        })
+    }
+
     /// Record that the album's sort order was applied.
     pub fn mark_sorted(&self, album_name: &str) -> Result<(), DbError> {
         self.handle.with_write(|conn| {

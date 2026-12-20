@@ -214,16 +214,18 @@ fn set_sort_order_with_client_and_stop(
             Err(RpcError::Aborted(msg)) => return Err(MaintError::Interrupted(msg)),
             Err(err) => return Err(MaintError::from(err)),
         };
-        if sorted.contains(id) {
-            match mark {
-                SortTargetMark::Primary { album_name } => writer.albums.mark_sorted(&album_name)?,
-                SortTargetMark::Shard {
-                    album_name,
-                    start_year,
-                } => writer
-                    .albums
-                    .mark_album_shard_sorted(&album_name, start_year)?,
-            }
+        let (album_name, start_year) = match mark {
+            SortTargetMark::Primary { album_name } => (album_name, None),
+            SortTargetMark::Shard {
+                album_name,
+                start_year,
+            } => (album_name, Some(start_year)),
+        };
+        if sorted.contains(id)
+            && writer
+                .albums
+                .mark_sort_applied(&album_name, start_year, id)?
+        {
             updated.push(title.clone());
         } else {
             failed.push(title.clone());
