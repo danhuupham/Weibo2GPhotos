@@ -157,7 +157,8 @@ Search matches groups in English and Vietnamese, including unaccented input.
 #### Appearance and language
 
 [Preferences](../../crates/weibo2gphotos/src/desktop/gpui_ui/preferences.rs)
-live in the app home as `studio-preferences.json`. Clipboard import accepts
+live in the app home as `studio-preferences.json`. Normal exit flushes the
+latest applied choice even if a previous write is still running. Clipboard import accepts
 the same UTF-8 JSON up to 4096 bytes and rejects extra fields. A valid example
 uses the system language and the default accent.
 

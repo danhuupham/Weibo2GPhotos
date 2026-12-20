@@ -1459,7 +1459,18 @@ mod tests {
         };
         app.active_job = Some(job.clone());
         app.maintenance_job = Some(job);
+        app.last_outcome = Some(crate::desktop::types::LastJobOutcomeDto {
+            id: 778,
+            kind: JobKind::Sync,
+            ok: true,
+            started_at: String::new(),
+            finished_at: String::new(),
+            summary: format!("Synced: 2 uploaded, 3 matched, 1 failed {private}"),
+            error: None,
+        });
         let report = diagnostics(&app);
+        assert!(report.contains("job-level error=false (individual photo results excluded)"));
+        assert!(!report.contains("success=") && !report.contains("uploaded"));
         assert_eq!(report.matches("Vacuum").count(), 1);
         assert!(report.contains("stopping=true") && report.contains("failed=3"));
         assert!(!report.contains(private) && !report.contains("777"));

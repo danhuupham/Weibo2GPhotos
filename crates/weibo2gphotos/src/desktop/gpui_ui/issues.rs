@@ -272,12 +272,17 @@ impl IssuesPane {
     fn retry_button(photo: &w2g_db::FailureExample, entity: &Entity<Self>) -> Button {
         let target = photo.clone();
         let entity = entity.clone();
-        Button::new(format!("retry-failed-{}-{}", photo.uid, photo.pid))
+        let selector = format!("retry-failed-{}-{}", photo.uid, photo.pid);
+        let question = message(
+            "Queue failed photo {} from Weibo UID {} for the next sync?",
+            &[&target.pid, &target.uid],
+        );
+        Button::new(selector.clone())
             .outline()
             .label(tr("Retry…"))
-            .debug_selector(|| "retry-failed".into())
+            .accessibility_label(question.clone())
+            .debug_selector(move || selector)
             .on_click(move |_, window, cx| {
-                let question = message("Queue failed photo {} for the next sync?", &[&target.pid]);
                 let answer = window.prompt(
                     gpui::PromptLevel::Warning,
                     &question,

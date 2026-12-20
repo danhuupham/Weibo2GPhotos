@@ -1,9 +1,11 @@
 //! Device-local Studio choices. Never include library, account or job data here.
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use gpui::{App, AppContext as _, Context, Global, Window};
 use serde::{Deserialize, Serialize};
+use w2g_core::lock_mutex;
 use w2g_core::paths::write_json_atomic;
 
 use super::{
@@ -148,6 +150,50 @@ pub(super) enum Edit {
     Apply,
 }
 
+pub(super) struct PreferenceWrites {
+    path: PathBuf,
+    pending: Mutex<Option<Style>>,
+    writer: Mutex<()>,
+}
+
+impl PreferenceWrites {
+    pub(super) fn install(path: PathBuf, app: &App) -> Arc<Self> {
+        let writes = Arc::new(Self {
+            path,
+            pending: Mutex::new(None),
+            writer: Mutex::new(()),
+        });
+        // The last window can disappear before its queued tasks run.
+        let on_exit = Arc::clone(&writes);
+        app.on_app_quit(move |_| {
+            if let Err(error) = on_exit.flush() {
+                w2g_core::logging::log_error(
+                    "desktop.window",
+                    Some("studio_preferences_failed"),
+                    &[],
+                    &error.to_string(),
+                );
+            }
+            std::future::ready(())
+        })
+        .detach();
+        writes
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        // Wait for earlier disk I/O without making Apply wait for it.
+        let _writer = lock_mutex(&self.writer);
+        let Some(style) = lock_mutex(&self.pending).take() else {
+            return Ok(());
+        };
+        if let Err(error) = write_json_atomic(&self.path, &style) {
+            lock_mutex(&self.pending).get_or_insert(style);
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
 impl StudioRoot {
     // Called before the native event loop starts.
     pub(crate) fn load_preferences(
@@ -180,17 +226,14 @@ impl StudioRoot {
     }
 
     pub(super) fn save_style(&mut self, cx: &mut Context<'_, Self>) {
-        let path = self.runtime.preferences_path();
-        let style = Style::current(cx);
+        let writes = Arc::clone(&self.preferences);
+        *lock_mutex(&writes.pending) = Some(Style::current(cx));
         let previous = self.style_write.take();
         self.style_write = Some(cx.spawn(async move |root, cx| {
-            // Two rapid theme changes must reach disk in the order they were selected.
             if let Some(task) = previous {
                 task.await;
             }
-            let result = cx
-                .background_spawn(async move { write_json_atomic(&path, &style) })
-                .await;
+            let result = cx.background_spawn(async move { writes.flush() }).await;
             let _ = root.update(cx, |root, cx| {
                 root.style_failed = result.is_err();
                 cx.notify();

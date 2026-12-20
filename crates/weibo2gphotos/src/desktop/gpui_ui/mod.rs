@@ -184,6 +184,7 @@ pub(crate) struct StudioRoot {
     return_focus: Option<FocusHandle>,
     hydration_started: bool,
     theme: theme::Preference,
+    preferences: Arc<preferences::PreferenceWrites>,
     style_write: Option<gpui::Task<()>>,
     style_failed: bool,
 }
@@ -259,6 +260,7 @@ impl StudioRoot {
             theme::update(cx, style, window.appearance());
         });
         let mut studio = Self {
+            preferences: preferences::PreferenceWrites::install(runtime.preferences_path(), cx),
             runtime,
             focus,
             logo: Arc::new(gpui::Image::from_bytes(
@@ -1114,9 +1116,18 @@ mod interaction_tests {
             .unwrap();
         let mut failed = PhotoRecord::new("fixture-photo", "fixture-post", PhotoStatus::Failed);
         failed.last_error = Some("HTTP 503: Unavailable".into());
-        db.photos
-            .record_batch_sync("fixture-user", 1, &["fixture-post"], &[failed], None, &[])
-            .unwrap();
+        for uid in ["fixture-user", "other-user"] {
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    &["fixture-post"],
+                    std::slice::from_ref(&failed),
+                    None,
+                    &[],
+                )
+                .unwrap();
+        }
         db.close();
 
         let runtime = fixture_runtime(temp.path());
@@ -1157,10 +1168,20 @@ mod interaction_tests {
         cx.simulate_click(group.center(), Modifiers::default());
         cx.run_until_parked();
 
-        click(cx, "retry-failed");
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        let tree = screen(cx).unwrap();
+        for (uid, button) in [
+            ("fixture-user", "retry-failed-fixture-user-fixture-photo"),
+            ("other-user", "retry-failed-other-user-fixture-photo"),
+        ] {
+            let question =
+                format!("Queue failed photo fixture-photo from Weibo UID {uid} for the next sync?");
+            assert!(tree.contains(&question));
+            click(cx, button);
+            assert_eq!(cx.pending_prompt().unwrap().0, question);
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+        }
         let open = cx
             .debug_bounds("issue-photo-fixture-user-fixture-photo")
             .expect("show Open photo after disclosure expands");
@@ -1399,6 +1420,29 @@ mod interaction_tests {
         assert!(report.contains("Studio") && !report.contains("state.sqlite3"));
         cx.simulate_keystrokes("escape");
         assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
+    }
+
+    #[gpui::test]
+    fn quit_flushes_the_last_apply_even_if_the_first_save_is_delayed(cx: &mut TestAppContext) {
+        use preferences::{Language, Style};
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let path = runtime.preferences_path();
+        let (root, window) = cx.add_window_view(|win, cx| StudioRoot::new(runtime, false, win, cx));
+        let mut latest = window.update(|_, cx| Style::current(cx));
+        latest.language = Language::Vi;
+        latest.size = 18;
+        root.update(window, |studio, cx| {
+            // Block the queue before the first save. Neither task can reach disk before quit.
+            studio.style_write = Some(cx.spawn(async |_, _| std::future::pending().await));
+            studio.save_style(cx);
+            cx.set_global(latest);
+            studio.save_style(cx);
+            cx.set_global(Style::default()); // A later uncommitted preview.
+        });
+        assert!(!path.exists());
+        cx.quit();
+        assert_eq!(Style::parse(&std::fs::read(path).unwrap()), Some(latest));
     }
 
     #[cfg(debug_assertions)]

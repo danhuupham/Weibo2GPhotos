@@ -52,10 +52,13 @@ includes only appearance and language.
 
 Press **Ctrl+J** to see jobs and schedules from any workspace. Choose
 **Copy diagnostics** to copy a brief report about this installation and its
-jobs. Review the text before sharing it. Studio sends nothing automatically.
+jobs. The last job's error flag covers the job itself. Check **Issues** for
+individual photo failures even if the job finished. Review the text before
+sharing it. Studio sends nothing automatically.
 
 In **Issues**, expand a failure group and inspect the photo before choosing
-**Retry…**. Confirming puts that failed photo back in the local queue for a
+**Retry…**. Check both the Weibo UID and photo ID in the prompt.
+Confirming puts that failed photo back in the local queue for a
 future sync. If a photo changed or already has upload progress, refresh and
 inspect it instead. To find trashed photos, choose **Activity** → **Open trash**.
 Select the photos you want to recover and choose **Restore**. Recovery depends
