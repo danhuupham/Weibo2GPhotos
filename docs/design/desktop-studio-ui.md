@@ -208,8 +208,12 @@ uses the [Sina CDN sizes](../reference/sina-cdn.md#where-the-sizes-are-set).
 
 ### Window, tray, and loopback IPC safety
 
-Windows supports the system tray and login launcher. Linux Studio runs
-in its foreground graphical session and exits when its window is closed.
+Windows supports the system tray and login launcher. A Close that hides
+the window to the tray leaves edits in place. On Windows or Linux, a window
+Close that would exit Studio asks before discarding unsaved Album or Settings
+edits. **Keep editing** is focused by default; **Discard changes and close**
+exits without saving the draft. Authenticated quit and OS shutdown keep their
+existing behavior.
 See [lifecycle and IPC](operations.md#desktop-studio-lifecycle-and-ipc-control)
 for local session controls and lock behavior.
 

@@ -340,10 +340,8 @@ impl NativeLaunch {
                     show_window(window);
                     studio.update(cx, StudioRoot::on_window_shown);
                 }
-                window.on_window_should_close(cx, move |window, _| {
-                    !(has_tray
-                        && runtime.should_close_to_tray()
-                        && set_window_visible(window, false))
+                StudioRoot::install_close_guard(&studio, window, cx, move |window| {
+                    has_tray && runtime.should_close_to_tray() && set_window_visible(window, false)
                 });
             });
             (tray, menu_rx)

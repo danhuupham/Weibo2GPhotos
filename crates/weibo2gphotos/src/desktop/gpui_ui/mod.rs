@@ -23,8 +23,9 @@ use std::sync::Arc;
 
 use self::theme::{Tone, card, paint_scope, tone};
 use gpui::{
-    AnyView, Context, Decorations, Entity, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent,
-    Pixels, Render, Role, Size, Subscription, Window, actions, div, prelude::*, px, size,
+    AnyView, App, Context, Decorations, Entity, EventEmitter, FocusHandle, KeyBinding,
+    KeyDownEvent, Pixels, Render, Role, Size, Subscription, Window, actions, div, prelude::*, px,
+    size,
 };
 use gpui_component::{
     ActiveTheme, Icon, IconName, Root, Theme,
@@ -164,6 +165,11 @@ actions!(
     ]
 );
 
+struct CloseReview {
+    previous_focus: Option<FocusHandle>,
+    keep_editing: FocusHandle,
+}
+
 /// The window shell owns `DesktopRuntime` lifetime. The root owns each pane's UI state.
 pub(crate) struct StudioRoot {
     runtime: DesktopRuntime,
@@ -171,6 +177,7 @@ pub(crate) struct StudioRoot {
     logo: Arc<gpui::Image>,
     page: Workspace,
     pending_route: Option<StudioRoute>,
+    close_review: Option<CloseReview>,
     dashboard: Entity<DashboardPane>,
     status: Option<Entity<AlbumStatusPane>>,
     albums: Option<Entity<AlbumsPane>>,
@@ -197,7 +204,45 @@ impl StudioRoot {
         cx: &mut Context<'_, Root>,
     ) -> Root {
         let studio = cx.new(|cx| Self::new(runtime, initially_visible, window, cx));
+        Self::install_close_guard(&studio, window, cx, |_| false);
         Root::new(studio, window, cx)
+    }
+
+    pub(crate) fn install_close_guard(
+        studio: &Entity<Self>,
+        window: &Window,
+        cx: &App,
+        hide_window: impl Fn(&Window) -> bool + 'static,
+    ) {
+        let studio = studio.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            if hide_window(window) {
+                return false;
+            }
+            studio
+                .update(cx, |root, cx| root.request_window_close(window, cx))
+                .unwrap_or(true)
+        });
+    }
+
+    fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        if self.close_review.is_some() {
+            return false;
+        }
+        if !self.has_unsaved_form(cx) {
+            return true;
+        }
+        if self.pending_route.is_some() || window.has_active_prompt() {
+            return false;
+        }
+        let review = CloseReview {
+            previous_focus: window.focused(cx),
+            keep_editing: cx.focus_handle(),
+        };
+        review.keep_editing.focus(window, cx);
+        self.close_review = Some(review);
+        cx.notify();
+        false
     }
 
     pub(crate) fn entity(root: &Root) -> Option<Entity<Self>> {
@@ -269,6 +314,7 @@ impl StudioRoot {
             )),
             page: Workspace::Dashboard,
             pending_route: None,
+            close_review: None,
             dashboard,
             albums: None,
             status: None,
@@ -375,11 +421,8 @@ impl StudioRoot {
         })
     }
 
-    fn navigate(&mut self, route: StudioRoute, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // Album-to-album navigation replaces an edit draft even within the same pane.
-        let replaces_draft =
-            route.workspace() != self.page || matches!(route, StudioRoute::SelectAlbum(_));
-        let dirty = match self.page {
+    fn has_unsaved_form(&self, cx: &App) -> bool {
+        match self.page {
             Workspace::Albums => self
                 .albums
                 .as_ref()
@@ -389,8 +432,14 @@ impl StudioRoot {
                 .as_ref()
                 .is_some_and(|view| view.read(cx).is_dirty()),
             _ => false,
-        };
-        if replaces_draft && dirty {
+        }
+    }
+
+    fn navigate(&mut self, route: StudioRoute, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Album-to-album navigation replaces an edit draft even within the same pane.
+        let replaces_draft =
+            route.workspace() != self.page || matches!(route, StudioRoute::SelectAlbum(_));
+        if replaces_draft && self.has_unsaved_form(cx) {
             // Kit tabs are rebuilt after the dialog. Only Studio inputs retain their handle.
             self.return_focus = window.focused(cx).filter(|_| {
                 window
@@ -407,15 +456,23 @@ impl StudioRoot {
     }
 
     fn keep_editing(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.pending_route = None;
-        self.return_focus
-            .take()
+        let previous_focus = if let Some(review) = self.close_review.take() {
+            review.previous_focus
+        } else {
+            self.pending_route = None;
+            self.return_focus.take()
+        };
+        previous_focus
             .unwrap_or_else(|| self.focus.clone())
             .focus(window, cx);
         cx.notify();
     }
 
     fn discard_and_continue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.close_review.take().is_some() {
+            window.remove_window();
+            return;
+        }
         self.return_focus = None;
         let Some(route) = self.pending_route.take() else {
             return;
@@ -717,22 +774,23 @@ impl Render for StudioRoot {
             .on_action(cx.listener(|root, _: &ToggleLauncher, window, cx| {
                 root.toggle_launcher(window, cx);
             }));
-        if self.activity_open {
-            return frame
-                .key_context("StudioActivity")
-                .child(self.activity_panel(cx));
+        if self.close_review.is_none() {
+            if self.activity_open {
+                return frame
+                    .key_context("StudioActivity")
+                    .child(self.activity_panel(cx));
+            }
+            if let Some((launcher, _)) = &self.launcher {
+                return frame.child(launcher.clone());
+            }
         }
-        if let Some((launcher, _)) = &self.launcher {
-            return frame.child(launcher.clone());
-        }
-
-        if self.pending_route.is_some() {
+        if self.close_review.is_some() || self.pending_route.is_some() {
             return frame
                 .key_context("StudioDiscard")
                 .on_action(cx.listener(|root, _: &DismissDiscard, window, cx| {
                     root.keep_editing(window, cx);
                 }))
-                .child(discard_dialog(cx));
+                .child(discard_dialog(self.close_review.as_ref(), cx));
         }
 
         let page = self.page;
@@ -810,7 +868,22 @@ fn dialog_input_shield(id: &'static str) -> impl IntoElement {
     div().id(id).absolute().inset_0().occlude()
 }
 
-fn discard_dialog(cx: &Context<'_, StudioRoot>) -> impl IntoElement {
+fn discard_dialog(review: Option<&CloseReview>, cx: &Context<'_, StudioRoot>) -> impl IntoElement {
+    let keep = nav_button(
+        "keep-editing",
+        tr("Keep editing"),
+        false,
+        tone,
+        cx,
+        StudioRoot::keep_editing,
+    );
+    let (keep, discard_label) = match review {
+        Some(review) => (
+            keep.track_focus(&review.keep_editing),
+            tr("Discard changes and close"),
+        ),
+        None => (keep, tr("Discard changes")),
+    };
     card()
         .id("studio-discard-dialog")
         .role(Role::Dialog)
@@ -824,29 +897,16 @@ fn discard_dialog(cx: &Context<'_, StudioRoot>) -> impl IntoElement {
                 .child(tr("Discard unsaved changes?")),
         )
         .child(tr("Your edits in this work area have not been saved."))
-        .child(
-            div()
-                .flex()
-                .gap_3()
-                .child(nav_button(
-                    "keep-editing",
-                    tr("Keep editing"),
-                    false,
-                    tone,
-                    cx,
-                    StudioRoot::keep_editing,
-                ))
-                .child(nav_button(
-                    "discard",
-                    tr("Discard changes"),
-                    false,
-                    tone,
-                    cx,
-                    |root, window, cx| {
-                        root.discard_and_continue(window, cx);
-                    },
-                )),
-        )
+        .child(div().flex().gap_3().child(keep).child(nav_button(
+            "discard",
+            discard_label,
+            false,
+            tone,
+            cx,
+            |root, window, cx| {
+                root.discard_and_continue(window, cx);
+            },
+        )))
 }
 
 fn nav_button(
@@ -1477,6 +1537,76 @@ mod interaction_tests {
         assert!(
             screen(cx)
                 .is_some_and(|tree| tree.contains("12:34") && tree.contains("Daily sync times"))
+        );
+        assert!(!temp.path().join("config.toml").exists());
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn window_close_defaults_to_keep_editing_and_discards_only_after_confirmation(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        cx.update(|cx| {
+            let mut style = preferences::Style::current(cx);
+            style.language = preferences::Language::En;
+            cx.set_global(style);
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+        assert!(cx.simulate_close(), "a clean window permits closing");
+
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5");
+        click(cx, "settings-Schedule");
+        click(cx, "timer-1");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("12:34");
+        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
+        let timer = cx.update(|window, cx| window.focused(cx).unwrap());
+
+        // Simulate the successful hide-to-tray branch without a native tray.
+        cx.update(|window, cx| StudioRoot::install_close_guard(&studio, window, cx, |_| true));
+        assert!(!cx.simulate_close());
+        assert!(studio.read_with(cx, |root, cx| {
+            root.has_unsaved_form(cx) && root.close_review.is_none()
+        }));
+        cx.update(|window, cx| StudioRoot::install_close_guard(&studio, window, cx, |_| false));
+
+        assert!(!cx.simulate_close());
+        assert!(
+            !cx.simulate_close(),
+            "a repeated Close cannot confirm discard"
+        );
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Discard changes and close")));
+        cx.update(|window, cx| {
+            let root = studio.read(cx);
+            assert!(
+                root.close_review
+                    .as_ref()
+                    .unwrap()
+                    .keep_editing
+                    .is_focused(window)
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            let root = studio.read(cx);
+            assert!(root.close_review.is_none() && root.has_unsaved_form(cx));
+            assert!(timer.is_focused(window));
+        });
+        assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
+
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab enter");
+        assert!(
+            root.update(cx, |_, _, _| ()).is_err(),
+            "explicit discard closes"
         );
         assert!(!temp.path().join("config.toml").exists());
     }
