@@ -1113,7 +1113,7 @@ mod gpui_tests {
 
         cx.simulate_keystrokes("space");
         pane.read_with(cx, |pane, app| {
-            assert_eq!(pane.note.read(app).text(), "missingab ")
+            assert_eq!(pane.note.read(app).text(), "missingab ");
         });
         assert!(screen(cx).contains("No photos match these filters"));
         clock.advance_clock(Duration::from_millis(250));
@@ -1625,18 +1625,18 @@ mod gpui_tests {
     }
 
     #[cfg(debug_assertions)]
-    fn seed_cleanup_pages(path: &std::path::Path, per_page: i64) -> Vec<PhotoKey> {
+    fn seed_cleanup_pages(
+        path: &std::path::Path,
+        per_page: i64,
+    ) -> Result<Vec<PhotoKey>, Box<dyn std::error::Error>> {
         use w2g_core::config_profiles::AlbumEntry;
         use w2g_core::models::PhotoStatus;
         use w2g_db::records::{PhotoRecord, PostRecord};
 
-        let db = w2g_db::SyncDatabase::open(path).expect("open fixture database");
+        let db = w2g_db::SyncDatabase::open(path)?;
         db.albums
-            .upsert_album_entry(None, AlbumEntry::new("Album A", vec!["100".to_owned()]))
-            .expect("seed the fixture album");
-        db.albums
-            .set_album_id("Album A", "saved-fixture")
-            .expect("seed a local fixture binding");
+            .upsert_album_entry(None, AlbumEntry::new("Album A", vec!["100".to_owned()]))?;
+        db.albums.set_album_id("Album A", "saved-fixture")?;
         let photos: Vec<_> = (0..=per_page)
             .map(|n| {
                 let mut photo =
@@ -1646,29 +1646,31 @@ mod gpui_tests {
                 photo
             })
             .collect();
-        db.photos
-            .record_batch_sync(
-                "100",
-                1,
-                &["post"],
-                &photos,
-                Some("Album A"),
-                &[PostRecord::new("post")],
-            )
-            .expect("seed two pages of uploaded photos");
-        photos
+        db.photos.record_batch_sync(
+            "100",
+            1,
+            &["post"],
+            &photos,
+            Some("Album A"),
+            &[PostRecord::new("post")],
+        )?;
+        Ok(photos
             .into_iter()
             .map(|photo| ("100".to_owned(), photo.pid))
-            .collect()
+            .collect())
     }
 
     #[cfg(debug_assertions)]
-    fn click_cleanup_control(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+    fn click_cleanup_control(
+        cx: &mut gpui::VisualTestContext,
+        selector: &'static str,
+    ) -> Result<(), String> {
         let bounds = cx
             .debug_bounds(selector)
-            .unwrap_or_else(|| panic!("missing {selector}"));
+            .ok_or_else(|| format!("missing {selector}"))?;
         cx.simulate_click(bounds.center(), gpui::Modifiers::default());
         cx.run_until_parked();
+        Ok(())
     }
 
     #[cfg(debug_assertions)]
@@ -1701,7 +1703,7 @@ mod gpui_tests {
         });
         cx.run_until_parked();
         let per_page = pane.read_with(cx, |pane, _| pane.filters.per_page);
-        let keys = seed_cleanup_pages(&db_path, per_page);
+        let keys = seed_cleanup_pages(&db_path, per_page).expect("seed both fixture pages");
         let version = w2g_db::db_version_token(&db_path);
         pane.update(cx, |pane, cx| {
             // Suppress CDN fetches on both pages, including the prefetched page.
@@ -1714,22 +1716,22 @@ mod gpui_tests {
         cx.run_until_parked();
 
         let previous = pane.read_with(cx, |pane, _| {
-            let page = pane.page.as_ref().expect("read the first fixture page");
-            assert_eq!((page.page, page.pages), (1, 2));
-            photo_key(&page.items[0])
+            let snapshot = pane.page.as_ref().expect("read the first fixture page");
+            assert_eq!((snapshot.page, snapshot.pages), (1, 2));
+            photo_key(&snapshot.items[0])
         });
-        click_cleanup_control(cx, "photos-select-0");
+        click_cleanup_control(cx, "photos-select-0").expect("select a photo on the first page");
         cx.update(|window, app| pane.update(app, |pane, cx| pane.focus.focus(window, cx)));
         cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-right");
         cx.run_until_parked();
 
         let (current, review_id) = pane.read_with(cx, |pane, _| {
-            let page = pane.page.as_ref().expect("read the second fixture page");
-            assert_eq!((page.page, page.items.len()), (2, 1));
+            let snapshot = pane.page.as_ref().expect("read the second fixture page");
+            assert_eq!((snapshot.page, snapshot.items.len()), (2, 1));
             assert_eq!(pane.selection.selected.len(), 1);
             assert!(pane.selection.selected.contains_key(&previous));
-            (photo_key(&page.items[0]), pane.cleanup_id)
+            (photo_key(&snapshot.items[0]), pane.cleanup_id)
         });
         assert_ne!(current, previous);
 
@@ -1738,7 +1740,7 @@ mod gpui_tests {
             (PhotoActionKind::Trash, "Review Trash"),
         ];
         for (_, label) in actions {
-            click_cleanup_control(cx, label);
+            click_cleanup_control(cx, label).expect("click the disabled review control");
             pane.read_with(cx, |pane, _| {
                 assert_eq!(
                     pane.cleanup_id, review_id,
@@ -1749,13 +1751,13 @@ mod gpui_tests {
         }
         assert_eq!(w2g_db::db_version_token(&db_path), version);
 
-        click_cleanup_control(cx, "photos-select-0");
+        click_cleanup_control(cx, "photos-select-0").expect("select the photo on the second page");
         let selected = pane.read_with(cx, |pane, _| pane.selection.selected.clone());
         assert_eq!(selected.len(), 2);
         assert!(selected.contains_key(&previous) && selected.contains_key(&current));
 
         for (kind, label) in actions {
-            click_cleanup_control(cx, label);
+            click_cleanup_control(cx, label).expect("open the selected-photo review");
             pane.read_with(cx, |pane, _| {
                 let review = pane.cleanup_review.as_ref().expect("open the review");
                 assert_eq!(review.kind, kind);
@@ -1767,7 +1769,7 @@ mod gpui_tests {
                 assert_eq!(item.uid.as_deref(), Some(current.0.as_str()));
                 assert_eq!(item.pid.as_deref(), Some(current.1.as_str()));
             });
-            click_cleanup_control(cx, "cleanup-cancel");
+            click_cleanup_control(cx, "cleanup-cancel").expect("cancel the review");
             pane.read_with(cx, |pane, _| {
                 assert!(pane.cleanup_review.is_none() && !pane.busy);
                 assert_eq!(pane.selection.selected, selected);
