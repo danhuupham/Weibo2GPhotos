@@ -47,7 +47,9 @@ Revert. Use a checkbox for an independent setting such as **Force re-apply**.
 Show bulk actions in Photos when a selection exists, including off-page picks.
 
 Let Album Status columns share the available width and retain their minimum
-widths in small windows. Keep numeric cells aligned with their headings.
+widths in small windows. Keep numeric cells aligned with their headings. Load
+into a short table skeleton when no rows are available; keep the current roster
+visible during refresh and keep the destination controls still during local reads.
 Size the Photos grid to complete rows that fit standard desktop windows without
 vertical scrolling; let compact windows scroll results with the collapsed filter bar.
 Fill each square cover tile with its image so clicking or activating the tile

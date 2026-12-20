@@ -9,7 +9,7 @@ use gpui::{
     Context, Div, EventEmitter, KeyDownEvent, Render, Role, SharedString, Stateful, Subscription,
     Window, div, prelude::*, px, uniform_list,
 };
-use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::{ActiveTheme as _, scroll::ScrollableElement as _, skeleton::Skeleton};
 use w2g_core::text::vietnamese_fold;
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
@@ -659,6 +659,7 @@ impl AlbumsPane {
     fn render_roster(&self, cx: &mut Context<'_, Self>) -> Div {
         let items = self.visible_albums(cx);
         let visible = items.len();
+        let initial_load = self.loading && self.albums.is_empty() && self.config_error.is_none();
         let list = uniform_list(
             "album-roster",
             visible,
@@ -705,50 +706,70 @@ impl AlbumsPane {
             )
             .child(self.search.clone())
             .child(self.roster_filters(cx))
-            .when(visible == 0, |roster| {
-                let message = if self.loading {
-                    tr("Loading albums…")
-                } else if self.albums.is_empty() {
-                    tr("No albums yet. Select New to add your first local profile.")
-                } else {
-                    tr("No matching albums. Try a different search or filter.")
-                };
-                roster.child(div().text_sm().text_color(tone(Tone::Muted)).child(message))
-            })
-            .child(list)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(tone(Tone::Border))
-                    .text_xs()
-                    .text_color(tone(Tone::Muted))
-                    .child(message(
-                        if self.albums.len() == 1 {
-                            "{} of {} album"
-                        } else {
-                            "{} of {} albums"
-                        },
-                        &[
-                            &number(i64::try_from(visible).unwrap_or_default()),
-                            &number(i64::try_from(self.albums.len()).unwrap_or_default()),
-                        ],
-                    ))
-                    .child(message(
-                        if self.covers.roster.total == 1 {
-                            "{} of {} cover picked"
-                        } else {
-                            "{} of {} covers picked"
-                        },
-                        &[
-                            &number(i64::try_from(self.covers.roster.picked).unwrap_or_default()),
-                            &number(i64::try_from(self.covers.roster.total).unwrap_or_default()),
-                        ],
-                    )),
+            .when_else(
+                initial_load,
+                |roster| roster.child(roster_placeholder(cx)),
+                |roster| {
+                    roster
+                        .when(visible == 0, |roster| {
+                            let message = if self.albums.is_empty() {
+                                tr("No albums yet. Select New to add your first local profile.")
+                            } else {
+                                tr("No matching albums. Try a different search or filter.")
+                            };
+                            roster
+                                .child(div().text_sm().text_color(tone(Tone::Muted)).child(message))
+                        })
+                        .child(list)
+                },
             )
+            .child(self.roster_footer(visible, initial_load, cx))
+    }
+
+    fn roster_footer(&self, visible: usize, initial_load: bool, cx: &gpui::App) -> Div {
+        let footer = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_2()
+            .border_t_1()
+            .border_color(tone(Tone::Border))
+            .text_xs()
+            .text_color(tone(Tone::Muted));
+        if initial_load {
+            return footer.children([68., 96.].into_iter().map(|width| {
+                div().h(px(16.)).flex().items_center().child(
+                    div()
+                        .w(px(width))
+                        .h_2()
+                        .rounded_sm()
+                        .bg(cx.theme().skeleton),
+                )
+            }));
+        }
+        footer
+            .child(message(
+                if self.albums.len() == 1 {
+                    "{} of {} album"
+                } else {
+                    "{} of {} albums"
+                },
+                &[
+                    &number(i64::try_from(visible).unwrap_or_default()),
+                    &number(i64::try_from(self.albums.len()).unwrap_or_default()),
+                ],
+            ))
+            .child(message(
+                if self.covers.roster.total == 1 {
+                    "{} of {} cover picked"
+                } else {
+                    "{} of {} covers picked"
+                },
+                &[
+                    &number(i64::try_from(self.covers.roster.picked).unwrap_or_default()),
+                    &number(i64::try_from(self.covers.roster.total).unwrap_or_default()),
+                ],
+            ))
     }
 
     fn roster_filters(&self, cx: &mut Context<'_, Self>) -> Div {
@@ -1173,9 +1194,7 @@ impl AlbumsPane {
             .border_color(tone(Tone::Border))
             .child(tabs)
             .when(self.stage == Stage::Covers, |row| {
-                row.child(crate::desktop::gpui_ui::theme::eyebrow(
-                    self.cover_binding_label(),
-                ))
+                row.child(self.render_cover_binding_badge(cx))
             })
     }
 
@@ -1370,6 +1389,59 @@ impl Render for AlbumsPane {
                     }),
             )
     }
+}
+
+fn album_read_status(id: &'static str, label: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Status)
+        .aria_label(label)
+}
+
+fn roster_placeholder(cx: &gpui::App) -> Stateful<Div> {
+    let color = cx.theme().skeleton;
+    album_read_status("album-roster-loading", tr("Loading albums…"))
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .children(
+            [112., 84., 100.]
+                .into_iter()
+                .enumerate()
+                .map(|(row, width)| {
+                    div()
+                        .h(px(58.))
+                        .flex_none()
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().size(px(29.)).rounded_md().bg(color))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .w(px(width))
+                                        .h_3()
+                                        .rounded_sm()
+                                        .overflow_hidden()
+                                        .when_else(
+                                            row == 0,
+                                            |line| line.child(Skeleton::new().size_full()),
+                                            |line| line.bg(color),
+                                        ),
+                                )
+                                .child(div().w(px(56.)).h_2().rounded_sm().bg(color)),
+                        )
+                }),
+        )
 }
 
 #[derive(Clone, Copy)]
