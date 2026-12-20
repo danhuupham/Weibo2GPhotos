@@ -1740,7 +1740,10 @@ mod gpui_tests {
         for (_, label) in actions {
             click_cleanup_control(cx, label);
             pane.read_with(cx, |pane, _| {
-                assert_eq!(pane.cleanup_id, review_id, "{label} must not start a review");
+                assert_eq!(
+                    pane.cleanup_id, review_id,
+                    "{label} must not start a review"
+                );
                 assert!(pane.cleanup_review.is_none() && !pane.busy);
             });
         }
