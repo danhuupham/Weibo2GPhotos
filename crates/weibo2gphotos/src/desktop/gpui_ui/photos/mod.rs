@@ -1056,6 +1056,18 @@ mod gpui_tests {
             read_label("photos-state")?,
             read_label("photos-page-summary")?,
         ];
+        let pending = labels[0] == "Loading photos";
+        let square = cx.debug_bounds("photos-loading-square");
+        if pending != square.is_some()
+            || pending != cx.debug_bounds("photos-pending-summary").is_some()
+        {
+            return Err("gallery/footer skeleton visibility disagrees with loading status".into());
+        }
+        if square.is_some_and(|bounds| {
+            bounds.size.width <= gpui::px(0.) || bounds.size.width != bounds.size.height
+        }) {
+            return Err("the empty-gallery skeleton is not a nonzero square".into());
+        }
         Ok((labels, cx.debug_bounds("clear-note").is_some()))
     }
 
@@ -1087,12 +1099,14 @@ mod gpui_tests {
             gpui_component::init(cx);
             let mut style = Style::current(cx);
             style.language = Language::En;
+            style.reduce_motion = true;
             theme::update(cx, style, gpui::WindowAppearance::Dark);
         });
         let (pane, cx) = cx.add_window_view(|window, cx| {
             let mut pane = PhotosPane::new(runtime, window, cx);
-            pane.thumbnails
-                .insert(key.clone(), Err("offline fixture".to_owned()));
+            let image = image::RgbaImage::from_pixel(32, 32, image::Rgba([60, 90, 130, 255]));
+            let cached = Arc::new(RenderImage::new([image::Frame::new(image)]));
+            pane.thumbnails.insert(key.clone(), Ok(cached));
             pane.filters.album = "Album A".to_owned();
             pane.filters.uid = key.0.clone();
             pane.filters.status = "uploaded".to_owned();
@@ -1122,6 +1136,10 @@ mod gpui_tests {
             pane.update(app, |pane, cx| pane.focus_search(window, cx));
         });
         cx.simulate_input("missing");
+        cx.update(|window, app| window.draw(app).clear(app));
+        assert!(cx.debug_bounds("photos-media-0").is_some());
+        assert!(cx.debug_bounds("photos-loading-square").is_none());
+        assert!(cx.debug_bounds("photos-pending-summary").is_some());
         clock.advance_clock(Duration::from_millis(250));
         cx.run_until_parked();
         let first_query = pane.read_with(cx, |pane, _| {
