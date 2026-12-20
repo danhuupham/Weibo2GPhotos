@@ -1085,14 +1085,9 @@ mod gpui_tests {
         let clock = cx.background_executor.clone();
         cx.update(|cx| {
             gpui_component::init(cx);
-            theme::update(
-                cx,
-                Style {
-                    language: Language::En,
-                    ..Style::default()
-                },
-                gpui::WindowAppearance::Dark,
-            );
+            let mut style = Style::current(cx);
+            style.language = Language::En;
+            theme::update(cx, style, gpui::WindowAppearance::Dark);
         });
         let (pane, cx) = cx.add_window_view(|window, cx| {
             let mut pane = PhotosPane::new(runtime, window, cx);
