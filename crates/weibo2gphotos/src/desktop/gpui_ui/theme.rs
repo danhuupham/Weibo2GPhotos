@@ -41,7 +41,6 @@ impl Preference {
 
     fn palette(self, appearance: WindowAppearance) -> Palette {
         Palette {
-            style: Style::default(),
             light: match self {
                 Self::Dark => false,
                 Self::Light => true,
@@ -50,6 +49,7 @@ impl Preference {
                     WindowAppearance::Light | WindowAppearance::VibrantLight
                 ),
             },
+            ..Palette::default()
         }
     }
 }
@@ -57,7 +57,10 @@ impl Preference {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Palette {
     light: bool,
-    style: Style,
+    language: Language,
+    compact: bool,
+    contrast: bool,
+    accent: Option<[u32; 2]>,
 }
 impl Global for Palette {}
 struct MotionDefault(bool);
@@ -65,18 +68,26 @@ impl Global for MotionDefault {}
 
 pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     let mut palette = style.theme.palette(appearance);
-    palette.style = style;
+    palette.language = style.language;
+    palette.compact = style.compact;
+    palette.contrast = style.contrast;
+    palette.accent = style.accent;
+    let same_style = cx.try_global::<Style>() == Some(&style);
+    let font_family = style.font.effective(cx);
     if !cx.has_global::<MotionDefault>() {
         cx.set_global(MotionDefault(cx.reduce_motion()));
     }
     cx.set_reduce_motion(style.reduce_motion || cx.global::<MotionDefault>().0);
-    cx.set_global(style);
     let mode = if palette.light {
         ThemeMode::Light
     } else {
         ThemeMode::Dark
     };
-    if Theme::global(cx).mode == mode && cx.try_global::<Palette>().copied() == Some(palette) {
+    if same_style
+        && Theme::global(cx).mode == mode
+        && Theme::global(cx).font_family == font_family
+        && cx.try_global::<Palette>().copied() == Some(palette)
+    {
         return;
     }
 
@@ -96,21 +107,20 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     // color in one edit would let the reset token win on a same-mode switch.
     Theme::update(cx, |theme| theme.apply_config(&config));
     Theme::update(cx, |theme| {
+        theme.font_family = font_family;
+        theme.font_size = px(f32::from(style.size));
+        theme.radius = px(7.);
         if classic {
             palette.apply(theme);
-        } else {
-            theme.font_family = style.font.family().into();
-            theme.font_size = px(f32::from(style.size));
-            theme.radius = px(7.);
-            if style.contrast {
-                apply_contrast(theme, palette);
-            }
+        } else if style.contrast {
+            apply_contrast(theme, palette);
         }
     });
     let brushes = (!classic).then(|| Rc::new(Theme::global(cx).colors));
     COMMUNITY_BRUSHES.with_borrow_mut(|paint| paint.clone_from(&brushes));
     cx.set_global(CommunityBrushes(brushes));
     cx.set_global(palette);
+    cx.set_global(style);
     PAINT_PALETTE.set(palette);
 }
 
@@ -155,7 +165,7 @@ pub(super) fn active_palette(cx: &App) -> &str {
 }
 
 pub(super) fn language() -> Language {
-    PAINT_PALETTE.get().style.language.resolved()
+    PAINT_PALETTE.get().language.resolved()
 }
 
 pub(super) struct PaintScope(Palette, Option<Rc<ThemeColor>>);
@@ -239,7 +249,7 @@ pub(super) fn card() -> Div {
         .flex_col()
         .gap_3()
         .p_4()
-        .when(PAINT_PALETTE.get().style.compact, |card| card.p_3().gap_2())
+        .when(PAINT_PALETTE.get().compact, |card| card.p_3().gap_2())
         .rounded_lg()
         .border_1()
         .border_color(tone(Tone::Border))
@@ -279,7 +289,7 @@ pub(super) fn eyebrow(label: impl Into<SharedString>) -> Div {
 
 impl Palette {
     const fn tone(self, role: Tone) -> u32 {
-        if self.style.contrast {
+        if self.contrast {
             let foreground = if self.light { 0 } else { 0xff_ffff };
             match role {
                 Tone::Text | Tone::Muted | Tone::Border => return foreground,
@@ -288,7 +298,7 @@ impl Palette {
             }
         }
         if matches!(role, Tone::Accent)
-            && let Some([dark, light]) = self.style.accent
+            && let Some([dark, light]) = self.accent
         {
             return if self.light { light } else { dark };
         }
@@ -318,9 +328,6 @@ impl Palette {
 
     fn apply(self, theme: &mut Theme) {
         let color = |role| gpui::Hsla::from(gpui::rgb(self.tone(role)));
-        theme.radius = px(7.);
-        theme.font_family = self.style.font.family().into();
-        theme.font_size = px(f32::from(self.style.size));
         let c = &mut theme.colors;
         c.background = color(Tone::Canvas);
         c.foreground = color(Tone::Text);
@@ -353,7 +360,7 @@ impl Palette {
         c.ring = c.primary;
         c.button_primary = c.primary;
         c.button_primary_foreground = c.primary_foreground;
-        c.button_primary_hover = if self.style.accent.is_some() {
+        c.button_primary_hover = if self.accent.is_some() {
             c.primary
         } else {
             color(Tone::ChartFiltered)
@@ -397,9 +404,13 @@ mod tests {
             (false, accents[0], 0x00b3_a6ff, 0x00ab_9efa),
             (true, accents[1], 0x0056_41bf, 0x0074_61d6),
         ] {
-            let custom = Palette { light, style };
+            let custom = Palette {
+                light,
+                accent: style.accent,
+                ..Palette::default()
+            };
             let default = Palette {
-                style: Style::default(),
+                accent: None,
                 ..custom
             };
             assert_eq!(custom.tone(Tone::ChartFiltered), filtered);
