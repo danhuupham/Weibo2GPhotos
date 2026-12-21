@@ -1201,6 +1201,7 @@ impl PhotosPane {
                     )
                     .child(
                         button("photos-page-go", tr("Go"), true, false)
+                            .debug_selector(|| "photos-page-go".into())
                             .min_h(px(30.))
                             .aria_label(tr("Go to page"))
                             .on_click(cx.listener(|this, _, _, cx| this.jump_to_page(cx))),
@@ -1847,14 +1848,6 @@ impl Render for PhotosPane {
                 !self.page_items().is_empty() || !self.selection.selected.is_empty() || self.busy,
                 |content| content.child(self.selection_bar(cx)),
             )
-            .when_some(self.outcome.clone(), |el, result| {
-                el.child(
-                    div()
-                        .id("photos-result")
-                        .role(Role::Status)
-                        .child(hint(result)),
-                )
-            })
             .child(self.gallery(columns, tile, compact, window, cx));
         div()
             .id("photos-pane")
@@ -1888,7 +1881,8 @@ impl Render for PhotosPane {
                             })
                             .child(content),
                     )
-                    .when(compact, |wrap| wrap.vertical_scrollbar(&self.body_scroll)),
+                    .when(compact, |wrap| wrap.vertical_scrollbar(&self.body_scroll))
+                    .when(!self.dialog_is_open(), |body| body.children(self.notices.clone())),
             )
             .child(self.footer(cx))
             // Closed overlays must not contribute to the parent's flex gaps.

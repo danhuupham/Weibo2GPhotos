@@ -8,6 +8,7 @@ mod input;
 mod issues;
 mod launcher;
 mod locale;
+mod notices;
 mod photos;
 mod preferences;
 mod settings;
@@ -41,6 +42,7 @@ use self::{
     dashboard::DashboardPane,
     issues::IssuesPane,
     launcher::{Launcher, LauncherAction},
+    notices::{NoticeEvent, Notices},
     photos::PhotosPane,
     settings::SettingsPane,
 };
@@ -176,6 +178,7 @@ pub(crate) struct StudioRoot {
     pending_route: Option<StudioRoute>,
     close_review: Option<CloseReview>,
     dashboard: Entity<DashboardPane>,
+    notices: Entity<Notices>,
     status: Option<Entity<AlbumStatusPane>>,
     albums: Option<Entity<AlbumsPane>>,
     issues: Option<Entity<IssuesPane>>,
@@ -292,6 +295,7 @@ impl StudioRoot {
         Launcher::bind_keys(cx);
         let dashboard = cx.new(|_| DashboardPane::new(runtime.clone()));
         let route = Self::subscribe(&dashboard, window, cx);
+        let feedback = Self::subscribe_notice(&dashboard, cx);
         let controls = cx.observe(&dashboard, |_, _, cx| cx.notify());
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -313,12 +317,13 @@ impl StudioRoot {
             pending_route: None,
             close_review: None,
             dashboard,
+            notices: cx.new(|_| Notices::default()),
             albums: None,
             status: None,
             issues: None,
             photos: None,
             settings: None,
-            subscriptions: vec![route, controls, appearance],
+            subscriptions: vec![route, controls, appearance, feedback],
             launcher: None,
             activity_open: false,
             copied_activity: false,
@@ -418,6 +423,18 @@ impl StudioRoot {
         })
     }
 
+    fn subscribe_notice<T: EventEmitter<NoticeEvent>>(
+        pane: &Entity<T>,
+        cx: &mut Context<'_, Self>,
+    ) -> Subscription {
+        cx.subscribe(pane, |studio, _, event, cx| {
+            studio.notices.update(cx, |notices, cx| {
+                notices.update(event);
+                cx.notify();
+            });
+        })
+    }
+
     fn has_unsaved_form(&self, cx: &App) -> bool {
         match self.page {
             Workspace::Albums => self
@@ -491,6 +508,8 @@ impl StudioRoot {
             refresh(self.albums.as_ref(), cx, AlbumsPane::dismiss_review);
         }
         self.page = destination;
+        self.notices
+            .update(cx, |notices, cx| notices.set_workspace(destination, cx));
         self.focus.focus(window, cx);
         match self.page {
             Workspace::Dashboard => self.dashboard.update(cx, DashboardPane::refresh),
@@ -520,7 +539,11 @@ impl StudioRoot {
             }
             Workspace::Photos => {
                 let pane = self.photos.get_or_insert_with(|| {
-                    let pane = cx.new(|cx| PhotosPane::new(self.runtime.clone(), window, cx));
+                    let pane = cx.new(|cx| {
+                        PhotosPane::new(self.runtime.clone(), window, cx)
+                            .with_notices(self.notices.clone())
+                    });
+                    self.subscriptions.push(Self::subscribe_notice(&pane, cx));
                     self.subscriptions.push(cx.subscribe(
                         &pane,
                         |_, _, _: &photos::PhotoDialogChanged, cx| {
@@ -625,6 +648,7 @@ impl StudioRoot {
             theme::Preference::System => IconName::Palette,
         };
         h_flex()
+            .debug_selector(|| "studio-toolbar".into())
             .px_5()
             .py_3()
             .flex_none()
@@ -756,6 +780,7 @@ impl Render for StudioRoot {
             .id("studio")
             .key_context("Studio")
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -858,6 +883,7 @@ impl Render for StudioRoot {
                         ),
                 ),
             )
+            .when(page != Workspace::Photos, |frame| frame.child(self.notices.clone()))
     }
 }
 
@@ -1404,6 +1430,92 @@ mod interaction_tests {
             assert_eq!(studio.page, Workspace::Settings);
             assert!(studio.launcher.is_none());
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn photo_notices_never_appear_outside_photos(cx: &mut TestAppContext) {
+        assert!(
+            check_notice_routes(cx).is_some(),
+            "Studio fixture should mount"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_notice_routes(cx: &mut TestAppContext) -> Option<()> {
+        use super::notices::{NoticeLevel, NoticeSource};
+
+        const EARLY: &str = "Private photo detail fixture";
+        const LATE: &str = "Private late photo detail fixture";
+        let temp = tempfile::tempdir().ok()?;
+        let runtime = fixture_runtime(temp.path());
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root))?;
+        let dashboard = studio.read_with(cx, |studio, _| studio.dashboard.clone());
+        dashboard.update(cx, |_, cx| {
+            cx.emit(NoticeEvent::Show(
+                NoticeSource::Sync,
+                NoticeLevel::Success,
+                "Sync result fixture".into(),
+            ));
+        });
+        cx.simulate_keystrokes("3");
+        cx.run_until_parked();
+        let photos = studio.read_with(cx, |studio, _| studio.photos.clone())?;
+        photos.update(cx, |_, cx| {
+            cx.emit(NoticeEvent::Show(
+                NoticeSource::Photos,
+                NoticeLevel::Error,
+                EARLY.into(),
+            ));
+        });
+        assert_photo_notice_projection(cx, EARLY, true)?;
+
+        for key in ["1", "5"] {
+            cx.simulate_keystrokes(key);
+            assert_photo_notice_projection(cx, EARLY, false)?;
+        }
+        cx.simulate_keystrokes("3");
+        assert_photo_notice_projection(cx, EARLY, true)?;
+
+        // A completion from the unmounted Photos pane still belongs there.
+        cx.simulate_keystrokes("5");
+        cx.run_until_parked();
+        photos.update(cx, |_, cx| {
+            cx.emit(NoticeEvent::Show(
+                NoticeSource::Photos,
+                NoticeLevel::Warning,
+                LATE.into(),
+            ));
+        });
+        assert_photo_notice_projection(cx, LATE, false)?;
+        cx.simulate_keystrokes("3");
+        assert_photo_notice_projection(cx, LATE, true)?;
+        assert!(
+            !screen(cx)?.contains(EARLY),
+            "new completion replaced the old one"
+        );
+        Some(())
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_photo_notice_projection(
+        cx: &mut gpui::VisualTestContext,
+        private_message: &str,
+        in_photos: bool,
+    ) -> Option<()> {
+        let tree = screen(cx)?;
+        assert!(
+            tree.contains("Sync result fixture"),
+            "global Sync remains visible"
+        );
+        assert_eq!(tree.contains(private_message), in_photos);
+        assert_eq!(cx.debug_bounds("studio-notice-photos").is_some(), in_photos);
+        Some(())
     }
 
     #[cfg(debug_assertions)]
