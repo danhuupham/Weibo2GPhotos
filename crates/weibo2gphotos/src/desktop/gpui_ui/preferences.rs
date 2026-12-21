@@ -50,8 +50,8 @@ impl FontName {
 }
 
 impl<'de> Deserialize<'de> for FontName {
-    fn deserialize<D: serde::Deserializer<'de>>(value: D) -> Result<Self, D::Error> {
-        Self::new(SharedString::deserialize(value)?)
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(SharedString::deserialize(deserializer)?)
             .ok_or_else(|| serde::de::Error::custom("invalid font family"))
     }
 }
