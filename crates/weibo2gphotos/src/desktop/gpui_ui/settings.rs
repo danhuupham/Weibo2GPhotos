@@ -120,7 +120,7 @@ fn font_items(language: Language, catalog: &FontCatalog, current: &Typeface) -> 
             .into(),
         unavailable: true,
     });
-    SearchableVec::new(installed.chain(missing).collect())
+    SearchableVec::new(installed.chain(missing).collect::<Vec<_>>())
 }
 
 fn scheme_items(language: Language) -> SchemeList {
