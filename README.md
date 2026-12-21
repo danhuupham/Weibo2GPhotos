@@ -205,6 +205,11 @@ Keep the same app home and album name for the following steps. In PowerShell,
    ```
 
    Creation uses the local title and refuses an existing exact-title match.
+   After saving the new ID, the command sets **Newest first**. If sorting
+   fails, the binding stays saved. Preview the [sort retry](docs/design/metadata-and-covers.md#album-sort-order)
+   with `set-sort-order --album "Event Archive" --dry-run`. Check every target
+   before removing `--dry-run` because the command includes all year shards.
+   Binding an existing ID preserves its order.
    An existing remote album can have a different title if you know its exact
    ID. Keep any valid saved ID; changing it requires `--replace` and an
    explicit choice of where future
