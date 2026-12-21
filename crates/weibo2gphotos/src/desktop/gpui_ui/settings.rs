@@ -20,7 +20,7 @@ use w2g_core::config_profiles::{
 use super::appearance::Choice;
 use super::input::{Input, InputChanged};
 use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, Notices};
-use super::preferences::{Edit, Language, Style, Typeface};
+use super::preferences::{Edit, FontCatalog, Language, Style, Typeface};
 use super::theme::Preference;
 use crate::desktop::{
     config_service::validate_schedule_req,
@@ -67,11 +67,60 @@ impl<T: Copy + PartialEq> SelectItem for PickerItem<T> {
 
 type ThemeList = SearchableVec<PickerItem<Choice>>;
 type SchemeList = Vec<PickerItem<Preference>>;
+type FontList = SearchableVec<FontItem>;
+
+#[derive(Clone)]
+struct FontItem {
+    value: Typeface,
+    label: gpui::SharedString,
+    unavailable: bool,
+}
+
+impl SelectItem for FontItem {
+    type Value = Typeface;
+
+    fn title(&self) -> gpui::SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Typeface {
+        &self.value
+    }
+
+    fn disabled(&self) -> bool {
+        self.unavailable
+    }
+}
 
 struct AppearancePickers {
     theme: Entity<SelectState<ThemeList>>,
     scheme: Entity<SelectState<SchemeList>>,
+    font: Entity<SelectState<FontList>>,
+    missing_font: Option<Typeface>,
     language: Language,
+}
+
+fn font_items(language: Language, catalog: &FontCatalog, current: &Typeface) -> FontList {
+    let installed = catalog.choices().map(|value| {
+        let label = match &value {
+            Typeface::System => language.translate("System").into(),
+            _ => value.family(),
+        };
+        FontItem {
+            value,
+            label,
+            unavailable: false,
+        }
+    });
+    let missing = current.unavailable(catalog).then(|| FontItem {
+        value: current.clone(),
+        label: language
+            .translate("Missing font: {} (using System)")
+            .replacen("{}", current.family().as_str(), 1)
+            .into(),
+        unavailable: true,
+    });
+    SearchableVec::new(installed.chain(missing).collect::<Vec<_>>())
 }
 
 fn scheme_items(language: Language) -> SchemeList {
@@ -120,6 +169,14 @@ impl AppearancePickers {
             state.set_selected_value(&style.palette, window, cx);
             state
         });
+        let catalog = FontCatalog::get(cx);
+        let missing_font = style.font.unavailable(catalog).then(|| style.font.clone());
+        let font_items = font_items(language, catalog, &style.font);
+        let font = cx.new(|cx| {
+            let mut state = SelectState::new(font_items, None, window, cx).searchable(true);
+            state.set_selected_value(&style.font, window, cx);
+            state
+        });
         subscriptions.push(cx.subscribe(
             &scheme,
             |pane, _, event: &SelectEvent<SchemeList>, cx| {
@@ -143,16 +200,30 @@ impl AppearancePickers {
                 }
             }),
         );
+        subscriptions.push(
+            cx.subscribe(&font, |pane, _, event: &SelectEvent<FontList>, cx| {
+                if let SelectEvent::Confirm(Some(next)) = event {
+                    let mut style = Style::current(cx);
+                    if style.font != *next {
+                        style.font = next.clone();
+                        pane.preview(style, cx);
+                    }
+                }
+            }),
+        );
         Self {
             theme,
             scheme,
+            font,
+            missing_font,
             language,
         }
     }
 
-    fn sync(&mut self, style: Style, window: &mut Window, cx: &mut Context<'_, SettingsPane>) {
+    fn sync(&mut self, style: &Style, window: &mut Window, cx: &mut Context<'_, SettingsPane>) {
         let language = style.language.resolved();
-        if self.language != language {
+        let language_changed = self.language != language;
+        if language_changed {
             self.language = language;
             self.scheme.update(cx, |state, cx| {
                 state.set_items(scheme_items(language), window, cx);
@@ -160,6 +231,14 @@ impl AppearancePickers {
             self.theme.update(cx, |state, cx| {
                 state.set_items(theme_items(language), window, cx);
             });
+        }
+        let catalog = FontCatalog::get(cx);
+        let missing = style.font.unavailable(catalog).then(|| style.font.clone());
+        if language_changed || self.missing_font != missing {
+            let items = font_items(language, catalog, &style.font);
+            self.missing_font = missing;
+            self.font
+                .update(cx, |state, cx| state.set_items(items, window, cx));
         }
         // set_selected_value clears a Kit search. Do not call it on passive renders.
         if self.theme.read(cx).selected_value() != Some(&style.palette) {
@@ -170,6 +249,11 @@ impl AppearancePickers {
         if self.scheme.read(cx).selected_value() != Some(&style.theme) {
             self.scheme.update(cx, |state, cx| {
                 state.set_selected_value(&style.theme, window, cx);
+            });
+        }
+        if self.font.read(cx).selected_value() != Some(&style.font) {
+            self.font.update(cx, |state, cx| {
+                state.set_selected_value(&style.font, window, cx);
             });
         }
     }
@@ -1672,7 +1756,7 @@ impl SettingsPane {
     }
 
     fn preview(&mut self, style: Style, cx: &mut Context<'_, Self>) {
-        let original = self.original.unwrap_or_else(|| Style::current(cx));
+        let original = self.original.take().unwrap_or_else(|| Style::current(cx));
         self.original = (style != original).then_some(original);
         self.appearance_error = None;
         clear_notice(NoticeSource::Appearance, cx);
@@ -1789,16 +1873,14 @@ impl SettingsPane {
             .min_w_0()
             .truncate(),
         )
-        .child(Self::choices(
-            "Font",
-            style.font,
-            &[
-                (Typeface::System, tr("System")),
-                (Typeface::Sans, "IBM Plex Sans"),
-                (Typeface::Serif, "IBM Plex Serif"),
-            ],
-            |s, v| s.font = v,
-            cx,
+        .child(picker_row(
+            "Default font",
+            "style-font-picker",
+            Select::new(&self.pickers.font)
+                .id("font-picker")
+                .w_full()
+                .accessibility_label(tr("Default font"))
+                .search_placeholder(tr("Search fonts")),
         ))
         .child(Self::choices(
             "Text size",
@@ -1928,7 +2010,7 @@ impl SettingsPane {
 impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        self.pickers.sync(Style::current(cx), window, cx);
+        self.pickers.sync(&Style::current(cx), window, cx);
         let query = vietnamese_fold(self.search.read(cx).text().trim());
         let mut body = div().w_full().min_w_0().flex().flex_col().gap_4();
         let mut found = false;

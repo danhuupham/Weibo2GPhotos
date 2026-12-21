@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use gpui::{App, AppContext as _, Context, Global, Window};
+use gpui::{App, AppContext as _, Context, Global, SharedString, Window};
 use serde::{Deserialize, Serialize};
 use w2g_core::lock_mutex;
 use w2g_core::paths::write_json_atomic;
@@ -16,6 +16,11 @@ use super::{
 };
 
 const MAX_BYTES: u64 = 4096;
+const MAX_FONT_FAMILY_BYTES: usize = 160;
+const SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";
+const PLEX_SANS: &str = "IBM Plex Sans";
+const PLEX_SERIF: &str = "IBM Plex Serif";
+const STYLE_VERSION: u8 = 3;
 
 static SYSTEM_LANGUAGE: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
 
@@ -28,26 +33,117 @@ impl Language {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Serialize, Eq, PartialEq)]
+#[serde(transparent)]
+pub(super) struct FontName(SharedString);
+
+impl FontName {
+    fn new(value: SharedString) -> Option<Self> {
+        let name = value.as_str();
+        (!name.is_empty()
+            && name.len() <= MAX_FONT_FAMILY_BYTES
+            && name.trim() == name
+            && name != SYSTEM_FONT_FAMILY
+            && !name.chars().any(char::is_control))
+        .then_some(Self(value))
+    }
+}
+
+impl<'de> Deserialize<'de> for FontName {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(SharedString::deserialize(deserializer)?)
+            .ok_or_else(|| serde::de::Error::custom("invalid font family"))
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Typeface {
     #[default]
     System,
     Sans,
     Serif,
+    Family(FontName),
 }
 
 impl Typeface {
-    pub(super) const fn family(self) -> &'static str {
+    fn canonical(self) -> Self {
         match self {
-            Self::System => ".SystemUIFont",
-            Self::Sans => "IBM Plex Sans",
-            Self::Serif => "IBM Plex Serif",
+            Self::Family(name) if name.0 == PLEX_SANS => Self::Sans,
+            Self::Family(name) if name.0 == PLEX_SERIF => Self::Serif,
+            font => font,
+        }
+    }
+
+    pub(super) fn family(&self) -> SharedString {
+        match self {
+            Self::System => SYSTEM_FONT_FAMILY.into(),
+            Self::Sans => PLEX_SANS.into(),
+            Self::Serif => PLEX_SERIF.into(),
+            Self::Family(name) => name.0.clone(),
+        }
+    }
+
+    pub(super) fn unavailable(&self, catalog: &FontCatalog) -> bool {
+        matches!(self, Self::Family(name) if !catalog.contains(name))
+    }
+
+    pub(super) fn effective(&self, cx: &mut App) -> SharedString {
+        match self {
+            Self::Family(name) if !FontCatalog::get(cx).contains(name) => Self::System.family(),
+            _ => self.family(),
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+// Per-App runtime state only. Never serialize or log the system's font list.
+pub(super) struct FontCatalog(Vec<FontName>);
+
+impl Global for FontCatalog {}
+
+impl FontCatalog {
+    pub(super) fn get(cx: &mut App) -> &Self {
+        Self::get_or_load(cx, |cx| cx.text_system().all_font_names())
+    }
+
+    pub(super) fn get_or_load(cx: &mut App, load: impl FnOnce(&App) -> Vec<String>) -> &Self {
+        if !cx.has_global::<Self>() {
+            let catalog = Self::from_names(load(cx));
+            cx.set_global(catalog);
+        }
+        cx.global::<Self>()
+    }
+
+    fn from_names(names: Vec<String>) -> Self {
+        let mut names = names
+            .into_iter()
+            .filter_map(|name| FontName::new(name.into()))
+            .collect::<Vec<_>>();
+        names.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        names.dedup();
+        Self(names)
+    }
+
+    fn contains(&self, name: &FontName) -> bool {
+        self.0
+            .binary_search_by(|family| family.0.as_str().cmp(name.0.as_str()))
+            .is_ok()
+    }
+
+    pub(super) fn choices(&self) -> impl Iterator<Item = Typeface> + '_ {
+        [Typeface::System, Typeface::Sans, Typeface::Serif]
+            .into_iter()
+            .chain(
+                self.0
+                    .iter()
+                    .filter(|name| !matches!(name.0.as_str(), PLEX_SANS | PLEX_SERIF))
+                    .cloned()
+                    .map(Typeface::Family),
+            )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Style {
     version: u8,
@@ -65,7 +161,7 @@ pub(super) struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: STYLE_VERSION,
             palette: Choice::Classic,
             theme: Preference::Dark,
             language: Language::System,
@@ -99,8 +195,8 @@ struct LegacyStyle {
 
 impl LegacyStyle {
     fn migrate(self) -> Option<Style> {
-        (self.version == 1).then_some(Style {
-            version: 2,
+        (self.version == 1 && !matches!(self.font, Typeface::Family(_))).then_some(Style {
+            version: STYLE_VERSION,
             theme: self.theme,
             palette: Choice::Classic,
             language: self.language,
@@ -116,20 +212,23 @@ impl LegacyStyle {
 
 impl Style {
     pub(super) fn current(cx: &App) -> Self {
-        cx.try_global::<Self>().copied().unwrap_or_default()
+        cx.try_global::<Self>().cloned().unwrap_or_default()
     }
 
     pub(super) fn parse(data: &[u8]) -> Option<Self> {
         if data.len() > MAX_BYTES as usize {
             return None;
         }
-        let style = match serde_json::from_slice::<Self>(data) {
+        let mut style = match serde_json::from_slice::<Self>(data) {
             Ok(style) => style,
             Err(_) => serde_json::from_slice::<LegacyStyle>(data)
                 .ok()?
                 .migrate()?,
         };
-        if style.version != 2 || !matches!(style.size, 14 | 16 | 18) {
+        if style.version == 2 && !matches!(style.font, Typeface::Family(_)) {
+            style.version = STYLE_VERSION;
+        }
+        if style.version != STYLE_VERSION || !matches!(style.size, 14 | 16 | 18) {
             return None;
         }
         if let Some([dark, light]) = style.accent
@@ -140,6 +239,7 @@ impl Style {
         {
             return None;
         }
+        style.font = style.font.canonical();
         Some(style)
     }
 
@@ -164,7 +264,7 @@ fn luminance(rgb: u32) -> f32 {
     0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Edit {
     Preview(Style),
     Apply,
@@ -293,6 +393,59 @@ mod tests {
     }
 
     #[test]
+    fn legacy_v2_preserves_the_palette_and_named_v3_fonts_are_strict() {
+        let v2 = r#"{"version":2,"theme":"system","palette":"solarized-dark","language":"vi","font":"sans","size":14,"compact":true,"contrast":false,"reduce_motion":true}"#;
+        let style = Style::parse(v2.as_bytes()).unwrap();
+        assert_eq!(style.palette, Choice::SolarizedDark);
+        assert_eq!(style.font, Typeface::Sans);
+        assert!(style.compact && style.reduce_motion);
+        let mut v3 = serde_json::to_value(&style).unwrap();
+        assert_eq!(v3["version"], STYLE_VERSION);
+        v3["font"] = serde_json::json!({"family":"Ứng dụng 字体"});
+        assert_eq!(
+            Style::parse(&serde_json::to_vec(&v3).unwrap())
+                .unwrap()
+                .font
+                .family(),
+            "Ứng dụng 字体"
+        );
+        let mixed = v2.replace(r#""sans""#, r#"{"family":"New font"}"#);
+        assert!(Style::parse(mixed.as_bytes()).is_none());
+        for font in ["", " Bad", "Bad ", "Bad\u{0}", "Bad\n", SYSTEM_FONT_FAMILY] {
+            v3["font"]["family"] = font.into();
+            assert!(Style::parse(&serde_json::to_vec(&v3).unwrap()).is_none());
+        }
+        v3["font"]["family"] = "x".repeat(MAX_FONT_FAMILY_BYTES + 1).into();
+        assert!(Style::parse(&serde_json::to_vec(&v3).unwrap()).is_none());
+    }
+
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    fn cached_catalog_keeps_unavailable_preferences_and_never_serializes_unselected_names(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let catalog = FontCatalog::get_or_load(cx, |_| {
+                ["Unused fixture font", PLEX_SANS, "", "Unused fixture font"]
+                    .map(str::to_owned)
+                    .to_vec()
+            });
+            assert_eq!(catalog.choices().count(), 4);
+            let font = Typeface::Family(FontName::new("Not installed Ảnh".into()).unwrap());
+            assert!(font.unavailable(catalog));
+            FontCatalog::get_or_load(cx, |_| panic!("must reuse the first catalog"));
+            assert_eq!(font.effective(cx), SYSTEM_FONT_FAMILY);
+            let style = Style {
+                font,
+                ..Style::default()
+            };
+            let exported = serde_json::to_string(&style).unwrap();
+            assert!(!exported.contains("Unused fixture font"));
+            assert_eq!(Style::parse(exported.as_bytes()), Some(style));
+        });
+    }
+
+    #[test]
     fn language_follows_the_primary_subtag_and_defaults_to_english() {
         for locale in ["vi", "VI-VN", "vi_VN.UTF-8", "vi.UTF-8", "vi@latin"] {
             assert_eq!(Language::from_locale(locale), Language::Vi);
@@ -330,7 +483,7 @@ mod tests {
         };
         write_json_atomic(&path, &style).unwrap();
         assert_eq!(Style::read(&path).unwrap(), style);
-        let mut value = serde_json::to_value(style).unwrap();
+        let mut value = serde_json::to_value(&style).unwrap();
         value["config_path"] = "private".into();
         assert!(Style::parse(&serde_json::to_vec(&value).unwrap()).is_none());
         assert!(Style::parse(&vec![b' '; 4097]).is_none());
