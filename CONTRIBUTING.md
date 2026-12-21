@@ -77,9 +77,11 @@ line still triggers full CI if changed or missing. See the
 and packaged Linux CLI.
 
 After CI finishes, open **Artifacts** on the pull request and select `ci-report`.
-The [publisher](.github/workflows/pr-artifacts.yml) links each job and records
-the PR head commit. Check that commit before relying on the results. If the tab
-is missing, enable [Pull Request Artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts)
+The [publisher](.github/workflows/pr-artifacts.yml) links each job from the
+completed attempt and records the PR head commit. It skips reports when GitHub
+cannot identify exactly one matching open PR, which can happen for forks.
+Check the commit before relying on the results. If the tab is missing, enable
+[Pull Request Artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts)
 under **Feature preview** in your GitHub profile menu.
 
 ## Offline Studio demo
