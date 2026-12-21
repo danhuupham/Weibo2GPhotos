@@ -80,8 +80,10 @@ fn matching_entries(
             action: LauncherAction::Activity,
         });
     }
-    let theme_label = tr("Cycle Appearance Theme");
-    if matches("Cycle Appearance Theme")
+    let theme_label = tr("Cycle color scheme");
+    if matches("Cycle color scheme")
+        || matches("Cycle Appearance Theme")
+        || matches(tr("Cycle Appearance Theme"))
         || matches(theme_label)
         || matches("cycle theme dark light system")
     {

@@ -11,6 +11,7 @@ use w2g_core::paths::write_json_atomic;
 pub(super) use super::locale::Language;
 use super::{
     StudioRoot,
+    appearance::Choice,
     theme::{self, Preference},
 };
 
@@ -51,6 +52,7 @@ impl Typeface {
 pub(super) struct Style {
     version: u8,
     pub(super) theme: Preference,
+    pub(super) palette: Choice,
     pub(super) language: Language,
     pub(super) font: Typeface,
     pub(super) size: u8,
@@ -63,7 +65,8 @@ pub(super) struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
+            palette: Choice::Classic,
             theme: Preference::Dark,
             language: Language::System,
             font: Typeface::System,
@@ -78,6 +81,39 @@ impl Default for Style {
 
 impl Global for Style {}
 
+// Parse the old schema directly: unknown and duplicate fields remain errors.
+// In particular a v1 document cannot smuggle in a v2 palette field.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyStyle {
+    version: u8,
+    theme: Preference,
+    language: Language,
+    font: Typeface,
+    size: u8,
+    compact: bool,
+    contrast: bool,
+    reduce_motion: bool,
+    accent: Option<[u32; 2]>,
+}
+
+impl LegacyStyle {
+    fn migrate(self) -> Option<Style> {
+        (self.version == 1).then_some(Style {
+            version: 2,
+            theme: self.theme,
+            palette: Choice::Classic,
+            language: self.language,
+            font: self.font,
+            size: self.size,
+            compact: self.compact,
+            contrast: self.contrast,
+            reduce_motion: self.reduce_motion,
+            accent: self.accent,
+        })
+    }
+}
+
 impl Style {
     pub(super) fn current(cx: &App) -> Self {
         cx.try_global::<Self>().copied().unwrap_or_default()
@@ -87,8 +123,13 @@ impl Style {
         if data.len() > MAX_BYTES as usize {
             return None;
         }
-        let style: Self = serde_json::from_slice(data).ok()?;
-        if style.version != 1 || !matches!(style.size, 14 | 16 | 18) {
+        let style = match serde_json::from_slice::<Self>(data) {
+            Ok(style) => style,
+            Err(_) => serde_json::from_slice::<LegacyStyle>(data)
+                .ok()?
+                .migrate()?,
+        };
+        if style.version != 2 || !matches!(style.size, 14 | 16 | 18) {
             return None;
         }
         if let Some([dark, light]) = style.accent
@@ -224,6 +265,32 @@ impl StudioRoot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_colors_and_font_survive_migration_without_accepting_mixed_schemas() {
+        let old = r#"{"version":1,"theme":"system","language":"vi","font":"serif","size":18,"compact":true,"contrast":false,"reduce_motion":true,"accent":[7399375,24915]}"#;
+        let migrated = Style::parse(old.as_bytes()).unwrap();
+        assert_eq!(migrated.palette, Choice::Classic);
+        assert_eq!(migrated.accent, Some([0x70_e7cf, 0x00_6153]));
+        assert_eq!(migrated.font, Typeface::Serif);
+        assert_eq!(migrated.theme, Preference::System);
+        let next = Style {
+            palette: Choice::SolarizedDark,
+            ..migrated
+        };
+        let bytes = serde_json::to_vec(&next).unwrap();
+        assert_eq!(Style::parse(&bytes), Some(next));
+        for bad in [
+            old.replace("1,", "2,"),
+            old.replace("1,", "1,\"palette\":\"classic\","),
+            old.replace("1,", "1,\"version\":1,"),
+            String::from_utf8(bytes)
+                .unwrap()
+                .replace("solarized-dark", "untrusted-custom"),
+        ] {
+            assert!(Style::parse(bad.as_bytes()).is_none(), "{bad}");
+        }
+    }
 
     #[test]
     fn language_follows_the_primary_subtag_and_defaults_to_english() {

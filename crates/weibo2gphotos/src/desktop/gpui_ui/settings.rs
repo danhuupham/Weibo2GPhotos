@@ -9,6 +9,7 @@ use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, InteractiveElementExt as _,
     button::{Button, ButtonVariants},
     scroll::{ScrollableElement as _, ScrollableMask},
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     skeleton::Skeleton,
     switch::Switch,
 };
@@ -16,6 +17,7 @@ use w2g_core::config_profiles::{
     MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
 };
 
+use super::appearance::Choice;
 use super::input::{Input, InputChanged};
 use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, Notices};
 use super::preferences::{Edit, Language, Style, Typeface};
@@ -38,11 +40,155 @@ const WATCH_CHECK_LABEL: &str = "Check Now";
 const COPY_THEME_LABEL: &str = "Copy theme JSON";
 const PREVIEW_THEME_LABEL: &str = "Preview from clipboard";
 const RESET_STYLE_LABEL: &str = "Reset to defaults";
-const ACCENT_CHOICES: &[(Option<[u32; 2]>, &str)] = &[
-    (None, "Violet"),
-    (Some([0x70_e7cf, 0x00_6153]), "Teal"),
-    (Some([0x8f_caff, 0x13_519a]), "Blue"),
-];
+#[derive(Clone)]
+struct PickerItem<T> {
+    value: T,
+    label: &'static str,
+}
+
+impl<T: Copy + PartialEq> SelectItem for PickerItem<T> {
+    type Value = T;
+
+    fn title(&self) -> gpui::SharedString {
+        self.label.into()
+    }
+
+    fn value(&self) -> &T {
+        &self.value
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let label = self.label;
+        div()
+            .debug_selector(move || format!("style-option-{label}"))
+            .child(label)
+    }
+}
+
+type ThemeList = SearchableVec<PickerItem<Choice>>;
+type SchemeList = Vec<PickerItem<Preference>>;
+
+struct AppearancePickers {
+    theme: Entity<SelectState<ThemeList>>,
+    scheme: Entity<SelectState<SchemeList>>,
+    language: Language,
+}
+
+fn scheme_items(language: Language) -> SchemeList {
+    [
+        (Preference::System, "System"),
+        (Preference::Light, "Light"),
+        (Preference::Dark, "Dark"),
+    ]
+    .map(|(value, label)| PickerItem {
+        value,
+        label: language.translate(label),
+    })
+    .to_vec()
+}
+
+fn theme_items(language: Language) -> ThemeList {
+    let classic = PickerItem {
+        value: Choice::Classic,
+        label: language.translate("Classic"),
+    };
+    let items = std::iter::once(classic)
+        .chain(Choice::variants().map(|variant| PickerItem {
+            value: variant.id,
+            label: variant.name,
+        }))
+        .collect::<Vec<_>>();
+    SearchableVec::new(items)
+}
+
+impl AppearancePickers {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<'_, SettingsPane>,
+        subscriptions: &mut Vec<Subscription>,
+    ) -> Self {
+        let style = Style::current(cx);
+        let language = style.language.resolved();
+        let scheme = cx.new(|cx| {
+            let mut state = SelectState::new(scheme_items(language), None, window, cx);
+            state.set_selected_value(&style.theme, window, cx);
+            state
+        });
+        let theme = cx.new(|cx| {
+            let mut state =
+                SelectState::new(theme_items(language), None, window, cx).searchable(true);
+            state.set_selected_value(&style.palette, window, cx);
+            state
+        });
+        subscriptions.push(cx.subscribe(
+            &scheme,
+            |pane, _, event: &SelectEvent<SchemeList>, cx| {
+                if let SelectEvent::Confirm(Some(next)) = event {
+                    let mut style = Style::current(cx);
+                    if style.theme != *next {
+                        style.theme = *next;
+                        pane.preview(style, cx);
+                    }
+                }
+            },
+        ));
+        subscriptions.push(
+            cx.subscribe(&theme, |pane, _, event: &SelectEvent<ThemeList>, cx| {
+                if let SelectEvent::Confirm(Some(next)) = event {
+                    let mut style = Style::current(cx);
+                    if style.palette != *next {
+                        style.palette = *next;
+                        pane.preview(style, cx);
+                    }
+                }
+            }),
+        );
+        Self {
+            theme,
+            scheme,
+            language,
+        }
+    }
+
+    fn sync(&mut self, style: Style, window: &mut Window, cx: &mut Context<'_, SettingsPane>) {
+        let language = style.language.resolved();
+        if self.language != language {
+            self.language = language;
+            self.scheme.update(cx, |state, cx| {
+                state.set_items(scheme_items(language), window, cx)
+            });
+            self.theme.update(cx, |state, cx| {
+                state.set_items(theme_items(language), window, cx)
+            });
+        }
+        // set_selected_value clears a Kit search. Do not call it on passive renders.
+        if self.theme.read(cx).selected_value() != Some(&style.palette) {
+            self.theme.update(cx, |state, cx| {
+                state.set_selected_value(&style.palette, window, cx)
+            });
+        }
+        if self.scheme.read(cx).selected_value() != Some(&style.theme) {
+            self.scheme.update(cx, |state, cx| {
+                state.set_selected_value(&style.theme, window, cx)
+            });
+        }
+    }
+}
+
+fn picker_row(label: &'static str, id: &'static str, select: impl IntoElement) -> Div {
+    row()
+        .w_full()
+        .justify_between()
+        .flex_wrap()
+        .child(tr(label))
+        .child(
+            div()
+                .w_48()
+                .max_w_full()
+                .debug_selector(move || id.to_owned())
+                .child(select),
+        )
+}
 
 #[derive(Clone, Copy)]
 enum TimerField {
@@ -451,6 +597,7 @@ fn schedule_status_slot(
 /// All data access uses the current typed runtime API on a background task.
 pub(crate) struct SettingsPane {
     search: Entity<Input>,
+    pickers: AppearancePickers,
     section: Section,
     original: Option<Style>,
     appearance_error: Option<&'static str>,
@@ -505,6 +652,7 @@ impl SettingsPane {
             .collect::<Vec<_>>();
         let search = cx.new(|cx| Input::new("", "Search settings", false, cx));
         subscriptions.push(cx.subscribe(&search, |_, _, _: &InputChanged, cx| cx.notify()));
+        let pickers = AppearancePickers::new(window, cx, &mut subscriptions);
         let credentials = (cfg!(windows) && !runtime.is_demo()).then(|| {
             let inputs =
                 Service::ALL.map(|svc| cx.new(|cx| Input::new("", svc.placeholder(), true, cx)));
@@ -541,6 +689,7 @@ impl SettingsPane {
         }
         let mut pane = Self {
             search,
+            pickers,
             section: Section::Connections,
             original: None,
             appearance_error: None,
@@ -1432,9 +1581,9 @@ impl Section {
                  Kết nối tài khoản đăng nhập kho khóa hệ điều hành mã"
             }
             Self::Appearance => {
-                "Appearance & language font text size theme accent high contrast density accessibility compact cards \
+                "Appearance & language font text size theme color scheme high contrast density accessibility compact cards \
                  reduce motion light dark system English Vietnamese copy JSON preview clipboard reset defaults \
-                 Giao diện và ngôn ngữ phông chữ cỡ chữ màu nhấn tương phản cao thu gọn thẻ giảm chuyển động \
+                 Giao diện và ngôn ngữ phông chữ cỡ chữ chủ đề chế độ màu tương phản cao thu gọn thẻ giảm chuyển động \
                  sáng tối hệ thống tiếng Việt sao chép xem thử bộ nhớ tạm đặt lại mặc định"
             }
             Self::Schedule => {
@@ -1452,14 +1601,15 @@ impl Section {
             Self::Schedule => &[WATCH_CHECK_LABEL],
             _ => &[],
         };
-        let accents = if self == Self::Appearance {
-            ACCENT_CHOICES
-        } else {
-            &[]
-        };
         let keys = std::iter::once(self.label_key())
             .chain(commands.iter().copied())
-            .chain(accents.iter().map(|&(_, key)| key));
+            .chain((self == Self::Appearance).then_some("Color scheme"))
+            .chain((self == Self::Appearance).then_some("Classic"))
+            .chain(
+                Choice::variants()
+                    .filter(|_| self == Self::Appearance)
+                    .map(|variant| variant.name),
+            );
         let mut terms = terms.to_owned();
         for key in keys {
             terms.push(' ');
@@ -1475,7 +1625,7 @@ impl Section {
         let terms = vietnamese_fold(&terms);
         words.try_fold(0, |score, query| {
             // Keep one- and two-letter prefixes broad while people type. For
-            // longer words, an exact match (Tím) outranks a prefix (times).
+            // longer words, an exact match outranks a longer word sharing its prefix.
             let rank_exact = query.chars().nth(2).is_some();
             let rank = search_words(&terms)
                 .filter(|word| word.starts_with(query))
@@ -1600,17 +1750,31 @@ impl SettingsPane {
             |s, v| s.language = v,
             cx,
         ))
-        .child(Self::choices(
-            "Theme",
-            style.theme,
-            &[
-                (Preference::System, tr("System")),
-                (Preference::Light, tr("Light")),
-                (Preference::Dark, tr("Dark")),
-            ],
-            |s, v| s.theme = v,
-            cx,
+        .child(picker_row(
+            "Color scheme",
+            "style-color-scheme",
+            Select::new(&self.pickers.scheme)
+                .id("scheme-picker")
+                .w_full()
+                .accessibility_label(tr("Color scheme")),
         ))
+        .child(picker_row(
+            "Theme",
+            "style-theme-picker",
+            Select::new(&self.pickers.theme)
+                .id("theme-picker")
+                .w_full()
+                .accessibility_label(tr("Theme"))
+                .search_placeholder(tr("Search themes")),
+        ))
+        .child(
+            note(gpui::text!(
+                id = "active-palette-text",
+                message("Active palette: {}", &[&super::theme::active_palette(cx)])
+            ))
+            .min_w_0()
+            .truncate(),
+        )
         .child(Self::choices(
             "Font",
             style.font,
@@ -1627,13 +1791,6 @@ impl SettingsPane {
             style.size,
             &[(14, tr("Small")), (16, tr("Default")), (18, tr("Large"))],
             |s, v| s.size = v,
-            cx,
-        ))
-        .child(Self::choices(
-            "Accent",
-            style.accent,
-            ACCENT_CHOICES,
-            |s, v| s.accent = v,
             cx,
         ))
         .child(
@@ -1752,8 +1909,9 @@ impl SettingsPane {
 }
 
 impl Render for SettingsPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
+        self.pickers.sync(Style::current(cx), window, cx);
         let query = vietnamese_fold(self.search.read(cx).text().trim());
         let mut body = div().w_full().min_w_0().flex().flex_col().gap_4();
         let mut found = false;
@@ -1994,8 +2152,8 @@ mod tests {
                 &[
                     "Appearance & language",
                     "Giao diện và ngôn ngữ",
-                    "Accent",
-                    "mau nhan",
+                    "Color scheme",
+                    "che do mau",
                     "Compact cards",
                     "Thu gọn thẻ",
                     "Reduce motion",
@@ -2032,11 +2190,8 @@ mod tests {
             (Section::Appearance, PREVIEW_THEME_LABEL),
         ]
         .into_iter()
-        .chain(
-            ACCENT_CHOICES
-                .iter()
-                .map(|&(_, label)| (Section::Appearance, label)),
-        ) {
+        .chain(Choice::variants().map(|variant| (Section::Appearance, variant.name)))
+        {
             for language in [Language::En, Language::Vi] {
                 let label = language.translate(label);
                 let query = vietnamese_fold(label);
@@ -2974,9 +3129,9 @@ mod tests {
                 ("syn", true),
                 ("Check Now", true),
                 ("Kiểm tra ngay", true),
-                ("Tím", false),
-                ("Xanh ngọc", false),
-                ("Blue", false),
+                ("Ayu Dark", false),
+                ("Chế độ màu", false),
+                ("Solarized", false),
             ] {
                 // Use the real Search input with the test platform's Unicode clipboard.
                 cx.update(|_, app| {
@@ -2987,7 +3142,7 @@ mod tests {
                 assert!(cx.update(|window, _| focus.is_focused(window)), "{query}");
                 assert_eq!(cx.debug_bounds("timer-0").is_some(), schedule, "{query}");
                 assert_eq!(
-                    cx.debug_bounds("style-Accent-0").is_some(),
+                    cx.debug_bounds("style-theme-picker").is_some(),
                     !schedule,
                     "{query}"
                 );
