@@ -303,6 +303,7 @@ impl StudioRoot {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let style = preferences::Style::current(cx);
+        let saved_scheme = style.theme;
         theme::update(cx, style, window.appearance());
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             let style = preferences::Style::current(cx);
@@ -334,7 +335,7 @@ impl StudioRoot {
             activity_notice_focus: cx.focus_handle(),
             return_focus: None,
             hydration_started: false,
-            theme: style.theme,
+            theme: saved_scheme,
             style_write: None,
             style_failed: false,
         };
@@ -582,9 +583,9 @@ impl StudioRoot {
                     self.subscriptions.push(cx.subscribe_in(
                         &pane,
                         window,
-                        |root, _, event, window, cx| match *event {
+                        |root, _, event, window, cx| match event {
                             preferences::Edit::Preview(style) => {
-                                root.change_style(style, window, cx);
+                                root.change_style(style.clone(), window, cx);
                             }
                             preferences::Edit::Apply => root.save_style(cx),
                         },
@@ -1630,6 +1631,65 @@ mod interaction_tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn searched_font_previews_cancels_and_applies_without_changing_colors(cx: &mut TestAppContext) {
+        use preferences::{FontCatalog, Style};
+
+        const CHOSEN: &str = "Fixture Typographic Family";
+        const UNCHOSEN: &str = "Private Unchosen Font Sentinel";
+        cx.update(|cx| {
+            FontCatalog::get_or_load(cx, |_| [CHOSEN, UNCHOSEN].map(str::to_owned).to_vec());
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let path = runtime.preferences_path();
+        let (_, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5");
+        click(cx, "settings-Appearance");
+        let original = cx.update(|_, cx| (Style::current(cx), cx.theme().background));
+        let select_font = |cx: &mut gpui::VisualTestContext| {
+            click(cx, "style-font-picker");
+            cx.simulate_input("Typographic Family");
+            cx.run_until_parked();
+            cx.simulate_keystrokes("down enter");
+            cx.run_until_parked();
+        };
+        select_font(cx);
+        let previewed = cx.update(|_, cx| {
+            let style = Style::current(cx);
+            assert_eq!(style.font.family(), CHOSEN);
+            assert_eq!(cx.theme().font_family, CHOSEN);
+            assert_eq!(cx.theme().background, original.1);
+            style
+        });
+        assert!(!path.exists());
+        click(cx, "copy-style");
+        let clipboard = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+        assert!(!clipboard.contains(UNCHOSEN));
+        assert_eq!(
+            Style::parse(clipboard.as_bytes()).as_ref(),
+            Some(&previewed)
+        );
+        assert!(!path.exists());
+
+        click(cx, "cancel-style");
+        assert_eq!(
+            cx.update(|_, cx| (Style::current(cx), cx.theme().background)),
+            original
+        );
+        assert!(!path.exists());
+
+        select_font(cx);
+        click(cx, "apply-style");
+        let saved = std::fs::read_to_string(path).unwrap();
+        assert!(!saved.contains(UNCHOSEN));
+        assert_eq!(Style::parse(saved.as_bytes()), Some(previewed));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn community_preview_and_reset_restore_the_actual_classic_colors(cx: &mut TestAppContext) {
         use preferences::{Style, Typeface};
         let temp = tempfile::tempdir().unwrap();
@@ -1722,7 +1782,7 @@ mod interaction_tests {
             // Block the queue before the first save. Neither task can reach disk before quit.
             studio.style_write = Some(cx.spawn(async |_, _| std::future::pending().await));
             studio.save_style(cx);
-            cx.set_global(latest);
+            cx.set_global(latest.clone());
             studio.save_style(cx);
             cx.set_global(Style::default()); // A later uncommitted preview.
         });
