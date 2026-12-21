@@ -695,6 +695,15 @@ pub fn encode_create_album_request(
     make: &str,
     android_api_version: i64,
 ) -> Result<Vec<u8>, RpcError> {
+    // Mode 1 requires an initial media batch. Mode 2 creates an empty destination.
+    if media_keys.is_empty() {
+        return Ok(CreateAlbumReq {
+            album_name: Some(album_name.to_owned()),
+            mode: Some(2),
+            ..CreateAlbumReq::default()
+        }
+        .encode_to_vec());
+    }
     let req = CreateAlbumReq {
         album_name: Some(album_name.to_owned()),
         now_sec: Some(now_sec),

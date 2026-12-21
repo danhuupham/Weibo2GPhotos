@@ -377,6 +377,23 @@ fn scotty_ticket_and_commit_roundtrip_preserve_opaque_bytes_and_metadata() {
 }
 
 #[test]
+fn create_empty_album_sends_only_title_and_mode_two() {
+    let request = encode_create_album_request(
+        "Album",
+        &[],
+        1_700_000_000,
+        DEFAULT_DEVICE_MODEL,
+        DEFAULT_DEVICE_MAKE,
+        DEFAULT_ANDROID_API_VERSION,
+    )
+    .unwrap();
+    let mut expected = ProtoWriter::new();
+    expected.write_str(1, "Album").unwrap();
+    expected.write_int(3, 2).unwrap();
+    assert_eq!(request, expected.as_slice());
+}
+
+#[test]
 fn rpc_encoders_and_decoders_handle_ambiguous_keys_and_all_mutations() {
     // find_remote_media
     let find_req = encode_find_remote_media_request(&[0x11; 20]).unwrap();
@@ -405,7 +422,14 @@ fn rpc_encoders_and_decoders_handle_ambiguous_keys_and_all_mutations() {
         DEFAULT_ANDROID_API_VERSION,
     )
     .unwrap();
-    assert_ne!(create_req, Vec::<u8>::new());
+    let mut reader = ProtoReader::new(&create_req);
+    assert_eq!(reader.read_tag().unwrap(), Some((1, WireKind::Bytes)));
+    assert_eq!(reader.read_bytes().unwrap(), b"Album");
+    assert_eq!(reader.read_tag().unwrap(), Some((2, WireKind::Varint)));
+    assert_eq!(reader.read_i64().unwrap(), 1_700_000_000);
+    assert_eq!(reader.read_tag().unwrap(), Some((3, WireKind::Varint)));
+    assert_eq!(reader.read_i64().unwrap(), 1);
+    assert_eq!(reader.read_tag().unwrap(), Some((4, WireKind::Bytes)));
     let mut create_resp = ProtoWriter::new();
     create_resp
         .write_message(1, |f1| f1.write_str(1, AMBIGUOUS_MEDIA_KEY))

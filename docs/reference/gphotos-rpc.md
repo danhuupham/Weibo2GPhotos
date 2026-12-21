@@ -54,8 +54,8 @@ For numeric paths, `...` stands for `https://photosdata-pa.googleapis.com`.
   - **Wire format.** Protobuf (`ext`).
   - **Batch and retry.** Up to `50` (`COMMIT_BATCH_SIZE`), `0` transport retries, `PriorityGate` priority.
 - **`CREATE_ALBUM_URL`** · `POST .../6439526531001121323/8386163679468898444`
-  - **Caller.** Album creation ([`client.rs`](../../crates/w2g-gphotos/src/rpc/client.rs)).
-  - **Wire format.** Protobuf (`ext`).
+  - **Caller.** [`album bind --create`](../../crates/weibo2gphotos/src/cli/album_binding.rs) and [creation with photos](../../crates/w2g-gphotos/src/rpc/client.rs).
+  - **Wire format.** Protobuf (`ext`). An empty album sends only the title (field 1) and mode `2` (field 3). Mode `1` includes an initial batch of media keys (field 4).
   - **Batch and retry.** Up to `500` (`ALBUM_BATCH_SIZE`), `0` HTTP retries, `PriorityGate` priority.
 - **`ADD_MEDIA_TO_ALBUM_URL`** · `POST .../6439526531001121323/484917746253879292`
   - **Caller.** Album append ([`client.rs`](../../crates/w2g-gphotos/src/rpc/client.rs)).
