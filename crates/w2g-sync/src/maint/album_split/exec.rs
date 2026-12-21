@@ -1183,9 +1183,6 @@ fn remove_primary_dedups(ctx: &mut RemovePrimaryCtx<'_>) -> Result<(), MaintErro
     let mut destinations: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut ids = Vec::new();
     for key in pending {
-        let Some(id) = primary.get(key) else {
-            continue;
-        };
         let year = years.get(key).ok_or_else(|| {
             MaintError::Validation("Unconfirmed photo year. Primary cleanup is pending.".into())
         })?;
@@ -1193,8 +1190,15 @@ fn remove_primary_dedups(ctx: &mut RemovePrimaryCtx<'_>) -> Result<(), MaintErro
             .iter()
             .find(|s| (s.start_year..=s.end_year).contains(year))
         {
+            // A previous attempt may have detached the photo before saving the journal.
             destinations.entry(&shard.album_id).or_default().push(key);
-            ids.push(id.clone());
+            if let Some(id) = primary.get(key) {
+                ids.push(id.clone());
+            }
+        } else if !primary.contains_key(key) {
+            return Err(MaintError::Validation(
+                "Unconfirmed primary membership. Primary cleanup is pending.".into(),
+            ));
         }
     }
     for (album_id, keys) in &destinations {

@@ -4032,6 +4032,87 @@ mod tests {
             assert_eq!(*backend.removed.lock().unwrap(), Vec::<Vec<String>>::new());
         }
 
+        fn seed_primary_cleanup(
+            db: &SyncDatabase,
+            album: &str,
+            pending_removals: Vec<String>,
+        ) -> w2g_db::repair_jobs::RepairJournal {
+            let jobs = &db.repair_jobs;
+            let job = jobs.enqueue(album, "test").unwrap();
+            jobs.claim(job.job_id, job.generation, "seed")
+                .unwrap()
+                .unwrap();
+            let journal = w2g_db::repair_jobs::RepairJournal {
+                swap_done: true,
+                pending_primary_id: Some("old-primary".into()),
+                pending_removals,
+                superseded_shells: vec!["old-shard".into()],
+                superseded_shells_verified: true,
+                ..Default::default()
+            };
+            assert!(
+                jobs.set_journal(job.job_id, "seed", job.generation, &journal)
+                    .unwrap()
+            );
+            assert!(
+                jobs.fail(job.job_id, "seed", job.generation, "interrupted")
+                    .unwrap()
+            );
+            journal
+        }
+
+        #[test]
+        fn resumed_repair_verifies_the_destination_even_if_the_primary_is_already_clean() {
+            let dir = TempDir::new().unwrap();
+            let (path, backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open_existing(path).unwrap();
+            let album = "Album Mẫu";
+            db.albums
+                .upsert_album_shard(album, 2022, 2022, "archive", true)
+                .unwrap();
+            let jobs = &db.repair_jobs;
+            let journal = seed_primary_cleanup(&db, album, vec!["dk-2022".into()]);
+            jobs.set_physical_count("old-primary", 6, true).unwrap();
+            let mut remote = backend.collections.lock().unwrap();
+            remote
+                .get_mut("old-primary")
+                .unwrap()
+                .retain(|(_, dk)| dk != "dk-2022");
+            remote.insert("archive".into(), vec![]);
+            remote.insert(
+                "old-shard".into(),
+                vec![mock_collection_entry("old-shard", "mk-2022")],
+            );
+            drop(remote);
+            let gp = reuse_test_client(&backend);
+            let resume = || repair_album_now(&reuse_ctx(&gp, &db), album, "resume");
+            let err = resume().unwrap_err();
+            assert!(
+                err.to_string().contains("Unconfirmed shard membership"),
+                "{err}"
+            );
+            let saved = jobs.get_by_album_name(album).unwrap().unwrap();
+            assert_eq!(saved.parsed_journal(), journal);
+            assert_eq!(jobs.physical_state("old-primary").unwrap(), (Some(6), true));
+            assert!(backend.removed.lock().unwrap().is_empty());
+            assert!(backend.removed_items.lock().unwrap().is_empty());
+
+            backend.collections.lock().unwrap().insert(
+                "archive".into(),
+                vec![mock_collection_entry("archive", "mk-2022")],
+            );
+            resume().unwrap();
+            let saved = jobs.get_by_album_name(album).unwrap().unwrap();
+            assert_eq!(saved.journal, "");
+            assert_eq!(
+                jobs.physical_state("old-primary").unwrap(),
+                (Some(5), false)
+            );
+            assert_eq!(*backend.removed.lock().unwrap(), [vec!["old-shard"]]);
+            assert!(backend.removed_items.lock().unwrap().is_empty());
+            assert!(backend.add_media_calls.lock().unwrap().is_empty());
+        }
+
         #[test]
         fn resumed_repair_keeps_primary_membership_reclaimed_by_a_pending_repost() {
             let dir = TempDir::new().unwrap();
@@ -4043,24 +4124,8 @@ mod tests {
                 .upsert_album_shard(album, 2018, 2022, "archive", true)
                 .unwrap();
             let jobs = &db.repair_jobs;
-            let job = jobs.enqueue(album, "test").unwrap();
-            jobs.claim(job.job_id, job.generation, "seed")
-                .unwrap()
-                .unwrap();
-            let journal = w2g_db::repair_jobs::RepairJournal {
-                swap_done: true,
-                pending_primary_id: Some("old-primary".into()),
-                pending_removals: vec!["dk-2018".into(), "dk-2022".into()],
-                ..Default::default()
-            };
-            assert!(
-                jobs.set_journal(job.job_id, "seed", job.generation, &journal)
-                    .unwrap()
-            );
-            assert!(
-                jobs.fail(job.job_id, "seed", job.generation, "interrupted")
-                    .unwrap()
-            );
+            let journal =
+                seed_primary_cleanup(&db, album, vec!["dk-2018".into(), "dk-2022".into()]);
             let mut photo = PhotoRecord::new("again", "later", PhotoStatus::Pending);
             photo.media_key = Some("mk-2018".into());
             photo.dedup_key = Some("dk-2018".into());
@@ -4083,8 +4148,32 @@ mod tests {
                     "resume",
                 )
             };
+            // The repost now belongs in the primary, so its membership also needs proof.
+            backend
+                .collections
+                .lock()
+                .unwrap()
+                .get_mut("old-primary")
+                .unwrap()
+                .retain(|(_, key)| key != "dk-2018");
             let err = resume(&backend).unwrap_err();
-            assert!(err.to_string().contains("Unconfirmed"), "{err}");
+            assert!(
+                err.to_string().contains("Unconfirmed primary membership"),
+                "{err}"
+            );
+            assert!(backend.removed.lock().unwrap().is_empty());
+            backend
+                .collections
+                .lock()
+                .unwrap()
+                .get_mut("old-primary")
+                .unwrap()
+                .push(mock_collection_entry("old-primary", "mk-2018"));
+            let err = resume(&backend).unwrap_err();
+            assert!(
+                err.to_string().contains("Unconfirmed shard membership"),
+                "{err}"
+            );
             assert!(backend.removed_items.lock().unwrap().is_empty());
             let saved = jobs.get_by_album_name(album).unwrap().unwrap();
             assert_eq!(saved.parsed_journal(), journal);
