@@ -44,6 +44,8 @@ jobs:
           fi
       - name: Test the docs-only classifier
         run: bash .github/scripts/test-classify-ci.sh
+      - name: Test the pull request report
+        run: bash .github/scripts/test-publish-pr-ci.sh
       - name: Choose CI path
         id: diff
         env:
