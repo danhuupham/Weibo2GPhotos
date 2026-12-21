@@ -1120,7 +1120,6 @@ fn reconcile_primary(
         gp_client,
         db,
         album_name: &plan.album_name,
-        primary_id: &primary_id,
         stop_event,
         fence: ctx.fence,
         journal,
@@ -1152,7 +1151,6 @@ struct RemovePrimaryCtx<'a> {
     gp_client: &'a GPhotosClient,
     db: &'a SyncDatabase,
     album_name: &'a str,
-    primary_id: &'a str,
     stop_event: Option<&'a StopEvent>,
     fence: FenceCheck<'a>,
     journal: &'a mut RepairJournal,
@@ -1169,6 +1167,12 @@ fn remove_primary_dedups(ctx: &mut RemovePrimaryCtx<'_>) -> Result<(), MaintErro
     let lock = ctx.gp_client.album_lock(ctx.album_name);
     let _guard = lock_album_for_repair(&lock, ctx.album_name, ctx.stop_event)?;
     check_fence(ctx.fence)?;
+    let primary_id = ctx.db.albums.get_album_id(ctx.album_name)?
+        .filter(|id| ctx.journal.pending_primary_id.as_ref() == Some(id))
+        .ok_or_else(|| MaintError::Validation(format!(
+            "Cannot resume cleanup for '{}'. The primary binding is missing or no longer matches the repair journal.",
+            ctx.album_name
+        )))?;
     let shards = ctx.db.albums.get_album_shards(ctx.album_name)?;
     let wanted: Vec<_> = pending.iter().map(String::as_str).collect();
     let rows = ctx
@@ -1179,7 +1183,7 @@ fn remove_primary_dedups(ctx: &mut RemovePrimaryCtx<'_>) -> Result<(), MaintErro
         .into_iter()
         .filter_map(|item| Some((item.dedup_key?, item.year)))
         .collect();
-    let mut primary = collection_members(ctx.gp_client, ctx.primary_id, None, ctx.stop_event)?;
+    let mut primary = collection_members(ctx.gp_client, &primary_id, None, ctx.stop_event)?;
     let mut destinations: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut ids = Vec::new();
     for key in pending {
@@ -1213,7 +1217,7 @@ fn remove_primary_dedups(ctx: &mut RemovePrimaryCtx<'_>) -> Result<(), MaintErro
     if !ids.is_empty() {
         check_fence(ctx.fence)?;
         jobs.set_physical_count(
-            ctx.primary_id,
+            &primary_id,
             i64::try_from(primary.len()).unwrap_or(i64::MAX),
             true,
         )?;
@@ -1231,7 +1235,7 @@ fn remove_primary_dedups(ctx: &mut RemovePrimaryCtx<'_>) -> Result<(), MaintErro
     }
     if !ids.is_empty() {
         check_fence(ctx.fence)?;
-        primary = collection_members(ctx.gp_client, ctx.primary_id, None, ctx.stop_event)?;
+        primary = collection_members(ctx.gp_client, &primary_id, None, ctx.stop_event)?;
         if destinations
             .values()
             .flatten()
@@ -1244,7 +1248,7 @@ fn remove_primary_dedups(ctx: &mut RemovePrimaryCtx<'_>) -> Result<(), MaintErro
     }
     check_fence(ctx.fence)?;
     jobs.set_physical_count(
-        ctx.primary_id,
+        &primary_id,
         i64::try_from(primary.len()).unwrap_or(i64::MAX),
         false,
     )?;
@@ -1558,32 +1562,22 @@ fn resume_post_swap_cleanup(
     let db = ctx.db;
     let gp_client = ctx.gp_client;
     let stop_event = ctx.stop_event;
-    let primary = db.albums.get_album_id(album_name)?;
-    if (!journal.pending_removals.is_empty()
-        && (primary.is_none() || primary != journal.pending_primary_id))
-        || (!journal.superseded_shells.is_empty() && !journal.superseded_shells_verified)
-    {
+    remove_primary_dedups(&mut RemovePrimaryCtx {
+        gp_client,
+        db,
+        album_name,
+        stop_event,
+        fence,
+        journal,
+        on_journal,
+    })?;
+    if !journal.superseded_shells.is_empty() && !journal.superseded_shells_verified {
         log_warn(
             "maintenance.album_split",
             Some("unverified_cleanup_retained"),
             &[("album", LogFieldValue::from(album_name))],
             "Skipped old repair cleanup whose album ownership could not be verified.",
         );
-    }
-    if !journal.pending_removals.is_empty()
-        && let Some(primary_id) =
-            primary.filter(|id| journal.pending_primary_id.as_ref() == Some(id))
-    {
-        remove_primary_dedups(&mut RemovePrimaryCtx {
-            gp_client,
-            db,
-            album_name,
-            primary_id: &primary_id,
-            stop_event,
-            fence,
-            journal,
-            on_journal,
-        })?;
     }
     if journal.superseded_shells_verified && !journal.superseded_shells.is_empty() {
         check_fence(fence)?;

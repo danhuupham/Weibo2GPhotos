@@ -4061,29 +4061,38 @@ mod tests {
             journal
         }
 
+        fn seed_photo_only_in_old_shard(
+            db: &SyncDatabase,
+            backend: &SplitMockBackend,
+            album: &str,
+        ) -> w2g_db::repair_jobs::RepairJournal {
+            db.albums
+                .upsert_album_shard(album, 2022, 2022, "archive", true)
+                .unwrap();
+            let journal = seed_primary_cleanup(db, album, vec!["dk-2022".into()]);
+            let mut remote = backend.collections.lock().unwrap();
+            remote
+                .get_mut("old-primary")
+                .unwrap()
+                .retain(|(_, key)| key != "dk-2022");
+            remote.insert("new-primary".into(), vec![]);
+            remote.insert("archive".into(), vec![]);
+            remote.insert(
+                "old-shard".into(),
+                vec![mock_collection_entry("old-shard", "mk-2022")],
+            );
+            journal
+        }
+
         #[test]
         fn resumed_repair_verifies_the_destination_even_if_the_primary_is_already_clean() {
             let dir = TempDir::new().unwrap();
             let (path, backend) = seed_split_album_fixture(dir.path());
             let db = SyncDatabase::open_existing(path).unwrap();
             let album = "Album Mẫu";
-            db.albums
-                .upsert_album_shard(album, 2022, 2022, "archive", true)
-                .unwrap();
+            let journal = seed_photo_only_in_old_shard(&db, &backend, album);
             let jobs = &db.repair_jobs;
-            let journal = seed_primary_cleanup(&db, album, vec!["dk-2022".into()]);
             jobs.set_physical_count("old-primary", 6, true).unwrap();
-            let mut remote = backend.collections.lock().unwrap();
-            remote
-                .get_mut("old-primary")
-                .unwrap()
-                .retain(|(_, dk)| dk != "dk-2022");
-            remote.insert("archive".into(), vec![]);
-            remote.insert(
-                "old-shard".into(),
-                vec![mock_collection_entry("old-shard", "mk-2022")],
-            );
-            drop(remote);
             let gp = reuse_test_client(&backend);
             let resume = || repair_album_now(&reuse_ctx(&gp, &db), album, "resume");
             let err = resume().unwrap_err();
@@ -4208,6 +4217,27 @@ mod tests {
         }
 
         #[test]
+        fn resumed_repair_keeps_the_only_copy_in_an_old_shard_after_a_rebind() {
+            let dir = TempDir::new().unwrap();
+            let (path, backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open_existing(path).unwrap();
+            let album = "Album Mẫu";
+            let journal = seed_photo_only_in_old_shard(&db, &backend, album);
+
+            let gp = reuse_test_client(&backend);
+            for primary in ["new-primary", ""] {
+                db.albums.set_album_id(album, primary).unwrap();
+                let err = repair_album_now(&reuse_ctx(&gp, &db), album, "resume").unwrap_err();
+                assert!(err.to_string().contains("primary binding"), "{err}");
+                let saved = db.repair_jobs.get_by_album_name(album).unwrap().unwrap();
+                assert_eq!(saved.parsed_journal(), journal);
+                assert!(backend.removed.lock().unwrap().is_empty());
+                assert!(backend.removed_items.lock().unwrap().is_empty());
+                assert!(backend.add_media_calls.lock().unwrap().is_empty());
+            }
+        }
+
+        #[test]
         fn resumed_repair_deletes_only_verified_and_unbound_shells() {
             for verified in [false, true] {
                 let dir = TempDir::new().unwrap();
@@ -4223,8 +4253,6 @@ mod tests {
                     swap_done: true,
                     superseded_shells: vec!["now-bound".to_owned(), "old-shard".to_owned()],
                     superseded_shells_verified: verified,
-                    pending_primary_id: verified.then(|| "previous-binding".to_owned()),
-                    pending_removals: vec!["dk-2018".to_owned()],
                     ..Default::default()
                 };
                 assert!(
