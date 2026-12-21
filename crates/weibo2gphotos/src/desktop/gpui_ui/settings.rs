@@ -2639,6 +2639,11 @@ mod tests {
         fn check_schedule_feedback_layout(cx: &mut TestAppContext) -> Option<()> {
             const INTERVAL: &str = "timer-4";
             let (studio, cx, temp) = compact_settings(cx, Language::Vi)?;
+            // Platform activation is distinct from simulated focus and a11y.
+            // GPUI suppresses focus listeners while a test window is inactive.
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            assert!(cx.update(|window, _| window.is_window_active()));
             click(cx, "settings-Schedule")?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             pane.update(cx, |pane, cx| {
