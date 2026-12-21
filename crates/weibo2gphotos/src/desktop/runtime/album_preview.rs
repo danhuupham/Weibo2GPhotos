@@ -46,7 +46,7 @@ fn check_scope(db: &ReadOnlyDb, name: &str, sources: &[String]) -> Result<(), Ba
     let matches = !sources.is_empty()
         && db
             .list_configured_albums()
-            .map_err(read_error)?
+            .map_err(|error| read_error(&error))?
             .iter()
             .any(|a| a.name == name && a.uids == sources);
     if !matches {
@@ -75,7 +75,7 @@ where
         }
     };
     check()?;
-    let db = ReadOnlyDb::open_for(path, "album-preview").map_err(read_error)?;
+    let db = ReadOnlyDb::open_for(path, "album-preview").map_err(|error| read_error(&error))?;
     check_scope(&db, name, sources)?;
     let mut first_page = connect().map_err(|e| provider_error(&e))?;
     let mut counts = AlbumPreview::default();
@@ -92,7 +92,9 @@ where
             if !seen.insert(pid) {
                 continue;
             }
-            let owners = db.query_photo_uids_by_pid(pid).map_err(read_error)?;
+            let owners = db
+                .query_photo_uids_by_pid(pid)
+                .map_err(|error| read_error(&error))?;
             if owners.contains(uid) {
                 counts.tracked_here += 1;
             } else if owners.is_empty() {
@@ -107,7 +109,7 @@ where
     Ok(counts)
 }
 
-fn read_error(error: DbError) -> BackendError {
+fn read_error(error: &DbError) -> BackendError {
     BackendError::internal(error.to_string())
 }
 

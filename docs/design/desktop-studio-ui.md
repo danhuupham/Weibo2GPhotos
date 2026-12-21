@@ -229,5 +229,5 @@ for local session controls and lock behavior.
 navigation, keyboard shortcuts and confirmation. The
 [native window host](../../crates/weibo2gphotos/src/desktop/shell/window.rs)
 owns GPUI startup and shutdown. The
-[desktop runtime](../../crates/weibo2gphotos/src/desktop/runtime.rs) owns
+[desktop runtime](../../crates/weibo2gphotos/src/desktop/runtime/mod.rs) owns
 shared operations and the authenticated IPC backend.
