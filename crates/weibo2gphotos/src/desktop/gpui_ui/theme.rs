@@ -107,7 +107,7 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         }
     });
     let brushes = (!classic).then(|| Rc::new(Theme::global(cx).colors));
-    COMMUNITY_BRUSHES.with_borrow_mut(|paint| *paint = brushes.clone());
+    COMMUNITY_BRUSHES.with_borrow_mut(|paint| paint.clone_from(&brushes));
     cx.set_global(CommunityBrushes(brushes));
     cx.set_global(palette);
     PAINT_PALETTE.set(palette);

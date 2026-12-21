@@ -155,21 +155,21 @@ impl AppearancePickers {
         if self.language != language {
             self.language = language;
             self.scheme.update(cx, |state, cx| {
-                state.set_items(scheme_items(language), window, cx)
+                state.set_items(scheme_items(language), window, cx);
             });
             self.theme.update(cx, |state, cx| {
-                state.set_items(theme_items(language), window, cx)
+                state.set_items(theme_items(language), window, cx);
             });
         }
         // set_selected_value clears a Kit search. Do not call it on passive renders.
         if self.theme.read(cx).selected_value() != Some(&style.palette) {
             self.theme.update(cx, |state, cx| {
-                state.set_selected_value(&style.palette, window, cx)
+                state.set_selected_value(&style.palette, window, cx);
             });
         }
         if self.scheme.read(cx).selected_value() != Some(&style.theme) {
             self.scheme.update(cx, |state, cx| {
-                state.set_selected_value(&style.theme, window, cx)
+                state.set_selected_value(&style.theme, window, cx);
             });
         }
     }
