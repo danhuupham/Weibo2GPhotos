@@ -55,7 +55,7 @@ pub(crate) use icons::regular::{
     STAR, STOP, X,
 };
 
-/// Resolve `%WINDIR%\Fonts` on Windows (falling back to `C:\Windows\Fonts`).
+/// Resolve `%WINDIR%/Fonts` on Windows (falling back to `C:/Windows/Fonts`).
 #[must_use]
 pub fn default_windows_fonts_dir() -> PathBuf {
     let windir =

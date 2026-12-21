@@ -30,6 +30,18 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check repository path separators
+        run: |
+          prefix='(^|[^[:alnum:]_.\\-])'
+          roots='(\.\.?|\$PWD|\.(agents|cargo|codex|config|githooks|github|opencode|vscode)|crates|docs|logs|models|target)'
+          suffix='(/[-[:alnum:]_.]+)*\\+[-[:alnum:]_.][-[:alnum:]_./\\]+'
+          if git grep -nIoE "$prefix$roots$suffix" -- \
+              '*.md' '*.ps1' '*.sh' '.githooks/*' '*.yml' '*.yaml' '*.toml' '*.json'; then
+            echo 'Use / in repository paths, including command examples.'
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
       - name: Test the docs-only classifier
         run: bash .github/scripts/test-classify-ci.sh
       - name: Choose CI path

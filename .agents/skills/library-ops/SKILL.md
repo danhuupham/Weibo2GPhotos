@@ -83,7 +83,7 @@ When the user wants a custom cover, choose and apply it after uploads settle. Pi
 
 ### Pick covers in Desktop Studio
 
-Launch Desktop Studio (`.\target\release\weibo2gphotos.exe` or `cargo run --release -p weibo2gphotos -- app`) and open **Albums** → **Covers** (press `4` or use `Ctrl+K`).
+Launch Desktop Studio (`./target/release/weibo2gphotos.exe` or `cargo run --release -p weibo2gphotos -- app`) and open **Albums** → **Covers** (press `4` or use `Ctrl+K`).
 
 - Select the main album or year shard in the [cover review](../../../docs/design/metadata-and-covers.md#the-cover-review). Each target has its own shortlist and pick. Use Refresh to retry failed previews.
 - Picking a tile saves the selection locally. Use **Apply Dry-Run** to preview and **Apply Covers** to publish picks.
@@ -169,7 +169,7 @@ Follow the [Studio launch guidance](../sync-ops/SKILL.md#cold-starting-desktop-s
 For a requested live run, allow time for the paced search to complete. Run it in the background or use a timeout suitable for the search scope.
 
 ```powershell
-if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe search-and-trash } else { cargo run --release -p weibo2gphotos -- search-and-trash }
+if (Test-Path target/release/weibo2gphotos.exe) { ./target/release/weibo2gphotos.exe search-and-trash } else { cargo run --release -p weibo2gphotos -- search-and-trash }
 ```
 
 Use `--dry-run` for a preview. It authenticates with `GP_AUTH_DATA` and spends
