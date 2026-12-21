@@ -341,10 +341,8 @@ mod gpui_tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("studio-notice-sync").is_none());
         assert!(cx.debug_bounds("activity-copy-notice").is_none());
-        let viewport = cx.debug_bounds("studio-activity-scroll")?;
-        let lane = cx.debug_bounds("activity-notice-lane")?;
-        scroll_activity(cx, viewport);
-        exercise_copy_and_dismiss(cx, &studio, viewport, lane)?;
+        let geometry = scrolled_activity_geometry(cx)?;
+        exercise_copy_and_dismiss(cx, &studio, geometry)?;
 
         assert!(cx.debug_bounds("activity-copy-notice").is_some());
         cx.simulate_keystrokes("escape");
@@ -360,17 +358,14 @@ mod gpui_tests {
     fn exercise_copy_and_dismiss(
         cx: &mut VisualTestContext,
         studio: &Entity<StudioRoot>,
-        viewport: Bounds<Pixels>,
-        lane: Bounds<Pixels>,
+        geometry: ActivityGeometry,
     ) -> Option<()> {
         let before = diagnostics_bounds(cx)?;
-        assert!(
-            before
-                .iter()
-                .all(|bounds| bounds.bottom() <= viewport.bottom())
-        );
+        assert!(before.iter().all(|bounds| {
+            bounds.top() >= geometry.viewport.top() && bounds.bottom() <= geometry.viewport.bottom()
+        }));
         click_activity(cx, "copy-diagnostics")?;
-        assert_activity_notice_layout(cx, viewport, lane)?;
+        assert_activity_notice_layout(cx, geometry)?;
         assert_eq!(diagnostics_bounds(cx)?, before);
         let clipboard =
             cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()))?;
@@ -389,21 +384,19 @@ mod gpui_tests {
         assert!(!tree.contains(GLOBAL));
         click_activity(cx, "dismiss-activity-copy")?;
         assert!(cx.debug_bounds("activity-copy-notice").is_none());
-        assert_eq!(cx.debug_bounds("activity-notice-lane"), Some(lane));
-        assert_eq!(cx.debug_bounds("studio-activity-scroll"), Some(viewport));
+        assert_eq!(activity_geometry(cx)?, geometry);
         assert_eq!(diagnostics_bounds(cx)?, before);
 
-        exercise_keyboard_copy_and_dismiss(cx, studio, before)
+        exercise_keyboard_copy_and_dismiss(cx, studio, before, geometry)
     }
 
     fn assert_activity_notice_layout(
         cx: &mut VisualTestContext,
-        viewport: Bounds<Pixels>,
-        lane: Bounds<Pixels>,
+        geometry: ActivityGeometry,
     ) -> Option<()> {
         let notice = cx.debug_bounds("activity-copy-notice")?;
-        assert_eq!(cx.debug_bounds("activity-notice-lane"), Some(lane));
-        assert_eq!(cx.debug_bounds("studio-activity-scroll"), Some(viewport));
+        assert_eq!(activity_geometry(cx)?, geometry);
+        let ActivityGeometry { viewport, lane, .. } = geometry;
         assert!(
             notice.left() >= lane.left()
                 && notice.right() <= lane.right()
@@ -427,6 +420,7 @@ mod gpui_tests {
         cx: &mut VisualTestContext,
         studio: &Entity<StudioRoot>,
         before: [Bounds<Pixels>; 2],
+        geometry: ActivityGeometry,
     ) -> Option<()> {
         let (copy, dismiss) = studio.read_with(cx, |studio, _| {
             (
@@ -439,16 +433,17 @@ mod gpui_tests {
         let enter = gpui::Keystroke::parse("enter").ok()?;
         press_enter(cx, &enter);
         assert_eq!(diagnostics_bounds(cx)?, before);
-        assert!(cx.debug_bounds("activity-copy-notice").is_some());
+        assert_activity_notice_layout(cx, geometry)?;
         cx.simulate_keystrokes("tab tab");
         cx.run_until_parked();
         cx.update(|window, _| assert!(dismiss.is_focused(window)));
         press_enter(cx, &enter);
         cx.update(|window, _| assert!(copy.is_focused(window)));
         assert!(cx.debug_bounds("activity-copy-notice").is_none());
+        assert_eq!(activity_geometry(cx)?, geometry);
         assert_eq!(diagnostics_bounds(cx)?, before);
         press_enter(cx, &enter);
-        Some(())
+        assert_activity_notice_layout(cx, geometry)
     }
 
     fn diagnostics_fixture() -> AppStateDto {
@@ -471,6 +466,43 @@ mod gpui_tests {
             rev: 0,
             db_version: String::new(),
         }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct ActivityGeometry {
+        viewport: Bounds<Pixels>,
+        content: Bounds<Pixels>,
+        lane: Bounds<Pixels>,
+    }
+
+    fn activity_geometry(cx: &mut VisualTestContext) -> Option<ActivityGeometry> {
+        // In the Activity-only frame, Kit's single scrollbar overlay fills the
+        // clipped area. The caller's selector instead tracks its scrolling content.
+        Some(ActivityGeometry {
+            viewport: cx.debug_bounds("scrollbar-overlay")?,
+            content: cx.debug_bounds("studio-activity-scroll")?,
+            lane: cx.debug_bounds("activity-notice-lane")?,
+        })
+    }
+
+    fn scrolled_activity_geometry(cx: &mut VisualTestContext) -> Option<ActivityGeometry> {
+        let before = activity_geometry(cx)?;
+        assert_eq!(before.viewport.bottom(), before.lane.top());
+        assert!(
+            before.content.bottom() > before.viewport.bottom(),
+            "fixture overflows"
+        );
+        scroll_activity(cx, before.viewport);
+
+        let after = activity_geometry(cx)?;
+        assert_eq!(after.viewport, before.viewport);
+        assert_eq!(after.lane, before.lane);
+        assert_eq!(after.content.size, before.content.size);
+        assert!(
+            after.content.top() < before.content.top(),
+            "the real wheel must move the Activity content, not the viewport"
+        );
+        Some(after)
     }
 
     fn scroll_activity(cx: &mut VisualTestContext, viewport: Bounds<Pixels>) {
