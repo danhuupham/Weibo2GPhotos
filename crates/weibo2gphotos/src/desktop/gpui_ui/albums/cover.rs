@@ -2123,8 +2123,10 @@ mod tests {
         }
         assert_eq!(&cover_geometry(albums, cx)?, before, "dispatch pending");
 
-        send.try_send(result)
-            .expect("provide the offline dispatch result");
+        assert!(
+            send.try_send(result).is_ok(),
+            "provide the offline dispatch result"
+        );
         cx.run_until_parked();
         assert!(!albums.read_with(cx, |pane, _| pane.covers.applying));
         assert!(cx.debug_bounds("cover-job-pending").is_none());
