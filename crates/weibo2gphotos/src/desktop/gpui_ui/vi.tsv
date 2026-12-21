@@ -88,6 +88,7 @@ Clear Google Photos token…	Xóa mã Google Photos…
 Clear Saved Credential	Xóa thông tin đã lưu
 Clear Weibo cookie…	Xóa cookie Weibo…
 Clear credential	Xóa thông tin đăng nhập
+Cleared {} credential from this computer.	Đã xóa thông tin đăng nhập {} khỏi máy tính này.
 Clear note search	Xóa từ khóa tìm ghi chú
 Clear selection	Bỏ chọn tất cả
 Clear the saved {} credential on this computer?	Xóa thông tin đăng nhập {} đã lưu trên máy này?
@@ -102,6 +103,7 @@ Completed and interrupted runs will appear here.	Các lần chạy hoàn tất v
 Configuration	Cấu hình
 Configuration file	Tệp cấu hình
 Configuration parse warning	Cảnh báo cấu hình
+Connection changes saved.	Đã lưu thay đổi kết nối.
 Configuration: {}	Cấu hình · {}
 Configured	Đã cấu hình
 Confirm	Xác nhận
@@ -149,6 +151,7 @@ Destination not available	Không đọc được đích
 Destination saved locally. Access is checked before a live sync.	Đã lưu đích trên máy. Ứng dụng sẽ kiểm tra quyền truy cập trước khi đồng bộ thật.
 Destination saved locally. Year partitions: {}. Access is checked before a live sync.	Đã lưu đích trên máy. Số nhóm năm là {}. Quyền truy cập được kiểm tra trước khi đồng bộ thật.
 Diagnostics	Chẩn đoán
+Diagnostics copied.	Đã sao chép chẩn đoán.
 Dimensions	Kích thước
 Discard changes	Bỏ thay đổi
 Discard changes and close	Bỏ thay đổi và đóng
@@ -228,6 +231,7 @@ Last {} runs	{} lần chạy gần nhất
 Last {} · Next {} · {} new posts this session	Gần nhất {} · Tiếp theo {} · {} bài mới phiên này
 Latest uploaded	Mới tải lên
 Library	Thư viện
+Live Feed Watch check requested.	Đã yêu cầu kiểm tra bảng tin trực tiếp.
 Library locked by another process	Thư viện đang bị tiến trình khác khóa
 Light	Sáng
 Live Feed Watch	Theo dõi bảng tin
@@ -426,6 +430,7 @@ Saved destination	Đích đã lưu
 Saved destination for the selected album	Đích đã lưu của album đang chọn
 Saved local album profile.	Đã lưu hồ sơ album trên máy.
 Saved mode: {} (config.toml)	Chế độ đã lưu · {} (config.toml)
+Saved {} credential.	Đã lưu thông tin đăng nhập {}.
 Saved primary destination (unverified) · {}	Đích chính đã lưu (chưa xác minh) · {}
 Saved schedule: Off	Lịch đã lưu · Tắt
 Saved schedule: On	Lịch đã lưu · Bật
@@ -468,6 +473,7 @@ Set as cover	Đặt làm ảnh bìa
 Set up your library	Thiết lập thư viện
 Setting cover…	Đang đặt ảnh bìa…
 Settings	Cài đặt
+Settings notifications	Thông báo cài đặt
 Show	Hiện
 Show error details	Hiện chi tiết lỗi
 Showing a sample	Đang hiển thị mẫu

@@ -1,10 +1,14 @@
 //! Studio activity uses the same job snapshot as the toolbar.
-use super::{StudioRoot, StudioRoute, Workspace, dashboard::render_activity, theme::card};
+use super::{
+    StudioRoot, StudioRoute, Workspace,
+    dashboard::render_activity,
+    theme::{Tone, card, tone},
+};
 use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::types::AppStateDto;
-use gpui::{ClipboardItem, Context, Role, Window, div, prelude::*, px};
+use gpui::{ClipboardItem, Context, Div, Role, Window, div, prelude::*, px};
 use gpui_component::{
-    ActiveTheme,
+    ActiveTheme, Icon, IconName,
     button::{Button, ButtonVariants},
     h_flex,
     scroll::ScrollableElement,
@@ -99,39 +103,9 @@ impl StudioRoot {
                         root.navigate(route.clone(), window, cx);
                     }))
             });
-            let copy = Button::new("copy-diagnostics")
-                .primary()
-                .debug_selector(|| "copy-diagnostics".into())
-                .label(if self.copied_activity {
-                    tr("Copied")
-                } else {
-                    tr("Copy diagnostics")
-                })
-                .on_click(cx.listener(|root, _, _, cx| {
-                    if let Some(state) = &root.dashboard.read(cx).app {
-                        cx.write_to_clipboard(ClipboardItem::new_string(diagnostics(state)));
-                        root.copied_activity = true;
-                        cx.notify();
-                    }
-                }));
-            let refresh = Button::new("retry-status")
-                .outline()
-                .label(tr("Refresh status"))
-                .on_click(cx.listener(|root, _, _, cx| {
-                    root.copied_activity = false;
-                    root.dashboard.update(cx, super::DashboardPane::reload);
-                }));
-            let disclosure = tr(
-                "Includes version, connection states, job phase and counts. Excludes names, paths, IDs and raw errors.",
-            );
             panel = panel
                 .child(h_flex().gap_2().flex_wrap().children(links))
-                .child(
-                    card()
-                        .child(tr("Diagnostics"))
-                        .child(disclosure)
-                        .child(h_flex().gap_2().flex_wrap().child(copy).child(refresh)),
-                );
+                .child(self.activity_diagnostics(cx));
         } else {
             panel = panel.child(activity_status_placeholder(cx.theme().skeleton));
         }
@@ -140,8 +114,105 @@ impl StudioRoot {
             .role(Role::Dialog)
             .aria_label(tr("Activity"))
             .size_full()
-            .child(panel)
-            .overflow_y_scrollbar()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("studio-activity-scroll")
+                    .debug_selector(|| "studio-activity-scroll".into())
+                    .flex_1()
+                    .min_h_0()
+                    .child(panel)
+                    .overflow_y_scrollbar(),
+            )
+            .child(self.activity_copy_notice(cx))
+    }
+
+    fn activity_diagnostics(&self, cx: &Context<'_, Self>) -> Div {
+        let copy = Button::new("copy-diagnostics")
+            .primary()
+            .track_focus(&self.activity_copy_focus)
+            .debug_selector(|| "copy-diagnostics".into())
+            .label(tr("Copy diagnostics"))
+            .on_click(cx.listener(|root, _, _, cx| {
+                if let Some(state) = &root.dashboard.read(cx).app {
+                    cx.write_to_clipboard(ClipboardItem::new_string(diagnostics(state)));
+                    root.copied_activity = true;
+                    cx.notify();
+                }
+            }));
+        let refresh = Button::new("retry-status")
+            .outline()
+            .debug_selector(|| "retry-activity-status".into())
+            .label(tr("Refresh status"))
+            .on_click(cx.listener(|root, _, _, cx| {
+                root.copied_activity = false;
+                root.dashboard.update(cx, super::DashboardPane::reload);
+                cx.notify();
+            }));
+        let disclosure = tr(
+            "Includes version, connection states, job phase and counts. Excludes names, paths, IDs and raw errors.",
+        );
+        card()
+            .child(tr("Diagnostics"))
+            .child(disclosure)
+            .child(h_flex().gap_2().flex_wrap().child(copy).child(refresh))
+    }
+
+    fn activity_copy_notice(&self, cx: &Context<'_, Self>) -> Div {
+        // A fixed footer isolates the floating feedback from scrolling and
+        // keeps Copy, Refresh and links in place when the notice comes and goes.
+        div()
+            .debug_selector(|| "activity-notice-lane".into())
+            .relative()
+            .flex_none()
+            .h(px(64.))
+            .w_full()
+            .max_w(px(860.))
+            .mx_auto()
+            .when(self.copied_activity, |lane| {
+                lane.child(
+                    card()
+                        .id("activity-copy-notice")
+                        .debug_selector(|| "activity-copy-notice".into())
+                        .absolute()
+                        .bottom_2()
+                        .right_5()
+                        .p_2()
+                        .shadow_md()
+                        .occlude()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    Icon::new(IconName::CircleCheck)
+                                        .size_4()
+                                        .text_color(tone(Tone::Success)),
+                                )
+                                .child(
+                                    div()
+                                        .id("activity-copy-status")
+                                        .role(Role::Status)
+                                        .aria_label(tr("Diagnostics copied."))
+                                        .child(tr("Diagnostics copied.")),
+                                )
+                                .child(
+                                    Button::new("dismiss-activity-copy")
+                                        .ghost()
+                                        .track_focus(&self.activity_notice_focus)
+                                        .label(tr("Dismiss"))
+                                        .debug_selector(|| "dismiss-activity-copy".into())
+                                        .on_click(cx.listener(|root, _, window, cx| {
+                                            if root.activity_notice_focus.is_focused(window) {
+                                                root.activity_copy_focus.focus(window, cx);
+                                            }
+                                            root.copied_activity = false;
+                                            cx.notify();
+                                        })),
+                                ),
+                        ),
+                )
+            })
     }
 }
 
@@ -191,4 +262,222 @@ pub(super) fn diagnostics(app: &AppStateDto) -> String {
         ));
     }
     lines.join("\n")
+}
+
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+mod gpui_tests {
+    use super::*;
+    use crate::desktop::{
+        gpui_ui::{
+            locale::Language,
+            notices::{NoticeEvent, NoticeLevel, NoticeSource},
+            preferences::Style,
+            theme,
+        },
+        runtime::DesktopRuntime,
+        types::{AuthStatusDto, LiveWatchStatusDto, ScheduleDto},
+    };
+    use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, size};
+    use std::sync::Arc;
+    use w2g_core::credentials::MemoryCredentialStore;
+
+    const GLOBAL: &str = "Synthetic global Sync status";
+    const PRIVATE: &str = "Synthetic private diagnostic path";
+
+    #[gpui::test]
+    fn copy_diagnostics_floats_without_shifting_activity_or_leaking_to_other_routes(
+        cx: &mut TestAppContext,
+    ) {
+        assert!(
+            check_activity_copy_notice(cx).is_some(),
+            "Activity and its real copy and dismiss controls must mount"
+        );
+    }
+
+    fn check_activity_copy_notice(cx: &mut TestAppContext) -> Option<()> {
+        let temp = tempfile::tempdir().ok()?;
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            temp.path().join("state.sqlite3"),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.language = Language::En;
+            style.size = 18;
+            style.reduce_motion = true;
+            theme::update(app, style, window.appearance());
+        });
+        cx.run_until_parked();
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root))?;
+        let dashboard = studio.read_with(cx, |studio, _| studio.dashboard.clone());
+        dashboard.update(cx, |_, cx| {
+            cx.emit(NoticeEvent::Show(
+                NoticeSource::Sync,
+                NoticeLevel::Success,
+                GLOBAL.into(),
+            ));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("studio-notice-sync").is_some());
+
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+        dashboard.update(cx, |dashboard, cx| {
+            dashboard.app = Some(diagnostics_fixture());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("studio-notice-sync").is_none());
+        assert!(cx.debug_bounds("activity-copy-notice").is_none());
+        let viewport = cx.debug_bounds("studio-activity-scroll")?;
+        let lane = cx.debug_bounds("activity-notice-lane")?;
+        scroll_activity(cx, viewport);
+        exercise_copy_and_dismiss(cx, &studio, viewport, lane)?;
+
+        assert!(cx.debug_bounds("activity-copy-notice").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("activity-copy-notice").is_none());
+        assert!(cx.debug_bounds("studio-notice-sync").is_some());
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("activity-copy-notice").is_none());
+        Some(())
+    }
+
+    fn exercise_copy_and_dismiss(
+        cx: &mut VisualTestContext,
+        studio: &Entity<StudioRoot>,
+        viewport: Bounds<Pixels>,
+        lane: Bounds<Pixels>,
+    ) -> Option<()> {
+        let before = diagnostics_bounds(cx)?;
+        assert!(
+            before
+                .iter()
+                .all(|bounds| bounds.bottom() <= viewport.bottom())
+        );
+        click_activity(cx, "copy-diagnostics")?;
+        let notice = cx.debug_bounds("activity-copy-notice")?;
+        assert!(notice.top() >= lane.top() && notice.bottom() <= lane.bottom());
+        assert!(notice.top() >= viewport.bottom());
+        assert_eq!(diagnostics_bounds(cx)?, before);
+        let clipboard =
+            cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()))?;
+        assert_eq!(clipboard, diagnostics(&diagnostics_fixture()));
+        assert!(
+            clipboard.contains("Studio "),
+            "public version stays in the report"
+        );
+        assert!(
+            !clipboard.contains(PRIVATE),
+            "private fields never reach the clipboard"
+        );
+        let tree = activity_tree(cx)?;
+        assert!(tree.contains("Diagnostics copied."));
+        assert!(!tree.contains(PRIVATE));
+        assert!(!tree.contains(GLOBAL));
+        click_activity(cx, "dismiss-activity-copy")?;
+        assert!(cx.debug_bounds("activity-copy-notice").is_none());
+        assert_eq!(diagnostics_bounds(cx)?, before);
+
+        let (copy, dismiss) = studio.read_with(cx, |studio, _| {
+            (
+                studio.activity_copy_focus.clone(),
+                studio.activity_notice_focus.clone(),
+            )
+        });
+        cx.update(|window, app| copy.focus(window, app));
+        cx.run_until_parked();
+        let enter = gpui::Keystroke::parse("enter").ok()?;
+        press_enter(cx, &enter);
+        assert_eq!(diagnostics_bounds(cx)?, before);
+        assert!(cx.debug_bounds("activity-copy-notice").is_some());
+        cx.simulate_keystrokes("tab tab");
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(dismiss.is_focused(window)));
+        press_enter(cx, &enter);
+        cx.update(|window, _| assert!(copy.is_focused(window)));
+        assert!(cx.debug_bounds("activity-copy-notice").is_none());
+        assert_eq!(diagnostics_bounds(cx)?, before);
+        press_enter(cx, &enter);
+        Some(())
+    }
+
+    fn diagnostics_fixture() -> AppStateDto {
+        AppStateDto {
+            active_job: None,
+            maintenance_job: None,
+            last_outcome: None,
+            external_lock_holder: None,
+            db_exists: false,
+            db_path: PRIVATE.into(),
+            config_path: PRIVATE.into(),
+            config_error: Some(PRIVATE.into()),
+            auth: AuthStatusDto {
+                gp_auth_detail: PRIVATE.into(),
+                ..AuthStatusDto::default()
+            },
+            schedule: ScheduleDto::default(),
+            live_watch: LiveWatchStatusDto::default(),
+            album_count: 0,
+            rev: 0,
+            db_version: String::new(),
+        }
+    }
+
+    fn scroll_activity(cx: &mut VisualTestContext, viewport: Bounds<Pixels>) {
+        let position = viewport.center();
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-560.))),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+    }
+
+    fn diagnostics_bounds(cx: &mut VisualTestContext) -> Option<[Bounds<Pixels>; 2]> {
+        Some([
+            cx.debug_bounds("copy-diagnostics")?,
+            cx.debug_bounds("retry-activity-status")?,
+        ])
+    }
+
+    fn click_activity(cx: &mut VisualTestContext, id: &'static str) -> Option<()> {
+        let position = cx.debug_bounds(id)?.center();
+        cx.simulate_click(position, Modifiers::none());
+        cx.run_until_parked();
+        Some(())
+    }
+
+    fn press_enter(cx: &mut VisualTestContext, enter: &gpui::Keystroke) {
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: enter.clone(),
+        });
+        cx.run_until_parked();
+    }
+
+    fn activity_tree(cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+            window.debug_a11y_tree_json()
+        })
+    }
 }

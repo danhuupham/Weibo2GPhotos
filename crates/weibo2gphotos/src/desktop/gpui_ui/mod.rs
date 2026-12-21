@@ -188,6 +188,8 @@ pub(crate) struct StudioRoot {
     launcher: Option<(Entity<Launcher>, Subscription)>,
     activity_open: bool,
     copied_activity: bool,
+    activity_copy_focus: FocusHandle,
+    activity_notice_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     hydration_started: bool,
     theme: theme::Preference,
@@ -327,6 +329,8 @@ impl StudioRoot {
             launcher: None,
             activity_open: false,
             copied_activity: false,
+            activity_copy_focus: cx.focus_handle(),
+            activity_notice_focus: cx.focus_handle(),
             return_focus: None,
             hydration_started: false,
             theme: style.theme,
@@ -569,7 +573,11 @@ impl StudioRoot {
             }
             Workspace::Settings => {
                 let pane = self.settings.get_or_insert_with(|| {
-                    let pane = cx.new(|cx| SettingsPane::new(self.runtime.clone(), window, cx));
+                    let pane = cx.new(|cx| {
+                        SettingsPane::new(self.runtime.clone(), window, cx)
+                            .with_notices(self.notices.clone())
+                    });
+                    self.subscriptions.push(Self::subscribe_notice(&pane, cx));
                     self.subscriptions.push(cx.subscribe_in(
                         &pane,
                         window,
@@ -883,7 +891,9 @@ impl Render for StudioRoot {
                         ),
                 ),
             )
-            .when(page != Workspace::Photos, |frame| frame.child(self.notices.clone()))
+            .when(!matches!(page, Workspace::Photos | Workspace::Settings), |frame| {
+                frame.child(self.notices.clone())
+            })
     }
 }
 
