@@ -586,19 +586,14 @@ mod interaction_tests {
             style.language = Language::Vi;
             theme::update(cx, style, gpui::WindowAppearance::Dark);
 
+            let scheme = "Chuyển chế độ màu";
             for (query, label, action) in [
                 ("activity", "Hoạt động", LauncherAction::Activity),
                 ("hoat dong", "Hoạt động", LauncherAction::Activity),
-                (
-                    "cycle appearance theme",
-                    "Đổi giao diện sáng tối",
-                    LauncherAction::CycleTheme,
-                ),
-                (
-                    "doi giao dien sang toi",
-                    "Đổi giao diện sáng tối",
-                    LauncherAction::CycleTheme,
-                ),
+                ("cycle color scheme", scheme, LauncherAction::CycleTheme),
+                ("chuyen che do mau", scheme, LauncherAction::CycleTheme),
+                ("cycle appearance theme", scheme, LauncherAction::CycleTheme),
+                ("doi giao dien sang toi", scheme, LauncherAction::CycleTheme),
             ] {
                 let entries = matching_entries(query, &[], None);
                 assert_eq!(entries.len(), 1, "{query}");

@@ -91,10 +91,11 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         ThemeMode::Light => Rc::clone(ThemeRegistry::global(cx).default_light_theme()),
         ThemeMode::Dark => Rc::clone(ThemeRegistry::global(cx).default_dark_theme()),
     });
+    // Apply the full config before custom colors. Kit reconciles colors and
+    // tokens after each edit; resetting tokens and restoring the same solid
+    // color in one edit would let the reset token win on a same-mode switch.
+    Theme::update(cx, |theme| theme.apply_config(&config));
     Theme::update(cx, |theme| {
-        // Start from a complete Kit configuration even on same-mode switches.
-        // Otherwise Classic can inherit an old palette's gradients and highlights.
-        theme.apply_config(&config);
         if classic {
             palette.apply(theme);
         } else {

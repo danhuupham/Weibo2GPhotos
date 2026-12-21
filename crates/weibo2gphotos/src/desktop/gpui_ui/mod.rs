@@ -1337,11 +1337,11 @@ mod interaction_tests {
                 let _palette = paint_scope(cx);
                 assert_eq!(studio.theme, expected);
                 assert_eq!(tone(Tone::Canvas), gpui::rgb(background));
-                assert_eq!(cx.theme().background, gpui::Hsla::from(tone(Tone::Canvas)));
-                assert_eq!(
-                    cx.theme().button_primary,
-                    gpui::Hsla::from(tone(Tone::Accent))
-                );
+                let kit = cx.theme();
+                let canvas = gpui::Hsla::from(tone(Tone::Canvas));
+                assert_eq!(kit.background, canvas, "{expected:?}");
+                assert_eq!(kit.tokens.background.color, canvas, "{expected:?}");
+                assert_eq!(kit.button_primary, gpui::Hsla::from(tone(Tone::Accent)));
                 assert_eq!(
                     Theme::global(cx).mode,
                     match expected {
@@ -1672,11 +1672,40 @@ mod interaction_tests {
         click(cx, "style-option-Catppuccin Mocha");
         click(cx, "apply-style");
         let saved = Style::parse(&std::fs::read(&path).unwrap()).unwrap();
-        click(cx, "reset-style");
+        let saved_appearance = color(cx);
+        assert_eq!(saved_appearance.2, saved);
+        assert_ne!(saved_appearance.0, classic.0);
+        click_reset_appearance_defaults(cx);
         assert_eq!(color(cx), classic);
         click(cx, "cancel-style");
-        assert_eq!(color(cx).2, saved);
+        assert_eq!(color(cx), saved_appearance);
         assert_eq!(Style::parse(&std::fs::read(&path).unwrap()), Some(saved));
+    }
+
+    #[cfg(debug_assertions)]
+    fn click_reset_appearance_defaults(cx: &mut gpui::VisualTestContext) {
+        let form = cx.debug_bounds("settings-form-viewport");
+        assert!(form.is_some(), "render the Settings form");
+        let form = form.unwrap_or_default();
+        let reset_visible = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("reset-style")
+                .is_some_and(|reset| form.contains(&reset.center()))
+        };
+        if !reset_visible(cx) {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: form.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1500.))),
+                modifiers: gpui::Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            cx.run_until_parked();
+            cx.update(|window, app| {
+                window.draw(app).clear(app);
+            });
+        }
+        assert!(reset_visible(cx), "Reset should be reachable in Settings");
+        click(cx, "reset-style");
     }
 
     #[gpui::test]

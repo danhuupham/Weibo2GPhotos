@@ -1849,12 +1849,15 @@ impl SettingsPane {
                         }
                     }),
                 ))
-                .child(button(
-                    "reset-style",
-                    tr(RESET_STYLE_LABEL),
-                    true,
-                    cx.listener(|this, _, _, cx| this.preview(Style::default(), cx)),
-                )),
+                .child(
+                    button(
+                        "reset-style",
+                        tr(RESET_STYLE_LABEL),
+                        true,
+                        cx.listener(|this, _, _, cx| this.preview(Style::default(), cx)),
+                    )
+                    .debug_selector(|| "reset-style".into()),
+                ),
         )
         .children(self.appearance_error.map(|error| note(tr(error))))
     }
