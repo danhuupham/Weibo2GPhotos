@@ -3027,6 +3027,7 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct PaginatedAutoTrashBackend {
         search_calls: AtomicUsize,
         archive_calls: AtomicUsize,
@@ -3137,6 +3138,38 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_cleanup_reports_stop_only_when_a_scope_can_run() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("state.sqlite3");
+        let mut settings = Settings::with_defaults(Vec::new(), db_path.clone());
+        settings.app_home = dir.path().to_path_buf();
+        settings.search_trash.keywords = vec![r#""MENU""#.to_owned()];
+        settings.search_trash.include_albums = Some(Vec::new());
+        let backend = Arc::new(PaginatedAutoTrashBackend::default());
+        let rpc: Arc<dyn RpcBackend> = Arc::<PaginatedAutoTrashBackend>::clone(&backend);
+        let gp = GPhotosClient::with_backend("auth=mock", rpc);
+
+        let stop = StopEvent::new();
+        stop.set();
+        let empty =
+            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), Some(&stop), false).unwrap();
+        assert!(!empty.has_failures());
+        assert_eq!(empty.search.trashed, 0);
+
+        settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
+        let stopped =
+            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), Some(&stop), false);
+        assert!(matches!(
+            stopped,
+            Err(w2g_sync::maint::MaintError::ScheduledCleanupStoppedBeforeScan)
+        ));
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 0);
+        assert!(backend.trashed.lock().unwrap().is_empty());
+        assert!(!db_path.exists());
+    }
+
+    #[test]
     fn scheduled_search_requires_scope_and_never_sweeps_archive() {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
@@ -3161,11 +3194,7 @@ mod tests {
         }
         drop(db);
 
-        let backend = Arc::new(PaginatedAutoTrashBackend {
-            search_calls: AtomicUsize::new(0),
-            archive_calls: AtomicUsize::new(0),
-            trashed: Mutex::new(Vec::new()),
-        });
+        let backend = Arc::new(PaginatedAutoTrashBackend::default());
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<PaginatedAutoTrashBackend>::clone(&backend);
         let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
 
@@ -3203,19 +3232,11 @@ mod tests {
         settings.search_trash.include_albums = Some(Vec::new());
         let empty =
             auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
+        assert!(!empty.has_failures());
         assert_eq!(empty.search.trashed, 0);
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
 
         settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
-
-        let stop = StopEvent::new();
-        stop.set();
-        let stopped =
-            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), Some(&stop), false).unwrap();
-        assert_eq!(stopped.search.trashed, 0);
-        assert_eq!(stopped.archive.trashed, 0);
-        assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 0);
-
         let auto_sum =
             auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
         assert_eq!(auto_sum.search.matched, 1);

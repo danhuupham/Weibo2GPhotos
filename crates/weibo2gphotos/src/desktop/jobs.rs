@@ -433,7 +433,10 @@ impl JobRunner {
                 TrayVisualState::Running
             }
         } else if watch_status.state == LiveWatchState::AuthExpired
-            || state.last_outcome.as_ref().is_some_and(|o| !o.ok)
+            || state
+                .last_outcome
+                .as_ref()
+                .is_some_and(LastJobOutcomeDto::is_failure)
         {
             TrayVisualState::Error
         } else if watch_status.enabled
@@ -696,16 +699,11 @@ impl JobRunner {
         res: Result<String, DesktopJobError>,
     ) {
         let finished_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        let outcome = match res {
-            Ok(summary) => LastJobOutcomeDto {
-                id,
-                kind,
-                ok: true,
-                started_at,
-                finished_at,
-                summary,
-                error: None,
-            },
+        let (summary, error, interrupted) = match res {
+            Ok(summary) => (summary, None, false),
+            Err(err @ DesktopJobError::Maint(MaintError::ScheduledCleanupStoppedBeforeScan)) => {
+                (err.to_string(), None, true)
+            }
             Err(err) => {
                 let reason = err.foreground_reason();
                 log_warn(
@@ -721,18 +719,20 @@ impl JobRunner {
                     let _ = sender.send(JobFailure { id, kind, reason });
                 }
                 let err_msg = err.to_string();
-                LastJobOutcomeDto {
-                    id,
-                    kind,
-                    ok: false,
-                    started_at,
-                    finished_at,
-                    summary: err_msg.clone(),
-                    error: Some(err_msg),
-                }
+                (err_msg.clone(), Some(err_msg), false)
             }
         };
-        if kind == JobKind::Sync || !outcome.ok {
+        let outcome = LastJobOutcomeDto {
+            id,
+            kind,
+            ok: error.is_none() && !interrupted,
+            interrupted,
+            started_at,
+            finished_at,
+            summary,
+            error,
+        };
+        if kind == JobKind::Sync || outcome.is_failure() {
             self.auth.invalidate();
         }
         if let Ok(mut state) = self.state.lock() {
@@ -979,6 +979,51 @@ mod tests {
             Arc::clone(&noop),
             noop,
         )
+    }
+
+    #[test]
+    fn scheduled_cleanup_pre_scan_stop_is_not_a_failure_but_partial_restore_is() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let failures = runner.subscribe_job_failures();
+        let kind = JobKind::SearchAndTrash;
+        let result = Err(MaintError::ScheduledCleanupStoppedBeforeScan.into());
+        runner.finish_job_slot(1, kind, "fixture".into(), result);
+        let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+        assert!(!outcome.ok && outcome.interrupted && !outcome.is_failure());
+        assert_eq!(
+            outcome.summary,
+            MaintError::ScheduledCleanupStoppedBeforeScan.to_string()
+        );
+        assert!(outcome.error.is_none());
+        assert!(matches!(
+            failures.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        let watch = LiveWatchStatusDto::default();
+        assert_eq!(runner.tray_snapshot(&watch).visual, TrayVisualState::Idle);
+
+        // A partial restore still needs attention: preserve its failure alert and progress detail.
+        runner.finish_job_slot(
+            2,
+            JobKind::RestoreTrash,
+            "fixture".into(),
+            Err(MaintError::Interrupted(
+                "Restore stopped; 2 database row(s) already restored.".into(),
+            )
+            .into()),
+        );
+        assert_eq!(failures.try_recv().unwrap().id, 2);
+        let partial = runner.snapshot_for_app_state().last_outcome.unwrap();
+        assert!(partial.is_failure() && !partial.interrupted);
+        assert!(
+            partial
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("2 database row(s) already restored")
+        );
+        assert_eq!(runner.tray_snapshot(&watch).visual, TrayVisualState::Error);
     }
 
     #[test]

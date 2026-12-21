@@ -845,8 +845,11 @@ pub fn auto_trash_pass_with_sleep(
             "Scheduled Archive-to-Trash requires search_trash.scheduled_archive_allow_all_albums = true".to_owned(),
         ));
     }
-    if !config.has_scheduled_targets() || stop_event.is_some_and(StopEvent::is_set) {
+    if !config.has_scheduled_targets() {
         return Ok(AutoTrashSummary::default());
+    }
+    if stop_event.is_some_and(StopEvent::is_set) {
+        return Err(MaintError::ScheduledCleanupStoppedBeforeScan);
     }
     let mut owned_client = None;
     let client = resolve_client(gp_client, &settings.gp_auth_data, &mut owned_client)?;
