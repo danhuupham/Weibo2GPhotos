@@ -76,6 +76,12 @@ line still triggers full CI if changed or missing. See the
 [quality gate](docs/design/architecture.md#quality-gate) for the hosted checks
 and packaged Linux CLI.
 
+After CI finishes, open **Artifacts** on the pull request and select `ci-report`.
+The [publisher](.github/workflows/pr-artifacts.yml) links each job and records
+the PR head commit. Check that commit before relying on the results. If the tab
+is missing, enable [Pull Request Artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts)
+under **Feature preview** in your GitHub profile menu.
+
 ## Offline Studio demo
 
 Run these commands from the checkout on a [supported Studio build](README.md#development).
