@@ -164,7 +164,7 @@ impl Notice {
                             .child(self.message.clone()),
                     )
                     .child(
-                        Button::new(("dismiss-studio-notice", key))
+                        Button::new(("dismiss-studio-notice", self.id))
                             .ghost()
                             .label(tr("Dismiss"))
                             .debug_selector(move || format!("dismiss-studio-notice-{key}"))
