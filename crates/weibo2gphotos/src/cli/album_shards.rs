@@ -11,11 +11,15 @@ use w2g_db::ReadOnlyDb;
 use w2g_gphotos::collections::remove_items_from_album_by_dedup_keys;
 use w2g_gphotos::rpc::client::{ALBUM_ITEM_LIMIT, GPhotosClient};
 use w2g_sync::maint::album_split::{
-    AlbumShardsInfo, SplitAlbumsSummary, inspect_album_shards, split_albums_pass,
+    AlbumShardsInfo, MembershipReport, SplitAlbumsSummary, inspect_album_shards,
+    repair_shard_membership, split_albums_pass,
 };
 use w2g_sync::maint::prune_shells::{PruneShellsSummary, prune_album_shells};
 
-use crate::cli::{AlbumPruneShellsArgs, AlbumRemoveItemsArgs, AlbumShardsArgs, AlbumSplitArgs};
+use crate::cli::{
+    AlbumPruneShellsArgs, AlbumRemoveItemsArgs, AlbumRepairShardsArgs, AlbumShardsArgs,
+    AlbumSplitArgs,
+};
 use crate::error::AppError;
 
 #[derive(Serialize)]
@@ -118,6 +122,46 @@ pub(crate) fn cmd_album_shards(
         render_shards_text(&albums, out)?;
     }
     Ok(0)
+}
+
+pub(crate) fn cmd_album_repair_shards(
+    auth: &str,
+    db_path: &Path,
+    args: &AlbumRepairShardsArgs,
+    stop: Option<&StopEvent>,
+    out: &mut dyn Write,
+) -> Result<i32, AppError> {
+    #[derive(Serialize)]
+    struct Report<'a> {
+        ok: bool,
+        album: &'a str,
+        dry_run: bool,
+        #[serde(flatten)]
+        summary: &'a MembershipReport,
+    }
+    let client = GPhotosClient::new(auth, "", "", None)
+        .map_err(w2g_sync::maint::MaintError::from_gphotos)?;
+    let s = repair_shard_membership(&client, db_path, &args.album, args.apply, stop)?;
+    let ok = s.unresolved == 0;
+    if let Some(format) = args.output.format() {
+        format.write(
+            out,
+            &Report {
+                ok,
+                album: &args.album,
+                dry_run: !args.apply,
+                summary: &s,
+            },
+        )?;
+    } else {
+        let mode = if args.apply { "Applied" } else { "Preview" };
+        writeln!(
+            out,
+            "{mode} '{}': {} albums, {} additions, {} removals, {} duplicate photos, {} untracked memberships, {} unresolved photos.",
+            args.album, s.albums, s.additions, s.removals, s.duplicates, s.untracked, s.unresolved
+        )?;
+    }
+    Ok(i32::from(!ok))
 }
 
 fn render_split_text(sum: &SplitAlbumsSummary, out: &mut dyn Write) -> Result<(), AppError> {

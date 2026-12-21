@@ -14,10 +14,10 @@ use crate::album_covers::{
     pinned_cover_matches_tx, put_cover_tx, remove_cover_tx, resolve_photo_cover_slot_tx,
 };
 use crate::album_shards::{
-    backfill_uploaded_media_keys_tx, count_album_uploaded_years_tx, count_primary_uploaded_tx,
-    get_album_shards_tx, has_album_shards_tx, list_album_uploaded_items_tx,
-    mark_album_shard_sorted_tx, replace_album_shards_and_primary_tx, resolve_shard_cover_target_tx,
-    unsorted_album_shards_tx, upsert_album_shard_tx,
+    attachment_history_tx, backfill_uploaded_media_keys_tx, count_album_uploaded_years_tx,
+    count_primary_uploaded_tx, get_album_shards_tx, has_album_shards_tx,
+    list_album_uploaded_items_tx, mark_album_shard_sorted_tx, replace_album_shards_and_primary_tx,
+    resolve_shard_cover_target_tx, unsorted_album_shards_tx, upsert_album_shard_tx,
 };
 use crate::core::DbHandle;
 use crate::error::DbError;
@@ -374,25 +374,24 @@ fn collect_deletable_placeholder_uids(
     Ok(Some(placeholders))
 }
 
-/// Self-validating per-album uploaded-by-year cache: `album_num -> (total_uploaded, years)`,
-/// reused only while the album's uploaded total is unchanged. Validation is by total
-/// only: a delete+insert keeping the total (or a cross-process year edit) can serve a
-/// stale distribution until the total moves — acceptable for trigger detection, and
-/// the repair executor always replans from a fresh snapshot before mutating.
-type YearCountCache = Arc<Mutex<HashMap<u32, (i64, HashMap<i32, usize>)>>>;
+#[derive(Debug, Default)]
+struct YearCountCache {
+    version: (u64, i64),
+    by_album: HashMap<u32, HashMap<i32, usize>>,
+}
 
 /// Persistence for albums, configured UID assignments, sort/cover markers, and album pHash seeds.
 #[derive(Debug, Clone)]
 pub struct AlbumsStore {
     handle: Arc<DbHandle>,
-    year_count_cache: YearCountCache,
+    year_count_cache: Arc<Mutex<YearCountCache>>,
 }
 
 impl AlbumsStore {
     pub(crate) fn new(handle: Arc<DbHandle>) -> Self {
         Self {
             handle,
-            year_count_cache: Arc::new(Mutex::new(HashMap::new())),
+            year_count_cache: Arc::default(),
         }
     }
 
@@ -946,28 +945,57 @@ impl AlbumsStore {
             .with_read(|conn| count_primary_uploaded_tx(conn, album_name))
     }
 
-    /// Count uploaded photos of `album_name` by effective display year.
-    /// Cached per album and validated against the current uploaded total, so the
-    /// per-batch split check stays O(1) between uploads.
+    /// Skip the per-photo lookup when even the number of posts is below the threshold.
+    pub fn primary_at_threshold(
+        &self,
+        album_name: &str,
+        threshold: usize,
+    ) -> Result<bool, DbError> {
+        if usize::try_from(self.album_uploaded_count(album_name)?).unwrap_or(0) < threshold {
+            return Ok(false);
+        }
+        let shards = self.get_album_shards(album_name)?;
+        let years = self.count_album_uploaded_years(album_name)?;
+        let count: usize = years
+            .into_iter()
+            .filter(|(year, _)| {
+                !shards
+                    .iter()
+                    .any(|s| (s.start_year..=s.end_year).contains(year))
+            })
+            .map(|(_, n)| n)
+            .sum();
+        Ok(count >= threshold)
+    }
+
+    /// Count distinct uploaded photos of `album_name` by effective display year.
     pub fn count_album_uploaded_years(
         &self,
         album_name: &str,
     ) -> Result<HashMap<i32, usize>, DbError> {
-        let Some(album_num) = self.album_num_for_name(album_name)? else {
-            return Ok(HashMap::new());
-        };
-        let total = self.album_uploaded_count(album_name)?;
-        if let Some((cached_total, years)) =
-            w2g_core::lock_mutex(&self.year_count_cache).get(&album_num)
-            && *cached_total == total
-        {
-            return Ok(years.clone());
-        }
-        let years = self
-            .handle
-            .with_read(|conn| count_album_uploaded_years_tx(conn, album_num))?;
-        w2g_core::lock_mutex(&self.year_count_cache).insert(album_num, (total, years.clone()));
-        Ok(years)
+        self.handle.with_read(|conn| {
+            let Some(album_num) = album_num_for_name_tx(conn, album_name)? else {
+                return Ok(HashMap::new());
+            };
+            // SQLite change counters are only comparable on the same connection.
+            if matches!(&*self.handle, DbHandle::ReadOnly { .. }) {
+                return count_album_uploaded_years_tx(conn, album_num);
+            }
+            // Backfills and reposts can change identity or year without changing row counts.
+            let external: i64 = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+            let version = (conn.total_changes(), external);
+            let mut cache = w2g_core::lock_mutex(&self.year_count_cache);
+            if cache.version != version {
+                cache.by_album.clear();
+                cache.version = version;
+            }
+            if let Some(years) = cache.by_album.get(&album_num) {
+                return Ok(years.clone());
+            }
+            let years = count_album_uploaded_years_tx(conn, album_num)?;
+            cache.by_album.insert(album_num, years.clone());
+            Ok(years)
+        })
     }
 
     /// Return uploaded photo metadata of `album_name` ordered newest-first with display years.
@@ -977,6 +1005,30 @@ impl AlbumsStore {
     ) -> Result<Vec<AlbumUploadedItem>, DbError> {
         self.handle
             .with_read(|conn| list_album_uploaded_items_tx(conn, album_name))
+    }
+
+    /// Snapshot both settled photos and confirmed library uploads during a shard swap.
+    pub fn list_album_committed_items(
+        &self,
+        album_name: &str,
+    ) -> Result<Vec<AlbumUploadedItem>, DbError> {
+        self.handle.with_read(|conn| {
+            let Some(num) = album_num_for_name_tx(conn, album_name)? else {
+                return Ok(Vec::new());
+            };
+            crate::album_shards::album_items_by_num(conn, num, true)
+        })
+    }
+
+    /// Include confirmed attach checkpoints, even before a parallel batch settles as uploaded.
+    pub fn attachment_history(
+        &self,
+        album_name: &str,
+        media: &[String],
+        dedups: &[&str],
+    ) -> Result<Vec<AlbumUploadedItem>, DbError> {
+        self.handle
+            .with_read(|conn| attachment_history_tx(conn, album_name, media, dedups))
     }
 
     /// Insert or update one overflow shard record for `album_name`, rejecting overlapping year ranges.

@@ -863,6 +863,12 @@ mod tests {
         let ts_2013 = display_year_start_unix_secs(2013).unwrap() + 1000;
         let ts_2019 = display_year_start_unix_secs(2019).unwrap() + 1000;
         let ts_2025 = display_year_start_unix_secs(2025).unwrap() + 1000;
+        backend.commit_uploads_results.lock().unwrap().push(Ok(vec![
+            Some("mk_1".into()),
+            Some("mk_2".into()),
+            Some("mk_3".into()),
+            Some("mk_2".into()),
+        ]));
         let items = vec![
             UploadItem::new("old_2019.jpg", b"old".to_vec(), Some(ts_2019), None, None),
             UploadItem::new("new_2025.jpg", b"new".to_vec(), Some(ts_2025), None, None),
@@ -874,6 +880,7 @@ mod tests {
                 None,
                 None,
             ),
+            UploadItem::new("repost.jpg", b"new".to_vec(), Some(ts_2019), None, None),
         ];
 
         let res = upload_batch_to_album(
@@ -891,7 +898,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(res.count, 3);
+        assert_eq!(res.count, 4);
 
         let add_calls = backend.add_media_calls.lock().unwrap().clone();
         assert_eq!(

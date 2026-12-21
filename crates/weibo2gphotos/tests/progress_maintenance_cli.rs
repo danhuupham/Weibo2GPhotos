@@ -506,8 +506,16 @@ fn album_apply_paired_lock_contention() {
     let db_path = dir.path().join("state.sqlite3");
     std::fs::write(&cfg_path, "[runtime]\ndownload_ceiling = 8\n").unwrap();
 
-    let apply_args: [&[&str]; 2] = [
+    let apply_args: [&[&str]; 3] = [
         &["album", "prune-shells", "--apply", "--json"][..],
+        &[
+            "album",
+            "repair-shards",
+            "--album",
+            "Alb",
+            "--apply",
+            "--json",
+        ],
         &[
             "album",
             "remove-items",

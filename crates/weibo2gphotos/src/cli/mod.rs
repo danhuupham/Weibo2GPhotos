@@ -177,6 +177,7 @@ impl Commands {
                 AlbumSubcommand::Bind(args) => &args.output,
                 AlbumSubcommand::Remove(args) => &args.output,
                 AlbumSubcommand::Shards(args) => &args.output,
+                AlbumSubcommand::RepairShards(args) => &args.output,
                 AlbumSubcommand::Split(args) => &args.output,
                 AlbumSubcommand::PruneShells(args) => &args.output,
                 AlbumSubcommand::RemoveItems(args) => &args.output,
@@ -429,6 +430,8 @@ pub enum AlbumSubcommand {
     Remove(AlbumRemoveArgs),
     /// Inspect uploaded photo counts, per-year distribution, and overflow shards.
     Shards(AlbumShardsArgs),
+    /// Check and repair photo membership in existing year shards without replacing albums.
+    RepairShards(AlbumRepairShardsArgs),
     /// Split or rebalance oversized albums into year-range archive shards (`<Name> <Start>–<End>`).
     Split(AlbumSplitArgs),
     /// List or delete superseded Google Photos albums that `state.sqlite3` no longer references.
@@ -470,6 +473,18 @@ pub struct AlbumShardsArgs {
     pub min_uploaded: Option<usize>,
     #[arg(long, help = "Include per-year uploaded photo breakdown")]
     pub by_year: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct AlbumRepairShardsArgs {
+    /// Exact name of one local album with saved year shards.
+    #[arg(long)]
+    pub album: String,
+    /// Add missing memberships and detach misplaced photos after verification.
+    #[arg(long)]
+    pub apply: bool,
     #[command(flatten)]
     pub output: OutputArgs,
 }

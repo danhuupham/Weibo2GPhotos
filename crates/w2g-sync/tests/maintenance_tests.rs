@@ -20,8 +20,8 @@ mod tests {
     use w2g_gphotos::rpc::protocol::{CommitItem, LibraryPage, ScottyTicket, UploadQuality};
     use w2g_sync::maint::album_split::{
         RepairRunCtx, count_years, enqueue_drifted_album_repairs, inspect_album_shards,
-        plan_album_split_ro, plan_year_ranges, repair_album_now, run_pending_repairs,
-        shard_layout_needs_rebalance, split_albums_pass_with_client,
+        plan_album_split_ro, plan_year_ranges, repair_album_now, repair_shard_membership,
+        run_pending_repairs, shard_layout_needs_rebalance, split_albums_pass_with_client,
     };
     use w2g_sync::maint::cover_picker::PickerState;
     use w2g_sync::maint::search_trash::{
@@ -3445,6 +3445,9 @@ mod tests {
             collections: Mutex<HashMap<String, Vec<(String, String)>>>,
             page_size: usize,
             page_override: Option<(&'static str, &'static str, Value)>,
+            clear_after_listing: Option<&'static str>,
+            ignore_removals: bool,
+            stop_after_removal: Option<Arc<StopEvent>>,
             late_inject: Mutex<Option<LateInject>>,
             hash_to_mk: Mutex<HashMap<Vec<u8>, String>>,
             covers: Mutex<HashMap<String, String>>,
@@ -3465,6 +3468,9 @@ mod tests {
                     collections: Mutex::new(HashMap::new()),
                     page_size: usize::MAX,
                     page_override: None,
+                    clear_after_listing: None,
+                    ignore_removals: false,
+                    stop_after_removal: None,
                     late_inject: Mutex::new(None),
                     hash_to_mk: Mutex::new(HashMap::new()),
                     covers: Mutex::new(HashMap::new()),
@@ -3613,8 +3619,8 @@ mod tests {
                 {
                     return Ok(response.clone());
                 }
-                let guard = self.collections.lock().unwrap();
-                let Some(items) = guard.get(album_id) else {
+                let mut guard = self.collections.lock().unwrap();
+                let Some(items) = guard.get_mut(album_id) else {
                     return Err(RpcError::HttpStatus {
                         status: 404,
                         url: String::new(),
@@ -3633,6 +3639,9 @@ mod tests {
                     .iter()
                     .map(|(mk, dk)| json!([mk, ["https://lh3/t"], "100", dk]))
                     .collect();
+                if next.is_none() && self.clear_after_listing == Some(album_id) {
+                    items.clear();
+                }
                 let mut info = vec![Value::Null; 41];
                 if let Some(cov) = self.covers.lock().unwrap().get(album_id) {
                     info[40] = json!(cov);
@@ -3672,9 +3681,15 @@ mod tests {
                     .lock()
                     .unwrap()
                     .extend(album_item_keys.iter().cloned());
+                if self.ignore_removals {
+                    return Ok(());
+                }
                 let mut collections = self.collections.lock().unwrap();
                 for entries in collections.values_mut() {
                     entries.retain(|(photo_id, _)| !album_item_keys.contains(photo_id));
+                }
+                if let Some(stop) = &self.stop_after_removal {
+                    stop.set();
                 }
                 Ok(())
             }
@@ -4017,6 +4032,211 @@ mod tests {
             assert_eq!(*backend.removed.lock().unwrap(), Vec::<Vec<String>>::new());
         }
 
+        fn seed_primary_cleanup(
+            db: &SyncDatabase,
+            album: &str,
+            pending_removals: Vec<String>,
+        ) -> w2g_db::repair_jobs::RepairJournal {
+            let jobs = &db.repair_jobs;
+            let job = jobs.enqueue(album, "test").unwrap();
+            jobs.claim(job.job_id, job.generation, "seed")
+                .unwrap()
+                .unwrap();
+            let journal = w2g_db::repair_jobs::RepairJournal {
+                swap_done: true,
+                pending_primary_id: Some("old-primary".into()),
+                pending_removals,
+                superseded_shells: vec!["old-shard".into()],
+                superseded_shells_verified: true,
+                ..Default::default()
+            };
+            assert!(
+                jobs.set_journal(job.job_id, "seed", job.generation, &journal)
+                    .unwrap()
+            );
+            assert!(
+                jobs.fail(job.job_id, "seed", job.generation, "interrupted")
+                    .unwrap()
+            );
+            journal
+        }
+
+        fn seed_photo_only_in_old_shard(
+            db: &SyncDatabase,
+            backend: &SplitMockBackend,
+            album: &str,
+        ) -> w2g_db::repair_jobs::RepairJournal {
+            db.albums
+                .upsert_album_shard(album, 2022, 2022, "archive", true)
+                .unwrap();
+            let journal = seed_primary_cleanup(db, album, vec!["dk-2022".into()]);
+            let mut remote = backend.collections.lock().unwrap();
+            remote
+                .get_mut("old-primary")
+                .unwrap()
+                .retain(|(_, key)| key != "dk-2022");
+            remote.insert("new-primary".into(), vec![]);
+            remote.insert("archive".into(), vec![]);
+            remote.insert(
+                "old-shard".into(),
+                vec![mock_collection_entry("old-shard", "mk-2022")],
+            );
+            journal
+        }
+
+        #[test]
+        fn resumed_repair_verifies_the_destination_even_if_the_primary_is_already_clean() {
+            let dir = TempDir::new().unwrap();
+            let (path, backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open_existing(path).unwrap();
+            let album = "Album Mẫu";
+            let journal = seed_photo_only_in_old_shard(&db, &backend, album);
+            let jobs = &db.repair_jobs;
+            jobs.set_physical_count("old-primary", 6, true).unwrap();
+            let gp = reuse_test_client(&backend);
+            let resume = || repair_album_now(&reuse_ctx(&gp, &db), album, "resume");
+            let err = resume().unwrap_err();
+            assert!(
+                err.to_string().contains("Unconfirmed shard membership"),
+                "{err}"
+            );
+            let saved = jobs.get_by_album_name(album).unwrap().unwrap();
+            assert_eq!(saved.parsed_journal(), journal);
+            assert_eq!(jobs.physical_state("old-primary").unwrap(), (Some(6), true));
+            assert!(backend.removed.lock().unwrap().is_empty());
+            assert!(backend.removed_items.lock().unwrap().is_empty());
+
+            backend.collections.lock().unwrap().insert(
+                "archive".into(),
+                vec![mock_collection_entry("archive", "mk-2022")],
+            );
+            resume().unwrap();
+            let saved = jobs.get_by_album_name(album).unwrap().unwrap();
+            assert_eq!(saved.journal, "");
+            assert_eq!(
+                jobs.physical_state("old-primary").unwrap(),
+                (Some(5), false)
+            );
+            assert_eq!(*backend.removed.lock().unwrap(), [vec!["old-shard"]]);
+            assert!(backend.removed_items.lock().unwrap().is_empty());
+            assert!(backend.add_media_calls.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn resumed_repair_keeps_primary_membership_reclaimed_by_a_pending_repost() {
+            let dir = TempDir::new().unwrap();
+            let (path, mut backend) = seed_split_album_fixture(dir.path());
+            Arc::get_mut(&mut backend).unwrap().page_size = 1;
+            let db = SyncDatabase::open_existing(path).unwrap();
+            let album = "Album Mẫu";
+            db.albums
+                .upsert_album_shard(album, 2018, 2022, "archive", true)
+                .unwrap();
+            let jobs = &db.repair_jobs;
+            let journal =
+                seed_primary_cleanup(&db, album, vec!["dk-2018".into(), "dk-2022".into()]);
+            let mut photo = PhotoRecord::new("again", "later", PhotoStatus::Pending);
+            photo.media_key = Some("mk-2018".into());
+            photo.dedup_key = Some("dk-2018".into());
+            photo.taken_at = Some("2025-02-01T00:00:00Z".into());
+            db.photos
+                .checkpoint_uploads(&[w2g_db::UploadCheckpoint {
+                    album_name: album,
+                    uid: "u1",
+                    photo,
+                }])
+                .unwrap();
+            backend.collections.lock().unwrap().insert(
+                "archive".into(),
+                vec![mock_collection_entry("archive", "manual")],
+            );
+            let resume = |backend: &Arc<SplitMockBackend>| {
+                repair_album_now(
+                    &reuse_ctx(&reuse_test_client(backend), &db),
+                    album,
+                    "resume",
+                )
+            };
+            // The repost now belongs in the primary, so its membership also needs proof.
+            backend
+                .collections
+                .lock()
+                .unwrap()
+                .get_mut("old-primary")
+                .unwrap()
+                .retain(|(_, key)| key != "dk-2018");
+            let err = resume(&backend).unwrap_err();
+            assert!(
+                err.to_string().contains("Unconfirmed primary membership"),
+                "{err}"
+            );
+            assert!(backend.removed.lock().unwrap().is_empty());
+            backend
+                .collections
+                .lock()
+                .unwrap()
+                .get_mut("old-primary")
+                .unwrap()
+                .push(mock_collection_entry("old-primary", "mk-2018"));
+            let err = resume(&backend).unwrap_err();
+            assert!(
+                err.to_string().contains("Unconfirmed shard membership"),
+                "{err}"
+            );
+            assert!(backend.removed_items.lock().unwrap().is_empty());
+            let saved = jobs.get_by_album_name(album).unwrap().unwrap();
+            assert_eq!(saved.parsed_journal(), journal);
+
+            Arc::get_mut(&mut backend).unwrap().ignore_removals = true;
+            backend
+                .collections
+                .lock()
+                .unwrap()
+                .get_mut("archive")
+                .unwrap()
+                .push(mock_collection_entry("archive", "mk-2022"));
+            let err = resume(&backend).unwrap_err();
+            assert!(
+                err.to_string().contains("Unconfirmed primary removal"),
+                "{err}"
+            );
+            assert!(jobs.physical_state("old-primary").unwrap().1);
+            let saved = jobs.get_by_album_name(album).unwrap().unwrap();
+            assert_eq!(saved.parsed_journal(), journal);
+
+            Arc::get_mut(&mut backend).unwrap().ignore_removals = false;
+            resume(&backend).unwrap();
+            assert_eq!(
+                *backend.removed_items.lock().unwrap(),
+                ["web-pid-mk-2022"; 2]
+            );
+            assert_eq!(
+                jobs.physical_state("old-primary").unwrap(),
+                (Some(5), false)
+            );
+        }
+
+        #[test]
+        fn resumed_repair_keeps_the_only_copy_in_an_old_shard_after_a_rebind() {
+            let dir = TempDir::new().unwrap();
+            let (path, backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open_existing(path).unwrap();
+            let album = "Album Mẫu";
+            let journal = seed_photo_only_in_old_shard(&db, &backend, album);
+
+            let gp = reuse_test_client(&backend);
+            for primary in ["new-primary", ""] {
+                db.albums.set_album_id(album, primary).unwrap();
+                let err = repair_album_now(&reuse_ctx(&gp, &db), album, "resume").unwrap_err();
+                assert!(err.to_string().contains("primary binding"), "{err}");
+                let saved = db.repair_jobs.get_by_album_name(album).unwrap().unwrap();
+                assert_eq!(saved.parsed_journal(), journal);
+                assert!(backend.removed.lock().unwrap().is_empty());
+                assert!(backend.removed_items.lock().unwrap().is_empty());
+                assert!(backend.add_media_calls.lock().unwrap().is_empty());
+            }
+        }
+
         #[test]
         fn resumed_repair_deletes_only_verified_and_unbound_shells() {
             for verified in [false, true] {
@@ -4033,8 +4253,6 @@ mod tests {
                     swap_done: true,
                     superseded_shells: vec!["now-bound".to_owned(), "old-shard".to_owned()],
                     superseded_shells_verified: verified,
-                    pending_primary_id: verified.then(|| "previous-binding".to_owned()),
-                    pending_removals: vec!["dk-2018".to_owned()],
                     ..Default::default()
                 };
                 assert!(
@@ -4635,6 +4853,338 @@ mod tests {
         }
 
         #[test]
+        fn repair_shards_rechecks_unchanged_destinations_and_verifies_detachments() {
+            let dir = TempDir::new().unwrap();
+            let (path, mut backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open_existing(&path).unwrap();
+            let album = "Album Mẫu";
+            db.albums
+                .upsert_album_shard(album, 2018, 2018, "archive", true)
+                .unwrap();
+            let seed = |backend: &SplitMockBackend| {
+                backend.collections.lock().unwrap().insert(
+                    "archive".into(),
+                    vec![mock_collection_entry("archive", "mk-2018")],
+                );
+            };
+            let apply = |backend: &Arc<SplitMockBackend>| {
+                repair_shard_membership(&reuse_test_client(backend), &path, album, true, None)
+            };
+            seed(&backend);
+            Arc::get_mut(&mut backend).unwrap().clear_after_listing = Some("archive");
+            assert!(
+                apply(&backend)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Unconfirmed")
+            );
+            assert!(backend.removed_items.lock().unwrap().is_empty());
+
+            seed(&backend);
+            let mock = Arc::get_mut(&mut backend).unwrap();
+            mock.clear_after_listing = None;
+            mock.ignore_removals = true;
+            assert!(
+                apply(&backend)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Unconfirmed")
+            );
+            assert_eq!(*backend.removed_items.lock().unwrap(), ["web-pid-mk-2018"]);
+            assert_eq!(
+                db.repair_jobs.physical_state("old-primary").unwrap(),
+                (Some(6), true)
+            );
+
+            let mock = Arc::get_mut(&mut backend).unwrap();
+            mock.ignore_removals = false;
+            // Another client also empties the source after planning.
+            mock.clear_after_listing = Some("old-primary");
+            assert_eq!(apply(&backend).unwrap().removals, 1);
+            assert_eq!(
+                db.repair_jobs.physical_state("old-primary").unwrap(),
+                (Some(0), false)
+            );
+            assert!(backend.add_media_calls.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn repair_shards_verifies_the_destination_before_removing_a_duplicate_or_moving_a_photo() {
+            let dir = TempDir::new().unwrap();
+            let (path, backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open_existing(&path).unwrap();
+            db.albums
+                .upsert_album_shard("Album Mẫu", 2018, 2018, "older", true)
+                .unwrap();
+            db.albums
+                .upsert_album_shard("Album Mẫu", 2022, 2022, "newer", true)
+                .unwrap();
+            // 2018 is in both shards. 2022 is in the older shard only.
+            let mut remote = backend.collections.lock().unwrap();
+            remote
+                .get_mut("old-primary")
+                .unwrap()
+                .retain(|(_, dk)| dk != "dk-2018" && dk != "dk-2022");
+            remote.insert(
+                "older".into(),
+                vec![
+                    mock_collection_entry("older", "mk-2018"),
+                    mock_collection_entry("older", "mk-2022"),
+                ],
+            );
+            remote.insert(
+                "newer".into(),
+                vec![
+                    mock_collection_entry("newer", "mk-2018"),
+                    mock_collection_entry("newer", "manual"),
+                ],
+            );
+            drop(remote);
+            let mut backend = Arc::into_inner(backend).unwrap();
+            backend.page_size = 1;
+            // Simulate a successful add RPC that did not actually add the photo.
+            backend.page_override = Some(("newer", "2", json!([null, [], null])));
+            let backend = Arc::new(backend);
+            let gp = reuse_test_client(&backend);
+            let run = |apply| repair_shard_membership(&gp, &path, "Album Mẫu", apply, None);
+            let preview = run(false).unwrap();
+            assert_eq!(
+                (
+                    preview.additions,
+                    preview.removals,
+                    preview.duplicates,
+                    preview.untracked
+                ),
+                (1, 2, 1, 1)
+            );
+            assert!(backend.add_media_calls.lock().unwrap().is_empty());
+            let error = run(true).unwrap_err().to_string();
+            assert!(error.contains("Unconfirmed shard membership. No removals sent."));
+            assert!(error.contains("Earlier changes may have applied"));
+            assert!(error.contains("fresh read-only preview"));
+            assert!(error.contains("without --apply"));
+            assert!(backend.removed_items.lock().unwrap().is_empty());
+            assert!(db.repair_jobs.physical_state("newer").unwrap().1);
+            drop(gp);
+            let mut backend = Arc::into_inner(backend).unwrap();
+            backend.page_override = None;
+            let stop = Arc::new(StopEvent::new());
+            backend.stop_after_removal = Some(Arc::clone(&stop));
+            let backend = Arc::new(backend);
+            let gp = reuse_test_client(&backend);
+            let err =
+                repair_shard_membership(&gp, &path, "Album Mẫu", true, Some(&stop)).unwrap_err();
+            assert!(err.to_string().contains("fresh read-only preview"));
+            assert_eq!(
+                *backend.removed_items.lock().unwrap(),
+                ["older-pid-mk-2022"]
+            );
+            assert!(db.repair_jobs.physical_state("older").unwrap().1);
+            assert!(db.repair_jobs.physical_state("newer").unwrap().1);
+
+            let done = repair_shard_membership(&gp, &path, "Album Mẫu", true, None).unwrap();
+            assert_eq!((done.additions, done.removals), (0, 1));
+            assert_eq!(
+                db.repair_jobs.physical_state("older").unwrap(),
+                (Some(1), false)
+            );
+            assert_eq!(backend.add_media_calls.lock().unwrap().len(), 1);
+            assert_eq!(
+                *backend.removed_items.lock().unwrap(),
+                ["older-pid-mk-2022", "newer-pid-mk-2018"]
+            );
+            assert!(backend.removed.lock().unwrap().is_empty());
+            assert!(backend.created.lock().unwrap().is_empty());
+            assert_eq!(
+                db.repair_jobs.physical_state("newer").unwrap(),
+                (Some(2), false)
+            );
+            let after = repair_shard_membership(&gp, &path, "Album Mẫu", false, None).unwrap();
+            assert_eq!(
+                (
+                    after.additions,
+                    after.removals,
+                    after.duplicates,
+                    after.untracked
+                ),
+                (0, 0, 0, 1)
+            );
+        }
+
+        #[test]
+        fn album_repair_routes_a_shared_photo_only_to_its_newest_year() {
+            let dir = TempDir::new().unwrap();
+            let (path, backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open_existing(path).unwrap();
+            let mut older = make_uploaded_dedup_photo("repost", "post", "dk-2022");
+            older.media_key = Some("mk-2022".into());
+            older.taken_at = Some("2017-04-03T00:00:00Z".into());
+            db.photos
+                .record_batch_sync(
+                    "u1",
+                    1,
+                    &["post"],
+                    &[older],
+                    Some("Album Mẫu"),
+                    &[PostRecord::new("post")],
+                )
+                .unwrap();
+            let gp = reuse_test_client(&backend);
+            let ctx = RepairRunCtx {
+                threshold: 4,
+                ..reuse_ctx(&gp, &db)
+            };
+            let preview = plan_album_split_ro(&db.read_view(), "Album Mẫu", 4, false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (preview.total_uploaded, preview.previous_primary_uploaded),
+                (6, 6)
+            );
+            assert_eq!(preview.new_shards[0].start_year, 2018);
+            assert_eq!(preview.new_shards.iter().map(|s| s.count).sum::<usize>(), 3);
+            repair_album_now(&ctx, "Album Mẫu", "test")
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                enqueue_drifted_album_repairs(&db, 4, None).unwrap(),
+                Vec::<String>::new()
+            );
+            assert!(
+                repair_album_now(&ctx, "Album Mẫu", "test")
+                    .unwrap()
+                    .is_none()
+            );
+            let shards = db.albums.get_album_shards("Album Mẫu").unwrap();
+            let collections = backend.collections.lock().unwrap();
+            let owners: Vec<_> = shards
+                .iter()
+                .filter(|s| {
+                    collections[&s.album_id]
+                        .iter()
+                        .any(|(_, dk)| dk == "dk-2022")
+                })
+                .map(|s| s.end_year)
+                .collect();
+            assert_eq!(owners, [2022]);
+            assert!(
+                !collections["old-primary"]
+                    .iter()
+                    .any(|(_, dk)| dk == "dk-2022")
+            );
+        }
+
+        #[test]
+        fn album_repair_stops_when_a_new_repost_changes_the_destination() {
+            let dir = TempDir::new().unwrap();
+            let (path, backend) = seed_split_album_fixture(dir.path());
+            *backend.late_inject.lock().unwrap() = Some(LateInject {
+                collection_id: "old-primary".into(),
+                photo_id: "web-pid-mk-2018".into(),
+                dedup_key: "dk-2018".into(),
+                db_path: path.clone(),
+                album_name: "Album Mẫu".into(),
+                uid: "u1".into(),
+                pid: "repost".into(),
+                post_id: "later".into(),
+                year: 2025,
+                media_key: "mk-2018".into(),
+            });
+            let db = SyncDatabase::open_existing(&path).unwrap();
+            let gp = reuse_test_client(&backend);
+            let ctx = RepairRunCtx {
+                threshold: 4,
+                ..reuse_ctx(&gp, &db)
+            };
+            let err = repair_album_now(&ctx, "Album Mẫu", "test").unwrap_err();
+            assert!(err.to_string().contains("changed years"), "{err}");
+            assert_eq!(db.albums.get_album_shards("Album Mẫu").unwrap(), Vec::new());
+            assert!(backend.removed_items.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn album_repair_can_split_with_a_confirmed_repost_waiting_for_space() {
+            let dir = TempDir::new().unwrap();
+            let (path, backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open_existing(path).unwrap();
+            let mut photo = PhotoRecord::new("repost", "later", PhotoStatus::Pending);
+            photo.media_key = Some("mk-2018".into());
+            photo.dedup_key = Some("dk-2018".into());
+            photo.taken_at = Some("2025-02-01T00:00:00Z".into());
+            db.photos
+                .checkpoint_uploads(&[w2g_db::UploadCheckpoint {
+                    album_name: "Album Mẫu",
+                    uid: "u1",
+                    photo,
+                }])
+                .unwrap();
+            let gp = reuse_test_client(&backend);
+            let ctx = RepairRunCtx {
+                threshold: 4,
+                ..reuse_ctx(&gp, &db)
+            };
+            let plan = repair_album_now(&ctx, "Album Mẫu", "test")
+                .unwrap()
+                .unwrap();
+            assert_eq!(plan.total_uploaded, 6);
+            assert!(
+                backend.collections.lock().unwrap()["old-primary"]
+                    .iter()
+                    .any(|(_, dk)| dk == "dk-2018")
+            );
+            assert!(db.photos.pending_upload("u1", "repost").unwrap().is_some());
+        }
+
+        #[test]
+        fn album_repair_detects_a_late_year_change_by_media_key_alone() {
+            // The second case links the media-only row to another, newer media key.
+            for (year, dk) in [(2025, "dk-a"), (2020, "dk-newer")] {
+                let dir = TempDir::new().unwrap();
+                let db = seed_album_with_missing_dedup(dir.path(), "mk-a");
+                let mut newer = make_uploaded_dedup_photo("newer", "post", "dk-newer");
+                newer.taken_at = Some("2024-02-01T00:00:00Z".into());
+                db.photos
+                    .record_batch_sync(
+                        "u1",
+                        1,
+                        &["post"],
+                        &[newer],
+                        Some("Album"),
+                        &[PostRecord::new("post")],
+                    )
+                    .unwrap();
+                let backend = Arc::new(SplitMockBackend::new());
+                backend.collections.lock().unwrap().insert(
+                    "primary".into(),
+                    vec![
+                        mock_collection_entry("primary", "mk-old"),
+                        mock_collection_entry("primary", "mk-b"),
+                    ],
+                );
+                *backend.late_inject.lock().unwrap() = Some(LateInject {
+                    collection_id: "primary".into(),
+                    photo_id: "primary-pid-mk-a".into(),
+                    dedup_key: dk.into(),
+                    db_path: db.db_path.clone(),
+                    album_name: "Album".into(),
+                    uid: "u1".into(),
+                    pid: "repost".into(),
+                    post_id: "later".into(),
+                    year,
+                    media_key: "mk-a".into(),
+                });
+                let gp = reuse_test_client(&backend);
+                let ctx = RepairRunCtx {
+                    threshold: 2,
+                    ..reuse_ctx(&gp, &db)
+                };
+                let err = repair_album_now(&ctx, "Album", "test").unwrap_err();
+                assert!(err.to_string().contains("changed years"), "{err}");
+                assert!(backend.removed_items.lock().unwrap().is_empty());
+            }
+        }
+
+        #[test]
         fn album_repair_retains_shared_primary_media_when_newest_row_lacks_dedup() {
             let dir = TempDir::new().unwrap();
             let db = seed_album_with_missing_dedup(dir.path(), "mk-b");
@@ -4651,7 +5201,7 @@ mod tests {
                 db: &db,
                 owner: "test",
                 stop_event: None,
-                threshold: 3,
+                threshold: 2, // Three posts share two distinct library photos.
                 force_rebalance: false,
                 force_rebuild: false,
             };

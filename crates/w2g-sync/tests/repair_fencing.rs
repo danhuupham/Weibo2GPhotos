@@ -38,7 +38,7 @@ mod tests {
         fn get_collection_page(&self, _: &str, _: &str) -> Result<Value, RpcError> {
             Ok(json!([
                 null,
-                [["item", ["https://lh3/t"], "100", "dedup"]],
+                [["item", ["https://lh3/t"], "100", "dedup-2019"]],
                 null,
                 []
             ]))
@@ -197,6 +197,10 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let db = SyncDatabase::open(dir.path().join("repair.sqlite3")).unwrap();
         db.albums.set_album_id("Album", "primary").unwrap();
+        upload(&db, 2019);
+        db.albums
+            .upsert_album_shard("Album", 2019, 2019, "archive", true)
+            .unwrap();
         let jobs = &db.repair_jobs;
         let seed = jobs.enqueue("Album", "seed").unwrap();
         jobs.claim(seed.job_id, seed.generation, "seed")
@@ -204,7 +208,7 @@ mod tests {
             .unwrap();
         let journal = RepairJournal {
             swap_done: true,
-            pending_removals: vec!["dedup".to_owned()],
+            pending_removals: vec!["dedup-2019".to_owned()],
             pending_primary_id: Some("primary".to_owned()),
             ..RepairJournal::default()
         };

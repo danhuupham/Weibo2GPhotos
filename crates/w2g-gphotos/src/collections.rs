@@ -179,6 +179,48 @@ pub fn read_album_page_for_repair(
     ))
 }
 
+/// Map stable photo keys to album-scoped item IDs only after every page has been read.
+pub fn collection_members(
+    gp_client: &Client,
+    album_id: &str,
+    first_page: Option<AlbumPage>,
+    stop_event: Option<&StopEvent>,
+) -> Result<HashMap<String, String>, RpcError> {
+    let mut keys = HashMap::new();
+    let mut seen_tokens = HashSet::new();
+    let check = || {
+        if stop_event.is_some_and(StopEvent::is_set) {
+            return Err(RpcError::Aborted("Album listing interrupted.".into()));
+        }
+        Ok(())
+    };
+    check()?;
+    let mut page = match first_page {
+        Some(page) => page,
+        None => read_album_page_for_repair(gp_client, album_id, "")?,
+    };
+    loop {
+        let (items, _, next) = page;
+        for item in items {
+            if keys.insert(item.dedup_key, item.photo_id).is_some() {
+                return Err(RpcError::WireDecode(
+                    "Found duplicate photo key in album listing during repair".to_owned(),
+                ));
+            }
+        }
+        if next.is_empty() {
+            return Ok(keys);
+        }
+        check()?;
+        if !seen_tokens.insert(next.clone()) {
+            return Err(RpcError::WireDecode(
+                "Repeated album page token during repair".to_owned(),
+            ));
+        }
+        page = read_album_page_for_repair(gp_client, album_id, &next)?;
+    }
+}
+
 /// Read only the current cover id (`arr[3][40]`) of `album_id` from the first `PhotosGetCollection` page.
 pub fn read_album_cover(client: &Client, album_id: &str) -> Result<Option<String>, RpcError> {
     let payload = client.get_collection_page(album_id, "")?;

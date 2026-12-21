@@ -1879,6 +1879,101 @@ fn test_album_shards_crud_and_primary_count() {
 }
 
 #[test]
+fn primary_threshold_recounts_aliases_after_a_same_total_backfill() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("backfill.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    seed_multi_year_shard_album(&db);
+    let other = SyncDatabase::open_existing(&path).unwrap();
+    let album = "Old Artist";
+    for reader in [&db, &other] {
+        assert!(reader.albums.primary_at_threshold(album, 4).unwrap());
+    }
+
+    // The 2019 and 2022 posts turn out to reference the same library photo.
+    assert_eq!(
+        db.albums
+            .backfill_uploaded_media_keys(&[("u1".into(), "pid_2019".into(), "mk-2022".into())])
+            .unwrap(),
+        1
+    );
+    assert_eq!(db.albums.album_uploaded_count(album).unwrap(), 4);
+    assert_eq!(db.albums.count_primary_uploaded(album).unwrap(), 3);
+    for reader in [&db, &other] {
+        assert!(!reader.albums.primary_at_threshold(album, 4).unwrap());
+        let years = reader.albums.count_album_uploaded_years(album).unwrap();
+        assert!(!years.contains_key(&2019));
+        assert_eq!(years.get(&2022), Some(&1));
+    }
+}
+
+#[test]
+fn attachment_history_resolves_keys_only_for_confirmed_posts_in_this_album() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("reposts.sqlite3")).unwrap();
+    seed_multi_year_shard_album(&db);
+    let album = "Old Artist";
+    assert_eq!(
+        db.albums
+            .count_album_uploaded_years(album)
+            .unwrap()
+            .get(&2022),
+        Some(&1)
+    );
+    let pending = |pid: &str, media: Option<&str>| {
+        let mut photo = PhotoRecord::new(pid, "later", PhotoStatus::Pending);
+        photo.taken_at = Some("2024-12-31T23:30:00+07:00".into());
+        photo.media_key = media.map(str::to_owned);
+        photo.dedup_key = Some("shared".into());
+        UploadCheckpoint {
+            album_name: album,
+            uid: "u1",
+            photo,
+        }
+    };
+    db.photos
+        .checkpoint_uploads(&[
+            pending("known", Some("mk-2022")),
+            pending("other-key", Some("alias")),
+            pending("hash-only", None),
+        ])
+        .unwrap();
+    let history = db
+        .albums
+        .attachment_history(album, &[], &["shared"])
+        .unwrap();
+    assert_eq!(history.len(), 3);
+    assert_eq!(
+        db.albums
+            .attachment_history(album, &["alias".into()], &[])
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(
+        history
+            .iter()
+            .all(|p| p.dedup_key.as_deref() == Some("shared"))
+    );
+    assert_eq!(history.iter().filter(|p| p.year == 2025).count(), 2);
+    assert_eq!(
+        db.albums.list_album_committed_items(album).unwrap().len(),
+        6
+    );
+    assert_eq!(db.albums.list_album_uploaded_items(album).unwrap().len(), 4);
+    let years = db.albums.count_album_uploaded_years(album).unwrap();
+    assert_eq!(years.get(&2025), Some(&1));
+    assert!(!years.contains_key(&2022));
+    let mut conflict = pending("conflict", Some("alias"));
+    conflict.photo.dedup_key = Some("unrelated".into());
+    db.photos.checkpoint_uploads(&[conflict]).unwrap();
+    assert!(matches!(
+        db.albums.attachment_history(album, &["alias".into()], &[]),
+        Err(DbError::InvalidInput(_))
+    ));
+}
+
+#[test]
 fn test_photo_cover_target_routes_to_year_shard_and_requires_media_key() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("shards_cover_target.sqlite3");

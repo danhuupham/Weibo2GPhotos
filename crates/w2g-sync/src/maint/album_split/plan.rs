@@ -128,25 +128,15 @@ pub(crate) fn inspect_album_shards_with_reader(
     let mut out = Vec::new();
 
     for name in names {
-        let total_uploaded = usize::try_from(db.album_uploaded_count(&name)?.max(0)).unwrap_or(0);
-        if let Some(min_up) = min_uploaded
-            && total_uploaded < min_up
-        {
+        let items = AlbumUploadedItem::distinct(db.list_album_uploaded_items(&name)?)?;
+        let total_uploaded = items.len();
+        if min_uploaded.is_some_and(|min_up| total_uploaded < min_up) {
             continue;
         }
         let shard_records = db.get_album_shards(&name)?;
-        let primary_uploaded = if shard_records.is_empty() {
-            total_uploaded
-        } else {
-            db.count_primary_uploaded(&name)?
-        };
+        let primary_uploaded = AlbumUploadedItem::primary_count(&items, &shard_records);
         let primary_album_id = db.get_album_id(&name)?;
-        let years = if want_years {
-            let items = db.list_album_uploaded_items(&name)?;
-            Some(aggregate_year_counts(&items))
-        } else {
-            None
-        };
+        let years = want_years.then(|| aggregate_year_counts(&items));
         let shards = shard_records
             .iter()
             .map(|r| AlbumShardView::from_record(&name, r))
@@ -251,18 +241,18 @@ pub(super) fn plan_album_split_with_reader(
     extra_year_counts: &BTreeMap<i32, usize>,
 ) -> Result<Option<AlbumSplitPlan>, MaintError> {
     validate_threshold(threshold)?;
+    // The row count is a cheap upper bound for small albums.
+    if !rebalance && usize::try_from(db.album_uploaded_count(album_name)?).unwrap_or(0) < threshold
+    {
+        return Ok(None);
+    }
     let existing_shards = db.get_album_shards(album_name)?;
-    let previous_primary_uploaded = if existing_shards.is_empty() {
-        usize::try_from(db.album_uploaded_count(album_name)?.max(0)).unwrap_or(0)
-    } else {
-        db.count_primary_uploaded(album_name)?
-    };
+    let items = AlbumUploadedItem::distinct(db.list_album_uploaded_items(album_name)?)?;
+    let total_uploaded = items.len();
+    let previous_primary_uploaded = AlbumUploadedItem::primary_count(&items, &existing_shards);
     if !rebalance && previous_primary_uploaded < threshold {
         return Ok(None);
     }
-
-    let items = db.list_album_uploaded_items(album_name)?;
-    let total_uploaded = items.len();
     let max_existing_end = existing_shards.last().map(|s| s.end_year);
 
     if !rebalance && has_uncovered_old_items(&items, &existing_shards) {
