@@ -2781,11 +2781,24 @@ mod tests {
             redraw(cx);
             // Leave the actual focused cleanup interval; do not directly focus
             // either status region. Shift-Tab exercises the reverse route.
+            let form_scroll = pane.read_with(cx, |pane, _| pane.form_scroll.clone());
             tab_to_status(cx, &schedule_focus, "tab")?;
-            assert_status_reveal(cx, "settings-schedule-status", &schedule_focus, "tab")?;
+            assert_status_reveal(
+                cx,
+                "settings-schedule-status",
+                &schedule_focus,
+                &form_scroll,
+                "tab",
+            )?;
             assert_status_paging(cx, "settings-schedule-status", &schedule_scroll)?;
             tab_to_status(cx, &watch_focus, "shift-tab")?;
-            assert_status_reveal(cx, "settings-watch-status", &watch_focus, "shift-tab")?;
+            assert_status_reveal(
+                cx,
+                "settings-watch-status",
+                &watch_focus,
+                &form_scroll,
+                "shift-tab",
+            )?;
             assert_status_paging(cx, "settings-watch-status", &watch_scroll)?;
             Some(())
         }
@@ -2811,9 +2824,17 @@ mod tests {
             cx: &mut VisualTestContext,
             id: &'static str,
             focus: &gpui::FocusHandle,
+            form_scroll: &gpui::ScrollHandle,
             navigation: &str,
         ) -> Option<()> {
             let forward = navigation == "tab";
+            let edge = |bounds: gpui::Bounds<Pixels>| {
+                if forward {
+                    bounds.bottom()
+                } else {
+                    bounds.top()
+                }
+            };
             cx.simulate_keystrokes(if forward { "shift-tab" } else { "tab" });
             redraw(cx);
             assert!(!cx.update(|window, _| focus.is_focused(window)));
@@ -2836,8 +2857,9 @@ mod tests {
                 "{id} was not offscreen before {navigation}: {hidden:?} in {form:?}"
             );
 
+            let original_offset = form_scroll.offset().y;
             cx.simulate_keystrokes(navigation);
-            // Deliver the requested frame without another key or a forced draw.
+            // GPUI exposes callbacks and drawing as separate test operations.
             cx.run_until_parked();
             assert!(
                 cx.update(Window::simulate_next_frame) > 0,
@@ -2845,15 +2867,19 @@ mod tests {
             );
             cx.run_until_parked();
             assert!(cx.update(|window, _| focus.is_focused(window)));
+            let expected_offset = original_offset + edge(form) - edge(hidden);
+            let revealed_offset = form_scroll.offset().y;
+            assert!(
+                f32::from(revealed_offset - expected_offset).abs() <= 1.,
+                "{navigation} must adjust the form to reveal {id}: {revealed_offset:?} vs {expected_offset:?}"
+            );
+            // Paint the scheduled change without refreshing the view, sending
+            // another key, or changing the production scroll offset.
+            cx.update(|window, app| window.draw(app).clear(app));
             let shown = cx.debug_bounds(id)?;
             assert_eq!(cx.debug_bounds("settings-form-viewport"), Some(form));
-            let boundary_delta = if forward {
-                shown.bottom() - form.bottom()
-            } else {
-                shown.top() - form.top()
-            };
             assert!(
-                f32::from(boundary_delta).abs() <= 1.,
+                f32::from(edge(shown) - edge(form)).abs() <= 1.,
                 "{navigation} must minimally reveal {id}: {shown:?} in {form:?}"
             );
             Some(())
