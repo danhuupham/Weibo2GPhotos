@@ -160,13 +160,14 @@ impl StudioRoot {
     }
 
     fn activity_copy_notice(&self, cx: &Context<'_, Self>) -> Div {
-        // A fixed footer isolates the floating feedback from scrolling and
-        // keeps Copy, Refresh and links in place when the notice comes and goes.
+        // Reserve a footer at the active text scale. The notice uses a two-rem
+        // button, rem-based padding/insets, and room for a wrapped translation.
+        // The footer stays the same size whether or not the notice is present.
         div()
             .debug_selector(|| "activity-notice-lane".into())
             .relative()
             .flex_none()
-            .h(px(64.))
+            .h(gpui::rems(4.5))
             .w_full()
             .max_w(px(860.))
             .mx_auto()
@@ -178,6 +179,7 @@ impl StudioRoot {
                         .absolute()
                         .bottom_2()
                         .right_5()
+                        .max_w(gpui::relative(0.9))
                         .p_2()
                         .shadow_md()
                         .occlude()
@@ -194,6 +196,8 @@ impl StudioRoot {
                                         .id("activity-copy-status")
                                         .role(Role::Status)
                                         .aria_label(tr("Diagnostics copied."))
+                                        .min_w_0()
+                                        .whitespace_normal()
                                         .child(tr("Diagnostics copied.")),
                                 )
                                 .child(
@@ -310,7 +314,7 @@ mod gpui_tests {
         cx.simulate_accessibility_activation();
         cx.update(|window, app| {
             let mut style = Style::current(app);
-            style.language = Language::En;
+            style.language = Language::Vi;
             style.size = 18;
             style.reduce_motion = true;
             theme::update(app, style, window.appearance());
@@ -367,8 +371,24 @@ mod gpui_tests {
         );
         click_activity(cx, "copy-diagnostics")?;
         let notice = cx.debug_bounds("activity-copy-notice")?;
-        assert!(notice.top() >= lane.top() && notice.bottom() <= lane.bottom());
-        assert!(notice.top() >= viewport.bottom());
+        assert_eq!(cx.debug_bounds("activity-notice-lane"), Some(lane));
+        assert_eq!(cx.debug_bounds("studio-activity-scroll"), Some(viewport));
+        assert!(
+            notice.left() >= lane.left()
+                && notice.right() <= lane.right()
+                && notice.top() >= lane.top()
+                && notice.bottom() <= lane.bottom(),
+            "18px Vietnamese notice {notice:?} must fit in the reserved footer {lane:?}"
+        );
+        assert!(
+            notice.top() >= viewport.bottom(),
+            "notice {notice:?} must not occlude the scroll viewport {viewport:?}"
+        );
+        let dismiss_button = cx.debug_bounds("dismiss-activity-copy")?;
+        assert!(
+            notice.contains(&dismiss_button.center()),
+            "Dismiss button {dismiss_button:?} must be reachable inside notice {notice:?}"
+        );
         assert_eq!(diagnostics_bounds(cx)?, before);
         let clipboard =
             cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()))?;
@@ -382,11 +402,13 @@ mod gpui_tests {
             "private fields never reach the clipboard"
         );
         let tree = activity_tree(cx)?;
-        assert!(tree.contains("Diagnostics copied."));
+        assert!(tree.contains("Đã sao chép chẩn đoán."));
         assert!(!tree.contains(PRIVATE));
         assert!(!tree.contains(GLOBAL));
         click_activity(cx, "dismiss-activity-copy")?;
         assert!(cx.debug_bounds("activity-copy-notice").is_none());
+        assert_eq!(cx.debug_bounds("activity-notice-lane"), Some(lane));
+        assert_eq!(cx.debug_bounds("studio-activity-scroll"), Some(viewport));
         assert_eq!(diagnostics_bounds(cx)?, before);
 
         let (copy, dismiss) = studio.read_with(cx, |studio, _| {

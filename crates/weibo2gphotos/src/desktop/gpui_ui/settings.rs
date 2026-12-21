@@ -2515,14 +2515,17 @@ mod tests {
             let host = cx.debug_bounds("studio-notices")?;
             let menu = cx.debug_bounds("settings-Advanced")?;
             assert!(host.right() < form.left() && host.top() >= menu.bottom());
-            let sync = cx.debug_bounds(SYNC.1)?;
-            let error = cx.debug_bounds(SYNC.0)?;
-            assert!(host.contains(&sync.center()) && host.contains(&error.bottom_right()));
-            assert!(error.size.height > sync.size.height * 2.);
-            assert!(tree(cx)?.contains(SYNC_ERROR));
+            let scroll = notices.read_with(cx, |notices, _| notices.test_scroll_handle());
+            check_priority_text(cx, &scroll, SYNC_ERROR)?;
 
             assert_eq!(cx.debug_bounds("copy-style"), Some(copy));
             click(cx, "copy-style")?;
+            // The long priority error can occupy the first viewport. Reveal the next
+            // card before checking the announcement, without moving the form.
+            let priority = cx.debug_bounds(SYNC.0)?;
+            scroll_at(cx, host.center(), -f32::from(priority.size.height));
+            let copied_notice = cx.debug_bounds("studio-notice-message-appearance")?;
+            assert!(scroll.bounds().contains(&copied_notice.center()));
             assert_notice(cx, APPEARANCE.0, "Đã sao chép giao diện", true)?;
             assert!(!tree(cx)?.contains("Appearance completion fixture"));
             let copied = cx.update(|_, app| {
@@ -2536,14 +2539,19 @@ mod tests {
                 "the Settings button remains operable with five notices"
             );
 
+            scroll_at(cx, host.center(), 1_500.);
             assert!(
                 !cx.debug_bounds(SCHEDULE.1)
-                    .is_some_and(|oldest| host.contains(&oldest.center()))
+                    .is_some_and(|oldest| scroll.bounds().contains(&oldest.center()))
             );
-            let scroll = notices.read_with(cx, |notices, _| notices.test_scroll_handle());
             reach_oldest_by_keyboard(cx, &scroll)?;
-            cx.simulate_keystrokes("pageup");
-            redraw(cx);
+            for _ in 0..5 {
+                if scroll.offset().y == px(0.) {
+                    break;
+                }
+                cx.simulate_keystrokes("pageup");
+                redraw(cx);
+            }
             assert_eq!(scroll.offset().y, px(0.));
             scroll_at(cx, host.center(), -1_500.);
             assert!(scroll.offset().y < px(0.));
@@ -2556,6 +2564,54 @@ mod tests {
             }
             assert!(cx.debug_bounds("studio-notices").is_none());
             assert_eq!(cx.debug_bounds("copy-style"), Some(copy));
+            Some(())
+        }
+
+        fn check_priority_text(
+            cx: &mut VisualTestContext,
+            scroll: &gpui::ScrollHandle,
+            label: &str,
+        ) -> Option<()> {
+            let viewport = scroll.bounds();
+            let error = cx.debug_bounds(SYNC.0)?;
+            let dismiss = cx.debug_bounds(SYNC.1)?;
+            let text = cx.debug_bounds("studio-notice-message-sync")?;
+            assert!(
+                f32::from(error.top() - viewport.top()).abs() <= 2.,
+                "priority error must start at the viewport head: {error:?}, {viewport:?}"
+            );
+            assert!(
+                viewport.contains(&dismiss.center()),
+                "priority Dismiss must be immediately reachable: {dismiss:?}, {viewport:?}"
+            );
+            assert!(
+                error.left() >= viewport.left()
+                    && error.right() <= viewport.right()
+                    && text.left() >= error.left()
+                    && text.right() <= error.right(),
+                "no horizontal overflow: card={error:?}, text={text:?}, viewport={viewport:?}"
+            );
+            assert!(
+                text.top() >= viewport.top()
+                    && text.top() < viewport.bottom()
+                    && text.size.height > dismiss.size.height,
+                "the wrapped error must start visibly: text={text:?}, button={dismiss:?}, viewport={viewport:?}"
+            );
+            assert!(tree(cx)?.contains(label));
+
+            // Clipping the tail is expected when a long error exceeds the spare rail.
+            let overflow = text.bottom() - viewport.bottom();
+            if overflow > px(0.) {
+                scroll_at(cx, viewport.center(), -f32::from(overflow + px(2.)));
+                let tail = cx.debug_bounds("studio-notice-message-sync")?;
+                assert!(scroll.offset().y < px(0.));
+                assert!(
+                    tail.bottom() > viewport.top() && tail.bottom() <= viewport.bottom(),
+                    "the same error's final line must be reachable: {tail:?}, {viewport:?}"
+                );
+                scroll_at(cx, viewport.center(), 1_500.);
+            }
+            assert_eq!(scroll.offset().y, px(0.));
             Some(())
         }
 
@@ -2575,13 +2631,24 @@ mod tests {
             assert!(tree(cx)?.contains("Thông báo cài đặt"));
             assert!(
                 scroll.offset().y < px(0.),
-                "Page Down must scroll the notice viewport"
+                "Page Down must scroll the focused notice viewport: bounds={:?}, max={:?}",
+                scroll.bounds(),
+                scroll.max_offset()
             );
-            let host = cx.debug_bounds("studio-notices")?;
-            let oldest = cx.debug_bounds(SCHEDULE.1)?;
+            for _ in 0..5 {
+                if cx
+                    .debug_bounds(SCHEDULE.1)
+                    .is_some_and(|oldest| scroll.bounds().contains(&oldest.center()))
+                {
+                    return Some(());
+                }
+                cx.simulate_keystrokes("pagedown");
+                redraw(cx);
+            }
             assert!(
-                host.contains(&oldest.center()),
-                "keyboard scrolling must reveal Dismiss"
+                cx.debug_bounds(SCHEDULE.1)
+                    .is_some_and(|oldest| scroll.bounds().contains(&oldest.center())),
+                "keyboard scrolling must reveal Dismiss even when the stack spans several pages"
             );
             Some(())
         }

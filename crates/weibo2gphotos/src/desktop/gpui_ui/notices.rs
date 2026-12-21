@@ -239,7 +239,7 @@ impl Notice {
             .id(("studio-notice", self.id))
             .debug_selector(move || format!("studio-notice-{key}"))
             .shadow_md()
-            .when(compact, Styled::p_2)
+            .when(compact, |card| card.w_full().min_w_0().p_2())
             .flex_none()
             .child(
                 h_flex()
@@ -249,6 +249,7 @@ impl Notice {
                     .child(
                         div()
                             .id("message")
+                            .debug_selector(move || format!("studio-notice-message-{key}"))
                             .role(Role::Status)
                             .aria_label(self.message.clone())
                             .flex_1()
