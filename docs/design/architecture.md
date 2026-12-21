@@ -167,7 +167,7 @@ correctly. Keep these checks distinct:
 
 | Layer | What the fixture must prove |
 | :--- | :--- |
-| CLI and native smoke | The packaged headless CLI runs independently of the GUI. [Native Linux smoke](../../.github/scripts/smoke-linux-studio.sh) shows a mapped X11 window from the launched PID, reads a synthetic album through authenticated IPC, and shuts down cleanly. Neither signs in or syncs. |
+| CLI and native smoke | The packaged headless CLI runs independently of the GUI. [Native Linux smoke](../../.github/scripts/smoke-linux-studio.sh) shows a mapped X11 window from the launched PID, reads a synthetic album through authenticated IPC, and checks two clean shutdown paths: authenticated IPC and a window-manager Close with no unsaved edits. Both leave the fixture config unchanged. Neither signs in or syncs. |
 | GPUI interaction | Drive a real control (click, key, edit, or confirm) in the test window. Assert the exact request and selected scope or the blocked action, not just a title, a widget, or a success toast. Capture the typed intent at an injected edge; never send it to a live service. |
 | Workflow behavior | Invoke the real CLI command handler or job entry point against temporary SQLite and a stateful fake for external calls. Assert the selected and untouched items, stored database state, number and order of side effects, and the result of a safe retry after a partial failure. [Destination binding](../../crates/w2g-sync/tests/destination_bindings.rs) and [repair fencing](../../crates/w2g-sync/tests/repair_fencing.rs) are examples of workflow fixtures, not startup checks. |
 
