@@ -98,8 +98,6 @@ jobs:
       (needs.classify.result != 'success' || needs.classify.outputs.docs_only != 'true') }}
     runs-on: windows-latest
     env:
-      # The GPUI 0.3 async test macro must not discard a returned Result.
-      RUSTFLAGS: "-C target-cpu=x86-64-v2 -D unused-must-use"
       YUNET_MODEL: face_detection_yunet_2026may.onnx
       YUNET_SHA256: ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0
     steps:
@@ -243,6 +241,8 @@ jobs:
           sudo apt-get install -y pkg-config libssl-dev libfontconfig1-dev libwayland-dev \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers \
             xvfb xauth xdotool
+      - name: Lint native Studio
+        run: cargo clippy --locked -p weibo2gphotos --features gpui-studio --all-targets -- -D warnings
       - name: Build native Studio
         run: cargo build --locked -p weibo2gphotos --features gpui-studio --bins
       - name: Exercise a native window and IPC on software Vulkan

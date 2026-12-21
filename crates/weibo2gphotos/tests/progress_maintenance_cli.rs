@@ -764,15 +764,12 @@ fn assert_cli_subcommand_parsing() {
     for argv in CLI_PARSE_SAMPLES {
         let _ = Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {argv:?}: {e}"));
         if let Some(args) = argv.strip_suffix(&["--json"]) {
-            let toon_args = args.iter().copied().chain(["--toon"]);
-            assert!(Cli::try_parse_from(toon_args.clone()).is_ok(), "{args:?}");
             assert!(
-                Cli::try_parse_from(toon_args.chain(["--json"]))
-                    .is_err_and(|e| e.kind() == clap::error::ErrorKind::ArgumentConflict)
+                Cli::try_parse_from(args.iter().copied().chain(["--toon"])).is_ok(),
+                "{args:?}"
             );
         }
     }
-    assert!(Cli::try_parse_from(["weibo2gphotos", "app", "--toon"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "sync-metadata"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "sort-albums"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "dashboard", "--hours", "49"]).is_err());
@@ -1790,6 +1787,32 @@ fn seed_photo_cli_workspace() -> (TempDir, std::path::PathBuf, std::path::PathBu
         .unwrap();
     drop(db);
     (dir, cfg_path, db_path)
+}
+
+#[test]
+fn output_flags_conflict_on_operational_commands_and_are_unknown_on_app() {
+    use clap::error::ErrorKind;
+
+    fn check(command: &clap::Command, path: &[&str]) {
+        for child in command.get_subcommands() {
+            let mut args = path.to_vec();
+            args.push(child.get_name());
+            if child.has_subcommands() {
+                check(child, &args);
+            } else if args == ["weibo2gphotos", "app"] {
+                for flag in ["--json", "--toon"] {
+                    let err = Cli::try_parse_from(args.iter().copied().chain([flag])).unwrap_err();
+                    assert_eq!(err.kind(), ErrorKind::UnknownArgument, "app {flag}");
+                }
+            } else {
+                args.extend(["--json", "--toon"]);
+                let err = Cli::try_parse_from(&args).unwrap_err();
+                assert_eq!(err.kind(), ErrorKind::ArgumentConflict, "{args:?}");
+            }
+        }
+    }
+
+    check(&Cli::command(), &["weibo2gphotos"]);
 }
 
 #[test]

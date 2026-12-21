@@ -1,29 +1,16 @@
 ---
 name: dev
 description: >-
-  Develop, test, and extend Weibo2GPhotos: fast crate-scoped Rust checks, the
-  full cargo gate, cargo check-versions, cargo check-docs, cargo xtask check-fixtures, pure-Rust Git hooks, and exact cross-layer
-  checklists for adding CLI commands, config.toml keys, state.sqlite3 queries,
-  Desktop Studio features/IPC routes, or Google Photos RPCs.
+  Develop and test Weibo2GPhotos. Use for Cargo checks, Git hooks, CLI commands,
+  settings, database queries, Studio features, IPC or Google Photos RPCs.
 ---
 
 # Development workflow and change recipes
 
-## Work on a public change
-
-Follow [the contribution workflow](../../../CONTRIBUTING.md), including the
-[publication checklist](../../../CONTRIBUTING.md#publish-a-pull-request)
-and [security precautions](../../../SECURITY.md#protect-your-account-and-library)
-before running tools from a fork. Review the staged diff and all outgoing
-commits before publishing.
-
 ## Checks and Git hooks
 
-Use [development checks](../../../CONTRIBUTING.md#development-tools). Start
-with the affected package and reproduce the full [quality gate](../../../docs/design/architecture.md#quality-gate)
-before pushing. Use [`cargo check-versions`](../../../docs/design/architecture.md#local-version-check)
-only when its online diagnostics are useful, and follow the
-[version policy](../../../docs/design/architecture.md#technology-and-version-policy).
+Start with the affected package. See [development checks](../../../CONTRIBUTING.md#development-tools)
+and [Git hooks](../../../README.md#run-checks) for the full workflow.
 
 ```powershell
 $crate = 'weibo2gphotos' # replace with the affected package
@@ -32,27 +19,21 @@ cargo test -p $crate
 cargo gate --json
 ```
 
-The [Git hooks](../../../README.md#run-checks) reject staged runtime files
-such as `state.sqlite3*`, `config.toml`, locks and caches. They normalize LF,
-run the applicable checks and validate the Conventional Commits subject.
 For manual verification, check the active build and data paths. Check for
 active work before restarting and verify application state afterward.
 
 ## Change recipes
 
-Follow the Rust-first architecture and four-layer crate rules in [`architecture.md`](../../../docs/design/architecture.md#rust-first-architecture) and the strict lint rules in [`AGENTS.md`](../../../AGENTS.md#edit-and-verify). Apply the same-commit documentation rule in [`AGENTS.md`](../../../AGENTS.md#edit-and-verify) to every recipe before finishing. Verify every change with `cargo gate`.
-
-**Semantic review at change time.** For contract-bearing changes, check affected documentation claims against behavior and tests before finishing; escalate consequential or ambiguous changes for independent review.
-
-When updating a skill, keep the decisions and safeguards that apply across tasks. Put specific reproductions in tests and link to the owning documentation for implementation details.
+When changing a contract, search for old and new terms across the README,
+agent guide, docs and skills. Verify affected claims against behavior and tests.
+Request independent review for consequential or ambiguous changes.
 
 ### 1. Add or modify a CLI subcommand
 
-1. Flatten `OutputArgs` into each operational command for mutually exclusive `--json` and `--toon` flags in [`cli/mod.rs`](../../../crates/weibo2gphotos/src/cli/mod.rs).
+1. Reuse [`OutputArgs`](../../../crates/weibo2gphotos/src/cli/mod.rs) for structured reports.
 2. Include the command in `Commands::output_format` and wire locks, logging and dispatch in [`dispatch.rs`](../../../crates/weibo2gphotos/src/cli/dispatch.rs). Skip `setup_logging` on read-only commands.
 3. Use `OutputFormat::write` with the same serializable payload for both formats. Route handler errors through `CliIo::emit_failure`.
 4. Test both encodings, stderr and exit codes offline with `run_with_args_io` in [`progress_maintenance_cli.rs`](../../../crates/weibo2gphotos/tests/progress_maintenance_cli.rs) or [`cli_weibo.rs` tests](../../../crates/weibo2gphotos/tests/cli_weibo.rs).
-5. Update the subcommand list in [`README.md`](../../../README.md#run) and any affected workflows.
 
 ### 2. Add a global `config.toml` key or DB-native album override
 
