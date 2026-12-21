@@ -186,6 +186,9 @@ Find UID	Tìm UID
 Find by note…	Tìm theo ghi chú…
 First	Đầu
 Font	Phông chữ
+Default font	Phông chữ mặc định
+Search fonts	Tìm phông chữ
+Missing font: {} (using System)	Thiếu phông: {} (dùng phông hệ thống)
 Force Stop	Buộc dừng
 Force re-apply	Buộc áp dụng lại
 Force stop this sync job?	Buộc dừng đồng bộ?
