@@ -74,14 +74,17 @@ fn matching_entries(
             action: LauncherAction::Sync(job),
         });
     }
-    if matches(tr("Activity")) || matches("jobs diagnostics") {
+    if matches("Activity") || matches(tr("Activity")) || matches("jobs diagnostics") {
         entries.push(Entry {
             text: tr("Activity").into(),
             action: LauncherAction::Activity,
         });
     }
     let theme_label = tr("Cycle Appearance Theme");
-    if matches(theme_label) || matches("cycle theme dark light system") {
+    if matches("Cycle Appearance Theme")
+        || matches(theme_label)
+        || matches("cycle theme dark light system")
+    {
         entries.push(Entry {
             text: theme_label.into(),
             action: LauncherAction::CycleTheme,
@@ -566,6 +569,48 @@ mod interaction_tests {
 
     use super::*;
     use crate::desktop::types::{AlbumOverrides, AlbumUpsertReq};
+
+    #[gpui::test]
+    fn activity_and_theme_search_match_both_languages_in_vietnamese(cx: &mut TestAppContext) {
+        use super::super::{
+            preferences::{Language, Style},
+            theme,
+        };
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let _palette = theme::paint_scope(cx);
+            let mut style = Style::current(cx);
+            style.language = Language::Vi;
+            theme::update(cx, style, gpui::WindowAppearance::Dark);
+
+            for (query, label, action) in [
+                ("activity", "Hoạt động", LauncherAction::Activity),
+                ("hoat dong", "Hoạt động", LauncherAction::Activity),
+                (
+                    "cycle appearance theme",
+                    "Đổi giao diện sáng tối",
+                    LauncherAction::CycleTheme,
+                ),
+                (
+                    "doi giao dien sang toi",
+                    "Đổi giao diện sáng tối",
+                    LauncherAction::CycleTheme,
+                ),
+            ] {
+                let entries = matching_entries(query, &[], None);
+                assert_eq!(entries.len(), 1, "{query}");
+                assert_eq!(entries[0].action, action);
+                assert_eq!(entries[0].text.as_ref(), label);
+            }
+
+            let all = matching_entries("", &[], None);
+            for action in [LauncherAction::Activity, LauncherAction::CycleTheme] {
+                assert!(all.iter().any(|entry| entry.action == action));
+            }
+            assert!(matching_entries("unmatched fixture query", &[], None).is_empty());
+        });
+    }
 
     #[gpui::test]
     async fn album_keyboard_actions_preserve_exact_title_and_default_to_photos(
