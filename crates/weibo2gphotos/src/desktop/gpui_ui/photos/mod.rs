@@ -1691,7 +1691,7 @@ mod gpui_tests {
             let first_rows = page.items.clone();
             for mut photo in first_rows {
                 let thumbnail = pane.thumbnails.get(&photo_key(&photo)).cloned();
-                photo.pid.push_str("-overflow");
+                photo.pid += "-overflow";
                 if let Some(thumbnail) = thumbnail {
                     pane.thumbnails.insert(photo_key(&photo), thumbnail);
                 }
