@@ -186,8 +186,10 @@ imports leave the current style intact. An unreadable file uses defaults.
 Use English interface strings as keys. In the [Vietnamese catalog](../../crates/weibo2gphotos/src/desktop/gpui_ui/vi.tsv),
 put the key and translation on one line separated by a tab. Preserve the order
 and count of `{}` placeholders and provide complete singular and plural phrases
-where the language needs them. Register each new language in preferences and
-[locale lookup](../../crates/weibo2gphotos/src/desktop/gpui_ui/locale.rs).
+where the language needs them. To add a catalog, put its UTF-8 TSV beside `vi.tsv`
+and append one row to [`bundled_languages!`](../../crates/weibo2gphotos/src/desktop/gpui_ui/locale.rs)
+with its primary language ID, native display name, and filename. That row supplies
+the Settings choice, persisted ID, system-language match, and catalog lookup.
 Run `cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui`
 and check wrapping and focus in the native app. Missing entries use English.
 Service responses and technical error details can retain their original language.

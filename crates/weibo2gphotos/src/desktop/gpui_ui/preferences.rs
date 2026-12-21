@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use w2g_core::lock_mutex;
 use w2g_core::paths::write_json_atomic;
 
+pub(super) use super::locale::Language;
 use super::{
     StudioRoot,
     theme::{self, Preference},
@@ -15,31 +16,9 @@ use super::{
 
 const MAX_BYTES: u64 = 4096;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub(super) enum Language {
-    #[default]
-    System,
-    En,
-    Vi,
-}
-
 static SYSTEM_LANGUAGE: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
 
 impl Language {
-    pub(super) const CHOICES: [(Self, &'static str); 3] = [
-        (Self::System, "System"),
-        (Self::En, "English"),
-        (Self::Vi, "Tiếng Việt"),
-    ];
-
-    fn from_locale(locale: &str) -> Self {
-        match locale.split(['-', '_']).next() {
-            Some(code) if code.eq_ignore_ascii_case("vi") => Self::Vi,
-            _ => Self::En,
-        }
-    }
-
     pub(super) fn resolved(self) -> Self {
         match self {
             Self::System => SYSTEM_LANGUAGE.get().copied().unwrap_or(Self::En),
@@ -248,11 +227,27 @@ mod tests {
 
     #[test]
     fn language_follows_the_primary_subtag_and_defaults_to_english() {
-        for locale in ["vi", "VI-VN", "vi_VN.UTF-8"] {
+        for locale in ["vi", "VI-VN", "vi_VN.UTF-8", "vi.UTF-8", "vi@latin"] {
             assert_eq!(Language::from_locale(locale), Language::Vi);
         }
-        for locale in ["", "en-GB", "fr", "video"] {
+        for locale in ["", "en-GB", "C", "POSIX", "video"] {
             assert_eq!(Language::from_locale(locale), Language::En);
+        }
+    }
+
+    #[test]
+    fn every_language_choice_round_trips_its_saved_id() {
+        for &(language, _) in Language::CHOICES {
+            let style = Style {
+                language,
+                ..Style::default()
+            };
+            let json = serde_json::to_vec(&style).unwrap();
+            assert_eq!(Style::parse(&json), Some(style));
+            if language != Language::System {
+                let id = serde_json::to_value(language).unwrap();
+                assert_eq!(Language::from_locale(id.as_str().unwrap()), language);
+            }
         }
     }
 
