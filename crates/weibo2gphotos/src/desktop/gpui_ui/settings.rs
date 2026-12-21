@@ -1511,18 +1511,22 @@ impl Render for SettingsPane {
         }
         let content = div()
             .id("settings-scroll")
+            .debug_selector(|| "settings-scroll".into())
             .size_full()
             .child(body.pb_5())
             .overflow_y_scrollbar();
         div()
+            .debug_selector(|| "settings-workspace".into())
             .size_full()
             .flex()
             .gap_4()
             .px_5()
             .pt_1()
-            .max_w(px(1200.))
-            .mx_auto()
-            .child(self.settings_menu(cx).w(px(238.)))
+            .child(
+                self.settings_menu(cx)
+                    .w(px(238.))
+                    .debug_selector(|| "settings-menu".into()),
+            )
             .child(
                 div()
                     .flex()
@@ -2098,6 +2102,111 @@ mod tests {
                 !config.exists(),
                 "editing, rejecting, and reverting never saves"
             );
+        }
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn settings_spans_the_workspace_with_a_fixed_sidebar_at_wide_and_compact_sizes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{
+            COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, StudioRoot, content_viewport,
+        };
+        use std::sync::Arc;
+        use w2g_core::credentials::MemoryCredentialStore;
+
+        let tmp = tempfile::tempdir().expect("create a disposable Settings home");
+        let runtime = DesktopRuntime::with_credential_store(
+            tmp.path().to_path_buf(),
+            tmp.path().join("config.toml"),
+            tmp.path().join("state.sqlite3"),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root
+            .read_with(cx, |kit, _| StudioRoot::entity(kit))
+            .expect("mount Studio");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5");
+        cx.run_until_parked();
+        let search = cx
+            .debug_bounds("settings-search")
+            .expect("find Settings search");
+        cx.simulate_click(search.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let focus = studio
+            .read_with(cx, |studio, cx| {
+                studio
+                    .settings
+                    .as_ref()
+                    .map(|pane| gpui::Focusable::focus_handle(pane.read(cx).search.read(cx), cx))
+            })
+            .expect("read the Settings search focus handle");
+        cx.update(|window, _| assert!(focus.is_focused(window)));
+
+        for (width, height, size) in [(1602., 932., 14), (960., 560., 18), (1602., 932., 18)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.update(|window, app| {
+                studio.update(app, |studio, cx| {
+                    let mut style = Style::current(cx);
+                    style.size = size;
+                    style.reduce_motion = true;
+                    studio.change_style(style, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            let (workspace_left, workspace_width, gutter) = cx.update(|window, app| {
+                window.refresh();
+                window.draw(app).clear(app);
+                assert!(focus.is_focused(window));
+                let viewport = content_viewport(window);
+                let rail = if viewport.width < px(COMPACT_RAIL_BREAKPOINT) {
+                    gpui_component::sidebar::COLLAPSED_WIDTH
+                } else {
+                    px(STUDIO_RAIL_WIDTH)
+                };
+                let left_inset = match window.window_decorations() {
+                    gpui::Decorations::Client { tiling } => {
+                        let border = if tiling.left { px(0.) } else { px(1.) };
+                        gpui_component::window_paddings(window).left + border
+                    }
+                    gpui::Decorations::Server => px(0.),
+                };
+                // The Settings/Dashboard px_5 gutter is 1.25rem at the current font scale.
+                (
+                    left_inset + rail,
+                    viewport.width - rail,
+                    window.rem_size() * 1.25,
+                )
+            });
+            let layout = cx
+                .debug_bounds("settings-workspace")
+                .expect("measure Settings");
+            let menu = cx
+                .debug_bounds("settings-menu")
+                .expect("measure Settings menu");
+            let scroll = cx
+                .debug_bounds("settings-scroll")
+                .expect("measure Settings scroll");
+            assert!(
+                f32::from(layout.size.width - workspace_width).abs() <= 2.,
+                "{width}px Settings should span {workspace_width:?}, got {:?}",
+                layout.size.width
+            );
+            assert_eq!(menu.size.width, px(238.));
+            assert!(
+                f32::from(menu.left() - (workspace_left + gutter)).abs() <= 2.,
+                "Search settings starts one gutter from the main navigation rail"
+            );
+            assert!(
+                f32::from(scroll.right() - (workspace_left + workspace_width - gutter)).abs() <= 2.,
+                "Settings content ends one gutter from the usable right edge"
+            );
+            assert!(menu.right() < scroll.left() && scroll.size.width > px(200.));
         }
     }
 
