@@ -70,7 +70,8 @@ bundled_languages! {
 }
 
 impl Language {
-    fn translate(self, key: &str) -> &str {
+    /// Look up a Studio-owned key without changing the active interface language.
+    pub(super) fn translate(self, key: &str) -> &str {
         self.catalog()
             .and_then(|catalog| catalog.messages().get(key).copied())
             .unwrap_or(key)

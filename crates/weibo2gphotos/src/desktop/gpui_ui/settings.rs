@@ -8,7 +8,7 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName,
     button::{Button, ButtonVariants},
-    scroll::ScrollableElement as _,
+    scroll::{ScrollableElement as _, ScrollableMask},
     skeleton::Skeleton,
     switch::Switch,
 };
@@ -33,6 +33,16 @@ use w2g_core::text::vietnamese_fold;
 
 const READ_ONLY: &str = "Credentials are read-only on Linux. Mount owner-only credential files in a private directory, set W2G_CREDENTIALS_DIR or CREDENTIALS_DIRECTORY, and restart Studio.";
 const ARCHIVE_WARNING: &str = "Archive to Trash covers all tracked uploads in Archive, including photos you archived manually. Search album exclusions don't limit it.";
+
+const WATCH_CHECK_LABEL: &str = "Check Now";
+const COPY_THEME_LABEL: &str = "Copy theme JSON";
+const PREVIEW_THEME_LABEL: &str = "Preview from clipboard";
+const RESET_STYLE_LABEL: &str = "Reset to defaults";
+const ACCENT_CHOICES: &[(Option<[u32; 2]>, &str)] = &[
+    (None, "Violet"),
+    (Some([0x70_e7cf, 0x00_6153]), "Teal"),
+    (Some([0x8f_caff, 0x13_519a]), "Blue"),
+];
 
 #[derive(Clone, Copy)]
 enum TimerField {
@@ -382,6 +392,62 @@ fn watch_can_check(status: Option<&LiveWatchStatusDto>) -> bool {
     status.is_some_and(|s| s.enabled && s.state != LiveWatchState::Polling)
 }
 
+fn schedule_status_slot(
+    id: &'static str,
+    text: String,
+    color: Tone,
+    scroll: &gpui::ScrollHandle,
+    focus: &gpui::FocusHandle,
+) -> Div {
+    let keyboard = scroll.clone();
+    div()
+        .relative()
+        .h(gpui::rems(3.))
+        .min_w_0()
+        .child(
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .role(gpui::Role::Status)
+                .aria_label(text.clone())
+                .track_focus(focus)
+                .size_full()
+                .min_w_0()
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|style| style.border_color(tone(Tone::Accent)))
+                .pr_3()
+                .text_sm()
+                .text_color(tone(color))
+                .overflow_x_hidden()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers != gpui::Modifiers::default() {
+                        return;
+                    }
+                    let page = keyboard.bounds().size.height;
+                    let step = match event.keystroke.key.as_str() {
+                        "pageup" => page,
+                        "pagedown" => -page,
+                        _ => return,
+                    };
+                    let offset = keyboard.offset();
+                    let y = (offset.y + step).clamp(-keyboard.max_offset().y, px(0.));
+                    if y != offset.y {
+                        keyboard.set_offset(gpui::point(offset.x, y));
+                        window.refresh();
+                    }
+                    cx.stop_propagation();
+                })
+                .child(text),
+        )
+        // Own a wheel step only when this nested status can actually move.
+        // The Kit capture mask bubbles at either edge and for short content.
+        .child(ScrollableMask::new(gpui::Axis::Vertical, scroll).id(id))
+        .vertical_scrollbar(scroll)
+}
+
 /// All data access uses the current typed runtime API on a background task.
 pub(crate) struct SettingsPane {
     search: Entity<Input>,
@@ -395,9 +461,14 @@ pub(crate) struct SettingsPane {
     schedule_dirty: bool,
     saving_schedule: bool,
     schedule_error: Option<String>,
+    form_scroll: gpui::ScrollHandle,
+    schedule_status_scroll: gpui::ScrollHandle,
+    schedule_status_focus: gpui::FocusHandle,
     credentials: Option<CredentialsForm>,
     checking: bool,
     watch_error: Option<String>,
+    watch_status_scroll: gpui::ScrollHandle,
+    watch_status_focus: gpui::FocusHandle,
     notices: Option<Entity<Notices>>,
     refreshing: bool,
     refresh_again: bool,
@@ -408,7 +479,11 @@ pub(crate) struct SettingsPane {
 impl gpui::EventEmitter<NoticeEvent> for SettingsPane {}
 
 impl SettingsPane {
-    pub(crate) fn new(runtime: DesktopRuntime, _: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+    pub(crate) fn new(
+        runtime: DesktopRuntime,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         let timers = TimerField::ALL.map(|field| {
             cx.new(|cx| {
                 let mut input =
@@ -451,6 +526,19 @@ impl SettingsPane {
                 error: None,
             }
         });
+        let schedule_status_scroll = gpui::ScrollHandle::default();
+        let schedule_status_focus = cx.focus_handle().tab_stop(true);
+        let watch_status_scroll = gpui::ScrollHandle::default();
+        let watch_status_focus = cx.focus_handle().tab_stop(true);
+        for (focus, scroll) in [
+            (&schedule_status_focus, &schedule_status_scroll),
+            (&watch_status_focus, &watch_status_scroll),
+        ] {
+            let scroll = scroll.clone();
+            subscriptions.push(cx.on_focus(focus, window, move |pane, window, cx| {
+                pane.reveal_schedule_status(&scroll, window, cx);
+            }));
+        }
         let mut pane = Self {
             search,
             section: Section::Connections,
@@ -463,9 +551,14 @@ impl SettingsPane {
             schedule_dirty: false,
             saving_schedule: false,
             schedule_error: None,
+            form_scroll: gpui::ScrollHandle::default(),
+            schedule_status_scroll,
+            schedule_status_focus,
             credentials,
             checking: false,
             watch_error: None,
+            watch_status_scroll,
+            watch_status_focus,
             notices: None,
             refreshing: false,
             refresh_again: false,
@@ -474,6 +567,33 @@ impl SettingsPane {
         };
         pane.refresh(cx);
         pane
+    }
+
+    fn reveal_schedule_status(
+        &self,
+        status: &gpui::ScrollHandle,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) {
+        let viewport = self.form_scroll.bounds();
+        let target = status.bounds();
+        if viewport.size.height <= px(0.) || target.size.height <= px(0.) {
+            return;
+        }
+        let dy = if target.top() < viewport.top() || target.size.height > viewport.size.height {
+            viewport.top() - target.top()
+        } else {
+            (viewport.bottom() - target.bottom()).min(px(0.))
+        };
+        let previous = self.form_scroll.offset();
+        let y = (previous.y + dy).clamp(-self.form_scroll.max_offset().y, px(0.));
+        if y != previous.y {
+            self.form_scroll.set_offset(gpui::point(previous.x, y));
+            // Focus listeners run after prepaint. Display the adjusted form
+            // on the next frame, even when there is no further keyboard input.
+            let pane = cx.entity_id();
+            window.on_next_frame(move |_, app| app.notify(pane));
+        }
     }
 
     pub(super) fn with_notices(mut self, notices: Entity<Notices>) -> Self {
@@ -615,6 +735,8 @@ impl SettingsPane {
         if !self.schedule_dirty || self.saving_schedule {
             return;
         }
+        self.schedule_status_scroll
+            .set_offset(gpui::Point::default());
         clear_notice(NoticeSource::Schedule, cx);
         let req = match timer_req(
             self.flags,
@@ -763,6 +885,7 @@ impl SettingsPane {
         }
         self.checking = true;
         self.watch_error = None;
+        self.watch_status_scroll.set_offset(gpui::Point::default());
         clear_notice(NoticeSource::Watch, cx);
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move { runtime.trigger_watch_check_sync() });
@@ -970,26 +1093,49 @@ impl SettingsPane {
             }))
     }
 
+    fn watch_status(&self, watch: Option<&LiveWatchStatusDto>) -> (String, Tone) {
+        let mut lines = Vec::new();
+        if let Some(error) = &self.watch_error {
+            lines.push(error.clone());
+        }
+        if let Some(error) = watch.and_then(|watch| watch.last_error.as_ref())
+            && self.watch_error.as_ref() != Some(error)
+        {
+            lines.push(error.clone());
+        }
+        let tone = if lines.is_empty() {
+            Tone::Muted
+        } else {
+            Tone::Warning
+        };
+        if self.checking {
+            lines.push(tr("Checking…").to_owned());
+        }
+        match watch {
+            None => lines.push(tr("Checking Studio status…").to_owned()),
+            Some(status) if status.enabled || self.flags.watch => {
+                lines.push(tr(status.state.display_label()).to_owned());
+                if status.enabled && status.last_error.is_none() {
+                    lines.push(message(
+                        "Last {} · Next {} · {} new posts this session",
+                        &[
+                            &display_stamp(status.last_check_at.as_deref().unwrap_or("pending")),
+                            &display_stamp(status.next_check_at.as_deref().unwrap_or("—")),
+                            &status.total_new_posts,
+                        ],
+                    ));
+                }
+            }
+            Some(_) => lines.push(tr("Live Feed Watch · Off").to_owned()),
+        }
+        (lines.join("\n"), tone)
+    }
+
     fn watch_card(&self, cx: &mut Context<'_, Self>) -> Div {
         let watch = self.app.as_ref().map(|a| &a.live_watch);
-        let mut watch_card = block()
-            .child(
-                row()
-                    .flex_wrap()
-                    .justify_between()
-                    .child(self.toggle_control(
-                        "watch-toggle",
-                        tr("Live Feed Watch"),
-                        Toggle::Watch,
-                        cx,
-                    ))
-                    .when_some(watch, |row, status| {
-                        row.when(
-                            status.state != LiveWatchState::Disabled || self.flags.watch,
-                            |row| row.child(note(tr(status.state.display_label()))),
-                        )
-                    }),
-            )
+        let (status, color) = self.watch_status(watch);
+        block()
+            .child(self.toggle_control("watch-toggle", tr("Live Feed Watch"), Toggle::Watch, cx))
             .child(
                 row()
                     .flex_wrap()
@@ -1002,39 +1148,42 @@ impl SettingsPane {
                         ),
                         TimerField::WatchMinutes,
                     ))
-                    .child(button(
-                        "watch-check",
-                        if self.checking {
-                            tr("Checking…")
-                        } else {
-                            tr("Check Now")
-                        },
-                        !self.checking && watch_can_check(watch),
-                        cx.listener(|this, _, _, cx| this.check_watch(cx)),
-                    )),
-            );
-        if let Some(watch) = watch {
-            if let Some(err) = &watch.last_error {
-                watch_card = watch_card.child(warning(err.clone()));
-            } else if watch.enabled {
-                watch_card = watch_card.child(note(message(
-                    "Last {} · Next {} · {} new posts this session",
-                    &[
-                        &display_stamp(watch.last_check_at.as_deref().unwrap_or("pending")),
-                        &display_stamp(watch.next_check_at.as_deref().unwrap_or("—")),
-                        &watch.total_new_posts,
-                    ],
-                )));
-            }
-        }
-        if let Some(error) = &self.watch_error {
-            watch_card = watch_card.child(warning(error.clone()));
-        }
-        watch_card
+                    .child(
+                        button(
+                            "watch-check",
+                            tr(WATCH_CHECK_LABEL),
+                            !self.checking && watch_can_check(watch),
+                            cx.listener(|this, _, _, cx| this.check_watch(cx)),
+                        )
+                        .debug_selector(|| "watch-check".into()),
+                    ),
+            )
+            .child(schedule_status_slot(
+                "settings-watch-status",
+                status,
+                color,
+                &self.watch_status_scroll,
+                &self.watch_status_focus,
+            ))
     }
 
-    fn schedule_rule(&self, cleanup: bool, cx: &mut Context<'_, Self>) -> Div {
-        let (id, label, toggle, times, interval) = if cleanup {
+    fn cleanup_schedule_dirty(&self, cx: &App) -> bool {
+        self.app.as_ref().is_some_and(|app| {
+            let dto = &app.schedule;
+            self.flags.cleanup != dto.auto_trash_enabled
+                || self.timers[TimerField::CleanupTimes as usize]
+                    .read(cx)
+                    .text()
+                    != dto.auto_trash_times.join(", ")
+                || self.timers[TimerField::CleanupHours as usize]
+                    .read(cx)
+                    .text()
+                    != dto.auto_trash_interval_hours.to_string()
+        })
+    }
+
+    fn schedule_rule(&self, cleanup: Option<CleanupView>, cx: &mut Context<'_, Self>) -> Div {
+        let (id, label, toggle, times, interval) = if cleanup.is_some() {
             (
                 "cleanup-toggle",
                 tr("Scheduled Cleanup"),
@@ -1053,7 +1202,7 @@ impl SettingsPane {
         };
         let saved = self.app.as_ref().map(|a| &a.schedule);
         let next = saved.and_then(|schedule| {
-            if cleanup {
+            if cleanup.is_some() {
                 schedule.next_trash_at.as_deref()
             } else {
                 schedule.next_sync_at.as_deref()
@@ -1078,25 +1227,21 @@ impl SettingsPane {
                         interval,
                     )),
             );
-        if cleanup {
-            let unsaved = saved.is_some_and(|dto| {
-                self.flags.cleanup != dto.auto_trash_enabled
-                    || self.timers[times as usize].read(cx).text()
-                        != dto.auto_trash_times.join(", ")
-                    || self.timers[interval as usize].read(cx).text()
-                        != dto.auto_trash_interval_hours.to_string()
-            });
-            let view = cleanup_view(self.app.as_ref(), unsaved);
-            if view.unsaved {
-                rule = rule.child(warning(tr(
-                    "Unsaved cleanup changes. Select Save Schedule to apply.",
-                )));
-            }
+        if let Some(view) = cleanup {
             if let Some(mode) = view.mode {
-                rule = rule.child(note(message("Saved mode: {} (config.toml)", &[&mode])));
+                rule = rule.child(
+                    note(gpui::text!(message(
+                        "Saved mode: {} (config.toml)",
+                        &[&mode]
+                    )))
+                    .debug_selector(|| "settings-cleanup-saved-mode".into()),
+                );
             }
             rule = if saved.is_some() {
-                rule.child(note(gpui::text!(view.state)))
+                rule.child(
+                    note(gpui::text!(view.state))
+                        .debug_selector(|| "settings-cleanup-effective-scope".into()),
+                )
             } else {
                 rule.child(pending_line(
                     "settings-cleanup-scope-pending",
@@ -1106,21 +1251,26 @@ impl SettingsPane {
                 ))
             };
             if view.warning {
-                rule = rule.child(warning(tr(ARCHIVE_WARNING)));
+                rule = rule.child(
+                    warning(gpui::text!(tr(ARCHIVE_WARNING)))
+                        .debug_selector(|| "settings-cleanup-archive-warning".into()),
+                );
             }
         }
         rule
     }
 
     fn schedule(&self, cx: &mut Context<'_, Self>) -> Div {
+        let cleanup = cleanup_view(self.app.as_ref(), self.cleanup_schedule_dirty(cx));
+        let cleanup_unsaved = cleanup.unsaved;
         let mut result = section_card(
             IconName::Calendar,
             tr("Schedule"),
             tr("Choose when Studio checks your feed, syncs photos and runs cleanup."),
         )
         .child(self.watch_card(cx))
-        .child(self.schedule_rule(false, cx))
-        .child(self.schedule_rule(true, cx));
+        .child(self.schedule_rule(None, cx))
+        .child(self.schedule_rule(Some(cleanup), cx));
         if cfg!(windows) {
             result = result.child(
                 block()
@@ -1146,38 +1296,67 @@ impl SettingsPane {
                 )),
             );
         }
-        if let Some(error) = &self.schedule_error {
-            result = result.child(warning(error.clone()));
-        }
-        result.child(
-            row()
-                .flex_wrap()
-                .border_t_1()
-                .border_color(tone(Tone::Border))
-                .pt_3()
-                .child(
-                    button(
-                        "schedule-save",
-                        if self.saving_schedule {
-                            tr("Saving…")
-                        } else {
-                            tr("Save Schedule")
-                        },
-                        self.schedule_dirty && !self.saving_schedule,
-                        cx.listener(|this, _, _, cx| this.save_schedule(cx)),
-                    )
-                    .primary(),
+        result.child(self.schedule_actions(cleanup_unsaved, cx))
+    }
+
+    fn schedule_actions(&self, cleanup_unsaved: bool, cx: &Context<'_, Self>) -> Div {
+        let (status, color) = if let Some(error) = &self.schedule_error {
+            (error.clone(), Tone::Warning)
+        } else if self.saving_schedule {
+            (tr("Saving…").to_owned(), Tone::Muted)
+        } else if cleanup_unsaved {
+            (
+                tr("Unsaved cleanup changes. Select Save Schedule to apply.").to_owned(),
+                Tone::Warning,
+            )
+        } else if self.schedule_dirty {
+            (tr("Unsaved preferences").to_owned(), Tone::Muted)
+        } else {
+            (
+                tr(if self.app.is_some() {
+                    "Ready"
+                } else {
+                    "Checking Studio status…"
+                })
+                .to_owned(),
+                Tone::Muted,
+            )
+        };
+        row()
+            .flex_wrap()
+            .border_t_1()
+            .border_color(tone(Tone::Border))
+            .pt_3()
+            .child(
+                button(
+                    "schedule-save",
+                    tr("Save Schedule"),
+                    self.schedule_dirty && !self.saving_schedule,
+                    cx.listener(|this, _, _, cx| this.save_schedule(cx)),
                 )
-                .child(button(
+                .primary()
+                .debug_selector(|| "settings-save-schedule".into()),
+            )
+            .child(
+                button(
                     "schedule-revert",
                     tr("Revert Draft"),
                     self.schedule_dirty && !self.saving_schedule,
                     cx.listener(|this, _, _, cx| this.revert_schedule(cx)),
-                ))
-                .when(self.schedule_dirty, |row| {
-                    row.child(note(tr("Unsaved preferences")))
-                }),
-        )
+                )
+                .debug_selector(|| "settings-revert-schedule".into()),
+            )
+            .child(
+                schedule_status_slot(
+                    "settings-schedule-status",
+                    status,
+                    color,
+                    &self.schedule_status_scroll,
+                    &self.schedule_status_focus,
+                )
+                .flex_1()
+                .min_w(px(148.)),
+            )
     }
 
     fn local_paths(&self, cx: &App) -> Div {
@@ -1231,16 +1410,22 @@ impl Section {
         Self::Advanced,
     ];
 
-    fn label(self) -> &'static str {
+    fn label_key(self) -> &'static str {
         match self {
-            Self::Connections => tr("Connections"),
-            Self::Appearance => tr("Appearance & language"),
-            Self::Schedule => tr("Sync & schedules"),
-            Self::Advanced => tr("Advanced"),
+            Self::Connections => "Connections",
+            Self::Appearance => "Appearance & language",
+            Self::Schedule => "Sync & schedules",
+            Self::Advanced => "Advanced",
         }
     }
 
-    fn matches(self, query: &str) -> bool {
+    fn label(self) -> &'static str {
+        tr(self.label_key())
+    }
+
+    fn search_score(self, query: &str) -> Option<usize> {
+        let mut words = search_words(query).peekable();
+        words.peek()?;
         let terms = match self {
             Self::Connections => {
                 "Connections Weibo Google Photos account cookie keyring credential login authentication token \
@@ -1262,9 +1447,57 @@ impl Section {
                  Nâng cao tệp cấu hình lưu trữ cơ sở dữ liệu trên máy"
             }
         };
-        let haystack = vietnamese_fold(terms);
-        query.split_whitespace().all(|word| haystack.contains(word))
+        let commands: &[&str] = match self {
+            Self::Appearance => &[COPY_THEME_LABEL, PREVIEW_THEME_LABEL, RESET_STYLE_LABEL],
+            Self::Schedule => &[WATCH_CHECK_LABEL],
+            _ => &[],
+        };
+        let accents = if self == Self::Appearance {
+            ACCENT_CHOICES
+        } else {
+            &[]
+        };
+        let keys = std::iter::once(self.label_key())
+            .chain(commands.iter().copied())
+            .chain(accents.iter().map(|&(_, key)| key));
+        let mut terms = terms.to_owned();
+        for key in keys {
+            terms.push(' ');
+            terms.push_str(key);
+            for &(language, _) in Language::CHOICES {
+                let translated = language.translate(key);
+                if translated != key {
+                    terms.push(' ');
+                    terms.push_str(translated);
+                }
+            }
+        }
+        let terms = vietnamese_fold(&terms);
+        words.try_fold(0, |score, query| {
+            // Keep one- and two-letter prefixes broad while people type. For
+            // longer words, an exact match (Tím) outranks a prefix (times).
+            let rank_exact = query.chars().nth(2).is_some();
+            let rank = search_words(&terms)
+                .filter(|word| word.starts_with(query))
+                .map(|word| usize::from(rank_exact && word == query))
+                .max()?;
+            Some(score + rank)
+        })
     }
+}
+
+fn search_sections(query: &str) -> impl Iterator<Item = Section> {
+    let scores = Section::ALL.map(|section| section.search_score(query));
+    let best = scores.iter().copied().flatten().max();
+    Section::ALL
+        .into_iter()
+        .zip(scores)
+        .filter_map(move |(section, score)| (score.is_some() && score == best).then_some(section))
+}
+
+fn search_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
 }
 
 impl gpui::EventEmitter<Edit> for SettingsPane {}
@@ -1399,11 +1632,7 @@ impl SettingsPane {
         .child(Self::choices(
             "Accent",
             style.accent,
-            &[
-                (None, tr("Violet")),
-                (Some([0x70_e7cf, 0x00_6153]), tr("Teal")),
-                (Some([0x8f_caff, 0x13_519a]), tr("Blue")),
-            ],
+            ACCENT_CHOICES,
             |s, v| s.accent = v,
             cx,
         ))
@@ -1424,7 +1653,7 @@ impl SettingsPane {
                 .child(
                     button(
                         "copy-style",
-                        tr("Copy theme JSON"),
+                        tr(COPY_THEME_LABEL),
                         true,
                         cx.listener(|this, _, _, cx| this.copy_style(cx)),
                     )
@@ -1432,7 +1661,7 @@ impl SettingsPane {
                 )
                 .child(button(
                     "paste-style",
-                    tr("Preview from clipboard"),
+                    tr(PREVIEW_THEME_LABEL),
                     true,
                     cx.listener(|this, _, _, cx| {
                         if let Some(style) = cx
@@ -1451,7 +1680,7 @@ impl SettingsPane {
                 ))
                 .child(button(
                     "reset-style",
-                    tr("Reset to defaults"),
+                    tr(RESET_STYLE_LABEL),
                     true,
                     cx.listener(|this, _, _, cx| this.preview(Style::default(), cx)),
                 )),
@@ -1528,12 +1757,10 @@ impl Render for SettingsPane {
         let query = vietnamese_fold(self.search.read(cx).text().trim());
         let mut body = div().w_full().min_w_0().flex().flex_col().gap_4();
         let mut found = false;
-        for section in Section::ALL {
-            if query.is_empty() && self.section != section
-                || !query.is_empty() && !section.matches(&query)
-            {
-                continue;
-            }
+        let sections = std::iter::once(self.section)
+            .filter(|_| query.is_empty())
+            .chain(search_sections(&query));
+        for section in sections {
             found = true;
             body = body.child(match section {
                 Section::Appearance => self.appearance(cx),
@@ -1547,12 +1774,25 @@ impl Render for SettingsPane {
                 "No settings found. Try another term or clear the search.",
             )));
         }
+        // Own the form handle so the raw status regions can reveal themselves
+        // on focus. The Kit scrollbar still handles stock controls' reveals.
         let content = div()
-            .id("settings-scroll")
-            .debug_selector(|| "settings-scroll".into())
+            .relative()
             .size_full()
-            .child(body.pb_5())
-            .overflow_y_scrollbar();
+            .overflow_y_hidden()
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .debug_selector(|| "settings-scroll".into())
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .lock_scroll_axis()
+                    .track_scroll(&self.form_scroll)
+                    .child(body.min_h_full().flex_none().pb_5()),
+            )
+            .vertical_scrollbar(&self.form_scroll);
         div()
             .debug_selector(|| "settings-workspace".into())
             .size_full()
@@ -1776,9 +2016,57 @@ mod tests {
             ),
         ] {
             for query in terms {
-                assert!(section.matches(&vietnamese_fold(query)), "{query}");
+                assert!(
+                    search_sections(&vietnamese_fold(query)).any(|hit| hit == section),
+                    "{query}"
+                );
             }
-            assert!(!section.matches("unknown fixture"));
+        }
+        assert!(search_sections("unknown fixture").next().is_none());
+    }
+
+    #[test]
+    fn search_matches_rendered_labels_in_both_languages_without_substring_noise() {
+        for (section, label) in [
+            (Section::Schedule, WATCH_CHECK_LABEL),
+            (Section::Appearance, PREVIEW_THEME_LABEL),
+        ]
+        .into_iter()
+        .chain(
+            ACCENT_CHOICES
+                .iter()
+                .map(|&(_, label)| (Section::Appearance, label)),
+        ) {
+            for language in [Language::En, Language::Vi] {
+                let label = language.translate(label);
+                let query = vietnamese_fold(label);
+                assert!(search_sections(&query).eq([section]), "{label}");
+            }
+        }
+        assert!(search_sections("…").next().is_none());
+    }
+
+    #[test]
+    fn search_continues_to_match_partial_words_within_the_same_section() {
+        for (query, expected) in [
+            ("syn", Section::Schedule),
+            ("sch", Section::Schedule),
+            ("goo", Section::Connections),
+            ("eng", Section::Appearance),
+            ("sched clean", Section::Schedule),
+            ("syn hou", Section::Schedule),
+            ("goo tok", Section::Connections),
+            ("eng fon", Section::Appearance),
+        ] {
+            assert!(search_sections(query).eq([expected]), "{query}");
+        }
+        assert!(search_sections("syn goo").next().is_none());
+        for query in ["s", "ti"] {
+            let short = search_sections(query).collect::<Vec<_>>();
+            assert!(
+                short.contains(&Section::Schedule) && short.contains(&Section::Appearance),
+                "{query}"
+            );
         }
     }
 
@@ -2338,6 +2626,342 @@ mod tests {
                 check_rejected_schedule(cx).is_some(),
                 "use the real Settings save shortcut"
             );
+        }
+
+        #[gpui::test]
+        fn schedule_feedback_preserves_draft_scope_and_action_layout(cx: &mut TestAppContext) {
+            assert!(
+                check_schedule_feedback_layout(cx).is_some(),
+                "mount the compact Schedule and exercise its real draft and Save controls"
+            );
+        }
+
+        fn check_schedule_feedback_layout(cx: &mut TestAppContext) -> Option<()> {
+            const INTERVAL: &str = "timer-4";
+            let (studio, cx, temp) = compact_settings(cx, Language::Vi)?;
+            click(cx, "settings-Schedule")?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            pane.update(cx, |pane, cx| {
+                let mut app = fixture();
+                app.schedule.cleanup_scope = Some(CleanupScopeDto {
+                    configured_mode: ScheduledCleanup::ArchiveToTrash,
+                    allowed_mode: Some(ScheduledCleanup::ArchiveToTrash),
+                });
+                app.schedule.auto_trash_enabled = true;
+                app.schedule.live_watch_enabled = true;
+                app.live_watch.enabled = true;
+                pane.bind_schedule(&app.schedule, cx);
+                pane.app = Some(app);
+                pane.refresh_dirty(cx);
+                cx.notify();
+            });
+            redraw(cx);
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            scroll_at(cx, form.center(), -1_500.);
+            let timer = cx.debug_bounds(INTERVAL)?;
+            if !form.contains(&timer.center()) {
+                scroll_at(
+                    cx,
+                    form.center(),
+                    f32::from(form.center().y - timer.center().y),
+                );
+            }
+            let geometry = schedule_anchors(cx)?;
+            assert!(form.contains(&cx.debug_bounds(INTERVAL)?.center()));
+            click(cx, INTERVAL)?;
+            let focus = pane.read_with(cx, |pane, app| {
+                gpui::Focusable::focus_handle(
+                    pane.timers[TimerField::CleanupHours as usize].read(app),
+                    app,
+                )
+            });
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("x");
+            redraw(cx);
+            assert_eq!(schedule_anchors(cx)?, geometry);
+            assert!(tree(cx)?.contains("Thay đổi dọn dẹp chưa lưu."));
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+
+            let save = if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            };
+            cx.simulate_keystrokes(save);
+            redraw(cx);
+            assert_eq!(schedule_anchors(cx)?, geometry);
+            let invalid = tree(cx)?;
+            assert!(invalid.contains("Cleanup interval must be a whole number."));
+            let archive_warning = cx.update(|_, app| {
+                let _palette = paint_scope(app);
+                tr(ARCHIVE_WARNING)
+            });
+            assert!(invalid.contains(archive_warning));
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+
+            check_watch_feedback_layout(&pane, cx, &geometry)?;
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+            check_schedule_status_keyboard(&pane, cx)?;
+            check_fitting_watch_status_wheel(&pane, cx)?;
+            assert!(
+                pane.read_with(cx, |pane, _| pane.app.as_ref().is_some_and(|app| {
+                    app.schedule.cleanup_scope.is_some_and(|scope| {
+                        scope.configured_mode == ScheduledCleanup::ArchiveToTrash
+                    })
+                }))
+            );
+            assert!(!temp.path().join("config.toml").exists());
+            assert!(!temp.path().join("state.sqlite3").exists());
+            Some(())
+        }
+
+        fn check_watch_feedback_layout(
+            pane: &Entity<SettingsPane>,
+            cx: &mut VisualTestContext,
+            geometry: &[gpui::Bounds<Pixels>; 8],
+        ) -> Option<()> {
+            // Exercise the real viewport with synthetic task states; do not
+            // schedule a write or dispatch Live Feed Watch to a provider.
+            pane.update(cx, |pane, cx| {
+                pane.checking = true;
+                pane.saving_schedule = true;
+                pane.schedule_error = None;
+                cx.notify();
+            });
+            redraw(cx);
+            assert_eq!(&schedule_anchors(cx)?, geometry);
+            let pending = tree(cx)?;
+            assert!(pending.contains("Đang lưu…"));
+
+            const FAIL: &str = "Dữ liệu thử: không thể kiểm tra bảng tin.";
+            pane.update(cx, |pane, cx| {
+                pane.checking = false;
+                pane.saving_schedule = false;
+                pane.watch_error = Some(FAIL.repeat(20));
+                cx.notify();
+            });
+            redraw(cx);
+            assert_eq!(&schedule_anchors(cx)?, geometry);
+            scroll_at(cx, geometry[0].center(), 1_500.);
+            let watch = cx.debug_bounds("settings-watch-status")?;
+            assert!(geometry[0].contains(&watch.center()));
+            assert!(tree(cx)?.contains(FAIL));
+            let scroll = pane.read_with(cx, |pane, _| pane.watch_status_scroll.clone());
+            scroll_at(cx, watch.center(), -2_000.);
+            let end = scroll.offset().y;
+            assert!(end < px(0.) && end == -scroll.max_offset().y);
+            assert_eq!(cx.debug_bounds("settings-watch-status"), Some(watch));
+            // At the lower edge, the next wheel step belongs to the form.
+            scroll_at(cx, watch.center(), -32.);
+            assert_eq!(scroll.offset().y, end);
+            assert!(cx.debug_bounds("settings-watch-status")?.top() < watch.top());
+            Some(())
+        }
+
+        fn check_schedule_status_keyboard(
+            pane: &Entity<SettingsPane>,
+            cx: &mut VisualTestContext,
+        ) -> Option<()> {
+            let (schedule_focus, schedule_scroll, watch_focus, watch_scroll) =
+                pane.read_with(cx, |pane, _| {
+                    (
+                        pane.schedule_status_focus.clone(),
+                        pane.schedule_status_scroll.clone(),
+                        pane.watch_status_focus.clone(),
+                        pane.watch_status_scroll.clone(),
+                    )
+                });
+            pane.update(cx, |pane, cx| {
+                pane.schedule_error = Some("Dữ liệu thử: lịch phải dùng số nguyên. ".repeat(20));
+                pane.schedule_status_scroll.set_offset(Point::default());
+                pane.watch_status_scroll.set_offset(Point::default());
+                cx.notify();
+            });
+            redraw(cx);
+            // Leave the actual focused cleanup interval; do not directly focus
+            // either status region. Shift-Tab exercises the reverse route.
+            tab_to_status(cx, &schedule_focus, "tab")?;
+            assert_status_reveal(cx, "settings-schedule-status", &schedule_focus, "tab")?;
+            assert_status_paging(cx, "settings-schedule-status", &schedule_scroll)?;
+            tab_to_status(cx, &watch_focus, "shift-tab")?;
+            assert_status_reveal(cx, "settings-watch-status", &watch_focus, "shift-tab")?;
+            assert_status_paging(cx, "settings-watch-status", &watch_scroll)?;
+            Some(())
+        }
+
+        fn tab_to_status(
+            cx: &mut VisualTestContext,
+            target: &gpui::FocusHandle,
+            key: &str,
+        ) -> Option<()> {
+            assert!(!cx.update(|window, _| target.is_focused(window)));
+            // The Windows startup switches add two stops to this compact form.
+            for _ in 0..16 {
+                cx.simulate_keystrokes(key);
+                redraw(cx);
+                if cx.update(|window, _| target.is_focused(window)) {
+                    return Some(());
+                }
+            }
+            None
+        }
+
+        fn assert_status_reveal(
+            cx: &mut VisualTestContext,
+            id: &'static str,
+            focus: &gpui::FocusHandle,
+            navigation: &str,
+        ) -> Option<()> {
+            let forward = navigation == "tab";
+            cx.simulate_keystrokes(if forward { "shift-tab" } else { "tab" });
+            redraw(cx);
+            assert!(!cx.update(|window, _| focus.is_focused(window)));
+
+            // Deliberately put the next tab stop entirely outside the scroll
+            // viewport without changing the current focus.
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            scroll_at(
+                cx,
+                point(form.left() + px(1.), form.center().y),
+                if forward { 1_500. } else { -1_500. },
+            );
+            let hidden = cx.debug_bounds(id)?;
+            assert!(
+                if forward {
+                    hidden.top() >= form.bottom()
+                } else {
+                    hidden.bottom() <= form.top()
+                },
+                "{id} was not offscreen before {navigation}: {hidden:?} in {form:?}"
+            );
+
+            cx.simulate_keystrokes(navigation);
+            // Deliver the requested frame without another key or a forced draw.
+            cx.run_until_parked();
+            assert!(
+                cx.update(gpui::Window::simulate_next_frame) > 0,
+                "{navigation} should schedule a frame to reveal {id}"
+            );
+            cx.run_until_parked();
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+            let shown = cx.debug_bounds(id)?;
+            assert_eq!(cx.debug_bounds("settings-form-viewport"), Some(form));
+            let boundary_delta = if forward {
+                shown.bottom() - form.bottom()
+            } else {
+                shown.top() - form.top()
+            };
+            assert!(
+                f32::from(boundary_delta).abs() <= 1.,
+                "{navigation} must minimally reveal {id}: {shown:?} in {form:?}"
+            );
+            Some(())
+        }
+
+        fn assert_status_paging(
+            cx: &mut VisualTestContext,
+            id: &'static str,
+            scroll: &gpui::ScrollHandle,
+        ) -> Option<()> {
+            let viewport = cx.debug_bounds(id)?;
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            assert!(form.contains(&viewport.center()));
+            let anchors = schedule_anchors(cx)?;
+            assert_eq!(scroll.offset().y, px(0.));
+            cx.simulate_keystrokes("pagedown");
+            redraw(cx);
+            assert!(
+                scroll.offset().y < px(0.),
+                "Page Down must scroll the focused {id}"
+            );
+            assert_eq!(cx.debug_bounds(id), Some(viewport));
+            assert_eq!(schedule_anchors(cx)?, anchors);
+            cx.simulate_keystrokes("pageup");
+            redraw(cx);
+            assert_eq!(scroll.offset().y, px(0.));
+            assert_eq!(schedule_anchors(cx)?, anchors);
+            Some(())
+        }
+
+        fn check_fitting_watch_status_wheel(
+            pane: &Entity<SettingsPane>,
+            cx: &mut VisualTestContext,
+        ) -> Option<()> {
+            pane.update(cx, |pane, cx| {
+                if let Some(app) = pane.app.as_mut() {
+                    app.live_watch.enabled = false;
+                    app.live_watch.last_error = None;
+                }
+                pane.flags.watch = false;
+                pane.watch_error = None;
+                cx.notify();
+            });
+            redraw(cx);
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            scroll_at(cx, form.center(), 1_500.);
+            let watch = cx.debug_bounds("settings-watch-status")?;
+            assert!(form.contains(&watch.center()));
+            let scroll = pane.read_with(cx, |pane, _| pane.watch_status_scroll.clone());
+            assert_eq!(scroll.max_offset().y, px(0.));
+            scroll_at(cx, watch.center(), -32.);
+            assert_eq!(scroll.offset().y, px(0.));
+            assert!(cx.debug_bounds("settings-watch-status")?.top() < watch.top());
+            Some(())
+        }
+
+        fn schedule_anchors(cx: &mut VisualTestContext) -> Option<[gpui::Bounds<Pixels>; 8]> {
+            Some([
+                cx.debug_bounds("settings-form-viewport")?,
+                cx.debug_bounds("watch-check")?,
+                cx.debug_bounds("settings-watch-status")?,
+                cx.debug_bounds("settings-cleanup-saved-mode")?,
+                cx.debug_bounds("settings-cleanup-effective-scope")?,
+                cx.debug_bounds("settings-cleanup-archive-warning")?,
+                cx.debug_bounds("settings-save-schedule")?,
+                cx.debug_bounds("settings-revert-schedule")?,
+            ])
+        }
+
+        #[gpui::test]
+        fn settings_search_routes_visible_english_and_vietnamese_labels(cx: &mut TestAppContext) {
+            assert_eq!(
+                check_localized_settings_search(cx),
+                Some(()),
+                "search Settings in English and Vietnamese"
+            );
+        }
+
+        fn check_localized_settings_search(cx: &mut TestAppContext) -> Option<()> {
+            let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            let focus = pane.read_with(cx, |pane, app| {
+                gpui::Focusable::focus_handle(pane.search.read(app), app)
+            });
+            click(cx, "settings-search")?;
+            for (query, schedule) in [
+                ("syn", true),
+                ("Check Now", true),
+                ("Kiểm tra ngay", true),
+                ("Tím", false),
+                ("Xanh ngọc", false),
+                ("Blue", false),
+            ] {
+                // Use the real Search input with the test platform's Unicode clipboard.
+                cx.update(|_, app| {
+                    app.write_to_clipboard(gpui::ClipboardItem::new_string(query.into()));
+                });
+                cx.simulate_keystrokes("ctrl-a ctrl-v");
+                redraw(cx);
+                assert!(cx.update(|window, _| focus.is_focused(window)), "{query}");
+                assert_eq!(cx.debug_bounds("timer-0").is_some(), schedule, "{query}");
+                assert_eq!(
+                    cx.debug_bounds("style-Accent-0").is_some(),
+                    !schedule,
+                    "{query}"
+                );
+            }
+            Some(())
         }
 
         fn compact_settings(
