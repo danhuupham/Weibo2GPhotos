@@ -828,7 +828,9 @@ pub(super) fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
     if let Some(outcome) = &app.last_outcome {
         output = output.child(
             div()
-                .text_color(tone(if outcome.ok {
+                .text_color(tone(if outcome.interrupted {
+                    Tone::Muted
+                } else if outcome.ok {
                     Tone::Success
                 } else {
                     Tone::Danger
@@ -1561,6 +1563,7 @@ mod tests {
             id: 778,
             kind: JobKind::Sync,
             ok: true,
+            interrupted: false,
             started_at: String::new(),
             finished_at: String::new(),
             summary: format!("Synced: 2 uploaded, 3 matched, 1 failed {private}"),
@@ -1572,6 +1575,13 @@ mod tests {
         assert_eq!(report.matches("Vacuum").count(), 1);
         assert!(report.contains("stopping=true") && report.contains("failed=3"));
         assert!(!report.contains(private) && !report.contains("777"));
+
+        let last = app.last_outcome.as_mut().unwrap();
+        last.ok = false;
+        last.interrupted = true;
+        let stopped = diagnostics(&app);
+        assert!(stopped.contains("job-level error=false") && stopped.contains("interrupted=true"));
+        assert!(!stopped.contains(private));
     }
 
     #[test]
@@ -2161,6 +2171,7 @@ mod tests {
             id: 1,
             kind: JobKind::Sync,
             ok: true,
+            interrupted: false,
             started_at: String::new(),
             finished_at: String::new(),
             summary: "12 uploaded, 0 failed".into(),

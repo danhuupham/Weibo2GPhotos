@@ -12,6 +12,9 @@ pub enum MaintError {
     GoogleAuthExpired(String),
     #[error("Interrupted: {0}")]
     Interrupted(String),
+    /// An authorized scheduled cleanup was stopped before its first scan or mutation.
+    #[error("Scheduled cleanup stopped before scanning; no changes were made.")]
+    ScheduledCleanupStoppedBeforeScan,
     #[error("Database error: {0}")]
     Db(#[from] DbError),
     #[error("Media error: {0}")]

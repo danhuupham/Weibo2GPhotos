@@ -184,9 +184,10 @@ pub(super) fn diagnostics(app: &AppStateDto) -> String {
     }
     if let Some(last) = &app.last_outcome {
         lines.push(format!(
-            "Last {} · job-level error={} (individual photo results excluded)",
+            "Last {} · job-level error={} (individual photo results excluded) · interrupted={}",
             last.kind.display_label(),
-            !last.ok
+            last.is_failure(),
+            last.interrupted
         ));
     }
     lines.join("\n")

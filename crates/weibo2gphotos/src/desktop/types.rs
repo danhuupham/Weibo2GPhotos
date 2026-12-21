@@ -138,12 +138,24 @@ pub struct ActiveJobDto {
 pub struct LastJobOutcomeDto {
     pub id: u64,
     pub kind: JobKind,
+    /// False for both interruptions and failures, including on older IPC clients.
     pub ok: bool,
+    /// Work explicitly stopped before any scheduled cleanup scan; older snapshots default to false.
+    #[serde(default)]
+    pub interrupted: bool,
     pub started_at: String,
     pub finished_at: String,
     pub summary: String,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+impl LastJobOutcomeDto {
+    /// Failure that warrants a foreground alert, rather than a no-mutation stop.
+    #[must_use]
+    pub const fn is_failure(&self) -> bool {
+        !self.ok && !self.interrupted
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

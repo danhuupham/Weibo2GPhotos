@@ -3200,21 +3200,27 @@ mod tests {
         assert_eq!(unconfirmed.search.trashed, 0);
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
 
+        let stop = StopEvent::new();
+        stop.set();
         settings.search_trash.include_albums = Some(Vec::new());
-        let empty =
-            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
-        assert_eq!(empty.search.trashed, 0);
+        for signal in [None, Some(&stop)] {
+            let empty =
+                auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), signal, false).unwrap();
+            assert!(!empty.has_failures());
+            assert_eq!(empty.search.trashed, 0);
+        }
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
 
         settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
-
-        let stop = StopEvent::new();
-        stop.set();
         let stopped =
-            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), Some(&stop), false).unwrap();
-        assert_eq!(stopped.search.trashed, 0);
-        assert_eq!(stopped.archive.trashed, 0);
+            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), Some(&stop), false);
+        assert!(matches!(
+            stopped,
+            Err(w2g_sync::maint::MaintError::ScheduledCleanupStoppedBeforeScan)
+        ));
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
         assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 0);
+        assert!(backend.trashed.lock().unwrap().is_empty());
 
         let auto_sum =
             auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
