@@ -28,7 +28,12 @@ use gpui_component::{
 use w2g_core::net::sina_cdn::CdnClient;
 use w2g_db::queries::{OverviewPayload, OverviewSummary, UploadBucket};
 
-use super::{StudioRoute, Workspace, launcher::LauncherJob, number};
+use super::{
+    StudioRoute, Workspace,
+    launcher::LauncherJob,
+    notices::{NoticeEvent, NoticeLevel, NoticeSource},
+    number,
+};
 use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{
@@ -67,13 +72,13 @@ pub(super) struct DashboardPane {
     last_overview_start: Option<Instant>,
     action_task: Option<Task<()>>,
     confirm_force: Option<u64>,
-    job_notice: Option<(bool, String)>,
     range: (&'static str, i64, Option<i64>),
     show_uploaded: bool,
     show_filtered: bool,
 }
 
 impl EventEmitter<StudioRoute> for DashboardPane {}
+impl EventEmitter<NoticeEvent> for DashboardPane {}
 
 impl DashboardPane {
     pub(super) fn new(runtime: DesktopRuntime) -> Self {
@@ -97,7 +102,6 @@ impl DashboardPane {
             last_overview_start: None,
             action_task: None,
             confirm_force: None,
-            job_notice: None,
             range: DEFAULT_RANGE,
             show_uploaded: true,
             show_filtered: true,
@@ -305,31 +309,6 @@ impl DashboardPane {
                     .bg(cx.theme().skeleton),
             );
         }
-        if let Some((ok, notice)) = &pane.job_notice {
-            controls = controls.child(
-                h_flex()
-                    .id("studio-job-notice")
-                    .role(Role::Status)
-                    .min_w_0()
-                    .flex_wrap()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(tone(if *ok { Tone::Success } else { Tone::Danger }))
-                    .child(notice.clone())
-                    .child(
-                        job_button(
-                            entity,
-                            "dismiss-job-notice",
-                            tr("Dismiss"),
-                            false,
-                            JobAction::Dismiss,
-                        )
-                        .small()
-                        .compact()
-                        .ghost(),
-                    ),
-            );
-        }
         controls
     }
 
@@ -356,11 +335,10 @@ impl DashboardPane {
     }
 
     fn handle_job_action(&mut self, action: JobAction, cx: &mut Context<'_, Self>) {
-        if self.action_task.is_some() && !matches!(action, JobAction::Dismiss) {
+        if self.action_task.is_some() {
             return;
         }
         match action {
-            JobAction::Dismiss => self.job_notice = None,
             JobAction::CancelForce => self.confirm_force = None,
             JobAction::AskForce(id) => {
                 if self.app.as_ref().is_some_and(|app| can_force(app, id)) {
@@ -400,10 +378,11 @@ impl DashboardPane {
         self.action_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |pane, cx| {
-                pane.job_notice = Some(match result {
-                    Ok(message) => (true, message),
-                    Err(message) => (false, message),
-                });
+                let (level, message) = match result {
+                    Ok(message) => (NoticeLevel::Success, message),
+                    Err(message) => (NoticeLevel::Error, message),
+                };
+                cx.emit(NoticeEvent::Show(NoticeSource::Sync, level, message));
                 pane.action_task = None;
                 pane.refresh(cx);
                 cx.notify();
@@ -419,7 +398,6 @@ enum JobAction {
     AskForce(u64),
     ConfirmForce(u64),
     CancelForce,
-    Dismiss,
 }
 
 pub(super) fn job_phase(job: &ActiveJobDto) -> String {
@@ -617,6 +595,7 @@ impl Render for DashboardPane {
         }
         div()
             .id("dashboard-scroll")
+            .debug_selector(|| "dashboard-workspace".into())
             .size_full()
             .child(
                 body.when(!is_new, |body| {
@@ -2105,19 +2084,57 @@ mod tests {
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
         cx.simulate_resize(gpui::size(px(960.), px(560.)));
         cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        let bounds = |cx: &mut gpui::VisualTestContext| {
+            ["studio-toolbar", "dashboard-workspace"].map(|name| cx.debug_bounds(name))
+        };
+        let before = bounds(cx);
+        assert!(before.iter().all(Option::is_some));
         let sync = cx.debug_bounds(ALL_ALBUMS_SYNC_LABEL).unwrap();
         cx.simulate_click(sync.center(), gpui::Modifiers::default());
         cx.run_until_parked();
+        assert_eq!(
+            bounds(cx),
+            before,
+            "notice must not reflow the toolbar or page"
+        );
+        assert!(cx.debug_bounds("studio-notice-sync").is_some());
+        assert!(studio_loader_labels(cx).is_some_and(|tree| tree.contains("offline Studio demo")));
+
         let studio = root
             .read_with(cx, |root, _| StudioRoot::entity(root))
             .unwrap();
         studio.read_with(cx, |studio, cx| {
             let pane = studio.dashboard.read(cx);
-            let (ok, notice) = pane.job_notice.as_ref().unwrap();
-            assert!(!ok && notice.contains("offline Studio demo"));
             assert_eq!(pane.overview.as_ref().unwrap().summary.photos_total, 500);
         });
+        // A toast cannot intercept the Activity toolbar control or its modal.
+        click_notice_test_control(cx, "open-activity");
+        assert!(studio.read_with(cx, |studio, _| studio.activity_open));
+        assert!(cx.debug_bounds("studio-notice-sync").is_none());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(bounds(cx), before);
+        assert!(cx.debug_bounds("studio-notice-sync").is_some());
+
+        click_notice_test_control(cx, "dismiss-studio-notice-sync");
+        assert!(cx.debug_bounds("studio-notice-sync").is_none());
+        assert_eq!(
+            bounds(cx),
+            before,
+            "dismissal must not reflow the toolbar or page"
+        );
         assert!(runtime.app_state_sync().active_job.is_none());
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+    fn click_notice_test_control(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let bounds = cx.debug_bounds(selector);
+        assert!(bounds.is_some(), "missing control {selector}");
+        if let Some(bounds) = bounds {
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]

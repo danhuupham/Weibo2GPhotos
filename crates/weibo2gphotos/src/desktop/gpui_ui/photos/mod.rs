@@ -28,6 +28,7 @@ use w2g_sync::maint::photo_actions::{
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 use super::input::{Input, InputChanged};
+use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, Notices};
 use super::thumbnails::{cdn_fetcher, load_thumbnail};
 use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::runtime::DesktopRuntime;
@@ -139,7 +140,7 @@ pub(crate) struct PhotosPane {
     cleanup_review: Option<CleanupReview>,
     cleanup_id: u64,
     busy: bool,
-    outcome: Option<String>,
+    notices: Option<Entity<Notices>>,
     loupe: Loupe,
     preview_active: bool,
     preview_pending: Option<(String, String, u64)>,
@@ -165,6 +166,7 @@ pub(crate) struct PhotosPane {
 }
 
 impl gpui::EventEmitter<PhotoDialogChanged> for PhotosPane {}
+impl gpui::EventEmitter<NoticeEvent> for PhotosPane {}
 
 impl PhotosPane {
     pub(crate) fn new(
@@ -211,7 +213,7 @@ impl PhotosPane {
             cleanup_review: None,
             cleanup_id: 0,
             busy: false,
-            outcome: None,
+            notices: None,
             loupe: Loupe::default(),
             preview_active: false,
             preview_pending: None,
@@ -545,6 +547,11 @@ impl PhotosPane {
             .detail
             .as_ref()
             .is_some_and(|detail| detail.item.uid == uid && detail.item.pid == pid)
+    }
+
+    pub(super) fn with_notices(mut self, notices: Entity<Notices>) -> Self {
+        self.notices = Some(notices);
+        self
     }
 
     pub(super) const fn dialog_is_open(&self) -> bool {
@@ -900,7 +907,7 @@ impl PhotosPane {
         + 'static,
     ) {
         self.busy = true;
-        self.outcome = None;
+        cx.emit(NoticeEvent::Clear(NoticeSource::Photos));
         let runtime = self.runtime.clone();
         let stop = Arc::clone(&self.stop);
         let task = cx.background_spawn(async move { work(runtime, &stop) });
@@ -919,7 +926,7 @@ impl PhotosPane {
         cx: &mut Context<'_, Self>,
     ) {
         self.busy = false;
-        self.outcome = Some(match result {
+        let (level, message) = match result {
             Ok(summary) => {
                 for item in &summary.items {
                     if item.outcome == PhotoActionOutcome::Applied
@@ -933,17 +940,24 @@ impl PhotosPane {
                         .then_some(item.reason.as_deref())
                         .flatten()
                 });
-                format!(
+                let level = match (summary.applied, summary.has_failures(), summary.skipped) {
+                    (0, true, _) => NoticeLevel::Error,
+                    (_, true, _) | (_, _, 1..) => NoticeLevel::Warning,
+                    _ => NoticeLevel::Success,
+                };
+                let message = format!(
                     "{}: {} applied, {} skipped, {} failed{}",
                     kind.display_label(),
                     summary.applied,
                     summary.skipped,
                     summary.failed,
                     detail.map_or_else(String::new, |error| format!(" • {error}"))
-                )
+                );
+                (level, message)
             }
-            Err(error) => error,
-        });
+            Err(error) => (NoticeLevel::Error, error),
+        };
+        cx.emit(NoticeEvent::Show(NoticeSource::Photos, level, message));
         self.load(true, cx);
     }
 
@@ -1573,27 +1587,261 @@ mod gpui_tests {
                 );
             }
         }
-        // A transient action outcome banner shrinks the gallery; the scrollbar fallback stays reachable.
+        check_photo_notice(cx, &pane, &fixture);
+        assert!(
+            check_mixed_notice_scrolling(cx, &studio, &pane, &fixture).is_some(),
+            "both notices and the compact viewport must be rendered"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_photo_notice(
+        cx: &mut gpui::VisualTestContext,
+        pane: &Entity<PhotosPane>,
+        fixture: &PhotoItem,
+    ) {
+        use gpui::{px, size};
+
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.run_until_parked();
+        let populated = pane.update(cx, |pane, cx| {
+            let result = populate_grid(pane, fixture);
+            cx.notify();
+            result
+        });
+        assert!(populated.is_ok(), "{populated:?}");
+        cx.run_until_parked();
+        let geometry = |cx: &mut gpui::VisualTestContext| {
+            ["photos-gallery", "photos-body", "photos-tile-last"].map(|name| cx.debug_bounds(name))
+        };
+        let before = geometry(cx);
+        assert!(before.iter().all(Option::is_some));
+        pane.update(cx, |_, cx| {
+            cx.emit(NoticeEvent::Show(
+                NoticeSource::Photos,
+                NoticeLevel::Warning,
+                "Ảnh chưa được chuyển vì thao tác dọn dẹp cần kiểm tra lại. ".repeat(8),
+            ));
+        });
+        cx.run_until_parked();
+        let notice = cx.debug_bounds("studio-notice-photos");
+        assert!(notice.is_some_and(|notice| notice.size.height > px(80.)));
+        assert_eq!(
+            geometry(cx),
+            before,
+            "the wrapped toast must not move the gallery"
+        );
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y),
+            px(0.)
+        );
+
+        let dismiss = cx.debug_bounds("dismiss-studio-notice-photos");
+        assert!(dismiss.is_some());
+        if let Some(dismiss) = dismiss {
+            cx.simulate_click(dismiss.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("studio-notice-photos").is_none());
+        assert_eq!(geometry(cx), before);
+
+        check_gallery_page_reset_when_scrolled(cx, pane);
+        check_photo_pager_with_notice(cx, pane, fixture);
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_gallery_page_reset_when_scrolled(
+        cx: &mut gpui::VisualTestContext,
+        pane: &Entity<PhotosPane>,
+    ) {
+        use gpui::{point, px};
+
+        // Add another set of rendered tiles with distinct keys and existing
+        // in-memory thumbnails. The overflow must come from content, not a toast.
         pane.update(cx, |pane, cx| {
-            populate_grid(pane, &fixture).expect("valid fixture page size");
-            pane.outcome = Some("Trash: 1 applied, 0 skipped, 0 failed".to_owned());
+            add_fixture_overflow(pane);
             cx.notify();
         });
         cx.run_until_parked();
+        let max_scroll = pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y);
         assert!(
-            pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y > px(0.)),
-            "outcome banner should expose vertical scroll fallback on 1440x900"
+            max_scroll > px(0.),
+            "extra rendered rows must overflow the gallery"
         );
-        // Changing pages resets the scrolled gallery back to the top.
         pane.update(cx, |pane, cx| {
             pane.gallery_scroll
-                .set_offset(gpui::point(px(0.), px(-120.)));
-            assert!(pane.gallery_scroll.offset().y < px(0.));
+                .set_offset(point(px(0.), -max_scroll.min(px(120.))));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        pane.update(cx, |pane, cx| {
+            assert!(
+                pane.gallery_scroll.offset().y < px(0.),
+                "a painted frame must be scrolled"
+            );
             pane.set_page(2, cx);
+            assert_eq!(pane.filters.page, 2);
             assert_eq!(pane.gallery_scroll.offset().y, px(0.));
         });
+    }
+
+    #[cfg(debug_assertions)]
+    fn add_fixture_overflow(pane: &mut PhotosPane) {
+        if let Some(page) = &mut pane.page {
+            let first_rows = page.items.clone();
+            for mut photo in first_rows {
+                let thumbnail = pane.thumbnails.get(&photo_key(&photo)).cloned();
+                photo.pid += "-overflow";
+                if let Some(thumbnail) = thumbnail {
+                    pane.thumbnails.insert(photo_key(&photo), thumbnail);
+                }
+                page.items.push(photo);
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_photo_pager_with_notice(
+        cx: &mut gpui::VisualTestContext,
+        pane: &Entity<PhotosPane>,
+        fixture: &PhotoItem,
+    ) {
+        use crate::desktop::gpui_ui::{preferences::Style, theme};
+        use gpui::{px, size};
+
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.size = 18;
+            theme::update(app, style, window.appearance());
+        });
+        cx.run_until_parked();
+        let populated = pane.update(cx, |pane, cx| {
+            pane.filters.page = 1;
+            let result = populate_grid(pane, fixture);
+            pane.jump.update(cx, |jump, cx| jump.set_text("2", cx));
+            cx.emit(NoticeEvent::Show(
+                NoticeSource::Photos,
+                NoticeLevel::Success,
+                "Photos checked and updated.".to_owned(),
+            ));
+            cx.notify();
+            result
+        });
+        assert!(populated.is_ok(), "{populated:?}");
+        cx.run_until_parked();
+        let notice = cx.debug_bounds("studio-notice-photos");
+        let pager = cx.debug_bounds("photos-pagination");
+        assert!(
+            notice
+                .zip(pager)
+                .is_some_and(|(n, p)| n.bottom() < p.origin.y)
+        );
+        let before = pane.read_with(cx, |pane, cx| {
+            assert_eq!(pane.filters.page, 1);
+            assert_eq!(pane.jump.read(cx).text(), "2");
+            pane.query_id
+        });
+        let go = cx.debug_bounds("photos-page-go");
+        assert!(go.is_some());
+        if let Some(go) = go {
+            cx.simulate_click(go.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        }
+        // The empty SQLite fixture can clamp a settled page 2 back to 1,
+        // but the clickable Go button must still dispatch a new page query.
+        assert_ne!(pane.read_with(cx, |pane, _| pane.query_id), before);
+        assert!(cx.debug_bounds("studio-notice-photos").is_some());
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_mixed_notice_scrolling(
+        cx: &mut gpui::VisualTestContext,
+        studio: &Entity<crate::desktop::gpui_ui::StudioRoot>,
+        pane: &Entity<PhotosPane>,
+        fixture: &PhotoItem,
+    ) -> Option<()> {
+        // The compact pager check leaves its photo notice showing at 960×560.
+        // Emit an older Sync result, then replace the photo result with a
+        // longer one so the real older Dismiss button is below the viewport.
+        let (dashboard, notices) = studio.read_with(cx, |studio, _| {
+            (studio.dashboard.clone(), studio.notices.clone())
+        });
+        dashboard.update(cx, |_, cx| {
+            cx.emit(NoticeEvent::Show(
+                NoticeSource::Sync,
+                NoticeLevel::Success,
+                "Global Sync fixture finished.".into(),
+            ));
+        });
+        let body = pane.update(cx, |pane, cx| {
+            pane.filters.page = 1;
+            populate_grid(pane, fixture).ok()?;
+            add_fixture_overflow(pane);
+            cx.emit(NoticeEvent::Show(
+                NoticeSource::Photos,
+                NoticeLevel::Warning,
+                "Photo review found an item that needs a closer look before changing the library. "
+                    .repeat(24),
+            ));
+            cx.notify();
+            Some(pane.body_scroll.clone())
+        })?;
+        let scroll = notices.read_with(cx, |notices, _| notices.test_scroll_handle());
+        cx.run_until_parked();
+        scroll_to_older_notice(cx, &scroll, &body)
+    }
+
+    #[cfg(debug_assertions)]
+    fn scroll_to_older_notice(
+        cx: &mut gpui::VisualTestContext,
+        scroll: &ScrollHandle,
+        body: &ScrollHandle,
+    ) -> Option<()> {
+        use gpui::{point, px};
+
+        let host = cx.debug_bounds("studio-notices")?;
+        let photos = cx.debug_bounds("studio-notice-photos")?;
+        let position = host.center();
+        assert!(photos.top() <= position.y && photos.bottom() >= position.y);
+        let max_scroll = scroll.max_offset().y;
+        assert!(max_scroll > px(0.), "the stacked cards must overflow");
+        assert_eq!(scroll.offset().y, px(0.));
+        assert!(
+            body.max_offset().y > px(0.),
+            "the Photos body can also scroll"
+        );
+        let old_body_offset = body.offset();
+        assert!(
+            cx.debug_bounds("dismiss-studio-notice-sync")
+                .is_none_or(|button| button.center().y >= host.bottom()),
+            "the old button starts below the visible stack"
+        );
+        cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), -max_scroll)),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        assert!(
+            scroll.offset().y < px(0.),
+            "the notice stack took the wheel"
+        );
+        assert_eq!(
+            body.offset(),
+            old_body_offset,
+            "Photos did not take the wheel"
+        );
+        let dismiss = cx.debug_bounds("dismiss-studio-notice-sync")?.center();
+        assert!(dismiss.y >= host.top() && dismiss.y < host.bottom());
+        cx.simulate_click(dismiss, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("studio-notice-sync").is_none());
+        assert!(cx.debug_bounds("studio-notice-photos").is_some());
+        Some(())
     }
 
     #[gpui::test]
