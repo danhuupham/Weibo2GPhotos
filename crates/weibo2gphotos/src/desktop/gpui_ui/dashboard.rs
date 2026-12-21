@@ -10,14 +10,16 @@ use crate::desktop::gpui_ui::theme::{
     Tone, card, empty_state, eyebrow, paint_scope, section_title, tone,
 };
 use gpui::{
-    App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, IntoElement, ParentElement,
-    Render, Role, SharedString, Stateful, Styled, Task, Window, div, prelude::*, px,
+    AnyWindowHandle, App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
+    IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString, Stateful, Styled, Task,
+    Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
+    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariants},
     chart::PieChart,
+    dialog::{DialogFooter, DialogId},
     group_box::{GroupBox, GroupBoxVariants},
     h_flex,
     scroll::ScrollableElement,
@@ -41,6 +43,7 @@ use crate::desktop::types::{
 };
 
 const ALL_ALBUMS_SYNC_LABEL: &str = "Sync all albums";
+pub(super) const EXTERNAL_LIBRARY_LOCK_REASON: &str = "Library locked by another process";
 const DEFAULT_RANGE: (&str, i64, Option<i64>) = ("3D", 3, None);
 const RANGES: [(&str, i64, Option<i64>); 7] = [
     ("12H", 1, Some(12)),
@@ -58,6 +61,49 @@ const PHOTO_STATUS_ROW_HEIGHT: gpui::Pixels = px(31.);
 
 type OverviewRead = Result<Arc<OverviewPayload>, String>;
 
+struct ForceReview {
+    job_id: u64,
+    dialog: DialogId,
+    window: AnyWindowHandle,
+    scope: Option<FocusHandle>,
+}
+
+impl ForceReview {
+    fn close_after_job_change(self, refresh_focus: &FocusHandle, cx: &mut App) {
+        let _ = self.window.update(cx, |_, window, cx| {
+            let previous = window.focused(cx);
+            let owned_focus = self.scope.as_ref().is_some_and(|scope| {
+                scope.is_focused(window) || scope.contains_focused(window, cx)
+            });
+            window.close_dialog_by_id(self.dialog, cx);
+            if owned_focus
+                && !window.has_active_dialog(cx)
+                && !window.has_active_sheet(cx)
+                && refresh_focus.is_rendered(window)
+            {
+                // The job's trigger is disappearing. Use the mounted,
+                // non-destructive Refresh control instead of the old button.
+                refresh_focus.focus(window, cx);
+            } else if !owned_focus
+                && let Some(previous) =
+                    previous.filter(|focus| focus.is_rendered(window) && !focus.is_focused(window))
+            {
+                // Kit restores the opening trigger when closing the top
+                // dialog. Keep focus that had already moved away.
+                previous.focus(window, cx);
+            }
+        });
+    }
+}
+
+struct ForceTrigger {
+    job_id: u64,
+    focus: FocusHandle,
+}
+
+#[cfg(all(test, debug_assertions, feature = "gpui-ui-test"))]
+type RecordedStops = Rc<std::cell::RefCell<Vec<SyncStopReq>>>;
+
 pub(super) struct DashboardPane {
     runtime: DesktopRuntime,
     pub(super) app: Option<AppStateDto>,
@@ -71,7 +117,11 @@ pub(super) struct DashboardPane {
     overview_db_version: Option<String>,
     last_overview_start: Option<Instant>,
     action_task: Option<Task<()>>,
-    confirm_force: Option<u64>,
+    force_review: Option<ForceReview>,
+    force_trigger: Option<ForceTrigger>,
+    pub(super) refresh_focus: FocusHandle,
+    #[cfg(all(test, debug_assertions, feature = "gpui-ui-test"))]
+    recorded_stops: Option<RecordedStops>,
     range: (&'static str, i64, Option<i64>),
     show_uploaded: bool,
     show_filtered: bool,
@@ -81,7 +131,7 @@ impl EventEmitter<StudioRoute> for DashboardPane {}
 impl EventEmitter<NoticeEvent> for DashboardPane {}
 
 impl DashboardPane {
-    pub(super) fn new(runtime: DesktopRuntime) -> Self {
+    pub(super) fn new(runtime: DesktopRuntime, cx: &App) -> Self {
         let cache = runtime.is_demo().then(|| {
             DashboardState::new(
                 runtime.db_path().to_path_buf(),
@@ -101,7 +151,11 @@ impl DashboardPane {
             overview_db_version: None,
             last_overview_start: None,
             action_task: None,
-            confirm_force: None,
+            force_review: None,
+            force_trigger: None,
+            refresh_focus: cx.focus_handle().tab_stop(true),
+            #[cfg(all(test, debug_assertions, feature = "gpui-ui-test"))]
+            recorded_stops: None,
             range: DEFAULT_RANGE,
             show_uploaded: true,
             show_filtered: true,
@@ -137,11 +191,21 @@ impl DashboardPane {
         let due = self
             .last_overview_start
             .is_none_or(|last| last.elapsed() >= DB_REFRESH_INTERVAL);
-        if self
-            .confirm_force
-            .is_some_and(|id| !can_force(&snapshot, id))
-        {
-            self.confirm_force = None;
+        let abandoned_review = self
+            .force_review
+            .take_if(|review| !can_force(&snapshot, review.job_id));
+        let stopping = active_jobs(&snapshot)
+            .0
+            .filter(|job| job.stop_requested)
+            .map(|job| job.id);
+        if self.force_trigger.as_ref().map(|trigger| trigger.job_id) != stopping {
+            self.force_trigger = stopping.map(|job_id| ForceTrigger {
+                job_id,
+                focus: cx.focus_handle().tab_stop(true),
+            });
+        }
+        if let Some(review) = abandoned_review {
+            review.close_after_job_change(&self.refresh_focus, cx);
         }
         self.app = Some(snapshot);
         self.state_task = None;
@@ -263,14 +327,24 @@ impl DashboardPane {
         let pane = entity.read(cx);
         let mut controls = div().min_w_0().flex().flex_col().gap_2();
         if let Some(app) = &pane.app {
-            let disabled = pane.action_task.is_some() || pane.confirm_force.is_some();
+            let disabled = pane.action_task.is_some() || pane.force_review.is_some();
             let (sync, maintenance) = active_jobs(app);
             let mut buttons = div().flex().flex_wrap().gap_2();
             if let Some(job) = maintenance {
-                buttons = buttons.child(stop_control(entity, job, disabled));
+                buttons = buttons.child(stop_control(
+                    entity,
+                    job,
+                    disabled,
+                    pane.force_trigger.as_ref(),
+                ));
             }
             if let Some(job) = sync {
-                buttons = buttons.child(stop_control(entity, job, disabled));
+                buttons = buttons.child(stop_control(
+                    entity,
+                    job,
+                    disabled,
+                    pane.force_trigger.as_ref(),
+                ));
             } else {
                 buttons = buttons.child(
                     job_button(
@@ -280,20 +354,13 @@ impl DashboardPane {
                         disabled || !can_start(app),
                         JobAction::Start,
                     )
+                    .when(app.external_lock_holder.is_some(), |button| {
+                        button.tooltip(tr(EXTERNAL_LIBRARY_LOCK_REASON))
+                    })
                     .debug_selector(|| ALL_ALBUMS_SYNC_LABEL.to_owned()),
                 );
             }
             controls = controls.child(buttons);
-            if app.external_lock_holder.is_some() {
-                controls = controls.child(
-                    div()
-                        .text_color(tone(Tone::Muted))
-                        .child(tr("Library locked by another process")),
-                );
-            }
-            if let Some(id) = pane.confirm_force {
-                controls = controls.child(force_confirmation(entity, id));
-            }
         } else {
             // The toolbar can be shown alongside another loader. Keep its block static.
             controls = controls.child(
@@ -314,7 +381,7 @@ impl DashboardPane {
 
     pub(super) fn launcher_job(&self) -> Option<LauncherJob> {
         let app = self.app.as_ref()?;
-        if self.action_task.is_some() || self.confirm_force.is_some() {
+        if self.action_task.is_some() || self.force_review.is_some() {
             return None;
         }
         if let Some(sync) = active_jobs(app).0 {
@@ -335,30 +402,13 @@ impl DashboardPane {
     }
 
     fn handle_job_action(&mut self, action: JobAction, cx: &mut Context<'_, Self>) {
-        if self.action_task.is_some() {
+        if self.action_task.is_some() || self.force_review.is_some() {
             return;
         }
         match action {
-            JobAction::CancelForce => self.confirm_force = None,
-            JobAction::AskForce(id) => {
-                if self.app.as_ref().is_some_and(|app| can_force(app, id)) {
-                    self.confirm_force = Some(id);
-                }
-            }
-            JobAction::ConfirmForce(id) => {
-                if self.confirm_force.take() == Some(id)
-                    && self.app.as_ref().is_some_and(|app| can_force(app, id))
-                {
-                    self.run_job(Some(stop_request(id, true)), cx);
-                }
-            }
-            JobAction::Stop(id) => {
-                if self.confirm_force.is_none() {
-                    self.run_job(Some(stop_request(id, false)), cx);
-                }
-            }
+            JobAction::Stop(id) => self.run_job(Some(stop_request(id, false)), cx),
             JobAction::Start => {
-                if self.confirm_force.is_none() && self.app.as_ref().is_some_and(can_start) {
+                if self.app.as_ref().is_some_and(can_start) {
                     self.run_job(None, cx);
                 }
             }
@@ -366,7 +416,130 @@ impl DashboardPane {
         cx.notify();
     }
 
+    fn open_force_review(&mut self, job_id: u64, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(trigger) = self
+            .force_trigger
+            .as_ref()
+            .filter(|trigger| trigger.job_id == job_id)
+        else {
+            return;
+        };
+        if self.action_task.is_some()
+            || self.force_review.is_some()
+            || !self.app.as_ref().is_some_and(|app| can_force(app, job_id))
+            || window.has_active_dialog(cx)
+        {
+            return;
+        }
+        // Kit buttons don't take focus on pointer down. Explicitly focus the
+        // real trigger so the modal can return there for either input path.
+        trigger.focus.focus(window, cx);
+        let pane = cx.weak_entity();
+        // The builder and button handlers outlive this event. Use the identity
+        // returned by Kit, not just the job ID, to reject a replaced review.
+        let dialog = Rc::new(std::cell::Cell::new(None));
+        let id = Rc::clone(&dialog);
+        let handle = window.open_alert_dialog(cx, move |alert, _, _| {
+            let cancel = {
+                let pane = pane.clone();
+                let id = Rc::clone(&id);
+                move |window: &mut Window, cx: &mut App| {
+                    if let Some(dialog) = id.get() {
+                        let _ = pane.update(cx, |pane, cx| {
+                            let _ = pane.close_force_review(dialog, window, cx);
+                        });
+                    }
+                }
+            };
+            let escape = cancel.clone();
+            let confirm_pane = pane.clone();
+            let confirm_dialog = Rc::clone(&id);
+            alert
+                .title(tr("Force stop this sync job?"))
+                .description(tr(
+                    "The in-flight batch is aborted and stays unuploaded. Use Stop to finish it safely.",
+                ))
+                // Kit binds any bare Enter in its Dialog context to Confirm.
+                // Here the focused button owns Enter/Space and checks both
+                // key edges; Cancel is the first focus stop. Escape is local.
+                .keyboard(false)
+                .footer(DialogFooter::new().child(
+                    h_flex()
+                        .id("force-stop-actions")
+                        .gap_2()
+                        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                            if event.is_held
+                                || event.keystroke.modifiers.modified()
+                                || event.keystroke.key != "escape"
+                            {
+                                return;
+                            }
+                            cx.stop_propagation();
+                            escape(window, cx);
+                        })
+                        .child(
+                            Button::new("cancel-force-stop")
+                                .label(tr("Cancel"))
+                                .on_click(move |_, window, cx| cancel(window, cx)),
+                        )
+                        .child(
+                            Button::new("confirm-force-stop")
+                                .danger()
+                                .label(tr("Force Stop"))
+                                .on_click(move |_, window, cx| {
+                                    if let Some(dialog) = confirm_dialog.get() {
+                                        let _ = confirm_pane.update(cx, |pane, cx| {
+                                            pane.confirm_force_stop(dialog, window, cx);
+                                        });
+                                    }
+                                }),
+                        ),
+                ))
+        });
+        dialog.set(Some(handle));
+        self.force_review = Some(ForceReview {
+            job_id,
+            dialog: handle,
+            window: window.window_handle(),
+            scope: window.focused(cx).filter(|focus| *focus != trigger.focus),
+        });
+        cx.notify();
+    }
+
+    fn close_force_review(
+        &mut self,
+        dialog: DialogId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<u64> {
+        let review = self
+            .force_review
+            .take_if(|review| review.dialog == dialog)?;
+        window.close_dialog_by_id(dialog, cx);
+        cx.notify();
+        Some(review.job_id)
+    }
+
+    fn confirm_force_stop(
+        &mut self,
+        dialog: DialogId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(id) = self.close_force_review(dialog, window, cx) else {
+            return;
+        };
+        if self.action_task.is_none() && self.app.as_ref().is_some_and(|app| can_force(app, id)) {
+            self.run_job(Some(stop_request(id, true)), cx);
+        }
+    }
+
     fn run_job(&mut self, stop: Option<SyncStopReq>, cx: &mut Context<'_, Self>) {
+        #[cfg(all(test, debug_assertions, feature = "gpui-ui-test"))]
+        if let (Some(stop), Some(recorded)) = (&stop, &self.recorded_stops) {
+            recorded.borrow_mut().push(stop.clone());
+            return;
+        }
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move {
             let response = match stop {
@@ -395,9 +568,6 @@ impl DashboardPane {
 enum JobAction {
     Start,
     Stop(u64),
-    AskForce(u64),
-    ConfirmForce(u64),
-    CancelForce,
 }
 
 pub(super) fn job_phase(job: &ActiveJobDto) -> String {
@@ -451,35 +621,46 @@ fn job_button(
         .when(matches!(action, JobAction::Start), |item| {
             item.primary().icon(IconName::RefreshCw)
         })
-        .when(
-            matches!(action, JobAction::ConfirmForce(_)),
-            ButtonVariants::danger,
-        )
         .disabled(disabled)
         .on_click(move |_, _, cx| {
             entity.update(cx, |pane, cx| pane.handle_job_action(action, cx));
         })
 }
 
-fn stop_control(entity: &Entity<DashboardPane>, job: &ActiveJobDto, disabled: bool) -> Div {
+fn stop_control(
+    entity: &Entity<DashboardPane>,
+    job: &ActiveJobDto,
+    disabled: bool,
+    force_trigger: Option<&ForceTrigger>,
+) -> Div {
     let label = tr(job.kind.display_label());
-    let (text, action, unavailable) = if job.stop_requested && job.kind == JobKind::Sync {
-        (
-            tr("Force Stop").to_owned(),
-            JobAction::AskForce(job.id),
-            false,
-        )
-    } else if job.stop_requested {
-        (
-            message("Stopping {}…", &[&label]),
-            JobAction::Stop(job.id),
-            true,
-        )
+    let id = ("studio-job", job.id);
+    let button = if job.stop_requested && job.kind == JobKind::Sync {
+        let pane = entity.downgrade();
+        let job_id = job.id;
+        Button::new(id)
+            .label(format!("{}…", tr("Force Stop")))
+            .when_some(
+                force_trigger.filter(|trigger| trigger.job_id == job_id),
+                |button, trigger| button.track_focus(&trigger.focus),
+            )
+            .disabled(disabled)
+            .debug_selector(|| "force-stop-trigger".to_owned())
+            .on_click(move |_, window, cx| {
+                let _ = pane.update(cx, |pane, cx| pane.open_force_review(job_id, window, cx));
+            })
     } else {
-        (
-            message("Stop {}", &[&label]),
+        let text = if job.stop_requested {
+            message("Stopping {}…", &[&label])
+        } else {
+            message("Stop {}", &[&label])
+        };
+        job_button(
+            entity,
+            id,
+            text,
+            disabled || job.stop_requested,
             JobAction::Stop(job.id),
-            false,
         )
     };
     h_flex()
@@ -489,43 +670,7 @@ fn stop_control(entity: &Entity<DashboardPane>, job: &ActiveJobDto, disabled: bo
             label,
             job_phase(job)
         )))
-        .child(job_button(
-            entity,
-            ("studio-job", job.id),
-            text,
-            disabled || unavailable,
-            action,
-        ))
-}
-
-fn force_confirmation(entity: &Entity<DashboardPane>, id: u64) -> Stateful<Div> {
-    card()
-        .id("force-stop-confirmation")
-        .role(Role::AlertDialog)
-        .aria_label(tr("Force stop this sync job?"))
-        .child(tr("Force stop this sync job?"))
-        .child(tr(
-            "The in-flight batch is aborted and stays unuploaded. Use Stop to finish it safely.",
-        ))
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .child(job_button(
-                    entity,
-                    "cancel-force-stop",
-                    tr("Cancel"),
-                    false,
-                    JobAction::CancelForce,
-                ))
-                .child(job_button(
-                    entity,
-                    "confirm-force-stop",
-                    tr("Force Stop"),
-                    false,
-                    JobAction::ConfirmForce(id),
-                )),
-        )
+        .child(button)
 }
 
 fn chart_control(
@@ -1591,6 +1736,235 @@ mod tests {
         assert!(!can_start(&app));
     }
 
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn force_stop_dialog_requires_unmodified_activation_of_the_explicit_choice(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_home, studio, dashboard, cx) =
+            studio_loader_fixture(cx, gpui::size(px(960.), px(560.))).expect("mount Studio");
+        let requests = setup_force_stop(&dashboard, cx);
+        let before = force_stop_bounds(cx);
+        assert!(before.iter().all(Option::is_some));
+        let opener = open_force_stop_from_toolbar(&dashboard, cx)
+            .expect("open dialog from rendered Force Stop trigger");
+        let expired = dashboard.read_with(cx, |pane, _| {
+            pane.force_review
+                .as_ref()
+                .expect("open force review")
+                .dialog
+        });
+        assert_eq!(force_stop_bounds(cx), before);
+        press_force_dialog_key(cx, "enter").expect("valid test keystroke");
+        assert!(
+            !force_stop_dialog_is_open(cx),
+            "Enter on default Cancel only closes"
+        );
+        cx.update(|window, _| assert!(opener.is_focused(window)));
+
+        press_force_dialog_key(cx, "enter").expect("valid test keystroke");
+        assert!(
+            force_stop_dialog_is_open(cx),
+            "the restored trigger opens with Enter"
+        );
+        cx.update(|window, app| {
+            dashboard.update(app, |pane, cx| pane.confirm_force_stop(expired, window, cx));
+        });
+        assert!(
+            force_stop_dialog_is_open(cx),
+            "an old callback must not close the same job's new review"
+        );
+        assert!(
+            requests.borrow().is_empty(),
+            "the old review cannot confirm the same job"
+        );
+        cx.simulate_keystrokes("tab");
+        for key in ["ctrl-enter", "shift-space", "alt-4", "ctrl-j"] {
+            press_force_dialog_key(cx, key).expect("valid test keystroke");
+            assert!(
+                force_stop_dialog_is_open(cx),
+                "{key} must not dismiss or run"
+            );
+        }
+        assert!(requests.borrow().is_empty());
+        studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.page, Workspace::Dashboard);
+            assert!(
+                !studio.activity_open,
+                "Ctrl+J must not open Activity under the alert"
+            );
+        });
+        press_force_dialog_key(cx, "escape").expect("valid test keystroke");
+        assert!(!force_stop_dialog_is_open(cx));
+        assert!(requests.borrow().is_empty());
+        assert_eq!(force_stop_bounds(cx), before);
+        cx.update(|window, _| assert!(opener.is_focused(window)));
+
+        let _ = open_force_stop_from_toolbar(&dashboard, cx)
+            .expect("open dialog from rendered Force Stop trigger");
+        cx.simulate_keystrokes("tab");
+        press_force_dialog_key(cx, "space").expect("valid test keystroke");
+        assert!(!force_stop_dialog_is_open(cx));
+        assert_eq!(requests.borrow().as_slice(), [stop_request(42, true)]);
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn replaced_sync_closes_its_force_stop_dialog_without_dispatch(cx: &mut gpui::TestAppContext) {
+        let (_home, _studio, dashboard, cx) =
+            studio_loader_fixture(cx, gpui::size(px(960.), px(560.))).expect("mount Studio");
+        let requests = setup_force_stop(&dashboard, cx);
+        let original_trigger = open_force_stop_from_toolbar(&dashboard, cx)
+            .expect("open dialog from rendered Force Stop trigger");
+        cx.simulate_keystrokes("tab");
+        replace_stopping_sync(&dashboard, cx).expect("replace the fixture stopping sync");
+        assert!(!force_stop_dialog_is_open(cx));
+        assert!(dashboard.read_with(cx, |pane, _| pane.force_review.is_none()));
+        assert!(requests.borrow().is_empty());
+
+        let refresh = dashboard.read_with(cx, |pane, _| pane.refresh_focus.clone());
+        cx.update(|window, _| {
+            assert!(refresh.is_rendered(window) && refresh.is_focused(window));
+            assert!(!original_trigger.is_rendered(window));
+        });
+        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| {
+            let next = window
+                .focused(cx)
+                .expect("Tab works after automatic dismissal");
+            assert!(next.is_rendered(window));
+            assert_ne!(next, refresh);
+            assert_ne!(next, original_trigger);
+        });
+
+        let replacement_trigger = open_force_stop_from_toolbar(&dashboard, cx)
+            .expect("open dialog from rendered Force Stop trigger");
+        assert_ne!(replacement_trigger, original_trigger);
+        cx.simulate_keystrokes("tab");
+        press_force_dialog_key(cx, "enter").expect("valid test keystroke");
+        assert!(!force_stop_dialog_is_open(cx));
+        assert_eq!(requests.borrow().as_slice(), [stop_request(43, true)]);
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn replaced_sync_does_not_move_focus_out_of_another_dialog(cx: &mut gpui::TestAppContext) {
+        let (_home, _studio, dashboard, cx) =
+            studio_loader_fixture(cx, gpui::size(px(960.), px(560.))).expect("mount Studio");
+        let requests = setup_force_stop(&dashboard, cx);
+        let _ = open_force_stop_from_toolbar(&dashboard, cx)
+            .expect("open dialog from rendered Force Stop trigger");
+        cx.update(|window, cx| {
+            window.open_alert_dialog(cx, |alert, _, _| alert.title("Another decision"));
+        });
+        cx.run_until_parked();
+        let other = cx.update(|window, cx| window.focused(cx).expect("focus the top dialog"));
+        replace_stopping_sync(&dashboard, cx).expect("replace the fixture stopping sync");
+        assert!(dashboard.read_with(cx, |pane, _| pane.force_review.is_none()));
+        assert!(studio_loader_labels(cx).is_some_and(|tree| tree.contains("Another decision")));
+        cx.update(|window, _| assert!(other.is_focused(window)));
+        assert!(requests.borrow().is_empty());
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn replace_stopping_sync(
+        dashboard: &Entity<DashboardPane>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<()> {
+        dashboard.update(cx, |pane, cx| {
+            let mut next = pane.app.clone()?;
+            next.active_job.as_mut()?.id = 43;
+            pane.apply_snapshot(next, cx);
+            Some(())
+        })?;
+        cx.run_until_parked();
+        Some(())
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn setup_force_stop(
+        pane: &Entity<DashboardPane>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> RecordedStops {
+        let requests = RecordedStops::default();
+        pane.update(cx, |pane, cx| {
+            let mut app = fixture_app();
+            app.active_job = Some(ActiveJobDto {
+                id: 42,
+                kind: JobKind::Sync,
+                started_at: String::new(),
+                stop_requested: true,
+                dry_run: false,
+                progress: JobProgressDto::default(),
+            });
+            pane.overview_db_version = Some(app.db_version.clone());
+            pane.app = Some(app.clone());
+            pane.recorded_stops = Some(Rc::clone(&requests));
+            pane.apply_snapshot(app, cx);
+        });
+        cx.run_until_parked();
+        requests
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn open_force_stop_from_toolbar(
+        dashboard: &Entity<DashboardPane>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<FocusHandle> {
+        let opener = dashboard.read_with(cx, |pane, _| {
+            pane.force_trigger
+                .as_ref()
+                .map(|trigger| trigger.focus.clone())
+        })?;
+        cx.update(|window, cx| {
+            assert!(
+                opener.is_rendered(window),
+                "the real toolbar button owns this handle"
+            );
+            opener.focus(window, cx);
+        });
+        press_force_dialog_key(cx, "enter").ok()?;
+        assert!(
+            force_stop_dialog_is_open(cx),
+            "the Kit alert must actually mount"
+        );
+        Some(opener)
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn force_stop_dialog_is_open(cx: &mut gpui::VisualTestContext) -> bool {
+        cx.run_until_parked();
+        studio_loader_labels(cx).is_some_and(|tree| tree.contains("Force stop this sync job?"))
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn force_stop_bounds(
+        cx: &mut gpui::VisualTestContext,
+    ) -> [Option<gpui::Bounds<gpui::Pixels>>; 3] {
+        [
+            "studio-toolbar",
+            "dashboard-workspace",
+            "force-stop-trigger",
+        ]
+        .map(|name| cx.debug_bounds(name))
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn press_force_dialog_key(
+        cx: &mut gpui::VisualTestContext,
+        key: &'static str,
+    ) -> Result<(), gpui::InvalidKeystrokeError> {
+        use gpui::{KeyUpEvent, Keystroke};
+        let keystroke = Keystroke::parse(key)?;
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        Ok(())
+    }
+
     // A conservative width for long schedules, including scrollbar and frame insets.
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
     const COMPACT_ACTIVITY_WIDTH: f32 = 730.;
@@ -2025,7 +2399,7 @@ mod tests {
             Arc::new(|| {}),
         );
         cx.update(gpui_component::init);
-        let (pane, cx) = cx.add_window_view(|_, _| DashboardPane::new(runtime));
+        let (pane, cx) = cx.add_window_view(|_, cx| DashboardPane::new(runtime, cx));
         cx.simulate_resize(gpui::size(px(960.), px(560.)));
         cx.run_until_parked();
         let toggle = |cx: &mut gpui::VisualTestContext, selector| {
@@ -2069,6 +2443,133 @@ mod tests {
             (("6D", 6, None), false, false),
         );
         assert!(!home.path().join("config.toml").exists());
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+    #[gpui::test]
+    fn external_lock_keeps_the_toolbar_and_workspace_fixed(cx: &mut gpui::TestAppContext) {
+        for viewport in [
+            gpui::size(px(960.), px(560.)),
+            gpui::size(px(1440.), px(900.)),
+        ] {
+            assert!(
+                check_external_lock_layout(cx, viewport).is_some(),
+                "mount Studio at {viewport:?}, toggle the lock status, and inspect Activity"
+            );
+        }
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+    fn check_external_lock_layout(
+        cx: &mut gpui::TestAppContext,
+        viewport: gpui::Size<gpui::Pixels>,
+    ) -> Option<()> {
+        use super::super::{
+            StudioRoot,
+            preferences::{Language, Style},
+        };
+        use w2g_db::demo::Scenario;
+
+        const REASON_VI: &str = "Thư viện đang bị tiến trình khác khóa";
+        const PRIVATE: &str = "fixture-lock-holder";
+        let home = tempfile::tempdir().ok()?;
+        let runtime = DesktopRuntime::demo(home.path(), Scenario::Normal);
+        cx.update(|app| {
+            let mut style = Style::current(app);
+            style.language = Language::Vi;
+            style.size = 18;
+            style.reduce_motion = true;
+            app.set_global(style);
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, false, window, cx));
+        cx.simulate_resize(viewport);
+        cx.simulate_accessibility_activation();
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root))?;
+        let pane = studio.read_with(cx, |studio, _| studio.dashboard.clone());
+        pane.update(cx, |pane, cx| {
+            pane.app = Some(hydrated_loader_app());
+            // Activity refresh is synthetic; even an unexpected Sync click
+            // can only reach Demo's offline start boundary.
+            pane.state_task = Some(cx.spawn(async |_, _| std::future::pending().await));
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        let focus = pane.read_with(cx, |pane, _| pane.refresh_focus.clone());
+        cx.update(|window, cx| {
+            assert_eq!(window.rem_size(), px(18.));
+            assert!(focus.is_rendered(window));
+            focus.focus(window, cx);
+        });
+        let before = locked_toolbar_bounds(cx);
+        assert!(before.iter().all(Option::is_some));
+        for locked in [true, false, true] {
+            pane.update(cx, |pane, cx| {
+                let app = pane.app.as_mut().expect("synthetic Dashboard state");
+                app.external_lock_holder = locked.then(|| PRIVATE.to_owned());
+                assert_eq!(can_start(app), !locked);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(locked_toolbar_bounds(cx), before);
+            cx.update(|window, _| assert!(focus.is_focused(window)));
+            let tree = studio_loader_labels(cx)?;
+            assert_eq!(tree.contains(REASON_VI), locked);
+            assert!(!tree.contains(PRIVATE));
+            if locked {
+                assert_locked_sync_does_not_start(cx, &pane)?;
+                cx.update(|window, _| assert!(focus.is_focused(window)));
+            }
+        }
+
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+        let activity = studio_loader_labels(cx)?;
+        assert!(activity.contains(REASON_VI) && !activity.contains(PRIVATE));
+        assert!(cx.debug_bounds("activity-job-status").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("activity-job-status").is_none());
+        assert_eq!(locked_toolbar_bounds(cx), before);
+        cx.update(|window, _| assert!(focus.is_focused(window)));
+        assert!(!home.path().join("config.toml").exists());
+        assert!(!home.path().join("state.sqlite3").exists());
+        Some(())
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+    fn locked_toolbar_bounds(
+        cx: &mut gpui::VisualTestContext,
+    ) -> [Option<gpui::Bounds<gpui::Pixels>>; 5] {
+        [
+            "studio-toolbar",
+            "workspace-heading",
+            "dashboard-workspace",
+            ALL_ALBUMS_SYNC_LABEL,
+            "open-activity",
+        ]
+        .map(|selector| cx.debug_bounds(selector))
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]
+    fn assert_locked_sync_does_not_start(
+        cx: &mut gpui::VisualTestContext,
+        pane: &Entity<DashboardPane>,
+    ) -> Option<()> {
+        let button = cx.debug_bounds(ALL_ALBUMS_SYNC_LABEL)?;
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("studio-notice-sync").is_none());
+        pane.update(cx, |pane, cx| {
+            assert!(pane.action_task.is_none());
+            pane.handle_job_action(JobAction::Start, cx);
+            assert!(
+                pane.action_task.is_none(),
+                "the action boundary also rejects the lock"
+            );
+        });
+        Some(())
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test", feature = "studio-demo"))]

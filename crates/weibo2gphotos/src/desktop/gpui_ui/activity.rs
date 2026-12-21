@@ -1,7 +1,7 @@
 //! Studio activity uses the same job snapshot as the toolbar.
 use super::{
     StudioRoot, StudioRoute, Workspace,
-    dashboard::render_activity,
+    dashboard::{EXTERNAL_LIBRARY_LOCK_REASON, render_activity},
     theme::{Tone, card, tone},
 };
 use crate::desktop::gpui_ui::locale::{message, tr};
@@ -60,9 +60,28 @@ impl StudioRoot {
         if let Some(app) = app {
             panel = panel.child(render_activity(app, false));
             let (sync, maintenance) = super::dashboard::active_jobs(app);
-            if sync.is_none() && maintenance.is_none() {
-                panel = panel.child(tr("No active jobs"));
-            }
+            let locked = app.external_lock_holder.is_some();
+            let job_status = if locked {
+                Some(tr(EXTERNAL_LIBRARY_LOCK_REASON))
+            } else if sync.is_none() && maintenance.is_none() {
+                Some(tr("No active jobs"))
+            } else {
+                None
+            };
+            panel = panel.child(
+                div()
+                    .id("activity-job-status")
+                    .debug_selector(|| "activity-job-status".into())
+                    .h_5()
+                    .flex_none()
+                    .when_some(job_status, |status, label| {
+                        status
+                            .role(Role::Status)
+                            .aria_label(label)
+                            .child(label)
+                            .when(locked, |status| status.text_color(tone(Tone::Warning)))
+                    }),
+            );
             for job in [sync, maintenance].into_iter().flatten() {
                 let progress = &job.progress;
                 panel = panel.child(
