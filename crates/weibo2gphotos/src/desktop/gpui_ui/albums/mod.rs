@@ -1506,6 +1506,16 @@ fn labeled_control(
         .child(label)
 }
 
+fn album_control_frame() -> Div {
+    div()
+        .px_2()
+        .py_1()
+        .min_h(px(29.))
+        .rounded_md()
+        .border_1()
+        .text_sm()
+}
+
 fn album_control(
     id: impl Into<gpui::ElementId>,
     enabled: bool,
@@ -1522,15 +1532,9 @@ fn album_control(
     } else {
         (Tone::Surface, Tone::Border, Tone::Accent, Tone::Text)
     };
-    let item = div()
+    let item = album_control_frame()
         .id(id)
-        .px_2()
-        .py_1()
-        .min_h(px(29.))
-        .rounded_md()
-        .border_1()
         .border_color(tone(outline))
-        .text_sm()
         .bg(tone(background))
         .text_color(tone(if enabled { foreground } else { Tone::Disabled }))
         .role(Role::Button);

@@ -822,6 +822,10 @@ impl AlbumsPane {
             .flex()
             .flex_wrap()
             .gap_2()
+            .when(self.reading_first_binding(), |row| {
+                // Reserve one target row at the active text size until the bindings arrive.
+                row.child(super::album_control_frame().invisible().child("\u{a0}"))
+            })
             .children(
                 self.covers
                     .focused
@@ -2156,6 +2160,7 @@ mod tests {
         });
         let (_temp, db_path, albums, cx) =
             open_cover_fixture(cx, &[("Album", "500001")]).expect("open an offline album fixture");
+        cx.simulate_resize(size(px(1440.), px(900.)));
         cx.simulate_accessibility_activation();
         seed_album_photos(&db_path, "Album", "500001", "local", 2).expect("seed local candidates");
         albums.update(cx, |pane, cx| {
@@ -2188,6 +2193,13 @@ mod tests {
             assert!(cx.debug_bounds(selector).is_some(), "{selector}");
         }
         assert!(cx.debug_bounds("cover-candidate-1").is_none());
+        assert_eq!(
+            cx.debug_bounds("cover-candidates-loading")
+                .expect("pending row")
+                .top(),
+            tile.top(),
+            "the first row must stay put when the target buttons arrive"
+        );
         assert_eq!(cx.debug_bounds("cover-this-album"), Some(action));
         let a11y = cx.update(|window, _| {
             window
@@ -2197,6 +2209,12 @@ mod tests {
         let tree: serde_json::Value =
             serde_json::from_str(&a11y).expect("parse Album accessibility tree");
         let nodes = tree["nodes"].as_object().expect("accessibility node map");
+        assert!(
+            !nodes.values().any(|node| {
+                node["aria"]["role"] == "Button" && node["aria"]["label"] == "Main"
+            }),
+            "unloaded targets must not appear as buttons"
+        );
         for (id, label) in [
             ("album-roster-loading", "Loading albums…"),
             ("cover-candidates-loading", "Loading cover candidates…"),
