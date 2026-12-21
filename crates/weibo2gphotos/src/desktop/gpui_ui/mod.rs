@@ -3,6 +3,7 @@
 mod activity;
 mod album_status;
 mod albums;
+mod appearance;
 mod dashboard;
 mod input;
 mod issues;
@@ -1336,11 +1337,11 @@ mod interaction_tests {
                 let _palette = paint_scope(cx);
                 assert_eq!(studio.theme, expected);
                 assert_eq!(tone(Tone::Canvas), gpui::rgb(background));
-                assert_eq!(cx.theme().background, gpui::Hsla::from(tone(Tone::Canvas)));
-                assert_eq!(
-                    cx.theme().button_primary,
-                    gpui::Hsla::from(tone(Tone::Accent))
-                );
+                let kit = cx.theme();
+                let canvas = gpui::Hsla::from(tone(Tone::Canvas));
+                assert_eq!(kit.background, canvas, "{expected:?}");
+                assert_eq!(kit.tokens.background.color, canvas, "{expected:?}");
+                assert_eq!(kit.button_primary, gpui::Hsla::from(tone(Tone::Accent)));
                 assert_eq!(
                     Theme::global(cx).mode,
                     match expected {
@@ -1580,14 +1581,16 @@ mod interaction_tests {
         click(cx, "settings-Appearance");
         click(cx, "style-Language-2");
         assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
-        click(cx, "style-Theme-1");
+        click(cx, "style-color-scheme");
+        click(cx, "style-option-Sáng");
         click(cx, "cancel-style");
         assert!(screen(cx).is_some_and(|tree| tree.contains("Appearance & language")));
         assert!(!path.exists());
         for (width, height) in [(960., 560.), (1440., 900.), (1600., 900.)] {
             cx.simulate_resize(size(px(width), px(height)));
             click(cx, "style-Language-2");
-            click(cx, "style-Theme-1");
+            click(cx, "style-color-scheme");
+            click(cx, "style-option-Sáng");
             click(cx, "style-Text size-2");
             let apply = cx.debug_bounds("apply-style").unwrap();
             assert!(apply.bottom() <= px(height) && apply.right() <= px(width));
@@ -1595,10 +1598,17 @@ mod interaction_tests {
                 click(cx, "cancel-style");
             }
         }
+        click(cx, "style-theme-picker");
+        cx.simulate_input("Solarized Dark");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("style-option-Ayu Dark").is_none());
+        click(cx, "style-option-Solarized Dark");
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Solarized Light")));
         click(cx, "apply-style");
         let saved = Style::parse(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved.language, Language::Vi);
         assert_eq!(saved.theme, theme::Preference::Light);
+        assert_eq!(saved.palette, appearance::Choice::SolarizedDark);
         assert_eq!(saved.size, 18);
         assert!(!temp.path().join("config.toml").exists());
         assert!(!temp.path().join("state.sqlite3").exists());
@@ -1616,6 +1626,86 @@ mod interaction_tests {
         assert!(report.contains("Studio") && !report.contains("state.sqlite3"));
         cx.simulate_keystrokes("escape");
         assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn community_preview_and_reset_restore_the_actual_classic_colors(cx: &mut TestAppContext) {
+        use preferences::{Style, Typeface};
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let path = runtime.preferences_path();
+        let (_, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5");
+        click(cx, "settings-Appearance");
+        assert!(cx.debug_bounds("style-Accent-0").is_none());
+        let color = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| {
+                let _scope = paint_scope(cx);
+                (
+                    tone(Tone::Canvas),
+                    cx.theme().background,
+                    Style::current(cx),
+                )
+            })
+        };
+        let classic = color(cx);
+        click(cx, "style-theme-picker");
+        cx.simulate_input("Ayu Dark");
+        cx.run_until_parked();
+        click(cx, "style-option-Ayu Dark");
+        let (canvas, kit_bg, preview) = color(cx);
+        assert_ne!(canvas, classic.0);
+        assert_eq!(canvas, gpui::Rgba::from(kit_bg));
+        assert_eq!(preview.palette, appearance::Choice::AyuDark);
+        assert_eq!(preview.font, Typeface::System);
+        click(cx, "cancel-style");
+        assert_eq!(color(cx), classic);
+        assert!(!path.exists());
+
+        click(cx, "style-theme-picker");
+        cx.simulate_input("Catppuccin Mocha");
+        cx.run_until_parked();
+        click(cx, "style-option-Catppuccin Mocha");
+        click(cx, "apply-style");
+        let saved = Style::parse(&std::fs::read(&path).unwrap()).unwrap();
+        let saved_appearance = color(cx);
+        assert_eq!(saved_appearance.2, saved);
+        assert_ne!(saved_appearance.0, classic.0);
+        click_reset_appearance_defaults(cx);
+        assert_eq!(color(cx), classic);
+        click(cx, "cancel-style");
+        assert_eq!(color(cx), saved_appearance);
+        assert_eq!(Style::parse(&std::fs::read(&path).unwrap()), Some(saved));
+    }
+
+    #[cfg(debug_assertions)]
+    fn click_reset_appearance_defaults(cx: &mut gpui::VisualTestContext) {
+        let form = cx.debug_bounds("settings-form-viewport");
+        assert!(form.is_some(), "render the Settings form");
+        let form = form.unwrap_or_default();
+        let reset_visible = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("reset-style")
+                .is_some_and(|reset| form.contains(&reset.center()))
+        };
+        if !reset_visible(cx) {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: form.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-1500.))),
+                modifiers: gpui::Modifiers::default(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            cx.run_until_parked();
+            cx.update(|window, app| {
+                window.draw(app).clear(app);
+            });
+        }
+        assert!(reset_visible(cx), "Reset should be reachable in Settings");
+        click(cx, "reset-style");
     }
 
     #[gpui::test]

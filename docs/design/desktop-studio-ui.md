@@ -19,9 +19,9 @@ starts at 1600 × 900 with a minimum size of 960 × 560. Select a workspace
 from the left rail, or use the shortcuts below. The expanded rail shows
 number shortcuts and local connection status. It collapses to icons in narrow
 windows. The top bar shows the workspace name, Quick Launcher, appearance,
-refresh, Activity and sync controls. The theme control cycles
+refresh, Activity and sync controls. The color-scheme control cycles
 through Dark, Light and System. System follows the window appearance reported
-by the operating system. You can also search for **Cycle Appearance Theme**
+by the operating system. You can also search for **Cycle color scheme**
 in Quick Launcher.
 
 | Shortcut | Action |
@@ -166,13 +166,17 @@ Search matches groups in English and Vietnamese, including unaccented input.
 [Preferences](../../crates/weibo2gphotos/src/desktop/gpui_ui/preferences.rs)
 live in the app home as `studio-preferences.json`. Normal exit flushes the
 latest applied choice even if a previous write is still running. Clipboard import accepts
-the same UTF-8 JSON up to 4096 bytes and rejects extra fields. A valid example
-uses the system language and the default accent.
+the same UTF-8 JSON up to 4096 bytes and rejects extra fields. In Settings,
+**Color scheme** selects System, Light or Dark. **Theme** selects a bundled
+palette by name; type to filter the dropdown. The active palette is shown
+below the picker. Select **Apply** to save a preview, or **Cancel** to return
+to your previous settings.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "theme": "dark",
+  "palette": "solarized-dark",
   "language": "system",
   "font": "system",
   "size": 16,
@@ -183,11 +187,17 @@ uses the system language and the default accent.
 }
 ```
 
-Choose `dark`, `light` or `system` for theme, `en`, `vi` or `system` for
+Choose `dark`, `light` or `system` for the color scheme (`theme`), `en`, `vi` or `system` for
 language, `system`, `sans` or `serif` for font, and 14, 16 or 18 for size.
-A custom accent is an array of two decimal RGB integers in dark then light
-order. The parser checks their relative luminance for legibility. Invalid
-imports leave the current style intact. An unreadable file uses defaults.
+A palette follows the color scheme using its own light or dark partner. If a
+family has no partner in that scheme (for example Aurora in Dark), Studio
+uses Classic until the matching scheme returns. Your saved choice does not
+change. All palettes work offline.
+
+Version 1 files and clipboard documents retain their font, size, scheme and
+legacy accent under Classic. Bundled palettes supply their own accent. The
+local preference file upgrades on the next Apply, not on preview or import.
+Invalid imports leave the current style intact. An unreadable file uses defaults.
 
 Use English interface strings as keys. In the [Vietnamese catalog](../../crates/weibo2gphotos/src/desktop/gpui_ui/vi.tsv),
 put the key and translation on one line separated by a tab. Preserve the order

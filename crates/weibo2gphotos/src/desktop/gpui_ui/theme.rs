@@ -2,11 +2,14 @@
 
 use super::preferences::{Language, Style};
 use crate::desktop::gpui_ui::locale::tr;
-use std::cell::Cell;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui::{App, Div, Global, Rgba, SharedString, WindowAppearance, div, prelude::*, px};
 use gpui_component::{
-    Icon, IconName, Theme, ThemeMode,
+    Icon, IconName, Theme, ThemeColor, ThemeMode, ThemeRegistry,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
 };
 
@@ -30,9 +33,9 @@ impl Preference {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Dark => tr("Theme: Dark"),
-            Self::Light => tr("Theme: Light"),
-            Self::System => tr("Theme: System"),
+            Self::Dark => tr("Color scheme: Dark"),
+            Self::Light => tr("Color scheme: Light"),
+            Self::System => tr("Color scheme: System"),
         }
     }
 
@@ -73,36 +76,104 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     } else {
         ThemeMode::Dark
     };
-    let mode_changed = Theme::global(cx).mode != mode;
-    if mode_changed {
+    if Theme::global(cx).mode == mode && cx.try_global::<Palette>().copied() == Some(palette) {
+        return;
+    }
+
+    if Theme::global(cx).mode != mode {
+        // Kit reloads a mode's registered config. Complete that transaction
+        // before overriding Classic or applying the user's font and contrast.
         Theme::change(mode, None, cx);
     }
-    if mode_changed || cx.try_global::<Palette>().copied() != Some(palette) {
-        cx.set_global(palette);
-        PAINT_PALETTE.set(palette);
-        Theme::update(cx, |theme| palette.apply(theme));
-    }
+    let bundled = super::appearance::config(style.palette, mode, cx);
+    let classic = bundled.is_none();
+    let config = bundled.unwrap_or_else(|| match mode {
+        ThemeMode::Light => Rc::clone(ThemeRegistry::global(cx).default_light_theme()),
+        ThemeMode::Dark => Rc::clone(ThemeRegistry::global(cx).default_dark_theme()),
+    });
+    // Apply the full config before custom colors. Kit reconciles colors and
+    // tokens after each edit; resetting tokens and restoring the same solid
+    // color in one edit would let the reset token win on a same-mode switch.
+    Theme::update(cx, |theme| theme.apply_config(&config));
+    Theme::update(cx, |theme| {
+        if classic {
+            palette.apply(theme);
+        } else {
+            theme.font_family = style.font.family().into();
+            theme.font_size = px(f32::from(style.size));
+            theme.radius = px(7.);
+            if style.contrast {
+                apply_contrast(theme, palette);
+            }
+        }
+    });
+    let brushes = (!classic).then(|| Rc::new(Theme::global(cx).colors));
+    COMMUNITY_BRUSHES.with_borrow_mut(|paint| paint.clone_from(&brushes));
+    cx.set_global(CommunityBrushes(brushes));
+    cx.set_global(palette);
+    PAINT_PALETTE.set(palette);
+}
+
+struct CommunityBrushes(Option<Rc<ThemeColor>>);
+impl Global for CommunityBrushes {}
+
+fn apply_contrast(theme: &mut Theme, palette: Palette) {
+    let fg = gpui::rgb(palette.tone(Tone::Text)).into();
+    let bg = gpui::rgb(palette.tone(Tone::Canvas)).into();
+    let c = &mut theme.colors;
+    c.background = bg;
+    c.group_box = bg;
+    c.sidebar = bg;
+    c.popover = bg;
+    c.foreground = fg;
+    c.group_box_foreground = fg;
+    c.sidebar_foreground = fg;
+    c.popover_foreground = fg;
+    c.muted_foreground = fg;
+    c.border = fg;
+    c.sidebar_border = fg;
+    c.input = fg;
 }
 
 thread_local! {
+    static COMMUNITY_BRUSHES: RefCell<Option<Rc<ThemeColor>>> = const { RefCell::new(None) };
     // Keep short-lived style helpers independent of the view's concrete Context type.
     // Each render, virtual-list callback and custom input prepaint enters its App's scope.
     static PAINT_PALETTE: Cell<Palette> = Cell::new(Palette::default());
+}
+
+pub(super) fn active_palette(cx: &App) -> &str {
+    if cx
+        .try_global::<CommunityBrushes>()
+        .and_then(|brushes| brushes.0.as_ref())
+        .is_some()
+    {
+        Theme::global(cx).theme_name().as_ref()
+    } else {
+        tr("Classic")
+    }
 }
 
 pub(super) fn language() -> Language {
     PAINT_PALETTE.get().style.language.resolved()
 }
 
-pub(super) struct PaintScope(Palette);
+pub(super) struct PaintScope(Palette, Option<Rc<ThemeColor>>);
 
 pub(super) fn paint_scope(cx: &App) -> PaintScope {
-    PaintScope(PAINT_PALETTE.replace(cx.try_global::<Palette>().copied().unwrap_or_default()))
+    let brushes = cx
+        .try_global::<CommunityBrushes>()
+        .and_then(|value| value.0.clone());
+    PaintScope(
+        PAINT_PALETTE.replace(cx.try_global::<Palette>().copied().unwrap_or_default()),
+        COMMUNITY_BRUSHES.with(|paint| paint.replace(brushes)),
+    )
 }
 
 impl Drop for PaintScope {
     fn drop(&mut self) {
         PAINT_PALETTE.set(self.0);
+        COMMUNITY_BRUSHES.with_borrow_mut(|paint| *paint = self.1.take());
     }
 }
 
@@ -131,7 +202,35 @@ pub(super) enum Tone {
 }
 
 pub(super) fn tone(role: Tone) -> Rgba {
-    gpui::rgb(PAINT_PALETTE.get().tone(role))
+    COMMUNITY_BRUSHES.with_borrow(|brushes| {
+        let Some(brushes) = brushes else {
+            return gpui::rgb(PAINT_PALETTE.get().tone(role));
+        };
+        community_color(brushes, role).into()
+    })
+}
+
+fn community_color(c: &ThemeColor, role: Tone) -> gpui::Hsla {
+    match role {
+        Tone::Canvas => c.background,
+        Tone::Rail => c.sidebar,
+        Tone::Surface => c.group_box,
+        Tone::Inset => c.muted,
+        Tone::Border => c.border,
+        Tone::Hover => c.list_hover,
+        Tone::Text => c.foreground,
+        Tone::Muted | Tone::Disabled => c.muted_foreground,
+        Tone::Accent => c.primary,
+        Tone::OnAccent => c.primary_foreground,
+        Tone::Selected => c.list_active,
+        Tone::Success => c.success,
+        Tone::ChartFiltered => c.chart_2,
+        Tone::Blue => c.chart_1,
+        Tone::Pink => c.chart_4,
+        Tone::Orange => c.chart_5,
+        Tone::Warning => c.warning,
+        Tone::Danger => c.danger,
+    }
 }
 
 pub(super) fn card() -> Div {

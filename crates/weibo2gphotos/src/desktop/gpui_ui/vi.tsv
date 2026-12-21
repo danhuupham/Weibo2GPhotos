@@ -511,7 +511,7 @@ The in-flight batch is aborted and stays unuploaded. Use Stop to finish it safel
 The photo moved to another album. No remote cover change was started.	Ảnh đã chuyển sang album khác. Chưa thay đổi ảnh bìa trên mạng.
 The preview shows albums tracked by this app.	Bản xem trước hiển thị các album ứng dụng đang theo dõi.
 The saved sources changed. Refresh the album and review it again.	Danh sách nguồn đã thay đổi. Hãy làm mới album và kiểm tra lại.
-Theme	Giao diện
+Theme	Chủ đề
 Theme: Dark	Giao diện tối
 Theme: Light	Giao diện sáng
 Theme: System	Theo hệ thống
@@ -626,3 +626,11 @@ Could not read the Weibo wall. No preview results are available.	Không đọc �
 Unavailable in the offline Studio demo.	Không khả dụng trong bản thử Studio ngoại tuyến.
 Cancel preview	Hủy xem thử
 “{}” · No readable entries on the first wall page for any saved source.	“{}” · Không có mục nào đọc được trên trang đầu của các nguồn đã lưu.
+Classic	Cổ điển
+Color scheme	Chế độ màu
+Color scheme: Dark	Chế độ màu: Tối
+Color scheme: Light	Chế độ màu: Sáng
+Color scheme: System	Chế độ màu: Hệ thống
+Search themes	Tìm chủ đề
+Active palette: {}	Bảng màu hiện tại: {}
+Cycle color scheme	Chuyển chế độ màu
