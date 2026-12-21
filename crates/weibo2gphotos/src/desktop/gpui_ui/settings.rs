@@ -1572,7 +1572,7 @@ impl Section {
         tr(self.label_key())
     }
 
-    fn search_score(self, query: &str) -> Option<usize> {
+    fn search_score(self, query: &str) -> Option<(usize, usize)> {
         let mut words = search_words(query).peekable();
         words.peek()?;
         let terms = match self {
@@ -1601,8 +1601,9 @@ impl Section {
             Self::Schedule => &[WATCH_CHECK_LABEL],
             _ => &[],
         };
-        let keys = std::iter::once(self.label_key())
-            .chain(commands.iter().copied())
+        let keys = commands
+            .iter()
+            .copied()
             .chain((self == Self::Appearance).then_some("Color scheme"))
             .chain((self == Self::Appearance).then_some("Classic"))
             .chain(
@@ -1610,29 +1611,42 @@ impl Section {
                     .filter(|_| self == Self::Appearance)
                     .map(|variant| variant.name),
             );
+        let mut titles = String::new();
+        push_search_key(&mut titles, self.label_key());
         let mut terms = terms.to_owned();
+        terms.push_str(&titles);
         for key in keys {
-            terms.push(' ');
-            terms.push_str(key);
-            for &(language, _) in Language::CHOICES {
-                let translated = language.translate(key);
-                if translated != key {
-                    terms.push(' ');
-                    terms.push_str(translated);
-                }
-            }
+            push_search_key(&mut terms, key);
         }
         let terms = vietnamese_fold(&terms);
-        words.try_fold(0, |score, query| {
-            // Keep one- and two-letter prefixes broad while people type. For
-            // longer words, an exact match outranks a longer word sharing its prefix.
-            let rank_exact = query.chars().nth(2).is_some();
-            let rank = search_words(&terms)
+        let titles = vietnamese_fold(&titles);
+        words.try_fold((0, 0), |(exact_hits, title_hits), query| {
+            // Keep one- and two-letter prefixes broad. Longer whole words
+            // outrank partial matches; only break partial ties with titles.
+            let long_word = query.chars().nth(2).is_some();
+            let exact = search_words(&terms)
                 .filter(|word| word.starts_with(query))
-                .map(|word| usize::from(rank_exact && word == query))
+                .map(|word| long_word && word == query)
                 .max()?;
-            Some(score + rank)
+            let title_prefix =
+                long_word && !exact && search_words(&titles).any(|word| word.starts_with(query));
+            Some((
+                exact_hits + usize::from(exact),
+                title_hits + usize::from(title_prefix),
+            ))
         })
+    }
+}
+
+fn push_search_key(terms: &mut String, key: &str) {
+    terms.push(' ');
+    terms.push_str(key);
+    for &(language, _) in Language::CHOICES {
+        let translated = language.translate(key);
+        if translated != key {
+            terms.push(' ');
+            terms.push_str(translated);
+        }
     }
 }
 
@@ -2223,6 +2237,23 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn search_distinguishes_schedule_prefixes_from_color_scheme() {
+        for (query, expected) in [
+            ("schedu", Section::Schedule),
+            ("lịc", Section::Schedule),
+            ("scheme", Section::Appearance),
+            ("color sch", Section::Appearance),
+            ("chế độ màu", Section::Appearance),
+            ("che do mau", Section::Appearance),
+        ] {
+            let query = vietnamese_fold(query);
+            assert!(search_sections(&query).eq([expected]), "{query}");
+        }
+        // "Cao" is a whole word in both "Tương phản cao" and "Nâng cao".
+        assert!(search_sections("cao").eq([Section::Appearance, Section::Advanced]));
     }
 
     #[test]
@@ -3127,9 +3158,11 @@ mod tests {
             click(cx, "settings-search")?;
             for (query, schedule) in [
                 ("syn", true),
+                ("sch", true),
                 ("Check Now", true),
                 ("Kiểm tra ngay", true),
                 ("Ayu Dark", false),
+                ("color sch", false),
                 ("Chế độ màu", false),
                 ("Solarized", false),
             ] {
