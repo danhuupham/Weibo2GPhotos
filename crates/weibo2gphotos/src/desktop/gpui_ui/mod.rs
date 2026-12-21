@@ -295,7 +295,7 @@ impl StudioRoot {
             gpui_component::init(cx);
         }
         Launcher::bind_keys(cx);
-        let dashboard = cx.new(|_| DashboardPane::new(runtime.clone()));
+        let dashboard = cx.new(|cx| DashboardPane::new(runtime.clone(), cx));
         let route = Self::subscribe(&dashboard, window, cx);
         let feedback = Self::subscribe_notice(&dashboard, cx);
         let controls = cx.observe(&dashboard, |_, _, cx| cx.notify());
@@ -650,6 +650,12 @@ impl StudioRoot {
     }
 
     fn render_toolbar(&self, cx: &Context<'_, Self>) -> gpui::Div {
+        let library_locked = self
+            .dashboard
+            .read(cx)
+            .app
+            .as_ref()
+            .is_some_and(|app| app.external_lock_holder.is_some());
         let appearance = match self.theme {
             theme::Preference::Light => IconName::Sun,
             theme::Preference::Dark => IconName::Moon,
@@ -666,6 +672,7 @@ impl StudioRoot {
             .child(
                 div()
                     .id("workspace-heading")
+                    .debug_selector(|| "workspace-heading".into())
                     .role(Role::Heading)
                     .text_2xl()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -706,6 +713,7 @@ impl StudioRoot {
                     .child(
                         Button::new("refresh-studio")
                             .ghost()
+                            .track_focus(&self.dashboard.read(cx).refresh_focus)
                             .icon(IconName::RefreshCw)
                             .accessibility_label(tr("Refresh Studio"))
                             .tooltip(tr("Refresh Studio (Ctrl+R)"))
@@ -714,8 +722,17 @@ impl StudioRoot {
                     .child(
                         Button::new("open-activity")
                             .outline()
+                            .icon(if library_locked {
+                                IconName::TriangleAlert
+                            } else {
+                                IconName::Calendar
+                            })
                             .label(tr("Activity"))
-                            .tooltip(tr("Activity (Ctrl+J)"))
+                            .tooltip(if library_locked {
+                                tr(dashboard::EXTERNAL_LIBRARY_LOCK_REASON)
+                            } else {
+                                tr("Activity (Ctrl+J)")
+                            })
                             .debug_selector(|| "open-activity".into())
                             .on_click(
                                 cx.listener(|root, _, window, cx| root.toggle_activity(window, cx)),
