@@ -213,9 +213,14 @@ Keep the same app home and album name for the following steps. In PowerShell,
 ### Preview one album
 
 In Studio, select the saved profile under **Albums** and choose **Preview sync…**.
-Check the saved sources and destination, then confirm. The CLI equivalent follows.
+Check the saved sources and destination, then confirm. Studio reads the first
+Weibo wall page per saved source. It counts untracked photo IDs, IDs tracked
+for this or another source, and entries without a photo ID. It does not screen
+photos, save pending items, or contact Google Photos. The Weibo session can
+refresh as usual.
 
-In PowerShell, replace `Event Archive` with the name you saved in Studio or the CLI.
+To test screening in the CLI instead, replace `Event Archive` with the saved
+album name in this PowerShell example.
 
 ```powershell
 $w2g = './target/release/weibo2gphotos.exe'
@@ -223,7 +228,7 @@ $w2g = './target/release/weibo2gphotos.exe'
     --album "Event Archive"
 ```
 
-This preview contacts Weibo, reads up to one image-wall page per account and
+The CLI dry run contacts Weibo, reads up to one image-wall page per account and
 checks which photos pass the selected screening mode. It does not check Google
 Photos write access or change the remote library. It can save discovery progress
 and [pending photos](docs/design/storage-and-run-safety.md#the-queue) in

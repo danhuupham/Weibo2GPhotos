@@ -57,6 +57,11 @@ use crate::platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos
 use crate::platform::startup::set_run_at_login_with_home;
 use crate::services::sino_vietnamese::{HanMode, han_to_sino_vietnamese, sino_vietnamese_to_han};
 
+#[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+mod album_preview;
+#[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+pub(super) use album_preview::AlbumPreview;
+
 /// Maximum number of search results returned by desktop find-uid.
 const MAX_FIND_UID_LIMIT: usize = 50;
 

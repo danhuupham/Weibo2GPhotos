@@ -137,7 +137,12 @@ a re-apply. Preview and apply are separate actions. Changing the scope or
 an open Apply confirmation. Select **Apply covers…** again to review the
 current choice. **Sync Album** uses the saved selected album, not the current
 draft name. **Preview sync…** reads up to one Weibo wall page per saved source.
-It can save local pending items. It skips Google Photos access checks and uploads.
+It compares the photo IDs shown on those pages with the local library, without
+queuing pending items, advancing discovery, or opening Google Photos. Entries
+without a photo ID are reported separately. No readable entries does not prove
+that a source has no photos, and the totals are not an upload estimate.
+Preview uses the usual Weibo session, including normal session refresh. The CLI
+dry run still performs discovery and can save pending items.
 **Profile** can verify and link an existing Google Photos ID to an unbound
 primary slot after confirmation. Use the [binding CLI](../../README.md#bind-a-google-photos-destination)
 for discovery, creation and replacement.
