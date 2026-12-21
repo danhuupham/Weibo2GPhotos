@@ -937,7 +937,6 @@ fn execute_late_copies(
 
 /// Swap segment for the existing-primary path, under the album lock: fence,
 /// relist + copy late items, DB swap, journal, exact physical counts.
-/// Returns the dedups to remove from the primary after unlocking.
 fn swap_primary_under_lock(
     ctx: &SplitExecCtx<'_>,
     plan: &AlbumSplitPlan,
@@ -945,7 +944,7 @@ fn swap_primary_under_lock(
     final_shards: &[AlbumShardRecord],
     journal: &mut RepairJournal,
     primary_id: &str,
-) -> Result<Vec<String>, MaintError> {
+) -> Result<(), MaintError> {
     let db = ctx.db;
     let album_lock = ctx.gp_client.album_lock(&plan.album_name);
     let _guard = lock_album_for_repair(&album_lock, &plan.album_name, ctx.stop_event)?;
@@ -974,7 +973,7 @@ fn swap_primary_under_lock(
     removals.extend(relist.strays);
     removals.sort_unstable();
     removals.dedup();
-    journal.pending_removals.clone_from(&removals);
+    journal.pending_removals = removals;
     journal.pending_primary_id = Some(primary_id.to_owned());
     journal.superseded_shells = superseded;
     journal.superseded_shells_verified = true;
@@ -1003,7 +1002,7 @@ fn swap_primary_under_lock(
             );
         }
     }
-    Ok(removals)
+    Ok(())
 }
 
 /// Reconcile the primary collection and commit the shard swap. Ordering (the DB
@@ -1116,21 +1115,17 @@ fn reconcile_primary(
         })
         .map_err(MaintError::from_gphotos)?;
     }
-    let pending_removals =
-        swap_primary_under_lock(ctx, plan, payloads, final_shards, journal, &primary_id)?;
-    remove_primary_dedups(
-        &mut RemovePrimaryCtx {
-            gp_client,
-            db,
-            album_name: &plan.album_name,
-            primary_id: &primary_id,
-            stop_event,
-            fence: ctx.fence,
-            journal,
-            on_journal: ctx.on_journal,
-        },
-        &pending_removals,
-    )?;
+    swap_primary_under_lock(ctx, plan, payloads, final_shards, journal, &primary_id)?;
+    remove_primary_dedups(&mut RemovePrimaryCtx {
+        gp_client,
+        db,
+        album_name: &plan.album_name,
+        primary_id: &primary_id,
+        stop_event,
+        fence: ctx.fence,
+        journal,
+        on_journal: ctx.on_journal,
+    })?;
     Ok(primary_id)
 }
 
@@ -1164,73 +1159,93 @@ struct RemovePrimaryCtx<'a> {
     on_journal: JournalSink<'a>,
 }
 
-/// Remove `dedup_keys` from the primary collection post-swap: paginate once to map
-/// dedup keys to album-item keys, then remove in chunks with a fence check and a
-/// physical-count decrement per confirmed chunk. Mirrors progress into the journal.
-fn remove_primary_dedups(
-    ctx: &mut RemovePrimaryCtx<'_>,
-    dedup_keys: &[String],
-) -> Result<usize, MaintError> {
-    if dedup_keys.is_empty() {
-        return Ok(0);
+/// Keep the journal intact until a complete listing confirms all detachments.
+fn remove_primary_dedups(ctx: &mut RemovePrimaryCtx<'_>) -> Result<(), MaintError> {
+    let pending = &ctx.journal.pending_removals;
+    if pending.is_empty() {
+        return Ok(());
     }
     // A newer post can reclaim the primary between the swap and journal cleanup.
     let lock = ctx.gp_client.album_lock(ctx.album_name);
     let _guard = lock_album_for_repair(&lock, ctx.album_name, ctx.stop_event)?;
+    check_fence(ctx.fence)?;
     let shards = ctx.db.albums.get_album_shards(ctx.album_name)?;
-    let wanted: Vec<_> = dedup_keys.iter().map(String::as_str).collect();
+    let wanted: Vec<_> = pending.iter().map(String::as_str).collect();
     let rows = ctx
         .db
         .albums
         .attachment_history(ctx.album_name, &[], &wanted)?;
-    let archived: HashSet<_> = AlbumUploadedItem::distinct(rows)?
+    let years: HashMap<_, _> = AlbumUploadedItem::distinct(rows)?
         .into_iter()
-        .filter(|item| {
-            shards
-                .iter()
-                .any(|s| (s.start_year..=s.end_year).contains(&item.year))
-        })
-        .filter_map(|item| item.dedup_key)
+        .filter_map(|item| Some((item.dedup_key?, item.year)))
         .collect();
-    let key_by_dedup = collection_members(ctx.gp_client, ctx.primary_id, None, ctx.stop_event)?;
-    let mut removed = 0usize;
-    for chunk in dedup_keys.chunks(ALBUM_BATCH_SIZE) {
+    let mut primary = collection_members(ctx.gp_client, ctx.primary_id, None, ctx.stop_event)?;
+    let mut destinations: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut ids = Vec::new();
+    for key in pending {
+        let Some(id) = primary.get(key) else {
+            continue;
+        };
+        let year = years.get(key).ok_or_else(|| {
+            MaintError::Validation("Unconfirmed photo year. Primary cleanup is pending.".into())
+        })?;
+        if let Some(shard) = shards
+            .iter()
+            .find(|s| (s.start_year..=s.end_year).contains(year))
+        {
+            destinations.entry(&shard.album_id).or_default().push(key);
+            ids.push(id.clone());
+        }
+    }
+    for (album_id, keys) in &destinations {
+        let members = collection_members(ctx.gp_client, album_id, None, ctx.stop_event)?;
+        if keys.iter().any(|key| !members.contains_key(*key)) {
+            return Err(MaintError::Validation(
+                "Unconfirmed shard membership. Primary cleanup is pending.".into(),
+            ));
+        }
+    }
+    let jobs = &ctx.db.repair_jobs;
+    if !ids.is_empty() {
+        check_fence(ctx.fence)?;
+        jobs.set_physical_count(
+            ctx.primary_id,
+            i64::try_from(primary.len()).unwrap_or(i64::MAX),
+            true,
+        )?;
+    }
+    for batch in ids.chunks(ALBUM_BATCH_SIZE) {
         check_fence(ctx.fence)?;
         check_stop(ctx.stop_event)?;
-        let keys: Vec<String> = chunk
-            .iter()
-            .filter(|dedup| archived.contains(*dedup))
-            .filter_map(|dedup| key_by_dedup.get(dedup.as_str()).cloned())
-            .collect();
-        if keys.is_empty() {
-            continue;
-        }
-        let label = format!(
-            "Removing {} stray item(s) from primary album {}",
-            keys.len(),
-            ctx.primary_id
-        );
         retry_mutation_rpc(
-            &label,
+            "Removing stray items from the primary album",
             ctx.gp_client.retry_sleeps_enabled(),
             ctx.stop_event,
-            || ctx.gp_client.remove_items_from_album(&keys),
+            || ctx.gp_client.remove_items_from_album(batch),
         )
         .map_err(MaintError::from_gphotos)?;
-        let _ = ctx.db.repair_jobs.bump_physical_count(
-            ctx.primary_id,
-            -(i64::try_from(keys.len()).unwrap_or(i64::MAX)),
-            false,
-        );
-        removed += keys.len();
-        ctx.journal
-            .pending_removals
-            .retain(|pending| !chunk.contains(pending));
-        // A lost lease here must abort: the persisted journal still lists this
-        // chunk for the new owner, whose resume removal is idempotent.
-        (ctx.on_journal)(ctx.journal)?;
     }
-    Ok(removed)
+    if !ids.is_empty() {
+        check_fence(ctx.fence)?;
+        primary = collection_members(ctx.gp_client, ctx.primary_id, None, ctx.stop_event)?;
+        if destinations
+            .values()
+            .flatten()
+            .any(|key| primary.contains_key(*key))
+        {
+            return Err(MaintError::Validation(
+                "Unconfirmed primary removal. Primary cleanup is pending.".into(),
+            ));
+        }
+    }
+    check_fence(ctx.fence)?;
+    jobs.set_physical_count(
+        ctx.primary_id,
+        i64::try_from(primary.len()).unwrap_or(i64::MAX),
+        false,
+    )?;
+    ctx.journal.pending_removals.clear();
+    (ctx.on_journal)(ctx.journal)
 }
 
 fn remove_superseded_shells(
@@ -1555,20 +1570,16 @@ fn resume_post_swap_cleanup(
         && let Some(primary_id) =
             primary.filter(|id| journal.pending_primary_id.as_ref() == Some(id))
     {
-        let pending = journal.pending_removals.clone();
-        remove_primary_dedups(
-            &mut RemovePrimaryCtx {
-                gp_client,
-                db,
-                album_name,
-                primary_id: &primary_id,
-                stop_event,
-                fence,
-                journal,
-                on_journal,
-            },
-            &pending,
-        )?;
+        remove_primary_dedups(&mut RemovePrimaryCtx {
+            gp_client,
+            db,
+            album_name,
+            primary_id: &primary_id,
+            stop_event,
+            fence,
+            journal,
+            on_journal,
+        })?;
     }
     if journal.superseded_shells_verified && !journal.superseded_shells.is_empty() {
         check_fence(fence)?;
@@ -1598,10 +1609,19 @@ fn process_one_repair(
     let jobs = &db.repair_jobs;
     let fence = || Ok(jobs.check_fence(job.job_id, owner, job.generation)?);
     let complete = || or_fenced(jobs.complete(job.job_id, owner, job.generation)?);
-    if let Err(err) = check_repair_bindings(&db.read_view(), &album_name) {
+    // Release the lease on failure and keep the journal available for a retry.
+    let fail = |err: MaintError| {
         let message = err.to_string();
-        or_fenced(jobs.fail(job.job_id, owner, job.generation, &message)?)?;
-        return Ok(RepairOutcome::Failed(message));
+        let failed = jobs.fail(job.job_id, owner, job.generation, &message);
+        if err.is_google_auth_expired() || matches!(err, MaintError::Interrupted(_)) {
+            Err(err)
+        } else {
+            or_fenced(failed?)?;
+            Ok(RepairOutcome::Failed(message))
+        }
+    };
+    if let Err(err) = check_repair_bindings(&db.read_view(), &album_name) {
+        return fail(err);
     }
     let on_journal = |journal: &RepairJournal| {
         or_fenced(jobs.set_journal(job.job_id, owner, job.generation, journal)?)
@@ -1609,7 +1629,11 @@ fn process_one_repair(
     let mut journal = job.parsed_journal();
 
     if journal.swap_done {
-        resume_post_swap_cleanup(ctx, &album_name, &mut journal, &fence, &on_journal)?;
+        if let Err(err) =
+            resume_post_swap_cleanup(ctx, &album_name, &mut journal, &fence, &on_journal)
+        {
+            return fail(err);
+        }
         complete()?;
         return Ok(RepairOutcome::NoOp);
     }
@@ -1679,21 +1703,7 @@ fn process_one_repair(
             complete()?;
             Ok(RepairOutcome::Done(done))
         }
-        Err(err) => {
-            // Keep journaled shells: fully-built shard shells are verified
-            // and reused by the next pass instead of deleting their adds.
-            // The in-flight shell was already cleaned up inside
-            // create_collection_sorted; unjournaled shells are prune-shells'
-            // job. fail() preserves the journal text for the resume path.
-            let message = err.to_string();
-            let failed = jobs.fail(job.job_id, owner, job.generation, &message);
-            if err.is_google_auth_expired() || matches!(err, MaintError::Interrupted(_)) {
-                Err(err)
-            } else {
-                or_fenced(failed?)?;
-                Ok(RepairOutcome::Failed(message))
-            }
-        }
+        Err(err) => fail(err),
     }
 }
 

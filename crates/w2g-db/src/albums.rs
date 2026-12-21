@@ -374,25 +374,24 @@ fn collect_deletable_placeholder_uids(
     Ok(Some(placeholders))
 }
 
-/// Self-validating per-album uploaded-by-year cache: `album_num -> (total_uploaded, years)`,
-/// reused only while the album's uploaded total is unchanged. Validation is by total
-/// only: a delete+insert keeping the total (or a cross-process year edit) can serve a
-/// stale distribution until the total moves — acceptable for trigger detection, and
-/// the repair executor always replans from a fresh snapshot before mutating.
-type YearCountCache = Arc<Mutex<HashMap<u32, (i64, HashMap<i32, usize>)>>>;
+#[derive(Debug, Default)]
+struct YearCountCache {
+    version: (u64, i64),
+    by_album: HashMap<u32, HashMap<i32, usize>>,
+}
 
 /// Persistence for albums, configured UID assignments, sort/cover markers, and album pHash seeds.
 #[derive(Debug, Clone)]
 pub struct AlbumsStore {
     handle: Arc<DbHandle>,
-    year_count_cache: YearCountCache,
+    year_count_cache: Arc<Mutex<YearCountCache>>,
 }
 
 impl AlbumsStore {
     pub(crate) fn new(handle: Arc<DbHandle>) -> Self {
         Self {
             handle,
-            year_count_cache: Arc::new(Mutex::new(HashMap::new())),
+            year_count_cache: Arc::default(),
         }
     }
 
@@ -970,37 +969,33 @@ impl AlbumsStore {
     }
 
     /// Count distinct uploaded photos of `album_name` by effective display year.
-    /// Cache by uploaded total only while no confirmed checkpoint can affect routing.
     pub fn count_album_uploaded_years(
         &self,
         album_name: &str,
     ) -> Result<HashMap<i32, usize>, DbError> {
-        let Some(album_num) = self.album_num_for_name(album_name)? else {
-            return Ok(HashMap::new());
-        };
-        let total = self.album_uploaded_count(album_name)?;
-        let attaching = self.handle.with_read(|conn| {
-            Ok(conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM users u JOIN photos p USING (uid)
-                 WHERE u.album_num = ?1 AND p.status = 'pending' AND p.media_key <> '')",
-                [album_num],
-                |row| row.get::<_, bool>(0),
-            )?)
-        })?;
-        if !attaching
-            && let Some((cached_total, years)) =
-                w2g_core::lock_mutex(&self.year_count_cache).get(&album_num)
-            && *cached_total == total
-        {
-            return Ok(years.clone());
-        }
-        let years = self
-            .handle
-            .with_read(|conn| count_album_uploaded_years_tx(conn, album_num))?;
-        if !attaching {
-            w2g_core::lock_mutex(&self.year_count_cache).insert(album_num, (total, years.clone()));
-        }
-        Ok(years)
+        self.handle.with_read(|conn| {
+            let Some(album_num) = album_num_for_name_tx(conn, album_name)? else {
+                return Ok(HashMap::new());
+            };
+            // SQLite change counters are only comparable on the same connection.
+            if matches!(&*self.handle, DbHandle::ReadOnly { .. }) {
+                return count_album_uploaded_years_tx(conn, album_num);
+            }
+            // Backfills and reposts can change identity or year without changing row counts.
+            let external: i64 = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+            let version = (conn.total_changes(), external);
+            let mut cache = w2g_core::lock_mutex(&self.year_count_cache);
+            if cache.version != version {
+                cache.by_album.clear();
+                cache.version = version;
+            }
+            if let Some(years) = cache.by_album.get(&album_num) {
+                return Ok(years.clone());
+            }
+            let years = count_album_uploaded_years_tx(conn, album_num)?;
+            cache.by_album.insert(album_num, years.clone());
+            Ok(years)
+        })
     }
 
     /// Return uploaded photo metadata of `album_name` ordered newest-first with display years.

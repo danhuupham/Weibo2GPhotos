@@ -156,7 +156,7 @@ These commands inspect or preview changes. A live split needs the DB run lock an
 
 Sync routes reposts across batches to the newest Weibo year within each logical album. Separate albums can legitimately share a photo. An interrupted move can leave two memberships until the next eligible upload retry.
 
-For existing discrepancies, preview `repair-shards` with one exact album name. It reads every page on Google Photos. Use `--apply` for an authorized repair that preserves the saved year ranges and album IDs. Repeat the preview to verify zero additions and removals. Report untracked and unresolved items separately.
+For existing discrepancies, preview `repair-shards` with one exact album name. It reads every page on Google Photos. Use `--apply` for an authorized repair that preserves the saved year ranges and album IDs. If it fails, earlier changes may have succeeded. Run a fresh preview without `--apply` before retrying. Repeat the preview to verify zero additions and removals. Report untracked and unresolved items separately.
 
 Use `--rebuild` to skip shard reuse on eligible splits. To merge shards back into the primary album, preview `--rebalance --rebuild` explicitly. A split can delete superseded Google Photos albums. If cleanup was interrupted, inspect `prune-shells` results against tracked IDs before applying. Removing an album leaves its photos in the library.
 

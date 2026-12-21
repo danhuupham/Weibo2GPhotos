@@ -1879,6 +1879,35 @@ fn test_album_shards_crud_and_primary_count() {
 }
 
 #[test]
+fn primary_threshold_recounts_aliases_after_a_same_total_backfill() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("backfill.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    seed_multi_year_shard_album(&db);
+    let other = SyncDatabase::open_existing(&path).unwrap();
+    let album = "Old Artist";
+    for reader in [&db, &other] {
+        assert!(reader.albums.primary_at_threshold(album, 4).unwrap());
+    }
+
+    // The 2019 and 2022 posts turn out to reference the same library photo.
+    assert_eq!(
+        db.albums
+            .backfill_uploaded_media_keys(&[("u1".into(), "pid_2019".into(), "mk-2022".into())])
+            .unwrap(),
+        1
+    );
+    assert_eq!(db.albums.album_uploaded_count(album).unwrap(), 4);
+    assert_eq!(db.albums.count_primary_uploaded(album).unwrap(), 3);
+    for reader in [&db, &other] {
+        assert!(!reader.albums.primary_at_threshold(album, 4).unwrap());
+        let years = reader.albums.count_album_uploaded_years(album).unwrap();
+        assert!(!years.contains_key(&2019));
+        assert_eq!(years.get(&2022), Some(&1));
+    }
+}
+
+#[test]
 fn attachment_history_resolves_keys_only_for_confirmed_posts_in_this_album() {
     let dir = TempDir::new().unwrap();
     let db = SyncDatabase::open(dir.path().join("reposts.sqlite3")).unwrap();

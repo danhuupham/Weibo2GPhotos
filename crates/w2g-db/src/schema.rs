@@ -417,7 +417,6 @@ CREATE INDEX IF NOT EXISTS idx_photos_score_sort ON photos (score_sort DESC, tak
 CREATE INDEX IF NOT EXISTS idx_photos_uid_score ON photos (uid, score_sort DESC, taken_ts DESC, pid) WHERE score_sort IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_photos_dedup ON photos (dedup_key, status, uid, pid) WHERE dedup_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_photos_media ON photos (media_key) WHERE media_key IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_photos_pending_attach ON photos (uid) WHERE status = 'pending' AND media_key <> '';
 CREATE INDEX IF NOT EXISTS idx_photos_phash ON photos (phash, uid, pid) WHERE phash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_photos_caption_pending ON photos ((COALESCE(taken_ts, 0.0)) DESC, uid, pid) WHERE status = 'uploaded' AND dedup_key IS NOT NULL AND caption_status <> 'applied';
 CREATE INDEX IF NOT EXISTS idx_photos_favorite_cand ON photos (photo_score DESC, (COALESCE(taken_ts, 0.0)) DESC, uid, pid) WHERE status = 'uploaded' AND dedup_key IS NOT NULL AND is_favorite = 0;

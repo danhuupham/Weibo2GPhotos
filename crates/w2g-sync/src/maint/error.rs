@@ -33,6 +33,10 @@ pub enum MaintError {
     InvalidInput(String),
     #[error("{0}")]
     Validation(String),
+    #[error(
+        "{0} Earlier changes may have applied. Run a fresh read-only preview without --apply before retrying."
+    )]
+    ShardApply(#[source] Box<Self>),
     #[error("{0}")]
     Other(String),
 }
@@ -54,6 +58,7 @@ impl MaintError {
     pub fn is_google_auth_expired(&self) -> bool {
         matches!(self, Self::GoogleAuthExpired(_))
             || matches!(self, Self::GPhotos(err) if err.is_auth_failure())
+            || matches!(self, Self::ShardApply(err) if err.is_google_auth_expired())
     }
 }
 

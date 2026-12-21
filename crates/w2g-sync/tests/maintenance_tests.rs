@@ -3445,6 +3445,9 @@ mod tests {
             collections: Mutex<HashMap<String, Vec<(String, String)>>>,
             page_size: usize,
             page_override: Option<(&'static str, &'static str, Value)>,
+            clear_after_listing: Option<&'static str>,
+            ignore_removals: bool,
+            stop_after_removal: Option<Arc<StopEvent>>,
             late_inject: Mutex<Option<LateInject>>,
             hash_to_mk: Mutex<HashMap<Vec<u8>, String>>,
             covers: Mutex<HashMap<String, String>>,
@@ -3465,6 +3468,9 @@ mod tests {
                     collections: Mutex::new(HashMap::new()),
                     page_size: usize::MAX,
                     page_override: None,
+                    clear_after_listing: None,
+                    ignore_removals: false,
+                    stop_after_removal: None,
                     late_inject: Mutex::new(None),
                     hash_to_mk: Mutex::new(HashMap::new()),
                     covers: Mutex::new(HashMap::new()),
@@ -3613,8 +3619,8 @@ mod tests {
                 {
                     return Ok(response.clone());
                 }
-                let guard = self.collections.lock().unwrap();
-                let Some(items) = guard.get(album_id) else {
+                let mut guard = self.collections.lock().unwrap();
+                let Some(items) = guard.get_mut(album_id) else {
                     return Err(RpcError::HttpStatus {
                         status: 404,
                         url: String::new(),
@@ -3633,6 +3639,9 @@ mod tests {
                     .iter()
                     .map(|(mk, dk)| json!([mk, ["https://lh3/t"], "100", dk]))
                     .collect();
+                if next.is_none() && self.clear_after_listing == Some(album_id) {
+                    items.clear();
+                }
                 let mut info = vec![Value::Null; 41];
                 if let Some(cov) = self.covers.lock().unwrap().get(album_id) {
                     info[40] = json!(cov);
@@ -3672,9 +3681,15 @@ mod tests {
                     .lock()
                     .unwrap()
                     .extend(album_item_keys.iter().cloned());
+                if self.ignore_removals {
+                    return Ok(());
+                }
                 let mut collections = self.collections.lock().unwrap();
                 for entries in collections.values_mut() {
                     entries.retain(|(photo_id, _)| !album_item_keys.contains(photo_id));
+                }
+                if let Some(stop) = &self.stop_after_removal {
+                    stop.set();
                 }
                 Ok(())
             }
@@ -4020,7 +4035,8 @@ mod tests {
         #[test]
         fn resumed_repair_keeps_primary_membership_reclaimed_by_a_pending_repost() {
             let dir = TempDir::new().unwrap();
-            let (path, backend) = seed_split_album_fixture(dir.path());
+            let (path, mut backend) = seed_split_album_fixture(dir.path());
+            Arc::get_mut(&mut backend).unwrap().page_size = 1;
             let db = SyncDatabase::open_existing(path).unwrap();
             let album = "Album Mẫu";
             db.albums
@@ -4056,9 +4072,50 @@ mod tests {
                     photo,
                 }])
                 .unwrap();
-            let gp = reuse_test_client(&backend);
-            repair_album_now(&reuse_ctx(&gp, &db), album, "resume").unwrap();
-            assert_eq!(*backend.removed_items.lock().unwrap(), ["web-pid-mk-2022"]);
+            backend.collections.lock().unwrap().insert(
+                "archive".into(),
+                vec![mock_collection_entry("archive", "manual")],
+            );
+            let resume = |backend: &Arc<SplitMockBackend>| {
+                repair_album_now(
+                    &reuse_ctx(&reuse_test_client(backend), &db),
+                    album,
+                    "resume",
+                )
+            };
+            let err = resume(&backend).unwrap_err();
+            assert!(err.to_string().contains("Unconfirmed"), "{err}");
+            assert!(backend.removed_items.lock().unwrap().is_empty());
+            let saved = jobs.get_by_album_name(album).unwrap().unwrap();
+            assert_eq!(saved.parsed_journal(), journal);
+
+            Arc::get_mut(&mut backend).unwrap().ignore_removals = true;
+            backend
+                .collections
+                .lock()
+                .unwrap()
+                .get_mut("archive")
+                .unwrap()
+                .push(mock_collection_entry("archive", "mk-2022"));
+            let err = resume(&backend).unwrap_err();
+            assert!(
+                err.to_string().contains("Unconfirmed primary removal"),
+                "{err}"
+            );
+            assert!(jobs.physical_state("old-primary").unwrap().1);
+            let saved = jobs.get_by_album_name(album).unwrap().unwrap();
+            assert_eq!(saved.parsed_journal(), journal);
+
+            Arc::get_mut(&mut backend).unwrap().ignore_removals = false;
+            resume(&backend).unwrap();
+            assert_eq!(
+                *backend.removed_items.lock().unwrap(),
+                ["web-pid-mk-2022"; 2]
+            );
+            assert_eq!(
+                jobs.physical_state("old-primary").unwrap(),
+                (Some(5), false)
+            );
         }
 
         #[test]
@@ -4679,6 +4736,62 @@ mod tests {
         }
 
         #[test]
+        fn repair_shards_rechecks_unchanged_destinations_and_verifies_detachments() {
+            let dir = TempDir::new().unwrap();
+            let (path, mut backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open_existing(&path).unwrap();
+            let album = "Album Mẫu";
+            db.albums
+                .upsert_album_shard(album, 2018, 2018, "archive", true)
+                .unwrap();
+            let seed = |backend: &SplitMockBackend| {
+                backend.collections.lock().unwrap().insert(
+                    "archive".into(),
+                    vec![mock_collection_entry("archive", "mk-2018")],
+                );
+            };
+            let apply = |backend: &Arc<SplitMockBackend>| {
+                repair_shard_membership(&reuse_test_client(backend), &path, album, true, None)
+            };
+            seed(&backend);
+            Arc::get_mut(&mut backend).unwrap().clear_after_listing = Some("archive");
+            assert!(
+                apply(&backend)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Unconfirmed")
+            );
+            assert!(backend.removed_items.lock().unwrap().is_empty());
+
+            seed(&backend);
+            let mock = Arc::get_mut(&mut backend).unwrap();
+            mock.clear_after_listing = None;
+            mock.ignore_removals = true;
+            assert!(
+                apply(&backend)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Unconfirmed")
+            );
+            assert_eq!(*backend.removed_items.lock().unwrap(), ["web-pid-mk-2018"]);
+            assert_eq!(
+                db.repair_jobs.physical_state("old-primary").unwrap(),
+                (Some(6), true)
+            );
+
+            let mock = Arc::get_mut(&mut backend).unwrap();
+            mock.ignore_removals = false;
+            // Another client also empties the source after planning.
+            mock.clear_after_listing = Some("old-primary");
+            assert_eq!(apply(&backend).unwrap().removals, 1);
+            assert_eq!(
+                db.repair_jobs.physical_state("old-primary").unwrap(),
+                (Some(0), false)
+            );
+            assert!(backend.add_media_calls.lock().unwrap().is_empty());
+        }
+
+        #[test]
         fn repair_shards_verifies_the_destination_before_removing_a_duplicate_or_moving_a_photo() {
             let dir = TempDir::new().unwrap();
             let (path, backend) = seed_split_album_fixture(dir.path());
@@ -4728,16 +4841,36 @@ mod tests {
                 (1, 2, 1, 1)
             );
             assert!(backend.add_media_calls.lock().unwrap().is_empty());
-            assert!(run(true).unwrap_err().to_string().contains("Unconfirmed"));
+            let error = run(true).unwrap_err().to_string();
+            assert!(error.contains("Unconfirmed shard membership. No removals sent."));
+            assert!(error.contains("Earlier changes may have applied"));
+            assert!(error.contains("fresh read-only preview"));
+            assert!(error.contains("without --apply"));
             assert!(backend.removed_items.lock().unwrap().is_empty());
             assert!(db.repair_jobs.physical_state("newer").unwrap().1);
             drop(gp);
             let mut backend = Arc::into_inner(backend).unwrap();
             backend.page_override = None;
+            let stop = Arc::new(StopEvent::new());
+            backend.stop_after_removal = Some(Arc::clone(&stop));
             let backend = Arc::new(backend);
             let gp = reuse_test_client(&backend);
+            let err =
+                repair_shard_membership(&gp, &path, "Album Mẫu", true, Some(&stop)).unwrap_err();
+            assert!(err.to_string().contains("fresh read-only preview"));
+            assert_eq!(
+                *backend.removed_items.lock().unwrap(),
+                ["older-pid-mk-2022"]
+            );
+            assert!(db.repair_jobs.physical_state("older").unwrap().1);
+            assert!(db.repair_jobs.physical_state("newer").unwrap().1);
+
             let done = repair_shard_membership(&gp, &path, "Album Mẫu", true, None).unwrap();
-            assert_eq!((done.additions, done.removals), (0, 2));
+            assert_eq!((done.additions, done.removals), (0, 1));
+            assert_eq!(
+                db.repair_jobs.physical_state("older").unwrap(),
+                (Some(1), false)
+            );
             assert_eq!(backend.add_media_calls.lock().unwrap().len(), 1);
             assert_eq!(
                 *backend.removed_items.lock().unwrap(),

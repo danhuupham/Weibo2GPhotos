@@ -26,8 +26,9 @@ pub struct MembershipReport {
 struct Collection {
     id: String,
     members: HashMap<String, String>,
-    add: Vec<(String, String)>,
-    remove: Vec<(String, usize)>,
+    add: Vec<String>,
+    verify: Vec<String>,
+    remove: Vec<String>,
 }
 
 /// The caller must hold the DB and Google Photos maintenance locks when applying.
@@ -83,7 +84,8 @@ pub fn repair_shard_membership(
         if present > 1 {
             report.duplicates += 1;
         }
-        if !collections[target].members.contains_key(&key) {
+        let missing = !collections[target].members.contains_key(&key);
+        if missing {
             check_stop(stop)?;
             // A missing library item must never be restored from Trash by a shard repair.
             let media = match item.media_key.filter(|m| !m.is_empty()) {
@@ -94,15 +96,19 @@ pub fn repair_shard_membership(
                 report.unresolved += 1;
                 continue;
             };
-            collections[target].add.push((key.clone(), media));
+            collections[target].add.push(media);
             report.additions += 1;
+        }
+        if !missing && present == 1 {
+            continue;
         }
         for (idx, c) in collections.iter_mut().enumerate() {
             if idx != target && c.members.contains_key(&key) {
-                c.remove.push((key.clone(), target));
+                c.remove.push(key.clone());
                 report.removals += 1;
             }
         }
+        collections[target].verify.push(key);
     }
     for c in &collections {
         report.untracked += c.members.keys().filter(|k| !known.contains(*k)).count();
@@ -113,7 +119,8 @@ pub fn repair_shard_membership(
         }
     }
     if let Some(writer) = db.writer() {
-        apply_changes(client, writer, &mut collections, stop)?;
+        apply_changes(client, writer, &mut collections, stop)
+            .map_err(|err| MaintError::ShardApply(Box::new(err)))?;
     }
     Ok(report)
 }
@@ -158,38 +165,40 @@ fn apply_changes(
             true,
         )?;
         for batch in c.add.chunks(ALBUM_BATCH_SIZE) {
-            let keys: Vec<_> = batch.iter().map(|(_, media)| media.clone()).collect();
             retry_mutation_rpc(
                 "Adding missing shard photos",
                 client.retry_sleeps_enabled(),
                 stop,
-                || client.api.add_media_to_album(&c.id, &keys),
+                || client.api.add_media_to_album(&c.id, batch),
             )?;
         }
     }
 
-    // Never detach the last copy, even if an add returned success without taking effect.
+    // Even an existing destination may have lost a photo since the preview.
     read_members(
         client,
-        collections.iter_mut().filter(|c| !c.add.is_empty()),
+        collections.iter_mut().filter(|c| !c.verify.is_empty()),
         stop,
     )?;
     for c in collections.iter() {
-        if c.add.iter().any(|(key, _)| !c.members.contains_key(key))
-            || c.remove
-                .iter()
-                .any(|(key, target)| !collections[*target].members.contains_key(key))
-        {
+        if c.verify.iter().any(|key| !c.members.contains_key(key)) {
             return Err(MaintError::Validation(
                 "Unconfirmed shard membership. No removals sent.".into(),
             ));
         }
     }
-    for c in collections.iter() {
+    for c in collections.iter().filter(|c| !c.remove.is_empty()) {
+        db.repair_jobs.set_physical_count(
+            &c.id,
+            i64::try_from(c.members.len()).unwrap_or(i64::MAX),
+            true,
+        )?;
+    }
+    for c in collections.iter().filter(|c| !c.remove.is_empty()) {
         let ids: Vec<_> = c
             .remove
             .iter()
-            .filter_map(|(key, _)| c.members.get(key).cloned())
+            .filter_map(|key| c.members.get(key).cloned())
             .collect();
         for batch in ids.chunks(ALBUM_BATCH_SIZE) {
             check_stop(stop)?;
@@ -200,9 +209,25 @@ fn apply_changes(
                 || client.remove_items_from_album(batch),
             )?;
         }
+    }
+    read_members(
+        client,
+        collections.iter_mut().filter(|c| !c.remove.is_empty()),
+        stop,
+    )?;
+    for c in collections.iter() {
+        if c.remove.iter().any(|key| c.members.contains_key(key))
+            || c.verify.iter().any(|key| !c.members.contains_key(key))
+        {
+            return Err(MaintError::Validation(
+                "Unconfirmed shard membership after removal.".into(),
+            ));
+        }
+    }
+    for c in collections {
         db.repair_jobs.set_physical_count(
             &c.id,
-            i64::try_from(c.members.len() - ids.len()).unwrap_or(i64::MAX),
+            i64::try_from(c.members.len()).unwrap_or(i64::MAX),
             false,
         )?;
     }
