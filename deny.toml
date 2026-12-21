@@ -27,8 +27,6 @@ allow = [
     "BSL-1.0",            # clipboard-win (via arboard/egui)
     "MPL-2.0",            # cssparser/selectors (via scraper)
     "CDLA-Permissive-2.0", # webpki-root-certs (build dep of ort-sys)
-    "OFL-1.1",            # epaint default fonts
-    "Ubuntu-font-1.0",    # epaint default fonts
 ]
 
 # Stock GPUI Kit dependencies at these reviewed versions only.
