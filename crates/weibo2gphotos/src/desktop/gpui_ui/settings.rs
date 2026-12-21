@@ -2721,6 +2721,7 @@ mod tests {
             cx: &mut VisualTestContext,
             geometry: &[gpui::Bounds<Pixels>; 8],
         ) -> Option<()> {
+            const FAIL: &str = "Dữ liệu thử: không thể kiểm tra bảng tin.";
             // Exercise the real viewport with synthetic task states; do not
             // schedule a write or dispatch Live Feed Watch to a provider.
             pane.update(cx, |pane, cx| {
@@ -2734,7 +2735,6 @@ mod tests {
             let pending = tree(cx)?;
             assert!(pending.contains("Đang lưu…"));
 
-            const FAIL: &str = "Dữ liệu thử: không thể kiểm tra bảng tin.";
             pane.update(cx, |pane, cx| {
                 pane.checking = false;
                 pane.saving_schedule = false;
@@ -2840,7 +2840,7 @@ mod tests {
             // Deliver the requested frame without another key or a forced draw.
             cx.run_until_parked();
             assert!(
-                cx.update(gpui::Window::simulate_next_frame) > 0,
+                cx.update(Window::simulate_next_frame) > 0,
                 "{navigation} should schedule a frame to reveal {id}"
             );
             cx.run_until_parked();
