@@ -251,7 +251,8 @@ impl DesktopRuntime {
     pub(super) fn preview_face_filter(
         &self,
     ) -> Result<Option<PreviewFaceFilter>, w2g_sync::SyncError> {
-        let model = self.inner.app_home.join(YUNET_DEFAULT_REL_PATH);
+        let mut model = self.inner.app_home.clone();
+        model.extend(Path::new(YUNET_DEFAULT_REL_PATH));
         if !model.is_file() {
             return Ok(None);
         }

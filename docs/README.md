@@ -160,6 +160,6 @@ The [quality gate](design/architecture.md#quality-gate) checks documentation aga
 | :--- | :--- |
 | Example settings and `ConfigDocument::default()` | [Configuration tests](../crates/w2g-core/tests/config_and_sort_tests.rs) |
 | README subcommands and Clap's `Cli` | [CLI tests](../crates/weibo2gphotos/tests/progress_maintenance_cli.rs) |
-| Links, anchors, source paths, crate table, `docs/design/` and `docs/reference/` index (scans root doc files, `docs/**`, `.agents/skills/**`) | [`cargo check-docs`](../crates/xtask/src/check_docs.rs) |
+| Markdown links, path separators, anchors, source paths, crate table and page indexes | [`cargo check-docs`](../crates/xtask/src/check_docs.rs) |
 | Private album labels, UIDs, and media IDs in fixtures | [`cargo xtask check-fixtures`](../crates/xtask/src/check_fixtures.rs) |
 | Links to Rust symbols | `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS = "-D warnings"` |

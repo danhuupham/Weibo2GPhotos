@@ -11,7 +11,7 @@ description: >-
 
 Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use `--json` when a script or tool parses JSON (for example, `ConvertFrom-Json`). Choose one flag per command.
 
-On Windows, run commands with `.\target\release\weibo2gphotos.exe` (or
+On Windows, run commands with `./target/release/weibo2gphotos.exe` (or
 `cargo run --release -p weibo2gphotos --`). Use the requested state directory.
 
 On Linux, use the binary and persistent app home from the
@@ -38,7 +38,7 @@ On Windows, `sync --background` sends the authenticated `sync_start` NDJSON comm
 Send the requested sync options to the running Studio instance.
 
 ```powershell
-if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe sync --background --toon } else { cargo run --release -p weibo2gphotos -- sync --background --toon }
+if (Test-Path target/release/weibo2gphotos.exe) { ./target/release/weibo2gphotos.exe sync --background --toon } else { cargo run --release -p weibo2gphotos -- sync --background --toon }
 ```
 
 ### Cold-starting Desktop Studio in the background (Windows)
@@ -46,7 +46,7 @@ if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos
 Launch the [windowless Studio launcher](../../../docs/design/operations.md#window-tray-and-job-lanes) in the user's interactive Windows session. Avoid isolated sessions or shells that terminate child processes on exit. Leave the internal `--gui-host` flag to the launcher.
 
 ```powershell
-Start-Process -FilePath "$PWD\target\release\weibo2gphotos-studio.exe" `
+Start-Process -FilePath (Join-Path $PWD 'target/release/weibo2gphotos-studio.exe') `
   -ArgumentList "--home `"$PWD`" --minimized" `
   -WorkingDirectory "$PWD"
 ```
@@ -71,7 +71,7 @@ For a foreground sync, omit `--background` and keep the requested scope.
 For a Windows Studio job, allow more time than the [CLI stop timeout](../../../crates/weibo2gphotos/src/cli/dispatch.rs) so a graceful stop can finish the in-flight batch and its metadata.
 
 ```powershell
-if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe stop --toon } else { cargo run --release -p weibo2gphotos -- stop --toon }
+if (Test-Path target/release/weibo2gphotos.exe) { ./target/release/weibo2gphotos.exe stop --toon } else { cargo run --release -p weibo2gphotos -- stop --toon }
 ```
 
 Add `--force` only when the user asks for an immediate or forced abort (cuts remaining post-detail fetches and post-batch metadata calls short; also upgrades an active graceful stop). `stop` sends the authenticated `sync_stop` NDJSON command to the running Desktop Studio. Report the exact IPC response and exit code (`0` when stopped or stop accepted — without a `job_id`, `stop` targets the active sync job or, when none is running, the newest maintenance job — and `1` if no Desktop Studio is running or if still stopping).
@@ -81,7 +81,7 @@ Add `--force` only when the user asks for an immediate or forced abort (cuts rem
 Use `quit` to close Desktop Studio gracefully (same IPC port/token as `stop`); it waits up to 15 s for the process and lock to be released. Prefer this over killing the process; stop an active sync first if you want the in-flight batch committed. Exit `0` means the app exited, `1` means no app was running or the exit timed out.
 
 ```powershell
-if (Test-Path target\release\weibo2gphotos.exe) { .\target\release\weibo2gphotos.exe quit --toon } else { cargo run --release -p weibo2gphotos -- quit --toon }
+if (Test-Path target/release/weibo2gphotos.exe) { ./target/release/weibo2gphotos.exe quit --toon } else { cargo run --release -p weibo2gphotos -- quit --toon }
 ```
 
 ## Check live status and logs

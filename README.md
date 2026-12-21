@@ -95,7 +95,7 @@ Set-Location Weibo2GPhotos
 cargo build --release --locked
 ```
 
-The build puts `weibo2gphotos-studio.exe` and `weibo2gphotos.exe` in `target\release`.
+The build puts `weibo2gphotos-studio.exe` and `weibo2gphotos.exe` in `target/release`.
 Run the remaining PowerShell commands from the repository root.
 
 ### Configure
@@ -131,7 +131,7 @@ choose a Google Photos destination.
 #### Open Desktop Studio
 
 ```powershell
-.\target\release\weibo2gphotos-studio.exe
+./target/release/weibo2gphotos-studio.exe
 ```
 
 1. Open **Albums** → **+ New** and enter an album name.
@@ -145,7 +145,7 @@ choose a Google Photos destination.
 Search by Weibo name or pinyin. The first column shows the UID.
 
 ```powershell
-$w2g = '.\target\release\weibo2gphotos.exe'
+$w2g = './target/release/weibo2gphotos.exe'
 & $w2g find-uid "Account Name"
 ```
 
@@ -183,7 +183,7 @@ Keep the same app home and album name for the following steps. In PowerShell,
    without changing them:
 
    ```powershell
-   $w2g = '.\target\release\weibo2gphotos.exe'
+   $w2g = './target/release/weibo2gphotos.exe'
    & $w2g album bind --name "Event Archive" --json
    ```
 
@@ -218,7 +218,7 @@ Check the saved sources and destination, then confirm. The CLI equivalent follow
 In PowerShell, replace `Event Archive` with the name you saved in Studio or the CLI.
 
 ```powershell
-$w2g = '.\target\release\weibo2gphotos.exe'
+$w2g = './target/release/weibo2gphotos.exe'
 & $w2g sync --dry-run --wall-pages 1 `
     --album "Event Archive"
 ```
@@ -269,7 +269,7 @@ The launcher opens Studio or focuses the existing window. You can close PowerShe
 after launch. To start minimized, run the following command.
 
 ```powershell
-.\target\release\weibo2gphotos-studio.exe `
+./target/release/weibo2gphotos-studio.exe `
     --minimized
 ```
 
@@ -292,7 +292,7 @@ to off even in older configs that omit the key. Enable it only to permit
 eligible new moves and retained retries in the selected scope.
 
 ```powershell
-$w2g = '.\target\release\weibo2gphotos.exe'
+$w2g = './target/release/weibo2gphotos.exe'
 & $w2g sync --album "Album Name"
 ```
 
@@ -318,7 +318,7 @@ or run a command with `--help`.
 <details>
 <summary>All commands and profile search</summary>
 
-The executable `target\release\weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
+The executable `target/release/weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
 
 To search a profile's own posts in Visitor mode, use `find-uid --uid <uid> --search-posts <kw,...>`.
 Use `--post-limit` to cap the number of posts scanned.
@@ -567,7 +567,7 @@ terminal, SIGTERM on Linux, or stop it through your service manager.
 On Windows only, inspect login startup from PowerShell:
 
 ```powershell
-$w2g = '.\target\release\weibo2gphotos.exe'
+$w2g = './target/release/weibo2gphotos.exe'
 & $w2g startup status --json
 ```
 

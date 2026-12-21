@@ -160,7 +160,7 @@ Run these examples in PowerShell from the repository root. Set `$w2g` once per
 session and replace the sample values with your own.
 
 ```powershell
-$w2g = '.\target\release\weibo2gphotos.exe'
+$w2g = './target/release/weibo2gphotos.exe'
 & $w2g album list --filter "Album" --json
 & $w2g album shards --by-year `
     --min-uploaded 10000 --json

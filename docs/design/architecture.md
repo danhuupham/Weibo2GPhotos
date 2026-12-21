@@ -122,12 +122,13 @@ The developer crates sit outside `default-members`.
 
 ### Configuration and rules
 
-All crates inherit [workspace lints](../../Cargo.toml). See the
-[agent lint rules](../../AGENTS.md#edit-and-verify) before changing code, and
-[`rustfmt.toml`](../../rustfmt.toml) and [`clippy.toml`](../../clippy.toml) for exact
-settings. [`workspace_guards.rs`](../../crates/xtask/src/workspace_guards.rs)
-also checks lint inheritance, unsafe-code boundaries, data/protocol cast
-lints and the allowlist of reasoned test ignores.
+All crates inherit [workspace lints](../../Cargo.toml).
+[`clippy.toml`](../../clippy.toml) sets thresholds and disallowed methods.
+Use the [shared invariant helpers](../../crates/w2g-core/src/invariants.rs)
+for fatal lock and condition variable failures and static regexes.
+See [`rustfmt.toml`](../../rustfmt.toml) for formatting,
+[workspace tests](../../crates/xtask/src/workspace_guards.rs) for crate policies
+and [dependency tests](../../crates/xtask/src/layer_deps.rs) for layer boundaries.
 
 ### Quality gate
 
@@ -143,9 +144,10 @@ uses the PR merge base or the pre-push commit to verify additions and edits
 to allowlisted Markdown. Unknown diffs, deletions, renames, and manual runs
 take the full path. Docs-only runs always check Markdown and fixture data;
 PRs skip binary builds and tests. Other PRs and manual runs use the full gate,
-the Linux CLI job, and a separate native Linux Studio smoke under Xvfb and
-software Vulkan. Windows runs the GPUI interaction tests with synthetic state;
-the release job checks the release profile on full PRs and builds on manual
+the Linux CLI job and a separate Linux Studio job that runs Clippy and
+smoke-tests the native app under Xvfb with software Vulkan.
+Windows runs the GPUI interaction tests with synthetic state.
+The release job checks the release profile on full PRs and builds on manual
 runs. Windows interaction tests use a test window, not the native tray/login
 startup path. The Linux smoke checks X11, not Wayland or macOS.
 

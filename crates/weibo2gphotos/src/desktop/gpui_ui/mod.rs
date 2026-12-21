@@ -1,8 +1,5 @@
 //! GPUI workspaces and typed cross-workspace navigation for Studio.
 
-// GPUI 0.3.0's test macro ignores function return values, including Result.
-#![cfg_attr(test, deny(unused_must_use))]
-
 mod activity;
 mod album_status;
 mod albums;

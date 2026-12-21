@@ -29,7 +29,7 @@ fn has_app_markers(dir: &Path) -> bool {
 /// 2. `W2G_HOME` environment variable when set and non-empty
 /// 3. `current_dir` if it contains `config.toml` or `state.sqlite3`
 /// 4. Up to 3 parent ancestors of `current_exe()` if one contains `config.toml` or `state.sqlite3`
-/// 5. `%LOCALAPPDATA%\Weibo2GPhotos` (or `current_dir` fallback when `LOCALAPPDATA` is unset)
+/// 5. `%LOCALAPPDATA%/Weibo2GPhotos` (or `current_dir` fallback when `LOCALAPPDATA` is unset)
 #[must_use]
 pub fn resolve_app_home(explicit: Option<&Path>) -> PathBuf {
     let w2g_home = std::env::var("W2G_HOME").ok();
