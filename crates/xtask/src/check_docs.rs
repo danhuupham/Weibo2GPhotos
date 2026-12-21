@@ -19,7 +19,6 @@ const ROOT_DOC_FILES: &[&str] = &[
     "AGENTS.md",
     "CODE_OF_CONDUCT.md",
     "CONTRIBUTING.md",
-    "DESIGN.md",
     "README.md",
     "SECURITY.md",
     "THIRD_PARTY_NOTICES.md",

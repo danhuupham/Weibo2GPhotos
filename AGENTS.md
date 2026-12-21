@@ -6,7 +6,8 @@
 
 ## Edit and verify
 
-- Choose the [task skill](docs/README.md#shared-agent-skills) and use the [codebase map](docs/CODEBASE_MAP.md). Read [DESIGN.md](DESIGN.md) before Studio UI changes.
+- Choose the [task skill](docs/README.md#shared-agent-skills) and use the [codebase map](docs/CODEBASE_MAP.md).
+- Before changing Studio UI, use the [GPUI Kit design guides](.agents/skills/gpui-kit-design-guides/SKILL.md) and [GPUI Kit coding skill](.agents/skills/gpui-kit/SKILL.md).
 - Follow the [architecture and upgrade policy](docs/design/architecture.md). Do not add config compatibility shims or database migration paths for other machines.
 - Write in English. Prefer flat modules and affirmative names for new booleans. Log milestones and commits at `INFO`, individual accounts and photos at `DEBUG`.
 - Run [`cargo gate`](CONTRIBUTING.md#development-tools) and keep lint exceptions narrow. Update [affected docs and skills](docs/README.md#writing-rules) in the same commit.
