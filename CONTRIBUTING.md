@@ -47,7 +47,8 @@ expected result. Walk the whole task in the native app with synthetic data,
 including relevant Cancel and error paths. In the PR, name the platform, the steps
 you tried, and what you observed. For visual changes, attach before-and-after
 screenshots from the running app using the same fixture and window size. Follow
-the [Studio design guide](DESIGN.md). Label simulated checks separately. If
+the [GPUI Kit design guides](.agents/skills/gpui-kit-design-guides/SKILL.md) and
+[GPUI Kit coding skill](.agents/skills/gpui-kit/SKILL.md). Label simulated checks separately. If
 native verification is unavailable, record which paths still need it.
 
 If a check blocks one task, record the blocker and who will follow it up. Move

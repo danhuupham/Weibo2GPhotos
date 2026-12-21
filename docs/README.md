@@ -36,7 +36,7 @@ Use the page links to explore a topic or jump to a specific decision.
 
 | Area | Decisions |
 | :--- | :--- |
-| [Desktop Studio](design/desktop-studio-ui.md) | [Design system](design/desktop-studio-ui.md#desktop-studio-design-system) · [Shortcuts](design/desktop-studio-ui.md#shell-layout-and-shortcuts) · [Design rules](design/desktop-studio-ui.md#design-rules) · [Workspaces](design/desktop-studio-ui.md#workspaces-and-modals) · [Fonts and workers](design/desktop-studio-ui.md#fonts-textures-and-background-workers) · [Window/tray safety](design/desktop-studio-ui.md#window-tray-and-loopback-ipc-safety) |
+| [Desktop Studio](design/desktop-studio-ui.md) | [Architecture](design/desktop-studio-ui.md#studio-architecture) · [Shortcuts](design/desktop-studio-ui.md#shell-layout-and-shortcuts) · [Runtime and verification](design/desktop-studio-ui.md#runtime-and-verification) · [Workspaces](design/desktop-studio-ui.md#workspaces-and-modals) · [Fonts and workers](design/desktop-studio-ui.md#fonts-textures-and-background-workers) · [Window/tray safety](design/desktop-studio-ui.md#window-tray-and-loopback-ipc-safety) |
 | [Operations](design/operations.md) | [Sessions and pacing](design/operations.md#pacing-and-session-verification) · [Logs](design/operations.md#logging-and-encoding) · [Shutdown](design/operations.md#graceful-shutdown) · [CDN](design/operations.md#sina-cdn-ingestion) · [Progress](design/operations.md#the-periodic-progress-report) · [Studio and IPC](design/operations.md#desktop-studio-lifecycle-and-ipc-control) · [Startup and schedules](design/operations.md#built-in-scheduler-and-windows-startup) |
 | [Storage](design/storage-and-run-safety.md) | [State database](design/storage-and-run-safety.md#the-state-database) · [Run safety](design/storage-and-run-safety.md#run-safety) |
 | [Architecture](design/architecture.md) | [Rust-first architecture](design/architecture.md#rust-first-architecture) · [Technology and version policy](design/architecture.md#technology-and-version-policy) · [Crate layers](design/architecture.md#four-layer-crate-topology) · [Lint policy](design/architecture.md#strict-lint-governance) |
@@ -72,6 +72,8 @@ Antigravity, Codex and OpenCode discover these workflows in [`.agents/skills/`](
 | [dev](../.agents/skills/dev/SKILL.md) | Run checks and hooks or change the CLI, settings, database queries, GPUI Studio or RPCs. |
 | [w2g-impact-review](../.agents/skills/w2g-impact-review/SKILL.md) | Trace a proposed change through callers, mocks, tests and documentation. |
 | [w2g-test-quality](../.agents/skills/w2g-test-quality/SKILL.md) | Assess test gaps, scope mutations and test pHash, Studio and CLI behavior offline. |
+| [gpui-kit](../.agents/skills/gpui-kit/SKILL.md) | Build GPUI Kit Studio screens: components, state, theming, window overlays and UI tests. Vendored from `longbridge/gpui-kit`; see [`skills-lock.json`](../skills-lock.json). |
+| [gpui-kit-design-guides](../.agents/skills/gpui-kit-design-guides/SKILL.md) | Apply the GPUI Kit design guides to Studio layout, spacing, hierarchy, color, density and interaction states. Vendored from `longbridge/gpui-kit`; see [`skills-lock.json`](../skills-lock.json). |
 
 The [library workflow](../.agents/skills/library-ops/SKILL.md) also covers `check-db`, `vacuum`, `reset-account`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash` and `restore-trash`.
 

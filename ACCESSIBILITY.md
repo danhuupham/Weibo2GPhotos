@@ -9,8 +9,8 @@ coverage across Studio and its dialogs.
 
 - **Windows Desktop Studio:** See the [keyboard shortcuts](docs/design/desktop-studio-ui.md#shell-layout-and-shortcuts)
   for switching workspaces, opening the Quick Launcher, and finding items.
-  The [design guidance](docs/design/desktop-studio-ui.md#design-rules) covers
-  contrast and visible keyboard focus.
+  The [GPUI Kit accessibility checklist](.agents/skills/gpui-kit-design-guides/references/design-guides.md#accessibility-checklist)
+  covers contrast and visible keyboard focus.
 - **Command line:** The [CLI](README.md#command-line) offers a text alternative
   for supported tasks if the graphical interface is a barrier.
 
