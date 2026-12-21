@@ -128,9 +128,11 @@ cargo run --release -p weibo2gphotos -- reset-account --uid "<uid>" --mode "<mod
 
 ### Google Photos album sort order (`Newest first`)
 
-Binding a destination does not reorder it. Use `set-sort-order` when the user
-requests `Newest first` or wants to reapply
-it. Live runs need `GP_AUTH_DATA` and both operation locks, and exit `2` on
+`album bind --create --apply` sets `Newest first` on the new destination.
+Binding an existing ID preserves its order. If creation reports `sort_warning`,
+keep the saved binding and retry sorting with `set-sort-order`. Check the preview
+first because a named album includes its year shards.
+Live runs need `GP_AUTH_DATA` and both operation locks, and exit `2` on
 contention. A dry run does not acquire the locks:
 
 ```powershell

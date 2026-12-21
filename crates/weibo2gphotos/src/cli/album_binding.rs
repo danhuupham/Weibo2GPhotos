@@ -7,6 +7,8 @@ use clap::Args;
 use serde::Serialize;
 use w2g_core::datetime::format_album_shard_title;
 use w2g_db::{ReadOnlyDb, SyncDatabase};
+use w2g_gphotos::collections::AlbumSortOrder;
+use w2g_gphotos::retry_mutation_rpc;
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_sync::SyncError;
 
@@ -25,7 +27,7 @@ pub struct AlbumBindArgs {
     /// Select this exact Google Photos album ID, regardless of its title.
     #[arg(long, value_name = "ALBUM_ID", conflicts_with = "create")]
     pub id: Option<String>,
-    /// Propose creating an empty Google Photos album with the local destination title.
+    /// Propose creating an empty Google Photos album with the local title and Newest first order.
     #[arg(long)]
     pub create: bool,
     /// Permit changing an existing saved ID.
@@ -107,6 +109,32 @@ struct BindingReport<'a> {
     create_requested: bool,
     created: bool,
     changed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sort_warning: Option<String>,
+}
+
+fn sort_created_album(
+    db: &SyncDatabase,
+    args: &AlbumBindArgs,
+    client: &GPhotosClient,
+    id: &str,
+) -> Result<(), AppError> {
+    retry_mutation_rpc(
+        "Setting Newest first",
+        client.retry_sleeps_enabled(),
+        None,
+        || client.reorder_collection_by_timestamp(id, AlbumSortOrder::NewestFirst.is_descending()),
+    )
+    .map_err(SyncError::from_gphotos)?;
+    if !db
+        .albums
+        .mark_sort_applied(&args.name, args.shard_start, id)?
+    {
+        return Err(AppError::InvalidInput(
+            "The saved destination changed.".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn bind_album(
@@ -145,6 +173,7 @@ pub(super) fn bind_album(
         .is_some_and(|current| selected != Some(current));
     let mut created = None;
     let mut changed = false;
+    let mut sort_warning = None;
     if args.apply {
         if replacing && !args.replace {
             return Err(AppError::InvalidInput(
@@ -186,6 +215,13 @@ pub(super) fn bind_album(
                 db.albums.set_album_id(&args.name, id)?;
             }
             changed = true;
+            if created.is_some()
+                && let Err(err) = sort_created_album(&db, args, client, id)
+            {
+                sort_warning = Some(format!(
+                    "Album created and linked, but Newest first was not confirmed ({err}). Before retrying, preview set-sort-order --album <name> --dry-run and check all targets, including year shards."
+                ));
+            }
         }
     }
     let report = BindingReport {
@@ -200,6 +236,7 @@ pub(super) fn bind_album(
         create_requested: args.create,
         created: created.is_some(),
         changed,
+        sort_warning,
     };
     emit_binding_report(&report, io)
 }
@@ -227,6 +264,11 @@ fn emit_binding_report(report: &BindingReport<'_>, io: &mut CliIo<'_>) -> Result
         )?;
         if let Some(id) = report.selected_id {
             writeln!(io.out, "Selected ID: {id}")?;
+            if let Some(warning) = &report.sort_warning {
+                writeln!(io.err, "Warning: {warning}")?;
+            } else if report.created {
+                writeln!(io.out, "Sort order: Newest first")?;
+            }
         } else {
             for id in report.exact_title_ids {
                 writeln!(io.out, "Exact-title candidate ID: {id}")?;
@@ -255,6 +297,8 @@ mod tests {
     struct Remote {
         albums: Mutex<Vec<AlbumItem>>,
         creates: Mutex<Vec<String>>,
+        sorts: Mutex<Vec<(String, bool)>>,
+        sort_error: Option<RpcError>,
     }
 
     fn unexpected_rpc<T>() -> Result<T, RpcError> {
@@ -295,6 +339,17 @@ mod tests {
         }
         fn add_media_to_album(&self, _: &str, _: &[String]) -> Result<(), RpcError> {
             unexpected_rpc()
+        }
+        fn reorder_collection_by_timestamp(
+            &self,
+            id: &str,
+            descending: bool,
+        ) -> Result<serde_json::Value, RpcError> {
+            self.sorts.lock().unwrap().push((id.to_owned(), descending));
+            if let Some(err) = &self.sort_error {
+                return Err(err.clone());
+            }
+            Ok(serde_json::json!([]))
         }
         fn get_library_state(&self, _: &str) -> Result<LibraryPage, RpcError> {
             Ok(LibraryPage {
@@ -496,6 +551,7 @@ mod tests {
         args.apply = false;
         assert_eq!(request(&db, &client, &args).unwrap()["created"], false);
         assert!(remote.creates.lock().unwrap().is_empty());
+        assert!(remote.sorts.lock().unwrap().is_empty());
         assert_eq!(db.albums.get_album_id("Create").unwrap(), None);
         args.apply = true;
         assert_eq!(request(&db, &client, &args).unwrap()["created"], true);
@@ -506,6 +562,93 @@ mod tests {
         assert_eq!(
             remote.creates.lock().unwrap().as_slice(),
             &["Create".to_owned()]
+        );
+        assert_eq!(
+            remote.sorts.lock().unwrap().as_slice(),
+            &[("created_id".to_owned(), true)]
+        );
+        assert_eq!(
+            db.albums.unsorted_albums().unwrap(),
+            [("Adopt".to_owned(), "chosen_id".to_owned())]
+        );
+    }
+
+    #[test]
+    fn creating_a_year_shard_sorts_only_that_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap();
+        db.albums
+            .upsert_album_entry(
+                None,
+                AlbumEntry::new("Archive", vec!["1000000001".to_owned()]),
+            )
+            .unwrap();
+        db.albums.set_album_id("Archive", "primary").unwrap();
+        db.albums
+            .upsert_album_shard("Archive", 2020, 2022, "old", false)
+            .unwrap();
+        let remote = Arc::new(Remote::default());
+        let client = GPhotosClient::with_backend("auth=mock", Arc::<Remote>::clone(&remote));
+        let args = AlbumBindArgs {
+            name: "Archive".to_owned(),
+            shard_start: Some(2020),
+            id: None,
+            create: true,
+            replace: true,
+            apply: true,
+            output: OutputArgs::default(),
+        };
+        let report = request(&db, &client, &args).unwrap();
+        assert!(report.get("sort_warning").is_none());
+        assert_eq!(
+            remote.sorts.lock().unwrap().as_slice(),
+            &[("created_id".to_owned(), true)]
+        );
+        let shards = db.albums.get_album_shards("Archive").unwrap();
+        assert_eq!(shards[0].album_id, "created_id");
+        assert!(shards[0].sort_synced);
+        assert_eq!(
+            db.albums.unsorted_albums().unwrap(),
+            [("Archive".to_owned(), "primary".to_owned())]
+        );
+    }
+
+    #[test]
+    fn sort_failure_keeps_the_new_binding_available_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap();
+        db.albums
+            .upsert_album_entry(
+                None,
+                AlbumEntry::new("Create", vec!["1000000001".to_owned()]),
+            )
+            .unwrap();
+        let remote = Arc::new(Remote {
+            sort_error: Some(RpcError::Other("Sort failed".to_owned())),
+            ..Remote::default()
+        });
+        let client = GPhotosClient::with_backend("auth=mock", remote).with_retry_sleeps(false);
+        let args = AlbumBindArgs {
+            name: "Create".to_owned(),
+            shard_start: None,
+            id: None,
+            create: true,
+            replace: false,
+            apply: true,
+            output: OutputArgs::default(),
+        };
+        let report = request(&db, &client, &args).unwrap();
+        assert_eq!(report["created"], true);
+        assert_eq!(report["changed"], true);
+        assert!(
+            report["sort_warning"]
+                .as_str()
+                .unwrap()
+                .contains("set-sort-order --album <name> --dry-run")
+        );
+        assert_eq!(
+            db.albums.unsorted_albums().unwrap(),
+            [("Create".to_owned(), "created_id".to_owned())]
         );
     }
 }

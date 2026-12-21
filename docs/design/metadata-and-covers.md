@@ -165,6 +165,7 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 
 **Rules.**
 
+- [`album bind --create --apply`](../../crates/weibo2gphotos/src/cli/album_binding.rs) saves the verified ID, then sets **Newest first** on that new primary or year shard alone. A sort failure keeps the binding and reports a warning (`sort_warning` in JSON and TOON). Previews and binding an existing ID leave the order alone.
 - `attach_batch_to_album` (`uploader.rs`) automatically sends `PhotosReorderCollection` (`AlbumSortOrder::NewestFirst`) and marks `albums.sort_synced` via `AlbumStore::mark_sorted` (`AlbumsStore::mark_sorted` in `w2g-db`) only when this upload creates an album. Adopting an existing album or replacing a stale ID does not reorder the destination. Any failure logs a warning and leaves `sort_synced` at `0` without failing the already-committed upload batch.
 - `weibo2gphotos set-sort-order` reads any remaining albums the database still marks as unsorted, sends `PhotosReorderCollection` (`[album_id, null, 4, null, null, null, null, [2, true]]`) with `GP_AUTH_DATA`, and marks the exact primary or year shard as sorted. If its binding changes while Google Photos is responding, the command reports the logical album as failed and leaves the replacement eligible for the next run.
 - A failed album keeps the marker at `0`, so the next `set-sort-order` pass tries it again. A named album (`--album`) is sorted whatever the marker says, so a lost order can be repaired without a new album.
