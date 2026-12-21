@@ -91,6 +91,7 @@ unsafe_op_in_unsafe_fn = "warn"
 unused_import_braces = "warn"
 unused_lifetimes = "warn"
 unused_macro_rules = "warn"
+unused_must_use = "deny"
 unused_qualifications = "warn"
 
 [workspace.lints.clippy]

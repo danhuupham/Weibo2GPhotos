@@ -34,8 +34,8 @@ $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $exe = $null
 $newest = [datetime]::MinValue
 foreach ($candidate in @(
-        (Join-Path $repoRoot 'target\release\w2g-guard-hook.exe'),
-        (Join-Path $repoRoot 'target\debug\w2g-guard-hook.exe'))) {
+        (Join-Path $repoRoot 'target/release/w2g-guard-hook.exe'),
+        (Join-Path $repoRoot 'target/debug/w2g-guard-hook.exe'))) {
     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
         $item = Get-Item -LiteralPath $candidate
         if ($null -eq $exe -or $item.LastWriteTimeUtc -gt $newest) {

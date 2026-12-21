@@ -17,7 +17,7 @@ Identify what would be visible to the user if the change were wrong. Select the 
 
 ## Test Studio layout and interactions
 
-1. Reproduce the reported behavior in a GPUI test window. Run the focused tests with `cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui` on a supported Studio build. Use `-D unused-must-use` and unit-returning async `#[gpui::test]` functions so setup errors cannot disappear as ignored results.
+1. Reproduce the behavior in a GPUI test window on a supported Studio build. Run `cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui`.
 2. Drive the actual control with synthetic data. Check the exact typed request or blocked action, then also assert the visible result if it matters.
 3. For layout reports, exercise the reported viewport, wrapping or display scale. Do not use the [native Linux launch smoke](../../../.github/scripts/smoke-linux-studio.sh) as proof that a workflow or layout works.
 

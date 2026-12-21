@@ -19,11 +19,12 @@ const ROOT_DOC_FILES: &[&str] = &[
     "AGENTS.md",
     "CODE_OF_CONDUCT.md",
     "CONTRIBUTING.md",
+    "DESIGN.md",
     "README.md",
     "SECURITY.md",
     "THIRD_PARTY_NOTICES.md",
 ];
-const DOC_SCAN_DIRS: &[&str] = &["docs", ".agents/skills"];
+const DOC_SCAN_DIRS: &[&str] = &["docs", ".agents/skills", ".github", "crates"];
 pub(crate) const BACKTICK_PREFIXES: &[&str] = &["crates/", "docs/", ".agents/"];
 const STATIC_IGNORED_ROOT_FILES: &[&str] = &[
     "config.toml",
@@ -514,6 +515,14 @@ fn process_link_target(
             file: source_rel.to_owned(),
             line: line_no,
             message: format!("link escapes repository root: `{target}`"),
+        });
+        return;
+    }
+    if decoded.contains('\\') {
+        issues.push(DocIssue {
+            file: source_rel.to_owned(),
+            line: line_no,
+            message: format!("use `/` in local link paths: `{target}`"),
         });
         return;
     }
@@ -1223,6 +1232,13 @@ mod tests {
             assert!(issues.is_empty(), "{raw}: {issues:?}");
             assert_eq!(pending.len(), 1, "{raw}");
             assert_eq!(pending[0].resolved_rel, expected, "{raw}");
+        }
+
+        for raw in [r"sub\page.md", "sub%5Cpage.md", r"sub/nested\page.md"] {
+            let (pending, issues) = resolve(&docs, raw);
+            assert!(pending.is_empty(), "{raw}");
+            assert_eq!(issues.len(), 1, "{raw}");
+            assert!(issues[0].message.contains("use `/`"), "{raw}");
         }
 
         // Encoded traversal that escapes the repository root is rejected.
