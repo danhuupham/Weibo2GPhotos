@@ -2125,27 +2125,36 @@ mod gpui_tests {
     async fn check_cancel_pending_preview(
         cx: &mut TestAppContext,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
         cx.update(gpui_component::init);
         let (_tmp, runtime) = preview_test_runtime(&[("Fixture", "123456")])?;
         let (release, wait) = async_channel::bounded(1);
         let (finished, completion) = async_channel::bounded(1);
+        let sync_started = Arc::new(AtomicBool::new(false));
+        let record_sync = Arc::clone(&sync_started);
         let window = cx
             .update(|cx| {
                 cx.open_window(gpui::WindowOptions::default(), |_, cx| {
                     cx.new(|cx| {
                         let mut pane = AlbumsPane::with_sync_starter(
                             runtime,
-                            Arc::new(|_, _| panic!("preview must not dispatch sync")),
+                            Arc::new(move |_, _| {
+                                record_sync.store(true, Ordering::Relaxed);
+                                Err("preview must not dispatch sync".to_owned())
+                            }),
                             cx,
                         );
                         pane.preview = Arc::new(move |_, _, stop, cx| {
                             let wait = wait.clone();
                             let finished = finished.clone();
                             cx.background_spawn(async move {
-                                wait.recv().await.expect("release fake first page");
+                                wait.recv()
+                                    .await
+                                    .map_err(|e| format!("release synthetic first page: {e}"))?;
                                 finished
                                     .try_send(stop.is_set())
-                                    .expect("record cancellation");
+                                    .map_err(|e| format!("record preview cancellation: {e}"))?;
                                 Ok(AlbumPreview {
                                     new_ids: 3,
                                     ..AlbumPreview::default()
@@ -2177,6 +2186,10 @@ mod gpui_tests {
             Some(Ok(tr("Preview cancelled.").to_owned())),
         );
         assert!(cx.debug_bounds("preview-selected-album").is_some());
+        assert!(
+            !sync_started.load(Ordering::Relaxed),
+            "preview must not dispatch sync"
+        );
         Ok(())
     }
 
