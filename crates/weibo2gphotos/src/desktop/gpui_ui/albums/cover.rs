@@ -1038,10 +1038,12 @@ impl AlbumsPane {
                             .when(has_text, |body| {
                                 body.child(
                                     div()
+                                        .debug_selector(|| "cover-feedback-viewport".into())
                                         .relative()
                                         .flex_1()
                                         .min_h_0()
                                         .min_w_0()
+                                        .overflow_hidden()
                                         .child(self.cover_feedback_text(cached_error))
                                         .vertical_scrollbar(&self.covers.feedback_scroll),
                                 )
@@ -1070,7 +1072,9 @@ impl AlbumsPane {
         div()
             .id("cover-feedback")
             .debug_selector(|| "cover-feedback".into())
-            .size_full()
+            // Give the scroller the resolved slot, not a percentage-sized flex child.
+            .absolute()
+            .inset_0()
             .min_w_0()
             .flex()
             .flex_col()
@@ -1849,7 +1853,7 @@ mod tests {
                 app.set_global(style);
             });
             assert!(
-                check_cover_apply_geometry(cx).is_some(),
+                check_cover_apply_geometry(cx, text_size).is_some(),
                 "{language:?} {text_size}px fixture"
             );
         }
@@ -1889,7 +1893,7 @@ mod tests {
         Some((bounds, scroll, page, target))
     }
 
-    fn check_cover_apply_geometry(cx: &mut TestAppContext) -> Option<()> {
+    fn check_cover_apply_geometry(cx: &mut TestAppContext, text_size: u8) -> Option<()> {
         const ALBUM: &str = "Bộ ảnh kiểm thử chọn bìa";
         let (_home, db_path, albums, cx) = open_cover_fixture(cx, &[(ALBUM, "222222")]).ok()?;
         seed_cover_sheet_candidates(&db_path, ALBUM, &albums, cx).ok()?;
@@ -1900,6 +1904,8 @@ mod tests {
         cx.simulate_resize(size(px(960.), px(560.)));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
+        let rem = cx.update(|window, _| window.rem_size());
+        assert_eq!(rem, px(f32::from(text_size)), "actual Kit text scale");
         click_cover_control(cx, "cover-page-next");
         let gallery_focus = cover_test_focus(
             cx,
@@ -2131,16 +2137,67 @@ mod tests {
         assert!(!albums.read_with(cx, |pane, _| pane.covers.applying));
         assert!(cx.debug_bounds("cover-job-pending").is_none());
         assert_eq!(&cover_geometry(albums, cx)?, before, "settled result");
+        let scroll = albums.read_with(cx, |pane, _| pane.covers.feedback_scroll.clone());
+        let viewport = check_cover_feedback_bounds(cx, &scroll, failed, cached_warning)?;
+        check_cover_feedback_announcement(cx, &expected_message)?;
+        if failed {
+            check_cover_feedback_scroll(albums, cx, before, &scroll, viewport)?;
+        }
+        Some(())
+    }
+
+    fn check_cover_feedback_bounds(
+        cx: &mut VisualTestContext,
+        scroll: &gpui::ScrollHandle,
+        failed: bool,
+        cached_warning: bool,
+    ) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let zone = cx.debug_bounds("cover-feedback-zone")?;
+        let viewport = cx.debug_bounds("cover-feedback-viewport")?;
+        assert_eq!(scroll.bounds(), viewport, "fill the clipped feedback slot");
+        assert_eq!(
+            viewport.intersect(&zone),
+            viewport,
+            "stay inside the roster"
+        );
+        assert_eq!(scroll.offset().y, px(0.), "start at the newest receipt");
         let message = cx.debug_bounds("cover-job-notice")?;
+        assert!(
+            message.top() >= viewport.top() && message.top() < viewport.bottom(),
+            "newest starts visibly: failed={failed}, {message:?} in {viewport:?}"
+        );
+        let visible = message.intersect(&viewport);
+        if failed {
+            assert!(
+                visible.size.height > px(0.) && visible.size.height < message.size.height,
+                "long error must start visibly and overflow: {message:?} in {viewport:?}"
+            );
+            assert!(
+                scroll.max_offset().y > px(0.),
+                "the full error is scrollable"
+            );
+        } else {
+            assert_eq!(
+                visible,
+                message,
+                "short receipt must fit: {message:?} in {viewport:?}, offset {:?}",
+                scroll.offset()
+            );
+        }
         if cached_warning {
             let warning = cx.debug_bounds("cover-cached-error")?;
-            let zone = cx.debug_bounds("cover-feedback-zone")?;
-            assert!(message.top() >= zone.top() && message.bottom() <= zone.bottom());
             assert!(
                 message.bottom() <= warning.top(),
                 "show the new result before the older warning"
             );
         }
+        Some(viewport)
+    }
+
+    fn check_cover_feedback_announcement(
+        cx: &mut VisualTestContext,
+        expected_message: &str,
+    ) -> Option<()> {
         let tree = cx.update(|window, _| window.debug_a11y_tree_json())?;
         let tree: serde_json::Value = serde_json::from_str(&tree).ok()?;
         let nodes = tree["nodes"].as_object()?;
@@ -2154,17 +2211,42 @@ mod tests {
             1,
             "show the complete and actionable result exactly once",
         );
-        if failed {
-            click_cover_control(cx, "cover-feedback");
-            cx.simulate_keystrokes("pagedown");
-            cx.run_until_parked();
-            assert!(cx.debug_bounds("cover-job-notice")?.top() < message.top());
-            assert_eq!(
-                &cover_geometry(albums, cx)?,
-                before,
-                "keyboard scroll stays in feedback"
-            );
-        }
+        Some(())
+    }
+
+    fn check_cover_feedback_scroll(
+        albums: &gpui::Entity<AlbumsPane>,
+        cx: &mut VisualTestContext,
+        before: &CoverGeometry,
+        scroll: &gpui::ScrollHandle,
+        viewport: gpui::Bounds<gpui::Pixels>,
+    ) -> Option<()> {
+        let first_top = cx.debug_bounds("cover-job-notice")?.top();
+        click_cover_control(cx, "cover-feedback");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: viewport.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-12.))),
+            ..Default::default()
+        });
+        draw_album_frame(cx);
+        let wheel_top = cx.debug_bounds("cover-job-notice")?.top();
+        assert!(wheel_top < first_top && scroll.offset().y < px(0.));
+        assert_eq!(scroll.bounds(), viewport);
+        assert_eq!(
+            &cover_geometry(albums, cx)?,
+            before,
+            "wheel stays in feedback"
+        );
+
+        cx.simulate_keystrokes("pagedown");
+        draw_album_frame(cx);
+        assert!(cx.debug_bounds("cover-job-notice")?.top() < wheel_top);
+        assert_eq!(scroll.bounds(), viewport);
+        assert_eq!(
+            &cover_geometry(albums, cx)?,
+            before,
+            "keys stay in feedback"
+        );
         Some(())
     }
 
