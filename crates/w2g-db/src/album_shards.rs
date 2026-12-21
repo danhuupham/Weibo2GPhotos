@@ -1,6 +1,6 @@
 //! Year-range Google Photos overflow shard persistence and uploaded-item queries over SQLite.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, params};
 use w2g_core::datetime::{display_year_from_unix_secs, format_album_shard_title};
@@ -9,7 +9,7 @@ use w2g_core::models::PhotoStatus;
 use crate::album_covers::{
     CoverRemapStats, PRIMARY_START_YEAR, remap_album_covers_tx, resolve_photo_cover_slot_tx,
 };
-use crate::albums::{album_num_for_name_tx, album_uploaded_count_tx};
+use crate::albums::album_num_for_name_tx;
 use crate::error::DbError;
 use crate::records::{AlbumShardRecord, AlbumUploadedItem};
 use crate::rows::{StoredAlbum, StoredPhoto, get_album_by_num, get_photo, insert_album};
@@ -174,31 +174,75 @@ pub(crate) fn effective_photo_year(ph: &StoredPhoto) -> i32 {
     effective_year_from_fields(ph.taken_ts, ph.taken_at.as_deref(), &ph.discovered_at)
 }
 
-fn year_covered_by_shards(shards: &[AlbumShardRecord], year: i32) -> bool {
-    shards
-        .iter()
-        .any(|shard| year >= shard.start_year && year <= shard.end_year)
+impl AlbumUploadedItem {
+    /// Count photos outside all saved year ranges.
+    #[must_use]
+    pub fn primary_count(items: &[Self], shards: &[AlbumShardRecord]) -> usize {
+        items
+            .iter()
+            .filter(|p| {
+                !shards
+                    .iter()
+                    .any(|s| (s.start_year..=s.end_year).contains(&p.year))
+            })
+            .count()
+    }
+
+    /// Use the newest post for each library photo, borrowing missing keys from its other posts.
+    pub fn distinct(mut items: Vec<Self>) -> Result<Vec<Self>, DbError> {
+        let mut by_media = HashMap::new();
+        let mut by_dedup = HashMap::new();
+        for item in &items {
+            if let (Some(mk), Some(dk)) = (
+                item.media_key.as_ref().filter(|k| !k.is_empty()),
+                item.dedup_key.as_ref().filter(|k| !k.is_empty()),
+            ) {
+                if by_media
+                    .insert(mk.clone(), dk.clone())
+                    .is_some_and(|prev| prev != *dk)
+                {
+                    return Err(DbError::InvalidInput(
+                        "Conflicting photo keys for one library item. Cannot determine its year."
+                            .into(),
+                    ));
+                }
+                by_dedup.entry(dk.clone()).or_insert_with(|| mk.clone());
+            }
+        }
+        items.sort_by_key(|p| std::cmp::Reverse(p.year));
+        let mut seen = HashSet::new();
+        items.retain_mut(|p| {
+            if p.dedup_key.as_deref().is_none_or(str::is_empty) {
+                p.dedup_key = p
+                    .media_key
+                    .as_ref()
+                    .and_then(|mk| by_media.get(mk))
+                    .cloned();
+            }
+            if p.media_key.as_deref().is_none_or(str::is_empty) {
+                p.media_key = p
+                    .dedup_key
+                    .as_ref()
+                    .and_then(|dk| by_dedup.get(dk))
+                    .cloned();
+            }
+            match (&p.dedup_key, &p.media_key) {
+                (Some(dk), _) => seen.insert((true, dk.clone())),
+                (_, Some(mk)) => seen.insert((false, mk.clone())),
+                _ => true,
+            }
+        });
+        Ok(items)
+    }
 }
 
-/// Count uploaded photos of one album by effective display year in a
-/// single scan (no per-row materialization beyond the needed fields).
 pub(crate) fn count_album_uploaded_years_tx(
     conn: &Connection,
     album_num: u32,
 ) -> Result<HashMap<i32, usize>, DbError> {
-    let mut stmt = conn.prepare(
-        "SELECT p.taken_ts, p.taken_at, p.discovered_at FROM photos p \
-         JOIN users u ON u.uid = p.uid \
-         WHERE u.album_num = ?1 AND p.status = 'uploaded'",
-    )?;
-    let mut rows = stmt.query(params![i64::from(album_num)])?;
-    let mut counts: HashMap<i32, usize> = HashMap::new();
-    while let Some(row) = rows.next()? {
-        let taken_ts: Option<f64> = row.get(0)?;
-        let taken_at: Option<String> = row.get(1)?;
-        let discovered_at: String = row.get(2)?;
-        let year = effective_year_from_fields(taken_ts, taken_at.as_deref(), &discovered_at);
-        *counts.entry(year).or_insert(0) += 1;
+    let mut counts = HashMap::new();
+    for photo in AlbumUploadedItem::distinct(uploaded_items_by_num(conn, album_num)?)? {
+        *counts.entry(photo.year).or_insert(0) += 1;
     }
     Ok(counts)
 }
@@ -207,23 +251,9 @@ pub(crate) fn count_primary_uploaded_tx(
     conn: &Connection,
     album_name: &str,
 ) -> Result<usize, DbError> {
-    let total = album_uploaded_count_tx(conn, album_name)?;
-    if total <= 0 {
-        return Ok(0);
-    }
-    let Some(album_num) = album_num_for_name_tx(conn, album_name)? else {
-        return Ok(0);
-    };
-    let shards = get_album_shards_by_num_tx(conn, album_num)?;
-    if shards.is_empty() {
-        return Ok(usize::try_from(total).unwrap_or(0));
-    }
-    let years = count_album_uploaded_years_tx(conn, album_num)?;
-    Ok(years
-        .iter()
-        .filter(|(year, _)| !year_covered_by_shards(&shards, **year))
-        .map(|(_, count)| *count)
-        .sum())
+    let shards = get_album_shards_tx(conn, album_name)?;
+    let items = AlbumUploadedItem::distinct(list_album_uploaded_items_tx(conn, album_name)?)?;
+    Ok(AlbumUploadedItem::primary_count(&items, &shards))
 }
 
 pub(crate) fn list_album_uploaded_items_tx(
@@ -233,6 +263,13 @@ pub(crate) fn list_album_uploaded_items_tx(
     let Some(album_num) = album_num_for_name_tx(conn, album_name)? else {
         return Ok(Vec::new());
     };
+    uploaded_items_by_num(conn, album_num)
+}
+
+fn uploaded_items_by_num(
+    conn: &Connection,
+    album_num: u32,
+) -> Result<Vec<AlbumUploadedItem>, DbError> {
     let mut stmt = conn.prepare(
         "SELECT p.uid, p.pid, p.taken_at, p.taken_ts, p.discovered_at, p.media_key, p.dedup_key \
          FROM photos p JOIN users u ON u.uid = p.uid \

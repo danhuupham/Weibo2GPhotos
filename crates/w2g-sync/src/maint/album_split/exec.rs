@@ -7,7 +7,7 @@ use w2g_core::datetime::format_album_shard_title;
 use w2g_core::logging::{LogFieldValue, log_debug, log_info, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::repair_jobs::{CreatedShardShell, RepairJournal};
-use w2g_db::{AlbumShardRecord, ReadOnlyDb, SyncDatabase};
+use w2g_db::{AlbumShardRecord, AlbumUploadedItem, ReadOnlyDb, SyncDatabase};
 use w2g_gphotos::collections::{AlbumPage, AlbumSortOrder, read_album_page_for_repair};
 use w2g_gphotos::error::{google_http_status, is_auth_failure};
 use w2g_gphotos::rpc::client::{ALBUM_BATCH_SIZE, ALBUM_ITEM_LIMIT, GPhotosClient};
@@ -70,6 +70,7 @@ struct ResolvedSplitPayloads {
     /// Captured before media-key backfill, so albums with missing keys
     /// simply never skip (the relist runs and copies correctly).
     resolve_snapshot: HashSet<(String, String, i32)>,
+    uploaded_rows: usize,
 
     backfills: Vec<(String, String, String)>,
     superseded_existing_ids: Vec<String>,
@@ -81,7 +82,7 @@ struct RemoteCollectionProbe {
 }
 
 /// Map stable photo keys to album-scoped item IDs only after every page has been read.
-fn collection_members(
+pub(super) fn collection_members(
     gp_client: &GPhotosClient,
     album_id: &str,
     first_page: Option<AlbumPage>,
@@ -196,7 +197,7 @@ fn verified_kept_shards(
     ctx: &SplitExecCtx<'_>,
     plan: &AlbumSplitPlan,
     probe: &mut RemoteCollectionProbe,
-    all_items: &[w2g_db::records::AlbumUploadedItem],
+    all_items: &[AlbumUploadedItem],
 ) -> Result<Vec<AlbumShardView>, MaintError> {
     if ctx.force_rebuild {
         return Ok(Vec::new());
@@ -243,7 +244,7 @@ fn verified_kept_shards(
 fn rebuild_ranges_for_plan(
     plan: &AlbumSplitPlan,
     verified_kept: &[AlbumShardView],
-    all_items: &[w2g_db::records::AlbumUploadedItem],
+    all_items: &[AlbumUploadedItem],
 ) -> Vec<PlannedShard> {
     // Verified-kept ranges are reused untouched: never (re)create them.
     let mut ranges: Vec<PlannedShard> = plan
@@ -283,29 +284,13 @@ fn rebuild_ranges_for_plan(
     ranges
 }
 
-/// Two posts can share a library photo even when one row lacks its dedup key.
-fn dedup_keys_by_media(items: &[w2g_db::AlbumUploadedItem]) -> HashMap<&str, &str> {
-    if items
-        .iter()
-        .all(|item| item.dedup_key.as_deref().is_some_and(|key| !key.is_empty()))
-    {
-        return HashMap::new();
-    }
-    items
-        .iter()
-        .filter_map(|item| {
-            let mk = item.media_key.as_deref().filter(|s| !s.is_empty())?;
-            let dk = item.dedup_key.as_deref().filter(|s| !s.is_empty())?;
-            Some((mk, dk))
-        })
-        .collect()
-}
-
 fn resolve_media_keys_for_plan(
     ctx: &SplitExecCtx<'_>,
     plan: &AlbumSplitPlan,
 ) -> Result<ResolvedSplitPayloads, MaintError> {
-    let all_items = ctx.db.albums.list_album_uploaded_items(&plan.album_name)?;
+    let rows = ctx.db.albums.list_album_uploaded_items(&plan.album_name)?;
+    let uploaded_rows = rows.len();
+    let all_items = AlbumUploadedItem::distinct(rows)?;
     let mut probe = probe_existing_collections(ctx.gp_client, plan, ctx.stop_event)?;
     // On a first split all uploaded items belong to the primary. Later repairs need its actual members.
     let primary_members = if !plan.previous_shards.is_empty()
@@ -341,13 +326,8 @@ fn resolve_media_keys_for_plan(
     let mut unresolved: Vec<(String, String)> = Vec::new();
     let mut dedup_lookup_cache: HashMap<String, Option<String>> = HashMap::new();
 
-    let dedup_by_media = dedup_keys_by_media(&all_items);
     for item in &all_items {
-        let dk = item
-            .dedup_key
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| dedup_by_media.get(item.media_key.as_deref()?).copied());
+        let dk = item.dedup_key.as_deref().filter(|s| !s.is_empty());
         let in_primary = primary_members
             .as_ref()
             .is_none_or(|keys| dk.is_some_and(|key| keys.contains_key(key)));
@@ -427,6 +407,7 @@ fn resolve_media_keys_for_plan(
         primary_add_keys,
         primary_remove_dedups,
         resolve_snapshot,
+        uploaded_rows,
         backfills,
         superseded_existing_ids: probe.superseded_existing_ids,
     })
@@ -814,9 +795,7 @@ struct LateItemRelist {
 
 /// `(dedup_key, media_key, year)` snapshot of an uploaded-item list, used to
 /// detect whether anything landed in the DB since payload resolution.
-fn uploaded_snapshot(
-    items: &[w2g_db::records::AlbumUploadedItem],
-) -> HashSet<(String, String, i32)> {
+fn uploaded_snapshot(items: &[AlbumUploadedItem]) -> HashSet<(String, String, i32)> {
     items
         .iter()
         .map(|item| {
@@ -845,9 +824,13 @@ fn relist_late_items(
     primary_target: Option<&str>,
     relist_ids: &[String],
 ) -> Result<LateItemRelist, MaintError> {
-    let fresh = ctx.db.albums.list_album_uploaded_items(&plan.album_name)?;
-    // Reuse the pre-swap membership check unless a concurrent attach changed the snapshot.
-    if uploaded_snapshot(&fresh) == payloads.resolve_snapshot {
+    let rows = ctx.db.albums.list_album_uploaded_items(&plan.album_name)?;
+    // A late older repost can add a membership without changing its photo's assigned year.
+    let uploaded_rows = rows.len();
+    let fresh = AlbumUploadedItem::distinct(rows)?;
+    if uploaded_rows == payloads.uploaded_rows
+        && uploaded_snapshot(&fresh) == payloads.resolve_snapshot
+    {
         return Ok(LateItemRelist {
             primary_listed: payloads.primary_before_removals,
             ..LateItemRelist::default()
@@ -858,6 +841,15 @@ fn relist_late_items(
         if let Some(dk) = item.dedup_key.as_deref().filter(|s| !s.is_empty()) {
             by_dedup.entry(dk).or_insert(item);
         }
+    }
+    if payloads
+        .resolve_snapshot
+        .iter()
+        .any(|(dk, _, year)| by_dedup.get(dk.as_str()).is_some_and(|p| p.year != *year))
+    {
+        return Err(MaintError::Validation(
+            "A shared photo changed years during repair. Retry to replan its destination.".into(),
+        ));
     }
     let mut primary_media: HashSet<String> = payloads.primary_keys.iter().cloned().collect();
     let mut shard_media: Vec<HashSet<String>> = final_shards
@@ -1351,16 +1343,14 @@ fn album_layout_drifted(
         return Ok(false);
     }
     // Never collapse a sharded album whose total no longer warrants shards.
-    let total_uploaded =
-        usize::try_from(db.albums.album_uploaded_count(album_name)?.max(0)).unwrap_or(0);
-    if total_uploaded < threshold {
-        return Ok(false);
-    }
     let by_year: BTreeMap<i32, usize> = db
         .albums
         .count_album_uploaded_years(album_name)?
         .into_iter()
         .collect();
+    if by_year.values().sum::<usize>() < threshold {
+        return Ok(false);
+    }
     let ranges: Vec<(i32, i32)> = shards.iter().map(|s| (s.start_year, s.end_year)).collect();
     Ok(shard_layout_needs_rebalance(&ranges, &by_year, threshold))
 }
@@ -1453,7 +1443,7 @@ pub fn enqueue_drifted_album_repairs(
             break;
         }
         let drifted = album_layout_drifted(db, &name, threshold)?;
-        let primary_full = db.albums.count_primary_uploaded(&name)? >= threshold;
+        let primary_full = db.albums.primary_at_threshold(&name, threshold)?;
         if drifted || primary_full {
             let reason = if drifted {
                 "layout_drift"
@@ -1524,22 +1514,14 @@ fn lock_album_for_repair<'a>(
 }
 
 /// Reject ambiguous legacy bindings before an album repair sends any write.
-fn check_repair_bindings(db: &SyncDatabase, album: &str) -> Result<(), MaintError> {
-    let primary = db
-        .albums
-        .get_album_id(album)?
-        .into_iter()
-        .map(|id| (None, id));
+pub(super) fn check_repair_bindings(db: &ReadOnlyDb, album: &str) -> Result<(), MaintError> {
+    let primary = db.get_album_id(album)?.into_iter().map(|id| (None, id));
     let shards = db
-        .albums
         .get_album_shards(album)?
         .into_iter()
         .map(|shard| (Some(shard.start_year), shard.album_id));
     for (start, id) in primary.chain(shards) {
-        if let Some(owner) = db
-            .albums
-            .conflicting_album_binding(&id, Some((album, start)))?
-        {
+        if let Some(owner) = db.conflicting_album_binding(&id, Some((album, start)))? {
             return Err(MaintError::Validation(format!(
                 "Cannot repair {album:?}: Google Photos album ID {id:?} is also bound to {owner:?}. Rebind one destination before retrying."
             )));
@@ -1620,7 +1602,7 @@ fn process_one_repair(
     let jobs = &db.repair_jobs;
     let fence = || Ok(jobs.check_fence(job.job_id, owner, job.generation)?);
     let complete = || or_fenced(jobs.complete(job.job_id, owner, job.generation)?);
-    if let Err(err) = check_repair_bindings(db, &album_name) {
+    if let Err(err) = check_repair_bindings(&db.read_view(), &album_name) {
         let message = err.to_string();
         or_fenced(jobs.fail(job.job_id, owner, job.generation, &message)?)?;
         return Ok(RepairOutcome::Failed(message));

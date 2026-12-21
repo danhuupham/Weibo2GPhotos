@@ -946,7 +946,30 @@ impl AlbumsStore {
             .with_read(|conn| count_primary_uploaded_tx(conn, album_name))
     }
 
-    /// Count uploaded photos of `album_name` by effective display year.
+    /// Skip the per-photo lookup when even the number of posts is below the threshold.
+    pub fn primary_at_threshold(
+        &self,
+        album_name: &str,
+        threshold: usize,
+    ) -> Result<bool, DbError> {
+        if usize::try_from(self.album_uploaded_count(album_name)?).unwrap_or(0) < threshold {
+            return Ok(false);
+        }
+        let shards = self.get_album_shards(album_name)?;
+        let years = self.count_album_uploaded_years(album_name)?;
+        let count: usize = years
+            .into_iter()
+            .filter(|(year, _)| {
+                !shards
+                    .iter()
+                    .any(|s| (s.start_year..=s.end_year).contains(year))
+            })
+            .map(|(_, n)| n)
+            .sum();
+        Ok(count >= threshold)
+    }
+
+    /// Count distinct uploaded photos of `album_name` by effective display year.
     /// Cached per album and validated against the current uploaded total, so the
     /// per-batch split check stays O(1) between uploads.
     pub fn count_album_uploaded_years(

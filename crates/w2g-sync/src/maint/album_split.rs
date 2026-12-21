@@ -6,6 +6,7 @@
 )]
 
 mod exec;
+mod membership;
 mod plan;
 mod resume;
 
@@ -17,6 +18,7 @@ pub use exec::{
     AlbumRepairSummary, RepairRunCtx, enqueue_album_repair, enqueue_drifted_album_repairs,
     repair_album_now, run_pending_repairs, split_albums_pass, split_albums_pass_with_client,
 };
+pub use membership::{MembershipReport, repair_shard_membership};
 pub use plan::{
     count_years, inspect_album_shards, plan_album_split_ro, plan_year_ranges,
     shard_layout_needs_rebalance,

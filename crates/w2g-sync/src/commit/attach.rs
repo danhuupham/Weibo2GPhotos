@@ -199,8 +199,8 @@ pub(crate) fn can_preattach_album(
         }
     }
     matches!(
-        db.albums.count_primary_uploaded(album_name),
-        Ok(count) if count < split_threshold
+        db.albums.primary_at_threshold(album_name, split_threshold),
+        Ok(false)
     )
 }
 
@@ -233,7 +233,10 @@ pub(crate) fn maybe_auto_split_album(
         }
     }
     if reason.is_none()
-        && committer.db.albums.count_primary_uploaded(album_name)? >= split_threshold
+        && committer
+            .db
+            .albums
+            .primary_at_threshold(album_name, split_threshold)?
     {
         reason = Some("primary_full");
     }

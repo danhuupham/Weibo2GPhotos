@@ -980,14 +980,19 @@ fn attach_batch_routing_shards(
 
     let mut shard_buckets: Vec<Vec<String>> = vec![Vec::new(); shards.len()];
     let mut primary_keys: Vec<String> = Vec::new();
-    let mut routed_any = false;
-
+    // Reposts can resolve to the same library item. Route it once, by the newest post.
+    let mut newest = HashMap::new();
     for item in req.items {
-        let Some(mk) = all_upload_results.get(&item.filename) else {
+        if let Some(mk) = all_upload_results.get(&item.filename) {
+            let timestamp = newest.entry(mk).or_insert(item.timestamp);
+            *timestamp = (*timestamp).max(item.timestamp);
+        }
+    }
+    for mk in media_keys {
+        let Some(timestamp) = newest.remove(mk) else {
             continue;
         };
-        routed_any = true;
-        let year = item.timestamp.and_then(display_year_from_unix_secs);
+        let year = timestamp.and_then(display_year_from_unix_secs);
         if let Some(idx) = year.and_then(|y| {
             shards
                 .iter()
@@ -997,10 +1002,6 @@ fn attach_batch_routing_shards(
         } else {
             primary_keys.push(mk.clone());
         }
-    }
-
-    if !routed_any {
-        primary_keys.extend(media_keys.iter().cloned());
     }
 
     let attach_started = Instant::now();
