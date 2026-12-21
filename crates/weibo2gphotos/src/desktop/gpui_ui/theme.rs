@@ -188,7 +188,7 @@ impl Palette {
                 _ => {}
             }
         }
-        if matches!(role, Tone::Accent | Tone::ChartFiltered)
+        if matches!(role, Tone::Accent)
             && let Some([dark, light]) = self.style.accent
         {
             return if self.light { light } else { dark };
@@ -254,7 +254,11 @@ impl Palette {
         c.ring = c.primary;
         c.button_primary = c.primary;
         c.button_primary_foreground = c.primary_foreground;
-        c.button_primary_hover = color(Tone::ChartFiltered);
+        c.button_primary_hover = if self.style.accent.is_some() {
+            c.primary
+        } else {
+            color(Tone::ChartFiltered)
+        };
         c.button_primary_active = c.button_primary_hover;
         c.button = c.group_box;
         c.button_foreground = c.foreground;
@@ -280,6 +284,38 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_accents_do_not_recolor_the_filtered_series() {
+        // This valid dark accent is exactly the Uploaded series color.
+        let accents = [0x0057_d9b8, 0x0000_6153];
+        let mut json = serde_json::to_value(Style::default()).unwrap();
+        json["accent"] = serde_json::json!(accents);
+        let style = Style::parse(&serde_json::to_vec(&json).unwrap()).unwrap();
+        let color = |rgb| gpui::Hsla::from(gpui::rgb(rgb));
+
+        for (light, accent, default_accent, filtered) in [
+            (false, accents[0], 0x00b3_a6ff, 0x00ab_9efa),
+            (true, accents[1], 0x0056_41bf, 0x0074_61d6),
+        ] {
+            let custom = Palette { light, style };
+            let default = Palette {
+                style: Style::default(),
+                ..custom
+            };
+            assert_eq!(custom.tone(Tone::ChartFiltered), filtered);
+            assert_eq!(default.tone(Tone::ChartFiltered), filtered);
+            assert_ne!(custom.tone(Tone::Success), filtered);
+
+            let mut theme = Theme::default();
+            custom.apply(&mut theme);
+            assert_eq!(theme.colors.primary, color(accent));
+            assert_eq!(theme.colors.button_primary_hover, color(accent));
+            default.apply(&mut theme);
+            assert_eq!(theme.colors.primary, color(default_accent));
+            assert_eq!(theme.colors.button_primary_hover, color(filtered));
+        }
+    }
 
     #[test]
     fn preserves_dark_light_and_system_appearance_for_studio_and_settings() {
