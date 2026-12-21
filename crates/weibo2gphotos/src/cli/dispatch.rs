@@ -35,7 +35,8 @@ use w2g_sync::sync_run::ModelDownloader;
 use crate::app_ops::download_yunet_model;
 use crate::cli::album_binding::bind_album;
 use crate::cli::album_shards::{
-    cmd_album_prune_shells, cmd_album_remove_items, cmd_album_shards, cmd_album_split,
+    cmd_album_prune_shells, cmd_album_remove_items, cmd_album_repair_shards, cmd_album_shards,
+    cmd_album_split,
 };
 use crate::cli::auth::{cmd_auth_clear, cmd_auth_set_with_reader, cmd_auth_status};
 use crate::cli::commands::{
@@ -921,6 +922,24 @@ fn dispatch_album_command(
             cmd_album_remove(app_home, config_path, db_path, &rem.name, io)
         }
         AlbumSubcommand::Shards(shards_args) => cmd_album_shards(db_path, shards_args, io.out),
+        AlbumSubcommand::RepairShards(args) => {
+            if args.apply {
+                with_db_and_maint_locks(db_path, app_home, io, false, |io| {
+                    let auth = load_gp_auth_data()?;
+                    with_job_logging_and_signals(app_home, "album-repair-shards", |shutdown| {
+                        cmd_album_repair_shards(
+                            &auth,
+                            db_path,
+                            args,
+                            Some(&shutdown.stop_event),
+                            io.out,
+                        )
+                    })
+                })
+            } else {
+                cmd_album_repair_shards(&load_gp_auth_data()?, db_path, args, None, io.out)
+            }
+        }
         AlbumSubcommand::Split(split_args) => {
             if split_args.dry_run {
                 cmd_album_split("", db_path, split_args, None, io.out)

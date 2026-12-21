@@ -146,12 +146,17 @@ Inspect the [year-shard plan](../../../docs/design/uploading-and-albums.md#year-
 
 ```powershell
 cargo run --release -p weibo2gphotos -- album shards --album "<name>" --by-year --toon
+cargo run --release -p weibo2gphotos -- album repair-shards --album "<name>" --toon
 cargo run --release -p weibo2gphotos -- album split --album "<name>" --dry-run --toon
 cargo run --release -p weibo2gphotos -- album prune-shells --album "<name>" --toon
 cargo run --release -p weibo2gphotos -- album remove-items --album "<name>" --dedup-key "<keys>" --toon
 ```
 
 These commands inspect or preview changes. A live split needs the DB run lock and Google Photos credentials. Keep the album scope and omit `--dry-run` to execute the selected plan. Both `prune-shells` and `remove-items` preview by default and require `--apply` to make changes. Removing items from the primary album keeps the photos in the library.
+
+Sync routes reposts across batches to the newest Weibo year within each logical album. Separate albums can legitimately share a photo. An interrupted move can leave two memberships until the next eligible upload retry.
+
+For existing discrepancies, preview `repair-shards` with one exact album name. It reads every page on Google Photos. Use `--apply` for an authorized repair that preserves the saved year ranges and album IDs. If it fails, earlier changes may have succeeded. Run a fresh preview without `--apply` before retrying. Repeat the preview to verify zero additions and removals. Report untracked and unresolved items separately.
 
 Use `--rebuild` to skip shard reuse on eligible splits. To merge shards back into the primary album, preview `--rebalance --rebuild` explicitly. A split can delete superseded Google Photos albums. If cleanup was interrupted, inspect `prune-shells` results against tracked IDs before applying. Removing an album leaves its photos in the library.
 

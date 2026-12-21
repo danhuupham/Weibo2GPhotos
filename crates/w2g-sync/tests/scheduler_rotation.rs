@@ -2006,15 +2006,17 @@ mod tests {
 
         fn get_collection_page(
             &self,
-            _album_id: &str,
-            _page_token: &str,
+            album_id: &str,
+            page_token: &str,
         ) -> Result<serde_json::Value, w2g_gphotos::error::RpcError> {
-            Ok(serde_json::json!([
-                null,
-                [],
-                null,
-                vec![serde_json::Value::Null; 41]
-            ]))
+            self.inner.get_collection_page(album_id, page_token)
+        }
+
+        fn remove_items_from_album(
+            &self,
+            ids: &[String],
+        ) -> Result<(), w2g_gphotos::error::RpcError> {
+            self.inner.remove_items_from_album(ids)
         }
     }
 
@@ -2203,6 +2205,70 @@ mod tests {
             }
         });
         post_batch.close(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn grouped_reposts_use_only_their_own_album_history() {
+        use crate::support::make_uploaded_dedup_photo;
+        use w2g_gphotos::uploader::UploadItem;
+        use w2g_sync::scheduler::commit_group::commit_prepared_group;
+
+        let dir = TempDir::new().unwrap();
+        let (ctx, worker, backend, mut group) = setup_four_album_group(dir.path(), false);
+        group.batches.truncate(2);
+        let key = UploadItem::new("same", b"same".to_vec(), None, None, None).dedup_key();
+        *backend.inner.fixed_media_key.lock().unwrap() = Some(key.clone());
+        for (i, batch) in group.batches.iter_mut().enumerate() {
+            let album = &batch.album_name;
+            let primary = format!("main-{i}");
+            let shard = format!("old-{i}");
+            ctx.db.albums.set_album_id(album, &primary).unwrap();
+            ctx.db
+                .albums
+                .upsert_album_shard(album, 2019, 2019, &shard, true)
+                .unwrap();
+            let mut members = backend.inner.album_members.lock().unwrap();
+            members.insert(primary, HashSet::new());
+            members.insert(shard, HashSet::new());
+            batch.results.truncate(1);
+            let result = &mut batch.results[0];
+            result.data = Some(Arc::from(b"same".as_slice()));
+            result.cand.created_at = DateTime::parse_from_rfc3339("2019-06-01T00:00:00Z").ok();
+        }
+        // The first album already has the item under a different media key in a newer post.
+        let mut photo = make_uploaded_dedup_photo("original", "previous", &key);
+        photo.taken_at = Some("2025-06-01T00:00:00Z".into());
+        ctx.db
+            .photos
+            .record_batch_sync(
+                "u0",
+                1,
+                &["previous"],
+                &[photo],
+                Some("Alb0"),
+                &[PostRecord::new("previous")],
+            )
+            .unwrap();
+        backend
+            .inner
+            .album_members
+            .lock()
+            .unwrap()
+            .get_mut("main-0")
+            .unwrap()
+            .insert(key.clone());
+        commit_prepared_group(&ctx, group).unwrap();
+        worker.close(Duration::from_secs(2));
+        assert_eq!(*backend.commit_uploads_sizes.lock().unwrap(), [2]);
+        assert_eq!(
+            *backend.inner.added_to_album.lock().unwrap(),
+            [("old-1".to_owned(), vec![key.clone()])]
+        );
+        let members = backend.inner.album_members.lock().unwrap();
+        assert!(members["main-0"].contains(&key));
+        assert!(members["old-0"].is_empty());
+        assert!(members["old-1"].contains(&key));
+        assert_eq!(ctx.snapshot_stats().uploaded, 2);
     }
 
     #[test]

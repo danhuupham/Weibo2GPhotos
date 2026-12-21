@@ -1000,10 +1000,11 @@ impl AlbumsPane {
         let busy = self.covers.applying || self.covers.picking;
         let has_text =
             cached_error.is_some() || self.covers.notice.is_some() || self.notice.is_some();
-        // This bounded roster footer never overlaps or resizes the gallery and its actions.
+        // Reserve room for a wrapped receipt alongside Retry without moving the gallery.
         div()
             .debug_selector(|| "cover-feedback-zone".into())
-            .h(px(56.))
+            .h(gpui::rems(5.))
+            .min_h(px(80.))
             .flex_none()
             .child(
                 div()
@@ -1871,6 +1872,7 @@ mod tests {
         cx: &mut VisualTestContext,
     ) -> Option<CoverGeometry> {
         let bounds = [
+            "album-roster-row-0",
             "album-stage-content",
             "cover-candidate-19",
             "cover-candidate-36",
@@ -1922,6 +1924,12 @@ mod tests {
         scroll.set_offset(point(px(0.), -scroll.max_offset().y.min(px(12.))));
         draw_album_frame(cx);
         let before = cover_geometry(&albums, cx)?;
+        let first_album = cx.debug_bounds("album-roster-row-0")?;
+        let feedback = cx.debug_bounds("cover-feedback-zone")?;
+        assert!(
+            first_album.bottom() <= feedback.top(),
+            "keep the roster usable"
+        );
         assert_eq!(before.2, 1);
         let db_token = w2g_db::db_version_token(&db_path);
         let apply = albums.read_with(cx, |pane, _| pane.apply_cover_focus.clone());

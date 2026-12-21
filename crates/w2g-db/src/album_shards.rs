@@ -1,6 +1,6 @@
 //! Year-range Google Photos overflow shard persistence and uploaded-item queries over SQLite.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, params};
 use w2g_core::datetime::{display_year_from_unix_secs, format_album_shard_title};
@@ -9,7 +9,7 @@ use w2g_core::models::PhotoStatus;
 use crate::album_covers::{
     CoverRemapStats, PRIMARY_START_YEAR, remap_album_covers_tx, resolve_photo_cover_slot_tx,
 };
-use crate::albums::{album_num_for_name_tx, album_uploaded_count_tx};
+use crate::albums::album_num_for_name_tx;
 use crate::error::DbError;
 use crate::records::{AlbumShardRecord, AlbumUploadedItem};
 use crate::rows::{StoredAlbum, StoredPhoto, get_album_by_num, get_photo, insert_album};
@@ -174,31 +174,86 @@ pub(crate) fn effective_photo_year(ph: &StoredPhoto) -> i32 {
     effective_year_from_fields(ph.taken_ts, ph.taken_at.as_deref(), &ph.discovered_at)
 }
 
-fn year_covered_by_shards(shards: &[AlbumShardRecord], year: i32) -> bool {
-    shards
-        .iter()
-        .any(|shard| year >= shard.start_year && year <= shard.end_year)
+impl AlbumUploadedItem {
+    /// Count photos outside all saved year ranges.
+    #[must_use]
+    pub fn primary_count(items: &[Self], shards: &[AlbumShardRecord]) -> usize {
+        items
+            .iter()
+            .filter(|p| {
+                !shards
+                    .iter()
+                    .any(|s| (s.start_year..=s.end_year).contains(&p.year))
+            })
+            .count()
+    }
+
+    /// Use the newest post for each library photo, borrowing missing keys from its other posts.
+    pub fn distinct(mut items: Vec<Self>) -> Result<Vec<Self>, DbError> {
+        Self::resolve_keys(&mut items)?;
+        items.sort_by_key(|p| std::cmp::Reverse(p.year));
+        let mut seen = HashSet::new();
+        items.retain(|p| {
+            p.identity()
+                .is_none_or(|(kind, key)| seen.insert((kind, key.to_owned())))
+        });
+        Ok(items)
+    }
+
+    fn identity(&self) -> Option<(bool, &str)> {
+        self.dedup_key
+            .as_deref()
+            .map(|key| (true, key))
+            .or_else(|| self.media_key.as_deref().map(|key| (false, key)))
+    }
+
+    fn resolve_keys(items: &mut [Self]) -> Result<(), DbError> {
+        let mut by_media = HashMap::new();
+        let mut by_dedup = HashMap::new();
+        for item in items.iter() {
+            if let (Some(mk), Some(dk)) = (
+                item.media_key.as_ref().filter(|k| !k.is_empty()),
+                item.dedup_key.as_ref().filter(|k| !k.is_empty()),
+            ) {
+                if by_media
+                    .insert(mk.clone(), dk.clone())
+                    .is_some_and(|prev| prev != *dk)
+                {
+                    return Err(DbError::InvalidInput(
+                        "Conflicting photo keys for one library item. Cannot determine its year."
+                            .into(),
+                    ));
+                }
+                by_dedup.entry(dk.clone()).or_insert_with(|| mk.clone());
+            }
+        }
+        for p in items {
+            if p.dedup_key.as_deref().is_none_or(str::is_empty) {
+                p.dedup_key = p
+                    .media_key
+                    .as_ref()
+                    .and_then(|mk| by_media.get(mk))
+                    .cloned();
+            }
+            if p.media_key.as_deref().is_none_or(str::is_empty) {
+                p.media_key = p
+                    .dedup_key
+                    .as_ref()
+                    .and_then(|dk| by_dedup.get(dk))
+                    .cloned();
+            }
+        }
+        Ok(())
+    }
 }
 
-/// Count uploaded photos of one album by effective display year in a
-/// single scan (no per-row materialization beyond the needed fields).
 pub(crate) fn count_album_uploaded_years_tx(
     conn: &Connection,
     album_num: u32,
 ) -> Result<HashMap<i32, usize>, DbError> {
-    let mut stmt = conn.prepare(
-        "SELECT p.taken_ts, p.taken_at, p.discovered_at FROM photos p \
-         JOIN users u ON u.uid = p.uid \
-         WHERE u.album_num = ?1 AND p.status = 'uploaded'",
-    )?;
-    let mut rows = stmt.query(params![i64::from(album_num)])?;
-    let mut counts: HashMap<i32, usize> = HashMap::new();
-    while let Some(row) = rows.next()? {
-        let taken_ts: Option<f64> = row.get(0)?;
-        let taken_at: Option<String> = row.get(1)?;
-        let discovered_at: String = row.get(2)?;
-        let year = effective_year_from_fields(taken_ts, taken_at.as_deref(), &discovered_at);
-        *counts.entry(year).or_insert(0) += 1;
+    let mut counts = HashMap::new();
+    for photo in AlbumUploadedItem::distinct(album_items_by_num(conn, album_num, false)?)? {
+        *counts.entry(photo.year).or_insert(0) += 1;
     }
     Ok(counts)
 }
@@ -207,23 +262,9 @@ pub(crate) fn count_primary_uploaded_tx(
     conn: &Connection,
     album_name: &str,
 ) -> Result<usize, DbError> {
-    let total = album_uploaded_count_tx(conn, album_name)?;
-    if total <= 0 {
-        return Ok(0);
-    }
-    let Some(album_num) = album_num_for_name_tx(conn, album_name)? else {
-        return Ok(0);
-    };
-    let shards = get_album_shards_by_num_tx(conn, album_num)?;
-    if shards.is_empty() {
-        return Ok(usize::try_from(total).unwrap_or(0));
-    }
-    let years = count_album_uploaded_years_tx(conn, album_num)?;
-    Ok(years
-        .iter()
-        .filter(|(year, _)| !year_covered_by_shards(&shards, **year))
-        .map(|(_, count)| *count)
-        .sum())
+    let shards = get_album_shards_tx(conn, album_name)?;
+    let items = AlbumUploadedItem::distinct(list_album_uploaded_items_tx(conn, album_name)?)?;
+    Ok(AlbumUploadedItem::primary_count(&items, &shards))
 }
 
 pub(crate) fn list_album_uploaded_items_tx(
@@ -233,28 +274,109 @@ pub(crate) fn list_album_uploaded_items_tx(
     let Some(album_num) = album_num_for_name_tx(conn, album_name)? else {
         return Ok(Vec::new());
     };
+    album_items_by_num(conn, album_num, false)
+}
+
+pub(crate) fn album_items_by_num(
+    conn: &Connection,
+    album_num: u32,
+    include_checkpoints: bool,
+) -> Result<Vec<AlbumUploadedItem>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT p.uid, p.pid, p.taken_at, p.taken_ts, p.discovered_at, p.media_key, p.dedup_key \
+        "SELECT p.uid, p.pid, p.taken_at, p.taken_ts, p.discovered_at, p.media_key, p.dedup_key, p.status = 'uploaded' AS settled \
          FROM photos p JOIN users u ON u.uid = p.uid \
-         WHERE u.album_num = ?1 AND p.status = 'uploaded' \
-         ORDER BY p.taken_ts DESC, p.uid ASC, p.pid ASC",
+         WHERE u.album_num = ?1 AND p.status IN ('uploaded', 'pending') \
+         AND (p.status = 'uploaded' OR p.media_key <> '') \
+         ORDER BY settled DESC, p.taken_ts DESC, p.uid ASC, p.pid ASC",
     )?;
-    let mut rows = stmt.query(params![i64::from(album_num)])?;
-    let mut out = Vec::new();
+    let mut rows = stmt.query([album_num])?;
+    let mut items = Vec::new();
+    let mut uploaded = 0;
     while let Some(row) = rows.next()? {
-        let taken_ts: Option<f64> = row.get(3)?;
-        let taken_at: Option<String> = row.get(2)?;
-        let discovered_at: String = row.get(4)?;
-        out.push(AlbumUploadedItem {
-            uid: row.get(0)?,
-            pid: row.get(1)?,
-            year: effective_year_from_fields(taken_ts, taken_at.as_deref(), &discovered_at),
-            taken_ts,
-            media_key: row.get(5)?,
-            dedup_key: row.get(6)?,
-        });
+        uploaded += usize::from(row.get::<_, bool>(7)?);
+        items.push(album_item(row)?);
     }
-    Ok(out)
+    if include_checkpoints || uploaded == items.len() {
+        return Ok(items);
+    }
+    // Pending reposts can change the year of an uploaded photo, never the number of photos.
+    AlbumUploadedItem::resolve_keys(&mut items)?;
+    let (settled, pending) = items.split_at_mut(uploaded);
+    let mut years = HashMap::new();
+    for item in pending {
+        if let Some(key) = item.identity() {
+            let year = years.entry(key).or_insert(item.year);
+            *year = (*year).max(item.year);
+        }
+    }
+    for item in settled {
+        if let Some(year) = item.identity().and_then(|key| years.get(&key)) {
+            item.year = item.year.max(*year);
+        }
+    }
+    items.truncate(uploaded);
+    Ok(items)
+}
+
+pub(crate) fn attachment_history_tx(
+    conn: &Connection,
+    album_name: &str,
+    media: &[String],
+    dedups: &[&str],
+) -> Result<Vec<AlbumUploadedItem>, DbError> {
+    let Some(num) = album_num_for_name_tx(conn, album_name)? else {
+        return Ok(Vec::new());
+    };
+    // Include media-only rows linked by a known alias, but never borrow another album's keys.
+    let mut stmt = conn.prepare_cached(
+        "WITH hashes AS (
+            SELECT value FROM json_each(?3)
+            UNION
+            SELECT p.dedup_key FROM photos p CROSS JOIN users u USING (uid)
+            WHERE p.media_key IN (SELECT value FROM json_each(?2)) AND u.album_num = ?1
+              AND p.status IN ('uploaded', 'pending') AND p.dedup_key <> ''
+        ), matching AS (
+            SELECT p.uid, p.pid, p.media_key FROM photos p CROSS JOIN users u USING (uid)
+            WHERE p.dedup_key IN hashes AND u.album_num = ?1
+              AND (p.status = 'uploaded' OR (p.status = 'pending' AND p.media_key <> ''))
+        ), hits AS (
+            SELECT uid, pid FROM photos WHERE media_key IN (
+                SELECT value FROM json_each(?2) UNION SELECT media_key FROM matching WHERE media_key <> ''
+            )
+            UNION
+            SELECT uid, pid FROM matching
+        )
+        SELECT p.uid, p.pid, p.taken_at, p.taken_ts, p.discovered_at, p.media_key, p.dedup_key
+        FROM hits h CROSS JOIN photos p USING (uid, pid) CROSS JOIN users u USING (uid)
+        WHERE u.album_num = ?1 AND (p.status = 'uploaded'
+            OR (p.status = 'pending' AND p.media_key <> ''))",
+    )?;
+    let mut items = stmt
+        .query_map(
+            params![
+                num,
+                serde_json::to_string(media).map_err(|e| DbError::Runtime(e.to_string()))?,
+                serde_json::to_string(dedups).map_err(|e| DbError::Runtime(e.to_string()))?,
+            ],
+            album_item,
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    AlbumUploadedItem::resolve_keys(&mut items)?;
+    Ok(items)
+}
+
+fn album_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<AlbumUploadedItem> {
+    let taken_ts: Option<f64> = row.get(3)?;
+    let taken_at: Option<String> = row.get(2)?;
+    let discovered_at: String = row.get(4)?;
+    Ok(AlbumUploadedItem {
+        uid: row.get(0)?,
+        pid: row.get(1)?,
+        year: effective_year_from_fields(taken_ts, taken_at.as_deref(), &discovered_at),
+        taken_ts,
+        media_key: row.get(5)?,
+        dedup_key: row.get(6)?,
+    })
 }
 
 fn ensure_album_num_for_shard_write(
