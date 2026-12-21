@@ -102,10 +102,12 @@ check `desktop_app.config_path`. Run `sync` without `--background` to use your C
 
 ### The preview reports uploads
 
-In a [dry run](../README.md#preview-one-album), the [upload counter](../crates/w2g-sync/src/scheduler/streaming_upload.rs)
+In a [CLI dry run](../README.md#preview-one-album), the [upload counter](../crates/w2g-sync/src/scheduler/streaming_upload.rs)
 counts photos that passed screening. No photos go to Google Photos.
 Discovery can still save the next page cursor and [pending photos](design/storage-and-run-safety.md#the-queue).
 A later live sync can upload those photos even with `--wall-pages 1`.
+Studio's **Preview sync…** reports counts from the first Weibo wall page per
+saved source. It does not screen, queue, or estimate uploads.
 
 ### A live sync skipped photos
 

@@ -317,7 +317,7 @@ shown; IPC and scheduled jobs can still start.
 
 See [CLI dispatch](../../crates/weibo2gphotos/src/cli/dispatch.rs),
 [IPC client](../../crates/weibo2gphotos/src/desktop/ipc.rs),
-[DesktopRuntime](../../crates/weibo2gphotos/src/desktop/runtime.rs) and the
+[DesktopRuntime](../../crates/weibo2gphotos/src/desktop/runtime/mod.rs) and the
 [GPUI shell](../../crates/weibo2gphotos/src/desktop/shell/window.rs) for the
 implementation.
 
