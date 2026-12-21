@@ -1,18 +1,21 @@
 //! Album attach recovery, preattach eligibility, and automatic year-shard splitting.
 
-use crate::maint::album_split::{count_years, shard_layout_needs_rebalance};
+use crate::maint::album_split::{check_repair_bindings, count_years, shard_layout_needs_rebalance};
+use std::collections::{HashMap, HashSet};
 use w2g_core::datetime::display_year_from_unix_secs;
 use w2g_core::logging::{LogFieldValue, log_info, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::core::SyncDatabase;
 use w2g_gphotos::error::RpcError;
-use w2g_gphotos::uploader::{AlbumStore, StoredShardTarget, UploadItem, UploadResult};
+use w2g_gphotos::uploader::{
+    AlbumStore, StoredRepost, StoredShardTarget, UploadItem, UploadResult,
+};
 
 use crate::commit::batch::BatchCommitter;
 use crate::error::SyncError;
 use crate::models::{CandidateResult, ScreenOutcome};
 
-/// Trivial [`AlbumStore`] delegation backed by [`SyncDatabase`].
+/// Album bindings and checkpointed upload history backed by [`SyncDatabase`].
 #[derive(Clone, Copy)]
 pub(crate) struct DbAlbumStore<'a>(pub &'a SyncDatabase);
 
@@ -53,6 +56,40 @@ impl AlbumStore for DbAlbumStore<'_> {
                     .collect()
             })
             .map_err(|err| RpcError::Other(err.to_string()))
+    }
+
+    fn reposts(
+        &self,
+        album_name: &str,
+        media_keys: &[String],
+        dedup_keys: &[&str],
+    ) -> Result<HashMap<String, StoredRepost>, RpcError> {
+        let items = self
+            .0
+            .albums
+            .attachment_history(album_name, media_keys, dedup_keys)
+            .map_err(|err| RpcError::Other(err.to_string()))?;
+        let mut posts = HashMap::<String, StoredRepost>::new();
+        let mut unresolved = HashSet::new();
+        for item in items {
+            if let Some(dk) = item.dedup_key {
+                let post = posts.entry(dk).or_default();
+                post.media_keys.extend(item.media_key);
+                post.years.push(item.year);
+            } else if let Some(mk) = item.media_key
+                && !unresolved.insert(mk)
+            {
+                return Err(RpcError::Other(
+                    "Cannot verify a repost without a dedup key.".into(),
+                ));
+            }
+        }
+        posts.retain(|_, post| post.years.len() > 1);
+        if !posts.is_empty() {
+            check_repair_bindings(&self.0.read_view(), album_name)
+                .map_err(|err| RpcError::AlbumBindingBlocked(err.to_string()))?;
+        }
+        Ok(posts)
     }
 
     fn set_album_shard_id(

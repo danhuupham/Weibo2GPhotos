@@ -13,16 +13,16 @@ use w2g_core::logging::{LogFieldValue, log_debug, log_error, log_info, log_warn}
 use w2g_core::pacing::{RETRY_MUTATION, RETRY_UPLOAD, sleep_with_stop};
 use w2g_core::shutdown::StopEvent;
 
-use crate::collections::AlbumSortOrder;
+use crate::collections::{AlbumSortOrder, collection_members};
 use crate::dedup::{calculate_sha1_hash, sha1_bytes_to_dedup_key};
 use crate::error::{
     RpcError, compact_error, google_http_status, is_auth_failure, is_fatal_google_error,
     normalize_auth_error, redact_error_urls,
 };
-use crate::pagination::retry_google_rpc_with;
+use crate::pagination::{retry_google_rpc_with, retry_mutation_rpc};
 use crate::rpc::client::{
-    COLLECTION_PAUSE_LIMIT, COMMIT_MISMATCH_ERROR_PREFIX, Client, CommitOutcome, StagedSingleItem,
-    StagedUpload,
+    ALBUM_BATCH_SIZE, ALBUM_ITEM_LIMIT, COLLECTION_PAUSE_LIMIT, COMMIT_MISMATCH_ERROR_PREFIX,
+    Client, CommitOutcome, StagedSingleItem, StagedUpload,
 };
 
 const DEAD_ALBUM_STATUSES: [u16; 2] = [400, 403];
@@ -117,6 +117,13 @@ pub struct StoredShardTarget {
     pub album_id: String,
 }
 
+/// Posts sharing a dedup key in one album, including confirmed upload checkpoints.
+#[derive(Debug, Default)]
+pub struct StoredRepost {
+    pub media_keys: Vec<String>,
+    pub years: Vec<i32>,
+}
+
 /// Persistence interface for reading and updating Google Photos album IDs.
 pub trait AlbumStore: Send + Sync {
     fn get_album_id(&self, album_name: &str) -> Result<Option<String>, RpcError>;
@@ -126,6 +133,14 @@ pub trait AlbumStore: Send + Sync {
     }
     fn get_album_shards(&self, _album_name: &str) -> Result<Vec<StoredShardTarget>, RpcError> {
         Ok(Vec::new())
+    }
+    fn reposts(
+        &self,
+        _album_name: &str,
+        _media_keys: &[String],
+        _dedup_keys: &[&str],
+    ) -> Result<HashMap<String, StoredRepost>, RpcError> {
+        Ok(HashMap::new())
     }
     fn set_album_shard_id(
         &self,
@@ -952,10 +967,157 @@ fn log_attach_timing(album: &str, items: usize, started: Instant, detail: String
     );
 }
 
+#[derive(Default)]
+struct ShardBatch {
+    add: Vec<String>,
+    reposts: HashMap<String, String>,
+    remove: HashSet<String>,
+}
+
+// A collection read or detach 404 must never trigger the stale-photo reupload path.
+fn membership_error(err: RpcError) -> RpcError {
+    if google_http_status(&err) == Some(404) {
+        RpcError::AlbumBindingBlocked(format!("Cannot reconcile shard membership: {err}"))
+    } else {
+        err
+    }
+}
+
+fn read_members(
+    client: &Client,
+    req: &AttachAlbumRequest<'_>,
+    id: &str,
+) -> Result<HashMap<String, String>, RpcError> {
+    let members = collection_members(client, id, None, req.stop_event).map_err(membership_error)?;
+    req.db
+        .set_physical(id, i64::try_from(members.len()).unwrap_or(i64::MAX), false)?;
+    Ok(members)
+}
+
+fn attach_shard_batch(
+    client: &Client,
+    req: &AttachAlbumRequest<'_>,
+    slot: &TargetSlot<'_>,
+    id: Option<&str>,
+    batch: &mut ShardBatch,
+) -> Result<(), RpcError> {
+    if batch.reposts.is_empty() {
+        return attach_to_slot(client, slot, id, &batch.add, req.stop_event);
+    }
+    let id =
+        id.ok_or_else(|| RpcError::AlbumBindingBlocked("Missing repost destination.".into()))?;
+    let members = read_members(client, req, id)?;
+    batch.reposts.retain(|key, _| !members.contains_key(key));
+    batch.add.extend(batch.reposts.values().cloned());
+    if batch.add.is_empty() {
+        return Ok(());
+    }
+    if members.len() + batch.add.len() > ALBUM_ITEM_LIMIT {
+        return Err(RpcError::Other(
+            "No room to attach reposts before removing old memberships.".into(),
+        ));
+    }
+    attach_to_slot(client, slot, Some(id), &batch.add, req.stop_event)?;
+    if !batch.reposts.is_empty() {
+        req.db.bump_physical(id, 0, true)?;
+        let confirmed = read_members(client, req, id)?;
+        if batch.reposts.keys().any(|key| !confirmed.contains_key(key)) {
+            return Err(RpcError::Other(
+                "Unconfirmed repost destination. No removals sent.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn detach_reposts(
+    client: &Client,
+    req: &AttachAlbumRequest<'_>,
+    id: &str,
+    keys: &HashSet<String>,
+) -> Result<(), RpcError> {
+    let members = read_members(client, req, id)?;
+    let ids: Vec<_> = keys
+        .iter()
+        .filter_map(|key| members.get(key).cloned())
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    req.db.bump_physical(id, 0, true)?;
+    for chunk in ids.chunks(ALBUM_BATCH_SIZE) {
+        retry_mutation_rpc(
+            "Detaching reposts from previous shards",
+            client.retry_sleeps_enabled(),
+            req.stop_event,
+            || client.remove_items_from_album(chunk),
+        )
+        .map_err(membership_error)?;
+    }
+    let after = read_members(client, req, id)?;
+    if keys.iter().any(|key| after.contains_key(key)) {
+        return Err(RpcError::Other(
+            "Repost still present in previous shard.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn plan_shard_batches(
+    req: &AttachAlbumRequest<'_>,
+    shards: &[StoredShardTarget],
+    all_upload_results: &HashMap<String, String>,
+    dedup_keys: &HashMap<String, String>,
+    media_keys: &[String],
+) -> Result<Vec<ShardBatch>, RpcError> {
+    // The final bucket is the primary, including gaps outside saved year ranges.
+    let target = |year| {
+        shards
+            .iter()
+            .position(|s| (s.start_year..=s.end_year).contains(&year))
+            .unwrap_or(shards.len())
+    };
+    let mut batches: Vec<_> = (0..=shards.len()).map(|_| ShardBatch::default()).collect();
+    let mut newest = HashMap::new();
+    for item in req.items {
+        if let Some(mk) = all_upload_results.get(&item.filename) {
+            let timestamp = newest.entry(mk).or_insert(item.timestamp);
+            *timestamp = (*timestamp).max(item.timestamp);
+        }
+    }
+    let dedups: Vec<_> = dedup_keys.values().map(String::as_str).collect();
+    for (dk, post) in req.db.reposts(req.album_name, media_keys, &dedups)? {
+        let mut years = post.years;
+        let mut current = None;
+        for mk in post.media_keys {
+            if let Some(ts) = newest.remove(&mk) {
+                years.extend(ts.and_then(display_year_from_unix_secs));
+                current = Some(mk);
+            }
+        }
+        let Some(mk) = current else { continue };
+        let dest = years.iter().copied().max().map_or(shards.len(), target);
+        for src in years.into_iter().map(target).filter(|&idx| idx != dest) {
+            batches[src].remove.insert(dk.clone());
+        }
+        batches[dest].reposts.insert(dk, mk);
+    }
+    for mk in media_keys {
+        if let Some(ts) = newest.remove(mk) {
+            let dest = ts
+                .and_then(display_year_from_unix_secs)
+                .map_or(shards.len(), target);
+            batches[dest].add.push(mk.clone());
+        }
+    }
+    Ok(batches)
+}
+
 fn attach_batch_routing_shards(
     gp_client: &Client,
     req: &AttachAlbumRequest<'_>,
     all_upload_results: &HashMap<String, String>,
+    dedup_keys: &HashMap<String, String>,
     media_keys: &[String],
 ) -> Result<(), RpcError> {
     let shards = req.db.get_album_shards(req.album_name)?;
@@ -978,84 +1140,66 @@ fn attach_batch_routing_shards(
         return res;
     }
 
-    let mut shard_buckets: Vec<Vec<String>> = vec![Vec::new(); shards.len()];
-    let mut primary_keys: Vec<String> = Vec::new();
-    // Reposts can resolve to the same library item. Route it once, by the newest post.
-    let mut newest = HashMap::new();
-    for item in req.items {
-        if let Some(mk) = all_upload_results.get(&item.filename) {
-            let timestamp = newest.entry(mk).or_insert(item.timestamp);
-            *timestamp = (*timestamp).max(item.timestamp);
-        }
-    }
-    for mk in media_keys {
-        let Some(timestamp) = newest.remove(mk) else {
-            continue;
-        };
-        let year = timestamp.and_then(display_year_from_unix_secs);
-        if let Some(idx) = year.and_then(|y| {
-            shards
-                .iter()
-                .position(|s| y >= s.start_year && y <= s.end_year)
-        }) {
-            shard_buckets[idx].push(mk.clone());
-        } else {
-            primary_keys.push(mk.clone());
-        }
-    }
+    let mut batches = plan_shard_batches(req, &shards, all_upload_results, dedup_keys, media_keys)?;
 
+    let primary = req.db.get_album_id(req.album_name)?;
+    let album_id = |idx: usize| {
+        shards
+            .get(idx)
+            .map_or(primary.as_deref(), |s| Some(s.album_id.as_str()))
+    };
+    for (idx, batch) in batches.iter().enumerate() {
+        if !batch.reposts.is_empty() || !batch.remove.is_empty() {
+            let start = shards.get(idx).map(|s| s.start_year);
+            let id = album_id(idx).filter(|s| !s.is_empty()).ok_or_else(|| {
+                RpcError::AlbumBindingBlocked("Missing album binding for a repost.".into())
+            })?;
+            gp_client.check_album_binding(req.album_name, start, Some(id))?;
+        }
+    }
     let attach_started = Instant::now();
-    let mut segments: Vec<String> = Vec::new();
-    let mut first_err: Option<RpcError> = None;
-    for (shard, keys) in shards.iter().zip(shard_buckets) {
-        if keys.is_empty() {
+    let mut segments = Vec::new();
+    for (idx, batch) in batches.iter_mut().enumerate() {
+        if batch.add.is_empty() && batch.reposts.is_empty() {
             continue;
         }
-        let shard_title =
-            format_album_shard_title(req.album_name, shard.start_year, shard.end_year);
-        let slot = TargetSlot::Shard {
-            logical_album: req.album_name,
-            start_year: shard.start_year,
-            end_year: shard.end_year,
-            shard_title: shard_title.clone(),
-            db: req.db,
+        let slot = match shards.get(idx) {
+            Some(s) => TargetSlot::Shard {
+                logical_album: req.album_name,
+                start_year: s.start_year,
+                end_year: s.end_year,
+                shard_title: format_album_shard_title(req.album_name, s.start_year, s.end_year),
+                db: req.db,
+            },
+            None => TargetSlot::Primary {
+                album_name: req.album_name,
+                db: req.db,
+            },
         };
-        let shard_started = Instant::now();
-        let res = attach_to_slot(
-            gp_client,
-            &slot,
-            Some(shard.album_id.as_str()),
-            &keys,
-            req.stop_event,
-        );
+        let started = Instant::now();
+        let res = attach_shard_batch(gp_client, req, &slot, album_id(idx), batch);
         segments.push(format!(
             "{}:{}ms/{}",
-            shard_title,
-            shard_started.elapsed().as_millis(),
-            keys.len()
+            slot.remote_title(),
+            started.elapsed().as_millis(),
+            batch.add.len()
         ));
         if let Err(err) = res {
-            first_err = Some(err);
-            break;
+            log_attach_timing(
+                req.album_name,
+                media_keys.len(),
+                attach_started,
+                segments.join(","),
+            );
+            return Err(err);
         }
     }
-
-    if first_err.is_none() && !primary_keys.is_empty() {
-        let primary_started = Instant::now();
-        let res = attach_batch_to_album(
-            gp_client,
-            req.album_name,
-            &primary_keys,
-            req.db,
-            req.stop_event,
-        );
-        segments.push(format!(
-            "primary:{}ms/{}",
-            primary_started.elapsed().as_millis(),
-            primary_keys.len()
-        ));
-        if let Err(err) = res {
-            first_err = Some(err);
+    // All destinations must be confirmed before the first scoped detach.
+    for (idx, batch) in batches.iter().enumerate() {
+        if !batch.remove.is_empty()
+            && let Some(id) = album_id(idx)
+        {
+            detach_reposts(gp_client, req, id, &batch.remove)?;
         }
     }
     log_attach_timing(
@@ -1064,10 +1208,7 @@ fn attach_batch_routing_shards(
         attach_started,
         segments.join(","),
     );
-    match first_err {
-        Some(err) => Err(err),
-        None => Ok(()),
-    }
+    Ok(())
 }
 
 fn log_batch_upload_summary(
@@ -1199,7 +1340,13 @@ pub fn attach_uploaded_items_to_album(
             "Album attach aborted while waiting for the album lock.".to_owned(),
         ));
     };
-    attach_batch_routing_shards(gp_client, &req, &album_media_keys, &ordered_media_keys)?;
+    attach_batch_routing_shards(
+        gp_client,
+        &req,
+        &album_media_keys,
+        &album_dedup_keys,
+        &ordered_media_keys,
+    )?;
     log_batch_upload_summary(
         req.batch,
         req.album_name,

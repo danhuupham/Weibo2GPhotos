@@ -1081,6 +1081,132 @@ mod tests {
     }
 
     #[test]
+    fn reposts_across_batches_move_once_and_recover_without_reupload() {
+        use w2g_core::datetime::display_year_start_unix_secs;
+        use w2g_gphotos::uploader::UploadItem;
+
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(
+            dir.path(),
+            vec![
+                ("One".into(), vec!["u1".into(), "u2".into()]),
+                ("Two".into(), vec!["u3".into()]),
+            ],
+        );
+        let backend = Arc::new(MockMobileBackend::default());
+        let key = UploadItem::new("a", b"shared".to_vec(), None, None, None).dedup_key();
+        *backend.fixed_media_key.lock().unwrap() = Some(key.clone());
+        for (album, primary, old, new) in
+            [("One", "main", "old", "new"), ("Two", "other", "a", "b")]
+        {
+            db.albums.set_album_id(album, primary).unwrap();
+            for (year, id) in [(2019, old), (2021, new)] {
+                db.albums
+                    .upsert_album_shard(album, year, year, id, true)
+                    .unwrap();
+            }
+            for id in [primary, old, new] {
+                backend
+                    .album_members
+                    .lock()
+                    .unwrap()
+                    .insert(id.into(), HashSet::new());
+            }
+        }
+        let commit = |album, uid, pid: &str, year| {
+            let mut r = make_matched_result(
+                pid,
+                pid,
+                &format!("{pid}.jpg"),
+                b"shared".to_vec(),
+                None,
+                50.0,
+            );
+            r.cand.created_at =
+                DateTime::from_timestamp(display_year_start_unix_secs(year).unwrap(), 0)
+                    .map(|dt| dt.fixed_offset());
+            let gp = MockMobileBackend::client(Arc::clone(&backend));
+            commit_batch(
+                &make_committer(&gp, &db, None, None),
+                &CommitBatchInput {
+                    uid,
+                    album_name: album,
+                    batch_num: 1,
+                    seen_posts: &[pid.into()],
+                    results: &[r],
+                    post_records: &[PostRecord::new(pid)],
+                    threads: 1,
+                    force_upload: true,
+                    staged: None,
+                    favorite_min_score: None,
+                },
+                &mut SyncStats::default(),
+                &mut [],
+            )
+        };
+        let locations = || {
+            let mut ids: Vec<_> = backend
+                .album_members
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, members)| members.contains(&key))
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.sort();
+            ids
+        };
+        commit("One", "u1", "p1", 2019).unwrap();
+        commit("Two", "u3", "p2", 2021).unwrap();
+        assert_eq!(locations(), ["b", "old"]);
+        assert!(backend.checked_album_ids.lock().unwrap().is_empty());
+        // A successful RPC with no visible add must leave the old membership intact.
+        backend.ignore_add.store(true, Ordering::SeqCst);
+        assert!(commit("One", "u2", "p3", 2021).is_err());
+        assert_eq!(locations(), ["b", "old"]);
+        assert!(backend.removed_items.lock().unwrap().is_empty());
+        let gp = MockMobileBackend::client(Arc::clone(&backend));
+        let preview = w2g_sync::maint::album_split::repair_shard_membership(
+            &gp,
+            &db.db_path,
+            "One",
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!((preview.additions, preview.removals), (1, 1));
+        backend.ignore_add.store(false, Ordering::SeqCst);
+        backend.ignore_remove.store(true, Ordering::SeqCst);
+        assert!(commit("One", "u2", "p3", 2021).is_err());
+        assert_eq!(locations(), ["b", "new", "old"]);
+        assert!(db.photos.pending_upload("u2", "p3").unwrap().is_some());
+        assert_eq!(
+            db.albums.count_album_uploaded_years("One").unwrap(),
+            HashMap::from([(2021, 1)])
+        );
+        backend.ignore_remove.store(false, Ordering::SeqCst);
+        commit("One", "u2", "p3", 2021).unwrap();
+        assert_eq!(locations(), ["b", "new"]);
+        assert_eq!(backend.committed_items.lock().unwrap().len(), 3);
+        assert_eq!(backend.added_to_album.lock().unwrap().len(), 4);
+        assert_eq!(
+            db.repair_jobs.physical_state("old").unwrap(),
+            (Some(0), false)
+        );
+        assert_eq!(
+            db.repair_jobs.physical_state("new").unwrap(),
+            (Some(1), false)
+        );
+        commit("One", "u1", "p4", 2024).unwrap();
+        commit("One", "u1", "p5", 2019).unwrap();
+        commit("Two", "u3", "p6", 2019).unwrap();
+        assert_eq!(locations(), ["b", "main"]);
+        assert_eq!(backend.added_to_album.lock().unwrap().len(), 5);
+        assert!(backend.trashed_keys.lock().unwrap().is_empty());
+        assert_eq!(db.discovery.count_pending_photos(None).unwrap(), 0);
+    }
+
+    #[test]
     fn commit_batch_persists_real_scotty_and_stage2_errors() {
         use w2g_gphotos::error::RpcError;
         use w2g_gphotos::rpc::protocol::ScottyTicket;

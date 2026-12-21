@@ -4018,6 +4018,50 @@ mod tests {
         }
 
         #[test]
+        fn resumed_repair_keeps_primary_membership_reclaimed_by_a_pending_repost() {
+            let dir = TempDir::new().unwrap();
+            let (path, backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open_existing(path).unwrap();
+            let album = "Album Mẫu";
+            db.albums
+                .upsert_album_shard(album, 2018, 2022, "archive", true)
+                .unwrap();
+            let jobs = &db.repair_jobs;
+            let job = jobs.enqueue(album, "test").unwrap();
+            jobs.claim(job.job_id, job.generation, "seed")
+                .unwrap()
+                .unwrap();
+            let journal = w2g_db::repair_jobs::RepairJournal {
+                swap_done: true,
+                pending_primary_id: Some("old-primary".into()),
+                pending_removals: vec!["dk-2018".into(), "dk-2022".into()],
+                ..Default::default()
+            };
+            assert!(
+                jobs.set_journal(job.job_id, "seed", job.generation, &journal)
+                    .unwrap()
+            );
+            assert!(
+                jobs.fail(job.job_id, "seed", job.generation, "interrupted")
+                    .unwrap()
+            );
+            let mut photo = PhotoRecord::new("again", "later", PhotoStatus::Pending);
+            photo.media_key = Some("mk-2018".into());
+            photo.dedup_key = Some("dk-2018".into());
+            photo.taken_at = Some("2025-02-01T00:00:00Z".into());
+            db.photos
+                .checkpoint_uploads(&[w2g_db::UploadCheckpoint {
+                    album_name: album,
+                    uid: "u1",
+                    photo,
+                }])
+                .unwrap();
+            let gp = reuse_test_client(&backend);
+            repair_album_now(&reuse_ctx(&gp, &db), album, "resume").unwrap();
+            assert_eq!(*backend.removed_items.lock().unwrap(), ["web-pid-mk-2022"]);
+        }
+
+        #[test]
         fn resumed_repair_deletes_only_verified_and_unbound_shells() {
             for verified in [false, true] {
                 let dir = TempDir::new().unwrap();
@@ -4806,6 +4850,88 @@ mod tests {
             assert!(err.to_string().contains("changed years"), "{err}");
             assert_eq!(db.albums.get_album_shards("Album Mẫu").unwrap(), Vec::new());
             assert!(backend.removed_items.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn album_repair_can_split_with_a_confirmed_repost_waiting_for_space() {
+            let dir = TempDir::new().unwrap();
+            let (path, backend) = seed_split_album_fixture(dir.path());
+            let db = SyncDatabase::open_existing(path).unwrap();
+            let mut photo = PhotoRecord::new("repost", "later", PhotoStatus::Pending);
+            photo.media_key = Some("mk-2018".into());
+            photo.dedup_key = Some("dk-2018".into());
+            photo.taken_at = Some("2025-02-01T00:00:00Z".into());
+            db.photos
+                .checkpoint_uploads(&[w2g_db::UploadCheckpoint {
+                    album_name: "Album Mẫu",
+                    uid: "u1",
+                    photo,
+                }])
+                .unwrap();
+            let gp = reuse_test_client(&backend);
+            let ctx = RepairRunCtx {
+                threshold: 4,
+                ..reuse_ctx(&gp, &db)
+            };
+            let plan = repair_album_now(&ctx, "Album Mẫu", "test")
+                .unwrap()
+                .unwrap();
+            assert_eq!(plan.total_uploaded, 6);
+            assert!(
+                backend.collections.lock().unwrap()["old-primary"]
+                    .iter()
+                    .any(|(_, dk)| dk == "dk-2018")
+            );
+            assert!(db.photos.pending_upload("u1", "repost").unwrap().is_some());
+        }
+
+        #[test]
+        fn album_repair_detects_a_late_year_change_by_media_key_alone() {
+            // The second case links the media-only row to another, newer media key.
+            for (year, dk) in [(2025, "dk-a"), (2020, "dk-newer")] {
+                let dir = TempDir::new().unwrap();
+                let db = seed_album_with_missing_dedup(dir.path(), "mk-a");
+                let mut newer = make_uploaded_dedup_photo("newer", "post", "dk-newer");
+                newer.taken_at = Some("2024-02-01T00:00:00Z".into());
+                db.photos
+                    .record_batch_sync(
+                        "u1",
+                        1,
+                        &["post"],
+                        &[newer],
+                        Some("Album"),
+                        &[PostRecord::new("post")],
+                    )
+                    .unwrap();
+                let backend = Arc::new(SplitMockBackend::new());
+                backend.collections.lock().unwrap().insert(
+                    "primary".into(),
+                    vec![
+                        mock_collection_entry("primary", "mk-old"),
+                        mock_collection_entry("primary", "mk-b"),
+                    ],
+                );
+                *backend.late_inject.lock().unwrap() = Some(LateInject {
+                    collection_id: "primary".into(),
+                    photo_id: "primary-pid-mk-a".into(),
+                    dedup_key: dk.into(),
+                    db_path: db.db_path.clone(),
+                    album_name: "Album".into(),
+                    uid: "u1".into(),
+                    pid: "repost".into(),
+                    post_id: "later".into(),
+                    year,
+                    media_key: "mk-a".into(),
+                });
+                let gp = reuse_test_client(&backend);
+                let ctx = RepairRunCtx {
+                    threshold: 2,
+                    ..reuse_ctx(&gp, &db)
+                };
+                let err = repair_album_now(&ctx, "Album", "test").unwrap_err();
+                assert!(err.to_string().contains("changed years"), "{err}");
+                assert!(backend.removed_items.lock().unwrap().is_empty());
+            }
         }
 
         #[test]

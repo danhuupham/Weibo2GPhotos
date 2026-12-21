@@ -297,6 +297,11 @@ pub(crate) struct MockRpcBackend {
     pub(crate) checked_album_ids: Mutex<Vec<String>>,
     pub(crate) stage_upload_calls: AtomicUsize,
     pub(crate) added_to_album: Mutex<Vec<(String, Vec<String>)>>,
+    /// Opt-in collections use the dedup key as the mock media key.
+    pub(crate) album_members: Mutex<HashMap<String, HashSet<String>>>,
+    pub(crate) ignore_add: AtomicBool,
+    pub(crate) ignore_remove: AtomicBool,
+    pub(crate) removed_items: Mutex<Vec<String>>,
     pub(crate) reordered_albums: Mutex<Vec<(String, bool)>>,
     pub(crate) trashed_keys: Mutex<Vec<String>>,
     pub(crate) captioned_items: Mutex<Vec<(String, String)>>,
@@ -478,6 +483,21 @@ impl RpcBackend for MockRpcBackend {
             .lock()
             .expect("added mutex")
             .push((album_media_key.to_owned(), media_keys.to_vec()));
+        if !self.ignore_add.load(Ordering::SeqCst)
+            && let Some(members) = self.album_members.lock().unwrap().get_mut(album_media_key)
+        {
+            members.extend(media_keys.iter().cloned());
+        }
+        Ok(())
+    }
+
+    fn remove_items_from_album(&self, ids: &[String]) -> Result<(), RpcError> {
+        self.removed_items.lock().unwrap().extend_from_slice(ids);
+        if !self.ignore_remove.load(Ordering::SeqCst) {
+            for (album, members) in self.album_members.lock().unwrap().iter_mut() {
+                members.retain(|dk| !ids.contains(&format!("{album}/{dk}")));
+            }
+        }
         Ok(())
     }
 
@@ -511,7 +531,16 @@ impl RpcBackend for MockRpcBackend {
                 retry_after: None,
             });
         }
-        Ok(serde_json::json!([null, []]))
+        let entries: Vec<_> = self
+            .album_members
+            .lock()
+            .unwrap()
+            .get(album_id)
+            .into_iter()
+            .flatten()
+            .map(|key| serde_json::json!([format!("{album_id}/{key}"), [], null, key]))
+            .collect();
+        Ok(serde_json::json!([null, entries]))
     }
 
     fn set_item_caption(&self, dedup_key: &str, caption: &str) -> Result<(), RpcError> {

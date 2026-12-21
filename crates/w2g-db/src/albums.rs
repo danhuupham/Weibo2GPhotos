@@ -14,10 +14,10 @@ use crate::album_covers::{
     pinned_cover_matches_tx, put_cover_tx, remove_cover_tx, resolve_photo_cover_slot_tx,
 };
 use crate::album_shards::{
-    backfill_uploaded_media_keys_tx, count_album_uploaded_years_tx, count_primary_uploaded_tx,
-    get_album_shards_tx, has_album_shards_tx, list_album_uploaded_items_tx,
-    mark_album_shard_sorted_tx, replace_album_shards_and_primary_tx, resolve_shard_cover_target_tx,
-    unsorted_album_shards_tx, upsert_album_shard_tx,
+    attachment_history_tx, backfill_uploaded_media_keys_tx, count_album_uploaded_years_tx,
+    count_primary_uploaded_tx, get_album_shards_tx, has_album_shards_tx,
+    list_album_uploaded_items_tx, mark_album_shard_sorted_tx, replace_album_shards_and_primary_tx,
+    resolve_shard_cover_target_tx, unsorted_album_shards_tx, upsert_album_shard_tx,
 };
 use crate::core::DbHandle;
 use crate::error::DbError;
@@ -970,8 +970,7 @@ impl AlbumsStore {
     }
 
     /// Count distinct uploaded photos of `album_name` by effective display year.
-    /// Cached per album and validated against the current uploaded total, so the
-    /// per-batch split check stays O(1) between uploads.
+    /// Cache by uploaded total only while no confirmed checkpoint can affect routing.
     pub fn count_album_uploaded_years(
         &self,
         album_name: &str,
@@ -980,8 +979,17 @@ impl AlbumsStore {
             return Ok(HashMap::new());
         };
         let total = self.album_uploaded_count(album_name)?;
-        if let Some((cached_total, years)) =
-            w2g_core::lock_mutex(&self.year_count_cache).get(&album_num)
+        let attaching = self.handle.with_read(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM users u JOIN photos p USING (uid)
+                 WHERE u.album_num = ?1 AND p.status = 'pending' AND p.media_key <> '')",
+                [album_num],
+                |row| row.get::<_, bool>(0),
+            )?)
+        })?;
+        if !attaching
+            && let Some((cached_total, years)) =
+                w2g_core::lock_mutex(&self.year_count_cache).get(&album_num)
             && *cached_total == total
         {
             return Ok(years.clone());
@@ -989,7 +997,9 @@ impl AlbumsStore {
         let years = self
             .handle
             .with_read(|conn| count_album_uploaded_years_tx(conn, album_num))?;
-        w2g_core::lock_mutex(&self.year_count_cache).insert(album_num, (total, years.clone()));
+        if !attaching {
+            w2g_core::lock_mutex(&self.year_count_cache).insert(album_num, (total, years.clone()));
+        }
         Ok(years)
     }
 
@@ -1000,6 +1010,30 @@ impl AlbumsStore {
     ) -> Result<Vec<AlbumUploadedItem>, DbError> {
         self.handle
             .with_read(|conn| list_album_uploaded_items_tx(conn, album_name))
+    }
+
+    /// Snapshot both settled photos and confirmed library uploads during a shard swap.
+    pub fn list_album_committed_items(
+        &self,
+        album_name: &str,
+    ) -> Result<Vec<AlbumUploadedItem>, DbError> {
+        self.handle.with_read(|conn| {
+            let Some(num) = album_num_for_name_tx(conn, album_name)? else {
+                return Ok(Vec::new());
+            };
+            crate::album_shards::album_items_by_num(conn, num, true)
+        })
+    }
+
+    /// Include confirmed attach checkpoints, even before a parallel batch settles as uploaded.
+    pub fn attachment_history(
+        &self,
+        album_name: &str,
+        media: &[String],
+        dedups: &[&str],
+    ) -> Result<Vec<AlbumUploadedItem>, DbError> {
+        self.handle
+            .with_read(|conn| attachment_history_tx(conn, album_name, media, dedups))
     }
 
     /// Insert or update one overflow shard record for `album_name`, rejecting overlapping year ranges.

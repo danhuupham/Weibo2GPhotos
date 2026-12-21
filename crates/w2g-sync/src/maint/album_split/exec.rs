@@ -81,40 +81,17 @@ struct RemoteCollectionProbe {
     first_pages: HashMap<String, AlbumPage>,
 }
 
-/// Map stable photo keys to album-scoped item IDs only after every page has been read.
 pub(super) fn collection_members(
     gp_client: &GPhotosClient,
     album_id: &str,
     first_page: Option<AlbumPage>,
     stop_event: Option<&StopEvent>,
 ) -> Result<HashMap<String, String>, MaintError> {
-    let mut keys = HashMap::new();
-    let mut seen_tokens = HashSet::new();
-    check_stop(stop_event)?;
-    let mut page = match first_page {
-        Some(page) => page,
-        None => read_album_page_for_repair(gp_client, album_id, "")?,
-    };
-    loop {
-        let (items, _, next) = page;
-        for item in items {
-            if keys.insert(item.dedup_key, item.photo_id).is_some() {
-                return Err(MaintError::Validation(
-                    "Found duplicate photo key in album listing during repair".to_owned(),
-                ));
-            }
-        }
-        if next.is_empty() {
-            return Ok(keys);
-        }
-        check_stop(stop_event)?;
-        if !seen_tokens.insert(next.clone()) {
-            return Err(MaintError::Validation(
-                "Repeated album page token during repair".to_owned(),
-            ));
-        }
-        page = read_album_page_for_repair(gp_client, album_id, &next)?;
-    }
+    w2g_gphotos::collections::collection_members(gp_client, album_id, first_page, stop_event)
+        .map_err(|err| match err {
+            w2g_gphotos::error::RpcError::Aborted(message) => MaintError::Interrupted(message),
+            other => MaintError::from(other),
+        })
 }
 
 fn probe_existing_collections(
@@ -824,13 +801,12 @@ fn relist_late_items(
     primary_target: Option<&str>,
     relist_ids: &[String],
 ) -> Result<LateItemRelist, MaintError> {
-    let rows = ctx.db.albums.list_album_uploaded_items(&plan.album_name)?;
-    // A late older repost can add a membership without changing its photo's assigned year.
+    // A grouped attach can release the album lock before its checkpoint settles as uploaded.
+    let rows = ctx.db.albums.list_album_committed_items(&plan.album_name)?;
     let uploaded_rows = rows.len();
     let fresh = AlbumUploadedItem::distinct(rows)?;
-    if uploaded_rows == payloads.uploaded_rows
-        && uploaded_snapshot(&fresh) == payloads.resolve_snapshot
-    {
+    let snapshot = uploaded_snapshot(&fresh);
+    if uploaded_rows == payloads.uploaded_rows && snapshot == payloads.resolve_snapshot {
         return Ok(LateItemRelist {
             primary_listed: payloads.primary_before_removals,
             ..LateItemRelist::default()
@@ -842,13 +818,14 @@ fn relist_late_items(
             by_dedup.entry(dk).or_insert(item);
         }
     }
-    if payloads
-        .resolve_snapshot
-        .iter()
-        .any(|(dk, _, year)| by_dedup.get(dk.as_str()).is_some_and(|p| p.year != *year))
-    {
+    if payloads.resolve_snapshot.iter().any(|entry| {
+        let (dk, mk, year) = entry;
+        // A late hash can merge a media-only row into another alias, losing its old key.
+        (dk.is_empty() && !mk.is_empty() && !snapshot.contains(entry))
+            || by_dedup.get(dk.as_str()).is_some_and(|p| p.year != *year)
+    }) {
         return Err(MaintError::Validation(
-            "A shared photo changed years during repair. Retry to replan its destination.".into(),
+            "A shared photo changed years or identity during repair. Retry to replan its destination.".into(),
         ));
     }
     let mut primary_media: HashSet<String> = payloads.primary_keys.iter().cloned().collect();
@@ -1033,8 +1010,8 @@ fn swap_primary_under_lock(
 /// swap is the commit point): add missing items to the existing primary, swap DB
 /// records keeping the primary id, then remove strays and journal the remainder.
 /// A failure before the swap leaves DB + primary membership intact; after it,
-/// at worst duplicates remain for the journaled cleanup to finish. Only the
-/// swap segment holds the album lock (see `swap_primary_under_lock`).
+/// at worst duplicates remain for the journaled cleanup to finish. The swap
+/// and primary cleanup each acquire the album lock.
 fn reconcile_primary(
     ctx: &SplitExecCtx<'_>,
     plan: &AlbumSplitPlan,
@@ -1145,6 +1122,7 @@ fn reconcile_primary(
         &mut RemovePrimaryCtx {
             gp_client,
             db,
+            album_name: &plan.album_name,
             primary_id: &primary_id,
             stop_event,
             fence: ctx.fence,
@@ -1178,6 +1156,7 @@ fn superseded_shard_ids(plan: &AlbumSplitPlan, final_shards: &[AlbumShardRecord]
 struct RemovePrimaryCtx<'a> {
     gp_client: &'a GPhotosClient,
     db: &'a SyncDatabase,
+    album_name: &'a str,
     primary_id: &'a str,
     stop_event: Option<&'a StopEvent>,
     fence: FenceCheck<'a>,
@@ -1195,6 +1174,24 @@ fn remove_primary_dedups(
     if dedup_keys.is_empty() {
         return Ok(0);
     }
+    // A newer post can reclaim the primary between the swap and journal cleanup.
+    let lock = ctx.gp_client.album_lock(ctx.album_name);
+    let _guard = lock_album_for_repair(&lock, ctx.album_name, ctx.stop_event)?;
+    let shards = ctx.db.albums.get_album_shards(ctx.album_name)?;
+    let wanted: Vec<_> = dedup_keys.iter().map(String::as_str).collect();
+    let rows = ctx
+        .db
+        .albums
+        .attachment_history(ctx.album_name, &[], &wanted)?;
+    let archived: HashSet<_> = AlbumUploadedItem::distinct(rows)?
+        .into_iter()
+        .filter(|item| {
+            shards
+                .iter()
+                .any(|s| (s.start_year..=s.end_year).contains(&item.year))
+        })
+        .filter_map(|item| item.dedup_key)
+        .collect();
     let key_by_dedup = collection_members(ctx.gp_client, ctx.primary_id, None, ctx.stop_event)?;
     let mut removed = 0usize;
     for chunk in dedup_keys.chunks(ALBUM_BATCH_SIZE) {
@@ -1202,6 +1199,7 @@ fn remove_primary_dedups(
         check_stop(ctx.stop_event)?;
         let keys: Vec<String> = chunk
             .iter()
+            .filter(|dedup| archived.contains(*dedup))
             .filter_map(|dedup| key_by_dedup.get(dedup.as_str()).cloned())
             .collect();
         if keys.is_empty() {
@@ -1514,7 +1512,7 @@ fn lock_album_for_repair<'a>(
 }
 
 /// Reject ambiguous legacy bindings before an album repair sends any write.
-pub(super) fn check_repair_bindings(db: &ReadOnlyDb, album: &str) -> Result<(), MaintError> {
+pub(crate) fn check_repair_bindings(db: &ReadOnlyDb, album: &str) -> Result<(), MaintError> {
     let primary = db.get_album_id(album)?.into_iter().map(|id| (None, id));
     let shards = db
         .get_album_shards(album)?
@@ -1562,6 +1560,7 @@ fn resume_post_swap_cleanup(
             &mut RemovePrimaryCtx {
                 gp_client,
                 db,
+                album_name,
                 primary_id: &primary_id,
                 stop_event,
                 fence,
@@ -1595,10 +1594,7 @@ fn process_one_repair(
         .albums
         .album_name_for_num(job.album_num)?
         .unwrap_or_else(|| job.album_name.clone());
-    // The album lock is held only for the swap segment inside
-    // `reconcile_primary` (relist + late-item copies + DB swap + journal);
-    // probing, shard creation, and post-swap cleanup run unlocked so sync
-    // attach for this and other albums is not blocked for the whole repair.
+    // Only the swap and primary cleanup serialize with attaches for this album.
     let jobs = &db.repair_jobs;
     let fence = || Ok(jobs.check_fence(job.job_id, owner, job.generation)?);
     let complete = || or_fenced(jobs.complete(job.job_id, owner, job.generation)?);
