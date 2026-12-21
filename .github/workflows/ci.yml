@@ -33,7 +33,7 @@ jobs:
       - name: Check repository path separators
         run: |
           prefix='(^|[^[:alnum:]_.\\-])'
-          roots='(\.\.?|\$PWD|\.(agents|cargo|codex|config|githooks|github|opencode|vscode)|crates|docs|logs|models|target)'
+          roots='(\.\.?|[$]PWD|\.(agents|cargo|codex|config|githooks|github|opencode|vscode)|crates|docs|logs|models|target)'
           suffix='(/[-[:alnum:]_.]+)*\\+[-[:alnum:]_.][-[:alnum:]_./\\]+'
           if git grep -nIoE "$prefix$roots$suffix" -- \
               '*.md' '*.ps1' '*.sh' '.githooks/*' '*.yml' '*.yaml' '*.toml' '*.json'; then
@@ -255,6 +255,7 @@ jobs:
           sudo apt-get install -y pkg-config libssl-dev libfontconfig1-dev libwayland-dev \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers \
             xvfb xauth xdotool
+          sudo apt-get install -y --no-install-recommends openbox wmctrl
       - name: Lint native Studio
         run: cargo clippy --locked -p weibo2gphotos --features gpui-studio --all-targets -- -D warnings
       - name: Build native Studio
@@ -263,8 +264,10 @@ jobs:
         run: |
           icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -r "${icd[0]}"
-          VK_DRIVER_FILES="${icd[0]}" xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' \
-            bash .github/scripts/smoke-linux-studio.sh target/debug/weibo2gphotos
+          for mode in ipc window-close; do
+            VK_DRIVER_FILES="${icd[0]}" xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' \
+              bash .github/scripts/smoke-linux-studio.sh target/debug/weibo2gphotos "$mode"
+          done
 
   required-lints:
     # Keep the exact context required by the main ruleset. Linux failures now block a full PR.

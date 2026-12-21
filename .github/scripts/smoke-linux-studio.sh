@@ -3,11 +3,17 @@
 set -euo pipefail
 
 binary=$(realpath -- "${1:?usage: smoke-linux-studio.sh path/to/weibo2gphotos}")
+mode=${2:-ipc}
+case $mode in
+  ipc|window-close) ;;
+  *) echo 'Expected ipc or window-close.' >&2; exit 2 ;;
+esac
 display=${DISPLAY:?run under an isolated Xvfb display}
 icd=${VK_DRIVER_FILES:?point VK_DRIVER_FILES at the lavapipe manifest}
 test -r "$icd"
 home=$(mktemp -d)
 pid=
+wm_pid=
 phase=setup
 cleanup() {
   local result=$?
@@ -15,10 +21,13 @@ cleanup() {
     # Never print application diagnostics or lock contents that might contain the IPC token.
     printf 'Native Studio smoke failed during %s (exit %d).\n' "$phase" "$result" >&2
   fi
-  if [[ -n $pid ]] && [[ $(jobs -pr) == "$pid" ]]; then
-    kill -KILL "$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-  fi
+  local child
+  for child in "$pid" "$wm_pid"; do
+    if [[ -n $child ]] && jobs -pr | grep -Fxq -- "$child"; then
+      kill -KILL "$child" 2>/dev/null || true
+      wait "$child" 2>/dev/null || true
+    fi
+  done
   rm -rf -- "$home"
 }
 trap cleanup EXIT
@@ -30,6 +39,16 @@ app=(env -i PATH="$PATH" LC_ALL=C HOME="$home" XDG_CONFIG_HOME="$home"
   XDG_RUNTIME_DIR="$home/runtime" DISPLAY="$display" XAUTHORITY="${XAUTHORITY:-}"
   VK_DRIVER_FILES="$icd" W2G_CREDENTIALS_DIR="$home/no-credentials")
 if [[ -n ${LD_LIBRARY_PATH:-} ]]; then app+=("LD_LIBRARY_PATH=$LD_LIBRARY_PATH"); fi
+if [[ $mode == window-close ]]; then
+  phase='starting a window manager on the private X display'
+  "${app[@]}" openbox --sm-disable >"$home/wm.log" 2>&1 &
+  wm_pid=$!
+  deadline=$((SECONDS + 10))
+  until timeout 2 wmctrl -m 2>/dev/null | grep -Fxq 'Name: Openbox'; do
+    kill -0 "$wm_pid" && (( SECONDS < deadline )) || exit 1
+    sleep 0.1
+  done
+fi
 app+=("$binary")
 
 phase='rejecting an insecure unused IPC lock'
@@ -50,6 +69,7 @@ printf '[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_w
 app+=(--home "$home")
 timeout 10 "${app[@]}" album set --name 'Synthetic Studio smoke' --uids 123456 --json >/dev/null
 
+cp -- "$home/config.toml" "$home/config.before"
 phase='waiting for the mapped window and authenticated IPC status'
 "${app[@]}" app >"$home/app.log" 2>&1 &
 pid=$!
@@ -73,13 +93,30 @@ while :; do
 done
 test "$(stat -c '%a' "$home/.weibo2gphotos.app.lock")" = 600
 
-phase='quitting through IPC'
-timeout 20 "${app[@]}" quit --json >"$home/quit.json" 2>"$home/quit.err"
-python3 -c 'import json, sys; reply = json.load(sys.stdin); sys.exit(not (reply.get("ok") is True and reply.get("exited") is True))' <"$home/quit.json"
+if [[ $mode == window-close ]]; then
+  phase='requesting Close on the clean Studio window through Openbox'
+  # wmctrl lists managed client windows as hex XIDs, with PID in column 3.
+  # Refuse multiple matches or a window owned by another process.
+  window=$(timeout 5 xdotool search --all --onlyvisible --pid "$pid" --name '^Weibo2GPhotos Studio$')
+  [[ $window =~ ^[0-9]+$ ]]
+  printf -v xid '0x%08x' "$window"
+  deadline=$((SECONDS + 10))
+  until timeout 2 wmctrl -lp | awk -v id="$xid" -v pid="$pid" \
+    '$1 == id && $3 == pid { found = 1 } END { exit !found }'; do
+    kill -0 "$pid" && (( SECONDS < deadline )) || exit 1
+    sleep 0.1
+  done
+  # Request a normal close; destroying the X window would bypass Studio.
+  timeout 5 wmctrl -i -c "$xid"
+else
+  phase='quitting through IPC'
+  timeout 20 "${app[@]}" quit --json >"$home/quit.json" 2>"$home/quit.err"
+  python3 -c 'import json, sys; reply = json.load(sys.stdin); sys.exit(not (reply.get("ok") is True and reply.get("exited") is True))' <"$home/quit.json"
+fi
 deadline=$((SECONDS + 5))
 while kill -0 "$pid" 2>/dev/null; do
   if (( SECONDS >= deadline )); then
-    echo 'Studio did not exit after IPC quit.' >&2
+    echo "Studio did not exit after $mode shutdown." >&2
     exit 1
   fi
   sleep 0.1
@@ -87,4 +124,5 @@ done
 wait "$pid"
 pid=
 test ! -s "$home/.weibo2gphotos.app.lock"
-echo 'Native Studio smoke passed: visible X11 window from the launched PID, synthetic album in authenticated IPC, and graceful quit.'
+cmp -s -- "$home/config.before" "$home/config.toml"
+echo "Native Studio smoke passed: mapped Studio, authenticated album status, $mode shutdown, and unchanged fixture config."
