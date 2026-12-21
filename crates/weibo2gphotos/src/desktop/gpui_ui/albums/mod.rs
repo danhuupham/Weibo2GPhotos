@@ -176,6 +176,8 @@ pub(crate) struct AlbumsPane {
     confirmation: Option<Confirmation>,
     review_id: u64,
     cancel_focus: gpui::FocusHandle,
+    apply_cover_focus: gpui::FocusHandle,
+    retry_cover_focus: gpui::FocusHandle,
     pane_focus: gpui::FocusHandle,
     destination: gpui::Entity<Input>,
     notice: Option<Result<String, String>>,
@@ -273,6 +275,8 @@ impl AlbumsPane {
             confirmation: None,
             review_id: 0,
             cancel_focus: cx.focus_handle().tab_stop(true),
+            apply_cover_focus: cx.focus_handle().tab_stop(true),
+            retry_cover_focus: cx.focus_handle().tab_stop(true),
             pane_focus: cx.focus_handle(),
             destination,
             notice: None,
@@ -362,6 +366,7 @@ impl AlbumsPane {
 
     fn select(&mut self, name: Option<String>, cx: &mut Context<'_, Self>) {
         if self.selected != name || self.creating {
+            self.clear_cover_notice();
             self.cancel_preview();
             self.destination
                 .update(cx, |input, cx| input.set_text("", cx));
@@ -515,6 +520,30 @@ impl AlbumsPane {
         ) {
             self.confirmation = None;
             cx.notify();
+        }
+    }
+
+    fn cancel_return_focus(&self) -> ReviewReturnFocus {
+        if matches!(self.confirmation, Some(Confirmation::ApplyCovers { .. })) {
+            ReviewReturnFocus::ApplyCovers
+        } else {
+            ReviewReturnFocus::Pane
+        }
+    }
+
+    fn restore_review_focus(
+        &self,
+        target: ReviewReturnFocus,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        if matches!(target, ReviewReturnFocus::ApplyCovers)
+            && self.stage == Stage::Covers
+            && self.cover_scope_ready()
+        {
+            self.apply_cover_focus.focus(window, cx);
+        } else {
+            self.pane_focus.focus(window, cx);
         }
     }
 
@@ -801,7 +830,12 @@ impl AlbumsPane {
                         .child(list)
                 },
             )
-            .child(self.roster_footer(visible, initial_load, cx))
+            .child(
+                self.roster_footer(visible, initial_load, cx)
+                    .when(self.stage == Stage::Covers, |footer| {
+                        footer.child(self.render_cover_feedback(cx))
+                    }),
+            )
     }
 
     fn roster_footer(&self, visible: usize, initial_load: bool, cx: &gpui::App) -> Div {
@@ -910,6 +944,7 @@ impl AlbumsPane {
                     ("select-album", idx),
                     !self.writing,
                     ButtonLook::from_selected(current),
+                    ReviewReturnFocus::Pane,
                     cx,
                     move |pane, cx| pane.show_album(action_name.clone(), cx),
                 )
@@ -1293,6 +1328,12 @@ impl AlbumsPane {
     fn render_confirmation(&self, cx: &mut Context<'_, Self>) -> Option<Stateful<Div>> {
         let confirmation = self.confirmation.as_ref()?;
         let review_id = confirmation.review_id();
+        let cancel_return = self.cancel_return_focus();
+        let commit_label = if matches!(cancel_return, ReviewReturnFocus::ApplyCovers) {
+            tr("Apply Covers")
+        } else {
+            tr("Confirm")
+        };
         // Do not reuse a pressed control when a different review replaces it.
         let control_id = |name: &'static str| {
             review_id.map_or_else(|| gpui::ElementId::from(name), |id| (name, id).into())
@@ -1347,11 +1388,12 @@ impl AlbumsPane {
                         .flex()
                         .gap_2()
                         .child(
-                            button(
+                            labeled_control(
                                 control_id("album-confirm-cancel"),
                                 tr("Cancel"),
                                 true,
-                                false,
+                                ButtonLook::Normal,
+                                cancel_return,
                                 cx,
                                 move |pane, cx| pane.answer_rendered(review_id, false, cx),
                             )
@@ -1361,7 +1403,7 @@ impl AlbumsPane {
                         .child(
                             button(
                                 control_id("album-confirm"),
-                                tr("Confirm"),
+                                commit_label,
                                 true,
                                 false,
                                 cx,
@@ -1401,7 +1443,7 @@ impl Render for AlbumsPane {
         let outer_x = if compact { 16. } else { 32. };
         let cover_width =
             (f32::from(viewport.width) - rail - ROSTER_WIDTH - outer_x - 4.).max(200.);
-        // Reserve room for the notice line so picking a cover never resizes the sheet.
+        // Keep the grid budget independent of notices and confirmation.
         let cover_height =
             (f32::from(viewport.height) - if compact { 330. } else { 336. }).max(140.);
         let content = match self.stage {
@@ -1409,6 +1451,13 @@ impl Render for AlbumsPane {
             Stage::Profile => card().child(self.render_profile(cx)),
             Stage::Lookups => card().child(self.render_lookups(cx)),
         };
+        let review = self.render_confirmation(cx);
+        let (review, cover_review) =
+            if matches!(self.confirmation, Some(Confirmation::ApplyCovers { .. })) {
+                (None, review)
+            } else {
+                (review, None)
+            };
         div()
             .size_full()
             .flex()
@@ -1417,8 +1466,9 @@ impl Render for AlbumsPane {
             .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && pane.confirmation.is_some() {
                     cx.stop_propagation();
+                    let target = pane.cancel_return_focus();
                     pane.answer(false, cx);
-                    pane.pane_focus.focus(window, cx);
+                    pane.restore_review_focus(target, window, cx);
                 }
             }))
             .child(self.render_roster(cx))
@@ -1435,19 +1485,20 @@ impl Render for AlbumsPane {
                     .py_2()
                     .when(compact, |pane| pane.gap_1p5().p_2())
                     .child(self.render_header(compact, cx))
-                    .when_some(self.render_confirmation(cx), |this, prompt| {
-                        this.child(prompt)
-                    })
+                    .children(review)
                     .when_some(self.config_error.clone(), |this, err| {
                         this.child(div().text_color(tone(Tone::Danger)).child(err))
                     })
-                    .when_some(self.notice.clone(), |this, text| {
-                        let (color, label) = match text {
-                            Ok(label) => (Tone::Success, label),
-                            Err(label) => (Tone::Danger, label),
-                        };
-                        this.child(div().text_sm().text_color(tone(color)).child(label))
-                    })
+                    .when_some(
+                        self.notice.as_ref().filter(|_| self.stage != Stage::Covers),
+                        |this, text| {
+                            let (color, label) = match text {
+                                Ok(label) => (Tone::Success, label),
+                                Err(label) => (Tone::Danger, label),
+                            };
+                            this.child(div().text_sm().text_color(tone(color)).child(label.clone()))
+                        },
+                    )
                     .child(
                         div()
                             .relative()
@@ -1462,7 +1513,22 @@ impl Render for AlbumsPane {
                                     .overflow_y_scroll()
                                     .child(content),
                             )
-                            .vertical_scrollbar(&self.stage_scroll),
+                            .vertical_scrollbar(&self.stage_scroll)
+                            .when_some(cover_review, |stage, review| {
+                                // Focused review shields the gallery, not the scope controls.
+                                stage.child(
+                                    div()
+                                        .id("cover-apply-review-shield")
+                                        .absolute()
+                                        .inset_0()
+                                        .occlude()
+                                        .flex()
+                                        .justify_center()
+                                        .items_start()
+                                        .p_2()
+                                        .child(review.w_full().max_w(px(520.)).shadow_md()),
+                                )
+                            }),
                     )
                     .when(
                         self.stage == Stage::Profile
@@ -1553,6 +1619,12 @@ impl ButtonLook {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ReviewReturnFocus {
+    Pane,
+    ApplyCovers,
+}
+
 fn button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
@@ -1566,6 +1638,7 @@ fn button(
         label,
         enabled,
         ButtonLook::from_selected(active),
+        ReviewReturnFocus::Pane,
         cx,
         action,
     )
@@ -1578,7 +1651,15 @@ fn primary_button(
     cx: &mut Context<'_, AlbumsPane>,
     action: impl Fn(&mut AlbumsPane, &mut Context<'_, AlbumsPane>) + 'static,
 ) -> Stateful<Div> {
-    labeled_control(id, label, enabled, ButtonLook::Primary, cx, action)
+    labeled_control(
+        id,
+        label,
+        enabled,
+        ButtonLook::Primary,
+        ReviewReturnFocus::Pane,
+        cx,
+        action,
+    )
 }
 
 fn labeled_control(
@@ -1586,11 +1667,12 @@ fn labeled_control(
     label: impl Into<SharedString>,
     enabled: bool,
     look: ButtonLook,
+    return_focus: ReviewReturnFocus,
     cx: &mut Context<'_, AlbumsPane>,
     action: impl Fn(&mut AlbumsPane, &mut Context<'_, AlbumsPane>) + 'static,
 ) -> Stateful<Div> {
     let label = label.into();
-    album_control(id, enabled, look, cx, action)
+    album_control(id, enabled, look, return_focus, cx, action)
         .flex()
         .items_center()
         .justify_center()
@@ -1612,6 +1694,7 @@ fn album_control(
     id: impl Into<gpui::ElementId>,
     enabled: bool,
     look: ButtonLook,
+    return_focus: ReviewReturnFocus,
     cx: &mut Context<'_, AlbumsPane>,
     action: impl Fn(&mut AlbumsPane, &mut Context<'_, AlbumsPane>) + 'static,
 ) -> Stateful<Div> {
@@ -1640,12 +1723,16 @@ fn album_control(
             if !reviewing
                 && matches!(
                     pane.confirmation,
-                    Some(Confirmation::Bind { .. } | Confirmation::Preview { .. })
+                    Some(
+                        Confirmation::Bind { .. }
+                            | Confirmation::Preview { .. }
+                            | Confirmation::ApplyCovers { .. }
+                    )
                 )
             {
                 pane.cancel_focus.focus(window, cx);
             } else if reviewing && pane.confirmation.is_none() {
-                pane.pane_focus.focus(window, cx);
+                pane.restore_review_focus(return_focus, window, cx);
             }
         },
     );
