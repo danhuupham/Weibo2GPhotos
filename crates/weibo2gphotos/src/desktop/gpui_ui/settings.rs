@@ -1322,7 +1322,7 @@ impl SettingsPane {
         .child(Self::choices(
             "Language",
             style.language,
-            &Language::CHOICES,
+            Language::CHOICES,
             |s, v| s.language = v,
             cx,
         ))
