@@ -1,6 +1,6 @@
 use gpui::{
-    Context, Empty, KeyDownEvent, Modifiers, Render, Role, ScrollHandle, Window, div, point,
-    prelude::*, px, relative,
+    ClickEvent, Context, Empty, KeyDownEvent, Modifiers, Render, Role, ScrollHandle, Window, div,
+    point, prelude::*, px, relative,
 };
 use gpui_component::{
     Icon, IconName,
@@ -265,17 +265,19 @@ impl Notice {
                                 |button| button.label(tr("Dismiss")),
                             )
                             .debug_selector(move || format!("dismiss-studio-notice-{key}"))
-                            .on_click(cx.listener(move |notices, event, window, cx| {
-                                if compact && event.is_keyboard() {
-                                    // Leave focus on a surviving control before removing this one.
-                                    window.focus_prev(cx);
-                                    if notices.visible().count() == 1 {
+                            .on_click(cx.listener(
+                                move |notices, event: &ClickEvent, window, cx| {
+                                    if compact && event.is_keyboard() {
+                                        // Leave focus on a surviving control before removing this one.
                                         window.focus_prev(cx);
+                                        if notices.visible().count() == 1 {
+                                            window.focus_prev(cx);
+                                        }
                                     }
-                                }
-                                notices.dismiss(source);
-                                cx.notify();
-                            })),
+                                    notices.dismiss(source);
+                                    cx.notify();
+                                },
+                            )),
                     ),
             )
     }

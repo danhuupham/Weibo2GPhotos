@@ -217,7 +217,7 @@ impl StudioRoot {
 }
 
 // A single Kit pulse leaves the rest of the initial Activity card static.
-fn activity_status_placeholder(fill: gpui::Hsla) -> gpui::Stateful<gpui::Div> {
+fn activity_status_placeholder(fill: gpui::Hsla) -> gpui::Stateful<Div> {
     card()
         .id("activity-status-loading")
         .debug_selector(|| "activity-status-loading".to_owned())
