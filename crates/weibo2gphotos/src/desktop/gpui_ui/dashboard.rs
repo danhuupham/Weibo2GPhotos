@@ -1746,7 +1746,8 @@ mod tests {
         let requests = setup_force_stop(&dashboard, cx);
         let before = force_stop_bounds(cx);
         assert!(before.iter().all(Option::is_some));
-        let opener = open_force_stop_from_toolbar(&dashboard, cx);
+        let opener = open_force_stop_from_toolbar(&dashboard, cx)
+            .expect("open dialog from rendered Force Stop trigger");
         let expired = dashboard.read_with(cx, |pane, _| {
             pane.force_review
                 .as_ref()
@@ -1754,14 +1755,14 @@ mod tests {
                 .dialog
         });
         assert_eq!(force_stop_bounds(cx), before);
-        press_force_dialog_key(cx, "enter");
+        press_force_dialog_key(cx, "enter").expect("valid test keystroke");
         assert!(
             !force_stop_dialog_is_open(cx),
             "Enter on default Cancel only closes"
         );
         cx.update(|window, _| assert!(opener.is_focused(window)));
 
-        press_force_dialog_key(cx, "enter");
+        press_force_dialog_key(cx, "enter").expect("valid test keystroke");
         assert!(
             force_stop_dialog_is_open(cx),
             "the restored trigger opens with Enter"
@@ -1779,7 +1780,7 @@ mod tests {
         );
         cx.simulate_keystrokes("tab");
         for key in ["ctrl-enter", "shift-space", "alt-4", "ctrl-j"] {
-            press_force_dialog_key(cx, key);
+            press_force_dialog_key(cx, key).expect("valid test keystroke");
             assert!(
                 force_stop_dialog_is_open(cx),
                 "{key} must not dismiss or run"
@@ -1793,15 +1794,16 @@ mod tests {
                 "Ctrl+J must not open Activity under the alert"
             );
         });
-        press_force_dialog_key(cx, "escape");
+        press_force_dialog_key(cx, "escape").expect("valid test keystroke");
         assert!(!force_stop_dialog_is_open(cx));
         assert!(requests.borrow().is_empty());
         assert_eq!(force_stop_bounds(cx), before);
         cx.update(|window, _| assert!(opener.is_focused(window)));
 
-        let _ = open_force_stop_from_toolbar(&dashboard, cx);
+        let _ = open_force_stop_from_toolbar(&dashboard, cx)
+            .expect("open dialog from rendered Force Stop trigger");
         cx.simulate_keystrokes("tab");
-        press_force_dialog_key(cx, "space");
+        press_force_dialog_key(cx, "space").expect("valid test keystroke");
         assert!(!force_stop_dialog_is_open(cx));
         assert_eq!(requests.borrow().as_slice(), [stop_request(42, true)]);
     }
@@ -1812,9 +1814,10 @@ mod tests {
         let (_home, _studio, dashboard, cx) =
             studio_loader_fixture(cx, gpui::size(px(960.), px(560.))).expect("mount Studio");
         let requests = setup_force_stop(&dashboard, cx);
-        let original_trigger = open_force_stop_from_toolbar(&dashboard, cx);
+        let original_trigger = open_force_stop_from_toolbar(&dashboard, cx)
+            .expect("open dialog from rendered Force Stop trigger");
         cx.simulate_keystrokes("tab");
-        replace_stopping_sync(&dashboard, cx);
+        replace_stopping_sync(&dashboard, cx).expect("replace the fixture stopping sync");
         assert!(!force_stop_dialog_is_open(cx));
         assert!(dashboard.read_with(cx, |pane, _| pane.force_review.is_none()));
         assert!(requests.borrow().is_empty());
@@ -1834,10 +1837,11 @@ mod tests {
             assert_ne!(next, original_trigger);
         });
 
-        let replacement_trigger = open_force_stop_from_toolbar(&dashboard, cx);
+        let replacement_trigger = open_force_stop_from_toolbar(&dashboard, cx)
+            .expect("open dialog from rendered Force Stop trigger");
         assert_ne!(replacement_trigger, original_trigger);
         cx.simulate_keystrokes("tab");
-        press_force_dialog_key(cx, "enter");
+        press_force_dialog_key(cx, "enter").expect("valid test keystroke");
         assert!(!force_stop_dialog_is_open(cx));
         assert_eq!(requests.borrow().as_slice(), [stop_request(43, true)]);
     }
@@ -1848,13 +1852,14 @@ mod tests {
         let (_home, _studio, dashboard, cx) =
             studio_loader_fixture(cx, gpui::size(px(960.), px(560.))).expect("mount Studio");
         let requests = setup_force_stop(&dashboard, cx);
-        let _ = open_force_stop_from_toolbar(&dashboard, cx);
+        let _ = open_force_stop_from_toolbar(&dashboard, cx)
+            .expect("open dialog from rendered Force Stop trigger");
         cx.update(|window, cx| {
             window.open_alert_dialog(cx, |alert, _, _| alert.title("Another decision"));
         });
         cx.run_until_parked();
         let other = cx.update(|window, cx| window.focused(cx).expect("focus the top dialog"));
-        replace_stopping_sync(&dashboard, cx);
+        replace_stopping_sync(&dashboard, cx).expect("replace the fixture stopping sync");
         assert!(dashboard.read_with(cx, |pane, _| pane.force_review.is_none()));
         assert!(studio_loader_labels(cx).is_some_and(|tree| tree.contains("Another decision")));
         cx.update(|window, _| assert!(other.is_focused(window)));
@@ -1862,13 +1867,18 @@ mod tests {
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
-    fn replace_stopping_sync(dashboard: &Entity<DashboardPane>, cx: &mut gpui::VisualTestContext) {
+    fn replace_stopping_sync(
+        dashboard: &Entity<DashboardPane>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Option<()> {
         dashboard.update(cx, |pane, cx| {
-            let mut next = pane.app.as_ref().unwrap().clone();
-            next.active_job.as_mut().unwrap().id = 43;
+            let mut next = pane.app.clone()?;
+            next.active_job.as_mut()?.id = 43;
             pane.apply_snapshot(next, cx);
-        });
+            Some(())
+        })?;
         cx.run_until_parked();
+        Some(())
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
@@ -1900,14 +1910,12 @@ mod tests {
     fn open_force_stop_from_toolbar(
         dashboard: &Entity<DashboardPane>,
         cx: &mut gpui::VisualTestContext,
-    ) -> FocusHandle {
+    ) -> Option<FocusHandle> {
         let opener = dashboard.read_with(cx, |pane, _| {
             pane.force_trigger
                 .as_ref()
-                .expect("retain the Force Stop trigger")
-                .focus
-                .clone()
-        });
+                .map(|trigger| trigger.focus.clone())
+        })?;
         cx.update(|window, cx| {
             assert!(
                 opener.is_rendered(window),
@@ -1915,12 +1923,12 @@ mod tests {
             );
             opener.focus(window, cx);
         });
-        press_force_dialog_key(cx, "enter");
+        press_force_dialog_key(cx, "enter").ok()?;
         assert!(
             force_stop_dialog_is_open(cx),
             "the Kit alert must actually mount"
         );
-        opener
+        Some(opener)
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
@@ -1942,15 +1950,19 @@ mod tests {
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
-    fn press_force_dialog_key(cx: &mut gpui::VisualTestContext, key: &str) {
+    fn press_force_dialog_key(
+        cx: &mut gpui::VisualTestContext,
+        key: &'static str,
+    ) -> Result<(), gpui::InvalidKeystrokeError> {
         use gpui::{KeyUpEvent, Keystroke};
-        let keystroke = Keystroke::parse(key).expect("valid test keystroke");
+        let keystroke = Keystroke::parse(key)?;
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
             prefer_character_input: false,
         });
         cx.simulate_event(KeyUpEvent { keystroke });
+        Ok(())
     }
 
     // A conservative width for long schedules, including scrollbar and frame insets.
