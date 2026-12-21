@@ -370,25 +370,7 @@ mod gpui_tests {
                 .all(|bounds| bounds.bottom() <= viewport.bottom())
         );
         click_activity(cx, "copy-diagnostics")?;
-        let notice = cx.debug_bounds("activity-copy-notice")?;
-        assert_eq!(cx.debug_bounds("activity-notice-lane"), Some(lane));
-        assert_eq!(cx.debug_bounds("studio-activity-scroll"), Some(viewport));
-        assert!(
-            notice.left() >= lane.left()
-                && notice.right() <= lane.right()
-                && notice.top() >= lane.top()
-                && notice.bottom() <= lane.bottom(),
-            "18px Vietnamese notice {notice:?} must fit in the reserved footer {lane:?}"
-        );
-        assert!(
-            notice.top() >= viewport.bottom(),
-            "notice {notice:?} must not occlude the scroll viewport {viewport:?}"
-        );
-        let dismiss_button = cx.debug_bounds("dismiss-activity-copy")?;
-        assert!(
-            notice.contains(&dismiss_button.center()),
-            "Dismiss button {dismiss_button:?} must be reachable inside notice {notice:?}"
-        );
+        assert_activity_notice_layout(cx, viewport, lane)?;
         assert_eq!(diagnostics_bounds(cx)?, before);
         let clipboard =
             cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()))?;
@@ -411,6 +393,41 @@ mod gpui_tests {
         assert_eq!(cx.debug_bounds("studio-activity-scroll"), Some(viewport));
         assert_eq!(diagnostics_bounds(cx)?, before);
 
+        exercise_keyboard_copy_and_dismiss(cx, studio, before)
+    }
+
+    fn assert_activity_notice_layout(
+        cx: &mut VisualTestContext,
+        viewport: Bounds<Pixels>,
+        lane: Bounds<Pixels>,
+    ) -> Option<()> {
+        let notice = cx.debug_bounds("activity-copy-notice")?;
+        assert_eq!(cx.debug_bounds("activity-notice-lane"), Some(lane));
+        assert_eq!(cx.debug_bounds("studio-activity-scroll"), Some(viewport));
+        assert!(
+            notice.left() >= lane.left()
+                && notice.right() <= lane.right()
+                && notice.top() >= lane.top()
+                && notice.bottom() <= lane.bottom(),
+            "18px Vietnamese notice {notice:?} must fit in the reserved footer {lane:?}"
+        );
+        assert!(
+            notice.top() >= viewport.bottom(),
+            "notice {notice:?} must not occlude the scroll viewport {viewport:?}"
+        );
+        let dismiss_button = cx.debug_bounds("dismiss-activity-copy")?;
+        assert!(
+            notice.contains(&dismiss_button.center()),
+            "Dismiss button {dismiss_button:?} must be reachable inside notice {notice:?}"
+        );
+        Some(())
+    }
+
+    fn exercise_keyboard_copy_and_dismiss(
+        cx: &mut VisualTestContext,
+        studio: &Entity<StudioRoot>,
+        before: [Bounds<Pixels>; 2],
+    ) -> Option<()> {
         let (copy, dismiss) = studio.read_with(cx, |studio, _| {
             (
                 studio.activity_copy_focus.clone(),
