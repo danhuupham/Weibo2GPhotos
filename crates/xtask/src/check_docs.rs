@@ -19,12 +19,17 @@ const ROOT_DOC_FILES: &[&str] = &[
     "AGENTS.md",
     "CODE_OF_CONDUCT.md",
     "CONTRIBUTING.md",
-    "DESIGN.md",
     "README.md",
     "SECURITY.md",
     "THIRD_PARTY_NOTICES.md",
 ];
 const DOC_SCAN_DIRS: &[&str] = &["docs", ".agents/skills", ".github", "crates"];
+/// Vendored verbatim from `longbridge/gpui-kit` (pinned in `skills-lock.json`):
+/// their relative links and flags resolve against the upstream repo, not here.
+const VENDORED_DOC_DIRS: &[&str] = &[
+    ".agents/skills/gpui-kit",
+    ".agents/skills/gpui-kit-design-guides",
+];
 pub(crate) const BACKTICK_PREFIXES: &[&str] = &["crates/", "docs/", ".agents/"];
 const STATIC_IGNORED_ROOT_FILES: &[&str] = &[
     "config.toml",
@@ -131,6 +136,8 @@ fn collect_doc_files(root: &Path) -> Result<Vec<PathBuf>, String> {
             collect_md_tree(&dir, &mut files)?;
         }
     }
+    let vendored: Vec<PathBuf> = VENDORED_DOC_DIRS.iter().map(|dir| root.join(dir)).collect();
+    files.retain(|path| !vendored.iter().any(|dir| path.starts_with(dir)));
     files.sort();
     files.dedup();
     Ok(files)
@@ -961,6 +968,46 @@ mod tests {
         assert!(
             msgs.iter()
                 .any(|m| m.contains("missing backticked path `crates/w2g-core/src/nope.rs`"))
+        );
+    }
+
+    #[test]
+    fn vendored_gpui_kit_skills_are_not_scanned() {
+        let root = temp_dir("vendored-skills");
+        fs::create_dir_all(root.join(".agents/skills/gpui-kit/references")).unwrap();
+        fs::create_dir_all(root.join(".agents/skills/gpui-kit-design-guides")).unwrap();
+        fs::create_dir_all(root.join(".agents/skills/demo")).unwrap();
+
+        fs::write(root.join("AGENTS.md"), "# Agent\n").unwrap();
+        fs::write(
+            root.join(".agents/skills/gpui-kit/SKILL.md"),
+            "# Upstream\n\n[gone](../../../examples/missing.rs)\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".agents/skills/gpui-kit-design-guides/SKILL.md"),
+            "# Upstream\n\n[gone](./style)\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".agents/skills/demo/SKILL.md"),
+            "# Demo\n\n[gone](./missing.md)\n",
+        )
+        .unwrap();
+
+        let report = run(&root).unwrap();
+
+        assert_eq!(report.files_checked, 2);
+        assert_eq!(
+            report.issues.len(),
+            1,
+            "unexpected issues: {:?}",
+            report.issues
+        );
+        assert!(
+            report.issues[0].file.contains(".agents/skills/demo"),
+            "non-vendored skill must still be scanned: {:?}",
+            report.issues
         );
     }
 

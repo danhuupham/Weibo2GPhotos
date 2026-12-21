@@ -1,15 +1,16 @@
 # Native Desktop Studio interface
 
-[Documentation](../README.md#design-decisions) · [Design system](#desktop-studio-design-system) · [Shortcuts](#shell-layout-and-shortcuts) · [Workspaces](#workspaces-and-modals) · [Rendering](#fonts-textures-and-background-workers) · [Window and tray](#window-tray-and-loopback-ipc-safety)
+[Documentation](../README.md#design-decisions) · [Architecture](#studio-architecture) · [Shortcuts](#shell-layout-and-shortcuts) · [Workspaces](#workspaces-and-modals) · [Rendering](#fonts-textures-and-background-workers) · [Window and tray](#window-tray-and-loopback-ipc-safety)
 
-## Desktop Studio design system
+## Studio architecture
 
 Studio uses GPUI for its native window and calls the shared
 `DesktopRuntime`, `DashboardState` and `PickerState` in process. The frontend
 chooses which workspace to display and builds typed requests; the runtime
 and database own library state, permission checks and job status.
 
-Use the [Studio design guide](../../DESIGN.md) for visual and interaction rules.
+For design and implementation, use the [GPUI Kit design guides](../../.agents/skills/gpui-kit-design-guides/SKILL.md)
+and [GPUI Kit coding skill](../../.agents/skills/gpui-kit/SKILL.md).
 
 ### Shell layout and shortcuts
 
@@ -45,7 +46,7 @@ uses typed job and connection states, version, platform and counts. Keep
 raw errors, progress messages, paths, identifiers and names out of the report.
 See [job lanes](operations.md#window-tray-and-job-lanes).
 
-### Design rules
+### Runtime and verification
 
 - Keep keyboard focus and user edits when refreshing read-only state.
 - Do not turn a scoped action into an all-albums action if the exact
