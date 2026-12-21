@@ -772,7 +772,7 @@ impl SettingsPane {
                 this.checking = false;
                 match result {
                     Ok(_) => {
-                        show_notice(NoticeSource::Watch, "Live Feed Watch check requested.", cx)
+                        show_notice(NoticeSource::Watch, "Live Feed Watch check requested.", cx);
                     }
                     Err(err) => this.watch_error = Some(err.message),
                 }
@@ -1301,6 +1301,17 @@ impl SettingsPane {
         cx.notify();
     }
 
+    fn copy_style(&mut self, cx: &mut Context<'_, Self>) {
+        if let Ok(json) = serde_json::to_string_pretty(&Style::current(cx)) {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
+            self.appearance_error = None;
+            show_notice(NoticeSource::Appearance, "Appearance copied", cx);
+            cx.notify();
+        } else {
+            clear_notice(NoticeSource::Appearance, cx);
+        }
+    }
+
     fn choices<T: Copy + Eq + 'static>(
         label: &'static str,
         value: T,
@@ -1415,16 +1426,7 @@ impl SettingsPane {
                         "copy-style",
                         tr("Copy theme JSON"),
                         true,
-                        cx.listener(|this, _, _, cx| {
-                            if let Ok(json) = serde_json::to_string_pretty(&Style::current(cx)) {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
-                                this.appearance_error = None;
-                                show_notice(NoticeSource::Appearance, "Appearance copied", cx);
-                                cx.notify();
-                            } else {
-                                clear_notice(NoticeSource::Appearance, cx);
-                            }
-                        }),
+                        cx.listener(|this, _, _, cx| this.copy_style(cx)),
                     )
                     .debug_selector(|| "copy-style".into()),
                 )
