@@ -1588,6 +1588,10 @@ mod gpui_tests {
             }
         }
         check_photo_notice(cx, &pane, &fixture);
+        assert!(
+            check_mixed_notice_scrolling(cx, &studio, &pane, &fixture).is_some(),
+            "both notices and the compact viewport must be rendered"
+        );
     }
 
     #[cfg(debug_assertions)]
@@ -1655,17 +1659,7 @@ mod gpui_tests {
         // Add another set of rendered tiles with distinct keys and existing
         // in-memory thumbnails. The overflow must come from content, not a toast.
         pane.update(cx, |pane, cx| {
-            if let Some(page) = &mut pane.page {
-                let first_rows = page.items.clone();
-                for mut photo in first_rows {
-                    let thumbnail = pane.thumbnails.get(&photo_key(&photo)).cloned();
-                    photo.pid.push_str("-overflow");
-                    if let Some(thumbnail) = thumbnail {
-                        pane.thumbnails.insert(photo_key(&photo), thumbnail);
-                    }
-                    page.items.push(photo);
-                }
-            }
+            add_fixture_overflow(pane);
             cx.notify();
         });
         cx.run_until_parked();
@@ -1689,6 +1683,21 @@ mod gpui_tests {
             assert_eq!(pane.filters.page, 2);
             assert_eq!(pane.gallery_scroll.offset().y, px(0.));
         });
+    }
+
+    #[cfg(debug_assertions)]
+    fn add_fixture_overflow(pane: &mut PhotosPane) {
+        if let Some(page) = &mut pane.page {
+            let first_rows = page.items.clone();
+            for mut photo in first_rows {
+                let thumbnail = pane.thumbnails.get(&photo_key(&photo)).cloned();
+                photo.pid.push_str("-overflow");
+                if let Some(thumbnail) = thumbnail {
+                    pane.thumbnails.insert(photo_key(&photo), thumbnail);
+                }
+                page.items.push(photo);
+            }
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -1743,6 +1752,96 @@ mod gpui_tests {
         // but the clickable Go button must still dispatch a new page query.
         assert_ne!(pane.read_with(cx, |pane, _| pane.query_id), before);
         assert!(cx.debug_bounds("studio-notice-photos").is_some());
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_mixed_notice_scrolling(
+        cx: &mut gpui::VisualTestContext,
+        studio: &Entity<crate::desktop::gpui_ui::StudioRoot>,
+        pane: &Entity<PhotosPane>,
+        fixture: &PhotoItem,
+    ) -> Option<()> {
+        // The compact pager check leaves its photo notice showing at 960×560.
+        // Emit an older Sync result, then replace the photo result with a
+        // longer one so the real older Dismiss button is below the viewport.
+        let (dashboard, notices) = studio.read_with(cx, |studio, _| {
+            (studio.dashboard.clone(), studio.notices.clone())
+        });
+        dashboard.update(cx, |_, cx| {
+            cx.emit(NoticeEvent::Show(
+                NoticeSource::Sync,
+                NoticeLevel::Success,
+                "Global Sync fixture finished.".into(),
+            ));
+        });
+        let body = pane.update(cx, |pane, cx| {
+            pane.filters.page = 1;
+            populate_grid(pane, fixture).ok()?;
+            add_fixture_overflow(pane);
+            cx.emit(NoticeEvent::Show(
+                NoticeSource::Photos,
+                NoticeLevel::Warning,
+                "Photo review found an item that needs a closer look before changing the library. "
+                    .repeat(24),
+            ));
+            cx.notify();
+            Some(pane.body_scroll.clone())
+        })?;
+        let scroll = notices.read_with(cx, |notices, _| notices.test_scroll_handle());
+        cx.run_until_parked();
+        scroll_to_older_notice(cx, &scroll, &body)
+    }
+
+    #[cfg(debug_assertions)]
+    fn scroll_to_older_notice(
+        cx: &mut gpui::VisualTestContext,
+        scroll: &ScrollHandle,
+        body: &ScrollHandle,
+    ) -> Option<()> {
+        use gpui::{point, px};
+
+        let host = cx.debug_bounds("studio-notices")?;
+        let photos = cx.debug_bounds("studio-notice-photos")?;
+        let position = host.center();
+        assert!(photos.top() <= position.y && photos.bottom() >= position.y);
+        let max_scroll = scroll.max_offset().y;
+        assert!(max_scroll > px(0.), "the stacked cards must overflow");
+        assert_eq!(scroll.offset().y, px(0.));
+        assert!(
+            body.max_offset().y > px(0.),
+            "the Photos body can also scroll"
+        );
+        let old_body_offset = body.offset();
+        assert!(
+            cx.debug_bounds("dismiss-studio-notice-sync")
+                .is_none_or(|button| button.center().y >= host.bottom()),
+            "the old button starts below the visible stack"
+        );
+        cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), -max_scroll)),
+            modifiers: gpui::Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        cx.run_until_parked();
+        assert!(
+            scroll.offset().y < px(0.),
+            "the notice stack took the wheel"
+        );
+        assert_eq!(
+            body.offset(),
+            old_body_offset,
+            "Photos did not take the wheel"
+        );
+        let dismiss = cx.debug_bounds("dismiss-studio-notice-sync")?.center();
+        assert!(dismiss.y >= host.top() && dismiss.y < host.bottom());
+        cx.simulate_click(dismiss, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("studio-notice-sync").is_none());
+        assert!(cx.debug_bounds("studio-notice-photos").is_some());
+        Some(())
     }
 
     #[gpui::test]

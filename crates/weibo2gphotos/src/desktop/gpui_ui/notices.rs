@@ -108,6 +108,11 @@ impl Notices {
     fn dismiss(&mut self, source: NoticeSource) {
         self.active.retain(|notice| notice.source != source);
     }
+
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn test_scroll_handle(&self) -> ScrollHandle {
+        self.scroll.clone()
+    }
 }
 
 impl Render for Notices {
@@ -123,6 +128,10 @@ impl Render for Notices {
         // Studio instead, or within the Photos body above its separate pager.
         v_flex()
             .id("studio-notices")
+            .debug_selector(|| "studio-notices".to_owned())
+            // Stop pointer input at the scroll viewport, not at its cards,
+            // so the host receives wheel events before they reach the workspace.
+            .occlude()
             .absolute()
             .bottom_3()
             .right_3()
@@ -145,7 +154,6 @@ impl Notice {
         card()
             .id(("studio-notice", self.id))
             .debug_selector(move || format!("studio-notice-{key}"))
-            .occlude()
             .shadow_md()
             .flex_none()
             .child(
