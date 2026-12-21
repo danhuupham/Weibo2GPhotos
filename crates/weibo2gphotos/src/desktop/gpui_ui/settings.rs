@@ -6,7 +6,7 @@ use gpui::{
     prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, IconName,
+    ActiveTheme, Disableable, Icon, IconName, InteractiveElementExt as _,
     button::{Button, ButtonVariants},
     scroll::{ScrollableElement as _, ScrollableMask},
     skeleton::Skeleton,
