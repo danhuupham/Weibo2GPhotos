@@ -2214,7 +2214,9 @@ mod tests {
         RepeatedCursor,
         AdvancingDuplicate,
         AdvancingEmpty,
-        EmptyCollectionWithNextToken,
+        EmptyCollectionThenMatch,
+        EmptyCollectionCapExhausted,
+        UnusableCollectionRows,
         BulkMatches,
     }
 
@@ -2335,8 +2337,29 @@ mod tests {
                         .collect::<Vec<_>>();
                     return Ok(json!([items, null]));
                 }
-                if self.keyword_fixture == KeywordFixture::EmptyCollectionWithNextToken {
-                    return Ok(json!([[["id-a", null, null, "dk-a"]], Value::Null]));
+                if matches!(
+                    self.keyword_fixture,
+                    KeywordFixture::EmptyCollectionThenMatch
+                        | KeywordFixture::EmptyCollectionCapExhausted
+                        | KeywordFixture::UnusableCollectionRows
+                ) {
+                    if self.keyword_fixture == KeywordFixture::EmptyCollectionThenMatch
+                        && args[2].as_str().is_some()
+                    {
+                        return Ok(json!([
+                            [["id-deepen", null, null, format!("dk-deepen-{earlier}")]],
+                            format!("kw-deepen-{earlier}")
+                        ]));
+                    }
+                    let token = (self.keyword_fixture == KeywordFixture::EmptyCollectionThenMatch)
+                        .then_some("kw-deepen");
+                    return Ok(json!([
+                        [
+                            ["id-a", null, null, "dk-a"],
+                            ["id-overlap", null, null, "dk-overlap"]
+                        ],
+                        token
+                    ]));
                 }
                 let token = (self.keyword_fixture == KeywordFixture::RepeatedCursor)
                     .then_some("fixture-next");
@@ -2356,21 +2379,54 @@ mod tests {
         fn search_items_proto(&self, req: &[u8]) -> Result<Vec<u8>, RpcError> {
             self.search_calls.fetch_add(1, Ordering::SeqCst);
             let mut w = w2g_gphotos::proto::ProtoWriter::new();
-            if self.keyword_fixture == KeywordFixture::EmptyCollectionWithNextToken {
+            if matches!(
+                self.keyword_fixture,
+                KeywordFixture::EmptyCollectionThenMatch
+                    | KeywordFixture::EmptyCollectionCapExhausted
+                    | KeywordFixture::UnusableCollectionRows
+            ) {
                 let screens_filter =
                     w2g_gphotos::rpc::protocol::encode_special_category_filter(14).unwrap();
                 let mut reader = w2g_gphotos::proto::ProtoReader::new(req);
                 let mut f8 = None;
+                let mut tok = None;
                 while let Some((field, wire)) = reader.read_tag().unwrap() {
                     if field == 8 && wire == w2g_gphotos::proto::WireKind::Bytes {
                         f8 = Some(reader.read_bytes().unwrap().to_vec());
+                    } else if field == 3 && wire == w2g_gphotos::proto::WireKind::Bytes {
+                        tok = Some(reader.read_str().unwrap());
                     } else {
                         reader.skip_field(wire).unwrap();
                     }
                 }
                 if f8.as_deref() == Some(screens_filter.as_slice()) {
-                    // Sparse utility collection: empty page 1 with a fresh continuation cursor.
-                    w.write_str(2, "col-sparse-next").unwrap();
+                    match (self.keyword_fixture, tok.as_deref()) {
+                        (KeywordFixture::EmptyCollectionThenMatch, None) => {
+                            // Truly empty wire page 1 with a fresh continuation cursor.
+                            w.write_str(2, "col-sparse-p2").unwrap();
+                        }
+                        (KeywordFixture::EmptyCollectionThenMatch, Some("col-sparse-p2")) => {
+                            for dk in ["dk-overlap", "dk-col-only"] {
+                                w.write_message(1, |item| item.write_str(4, dk)).unwrap();
+                            }
+                        }
+                        (KeywordFixture::EmptyCollectionCapExhausted, None) => {
+                            w.write_str(2, "col-sparse-p2").unwrap();
+                        }
+                        (KeywordFixture::EmptyCollectionCapExhausted, Some("col-sparse-p2")) => {
+                            w.write_str(2, "col-sparse-p3").unwrap();
+                        }
+                        (KeywordFixture::UnusableCollectionRows, None) => {
+                            // Non-empty wire page whose rows lack usable dedup keys.
+                            w.write_message(1, |item| item.write_str(4, "")).unwrap();
+                            w.write_message(1, |_empty_row| Ok(())).unwrap();
+                        }
+                        (_, other) => {
+                            return Err(RpcError::Other(format!(
+                                "unexpected synthetic collection cursor {other:?}"
+                            )));
+                        }
+                    }
                 } else {
                     w.write_message(1, |item| item.write_str(4, "dk-b"))
                         .unwrap();
@@ -2421,7 +2477,12 @@ mod tests {
         ) -> Result<HashMap<String, w2g_gphotos::rpc::protocol::DocumentCluster>, RpcError>
         {
             let mut clusters = HashMap::new();
-            if self.keyword_fixture == KeywordFixture::EmptyCollectionWithNextToken {
+            if matches!(
+                self.keyword_fixture,
+                KeywordFixture::EmptyCollectionThenMatch
+                    | KeywordFixture::EmptyCollectionCapExhausted
+                    | KeywordFixture::UnusableCollectionRows
+            ) {
                 clusters.insert(
                     "fixture docs".to_owned(),
                     w2g_gphotos::rpc::protocol::DocumentCluster {
@@ -2843,10 +2904,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_collection_page_with_continuation_token_completes_and_applies_matches() {
-        use w2g_sync::maint::search_trash::SearchScanStatus::Complete;
-        use w2g_sync::maint::search_trash::format_collection_trash_note;
+    fn empty_collection_continuation_records_overlap_provenance_under_reserved_budget() {
+        use w2g_gphotos::search::SEARCH_RPC_LIMIT;
+        use w2g_sync::maint::search_trash::SearchScanStatus::{Complete, Partial};
 
+        // `[] + fresh cursor` -> matching page completes under reserved budget and preserves
+        // both keyword and collection provenance for overlapping items.
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.search_trash.keywords = vec!["poster".to_owned()];
@@ -2855,10 +2918,33 @@ mod tests {
             "Fixture Docs".to_owned(),
         ];
         record_budget_fixture(&db, "kw-item", "dk-a");
-        record_budget_fixture(&db, "col-item", "dk-b");
+        record_budget_fixture(&db, "overlap-item", "dk-overlap");
+        record_budget_fixture(&db, "col-only-item", "dk-col-only");
+        record_budget_fixture(&db, "second-col-item", "dk-b");
 
-        let (backend, client) =
-            search_fixture_backend(KeywordFixture::EmptyCollectionWithNextToken);
+        let (backend, client) = search_fixture_backend(KeywordFixture::EmptyCollectionThenMatch);
+
+        // Quota running out before the continuation page leaves the scan `Partial` with no writes.
+        set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 3);
+        let partial = search_and_trash_pass_with_sleep(
+            &settings,
+            &db.db_path,
+            Some(&client),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_scan(&partial, Partial, (2, 2, 0));
+        assert_eq!(partial.required_pages_read, 3);
+        assert_eq!(*backend.trashed.lock().unwrap(), Vec::<String>::new());
+        assert!(db.read_view().has_uploaded_dedup_key("dk-overlap").unwrap());
+
+        // With 6 slots left (2 guaranteed keyword + 4 reserved for 2 collections x 2 calls),
+        // optional keyword deepening must stop so the bounded continuation and second collection
+        // both complete and record full provenance.
+        backend.search_calls.store(0, Ordering::SeqCst);
+        set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 6);
         let summary = search_and_trash_pass_with_sleep(
             &settings,
             &db.db_path,
@@ -2868,27 +2954,93 @@ mod tests {
             false,
         )
         .unwrap();
-
-        assert_scan(&summary, Complete, (3, 2, 2));
-        assert_eq!(summary.required_pages_read, 4);
-        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 4);
+        assert_scan(&summary, Complete, (3, 4, 4));
+        assert_eq!(summary.required_pages_read, 5);
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 5);
         let mut trashed = backend.trashed.lock().unwrap().clone();
         trashed.sort_unstable();
-        assert_eq!(trashed, ["dk-a", "dk-b"]);
-        assert!(!db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
-        assert!(!db.read_view().has_uploaded_dedup_key("dk-b").unwrap());
+        assert_eq!(trashed, ["dk-a", "dk-b", "dk-col-only", "dk-overlap"]);
+        for key in ["dk-a", "dk-b", "dk-col-only", "dk-overlap"] {
+            assert!(!db.read_view().has_uploaded_dedup_key(key).unwrap());
+        }
+        // Restoring by either source matches `dk-overlap`, proving both provenances were stored.
         assert_eq!(
-            db.read_view()
-                .trashed_dedup_keys_with_note(&format_trash_note("poster"))
-                .unwrap(),
-            vec!["dk-a"]
+            restore_test_source(&settings, &client, "search:poster", true).unwrap(),
+            2
         );
         assert_eq!(
-            db.read_view()
-                .trashed_dedup_keys_with_note(&format_collection_trash_note("Fixture Docs"))
-                .unwrap(),
-            vec!["dk-b"]
+            restore_test_source(
+                &settings,
+                &client,
+                "collection:Screenshots & recordings",
+                true
+            )
+            .unwrap(),
+            2
         );
+        assert_eq!(
+            restore_test_source(&settings, &client, "collection:Fixture Docs", true).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn empty_collection_cap_exhaustion_and_unusable_rows_block_mutations() {
+        use w2g_sync::maint::search_trash::SearchScanStatus::Stalled;
+
+        // 1. Exhausting `MAX_EMPTY_COLLECTION_PAGES` with an unread advancing cursor blocks as
+        // `Stalled` and applies zero mutations.
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.collections = vec![
+            "Screenshots & recordings".to_owned(),
+            "Fixture Docs".to_owned(),
+        ];
+        record_budget_fixture(&db, "kw-item", "dk-a");
+        record_budget_fixture(&db, "overlap-item", "dk-overlap");
+        let (backend_stalled, client_stalled) =
+            search_fixture_backend(KeywordFixture::EmptyCollectionCapExhausted);
+        let stalled = search_and_trash_pass_with_sleep(
+            &settings,
+            &db.db_path,
+            Some(&client_stalled),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_scan(&stalled, Stalled, (2, 2, 0));
+        assert_eq!(stalled.required_pages_read, 4);
+        assert_eq!(backend_stalled.search_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            *backend_stalled.trashed.lock().unwrap(),
+            Vec::<String>::new()
+        );
+        assert!(db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
+        assert!(db.read_view().has_uploaded_dedup_key("dk-overlap").unwrap());
+
+        // 2. A non-empty wire page whose rows decode to no usable dedup keys fails with
+        // `WireDecode` and applies zero mutations.
+        let (backend_bad, client_bad) =
+            search_fixture_backend(KeywordFixture::UnusableCollectionRows);
+        let err = search_and_trash_pass_with_sleep(
+            &settings,
+            &db.db_path,
+            Some(&client_bad),
+            false,
+            None,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("without usable dedup keys"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(backend_bad.search_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(*backend_bad.trashed.lock().unwrap(), Vec::<String>::new());
+        assert!(db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
+        assert!(db.read_view().has_uploaded_dedup_key("dk-overlap").unwrap());
     }
 
     #[test]

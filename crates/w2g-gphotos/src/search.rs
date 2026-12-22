@@ -38,9 +38,9 @@ pub const DEFAULT_COLLECTION_MAX_PAGES: usize = 1;
 /// Extra continuation pages per keyword result class fetched with leftover
 /// search budget after the configured per-keyword caps complete.
 pub const DEEPEN_MAX_EXTRA_PAGES: usize = 10;
-/// Consecutive empty collection pages skipped before stopping the walk;
-/// `0` stops at the first empty page.
-pub const MAX_EMPTY_COLLECTION_PAGES: usize = 0;
+/// Consecutive truly empty collection pages skipped before blocking the walk
+/// when an advancing cursor remains; `1` allows one bounded continuation page.
+pub const MAX_EMPTY_COLLECTION_PAGES: usize = 1;
 pub const SEARCH_KEYWORD_GAP_SEC: f64 = 5.0;
 pub const SEARCH_PAGE_GAP_SEC: f64 = 2.0;
 pub const DEDUP_KEY_FIELD: usize = 3;
@@ -446,9 +446,13 @@ pub fn encode_collection_search_request_from_filter(
 }
 
 /// Decode a binary-Protobuf `PhotosSearchItems` response page into `(dedup_keys, next_token)`.
+///
+/// Rejects non-empty wire pages whose rows contain no usable deduplication keys so
+/// malformed or schema-drifted responses are not mistaken for a truly empty page.
 pub fn decode_proto_search_page(body: &[u8]) -> Result<(Vec<String>, Option<String>), RpcError> {
     let page = map_decode(ProtoSearchPageWire::decode(body))?;
-    let keys = page
+    let raw_items = page.items.len();
+    let keys: Vec<String> = page
         .items
         .into_iter()
         .filter_map(|item| {
@@ -459,6 +463,11 @@ pub fn decode_proto_search_page(body: &[u8]) -> Result<(Vec<String>, Option<Stri
                 .filter(|dk| !dk.is_empty())
         })
         .collect();
+    if raw_items > 0 && keys.is_empty() {
+        return Err(RpcError::WireDecode(format!(
+            "Collection search page returned {raw_items} item(s) without usable dedup keys"
+        )));
+    }
     let next_token = page
         .next_tokens
         .into_iter()
@@ -1032,12 +1041,13 @@ fn walk_collection_url(
                 "mobile.search",
                 Some("collection_repeated_token"),
                 &[("collection", LogFieldValue::from(hint.as_str()))],
-                &format!("The collection {hint} kept the same page token; stopping."),
+                &format!("The collection {hint} repeated a page token; stopping."),
             );
             break;
         }
         if empty_pages > MAX_EMPTY_COLLECTION_PAGES {
-            log_debug(
+            report.blocked = Some(SearchWalkBlock::Stalled);
+            log_warn(
                 "mobile.search",
                 Some("collection_empty_page_limit"),
                 &[
@@ -1046,7 +1056,7 @@ fn walk_collection_url(
                     ("non_empty_pages", LogFieldValue::from(non_empty_pages)),
                 ],
                 &format!(
-                    "The collection {hint} returned an empty page with a continuation token; stopping after {non_empty_pages} non-empty page(s)."
+                    "The collection {hint} returned {empty_pages} consecutive empty page(s) with an advancing cursor; stopping after {non_empty_pages} non-empty page(s)."
                 ),
             );
             break;

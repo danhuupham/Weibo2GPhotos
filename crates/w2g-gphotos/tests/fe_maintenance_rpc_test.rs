@@ -1123,14 +1123,15 @@ fn structured_search_query_and_autocomplete_wire_encodings_round_trip() {
 }
 
 #[test]
-fn collection_empty_page_with_fresh_token_stops_cleanly_and_continues_next_collection() {
+fn collection_empty_page_continues_once_and_stalls_when_empty_cap_exhausted() {
     use w2g_gphotos::rpc::protocol::encode_special_category_filter;
 
     let expected_screens_filter = encode_special_category_filter(14).unwrap();
     let url_books = build_documents_url("Books & magazines", 1_795_000_000);
     let expected_books_filter = extract_collection_filter_from_url(&url_books).unwrap();
 
-    let transport = MockFeTransport::new(move |_m, url, _h, body| {
+    // 1. `[] + fresh cursor` -> matching page completes cleanly and proceeds to the next collection.
+    let transport_ok = MockFeTransport::new(move |_m, url, _h, body| {
         assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
         let mut r = ProtoReader::new(body);
         let mut f8 = None;
@@ -1144,13 +1145,14 @@ fn collection_empty_page_with_fresh_token_stops_cleanly_and_continues_next_colle
                 r.skip_field(w).unwrap();
             }
         }
-        assert!(
-            tok.is_none(),
-            "empty collection page must stop at MAX_EMPTY_COLLECTION_PAGES without fetching page 2"
-        );
         let resp = if f8.as_deref() == Some(expected_screens_filter.as_slice()) {
-            encode_proto_search_response(&[], Some("sparse-next-page"))
+            match tok.as_deref() {
+                None => encode_proto_search_response(&[], Some("sparse-p2")),
+                Some("sparse-p2") => encode_proto_search_response(&["scr-1"], None),
+                other => panic!("unexpected screens cursor {other:?}"),
+            }
         } else if f8.as_deref() == Some(expected_books_filter.as_slice()) {
+            assert!(tok.is_none());
             encode_proto_search_response(&["book-1"], None)
         } else {
             panic!("unexpected collection filter in test");
@@ -1163,11 +1165,11 @@ fn collection_empty_page_with_fresh_token_stops_cleanly_and_continues_next_colle
         })
     });
 
-    let client = mock_client(Arc::clone(&transport));
+    let client_ok = mock_client(Arc::clone(&transport_ok));
     let mut results = HashMap::new();
     let report = collect_collection_dedup_keys(
-        &client,
-        &["Screenshots & recordings".to_owned(), url_books],
+        &client_ok,
+        &["Screenshots & recordings".to_owned(), url_books.clone()],
         SearchOptions {
             max_pages: 1,
             keyword_max_pages: None,
@@ -1181,13 +1183,239 @@ fn collection_empty_page_with_fresh_token_stops_cleanly_and_continues_next_colle
         },
     )
     .unwrap();
-
     assert_eq!(report.blocked, None);
-    assert_eq!(report.pages_read, 2);
+    assert_eq!(report.pages_read, 3);
     assert_eq!(report.unavailable_collections, Vec::<String>::new());
-    assert_eq!(results["Screenshots & recordings"], Vec::<String>::new());
+    assert_eq!(results["Screenshots & recordings"], vec!["scr-1"]);
     assert_eq!(results["Books & magazines"], vec!["book-1"]);
-    assert_eq!(transport.calls().len(), 2);
+    assert_eq!(transport_ok.calls().len(), 3);
+
+    // 2. Exhausting `MAX_EMPTY_COLLECTION_PAGES` with an unread advancing cursor blocks as `Stalled`.
+    let transport_exhausted = MockFeTransport::new(|_m, url, _h, body| {
+        assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
+        let mut r = ProtoReader::new(body);
+        let mut tok = None;
+        while let Some((f, w)) = r.read_tag().unwrap() {
+            if f == 3 && w == WireKind::Bytes {
+                tok = Some(r.read_str().unwrap());
+            } else {
+                r.skip_field(w).unwrap();
+            }
+        }
+        let resp = match tok.as_deref() {
+            None => encode_proto_search_response(&[], Some("sparse-p2")),
+            Some("sparse-p2") => encode_proto_search_response(&[], Some("sparse-p3")),
+            other => panic!("unexpected exhausted cursor {other:?}"),
+        };
+        Ok(HttpResponse {
+            status: 200,
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: resp,
+        })
+    });
+    let client_exhausted = mock_client(Arc::clone(&transport_exhausted));
+    let mut exhausted_results = HashMap::new();
+    let exhausted = collect_collection_dedup_keys(
+        &client_exhausted,
+        &["Screenshots & recordings".to_owned(), url_books],
+        SearchOptions {
+            max_pages: 1,
+            keyword_max_pages: None,
+            budget: None,
+            reserve_calls: 0,
+            sleep_enabled: false,
+            stop_event: None,
+        },
+        |label, keys| {
+            exhausted_results.insert(label, keys);
+        },
+    )
+    .unwrap();
+    assert_eq!(exhausted.blocked, Some(SearchWalkBlock::Stalled));
+    assert_eq!(exhausted.pages_read, 2);
+    assert!(!exhausted_results.contains_key("Books & magazines"));
+    assert_eq!(transport_exhausted.calls().len(), 2);
+}
+
+#[test]
+fn collection_empty_page_continuation_respects_budget_and_stop() {
+    let url_books = build_documents_url("Books & magazines", 1_795_000_000);
+
+    // 1. Running out of RPC budget before the bounded continuation blocks as `Budget`.
+    let transport_budget = MockFeTransport::new(|_m, url, _h, _body| {
+        Ok(HttpResponse {
+            status: 200,
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: encode_proto_search_response(&[], Some("sparse-p2")),
+        })
+    });
+    let client_budget = mock_client(Arc::clone(&transport_budget));
+    let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| 1_000.0);
+    let mut one_slot_budget = RpcBudget::new(1, 2700.0, None, Some(clock));
+    let blocked_budget = collect_collection_dedup_keys(
+        &client_budget,
+        &["Screenshots & recordings".to_owned(), url_books.clone()],
+        SearchOptions {
+            max_pages: 1,
+            keyword_max_pages: None,
+            budget: Some(&mut one_slot_budget),
+            reserve_calls: 0,
+            sleep_enabled: false,
+            stop_event: None,
+        },
+        |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(blocked_budget.blocked, Some(SearchWalkBlock::Budget));
+    assert_eq!(blocked_budget.pages_read, 1);
+    assert_eq!(transport_budget.calls().len(), 1);
+
+    // 2. Setting `StopEvent` before the bounded continuation blocks as `Stopped`.
+    let stop = Arc::new(StopEvent::new());
+    let stop_in_handler = Arc::clone(&stop);
+    let transport_stop = MockFeTransport::new(move |_m, url, _h, _body| {
+        stop_in_handler.set();
+        Ok(HttpResponse {
+            status: 200,
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: encode_proto_search_response(&[], Some("sparse-p2")),
+        })
+    });
+    let client_stop = mock_client(Arc::clone(&transport_stop));
+    let blocked_stop = collect_collection_dedup_keys(
+        &client_stop,
+        &["Screenshots & recordings".to_owned(), url_books],
+        SearchOptions {
+            max_pages: 1,
+            keyword_max_pages: None,
+            budget: None,
+            reserve_calls: 0,
+            sleep_enabled: false,
+            stop_event: Some(&stop),
+        },
+        |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(blocked_stop.blocked, Some(SearchWalkBlock::Stopped));
+    assert_eq!(blocked_stop.pages_read, 1);
+    assert_eq!(transport_stop.calls().len(), 1);
+
+    // 3. `[] + fresh cursor` -> terminal `[] + None` completes cleanly at end of results.
+    let transport_end = MockFeTransport::new(|_m, url, _h, body| {
+        let mut r = ProtoReader::new(body);
+        let mut tok = None;
+        while let Some((f, w)) = r.read_tag().unwrap() {
+            if f == 3 && w == WireKind::Bytes {
+                tok = Some(r.read_str().unwrap());
+            } else {
+                r.skip_field(w).unwrap();
+            }
+        }
+        let resp = match tok.as_deref() {
+            None => encode_proto_search_response(&[], Some("sparse-p2")),
+            Some("sparse-p2") => encode_proto_search_response(&[], None),
+            other => panic!("unexpected terminal cursor {other:?}"),
+        };
+        Ok(HttpResponse {
+            status: 200,
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: resp,
+        })
+    });
+    let client_end = mock_client(Arc::clone(&transport_end));
+    let ended = collect_collection_dedup_keys(
+        &client_end,
+        &["Screenshots & recordings".to_owned()],
+        SearchOptions {
+            max_pages: 1,
+            keyword_max_pages: None,
+            budget: None,
+            reserve_calls: 0,
+            sleep_enabled: false,
+            stop_event: None,
+        },
+        |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(ended.blocked, None);
+    assert_eq!(ended.pages_read, 2);
+    assert_eq!(transport_end.calls().len(), 2);
+}
+
+#[test]
+fn decode_proto_search_page_distinguishes_empty_wire_page_from_unusable_rows() {
+    use w2g_gphotos::search::decode_proto_search_page;
+
+    // Truly empty wire page (zero tag 1 item messages) decodes cleanly.
+    let empty_with_token = encode_proto_search_response(&[], Some("sparse-p2"));
+    assert_eq!(
+        decode_proto_search_page(&empty_with_token).unwrap(),
+        (Vec::new(), Some("sparse-p2".to_owned()))
+    );
+    assert_eq!(decode_proto_search_page(&[]).unwrap(), (Vec::new(), None));
+
+    // A mixed wire page containing at least one valid dedup key returns the usable keys.
+    let mut mixed = ProtoWriter::new();
+    mixed.write_message(1, |_empty_row| Ok(())).unwrap();
+    mixed
+        .write_message(1, |item| item.write_str(4, "dk-valid"))
+        .unwrap();
+    assert_eq!(
+        decode_proto_search_page(&mixed.into_bytes()).unwrap(),
+        (vec!["dk-valid".to_owned()], None)
+    );
+
+    // Non-empty wire page whose rows lack usable dedup keys fails as `WireDecode`
+    // whether or not a continuation token is present.
+    for next_tok in [None, Some("cursor-after-unusable")] {
+        let mut malformed = ProtoWriter::new();
+        malformed
+            .write_message(1, |item| item.write_str(4, ""))
+            .unwrap();
+        malformed.write_message(1, |_empty_row| Ok(())).unwrap();
+        if let Some(tok) = next_tok {
+            malformed.write_str(2, tok).unwrap();
+        }
+        let body = malformed.into_bytes();
+        let err = decode_proto_search_page(&body).unwrap_err();
+        assert!(
+            matches!(err, RpcError::WireDecode(ref msg) if msg.contains("without usable dedup keys")),
+            "expected WireDecode for unusable rows, got: {err:?}"
+        );
+
+        let transport = MockFeTransport::new(move |_m, url, _h, _req| {
+            Ok(HttpResponse {
+                status: 200,
+                url: url.to_owned(),
+                headers: Vec::new(),
+                body: body.clone(),
+            })
+        });
+        let client = mock_client(Arc::clone(&transport));
+        let walk_err = collect_collection_dedup_keys(
+            &client,
+            &["Screenshots & recordings".to_owned()],
+            SearchOptions {
+                max_pages: 1,
+                keyword_max_pages: None,
+                budget: None,
+                reserve_calls: 0,
+                sleep_enabled: false,
+                stop_event: None,
+            },
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(walk_err, RpcError::WireDecode(_)),
+            "expected WireDecode from collection walk, got: {walk_err:?}"
+        );
+        assert_eq!(transport.calls().len(), 1);
+    }
 }
 
 #[test]
