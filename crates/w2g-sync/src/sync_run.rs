@@ -516,16 +516,6 @@ pub fn run_sync_with_deps_options(
         run_id,
         started_at,
     )?;
-    if let Ok(blocked_late) = deps.db.read_view().count_blocked_watch_photos()
-        && blocked_late > 0
-    {
-        log_warn(
-            "sync.watch",
-            Some("watch_late_photo_binding_changed"),
-            &[("pending", LogFieldValue::Int(blocked_late))],
-            "Late photos are waiting because their original configured album binding changed.",
-        );
-    }
     let filtered_destinations = !destinations.blocked.is_empty();
     let effective_scoped = settings.scoped || filtered_destinations;
     let batch_progress = deps.batch_progress.clone().unwrap_or_default();

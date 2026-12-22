@@ -1016,6 +1016,38 @@ fn test_overview_and_stats_with_retrying_failed_and_uploaded() {
     assert_eq!(stats.hashes_count, 3);
 }
 
+#[test]
+fn overview_missing_captions_includes_watch_add_only() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("overview_watch_caption.sqlite3");
+    let db = SyncDatabase::open(&db_path).unwrap();
+    db.discovery.set_user_screen_name("u1", "One").unwrap();
+    db.albums.set_album_id("Alb", "ga-1").unwrap();
+
+    let mut ordinary = PhotoRecord::new("ordinary", "p1", PhotoStatus::Uploaded);
+    ordinary.media_key = Some("mk1".to_owned());
+    ordinary.filename = Some("ordinary.jpg".to_owned());
+    let mut watch_late = PhotoRecord::new("watch_late", "p1", PhotoStatus::Uploaded);
+    watch_late.media_key = Some("mk2".to_owned());
+    watch_late.filename = Some("watch_late.jpg".to_owned());
+    db.photos
+        .record_batch_sync("u1", 1, &["p1"], &[ordinary, watch_late], Some("Alb"), &[])
+        .unwrap();
+    db.close();
+
+    let conn = raw_sqlite(&db_path);
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES \
+         ('watch_add_only:' || json_array('u1', 'watch_late'), '[1,\"ga-1\",null,null,\"ga-1\"]')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let ro = ReadOnlyDb::open(&db_path).unwrap();
+    assert_eq!(ro.query_overview_summary().unwrap().captions.missing, 2);
+}
+
 fn seed_photos_fast_path(db: &SyncDatabase) -> Result<(), DbError> {
     db.discovery.set_user_screen_name("u1", "One")?;
     db.discovery.set_user_screen_name("u2", "Two")?;

@@ -32,7 +32,7 @@ mod tests {
     };
 
     #[test]
-    fn scoped_or_late_watch_replacement_keeps_existing_uploaded_copy() {
+    fn scoped_replacement_and_late_watch_follow_the_same_rules() {
         for (sibling_selected, late_watch) in [(false, false), (true, false), (true, true)] {
             let dir = TempDir::new().unwrap();
             let album = "Scoped replacement";
@@ -132,7 +132,7 @@ mod tests {
             let old = db.query_photo_detail("200", "scoped_old").unwrap().unwrap();
             let trash = backend.trashed_keys.lock().unwrap();
             assert_eq!(db.photos.pending_displaced_trash_targets().unwrap(), []);
-            if sibling_selected && !late_watch {
+            if sibling_selected {
                 assert_eq!(stats.uploaded, 1);
                 assert_eq!(old.item.status, PhotoStatus::Duplicate.as_str());
                 assert_eq!(trash.as_slice(), &["scoped_old_dedup"]);

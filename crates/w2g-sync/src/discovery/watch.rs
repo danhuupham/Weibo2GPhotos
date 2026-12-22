@@ -448,6 +448,11 @@ pub fn commit_watch_batch(
             .discovery
             .commit_watch_recheck(ticket, photos, batch.now, retry_delay)?;
         outcome.photos_inserted += inserted;
+        if inserted > 0 {
+            outcome
+                .fresh_posts
+                .push((ticket.uid.clone(), ticket.post_id.clone()));
+        }
     }
 
     if let Some((gid, wm_id, wm_ts)) = watermark {

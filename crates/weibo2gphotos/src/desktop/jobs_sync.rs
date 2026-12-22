@@ -109,7 +109,6 @@ impl JobRunner {
         let mut attempts: PendingAttemptsByUid = db
             .pending_retry_uids(WATCH_MAX_PENDING_ATTEMPTS)?
             .into_iter()
-            .chain(db.pending_watch_add_only_uids()?)
             .filter(|uid| configured(uid))
             .map(|uid| (uid, PendingAttempts::retries(WATCH_MAX_PENDING_ATTEMPTS)))
             .collect();

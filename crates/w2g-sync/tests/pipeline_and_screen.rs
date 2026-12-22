@@ -1479,7 +1479,13 @@ mod tests {
             }));
             let due = fixture.now + 30 * 60;
             assert_eq!(fixture.due(due - 1), Vec::new());
-            assert_eq!(fixture.apply(due).photos_inserted, 1);
+            let outcome = fixture.apply(due);
+            assert_eq!(outcome.photos_inserted, 1);
+            assert!(
+                outcome
+                    .fresh_posts
+                    .contains(&("u_cfg".to_owned(), "500010".to_owned()))
+            );
             assert_eq!(fixture.apply(due + 60).photos_inserted, 0);
             let db = fixture.db();
             let original = db
@@ -1503,7 +1509,10 @@ mod tests {
                 .album_num_for_name("Album A")
                 .unwrap()
                 .unwrap();
-            let pending = db
+            // Without a fresh-post marker (e.g. after a restart loses the
+            // in-memory set), a retries-only watch scope skips the untouched
+            // late row; the next ordinary sync collects it.
+            let watch_scope = db
                 .discovery
                 .collect_album_pending_chunk_filtered(
                     album_num,
@@ -1516,38 +1525,40 @@ mod tests {
                     None,
                 )
                 .unwrap();
+            assert!(
+                watch_scope
+                    .iter()
+                    .all(|(_, rows)| rows.iter().all(|row| row.pid != "pic_late_b"))
+            );
+            let pending = db
+                .discovery
+                .collect_album_pending_chunk(album_num, 10, &[])
+                .unwrap();
             assert_eq!(pending[0].1.len(), 1);
             assert_eq!(pending[0].1[0].pid, "pic_late_b");
-            assert!(pending[0].1[0].watch_add_only);
             assert_eq!(original.item.pic_idx, 1);
             assert_eq!(pending[0].1[0].pic_idx, 2);
             assert_late_photo_still_subject_to_face_filter(&db, &pending[0].1[0]);
             db.albums
-                .set_album_id("Album A", "fixture-wrong-route")
+                .set_album_id("Album A", "fixture-rebound-album")
                 .unwrap();
-            assert_eq!(
-                db.read_view().pending_watch_add_only_uids().unwrap(),
-                HashSet::new()
-            );
-            assert_eq!(
-                db.discovery
-                    .collect_album_pending_chunk(album_num, 10, &[])
-                    .unwrap()
-                    .len(),
-                0,
+            let after_rebind = db
+                .discovery
+                .collect_album_pending_chunk(album_num, 10, &[])
+                .unwrap();
+            assert!(
+                after_rebind
+                    .iter()
+                    .any(|(_, rows)| rows.iter().any(|row| row.pid == "pic_late_b"))
             );
             db.albums
                 .set_album_id("Album A", "fixture-bound-album")
                 .unwrap();
-            assert_eq!(
-                db.read_view().pending_watch_add_only_uids().unwrap(),
-                fixture.uids
-            );
-            assert_late_alias_stays_out_of_metadata_backlog(&db, original);
+            assert_late_alias_is_in_metadata_backlog(&db, original);
         }
     }
 
-    fn assert_late_alias_stays_out_of_metadata_backlog(
+    fn assert_late_alias_is_in_metadata_backlog(
         db: &w2g_db::SyncDatabase,
         original: w2g_db::PhotoDetail,
     ) {
@@ -1563,21 +1574,26 @@ mod tests {
             db.metadata
                 .count_pending_captions("u_cfg", &["pic_late_b"])
                 .unwrap(),
-            0,
+            1,
         );
-        let captions = db.metadata.get_photos_needing_caption(0).unwrap();
-        assert_eq!(
-            captions.into_iter().map(|row| row.pid).collect::<Vec<_>>(),
-            ["pic_watch_1"]
-        );
-        let favorites = db
+        let mut caption_pids: Vec<_> = db
+            .metadata
+            .get_photos_needing_caption(0)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.pid)
+            .collect();
+        caption_pids.sort();
+        assert_eq!(caption_pids, ["pic_late_b", "pic_watch_1"]);
+        let mut favorite_pids: Vec<_> = db
             .metadata
             .get_favorite_candidates(0.0, None, None)
-            .unwrap();
-        assert_eq!(
-            favorites.into_iter().map(|row| row.pid).collect::<Vec<_>>(),
-            ["pic_watch_1"]
-        );
+            .unwrap()
+            .into_iter()
+            .map(|row| row.pid)
+            .collect();
+        favorite_pids.sort();
+        assert_eq!(favorite_pids, ["pic_late_b", "pic_watch_1"]);
     }
 
     fn assert_late_photo_still_subject_to_face_filter(
@@ -1585,7 +1601,7 @@ mod tests {
         queued: &w2g_db::records::PendingPhoto,
     ) {
         let cand = candidate_from_pending(queued, Some("not replayed")).with_uid("u_cfg", 0);
-        assert!(cand.caption.is_none());
+        assert_eq!(cand.caption.as_deref(), Some("not replayed"));
         let media = MockMedia::default();
         let preview = cand.preview_url.clone();
         media
@@ -1606,7 +1622,7 @@ mod tests {
     }
 
     #[test]
-    fn live_watch_recheck_limits_retries_and_skips_unconfigured_or_unbound_route() {
+    fn live_watch_recheck_limits_retries_and_follows_current_binding() {
         use w2g_sync::discovery::watch::fetch_watch_rechecks;
 
         let fixture = LateWatchFixture::seeded();
@@ -1622,7 +1638,7 @@ mod tests {
         db.albums
             .set_album_id("Album A", "fixture-new-binding")
             .unwrap();
-        assert_eq!(fixture.due(due), Vec::new());
+        assert_eq!(fixture.due(due).len(), 1);
         db.albums
             .set_album_id("Album A", "fixture-bound-album")
             .unwrap();
@@ -1741,10 +1757,6 @@ mod tests {
                 .unwrap(),
             1,
         );
-        assert_eq!(
-            db.read_view().pending_watch_add_only_uids().unwrap(),
-            fixture.uids
-        );
         assert!(db.discovery.wipe_account("u_cfg").unwrap().is_some());
         db.albums
             .upsert_album_preserving_metadata(None, "Album A", None, vec!["u_cfg".to_owned()])
@@ -1752,15 +1764,11 @@ mod tests {
         db.discovery
             .add_pending("u_cfg", &["500010"], &[late], &[])
             .unwrap();
-        assert_eq!(
-            db.read_view().pending_watch_add_only_uids().unwrap(),
-            HashSet::new()
-        );
         assert_eq!(fixture.due(due + 1800).len(), 0);
     }
 
     #[test]
-    fn live_watch_recheck_waits_for_the_exact_bound_year_shard_after_restart() {
+    fn live_watch_recheck_late_photo_follows_current_binding_after_restart() {
         let fixture = LateWatchFixture::seeded();
         let db = fixture.db();
         db.albums
@@ -1783,48 +1791,25 @@ mod tests {
             ..Post::default()
         }));
         assert_eq!(fixture.apply(fixture.now + 30 * 60).photos_inserted, 1);
-        let eligible = |db: &w2g_db::SyncDatabase| {
+        let has_late = |db: &w2g_db::SyncDatabase| {
             db.discovery
                 .collect_album_pending_chunk(num, 10, &[])
                 .unwrap()
-        };
-        assert_eq!(
-            eligible(&db)[0]
-                .1
                 .iter()
-                .filter(|row| row.watch_add_only)
-                .count(),
-            1
-        );
+                .any(|(_, rows)| rows.iter().any(|row| row.pid == "pic_late_b"))
+        };
+        assert!(has_late(&db));
         db.albums
             .upsert_album_shard("Album A", 2025, 2025, "fixture-other-rebound", true)
             .unwrap();
-        assert_eq!(
-            eligible(&db)[0]
-                .1
-                .iter()
-                .filter(|row| row.watch_add_only)
-                .count(),
-            1
-        );
+        assert!(has_late(&db));
         db.albums
             .upsert_album_shard("Album A", 2026, 2026, "fixture-target-rebound", true)
             .unwrap();
+        assert!(has_late(&db));
         drop(db);
         let db = fixture.db();
-        assert_eq!(
-            eligible(&db)[0]
-                .1
-                .iter()
-                .filter(|row| row.watch_add_only)
-                .count(),
-            0
-        );
-        assert_eq!(db.read_view().count_blocked_watch_photos().unwrap(), 1);
-        assert_eq!(
-            db.read_view().pending_watch_add_only_uids().unwrap(),
-            HashSet::new()
-        );
+        assert!(has_late(&db));
     }
 
     fn run_watch_drain_check(

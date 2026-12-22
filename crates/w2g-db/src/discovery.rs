@@ -5,8 +5,6 @@ use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use rusqlite::{Connection, params};
-use w2g_core::datetime::{display_year_from_unix_secs, parse_offset_datetime};
-use w2g_core::logging::{LogFieldValue, log_warn};
 use w2g_core::models::PostStatus;
 
 use crate::core::DbHandle;
@@ -22,7 +20,7 @@ use crate::tx_mutations::{
     put_post, refresh_post_statuses, set_meta_i64, stage_post_metadata, unique_ids,
 };
 use crate::values::{normalize_cursor, now_utc_sql, truncate_error};
-use crate::watch_rechecks::{IS_WATCH_ADD_ONLY, Rechecks, WatchRecheck, watch_route_eligible_sql};
+use crate::watch_rechecks::{Rechecks, WatchRecheck, uid_has_configured_album};
 
 /// A filtered drain skips unlisted UIDs and only takes untouched photos from submitted posts.
 pub type PendingAttemptsByUid = HashMap<String, PendingAttempts>;
@@ -83,32 +81,8 @@ fn in_placeholders(count: usize) -> String {
 fn insert_late_watch_photos(
     conn: &Connection,
     ticket: &WatchRecheck,
-    photos: &mut Vec<PendingPhoto>,
+    photos: &mut [PendingPhoto],
 ) -> Result<usize, DbError> {
-    // Use the same parsed capture timestamp and display year as candidate_from_pending + uploader.
-    let mut unbound = 0_i64;
-    let mut safe = Vec::with_capacity(photos.len());
-    for photo in std::mem::take(photos) {
-        let year = photo
-            .taken_at
-            .as_deref()
-            .and_then(parse_offset_datetime)
-            .and_then(|date| display_year_from_unix_secs(date.timestamp()));
-        if ticket.mark_add_only(conn, &photo.pid, year)? {
-            safe.push(photo);
-        } else {
-            unbound += 1;
-        }
-    }
-    if unbound > 0 {
-        log_warn(
-            "discovery.watch",
-            Some("watch_late_photo_route_unavailable"),
-            &[("photos", LogFieldValue::Int(unbound))],
-            "Skipped late photos without one existing, verified year-shard destination.",
-        );
-    }
-    *photos = safe;
     if photos.is_empty() {
         return Ok(0);
     }
@@ -283,27 +257,24 @@ impl DiscoveryStore {
                 {
                     continue;
                 }
-                let route_eligible = watch_route_eligible_sql();
                 let photo_count: i64 = if let Some(filter) = attempts_by_uid {
-                        let Some(attempts) = filter.get(&uid) else {
-                            continue;
-                        };
-                        let range = attempts.for_post(&post_id);
-                        let sql = format!(
-                            "SELECT COUNT(*) FROM photos p WHERE p.uid = ?1 AND p.post_id = ?2
-                             AND p.status = 'pending' AND {route_eligible} AND (p.attempts BETWEEN ?3 AND ?4
-                                OR (p.attempts = 0 AND ?4 >= 0 AND {IS_WATCH_ADD_ONLY}))",
-                        );
-                        conn.prepare_cached(&sql)?
-                            .query_row(params![uid, post_id, range.start(), range.end()], |row| {
-                                row.get(0)
-                            })?
+                    let Some(attempts) = filter.get(&uid) else {
+                        continue;
+                    };
+                    let range = attempts.for_post(&post_id);
+                    conn.prepare_cached(
+                        "SELECT COUNT(*) FROM photos p WHERE p.uid = ?1 AND p.post_id = ?2
+                             AND p.status = 'pending' AND p.attempts BETWEEN ?3 AND ?4",
+                    )?
+                    .query_row(params![uid, post_id, range.start(), range.end()], |row| {
+                        row.get(0)
+                    })?
                 } else {
-                        let sql = format!(
-                            "SELECT COUNT(*) FROM photos p WHERE p.uid = ?1 AND p.post_id = ?2
-                             AND p.status = 'pending' AND {route_eligible}",
-                        );
-                        conn.prepare_cached(&sql)?.query_row(params![uid, post_id], |row| row.get(0))?
+                    conn.prepare_cached(
+                        "SELECT COUNT(*) FROM photos p WHERE p.uid = ?1 AND p.post_id = ?2
+                             AND p.status = 'pending'",
+                    )?
+                    .query_row(params![uid, post_id], |row| row.get(0))?
                 };
                 if photo_count == 0 {
                     continue;
@@ -369,24 +340,21 @@ impl DiscoveryStore {
                 }
                 let posted_ts: Option<f64> = row.get(2)?;
 
-                let route_eligible = watch_route_eligible_sql();
-                let sql = format!(
+                let mut p_stmt = conn.prepare_cached(
                     "SELECT p.pid, p.post_id, p.taken_at, p.pic_idx, p.total_pics, p.ext,
-                     p.live_video_url, p.taken_ts, p.attempts, {IS_WATCH_ADD_ONLY} FROM photos p
-                     WHERE p.uid = ?1 AND p.post_id = ?2 AND p.status = 'pending' AND {route_eligible}
+                     p.live_video_url, p.taken_ts, p.attempts FROM photos p
+                     WHERE p.uid = ?1 AND p.post_id = ?2 AND p.status = 'pending'
                      ORDER BY p.pic_idx ASC, p.pid ASC",
-                );
-                let mut p_stmt = conn.prepare_cached(&sql)?;
+                )?;
                 let mut post_photos = Vec::new();
                 {
                     let mut prows = p_stmt.query(params![uid, post_id])?;
                     while let Some(prow) = prows.next()? {
                         let attempts: i32 = prow.get(8)?;
-                        let watch_add_only = prow.get(9)?;
-                        if range.as_ref().is_some_and(|allowed| {
-                            !(allowed.contains(&attempts)
-                                || (attempts == 0 && watch_add_only && *allowed.end() >= 0))
-                        }) {
+                        if range
+                            .as_ref()
+                            .is_some_and(|allowed| !allowed.contains(&attempts))
+                        {
                             continue;
                         }
                         post_photos.push(PendingPhoto {
@@ -399,7 +367,6 @@ impl DiscoveryStore {
                             live_video_url: prow.get(6)?,
                             taken_ts: prow.get(7)?,
                             attempts,
-                            watch_add_only,
                         });
                     }
                 }
@@ -532,7 +499,7 @@ impl DiscoveryStore {
         limit: usize,
     ) -> Result<Vec<WatchRecheck>, DbError> {
         self.handle
-            .with_read(|conn| Rechecks::load(conn)?.due(conn, configured_uids, now, limit))
+            .with_read(|conn| Ok(Rechecks::load(conn)?.due(configured_uids, now, limit)))
     }
 
     /// Claim one exact due generation in a transaction before network activity.
@@ -542,7 +509,7 @@ impl DiscoveryStore {
         now: i64,
     ) -> Result<Option<WatchRecheck>, DbError> {
         self.handle.with_write(|conn| {
-            if !ticket.route_is_current(conn)?
+            if !uid_has_configured_album(conn, &ticket.uid)?
                 || get_post(conn, &ticket.uid, &ticket.post_id)?.is_none()
             {
                 return Ok(None);
@@ -567,7 +534,9 @@ impl DiscoveryStore {
     ) -> Result<usize, DbError> {
         self.handle.with_write(|conn| {
             let mut rechecks = Rechecks::load(conn)?;
-            if !ticket.route_is_current(conn)? || !rechecks.apply(ticket, now, retry_delay) {
+            if !uid_has_configured_album(conn, &ticket.uid)?
+                || !rechecks.apply(ticket, now, retry_delay)
+            {
                 return Ok(0);
             }
             let inserted = if retry_delay.is_some()

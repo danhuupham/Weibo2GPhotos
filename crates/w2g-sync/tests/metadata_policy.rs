@@ -169,7 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn watch_late_photo_attaches_without_curating_new_or_reused_media() {
+    fn watch_late_photo_curates_new_and_reused_media_like_ordinary() {
         for reuse in [false, true] {
             let dir = TempDir::new().unwrap();
             let uid = "100";
@@ -196,7 +196,7 @@ mod tests {
                     .existing_by_hash
                     .lock()
                     .unwrap()
-                    .insert(hash, "existing-media".to_owned());
+                    .insert(hash.clone(), "existing-media".to_owned());
             } else {
                 *backend.fixed_media_key.lock().unwrap() = Some("fresh-media".to_owned());
             }
@@ -219,7 +219,6 @@ mod tests {
             let late = db.query_photo_detail(uid, "late").unwrap().unwrap();
             assert_eq!(late.item.status, "uploaded");
             assert_eq!(late.media_key.as_deref(), Some(media_key));
-            assert_eq!(late.item.is_favorite, 0);
             assert_eq!(late.post_content.as_deref(), Some("Original post caption"));
             let old = db.query_photo_detail(uid, "first").unwrap().unwrap();
             assert_eq!(old.item.status, "uploaded");
@@ -227,18 +226,49 @@ mod tests {
             assert_eq!(old.dedup_key.as_deref(), Some("original-dedup"));
             assert_eq!(old.item.caption_status, "applied");
             assert_eq!(old.item.is_favorite, 1);
+            // First-run curation (not just second-run backlog repair) applies.
+            assert_late_curated(&db, &backend, uid, &hash);
 
-            assert_late_metadata_backlog_empty(&db);
             assert_eq!(run(&settings, &db, &media, &backend).unwrap().uploaded, 0);
+            assert_late_metadata_backlog_empty(&db);
+            assert_late_curated(&db, &backend, uid, &hash);
             let commits = backend.committed_items.lock().unwrap();
             assert_eq!(commits.len(), usize::from(!reuse));
-            assert!(commits.iter().all(|(_, caption)| caption.is_none()));
-            assert!(backend.captioned_items.lock().unwrap().is_empty());
-            assert!(backend.favorited_keys.lock().unwrap().is_empty());
+            if !reuse {
+                assert!(
+                    commits[0]
+                        .1
+                        .as_deref()
+                        .is_some_and(|caption| caption.contains("Original post caption"))
+                );
+            }
             assert!(backend.trashed_keys.lock().unwrap().is_empty());
             assert!(backend.reordered_albums.lock().unwrap().is_empty());
             assert!(db.repair_jobs.get_by_album_name(album).unwrap().is_none());
         }
+    }
+
+    fn assert_late_curated(db: &SyncDatabase, backend: &MockRpcBackend, uid: &str, hash: &[u8]) {
+        let late_key = sha1_bytes_to_dedup_key(hash);
+        let late = db.query_photo_detail(uid, "late").unwrap().unwrap();
+        assert_eq!(late.item.caption_status, "applied");
+        assert_eq!(late.item.is_favorite, 1);
+        let captioned = backend.captioned_items.lock().unwrap();
+        assert!(
+            captioned
+                .iter()
+                .any(|(key, caption)| *key == late_key && caption.contains("Original post caption")),
+            "late photo must receive a post-batch caption: {captioned:?}"
+        );
+        drop(captioned);
+        assert!(
+            backend
+                .favorited_keys
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(key, yes)| *key == late_key && *yes)
+        );
     }
 
     fn assert_late_metadata_backlog_empty(db: &SyncDatabase) {
