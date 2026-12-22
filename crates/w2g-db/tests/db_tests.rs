@@ -3140,7 +3140,7 @@ fn legacy_watch_marker_grants_only_the_exact_pending_uid_pid_until_requeue() {
             .unwrap();
         if limit < 0 {
             assert!(head.is_none());
-            assert!(chunk.is_empty());
+            assert_eq!(chunk, []);
         } else {
             let head = head.unwrap();
             assert_eq!((head.uid.as_str(), head.photo_count), ("u1", 1));

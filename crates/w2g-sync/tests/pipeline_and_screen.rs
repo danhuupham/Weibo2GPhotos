@@ -1481,7 +1481,7 @@ mod tests {
             assert_eq!(fixture.due(due - 1), Vec::new());
             let outcome = fixture.apply(due);
             assert_eq!(outcome.photos_inserted, 1);
-            assert!(outcome.fresh_posts.is_empty());
+            assert_eq!(outcome.fresh_posts, []);
             assert_eq!(fixture.apply(due + 60).photos_inserted, 0);
             let db = fixture.db();
             let original = db
