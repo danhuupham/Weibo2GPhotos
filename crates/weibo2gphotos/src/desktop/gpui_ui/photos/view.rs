@@ -188,6 +188,7 @@ struct PickerSnapshot {
 pub(super) struct PhotoPickers {
     states: [Entity<ComboboxState<PhotoPickerList>>; 2],
     triggers: [FocusHandle; 2],
+    scopes: [FocusHandle; 2],
     retry_focus: FocusHandle,
     snapshots: [Option<PickerSnapshot>; 2],
 }
@@ -198,6 +199,7 @@ impl PhotoPickers {
         cx: &mut Context<'_, PhotosPane>,
         subscriptions: &mut Vec<Subscription>,
     ) -> Self {
+        let scopes: [FocusHandle; 2] = std::array::from_fn(|_| cx.focus_handle());
         let states = Picker::ALL.map(|picker| {
             let state = cx.new(|cx| {
                 ComboboxState::new(SearchableVec::new(Vec::new()), Vec::new(), window, cx)
@@ -213,16 +215,19 @@ impl PhotoPickers {
                     }
                 },
             ));
-            // Kit notifies on close, including blur, which does not emit Confirm.
-            subscriptions.push(
-                cx.observe_in(&state, window, move |pane, state, window, cx| {
-                    if state.read(cx).focus_handle(cx) == pane.pickers.triggers[picker.index()] {
-                        let _palette = paint_scope(cx);
-                        pane.sync_pickers(window, cx);
-                        cx.notify();
-                    }
-                }),
-            );
+            subscriptions.push(cx.observe_in(&state, window, move |pane, _, window, cx| {
+                pane.sync_closed_picker(picker, window, cx);
+            }));
+            // Kit closes on blur during the focus phase, when GPUI won't deliver its notify.
+            subscriptions.push(cx.on_focus_out(
+                &scopes[picker.index()],
+                window,
+                move |_, _, window, cx| {
+                    cx.defer_in(window, move |pane, window, cx| {
+                        pane.sync_closed_picker(picker, window, cx);
+                    });
+                },
+            ));
             state
         });
         let triggers = states
@@ -231,6 +236,7 @@ impl PhotoPickers {
         Self {
             states,
             triggers,
+            scopes,
             retry_focus: cx.focus_handle().tab_stop(true),
             snapshots: [None, None],
         }
@@ -683,6 +689,7 @@ impl PhotosPane {
             // The deferred Kit popup retains this key context. Typing a UID
             // must not trigger Studio's bare-number workspace shortcuts.
             .key_context("StudioInput")
+            .track_focus(&self.pickers.scopes[picker.index()])
             .debug_selector(move || id.to_owned())
             .role(Role::Group)
             .aria_label(tr(picker.field_label()))
@@ -774,6 +781,20 @@ impl PhotosPane {
                             || user.albums.as_deref() == Some(&self.filters.album))
                 }),
             }
+    }
+
+    fn sync_closed_picker(
+        &mut self,
+        picker: Picker,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let index = picker.index();
+        if self.pickers.states[index].read(cx).focus_handle(cx) == self.pickers.triggers[index] {
+            let _palette = paint_scope(cx);
+            self.sync_pickers(window, cx);
+            cx.notify();
+        }
     }
 
     fn sync_pickers(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -2465,11 +2486,26 @@ mod tests {
         fn focus_leaving_the_picker_discards_uncommitted_search(cx: &mut TestAppContext) {
             let (_temp, _studio, pane, cx) = fixture(cx);
             open(cx, Picker::Album);
+            type_query(cx, "ha noi");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, _| assert_eq!(pane.filters.album, HANOI));
+
+            open(cx, Picker::Album);
             type_query(cx, "vuon da lat");
             assert_eq!(query(&pane, cx, Picker::Album).as_ref(), "vuon da lat");
-            let note = pane.read_with(cx, |pane, app| {
-                gpui::Focusable::focus_handle(pane.note.read(app), app)
+            assert!(
+                cx.debug_bounds("photos-picker-choice-Vườn Đà Lạt")
+                    .is_some()
+            );
+            assert!(cx.debug_bounds("photos-picker-all").is_none());
+            let (note, scope) = pane.read_with(cx, |pane, app| {
+                (
+                    gpui::Focusable::focus_handle(pane.note.read(app), app),
+                    pane.pickers.scopes[0].clone(),
+                )
             });
+            assert!(cx.update(|window, app| scope.contains_focused(window, app)));
             cx.update(|window, app| {
                 pane.update(app, |pane, cx| pane.focus_search(window, cx));
                 // GPUI dispatches the stock control's blur on the next focused frame.
@@ -2485,11 +2521,15 @@ mod tests {
                 );
             });
             assert!(query(&pane, cx, Picker::Album).is_empty());
-            pane.read_with(cx, |pane, _| assert_eq!(pane.filters.album, ""));
+            pane.read_with(cx, |pane, _| assert_eq!(pane.filters.album, HANOI));
 
             open(cx, Picker::Album);
             assert!(query(&pane, cx, Picker::Album).is_empty());
             assert!(cx.debug_bounds("photos-picker-all").is_some());
+            assert!(
+                cx.debug_bounds("photos-picker-choice-Mùa thu B Huế")
+                    .is_some()
+            );
         }
 
         #[gpui::test]
