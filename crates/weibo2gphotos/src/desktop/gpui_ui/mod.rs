@@ -20,7 +20,7 @@ use crate::desktop::gpui_ui::locale::tr;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use self::theme::{Tone, card, paint_scope, tone};
+use self::theme::{FontRole, Tone, card, paint_scope, tone, with_role_font};
 use gpui::{
     AnyView, App, Context, Decorations, Entity, EventEmitter, FocusHandle, KeyBinding,
     KeyDownEvent, Pixels, Render, Role, Size, Subscription, Window, actions, div, prelude::*, px,
@@ -625,7 +625,7 @@ impl StudioRoot {
                 )
             });
         let menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
-            SidebarMenuItem::new(tr(page.label()))
+            with_role_font(SidebarMenuItem::new(tr(page.label())), FontRole::Navigation)
                 .id(page.label())
                 .icon(Icon::new(page.icon()).size_4())
                 .when(!compact, |item| item.min_h(px(40.)).text_base().px_3())
@@ -672,7 +672,7 @@ impl StudioRoot {
             .justify_between()
             .gap_2()
             .child(
-                div()
+                with_role_font(div(), FontRole::Headings)
                     .id("workspace-heading")
                     .debug_selector(|| "workspace-heading".into())
                     .role(Role::Heading)
@@ -681,7 +681,7 @@ impl StudioRoot {
                     .child(tr(self.page.tab().label())),
             )
             .child(
-                h_flex()
+                with_role_font(h_flex(), FontRole::Navigation)
                     .min_w_0()
                     .flex_wrap()
                     .gap_2()
@@ -760,7 +760,7 @@ impl StudioRoot {
                     .underline()
                     .selected_index(selected)
                     .children(ALBUM_TABS.into_iter().map(|(_, label, selector)| {
-                        Tab::new()
+                        with_role_font(Tab::new(), FontRole::Navigation)
                             .label(tr(label))
                             // The label shows focus independently of Kit's selection underline.
                             .focus(|style| {
@@ -803,7 +803,7 @@ fn refresh<T: 'static>(
 impl Render for StudioRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        let frame = div()
+        let frame = with_role_font(div(), FontRole::Body)
             .id("studio")
             .key_context("Studio")
             .track_focus(&self.focus)
@@ -1686,6 +1686,144 @@ mod interaction_tests {
         let saved = std::fs::read_to_string(path).unwrap();
         assert!(!saved.contains(UNCHOSEN));
         assert_eq!(Style::parse(saved.as_bytes()), Some(previewed));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn area_font_dropdowns_preview_cancel_and_apply_independently(cx: &mut TestAppContext) {
+        use preferences::{FontCatalog, Style};
+
+        const PICKS: [(FontRole, &str, &str); 4] = [
+            (
+                FontRole::Headings,
+                "style-font-headings",
+                "Fixture display face",
+            ),
+            (
+                FontRole::Navigation,
+                "style-font-navigation",
+                "Fixture menu face",
+            ),
+            (FontRole::Body, "style-font-body", "Fixture paragraph face"),
+            (FontRole::Data, "style-font-data", "Fixture log face"),
+        ];
+        cx.update(|cx| {
+            FontCatalog::get_or_load(cx, |_| PICKS.map(|(_, _, name)| name.to_owned()).to_vec());
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let path = runtime.preferences_path();
+        let (_, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1600.), px(1200.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5");
+        click(cx, "settings-Appearance");
+        let original = cx.update(|_, cx| Style::current(cx));
+        let changed = |cx: &mut gpui::VisualTestContext| {
+            for (_, id, name) in PICKS {
+                pick_font(cx, id, name);
+            }
+        };
+
+        assert!(cx.debug_bounds("style-font-body").is_none());
+        click(cx, "style-font-areas");
+        changed(cx);
+        let preview = cx.update(|_, cx| Style::current(cx));
+        assert_eq!(preview.font, original.font);
+        for (role, _, name) in PICKS {
+            assert_eq!(preview.font_override(role).unwrap().family(), name);
+        }
+        assert!(!path.exists());
+        click(cx, "cancel-style");
+        assert_eq!(cx.update(|_, cx| Style::current(cx)), original);
+        assert!(!path.exists());
+
+        changed(cx);
+        click(cx, "apply-style");
+        assert_eq!(Style::parse(&std::fs::read(path).unwrap()), Some(preview));
+    }
+
+    #[cfg(debug_assertions)]
+    fn pick_font(cx: &mut gpui::VisualTestContext, control: &'static str, query: &str) {
+        click(cx, control);
+        cx.simulate_input(query);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_activity_route_font(
+        root: &Entity<StudioRoot>,
+        cx: &mut gpui::VisualTestContext,
+        expected: &str,
+    ) {
+        root.update(cx, |_, cx| {
+            let _scope = paint_scope(cx);
+            let mut action = StudioRoot::activity_route_button(
+                tr("Sync history"),
+                StudioRoute::Workspace(Workspace::Issues),
+                cx,
+            );
+            assert_eq!(action.text_style().font_family.as_deref(), Some(expected));
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn navigation_can_follow_a_custom_default_or_use_system_explicitly(cx: &mut TestAppContext) {
+        use preferences::{FontCatalog, Language, Style, Typeface};
+
+        const DEFAULT: &str = "Fixture Default Family";
+        cx.update(|app| {
+            let mut style = Style::default();
+            style.language = Language::En;
+            app.set_global(style);
+            FontCatalog::get_or_load(app, |_| vec![DEFAULT.to_owned()]);
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let path = runtime.preferences_path();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("Kit hosts the typed Studio view");
+        cx.simulate_resize(size(px(1600.), px(1200.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("5");
+        click(cx, "settings-Appearance");
+        pick_font(cx, "style-font-picker", DEFAULT);
+        click(cx, "apply-style");
+        let saved = std::fs::read(&path).unwrap();
+        assert_activity_route_font(&studio, cx, DEFAULT);
+
+        click(cx, "style-font-areas");
+        pick_font(cx, "style-font-navigation", "System");
+        cx.update(|_, app| {
+            let style = Style::current(app);
+            assert_eq!(style.font.family(), DEFAULT);
+            assert_eq!(
+                style.font_override(FontRole::Navigation),
+                Some(&Typeface::System)
+            );
+        });
+        assert_activity_route_font(&studio, cx, ".SystemUIFont");
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("activity-route-Sync history").is_some());
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+
+        pick_font(cx, "style-font-navigation", "Use default font");
+        cx.update(|_, app| {
+            let style = Style::current(app);
+            assert_eq!(style.font.family(), DEFAULT);
+            assert_eq!(style.font_override(FontRole::Navigation), None);
+        });
+        assert_activity_route_font(&studio, cx, DEFAULT);
+        assert_eq!(std::fs::read(path).unwrap(), saved);
     }
 
     #[cfg(debug_assertions)]
