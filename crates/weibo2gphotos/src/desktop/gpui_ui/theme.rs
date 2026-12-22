@@ -1,5 +1,6 @@
 //! Studio's shared GPUI Kit colors, type and three-way appearance preference.
 
+pub(super) use super::preferences::FontRole;
 use super::preferences::{Language, Style};
 use crate::desktop::gpui_ui::locale::tr;
 use std::{
@@ -66,6 +67,31 @@ impl Global for Palette {}
 struct MotionDefault(bool);
 impl Global for MotionDefault {}
 
+// Scope the cached typography the same way as the palette: virtual lists can
+// also read it directly from their own App when their cells are mounted later.
+struct RoleFamilies(Rc<[SharedString; 4]>);
+impl Global for RoleFamilies {}
+
+pub(super) fn with_role_font<E: Styled>(element: E, role: FontRole) -> E {
+    let family =
+        PAINT_FONTS.with_borrow(|fonts| fonts.as_ref().map(|fonts| fonts[role.index()].clone()));
+    apply_role_family(element, family)
+}
+
+pub(super) fn role_font_in<E: Styled>(element: E, role: FontRole, cx: &App) -> E {
+    let family = cx
+        .try_global::<RoleFamilies>()
+        .map(|fonts| fonts.0[role.index()].clone());
+    apply_role_family(element, family)
+}
+
+fn apply_role_family<E: Styled>(element: E, family: Option<SharedString>) -> E {
+    match family {
+        Some(family) => element.font_family(family),
+        None => element,
+    }
+}
+
 pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     let mut palette = style.theme.palette(appearance);
     palette.language = style.language;
@@ -96,6 +122,7 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         // before overriding Classic or applying the user's font and contrast.
         Theme::change(mode, None, cx);
     }
+    let fonts = RoleFamilies(Rc::new(style.resolve_roles(&font_family, cx)));
     let bundled = super::appearance::config(style.palette, mode, cx);
     let classic = bundled.is_none();
     let config = bundled.unwrap_or_else(|| match mode {
@@ -119,6 +146,7 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     let brushes = (!classic).then(|| Rc::new(Theme::global(cx).colors));
     COMMUNITY_BRUSHES.with_borrow_mut(|paint| paint.clone_from(&brushes));
     cx.set_global(CommunityBrushes(brushes));
+    cx.set_global(fonts);
     cx.set_global(palette);
     cx.set_global(style);
     PAINT_PALETTE.set(palette);
@@ -150,6 +178,7 @@ thread_local! {
     // Keep short-lived style helpers independent of the view's concrete Context type.
     // Each render, virtual-list callback and custom input prepaint enters its App's scope.
     static PAINT_PALETTE: Cell<Palette> = Cell::new(Palette::default());
+    static PAINT_FONTS: RefCell<Option<Rc<[SharedString; 4]>>> = const { RefCell::new(None) };
 }
 
 pub(super) fn active_palette(cx: &App) -> &str {
@@ -168,15 +197,23 @@ pub(super) fn language() -> Language {
     PAINT_PALETTE.get().language.resolved()
 }
 
-pub(super) struct PaintScope(Palette, Option<Rc<ThemeColor>>);
+pub(super) struct PaintScope(
+    Palette,
+    Option<Rc<ThemeColor>>,
+    Option<Rc<[SharedString; 4]>>,
+);
 
 pub(super) fn paint_scope(cx: &App) -> PaintScope {
     let brushes = cx
         .try_global::<CommunityBrushes>()
         .and_then(|value| value.0.clone());
+    let fonts = cx
+        .try_global::<RoleFamilies>()
+        .map(|fonts| Rc::clone(&fonts.0));
     PaintScope(
         PAINT_PALETTE.replace(cx.try_global::<Palette>().copied().unwrap_or_default()),
         COMMUNITY_BRUSHES.with(|paint| paint.replace(brushes)),
+        PAINT_FONTS.with(|paint| paint.replace(fonts)),
     )
 }
 
@@ -184,6 +221,7 @@ impl Drop for PaintScope {
     fn drop(&mut self) {
         PAINT_PALETTE.set(self.0);
         COMMUNITY_BRUSHES.with_borrow_mut(|paint| *paint = self.1.take());
+        PAINT_FONTS.with_borrow_mut(|paint| *paint = self.2.take());
     }
 }
 
@@ -257,7 +295,7 @@ pub(super) fn card() -> Div {
 }
 
 pub(super) fn section_title(label: &'static str) -> Div {
-    div()
+    with_role_font(div(), FontRole::Headings)
         .text_lg()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(label)
@@ -390,6 +428,76 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    fn scoped_font_families_reach_gpui_text_style_without_replacing_weight(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Context, FontWeight, Render, RenderOnce, Window};
+
+        const EXPECTED: [(FontRole, &str); 4] = [
+            (FontRole::Headings, "Fixture Heading"),
+            (FontRole::Navigation, "Fixture Navigation"),
+            (FontRole::Body, "Fixture Default"),
+            (FontRole::Data, "Fixture Default"),
+        ];
+
+        #[derive(gpui::IntoElement)]
+        struct ReadStyle {
+            role: FontRole,
+            family: &'static str,
+            observed: Rc<Cell<[bool; 4]>>,
+        }
+
+        impl RenderOnce for ReadStyle {
+            fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+                let font = window.text_style().font();
+                assert_eq!(font.family, self.family);
+                assert_eq!(font.weight, FontWeight::SEMIBOLD);
+                let mut observed = self.observed.get();
+                observed[self.role.index()] = true;
+                self.observed.set(observed);
+                div().child("Nguyễn · 越南 · 123")
+            }
+        }
+
+        struct RenderAreas(Rc<Cell<[bool; 4]>>);
+
+        impl Render for RenderAreas {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+                let _scope = paint_scope(cx);
+                div().children(EXPECTED.map(|(role, family)| {
+                    let element = div().font_weight(FontWeight::SEMIBOLD);
+                    let element = if role == FontRole::Data {
+                        role_font_in(element, role, cx)
+                    } else {
+                        with_role_font(element, role)
+                    };
+                    element.child(ReadStyle {
+                        role,
+                        family,
+                        observed: Rc::clone(&self.0),
+                    })
+                }))
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            super::super::preferences::FontCatalog::get_or_load(cx, |_| {
+                EXPECTED.map(|(_, name)| name.to_owned()).to_vec()
+            });
+            let style = Style::parse(
+                br#"{"version":4,"theme":"dark","palette":"classic","language":"en","font":{"family":"Fixture Default"},"font_overrides":{"headings":{"family":"Fixture Heading"},"navigation":{"family":"Fixture Navigation"},"data":{"family":"Missing fixture"}},"size":16,"compact":false,"contrast":false,"reduce_motion":false}"#,
+            ).unwrap();
+            update(cx, style, WindowAppearance::Dark);
+        });
+        let observed = Rc::new(Cell::new([false; 4]));
+        let (_, cx) = cx.add_window_view(|_, _| RenderAreas(Rc::clone(&observed)));
+        cx.run_until_parked();
+        assert_eq!(observed.get(), [true; 4]);
+    }
 
     #[test]
     fn imported_accents_do_not_recolor_the_filtered_series() {
