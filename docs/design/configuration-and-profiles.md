@@ -125,11 +125,15 @@ and [search implementation](../../crates/w2g-gphotos/src/search.rs) for wire for
 Each keyword reads two result classes: most recent and most relevant (which
 includes archived items). An advancing token can require another keyword page
 even if the current page is empty or contains only known keys. Collection
-walks stop at the nonempty-page cap or the end of results; an empty page
-with a continuation token hits the current safety guard and is not a complete
-scan. Repeated tokens before the required cap also block completion. Optional
-keyword deepening uses spare quota after reserving calls for eligible
-collections. See [Search completion and safe retry](#search-completion-and-safe-retry).
+walks stop at the nonempty-page cap or the end of results. A truly empty
+collection page with an advancing cursor allows up to
+`MAX_EMPTY_COLLECTION_PAGES` bounded continuation(s) under the shared search
+budget; exhausting that cap with an unread cursor, or repeating a token before
+the required cap, blocks completion as `stalled`. Non-empty collection pages
+whose rows yield no usable deduplication keys fail as a wire decode error.
+Optional keyword deepening uses spare quota after reserving calls for eligible
+collections and their bounded empty-page continuations. See
+[Search completion and safe retry](#search-completion-and-safe-retry).
 
 ### Budget and errors
 
