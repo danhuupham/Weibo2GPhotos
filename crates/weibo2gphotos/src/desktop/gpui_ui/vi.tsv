@@ -651,3 +651,9 @@ Color scheme: System	Chế độ màu: Hệ thống
 Search themes	Tìm chủ đề
 Active palette: {}	Bảng màu hiện tại: {}
 Cycle color scheme	Chuyển chế độ màu
+Saved cleanup settings changed. Revert the draft, then choose the cleanup settings again.	Cài đặt dọn ảnh đã thay đổi. Hãy hoàn tác bản nháp rồi chọn lại cài đặt dọn ảnh.
+Effective scope: Archive to Trash only. No search source is allowed by the scheduled search rules in config.toml.	Phạm vi thực tế: chỉ chuyển ảnh lưu trữ vào thùng rác. Không có nguồn nào được phép tìm kiếm theo lịch trong config.toml.
+Cleanup blocked: scheduled search rules in config.toml do not allow any source.	Không thể dọn ảnh: quy tắc tìm kiếm theo lịch trong config.toml không cho phép nguồn nào.
+{} of {} search sources active; {} span all tracked albums and the other active sources are filtered.	Đang dùng {} trong {} nguồn tìm kiếm; {} nguồn áp dụng cho mọi album đang theo dõi, các nguồn đang dùng còn lại có bộ lọc.
+{} of {} search sources active ({} skipped by scheduled search rules in config.toml).	Đang dùng {} trong {} nguồn tìm kiếm (bỏ qua {} nguồn theo quy tắc tìm kiếm theo lịch trong config.toml).
+Archive to Trash is blocked. Select an Archive mode and save to allow it.	Chưa cho phép chuyển ảnh lưu trữ vào thùng rác. Hãy chọn chế độ dọn ảnh lưu trữ rồi lưu để cho phép.

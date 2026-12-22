@@ -10,7 +10,8 @@ mod tests {
 
     use serde_json::{Value, json};
     use tempfile::TempDir;
-    use w2g_core::config::Settings;
+    use w2g_core::config::{LoadSettingsArgs, Settings, load_settings_with_albums_and_store};
+    use w2g_core::credentials::MemoryCredentialStore;
     use w2g_core::models::PhotoStatus;
     use w2g_core::shutdown::StopEvent;
     use w2g_db::records::{PhotoRecord, PostRecord};
@@ -2810,6 +2811,8 @@ mod tests {
             let dir = TempDir::new().unwrap();
             let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
             settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
+            settings.search_trash.scheduled_archive_allow_all_albums = true;
+            settings.search_trash.allow_all_albums = true;
             settings.search_trash.keywords = vec!["poster".to_owned()];
             record_budget_fixture(&db, "keyword", "dk1");
             record_budget_fixture(&db, "archive", "fixture-archive-only");
@@ -3216,7 +3219,8 @@ mod tests {
         assert_eq!(scoped_inc.skipped_excluded, 1);
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
 
-        // An explicit empty include list disables scheduled Search without widening.
+        // An explicit empty include list disables scheduled Search even with broad opt-in.
+        settings.search_trash.allow_all_albums = true;
         settings.search_trash.keyword_includes.clear();
         settings.search_trash.include_albums = Some(Vec::new());
         let empty =
@@ -3225,7 +3229,7 @@ mod tests {
         assert_eq!(empty.search.trashed, 0);
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
 
-        // Omitting include_albums with keyword_excludes matches all non-excluded albums identically to manual search.
+        // With explicit broad opt-in and no include list, Search still honors keyword exclusions.
         settings.search_trash.include_albums = None;
         settings
             .search_trash
@@ -3255,6 +3259,81 @@ mod tests {
             *backend.trashed.lock().unwrap(),
             vec!["dk-target".to_owned(), "dk-arch".to_owned()]
         );
+    }
+
+    #[test]
+    fn upgraded_config_keeps_next_scheduled_search_scoped_until_explicit_opt_in() {
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+        let config = dir.path().join("config.toml");
+        let db_path = db.db_path.clone();
+        for (uid, pid, album, key) in [
+            ("u1", "target", "Album A", "dk-target"),
+            ("u2", "untouched", "Album B", "dk-excl"),
+        ] {
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    &[pid],
+                    &[make_uploaded_dedup_photo(pid, pid, key)],
+                    Some(album),
+                    &[PostRecord::new(pid)],
+                )
+                .unwrap();
+        }
+        drop(db);
+
+        let backend = Arc::new(PaginatedAutoTrashBackend::default());
+        let rpc: Arc<dyn RpcBackend> = Arc::<PaginatedAutoTrashBackend>::clone(&backend);
+        let gp = GPhotosClient::with_backend("auth=mock", rpc);
+        let args = LoadSettingsArgs {
+            config: config.clone(),
+            db: db_path,
+            maintenance: true,
+            ..Default::default()
+        };
+        let store = MemoryCredentialStore::default();
+        let run = |consent: &str| {
+            std::fs::write(
+                &config,
+                format!(
+                    "[desktop]\nauto_trash_enabled = true\n[search_trash]\nkeywords = [\"poster\", \"menu\"]\n{consent}\
+                     [search_trash.keyword_includes]\nposter = [\"Album A\"]"
+                ),
+            )
+            .unwrap();
+            let settings =
+                load_settings_with_albums_and_store(&args, dir.path(), &[], &store).unwrap();
+            let scope = settings.search_trash.search_scope_summary();
+            let report =
+                auto_trash_pass_with_sleep(&settings, &settings.db_path, Some(&gp), None, false)
+                    .unwrap();
+            assert_eq!(report.search.trashed, 1);
+            assert_eq!(report.archive.trashed, 0);
+            (
+                scope.active_sources,
+                scope.unrestricted_search_sources,
+                report.search.sources_checked,
+            )
+        };
+
+        assert_eq!(run(""), (1, 0, 1));
+        assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-target"]);
+        assert!(
+            w2g_db::ReadOnlyDb::open(&args.db)
+                .unwrap()
+                .has_uploaded_dedup_key("dk-excl")
+                .unwrap()
+        );
+
+        // A separately opted-in, reloaded configuration can include the unfiltered keyword.
+        assert_eq!(run("allow_all_albums = true\n"), (2, 1, 2));
+        assert_eq!(
+            backend.trashed.lock().unwrap().as_slice(),
+            &["dk-target", "dk-excl"]
+        );
+        assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -3288,6 +3367,7 @@ mod tests {
         settings.search_trash.keywords = vec!["\"MENU\"".to_owned()];
         settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
         settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
+        settings.search_trash.scheduled_archive_allow_all_albums = true;
 
         let report =
             auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
@@ -3337,6 +3417,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.search_trash.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
+        settings.search_trash.scheduled_archive_allow_all_albums = true;
         let db_path = db.db_path.clone();
 
         let keys: Vec<_> = (0..51).map(|i| format!("archive-fixture-{i:02}")).collect();

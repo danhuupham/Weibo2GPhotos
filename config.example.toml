@@ -74,9 +74,13 @@ live_watch_interval_minutes = 60
 [search_trash]
 collections = []
 keywords = [] # e.g. ["poster", "meme", "cartoon"]
-# include_albums = ["Example Album"] # Omit for all tracked albums; an explicit [] matches nothing.
+# include_albums = ["Example Album"] # Explicit [] always matches nothing.
+# Manual Search can omit the include list. Scheduled sources without one require a separate opt-in.
+allow_all_albums = false
 exclude_albums = []
 scheduled_cleanup = "search_and_trash" # Or "archive_to_trash" / "both" (also editable in Studio Settings).
+# For Archive on the cleanup clock, confirm its all-albums scope as well as selecting its mode.
+scheduled_archive_allow_all_albums = false
 
 [search_trash.keyword_includes]
 

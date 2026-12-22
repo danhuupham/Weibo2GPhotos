@@ -246,10 +246,10 @@ mod tests {
                     auto_trash_enabled: false,
                     auto_trash_times: vec![],
                     auto_trash_interval_hours: 0,
-                    scheduled_cleanup: None,
+                    cleanup_change: None,
                     live_watch_enabled: false,
                     live_watch_interval_minutes: 30,
-                    run_at_login: false,
+                    run_at_login: None,
                     close_to_tray: false,
                 })
                 .unwrap_err(),

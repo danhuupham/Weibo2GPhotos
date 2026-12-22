@@ -352,17 +352,20 @@ interval. Choose what that clock runs via **Settings** → **Sync & schedules** 
 | `archive_to_trash` | Archive cleanup only. |
 | `both` | Search & Trash, then Archive cleanup. |
 
-Scheduled Search & Trash uses the exact same `[search_trash]` sources and album
-filters as `search-and-trash --dry-run`. Omitting `include_albums` targets all
-tracked albums; an explicitly empty `include_albums = []` matches nothing and
-never widens. Sources skipped due to an empty album scope are reported in
-Studio **Settings**, `schedule show`, and `search_sources_skipped` log warnings.
+Scheduled Search & Trash uses the same sources and album filters as manual
+Search, with a separate authorization for sources without an effective include
+list. Those sources are skipped unless `[search_trash].allow_all_albums = true`.
+Changing the cleanup mode does not widen Search. An explicit
+`include_albums = []` always matches nothing, even after opting in. Studio
+**Settings** and `schedule show` distinguish missing scopes from active sources,
+including any that search across all tracked albums without filters.
 
 `archive_to_trash` reads the existing Google Photos Archive without querying
 keywords or Collections, so it can process a deliberately designated personal
-Archive queue. Selecting `archive_to_trash` or `both` opts in explicitly and
-moves tracked uploads in Archive to Trash across the library, independently of
-Search album filters. Preview with `archive-to-trash --dry-run`. The
+Archive queue. Archive runs only with mode `archive_to_trash` or `both` and
+`[search_trash].scheduled_archive_allow_all_albums = true`. It can move tracked
+uploads in Archive to Trash across all albums, independently of Search album
+filters. Preview with `archive-to-trash --dry-run`. The
 [manual command](configuration-and-profiles.md#archive-staging-and-manual-archive-cleanup)
 remains separate.
 

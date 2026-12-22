@@ -354,6 +354,8 @@ pub struct SearchScopeSummary {
     pub configured_sources: usize,
     pub active_sources: usize,
     pub skipped_sources: usize,
+    /// Active scheduled sources that run without any album filter.
+    pub unrestricted_search_sources: usize,
     pub restricted_albums: bool,
 }
 
@@ -363,7 +365,11 @@ pub struct SearchScopeSummary {
 pub struct SearchTrashConfig {
     pub collections: Vec<String>,
     pub keywords: Vec<String>,
+    /// Let scheduled Search run sources that have no include list. Manual Search is unaffected.
+    pub allow_all_albums: bool,
     pub scheduled_cleanup: ScheduledCleanup,
+    /// Confirm that the scheduled Archive pass spans all tracked albums.
+    pub scheduled_archive_allow_all_albums: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_albums: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -426,14 +432,34 @@ impl SearchTrashConfig {
         })
     }
 
-    /// Summarize how many configured search sources are active vs skipped by album filters.
+    /// Scheduled Search may use an unbounded include scope only after explicit opt-in.
+    ///
+    /// An explicit include list still controls eligibility, even after opting in.
+    #[must_use]
+    pub fn permits_scheduled_scope(
+        &self,
+        included: Option<&[String]>,
+        excluded: &[String],
+    ) -> bool {
+        (included.is_some() || self.allow_all_albums)
+            && Self::scope_has_eligible_albums(included, excluded)
+    }
+
+    /// Summarize configured Search sources using the same gate as the scheduled pass.
     #[must_use]
     pub fn search_scope_summary(&self) -> SearchScopeSummary {
-        let mut configured_sources = 0usize;
-        let mut active_sources = 0usize;
+        let mut summary = SearchScopeSummary::default();
+        let mut count_source = |included: Option<&[String]>, excluded: &[String]| {
+            summary.configured_sources += 1;
+            if self.permits_scheduled_scope(included, excluded) {
+                summary.active_sources += 1;
+                if included.is_none() && excluded.iter().all(|album| album.trim().is_empty()) {
+                    summary.unrestricted_search_sources += 1;
+                }
+            }
+        };
 
         let (col_inc, col_exc) = self.effective_collection_albums();
-        let col_eligible = Self::scope_has_eligible_albums(col_inc.as_deref(), &col_exc);
         let mut seen_cols = HashSet::new();
         for raw_col in &self.collections {
             let trimmed = raw_col.trim();
@@ -448,44 +474,23 @@ impl SearchTrashConfig {
                 normalized.to_lowercase()
             };
             if seen_cols.insert(dedup_key) {
-                configured_sources += 1;
-                if col_eligible {
-                    active_sources += 1;
-                }
+                count_source(col_inc.as_deref(), &col_exc);
             }
         }
 
         let mut seen_keywords = HashSet::new();
-        let mut has_keyword_filter = false;
         for raw_kw in &self.keywords {
             let trimmed = raw_kw.trim();
             if trimmed.is_empty() || !seen_keywords.insert(trimmed) {
                 continue;
             }
-            configured_sources += 1;
-            if keyword_scope(&self.keyword_includes, trimmed).is_some()
-                || keyword_scope(&self.keyword_excludes, trimmed)
-                    .is_some_and(|albums| albums.iter().any(|album| !album.trim().is_empty()))
-            {
-                has_keyword_filter = true;
-            }
             let (inc, exc) = self.effective_keyword_albums(trimmed);
-            if Self::scope_has_eligible_albums(inc.as_deref(), &exc) {
-                active_sources += 1;
-            }
+            count_source(inc.as_deref(), &exc);
         }
 
-        SearchScopeSummary {
-            configured_sources,
-            active_sources,
-            skipped_sources: configured_sources - active_sources,
-            restricted_albums: self.include_albums.is_some()
-                || self
-                    .exclude_albums
-                    .iter()
-                    .any(|album| !album.trim().is_empty())
-                || has_keyword_filter,
-        }
+        summary.skipped_sources = summary.configured_sources - summary.active_sources;
+        summary.restricted_albums = summary.active_sources > summary.unrestricted_search_sources;
+        summary
     }
 
     #[must_use]
@@ -503,7 +508,8 @@ impl SearchTrashConfig {
     pub fn effective_scheduled_cleanup(&self) -> Option<ScheduledCleanup> {
         let search =
             self.scheduled_cleanup.includes_search() && self.has_scheduled_search_targets();
-        let archive = self.scheduled_cleanup.includes_archive();
+        let archive =
+            self.scheduled_cleanup.includes_archive() && self.scheduled_archive_allow_all_albums;
         match (search, archive) {
             (true, true) => Some(ScheduledCleanup::Both),
             (true, false) => Some(ScheduledCleanup::SearchAndTrash),

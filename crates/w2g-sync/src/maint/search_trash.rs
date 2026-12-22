@@ -257,24 +257,27 @@ fn collect_configured_search_matches(
     client_ref: &GPhotosClient,
     sleep_enabled: bool,
     stop_event: Option<&StopEvent>,
+    scheduled: bool,
 ) -> Result<(Vec<SearchSourceMatches>, SearchWalkReport), MaintError> {
     let mut budget = RpcBudget::default_at(Some(budget_path_for(&settings.app_home)));
-    let (col_inc, col_exc) = settings.search_trash.effective_collection_albums();
-    let collections_eligible = !settings.search_trash.collections.is_empty()
-        && SearchTrashConfig::scope_has_eligible_albums(col_inc.as_deref(), &col_exc);
+    let config = &settings.search_trash;
+    let eligible = |included: Option<&[String]>, excluded: &[String]| {
+        if scheduled {
+            config.permits_scheduled_scope(included, excluded)
+        } else {
+            SearchTrashConfig::scope_has_eligible_albums(included, excluded)
+        }
+    };
+    let (col_inc, col_exc) = config.effective_collection_albums();
+    let collections_eligible =
+        !config.collections.is_empty() && eligible(col_inc.as_deref(), &col_exc);
     let mut skipped_sources = Vec::new();
-    if !settings.search_trash.collections.is_empty() && !collections_eligible {
-        skipped_sources.extend(
-            settings
-                .search_trash
-                .collections
-                .iter()
-                .map(|c| format!("collection:{c}")),
-        );
+    if !collections_eligible {
+        skipped_sources.extend(config.collections.iter().map(|c| format!("collection:{c}")));
     }
     // Limit optional keyword deepening to preserve budget for required Collection pages.
     let keyword_reserve = if collections_eligible {
-        settings.search_trash.collections.len() * DEFAULT_COLLECTION_MAX_PAGES
+        config.collections.len() * DEFAULT_COLLECTION_MAX_PAGES
     } else {
         0
     };
@@ -283,9 +286,9 @@ fn collect_configured_search_matches(
 
     let mut active_keywords = Vec::new();
     let mut keyword_depths = HashMap::new();
-    for kw in &settings.search_trash.keywords {
-        let (inc, exc) = settings.search_trash.effective_keyword_albums(kw);
-        if !SearchTrashConfig::scope_has_eligible_albums(inc.as_deref(), &exc) {
+    for kw in &config.keywords {
+        let (inc, exc) = config.effective_keyword_albums(kw);
+        if !eligible(inc.as_deref(), &exc) {
             skipped_sources.push(format!("keyword:{kw}"));
             continue;
         }
@@ -297,7 +300,7 @@ fn collect_configured_search_matches(
 
     let active_sources = active_keywords.len()
         + if collections_eligible {
-            settings.search_trash.collections.len()
+            config.collections.len()
         } else {
             0
         };
@@ -311,7 +314,7 @@ fn collect_configured_search_matches(
                 ("sources", LogFieldValue::from(skipped_sources.join(", "))),
             ],
             &format!(
-                "Skipped {} search source(s) with an empty album scope ({active_sources} active): {}.",
+                "Skipped {} search source(s) without an eligible album scope ({active_sources} active): {}.",
                 skipped_sources.len(),
                 skipped_sources.join(", "),
             ),
@@ -331,8 +334,7 @@ fn collect_configured_search_matches(
                 stop_event,
             },
             |kw, keys| {
-                let (included_albums, excluded_albums) =
-                    settings.search_trash.effective_keyword_albums(&kw);
+                let (included_albums, excluded_albums) = config.effective_keyword_albums(&kw);
                 matched_by_source.push(SearchSourceMatches {
                     kind: SearchSourceKind::Keyword,
                     label: kw,
@@ -347,7 +349,7 @@ fn collect_configured_search_matches(
     if collections_eligible {
         scan.merge(collect_collection_dedup_keys(
             client_ref,
-            &settings.search_trash.collections,
+            &config.collections,
             SearchOptions {
                 max_pages: DEFAULT_COLLECTION_MAX_PAGES,
                 keyword_max_pages: None,
@@ -607,6 +609,7 @@ fn run_search_action_pass(
     stop_event: Option<&StopEvent>,
     sleep_enabled: bool,
     action: SearchAction,
+    scheduled: bool,
 ) -> Result<SearchPassCounts, MaintError> {
     let db = DbAccess::open_existing(db_path, dry_run)?;
     if !has_search_targets(settings) {
@@ -622,7 +625,7 @@ fn run_search_action_pass(
     let mut owned_client = None;
     let client = resolve_client(gp_client, &settings.gp_auth_data, &mut owned_client)?;
     let (collected, scan) =
-        collect_configured_search_matches(settings, client, sleep_enabled, stop_event)?;
+        collect_configured_search_matches(settings, client, sleep_enabled, stop_event, scheduled)?;
     let BuiltSearchTargets {
         targets,
         sources_checked,
@@ -787,6 +790,7 @@ pub fn search_and_trash_pass_with_sleep(
         stop_event,
         sleep_enabled,
         SearchAction::Trash,
+        false,
     )
     .map(SearchPassCounts::trash_summary)
 }
@@ -819,6 +823,7 @@ pub fn search_and_archive_pass_with_sleep(
         stop_event,
         sleep_enabled,
         SearchAction::Archive,
+        false,
     )?;
     Ok(SearchArchiveSummary {
         sources_checked: counts.sources_checked,
@@ -865,33 +870,30 @@ pub fn auto_trash_pass_with_sleep(
     stop_event: Option<&StopEvent>,
     sleep_enabled: bool,
 ) -> Result<AutoTrashSummary, MaintError> {
-    let config = &settings.search_trash;
-    if !config.has_scheduled_targets() {
+    let Some(mode) = settings.search_trash.effective_scheduled_cleanup() else {
         return Ok(AutoTrashSummary::default());
-    }
+    };
     if stop_event.is_some_and(StopEvent::is_set) {
         return Err(MaintError::ScheduledCleanupStoppedBeforeScan);
     }
     let mut owned_client = None;
     let client = resolve_client(gp_client, &settings.gp_auth_data, &mut owned_client)?;
-    let search =
-        if config.scheduled_cleanup.includes_search() && config.has_scheduled_search_targets() {
-            run_search_action_pass(
-                settings,
-                db_path,
-                Some(client),
-                false,
-                stop_event,
-                sleep_enabled,
-                SearchAction::Trash,
-            )?
-            .trash_summary()
-        } else {
-            SearchTrashSummary::default()
-        };
-    let archive = if config.scheduled_cleanup.includes_archive()
-        && !stop_event.is_some_and(StopEvent::is_set)
-    {
+    let search = if mode.includes_search() {
+        run_search_action_pass(
+            settings,
+            db_path,
+            Some(client),
+            false,
+            stop_event,
+            sleep_enabled,
+            SearchAction::Trash,
+            true,
+        )?
+        .trash_summary()
+    } else {
+        SearchTrashSummary::default()
+    };
+    let archive = if mode.includes_archive() && !stop_event.is_some_and(StopEvent::is_set) {
         archive_to_trash_pass_with_sleep(
             &settings.gp_auth_data,
             db_path,

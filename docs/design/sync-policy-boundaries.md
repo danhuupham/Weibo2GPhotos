@@ -40,9 +40,9 @@ Keep Weibo and Google Photos as the only providers.
 - Scoped sync limits startup repair work to the selected owners. Moving
   displaced duplicates to Trash now requires a separate setting, even for
   older configs that omit it. Unapproved retries stay pending.
-  [Scheduled cleanup](operations.md#scheduled-jobs) defaults to Search & Trash
-  using the same album filters as manual search, and keeps scheduled Archive as
-  an explicit mode choice.
+  [Scheduled cleanup](operations.md#scheduled-jobs) defaults to Search & Trash.
+  Scheduled sources without an include list and the all-albums Archive pass
+  each require separate consent.
 
 **Remaining work.** Keep working toward one run plan that reports every
 requested action, scope, and destination before it runs. Preserve existing
