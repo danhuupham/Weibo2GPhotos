@@ -153,6 +153,7 @@ pub(crate) struct PhotosPane {
     cleanup_cancel: FocusHandle,
     cleanup_opener: Option<WeakFocusHandle>,
     gallery_scroll: ScrollHandle,
+    wide_gallery_chrome: Option<gpui::Pixels>,
     body_scroll: ScrollHandle,
     loupe_details_scroll: LoupeDetailsScroll,
     loupe_opener: Option<(PhotoKey, WeakFocusHandle)>,
@@ -225,6 +226,7 @@ impl PhotosPane {
             cleanup_cancel: cx.focus_handle().tab_stop(true),
             cleanup_opener: None,
             gallery_scroll: ScrollHandle::new(),
+            wide_gallery_chrome: None,
             body_scroll: ScrollHandle::new(),
             loupe_details_scroll,
             loupe_opener: None,
@@ -1823,12 +1825,12 @@ mod gpui_tests {
         ] {
             cx.simulate_resize(size(px(width), px(height)));
             cx.run_until_parked();
-            let count = pane.update(cx, |pane, cx| {
+            let (count, query) = pane.update(cx, |pane, cx| {
                 populate_grid(pane, &fixture).expect("valid fixture page size");
                 cx.notify();
-                pane.page_items().len()
+                (pane.page_items().len(), pane.query_id)
             });
-            cx.run_until_parked();
+            settle_gallery_layout(cx);
             let body = cx.debug_bounds("photos-body").expect("photos body");
             let gallery = cx.debug_bounds("photos-gallery").expect("photos gallery");
             let last_tile = cx
@@ -1855,12 +1857,26 @@ mod gpui_tests {
                     slack <= px(64.),
                     "{width}x{height}: gallery {gallery:?}, last_tile {last_tile:?}, slack {slack:?} (per_page={count})"
                 );
-                let max_scroll = pane.read_with(cx, |pane, _| pane.gallery_scroll.max_offset().y);
-                assert_eq!(
-                    max_scroll,
-                    px(0.),
-                    "{width}x{height}: wide gallery should fit without vertical scroll"
-                );
+                let viewport_height =
+                    cx.update(|window, _| super::super::content_viewport(window).height);
+                pane.read_with(cx, |pane, _| {
+                    assert_eq!(
+                        pane.wide_gallery_chrome
+                            .map(|chrome| viewport_height - chrome),
+                        Some(gallery.size.height),
+                        "{width}x{height}: fit the rendered gallery instead of estimated chrome"
+                    );
+                    assert_eq!(
+                        pane.query_id, query,
+                        "fitting chrome must not query another page"
+                    );
+                    assert_eq!(pane.page_items().len(), count);
+                    assert_eq!(
+                        pane.gallery_scroll.max_offset().y,
+                        px(0.),
+                        "{width}x{height}: wide gallery should fit without vertical scroll"
+                    );
+                });
             }
         }
         check_photo_notice(cx, &pane, &fixture);
@@ -1868,6 +1884,19 @@ mod gpui_tests {
             check_mixed_notice_scrolling(cx, &studio, &pane, &fixture).is_some(),
             "both notices and the compact viewport must be rendered"
         );
+    }
+
+    #[cfg(debug_assertions)]
+    fn settle_gallery_layout(cx: &mut gpui::VisualTestContext) {
+        // TestWindow has no platform frame loop. A resize can already have
+        // queued a sample before populated results mounted their selection bar.
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, app| {
+                window.simulate_next_frame(app);
+            });
+        }
+        cx.run_until_parked();
     }
 
     #[cfg(debug_assertions)]
@@ -1886,7 +1915,7 @@ mod gpui_tests {
             result
         });
         assert!(populated.is_ok(), "{populated:?}");
-        cx.run_until_parked();
+        settle_gallery_layout(cx);
         let geometry = |cx: &mut gpui::VisualTestContext| {
             ["photos-gallery", "photos-body", "photos-tile-last"].map(|name| cx.debug_bounds(name))
         };

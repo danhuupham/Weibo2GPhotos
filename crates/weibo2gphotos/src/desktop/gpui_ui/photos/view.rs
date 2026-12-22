@@ -14,7 +14,7 @@ use gpui::{
     Subscription, Window, div, img, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, FocusTrapElement as _, IconName,
+    ActiveTheme as _, Disableable as _, ElementExt as _, FocusTrapElement as _, IconName,
     button::{Button, ButtonVariants},
     combobox::{Combobox, ComboboxEvent, ComboboxState},
     scroll::ScrollableElement as _,
@@ -420,6 +420,18 @@ fn gallery_metrics(viewport_width: f32, viewport_height: f32) -> (i64, i64, f32,
     })
 }
 
+fn fit_wide_tile(width: f32, height: f32, cols: i64, rows: i64, fallback: f32) -> f32 {
+    let tile_w = (width - GRID_GAP * (cols - 1) as f32) / cols as f32;
+    let tile_h = (height - GRID_GAP * (rows - 1) as f32) / rows as f32 - TILE_FOOTER_HEIGHT;
+    let tile = tile_w.min(tile_h).min(WIDE_MAX_TILE).floor();
+    // Extremely short viewports still scroll rather than crushing the image.
+    if tile < TILE_FOOTER_HEIGHT {
+        fallback
+    } else {
+        tile
+    }
+}
+
 impl PhotosPane {
     fn panel_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         let key = event.keystroke.key.as_str();
@@ -668,6 +680,9 @@ impl PhotosPane {
         };
         div()
             .id((ElementId::from("photos-picker-host"), id.to_owned()))
+            // The deferred Kit popup retains this key context. Typing a UID
+            // must not trigger Studio's bare-number workspace shortcuts.
+            .key_context("StudioInput")
             .debug_selector(move || id.to_owned())
             .role(Role::Group)
             .aria_label(tr(picker.field_label()))
@@ -1055,10 +1070,14 @@ impl PhotosPane {
             .aria_label(tr("Photo results"))
             .w_full()
             .when_else(compact, Styled::flex_none, |gallery| {
-                gallery
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.gallery_scroll)
+                self.observe_gallery_height(
+                    gallery
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.gallery_scroll),
+                    window,
+                    cx,
+                )
             });
         let wrap = |content: Stateful<Div>| {
             if compact {
@@ -1119,6 +1138,35 @@ impl PhotosPane {
             },
         ));
         wrap(scroll.child(div().w_full().flex().justify_center().child(grid)))
+    }
+
+    fn observe_gallery_height(
+        &self,
+        gallery: Stateful<Div>,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> Stateful<Div> {
+        let prior = self.wide_gallery_chrome;
+        let viewport = content_viewport(window);
+        let pane = cx.weak_entity();
+        gallery.on_prepaint(move |bounds, window, _| {
+            let chrome = viewport.height - bounds.size.height;
+            if bounds.size.height <= px(0.) || prior == Some(chrome) {
+                return;
+            }
+            // Kit drops notifications during prepaint. Apply the sample
+            // outside drawing, only if no newer sample has replaced it.
+            window.on_next_frame(move |window, cx| {
+                if content_viewport(window) == viewport {
+                    let _ = pane.update(cx, |pane, cx| {
+                        if pane.wide_gallery_chrome == prior {
+                            pane.wide_gallery_chrome = Some(chrome);
+                            cx.notify();
+                        }
+                    });
+                }
+            });
+        })
     }
 
     fn tile(
@@ -2114,8 +2162,14 @@ impl Render for PhotosPane {
             self.loupe_focus.focus(window, cx);
         }
         let viewport = content_viewport(window);
-        let (cols, rows, tile, compact) =
-            gallery_metrics(f32::from(viewport.width), f32::from(viewport.height));
+        let width = f32::from(viewport.width);
+        let (cols, rows, mut tile, compact) = gallery_metrics(width, f32::from(viewport.height));
+        // Keep the page shape stable when the filter/selection rows wrap. The
+        // last measured chrome also seeds the first frame of a window resize.
+        if !compact && let Some(chrome) = self.wide_gallery_chrome {
+            let height = f32::from(viewport.height - chrome);
+            tile = fit_wide_tile(gallery_width(width), height, cols, rows, tile);
+        }
         let columns = usize::try_from(cols).unwrap_or_default();
         if self.visible_columns != columns {
             self.visible_columns = columns;
@@ -2203,6 +2257,7 @@ mod tests {
 
         type PickerFixture<'a> = (
             tempfile::TempDir,
+            Entity<StudioRoot>,
             Entity<PhotosPane>,
             &'a mut VisualTestContext,
         );
@@ -2246,13 +2301,14 @@ mod tests {
             pane.read_with(cx, |pane, _| {
                 assert_eq!(pane.picker_choices, PickerChoices::Ready);
             });
-            (temp, pane, cx)
+            (temp, studio, pane, cx)
         }
 
         fn open(cx: &mut VisualTestContext, picker: Picker) {
             let trigger = cx.debug_bounds(picker.id()).expect("render stock picker");
             cx.simulate_click(trigger.center(), Modifiers::default());
             cx.run_until_parked();
+            cx.update(|window, app| window.draw(app).clear(app));
         }
 
         fn type_query(cx: &mut VisualTestContext, query: &str) {
@@ -2287,9 +2343,13 @@ mod tests {
 
         #[gpui::test]
         fn keyboard_keeps_the_highlighted_match_during_roster_refresh(cx: &mut TestAppContext) {
-            let (_temp, pane, cx) = fixture(cx);
+            let (_temp, studio, pane, cx) = fixture(cx);
             open(cx, Picker::Account);
             type_query(cx, "31003");
+            assert_eq!(query(&pane, cx, Picker::Account).as_ref(), "31003");
+            studio.read_with(cx, |studio, _| {
+                assert_eq!(studio.page, Workspace::Photos);
+            });
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
             pane.read_with(cx, |pane, _| assert_eq!(pane.filters.uid, "31003"));
@@ -2340,13 +2400,25 @@ mod tests {
             pane.read_with(cx, |pane, _| assert_eq!(pane.filters.album, HUE));
             let trigger = pane.read_with(cx, |pane, _| pane.pickers.triggers[0].clone());
             assert!(cx.update(|window, _| trigger.is_focused(window)));
+
+            // The picker only excludes bare numbers while focused. The explicit
+            // Alt shortcut still navigates, and bare numbers still work outside it.
+            cx.simulate_keystrokes("alt-1");
+            studio.read_with(cx, |studio, _| {
+                assert_eq!(studio.page, Workspace::Dashboard);
+            });
+            cx.simulate_keystrokes("3");
+            studio.read_with(cx, |studio, _| {
+                assert_eq!(studio.page, Workspace::Photos);
+            });
         }
 
         #[gpui::test]
         fn pointer_release_does_not_pick_the_replacement_row(cx: &mut TestAppContext) {
-            let (_temp, pane, cx) = fixture(cx);
+            let (_temp, _studio, pane, cx) = fixture(cx);
             open(cx, Picker::Account);
             type_query(cx, "3100");
+            assert_eq!(query(&pane, cx, Picker::Account).as_ref(), "3100");
             let row = cx
                 .debug_bounds("photos-picker-choice-31001")
                 .expect("first match");
@@ -2384,18 +2456,34 @@ mod tests {
 
             open(cx, Picker::Account);
             type_query(cx, "31002");
+            assert_eq!(query(&pane, cx, Picker::Account).as_ref(), "31002");
             assert!(cx.debug_bounds("photos-picker-choice-31002").is_none());
             assert!(cx.debug_bounds("photos-picker-all").is_none());
         }
 
         #[gpui::test]
         fn focus_leaving_the_picker_discards_uncommitted_search(cx: &mut TestAppContext) {
-            let (_temp, pane, cx) = fixture(cx);
+            let (_temp, _studio, pane, cx) = fixture(cx);
             open(cx, Picker::Album);
             type_query(cx, "vuon da lat");
             assert_eq!(query(&pane, cx, Picker::Album).as_ref(), "vuon da lat");
-            cx.update(|window, app| pane.update(app, |pane, cx| pane.focus_search(window, cx)));
+            let note = pane.read_with(cx, |pane, app| {
+                gpui::Focusable::focus_handle(pane.note.read(app), app)
+            });
+            cx.update(|window, app| {
+                pane.update(app, |pane, cx| pane.focus_search(window, cx));
+                // GPUI dispatches the stock control's blur on the next focused frame.
+                window.draw(app).clear(app);
+            });
             cx.run_until_parked();
+            assert!(cx.update(|window, _| note.is_focused(window)));
+            pane.read_with(cx, |pane, app| {
+                let state = pane.pickers.states[0].read(app);
+                assert_eq!(
+                    gpui::Focusable::focus_handle(state, app),
+                    pane.pickers.triggers[0]
+                );
+            });
             assert!(query(&pane, cx, Picker::Album).is_empty());
             pane.read_with(cx, |pane, _| assert_eq!(pane.filters.album, ""));
 
@@ -2409,7 +2497,7 @@ mod tests {
             use crate::desktop::gpui_ui::{locale, preferences::Style, theme};
 
             let _locale = locale::lock_component_locale_for_test();
-            let (_temp, pane, cx) = fixture(cx);
+            let (_temp, _studio, pane, cx) = fixture(cx);
             cx.simulate_resize(size(px(960.), px(560.)));
             cx.update(|window, app| {
                 let mut style = Style::current(app);
@@ -2482,7 +2570,7 @@ mod tests {
             use crate::desktop::gpui_ui::{locale, preferences::Style, theme};
 
             let _locale = locale::lock_component_locale_for_test();
-            let (_temp, pane, cx) = fixture(cx);
+            let (_temp, _studio, pane, cx) = fixture(cx);
             cx.update(|window, app| {
                 let mut style = Style::current(app);
                 style.language = Language::Vi;
@@ -2557,6 +2645,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn wide_tiles_fit_the_measured_height_without_repaginating() {
+        let (cols, rows, estimate, compact) = gallery_metrics(1280., 720.);
+        assert_eq!((cols, rows, compact), (6, 2, false));
+        assert_eq!(px(estimate), px(165.));
+        let width = gallery_width(1280.);
+        let measured = 419.5;
+        let fitted = fit_wide_tile(width, measured, cols, rows, estimate);
+        assert_eq!(px(fitted), px(158.));
+        assert!(rows as f32 * (fitted + TILE_FOOTER_HEIGHT) + GRID_GAP <= measured);
+        assert!(fit_wide_tile(width, measured - 28., cols, rows, estimate) < fitted);
+        assert_eq!(
+            px(fit_wide_tile(width, 0., cols, rows, estimate)),
+            px(estimate)
+        );
     }
 
     #[test]
