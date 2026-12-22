@@ -345,6 +345,7 @@ impl EventEmitter<LauncherAction> for Launcher {}
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = super::theme::paint_scope(cx);
         div()
             .size_full()
             .bg(cx.theme().background)

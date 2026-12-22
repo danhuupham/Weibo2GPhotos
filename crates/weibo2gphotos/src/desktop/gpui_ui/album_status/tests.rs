@@ -98,7 +98,7 @@ async fn open_status_window(
         ..Default::default()
     };
     cx.update(|cx| {
-        gpui_component::init(cx);
+        crate::desktop::gpui_ui::StudioRoot::init_kit(cx);
         AlbumStatusPane::bind_keys(cx);
         cx.open_window(options, move |window, cx| {
             if !start_refresh {
@@ -667,4 +667,61 @@ async fn album_destination_skeleton_keeps_controls_in_place_without_hiding_error
     cx.simulate_keystrokes("escape");
     assert!(view.read_with(&cx, |pane, _| pane.selected == 2
         && pane.detail == Detail::Closed));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn album_status_columns_update_when_studio_language_changes(cx: &mut TestAppContext) {
+    use crate::desktop::gpui_ui::{
+        locale::lock_component_locale_for_test,
+        preferences::{Language, Style},
+        theme,
+    };
+
+    let _guard = lock_component_locale_for_test();
+    let window = open_status_window(cx, Arc::new(Fixture::default()), false)
+        .await
+        .expect("open Album Status fixture");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_accessibility_activation();
+    cx.simulate_keystrokes("f5");
+    cx.run_until_parked();
+    let view = window.root(&mut cx).expect("Album Status pane");
+
+    let english = cx
+        .update(|window, app| {
+            window.draw(app).clear(app);
+            window.debug_a11y_tree_json()
+        })
+        .expect("collect English Album Status accessibility tree");
+    assert!(english.contains(r#""label": "Accounts""#), "{english}");
+    assert!(!english.contains(r#""label": "Tài khoản""#), "{english}");
+
+    cx.update(|window, app| {
+        let mut style = Style::current(app);
+        style.language = Language::Vi;
+        theme::update(app, style, window.appearance());
+        app.refresh_windows();
+    });
+    cx.run_until_parked();
+    cx.update(|window, app| window.draw(app).clear(app));
+    cx.run_until_parked();
+    let vietnamese = cx
+        .update(|window, app| {
+            window.draw(app).clear(app);
+            window.debug_a11y_tree_json()
+        })
+        .expect("collect Vietnamese Album Status accessibility tree");
+
+    assert!(
+        vietnamese.contains(r#""label": "Tài khoản""#),
+        "{vietnamese}"
+    );
+    assert!(
+        !vietnamese.contains(r#""label": "Accounts""#),
+        "{vietnamese}"
+    );
+    view.read_with(&cx, |pane, app| {
+        assert_eq!(pane.table.read(app).delegate().language, Language::Vi);
+    });
 }

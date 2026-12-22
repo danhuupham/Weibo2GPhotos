@@ -125,6 +125,7 @@ fn open(
         .with_assets(gpui_kit_assets::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
+            StudioRoot::init_kit(cx);
             install_preferences(cx);
             let mut options = window_options(cx, false);
             options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(

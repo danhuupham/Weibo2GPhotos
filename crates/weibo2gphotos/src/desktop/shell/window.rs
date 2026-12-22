@@ -238,6 +238,7 @@ impl NativeLaunch {
             .with_assets(gpui_kit_assets::Assets)
             .with_quit_mode(QuitMode::LastWindowClosed)
             .run(move |cx: &mut App| {
+                StudioRoot::init_kit(cx);
                 install_preferences(cx);
                 let options = window_options(cx, self.minimized);
                 let runtime = self.runtime.clone();
