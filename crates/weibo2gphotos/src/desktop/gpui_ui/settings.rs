@@ -707,7 +707,7 @@ impl Service {
 
     fn placeholder(self) -> &'static str {
         match self {
-            Self::Weibo => "Paste a Cookie header or SUB token",
+            Self::Weibo => "Paste a Cookie header, SUB token, or DevTools Cookies table",
             Self::GooglePhotos => "Paste GP_AUTH_DATA",
         }
     }
@@ -721,9 +721,9 @@ impl Service {
 
     fn note(self) -> &'static str {
         match self {
-            Self::Weibo => {
-                tr("A personal cookie is required for Live Feed Watch and weibo-follow.")
-            }
+            Self::Weibo => tr(
+                "A personal cookie is required for Live Feed Watch and weibo-follow. Paste the browser DevTools Cookies table to enable silent SSO renewal.",
+            ),
             Self::GooglePhotos => tr(
                 "Required for uploads and maintenance. Only supported authentication fields are retained.",
             ),
@@ -1088,8 +1088,15 @@ impl SettingsPane {
         let (cleanup_mode_select, cleanup_mode_language) =
             Self::new_cleanup_mode_picker(window, cx, &mut subscriptions);
         let credentials = (cfg!(windows) && !runtime.is_demo()).then(|| {
-            let inputs =
-                Service::ALL.map(|svc| cx.new(|cx| Input::new("", svc.placeholder(), true, cx)));
+            let inputs = Service::ALL.map(|svc| {
+                cx.new(|cx| {
+                    let input = Input::new("", svc.placeholder(), true, cx);
+                    match svc {
+                        Service::Weibo => input.with_multiline_paste(),
+                        Service::GooglePhotos => input,
+                    }
+                })
+            });
             subscriptions.extend(inputs.iter().map(|input| {
                 cx.subscribe(input, |this, _, _: &InputChanged, cx| {
                     this.refresh_dirty(cx);
@@ -1694,49 +1701,19 @@ impl SettingsPane {
             if let Some(form) = self.credentials.as_ref() {
                 let i = service.index();
                 section = section
-                    .child(form.inputs[i].clone())
-                    .child(note(service.note()))
                     .child(
-                        row()
-                            .flex_wrap()
-                            .child(button(
-                                ("credential-reveal", i),
-                                if form.revealed[i] {
-                                    tr("Hide")
-                                } else {
-                                    tr("Show")
-                                },
-                                !form.saving,
-                                cx.listener(move |this, _, _, cx| this.toggle_secret(service, cx)),
-                            ))
-                            .child(button(
-                                ("credential-save", i),
-                                service.save_label(),
-                                !form.saving && !form.inputs[i].read(cx).text().trim().is_empty(),
-                                cx.listener(move |this, _, _, cx| {
-                                    this.update_credentials(CredentialEdit::Save(service), cx);
-                                }),
-                            ))
-                            .child(div().flex_1())
-                            .child(
-                                button(
-                                    ("credential-clear", i),
-                                    match service {
-                                        Service::Weibo => tr("Clear Weibo cookie…"),
-                                        Service::GooglePhotos => tr("Clear Google Photos token…"),
-                                    },
-                                    !form.saving && status.has_keyring_entry,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.confirm_clear(service, window, cx);
-                                    }),
-                                )
-                                .debug_selector(move || format!("clear-credential-{i}"))
-                                .ghost()
-                                .when(status.has_keyring_entry && !form.saving, |button| {
-                                    button.text_color(tone(Tone::Danger))
-                                }),
-                            ),
-                    );
+                        div()
+                            .w_full()
+                            .debug_selector(move || format!("credential-input-{i}"))
+                            .child(form.inputs[i].clone()),
+                    )
+                    .child(note(service.note()))
+                    .child(Self::connection_actions(
+                        service,
+                        form,
+                        status.has_keyring_entry,
+                        cx,
+                    ));
             }
             content = content.child(section);
         }
@@ -1749,6 +1726,57 @@ impl SettingsPane {
             }
         }
         content
+    }
+
+    fn connection_actions(
+        service: Service,
+        form: &CredentialsForm,
+        has_keyring_entry: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let i = service.index();
+        row()
+            .flex_wrap()
+            .child(button(
+                ("credential-reveal", i),
+                if form.revealed[i] {
+                    tr("Hide")
+                } else {
+                    tr("Show")
+                },
+                !form.saving,
+                cx.listener(move |this, _, _, cx| this.toggle_secret(service, cx)),
+            ))
+            .child(
+                button(
+                    ("credential-save", i),
+                    service.save_label(),
+                    !form.saving && !form.inputs[i].read(cx).text().trim().is_empty(),
+                    cx.listener(move |this, _, _, cx| {
+                        this.update_credentials(CredentialEdit::Save(service), cx);
+                    }),
+                )
+                .debug_selector(move || format!("credential-save-{i}")),
+            )
+            .child(div().flex_1())
+            .child(
+                button(
+                    ("credential-clear", i),
+                    match service {
+                        Service::Weibo => tr("Clear Weibo cookie…"),
+                        Service::GooglePhotos => tr("Clear Google Photos token…"),
+                    },
+                    !form.saving && has_keyring_entry,
+                    cx.listener(move |this, _, window, cx| {
+                        this.confirm_clear(service, window, cx);
+                    }),
+                )
+                .debug_selector(move || format!("clear-credential-{i}"))
+                .ghost()
+                .when(has_keyring_entry && !form.saving, |button| {
+                    button.text_color(tone(Tone::Danger))
+                }),
+            )
     }
 
     fn timer_input(&self, label: impl IntoElement, field: TimerField) -> Div {
@@ -4051,6 +4079,66 @@ mod tests {
                 cx.debug_bounds("settings-save-schedule")?,
                 cx.debug_bounds("settings-revert-schedule")?,
             ])
+        }
+
+        #[cfg(windows)]
+        #[gpui::test]
+        fn weibo_devtools_table_paste_and_save_enables_sso_auto_renew(cx: &mut TestAppContext) {
+            assert_eq!(
+                check_weibo_devtools_table_paste_and_save(cx),
+                Some(()),
+                "paste a browser DevTools Cookies table into Settings -> Connections and save it"
+            );
+        }
+
+        #[cfg(windows)]
+        fn check_weibo_devtools_table_paste_and_save(cx: &mut TestAppContext) -> Option<()> {
+            const WEIBO_SUB: &str = "_2A25SyntheticSettingsSub";
+            const SINA_SCF: &str = "AkIlSyntheticSettingsScf";
+            let (studio, cx, _temp) = compact_settings(cx, Language::En)?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            let before = cx.debug_bounds("credential-input-0")?;
+            let table = format!(
+                "Name\tValue\tDomain\tPath\tExpires / Max-Age\tSize\tHttpOnly\tSecure\r\n\
+                 SUB\t{WEIBO_SUB}\t.weibo.com\t/\t2099-01-01T00:00:00.000Z\t25\t✓\t✓\r\n\
+                 SUBP\t0033SyntheticSubp\t.weibo.com\t/\t2099-01-01T00:00:00.000Z\t17\t\t✓\r\n\
+                 SCF\t{SINA_SCF}\t.sina.com.cn\t/\t2099-01-01T00:00:00.000Z\t24\t✓\t✓\r\n\
+                 UOR\t,,www.example.invalid\t.weibo.com\t/\t2099-01-01T00:00:00.000Z\t21\t\t"
+            );
+            click(cx, "credential-input-0")?;
+            cx.update(|_, app| {
+                app.write_to_clipboard(gpui::ClipboardItem::new_string(table));
+            });
+            cx.simulate_keystrokes("ctrl-v");
+            redraw(cx);
+            let after = cx.debug_bounds("credential-input-0")?;
+            assert_eq!(
+                after.size.height, before.size.height,
+                "multiline paste must keep the cookie field single-line"
+            );
+            let draft = pane.read_with(cx, |pane, app| {
+                pane.credentials
+                    .as_ref()
+                    .map(|form| form.inputs[0].read(app).text().to_owned())
+            })?;
+            assert!(draft.contains('\n') && draft.contains('\t'));
+
+            click(cx, "credential-save-0")?;
+            redraw(cx);
+            let cleared = pane.read_with(cx, |pane, app| {
+                pane.credentials
+                    .as_ref()
+                    .map(|form| form.inputs[0].read(app).text().to_owned())
+            })?;
+            assert!(cleared.is_empty(), "saving should clear the secret draft");
+            let a11y = tree(cx)?;
+            assert!(
+                a11y.contains("SSO auto-renew ready"),
+                "Connections detail should report SSO auto-renew readiness"
+            );
+            assert!(!a11y.contains(WEIBO_SUB), "SUB leaked into a11y tree");
+            assert!(!a11y.contains(SINA_SCF), "SCF leaked into a11y tree");
+            Some(())
         }
 
         #[gpui::test]

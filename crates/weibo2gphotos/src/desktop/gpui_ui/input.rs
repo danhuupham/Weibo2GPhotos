@@ -64,6 +64,7 @@ pub(crate) struct Input {
     label: &'static str,
     secret: bool,
     revealed: bool,
+    preserve_multiline_paste: bool,
     disabled: bool,
     focus: FocusHandle,
     // Anchor and cursor preserve selection direction.
@@ -90,6 +91,7 @@ impl Input {
             label: placeholder,
             secret,
             revealed: false,
+            preserve_multiline_paste: false,
             disabled: false,
             focus: cx.focus_handle().tab_stop(true),
             anchor: text.len(),
@@ -102,6 +104,13 @@ impl Input {
 
     pub(super) fn with_label(mut self, label: &'static str) -> Self {
         self.label = label;
+        self
+    }
+
+    /// Keep newline and tab separators when pasting structured multi-row credentials
+    /// (such as a browser `DevTools` Cookies table) while painting a single-line control.
+    pub(super) const fn with_multiline_paste(mut self) -> Self {
+        self.preserve_multiline_paste = true;
         self
     }
 
@@ -214,12 +223,17 @@ impl Input {
     }
 
     fn replace(&mut self, range: Range<usize>, inserted: &str) -> Range<usize> {
-        // Multiline clipboard data must never grow a one-line field. A pasted
-        // credential is still validated by the existing runtime before it is stored.
-        let single_line = inserted.replace(['\r', '\n'], " ");
-        let end = range.start + single_line.len();
+        // Multiline clipboard data must never grow a one-line field. Fields that accept
+        // structured multi-row pastes (such as browser DevTools cookie tables) keep LF
+        // delimiters in the draft while painting a single line.
+        let normalized = if self.preserve_multiline_paste {
+            inserted.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            inserted.replace(['\r', '\n'], " ")
+        };
+        let end = range.start + normalized.len();
         let start = range.start;
-        self.text.replace_range(range, &single_line);
+        self.text.replace_range(range, &normalized);
         self.anchor = end;
         self.cursor = end;
         self.marked = None;
@@ -486,6 +500,8 @@ impl Element for InputLine {
             )
         } else if input.masked() {
             ("•".repeat(input.text.chars().count()).into(), style.color)
+        } else if input.preserve_multiline_paste {
+            (input.text.replace(['\n', '\t'], " ").into(), style.color)
         } else {
             (input.text.clone().into(), style.color)
         };
@@ -715,6 +731,37 @@ mod tests {
         assert_eq!(
             input.read_with(&cx, |input, _| input.text().to_owned()),
             "Ả活"
+        );
+    }
+
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    async fn multiline_paste_preserves_devtools_rows_for_secret_cookie_field(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = cx
+            .update(|cx| {
+                cx.open_window(gpui::WindowOptions::default(), |_, cx| {
+                    cx.new(|cx| Input::new("", "Synthetic cookie", true, cx).with_multiline_paste())
+                })
+            })
+            .await;
+        let Ok(window) = window else {
+            panic!("test window could not open");
+        };
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        let Ok(input) = window.root(&mut cx) else {
+            panic!("test input could not open");
+        };
+        let tsv = "SUB\t_2A25Row1\t.weibo.com\t/\r\nSCF\tRow2Scf\t.sina.com.cn\t/";
+        cx.update(|window, cx| {
+            input.read(cx).focus_handle(cx).focus(window, cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(tsv.to_owned()));
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        assert_eq!(
+            input.read_with(&cx, |input, _| input.text().to_owned()),
+            "SUB\t_2A25Row1\t.weibo.com\t/\nSCF\tRow2Scf\t.sina.com.cn\t/"
         );
     }
 }

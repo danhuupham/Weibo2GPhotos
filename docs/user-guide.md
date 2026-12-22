@@ -11,7 +11,7 @@
   status. Studio shows them read-only in **Connections**. Neither Studio nor
   `auth set`/`auth clear` can change the files.
 
-- **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On Windows, when you paste a full browser `Cookie` header in **Settings** → **Connections**, Studio keeps only the essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
+- **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On Windows, when you paste a browser `Cookie` header or the DevTools **Application → Cookies** table for `https://weibo.com` in **Settings** → **Connections**, Studio keeps only the essential Weibo (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`, `SCF`, `ALF`) and Sina SSO (`.sina.com.cn` `SCF`, `ALF`, `SUB`, `SUBP`) cookies in the keyring. Including the `.sina.com.cn` rows from the DevTools Cookies table enables silent SSO renewal when Weibo expires `SUB` after ~7 days.
 - **Google Photos** — For uploads, supply `GP_AUTH_DATA` using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
 
 Studio and `weibo2gphotos auth status` on either platform [check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
@@ -72,13 +72,19 @@ on the items still being available in Google Photos.
 
 ### Weibo asks me to sign in again
 
-Weibo can reject a saved session. When it sends a persistent update during a
-successful request, the app can [save it in the Windows keyring](design/operations.md#personal-cookie-updates).
-On Linux, the CLI never updates mounted credential files.
+Weibo typically expires a personal `SUB` session after about 7 days. When you
+import the browser DevTools Cookies table (including `.sina.com.cn` `SCF` and
+`ALF`), the app can [silently renew `SUB` through Sina SSO and save the update
+in the Windows keyring](design/operations.md#personal-cookie-updates). On Linux,
+renewed cookies stay in memory for the active process and the CLI never updates
+mounted credential files. If Weibo revokes the long-lived SSO token or asks for
+interactive sign-in:
 
-1. Sign in to Weibo in your browser and copy a fresh cookie.
+1. Sign in to `https://weibo.com` in your browser, open **F12 → Application →
+   Cookies → `https://weibo.com`**, and copy all cookie rows (or copy the
+   `Cookie` header if you do not need silent SSO renewal).
 2. On Windows, paste it into **Settings** → **Connections** and select
-   **Save Cookie**, or use `weibo2gphotos auth set weibo-cookie` on standard input.
+   **Save Cookie**, or pipe it into `weibo2gphotos auth set weibo-cookie`.
    On Linux, replace the mounted `WEIBO_COOKIE` file through the service that provides it.
 
 Retry the interrupted operation. For public posts, clear the Windows keyring

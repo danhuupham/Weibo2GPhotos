@@ -582,13 +582,18 @@ impl DesktopRuntime {
                 save_credential_to(store, CredentialKey::WeiboCookie, &norm.serialized)
                     .map_err(|e| BackendError::internal(e.to_string()))?;
                 let kept = norm.kept_names.join(", ");
+                let sso_suffix = if norm.sso_auto_renew {
+                    "; SSO auto-renew enabled"
+                } else {
+                    ""
+                };
                 if norm.dropped_count > 0 {
                     parts.push(format!(
-                        "Saved Weibo cookie ({kept}; stripped {} non-essential cookie(s))",
+                        "Saved Weibo cookie ({kept}{sso_suffix}; stripped {} non-essential cookie(s))",
                         norm.dropped_count
                     ));
                 } else {
-                    parts.push(format!("Saved Weibo cookie ({kept})"));
+                    parts.push(format!("Saved Weibo cookie ({kept}{sso_suffix})"));
                 }
             } else {
                 delete_credential_from(store, CredentialKey::WeiboCookie)

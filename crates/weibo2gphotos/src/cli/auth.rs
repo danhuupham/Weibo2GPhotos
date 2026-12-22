@@ -46,6 +46,8 @@ struct AuthSetJson<'a> {
     email: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     kept_cookies: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sso_auto_renew: Option<bool>,
     dropped_count: usize,
     message: &'a str,
 }
@@ -172,6 +174,7 @@ pub(crate) fn cmd_auth_set_with_reader(
                         backend: store.backend_label(),
                         email: norm.email.as_deref(),
                         kept_cookies: None,
+                        sso_auto_renew: None,
                         dropped_count: norm.dropped_count,
                         message: &msg,
                     },
@@ -191,14 +194,22 @@ pub(crate) fn cmd_auth_set_with_reader(
                 })?;
             save_credential_to(store, CredentialKey::WeiboCookie, &norm.serialized)?;
             let kept = norm.kept_names.join(", ");
+            let sso_suffix = if norm.sso_auto_renew {
+                "; SSO auto-renew enabled"
+            } else {
+                ""
+            };
             let msg = if norm.dropped_count > 0 {
                 format!(
-                    "Saved Weibo cookie ({kept}) to {} (stripped {} non-essential cookie(s)).",
+                    "Saved Weibo cookie ({kept}{sso_suffix}) to {} (stripped {} non-essential cookie(s)).",
                     store.backend_label(),
                     norm.dropped_count
                 )
             } else {
-                format!("Saved Weibo cookie ({kept}) to {}.", store.backend_label())
+                format!(
+                    "Saved Weibo cookie ({kept}{sso_suffix}) to {}.",
+                    store.backend_label()
+                )
             };
             if let Some(format) = format {
                 format.write(
@@ -209,6 +220,7 @@ pub(crate) fn cmd_auth_set_with_reader(
                         backend: store.backend_label(),
                         email: None,
                         kept_cookies: Some(&norm.kept_names),
+                        sso_auto_renew: Some(norm.sso_auto_renew),
                         dropped_count: norm.dropped_count,
                         message: &msg,
                     },
@@ -445,5 +457,40 @@ mod tests {
         )
         .unwrap_err();
         assert!(huge_err.to_string().contains("safety limit"));
+    }
+
+    #[test]
+    fn auth_cli_set_accepts_devtools_cookie_table_with_sso_auto_renew() {
+        let store = MemoryCredentialStore::new();
+        let mut out = Vec::new();
+        let table = concat!(
+            "SUB\t_2A25CliWeiboSub\t.weibo.com\t/\t2037-12-01T00:00:00.000Z\t16\t✓\t✓\tNone\n",
+            "SCF\tCliSinaScfSecret\t.sina.com.cn\t/\t2037-06-01T00:00:00.000Z\t16\t✓\t✓\tNone\n",
+            "ALF\t1900000000\t.sina.com.cn\t/\t2037-01-01T00:00:00.000Z\t10\t\t✓\tNone\n",
+            "UOR\t,,example.invalid\t.weibo.com\t/\t2037-08-01T00:00:00.000Z\t17\t\t\t\n",
+        );
+        let mut reader = Cursor::new(table);
+        let code = cmd_auth_set_with_reader(
+            &store,
+            AuthTargetArg::WeiboCookie,
+            &mut reader,
+            Some(OutputFormat::Json),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        let txt = String::from_utf8(out).unwrap();
+        assert!(!txt.contains("_2A25CliWeiboSub"));
+        assert!(!txt.contains("CliSinaScfSecret"));
+        let json: Value = serde_json::from_str(&txt).unwrap();
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["sso_auto_renew"], true);
+        assert_eq!(json["dropped_count"], 1);
+        assert!(
+            json["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("SSO auto-renew enabled")
+        );
     }
 }
