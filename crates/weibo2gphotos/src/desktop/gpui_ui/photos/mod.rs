@@ -7,7 +7,10 @@ mod view;
 #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 mod loupe_tests;
 
-use crate::desktop::gpui_ui::locale::tr;
+use crate::desktop::gpui_ui::{
+    locale::{message, tr},
+    theme::paint_scope,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -965,14 +968,32 @@ impl PhotosPane {
                     (_, true, _) | (_, _, 1..) => NoticeLevel::Warning,
                     _ => NoticeLevel::Success,
                 };
-                let message = format!(
-                    "{}: {} applied, {} skipped, {} failed{}",
-                    kind.display_label(),
-                    summary.applied,
-                    summary.skipped,
-                    summary.failed,
-                    detail.map_or_else(String::new, |error| format!(" • {error}"))
-                );
+                let mut message = if kind == PhotoActionKind::Restore {
+                    let _palette = paint_scope(cx);
+                    if summary.applied == 0 {
+                        message(
+                            "No restore request was confirmed. {} skipped, {} failed.",
+                            &[&summary.skipped, &summary.failed],
+                        )
+                    } else {
+                        message(
+                            "Google Photos accepted restore batches without confirming individual photos. Selected entries: {} in accepted batches; {} skipped; {} failed.",
+                            &[&summary.applied, &summary.skipped, &summary.failed],
+                        )
+                    }
+                } else {
+                    format!(
+                        "{}: {} applied, {} skipped, {} failed",
+                        kind.display_label(),
+                        summary.applied,
+                        summary.skipped,
+                        summary.failed,
+                    )
+                };
+                if let Some(error) = detail {
+                    message.push_str(" • ");
+                    message.push_str(error);
+                }
                 (level, message)
             }
             Err(error) => (NoticeLevel::Error, error),
@@ -2147,6 +2168,156 @@ mod gpui_tests {
         assert!(cx.debug_bounds("studio-notice-sync").is_none());
         assert!(cx.debug_bounds("studio-notice-photos").is_some());
         Some(())
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn selected_restore_notice_distinguishes_request_acceptance_from_photo_confirmation(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::desktop::gpui_ui::{
+            StudioRoot, StudioRoute, Workspace, locale,
+            preferences::{Language, Style},
+            theme,
+        };
+        use gpui::{px, size};
+
+        let _locale = locale::lock_component_locale_for_test();
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let db_path = temp.path().join("state.sqlite3");
+        w2g_db::SyncDatabase::open(&db_path)
+            .expect("create an empty photo catalog")
+            .close();
+        let version = w2g_db::db_version_token(&db_path);
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path.clone(),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.simulate_accessibility_activation();
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("mount Studio inside Kit");
+        cx.update(|window, app| {
+            studio.update(app, |studio, cx| {
+                studio.navigate(StudioRoute::PhotosStatus("trashed".into()), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let pane = studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.page, Workspace::Photos);
+            studio.photos.clone().expect("open the Photos trash view")
+        });
+
+        for (language, action, accepted_entries, expected) in [
+            (
+                Language::En,
+                PhotoActionKind::Restore,
+                2,
+                "Google Photos accepted restore batches without confirming individual photos. Selected entries: 2 in accepted batches; 1 skipped; 1 failed.",
+            ),
+            (
+                Language::Vi,
+                PhotoActionKind::Restore,
+                0,
+                "Chưa có yêu cầu khôi phục nào được xác nhận. Bỏ qua 1, lỗi 1.",
+            ),
+            (
+                Language::Vi,
+                PhotoActionKind::Restore,
+                2,
+                "Google Photos đã tiếp nhận yêu cầu khôi phục theo lô nhưng chưa xác nhận từng ảnh. Trong các mục đã chọn: 2 thuộc lô đã tiếp nhận, 1 bị bỏ qua, 1 gặp lỗi.",
+            ),
+            (
+                Language::En,
+                PhotoActionKind::Archive,
+                1,
+                "Archive: 1 applied, 1 skipped, 1 failed",
+            ),
+        ] {
+            cx.update(|window, app| {
+                let mut style = Style::current(app);
+                style.language = language;
+                theme::update(app, style, window.appearance());
+            });
+            let summary = synthetic_restore_summary(action, accepted_entries);
+            pane.update(cx, |pane, cx| {
+                pane.run_action(action, cx, move |_, _| Ok(summary));
+            });
+            cx.run_until_parked();
+            let tree = cx
+                .update(|window, app| {
+                    window.refresh();
+                    window.draw(app).clear(app);
+                    window.debug_a11y_tree_json()
+                })
+                .expect("capture the rendered Photos notice");
+            assert!(cx.debug_bounds("studio-notice-message-photos").is_some());
+            assert!(
+                tree.contains(&format!("{expected} • Synthetic batch failure")),
+                "{tree}"
+            );
+        }
+
+        assert_eq!(w2g_db::db_version_token(&db_path), version);
+    }
+
+    #[cfg(debug_assertions)]
+    fn synthetic_restore_summary(
+        action: PhotoActionKind,
+        accepted_entries: usize,
+    ) -> PhotoActionSummary {
+        use w2g_sync::maint::photo_actions::PhotoActionItemResult;
+
+        let items = [
+            ("local-1", PhotoActionOutcome::Applied, None),
+            ("local-2", PhotoActionOutcome::Applied, None),
+            (
+                "skipped",
+                PhotoActionOutcome::Skipped,
+                Some("Synthetic skip"),
+            ),
+            (
+                "failed",
+                PhotoActionOutcome::Failed,
+                Some("Synthetic batch failure"),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .filter(|(offset, (_, outcome, _))| {
+            *offset < accepted_entries || *outcome != PhotoActionOutcome::Applied
+        })
+        .map(|(_, (pid, outcome, reason))| PhotoActionItemResult {
+            uid: Some("fixture-account".to_owned()),
+            pid: Some(pid.to_owned()),
+            post_id: None,
+            album: None,
+            previous_status: None,
+            status: None,
+            dedup_key: (outcome == PhotoActionOutcome::Applied)
+                .then(|| "fixture-shared-remote-key".to_owned()),
+            outcome,
+            reason: reason.map(str::to_owned),
+        })
+        .collect::<Vec<_>>();
+        PhotoActionSummary {
+            action,
+            dry_run: false,
+            note: None,
+            requested: items.len(),
+            eligible: items.len() - 1,
+            applied: accepted_entries,
+            skipped: 1,
+            failed: 1,
+            items,
+        }
     }
 
     #[gpui::test]
