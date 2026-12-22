@@ -100,16 +100,15 @@ impl JobRunner {
         w2g_core::lock_mutex(&self.watch_fresh_posts).extend(commit.fresh_posts.iter().cloned());
     }
 
-    /// Include untouched photos only for outstanding watch submissions.
+    /// Include untouched photos from new Watch posts or durable late-photo markers.
     pub(super) fn watch_pending_attempts(
         &self,
         db: &ReadOnlyDb,
         configured: impl Fn(&str) -> bool,
     ) -> Result<PendingAttemptsByUid, DbError> {
         let mut attempts: PendingAttemptsByUid = db
-            .pending_retry_uids(WATCH_MAX_PENDING_ATTEMPTS)?
+            .pending_watch_uids(WATCH_MAX_PENDING_ATTEMPTS)?
             .into_iter()
-            .chain(db.pending_watch_add_only_uids()?)
             .filter(|uid| configured(uid))
             .map(|uid| (uid, PendingAttempts::retries(WATCH_MAX_PENDING_ATTEMPTS)))
             .collect();

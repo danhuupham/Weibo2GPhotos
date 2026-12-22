@@ -15,75 +15,32 @@ const RETRY_DELAY: i64 = 10 * 60;
 const MAX_INITIAL_AGE: i64 = 2 * 60 * 60;
 const EXPIRES_AFTER: i64 = 3 * 60 * 60;
 const MAX_ATTEMPTS: u8 = 2;
-const ADD_ONLY_PREFIX: &str = "watch_add_only:";
 
-// Use the existing meta primary-key index. JSON identity keeps UID/PID delimiters unambiguous.
-pub(crate) const IS_WATCH_ADD_ONLY: &str =
-    "EXISTS(SELECT 1 FROM meta WHERE key = 'watch_add_only:' || json_array(p.uid, p.pid))";
-
-const CURRENT_ROUTE_SQL: &str = "a.configured = 1 AND trim(a.album_id) <> ''
-    AND EXISTS(SELECT 1 FROM json_each(a.uids) WHERE value = u.uid)
-    AND NOT EXISTS(SELECT 1 FROM albums other WHERE other.album_id = a.album_id AND other.album_num <> a.album_num)
-    AND NOT EXISTS(SELECT 1 FROM album_shards s WHERE s.album_id = a.album_id)";
-
-fn selected_watch_shard_sql(year: &str, selected: &str) -> String {
-    format!(
-        "(SELECT s.{selected} FROM album_shards s
-        WHERE s.album_num = a.album_num AND {year} BETWEEN s.start_year AND s.end_year
-        ORDER BY s.start_year LIMIT 1)"
-    )
+/// Whether `uid` still belongs to any configured album (destination follows the
+/// current binding at sync time, exactly like ordinary pending photos).
+pub(crate) fn uid_has_configured_album(conn: &Connection, uid: &str) -> Result<bool, DbError> {
+    let exists: Option<bool> = query_one(
+        conn,
+        "SELECT EXISTS(SELECT 1 FROM users u JOIN albums a USING(album_num) \
+         WHERE u.uid = ?1 AND a.configured = 1)",
+        [uid],
+        |row| Ok(row.get(0)?),
+    )?;
+    Ok(exists.unwrap_or(false))
 }
 
-/// Pending late rows stay tied to their original configured binding even across full syncs or restarts.
-pub(crate) fn watch_route_eligible_sql() -> String {
-    let year = "json_extract(origin.value, '$[2]')";
-    let shard = selected_watch_shard_sql(year, "start_year");
-    let id = selected_watch_shard_sql(year, "album_id");
-    format!(
-        "NOT EXISTS(SELECT 1 FROM meta origin
-         WHERE origin.key = 'watch_add_only:' || json_array(p.uid, p.pid)
-         AND NOT EXISTS(SELECT 1 FROM users u JOIN albums a USING(album_num)
-              WHERE u.uid = p.uid AND a.album_num = json_extract(origin.value, '$[0]')
-              AND a.album_id = json_extract(origin.value, '$[1]')
-              AND {shard} IS json_extract(origin.value, '$[3]')
-              AND COALESCE({id}, a.album_id) = json_extract(origin.value, '$[4]')
-              AND (SELECT COUNT(*) FROM album_shards s WHERE s.album_num = a.album_num
-                   AND {year} BETWEEN s.start_year AND s.end_year) <= 1
-              AND ({shard} IS NULL OR (
-                   NOT EXISTS(SELECT 1 FROM albums other WHERE other.album_id = json_extract(origin.value, '$[4]'))
-                   AND NOT EXISTS(SELECT 1 FROM album_shards other WHERE other.album_id = json_extract(origin.value, '$[4]')
-                       AND NOT (other.album_num = a.album_num AND other.start_year IS {shard}))))
-              AND {CURRENT_ROUTE_SQL}))"
-    )
-}
+/// The value is intentionally irrelevant, including obsolete route data on older rows.
+pub(crate) const FIRST_ATTEMPT_FILTER: &str = "AND (?3 IS NULL OR p.attempts BETWEEN ?3 AND ?4
+    OR (?4 >= 0 AND p.attempts = 0 AND EXISTS(SELECT 1 FROM meta WHERE key IN
+        ('watch_first_attempt:' || json_array(p.uid, p.pid), 'watch_add_only:' || json_array(p.uid, p.pid)))))";
 
-/// Reopen only untouched, durable late uploads after a watcher restart; leave ordinary attempts=0 alone.
-pub(crate) fn pending_add_only_uids(conn: &Connection) -> Result<HashSet<String>, DbError> {
-    let eligible = watch_route_eligible_sql();
-    let sql = format!(
-        "SELECT DISTINCT p.uid FROM meta m CROSS JOIN photos p
-         WHERE m.key GLOB 'watch_add_only:*'
-         AND p.uid = json_extract(substr(m.key, length(?1) + 1), '$[0]')
-         AND p.pid = json_extract(substr(m.key, length(?1) + 1), '$[1]')
-         AND p.status = 'pending' AND p.attempts = 0 AND {eligible}"
-    );
-    let mut stmt = conn.prepare_cached(&sql)?;
-    let rows = stmt.query_map([ADD_ONLY_PREFIX], |row| row.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
-}
-
-pub(crate) fn count_blocked_pending(conn: &Connection) -> Result<i64, DbError> {
-    let eligible = watch_route_eligible_sql();
-    let sql = format!(
-        "SELECT COUNT(*) FROM meta m CROSS JOIN photos p
-         WHERE m.key GLOB 'watch_add_only:*'
-         AND p.uid = json_extract(substr(m.key, length(?1) + 1), '$[0]')
-         AND p.pid = json_extract(substr(m.key, length(?1) + 1), '$[1]')
-         AND p.status = 'pending' AND NOT {eligible}"
-    );
-    Ok(conn
-        .prepare_cached(&sql)?
-        .query_row([ADD_ONLY_PREFIX], |row| row.get(0))?)
+pub(crate) fn forget_first_attempt(conn: &Connection, uid: &str, pid: &str) -> Result<(), DbError> {
+    conn.prepare_cached(
+        "DELETE FROM meta WHERE key IN ('watch_first_attempt:' || json_array(?1, ?2),
+                                       'watch_add_only:' || json_array(?1, ?2))",
+    )?
+    .execute(params![uid, pid])?;
+    Ok(())
 }
 
 pub(crate) fn purge_watch_state(conn: &Connection, uid: &str) -> Result<(), DbError> {
@@ -92,31 +49,11 @@ pub(crate) fn purge_watch_state(conn: &Connection, uid: &str) -> Result<(), DbEr
         pending.save(conn)?;
     }
     conn.execute(
-        "DELETE FROM meta WHERE key GLOB 'watch_add_only:*'
-         AND json_extract(substr(key, length(?1) + 1), '$[0]') = ?2",
-        params![ADD_ONLY_PREFIX, uid],
+        "DELETE FROM meta WHERE (key GLOB 'watch_first_attempt:*' OR key GLOB 'watch_add_only:*')
+         AND json_extract(substr(key, instr(key, ':') + 1), '$[0]') = ?1",
+        params![uid],
     )?;
     Ok(())
-}
-
-/// A ticket is pinned to a configured logical album and its saved primary collection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WatchRoute {
-    number: u32,
-    collection_id: String,
-}
-
-fn configured_route(conn: &Connection, uid: &str) -> Result<Option<WatchRoute>, DbError> {
-    let sql = format!(
-        "SELECT a.album_num, a.album_id FROM users u JOIN albums a USING(album_num)
-         WHERE u.uid = ?1 AND {CURRENT_ROUTE_SQL}"
-    );
-    query_one(conn, &sql, [uid], |row| {
-        Ok(WatchRoute {
-            number: row.get(0)?,
-            collection_id: row.get(1)?,
-        })
-    })
 }
 
 /// Exact identity and generation of one outstanding Live Watch recheck.
@@ -125,66 +62,8 @@ pub struct WatchRecheck {
     pub uid: String,
     pub post_id: String,
     pub due_at: i64,
-    expires_at: i64,
+    pub expires_at: i64,
     attempts: u8,
-    route: WatchRoute,
-}
-
-impl WatchRecheck {
-    pub(crate) fn route_is_current(&self, conn: &Connection) -> Result<bool, DbError> {
-        Ok(configured_route(conn, &self.uid)?.as_ref() == Some(&self.route))
-    }
-
-    /// Tie a newly queued PID to precisely the collection slot the existing uploader would use.
-    /// Return false if it cannot be proved to have a single already-bound target.
-    pub(crate) fn mark_add_only(
-        &self,
-        conn: &Connection,
-        pid: &str,
-        year: Option<i32>,
-    ) -> Result<bool, DbError> {
-        let mut statement = conn.prepare_cached(
-            "SELECT start_year, album_id FROM album_shards
-             WHERE album_num = ?1 AND ?2 BETWEEN start_year AND end_year
-             ORDER BY start_year LIMIT 2",
-        )?;
-        let shards = statement
-            .query_map(params![self.route.number, year], |row| {
-                Ok((row.get::<_, i32>(0)?, row.get::<_, String>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let (start, target) = match shards.as_slice() {
-            [] => (None, self.route.collection_id.as_str()),
-            [(year, id)] if !id.trim().is_empty() => (Some(*year), id.as_str()),
-            _ => return Ok(false),
-        };
-        if let Some(start) = start {
-            let conflicts: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM albums WHERE album_id = ?1
-                    UNION ALL SELECT 1 FROM album_shards WHERE album_id = ?1
-                    AND NOT (album_num = ?2 AND start_year = ?3))",
-                params![target, self.route.number, start],
-                |row| row.get(0),
-            )?;
-            if conflicts {
-                return Ok(false);
-            }
-        }
-        conn.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES (
-                'watch_add_only:' || json_array(?1, ?2), json_array(?3, ?4, ?5, ?6, ?7))",
-            params![
-                self.uid,
-                pid,
-                self.route.number,
-                self.route.collection_id,
-                year,
-                start,
-                target
-            ],
-        )?;
-        Ok(true)
-    }
 }
 
 pub(crate) struct Rechecks(Vec<WatchRecheck>);
@@ -240,27 +119,20 @@ impl Rechecks {
         {
             return Ok(false);
         }
-        let Some(route) = configured_route(conn, uid)? else {
+        if !uid_has_configured_album(conn, uid)? {
             return Ok(false);
-        };
+        }
         self.0.push(WatchRecheck {
             uid: uid.to_owned(),
             post_id: post_id.to_owned(),
             due_at: now.saturating_add(FIRST_DELAY),
             expires_at: now.saturating_add(EXPIRES_AFTER),
             attempts: 0,
-            route,
         });
         Ok(true)
     }
 
-    pub(crate) fn due(
-        self,
-        conn: &Connection,
-        uids: &HashSet<String>,
-        now: i64,
-        limit: usize,
-    ) -> Result<Vec<WatchRecheck>, DbError> {
+    pub(crate) fn due(self, uids: &HashSet<String>, now: i64, limit: usize) -> Vec<WatchRecheck> {
         let mut due: Vec<_> = self
             .0
             .into_iter()
@@ -272,16 +144,8 @@ impl Rechecks {
             })
             .collect();
         due.sort_by_key(|ticket| ticket.due_at);
-        let mut scoped = Vec::new();
-        for ticket in due {
-            if scoped.len() == limit {
-                break;
-            }
-            if ticket.route_is_current(conn)? {
-                scoped.push(ticket);
-            }
-        }
-        Ok(scoped)
+        due.truncate(limit);
+        due
     }
 
     /// Reserve before the request; stale or crashed requests cannot replay the same attempt.

@@ -132,7 +132,7 @@ impl<'a> WatchBatch<'a> {
 /// Summary of committing hydrated watch posts into `state.sqlite3`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WatchCommitOutcome {
-    /// (UID, post ID) pairs for which the commit added pending photos.
+    /// Newly discovered (UID, post ID) pairs; late-photo rechecks mark only their PIDs in SQLite.
     pub fresh_posts: Vec<(String, String)>,
     pub posts_committed: usize,
     pub photos_inserted: usize,
@@ -447,6 +447,7 @@ pub fn commit_watch_batch(
         let inserted = db
             .discovery
             .commit_watch_recheck(ticket, photos, batch.now, retry_delay)?;
+        // Rechecks mark individual PIDs durably, not every untouched sibling of this post.
         outcome.photos_inserted += inserted;
     }
 

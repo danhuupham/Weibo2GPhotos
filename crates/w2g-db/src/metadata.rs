@@ -16,7 +16,6 @@ use crate::rows::{
 };
 use crate::tx_mutations::{put_photo, unique_ids};
 use crate::values::now_utc_sql;
-use crate::watch_rechecks::IS_WATCH_ADD_ONLY;
 
 /// Resolve the album name owning `uid` (through `users.album_num`), with a per-call cache.
 pub(crate) fn resolve_user_album_name(
@@ -100,7 +99,7 @@ impl MetadataStore {
                  LEFT JOIN users u ON u.uid = p.uid \
                  LEFT JOIN albums a ON a.album_num = u.album_num \
                  WHERE p.status = 'uploaded' AND p.dedup_key IS NOT NULL \
-                 AND p.caption_status <> 'applied' AND NOT {IS_WATCH_ADD_ONLY} \
+                 AND p.caption_status <> 'applied' \
                  ORDER BY COALESCE(p.taken_ts, 0.0) DESC, p.uid ASC, p.pid ASC \
                  LIMIT ?1",
                 qualified_photo_columns("p")
@@ -138,12 +137,13 @@ impl MetadataStore {
     /// Count uploaded photos whose Google Photos caption is not applied yet.
     pub fn count_photos_needing_caption(&self) -> Result<i64, DbError> {
         self.handle.with_read(|conn| {
-            let sql = format!(
+            let count: i64 = conn.query_row(
                 "SELECT COUNT(*) FROM photos p INDEXED BY idx_photos_caption_pending
                  WHERE p.status = 'uploaded' AND p.dedup_key IS NOT NULL
-                 AND p.caption_status <> 'applied' AND NOT {IS_WATCH_ADD_ONLY}",
-            );
-            let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
+                 AND p.caption_status <> 'applied'",
+                [],
+                |row| row.get(0),
+            )?;
             Ok(count)
         })
     }
@@ -163,7 +163,7 @@ impl MetadataStore {
             let sql = format!(
                 "SELECT COUNT(*) FROM photos p WHERE p.uid = ? AND p.pid IN ({placeholders})
                  AND p.status = 'uploaded' AND p.dedup_key IS NOT NULL
-                 AND p.caption_status <> 'applied' AND NOT {IS_WATCH_ADD_ONLY}"
+                 AND p.caption_status <> 'applied'"
             );
             let mut values: Vec<rusqlite::types::Value> =
                 vec![rusqlite::types::Value::Text(uid.to_owned())];
@@ -247,7 +247,7 @@ impl MetadataStore {
                  LEFT JOIN users u ON u.uid = p.uid \
                  LEFT JOIN albums a ON a.album_num = u.album_num \
                  WHERE p.status = 'uploaded' AND p.dedup_key IS NOT NULL AND p.is_favorite = 0 \
-                 AND p.photo_score >= ?1 AND NOT {IS_WATCH_ADD_ONLY} \
+                 AND p.photo_score >= ?1 \
                  ORDER BY p.photo_score DESC, COALESCE(p.taken_ts, 0.0) DESC, p.uid ASC, p.pid ASC",
                 qualified_photo_columns("p")
             );

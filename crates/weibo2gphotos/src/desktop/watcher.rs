@@ -942,14 +942,6 @@ impl LiveWatchLoop {
         // Drop the read handle before any Weibo request or pacing sleep.
         let tickets = {
             let db = ReadOnlyDb::open(ctx.deps.db_path)?;
-            if db.count_blocked_watch_photos()? > 0 {
-                log_warn(
-                    "desktop.watcher",
-                    Some("watch_late_photo_binding_changed"),
-                    &[],
-                    "Late photos are waiting because their original configured album binding changed.",
-                );
-            }
             db.due_watch_rechecks(
                 ctx.configured_uids,
                 chrono::Utc::now().timestamp(),
