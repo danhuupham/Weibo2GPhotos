@@ -16,9 +16,9 @@ use w2g_gphotos::archive::{ARCHIVE_BATCH_SIZE, set_archive_batch};
 use w2g_gphotos::error::{RpcError, is_fatal_google_error};
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_gphotos::search::{
-    DEFAULT_COLLECTION_MAX_PAGES, DEFAULT_MAX_PAGES, RpcBudget, SCOPED_KEYWORD_MAX_PAGES,
-    SearchOptions, SearchWalkBlock, SearchWalkReport, collect_collection_dedup_keys,
-    collect_keyword_dedup_keys,
+    DEFAULT_COLLECTION_MAX_PAGES, DEFAULT_MAX_PAGES, MAX_EMPTY_COLLECTION_PAGES, RpcBudget,
+    SCOPED_KEYWORD_MAX_PAGES, SearchOptions, SearchWalkBlock, SearchWalkReport,
+    collect_collection_dedup_keys, collect_keyword_dedup_keys,
 };
 
 use super::cleanup_provenance::{self, ARCHIVED_WITHOUT_SOURCE};
@@ -275,9 +275,10 @@ fn collect_configured_search_matches(
     if !collections_eligible {
         skipped_sources.extend(config.collections.iter().map(|c| format!("collection:{c}")));
     }
-    // Limit optional keyword deepening to preserve budget for required Collection pages.
+    // Limit optional keyword deepening to preserve budget for required Collection pages
+    // plus their bounded empty-page continuations.
     let keyword_reserve = if collections_eligible {
-        config.collections.len() * DEFAULT_COLLECTION_MAX_PAGES
+        config.collections.len() * DEFAULT_COLLECTION_MAX_PAGES * (MAX_EMPTY_COLLECTION_PAGES + 1)
     } else {
         0
     };
