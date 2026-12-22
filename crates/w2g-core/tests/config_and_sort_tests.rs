@@ -666,100 +666,128 @@ fn test_config_search_trash_sync_and_atomic_save() {
 }
 
 #[test]
-fn scheduled_cleanup_uses_unified_album_scope_and_explicit_mode() {
+fn scheduled_cleanup_keeps_legacy_opt_ins_and_requires_explicit_scope() {
     use w2g_core::config_profiles::{ScheduledCleanup, SearchScopeSummary, validate_config_doc};
 
-    let mut doc = ConfigDocument::default();
-    assert!(!doc.search_trash.has_scheduled_targets());
-    assert_eq!(
-        doc.search_trash.search_scope_summary(),
-        SearchScopeSummary::default()
-    );
+    // Both retired keys appeared in the old example. Explicit false and omission both
+    // preserve the previous schedule, rather than opting in or breaking config loading.
+    for flags in [
+        "",
+        "allow_all_albums = false\nscheduled_archive_allow_all_albums = false\n",
+    ] {
+        let config = format!(
+            "[desktop]\nauto_trash_enabled = true\n[search_trash]\nkeywords = [\"poster\", \"menu\"]\n{flags}\
+             [search_trash.keyword_includes]\nposter = [\"Album A\"]"
+        );
+        let doc = parse_config_doc_str(&config).unwrap();
+        assert!(validate_config_doc(&doc).is_ok());
+        assert!(doc.desktop.auto_trash_enabled);
+        assert_eq!(
+            doc.search_trash.effective_scheduled_cleanup(),
+            Some(ScheduledCleanup::SearchAndTrash)
+        );
+        assert_eq!(
+            doc.search_trash.search_scope_summary(),
+            SearchScopeSummary {
+                configured_sources: 2,
+                active_sources: 1,
+                skipped_sources: 1,
+                unrestricted_search_sources: 0,
+                restricted_albums: true,
+            }
+        );
+    }
 
-    // Omitting include_albums targets all tracked albums identically to manual search.
-    doc.search_trash.keywords.push("poster".to_owned());
-    doc.search_trash.keywords.push("menu".to_owned());
-    doc.search_trash
-        .collections
-        .push("Screenshots & recordings".to_owned());
+    let mut doc = parse_config_doc_str(
+        "[search_trash]\nkeywords = [\"poster\", \"menu\"]\nallow_all_albums = true\n\
+         scheduled_cleanup = \"both\"\nscheduled_archive_allow_all_albums = true\n\
+         [search_trash.keyword_includes]\nposter = [\"Album A\"]",
+    )
+    .unwrap();
     assert!(validate_config_doc(&doc).is_ok());
-    assert!(doc.search_trash.has_scheduled_targets());
-    assert_eq!(
-        doc.search_trash.search_scope_summary(),
-        SearchScopeSummary {
-            configured_sources: 3,
-            active_sources: 3,
-            skipped_sources: 0,
-            restricted_albums: false,
-        }
-    );
-
-    // An empty per-keyword include skips only that keyword and reports it in the summary.
-    doc.search_trash
-        .keyword_includes
-        .insert("menu".to_owned(), Vec::new());
-    assert_eq!(
-        doc.search_trash.search_scope_summary(),
-        SearchScopeSummary {
-            configured_sources: 3,
-            active_sources: 2,
-            skipped_sources: 1,
-            restricted_albums: true,
-        }
-    );
-
-    // An explicit empty pass-wide include_albums matches nothing and never widens.
-    doc.search_trash.include_albums = Some(Vec::new());
-    assert!(validate_config_doc(&doc).is_ok());
-    assert!(!doc.search_trash.has_scheduled_targets());
-    assert_eq!(doc.search_trash.effective_scheduled_cleanup(), None);
-    assert_eq!(
-        doc.search_trash.search_scope_summary(),
-        SearchScopeSummary {
-            configured_sources: 3,
-            active_sources: 0,
-            skipped_sources: 3,
-            restricted_albums: true,
-        }
-    );
-
-    // Selecting Both or ArchiveToTrash explicitly opts into scheduled Archive without extra flags.
-    doc.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
-    assert!(validate_config_doc(&doc).is_ok());
-    assert!(doc.search_trash.has_scheduled_targets());
-    assert_eq!(
-        doc.search_trash.effective_scheduled_cleanup(),
-        Some(ScheduledCleanup::ArchiveToTrash)
-    );
-
-    doc.search_trash.include_albums = None;
     assert_eq!(
         doc.search_trash.effective_scheduled_cleanup(),
         Some(ScheduledCleanup::Both)
     );
+    assert_eq!(
+        doc.search_trash.search_scope_summary(),
+        SearchScopeSummary {
+            configured_sources: 2,
+            active_sources: 2,
+            skipped_sources: 0,
+            unrestricted_search_sources: 1,
+            restricted_albums: true,
+        }
+    );
 
-    // Non-canonical collection URLs match validation normalization and empty excludes do not look restricted.
-    let mut normalized_doc = ConfigDocument::default();
-    normalized_doc.search_trash.collections = vec![
+    // A stale or previously invalid mode cannot authorize the all-albums Archive sweep.
+    doc.search_trash.scheduled_archive_allow_all_albums = false;
+    assert_eq!(
+        doc.search_trash.effective_scheduled_cleanup(),
+        Some(ScheduledCleanup::SearchAndTrash)
+    );
+
+    // Explicit [] still matches nothing, even with an old true opt-in.
+    doc.search_trash.include_albums = Some(Vec::new());
+    assert!(validate_config_doc(&doc).is_ok());
+    assert_eq!(doc.search_trash.effective_scheduled_cleanup(), None);
+    assert_eq!(
+        doc.search_trash.search_scope_summary(),
+        SearchScopeSummary {
+            configured_sources: 2,
+            active_sources: 0,
+            skipped_sources: 2,
+            unrestricted_search_sources: 0,
+            restricted_albums: false,
+        }
+    );
+
+    doc.search_trash.scheduled_archive_allow_all_albums = true;
+    assert_eq!(
+        doc.search_trash.effective_scheduled_cleanup(),
+        Some(ScheduledCleanup::ArchiveToTrash)
+    );
+}
+
+#[test]
+fn scheduled_search_summary_normalizes_source_identity_and_counts_actual_filters() {
+    use w2g_core::config_profiles::{SearchScopeSummary, validate_config_doc};
+
+    let mut doc = ConfigDocument::default();
+    assert_eq!(
+        doc.search_trash.search_scope_summary(),
+        SearchScopeSummary::default()
+    );
+    doc.search_trash.allow_all_albums = true;
+    doc.search_trash.collections = vec![
         "https://photos.google.com/documents/AbCdEf".to_owned(),
         "documents/AbCdEf".to_owned(),
         "documents/ABCDEF".to_owned(),
     ];
-    normalized_doc.search_trash.keywords = vec!["poster".to_owned()];
-    normalized_doc.search_trash.exclude_albums = vec!["  ".to_owned()];
-    normalized_doc
-        .search_trash
+    doc.search_trash.keywords = vec!["poster".to_owned()];
+    doc.search_trash.exclude_albums = vec!["  ".to_owned()];
+    doc.search_trash
         .keyword_excludes
         .insert("poster".to_owned(), Vec::new());
-    assert!(validate_config_doc(&normalized_doc).is_ok());
+    assert!(validate_config_doc(&doc).is_ok());
     assert_eq!(
-        normalized_doc.search_trash.search_scope_summary(),
+        doc.search_trash.search_scope_summary(),
         SearchScopeSummary {
-            configured_sources: 3, // 2 distinct document tokens + 1 keyword
+            configured_sources: 3, // Two distinct document tokens and one keyword.
             active_sources: 3,
             skipped_sources: 0,
+            unrestricted_search_sources: 3,
             restricted_albums: false,
         }
+    );
+    doc.search_trash
+        .keyword_excludes
+        .insert("poster".to_owned(), vec!["Album A".to_owned()]);
+    assert_eq!(
+        doc.search_trash
+            .search_scope_summary()
+            .unrestricted_search_sources,
+        2
     );
 }
 

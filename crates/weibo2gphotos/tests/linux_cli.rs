@@ -178,21 +178,29 @@ fn schedule_requires_an_execution_time_only_when_enabled() {
     let original = "# before\n[runtime]\ndownload_ceiling = 8  # workers\n";
     fs::write(&config, original).unwrap();
 
-    for (flag, label) in [("--sync", "Sync"), ("--trash", "Search & Trash")] {
+    for (flag, label, cleanup_mode) in [
+        ("--sync", "Sync", None),
+        ("--trash", "Scheduled Cleanup", Some("search-and-trash")),
+        ("--trash", "Scheduled Cleanup", Some("archive-to-trash")),
+        ("--trash", "Scheduled Cleanup", Some("both")),
+    ] {
         for preview in [false, true] {
             let mut args = vec!["schedule", "set", flag, "on", "--json"];
+            if let Some(mode) = cleanup_mode {
+                args.extend(["--cleanup-mode", mode]);
+            }
             if preview {
                 args.push("--dry-run");
             }
             let result = cli(home.path(), &args);
             let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-            assert!(!result.status.success());
-            assert!(report["error"].as_str().unwrap().contains(label));
-            assert!(
-                report["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains("nonzero interval")
+            assert!(!result.status.success(), "{args:?}: {result:?}");
+            assert_eq!(
+                report["error"].as_str().unwrap(),
+                format!(
+                    "Configuration error: {label} needs at least one fixed time or a nonzero interval when enabled. Add a time or turn it off."
+                ),
+                "{args:?}: {report}"
             );
             assert_eq!(fs::read_to_string(&config).unwrap(), original);
         }
@@ -407,10 +415,10 @@ fn studio_schedule_save_uses_the_same_validation_and_toml_editor() {
             auto_trash_enabled: false,
             auto_trash_times: vec!["05:00".to_owned()],
             auto_trash_interval_hours: 0,
-            scheduled_cleanup: None,
+            cleanup_change: None,
             live_watch_enabled: false,
             live_watch_interval_minutes: current_watch_interval,
-            run_at_login: false,
+            run_at_login: None,
             close_to_tray: true,
         };
         let err = runtime.update_schedule_sync(&req).unwrap_err();

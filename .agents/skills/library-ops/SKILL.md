@@ -165,7 +165,7 @@ Use `--rebuild` to skip shard reuse on eligible splits. To merge shards back int
 Follow the [Studio launch guidance](../sync-ops/SKILL.md#cold-starting-desktop-studio-in-the-background-windows) for the interactive Windows session. Opening Studio can start scheduled work or Live Feed Watch.
 
 - Configure recurring sync, Live Feed Watch and scheduled cleanup in **Settings** → **Sync & schedules** or under `[desktop]` in [`config.toml`](../../../config.example.toml).
-- [Scheduled cleanup](../../../docs/design/operations.md#scheduled-jobs) defaults to Search & Trash only and uses the exact same `[search_trash]` album scope as `search-and-trash --dry-run`. Choose `Search & Trash`, `Archive to Trash`, or `Search & Trash + Archive to Trash` in **Settings** → **Sync & schedules**, via `schedule set --cleanup-mode`, or in `config.toml`. Preview search and Archive separately with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
+- [Scheduled cleanup](../../../docs/design/operations.md#scheduled-jobs) defaults to Search & Trash. A scheduled source without an include list needs `[search_trash].allow_all_albums = true`; manual Search previews can be broader. Archive on the cleanup clock requires an Archive mode and separate approval of its all-albums scope. Preview Search and Archive separately with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
 - For [Windows startup](../../../docs/design/operations.md#windows-startup), select **Start in the tray when I sign in to Windows**, then **Save Schedule**.
 - Closing the window hides to the system tray when `close_to_tray = true`; quit cleanly via the tray menu.
 

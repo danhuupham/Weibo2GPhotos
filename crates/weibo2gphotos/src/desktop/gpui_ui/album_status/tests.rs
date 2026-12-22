@@ -103,10 +103,12 @@ async fn open_status_window(
         cx.open_window(options, move |window, cx| {
             if !start_refresh {
                 use crate::desktop::gpui_ui::{
+                    locale::lock_component_locale_for_test,
                     preferences::{Language, Style},
                     theme,
                 };
 
+                let _locale_guard = lock_component_locale_for_test();
                 let mut style = Style::current(cx);
                 style.language = Language::En;
                 style.reduce_motion = true;
@@ -673,15 +675,16 @@ async fn album_destination_skeleton_keeps_controls_in_place_without_hiding_error
 #[gpui::test]
 async fn album_status_columns_update_when_studio_language_changes(cx: &mut TestAppContext) {
     use crate::desktop::gpui_ui::{
-        locale::lock_component_locale_for_test,
+        locale::{apply_component_locale, lock_component_locale_for_test},
         preferences::{Language, Style},
         theme,
     };
 
-    let _guard = lock_component_locale_for_test();
     let window = open_status_window(cx, Arc::new(Fixture::default()), false)
         .await
         .expect("open Album Status fixture");
+    let _guard = lock_component_locale_for_test();
+    apply_component_locale(Language::En);
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.simulate_accessibility_activation();
     cx.simulate_keystrokes("f5");

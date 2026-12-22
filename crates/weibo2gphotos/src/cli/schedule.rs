@@ -19,7 +19,7 @@ use super::{OutputArgs, OutputFormat};
 use crate::desktop::config_service::{normalize_schedule_times, validate_schedule_trigger};
 use crate::desktop::runtime::{DesktopRuntime, build_schedule_dto, with_cleanup_scope};
 use crate::error::AppError;
-use crate::platform::desktop_config::edit_schedule_settings;
+use crate::platform::desktop_config::{CleanupModeSettings, edit_schedule_settings};
 use crate::platform::lock::acquire_config_lock;
 use crate::platform::signal::install_signal_handler;
 use crate::platform::startup::{is_run_at_login_enabled, set_run_at_login_with_home};
@@ -92,7 +92,7 @@ struct ScheduleSetArgs {
     #[arg(
         long,
         value_enum,
-        help = "What scheduled cleanup runs: search-and-trash, archive-to-trash, or both"
+        help = "Set scheduled cleanup (Archive modes explicitly allow the scheduled Archive pass; Search scope is unchanged)"
     )]
     cleanup_mode: Option<CleanupModeArg>,
     #[arg(long, value_enum)]
@@ -234,9 +234,9 @@ fn set_schedule(
     let (desktop, search_trash, changed) =
         edit_schedule_settings(config_path, args.dry_run, |old, old_cleanup| {
             let next_desktop = apply_schedule_edits(old, args)?;
-            let next_cleanup = args
-                .cleanup_mode
-                .map_or(old_cleanup, CleanupModeArg::into_mode);
+            let next_cleanup = args.cleanup_mode.map_or(old_cleanup, |mode| {
+                CleanupModeSettings::selected(mode.into_mode())
+            });
             Ok((next_desktop, next_cleanup))
         })?;
     show_schedule(
@@ -300,6 +300,19 @@ fn show_schedule(
             schedule.auto_trash_interval_hours,
             schedule.next_trash_at.as_deref().unwrap_or("-")
         )?;
+        if scope.configured_mode.includes_archive() && !scope.archive_allowed {
+            writeln!(
+                io.out,
+                "Archive to Trash is blocked until an Archive mode is explicitly set."
+            )?;
+        }
+        if scope.configured_mode.includes_search() && scope.unrestricted_search_sources > 0 {
+            writeln!(
+                io.out,
+                "Scheduled Search: {} active sources span all tracked albums.",
+                scope.unrestricted_search_sources
+            )?;
+        }
         writeln!(
             io.out,
             "Live Feed Watch: {} (every {} min)",
@@ -589,13 +602,12 @@ mod tests {
         );
         let text = String::from_utf8(out).unwrap();
         assert!(
-            text.contains("Cleanup: true (mode: both; active search sources: 1/1;"),
+            text.contains("Cleanup: true (mode: both; active search sources: 0/1;"),
             "{text}"
         );
-        assert!(
-            std::fs::read_to_string(&config)
-                .unwrap()
-                .contains("scheduled_cleanup = \"both\"")
-        );
+        let saved = load_config_doc(&config).unwrap().search_trash;
+        assert_eq!(saved.scheduled_cleanup, ScheduledCleanup::Both);
+        assert!(saved.scheduled_archive_allow_all_albums);
+        assert!(!saved.allow_all_albums);
     }
 }
