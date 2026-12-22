@@ -10,8 +10,11 @@ use gpui::{
     KeyDownEvent, ObjectFit, Role, SharedString, Stateful, Window, div, img, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme as _, FocusTrapElement as _, IconName, Selectable as _, button::Button,
-    popover::Popover, scroll::ScrollableElement as _, skeleton::Skeleton,
+    ActiveTheme as _, Disableable as _, FocusTrapElement as _, IconName, Selectable as _,
+    button::{Button, ButtonVariants},
+    popover::Popover,
+    scroll::ScrollableElement as _,
+    skeleton::Skeleton,
 };
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
@@ -275,10 +278,6 @@ impl PhotosPane {
             || !self.filters.uid.is_empty()
             || !self.filters.status.is_empty()
             || !self.filters.note.trim().is_empty()
-    }
-
-    fn results_loading(&self, cx: &Context<'_, Self>) -> bool {
-        self.loading || self.note.read(cx).text().trim() != self.filters.note.trim()
     }
 
     fn filter_card(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
@@ -696,6 +695,7 @@ impl PhotosPane {
                     cx.notify();
                 }))
             });
+        let page_ready = !self.results_loading(cx);
         let actions = [
             (PhotoActionKind::Trash, tr("Review Trash")),
             (PhotoActionKind::Archive, tr("Review Archive")),
@@ -744,7 +744,8 @@ impl PhotosPane {
                         );
                         show_scope = false;
                     }
-                    let enabled = !self.loading && !self.busy && eligible > 0;
+                    let ready = if review { page_ready } else { !self.loading };
+                    let enabled = ready && !self.busy && eligible > 0;
                     let label = if review {
                         text.to_owned()
                     } else {
@@ -1223,51 +1224,12 @@ impl PhotosPane {
     fn cleanup_dialog(&self, review: &CleanupReview, cx: &mut Context<'_, Self>) -> AnyElement {
         let name = tr(review.kind.display_label());
         let id = review.id;
-        let can_apply = review
-            .result
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .is_some_and(|preview| preview.actionable_count() > 0);
-        let content = match &review.result {
-            None => div().child(tr("Reading selected photos locally…")),
-            Some(Err(message)) => div().child(message.clone()),
-            Some(Ok(preview)) => div()
-                .w_full()
-                .min_w_0()
-                .child(message(
-                    if preview.actionable_count() == 1 {
-                        "{} distinct Google Photos item can be changed."
-                    } else {
-                        "{} distinct Google Photos items can be changed."
-                    },
-                    &[&preview.actionable_count()],
-                ))
-                .child(
-                    div()
-                        .id("cleanup-photo-list")
-                        .w_full()
-                        .min_w_0()
-                        .max_h(px(200.))
-                        .overflow_y_scroll()
-                        .children(preview.items().iter().map(|item| {
-                            let album = item.album.as_deref().unwrap_or(tr("Unknown album"));
-                            let uid = item.uid.as_deref().unwrap_or("?");
-                            let pid = item.pid.as_deref().unwrap_or("?");
-                            let label = if item.outcome == PhotoActionOutcome::DryRunEligible {
-                                tr("Ready")
-                            } else {
-                                item.reason.as_deref().unwrap_or(tr("Blocked"))
-                            };
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .py_1()
-                                .text_sm()
-                                .whitespace_normal()
-                                .child(format!("{album} · {uid}:{pid} · {label}"))
-                        })),
-                ),
-        };
+        let can_apply = !self.results_loading(cx)
+            && review
+                .result
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .is_some_and(|preview| preview.actionable_count() > 0);
         let action_label = if review.kind == PhotoActionKind::Trash {
             tr("Move to Trash")
         } else {
@@ -1278,7 +1240,11 @@ impl PhotosPane {
                 card()
                     .focus_trap("photos-cleanup-confirm", &self.cleanup_focus)
                     .key_context("StudioPhotoDialog")
-                    .max_h_full()
+                    .on_key_down(cx.listener(Self::page_cleanup_review))
+                    .debug_selector(|| "cleanup-modal-card".into())
+                    // Keep the shell centered and the action bar fixed as the review settles.
+                    .h_full()
+                    .max_h(px(440.))
                     .w_full()
                     .min_w_0()
                     .max_w(px(680.))
@@ -1286,41 +1252,66 @@ impl PhotosPane {
                     .aria_label(message("Review {}", &[&name]))
                     .child(
                         div()
+                            .flex_none()
                             .text_xl()
-                            .child(message("Review {} for this page", &[&name])),
+                            .child(gpui::text!(
+                                id = "cleanup-review-heading",
+                                message("Review {} for this page", &[&name])
+                            )),
                     )
-                    .child(tr(
-                        "This changes the Google Photos library item, not just its album.",
-                    ))
-                    .child(tr("The preview shows albums tracked by this app."))
+                    .child(div().flex_none().child(gpui::text!(
+                        id = "cleanup-library-warning",
+                        tr("This changes the Google Photos library item, not just its album.")
+                    )))
+                    .child(div().flex_none().child(gpui::text!(
+                        id = "cleanup-preview-scope",
+                        tr("The preview shows albums tracked by this app.")
+                    )))
                     .when(review.hidden > 0, |el| {
-                        el.child(message(
-                            "Excluded by filters or on other pages · {}",
-                            &[&review.hidden],
-                        ))
+                        el.child(div().flex_none().child(gpui::text!(
+                            id = "cleanup-excluded-count",
+                            message("Excluded by filters or on other pages · {}", &[&review.hidden])
+                        )))
                     })
                     .child(
                         div()
-                            .id("cleanup-content")
+                            .debug_selector(|| "cleanup-content-viewport".into())
+                            .relative()
+                            .flex_1()
                             .min_h_0()
-                            .overflow_y_scrollbar()
-                            .child(content),
+                            .child(
+                                div()
+                                    .id(("cleanup-content", id))
+                                    .size_full()
+                                    .overflow_x_hidden()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&review.scroll)
+                                    .pr_3()
+                                    .child(cleanup_preview_content(review)),
+                            )
+                            .vertical_scrollbar(&review.scroll),
                     )
                     .child(
                         row()
                             .flex_none()
                             .flex_wrap()
                             .child(
-                                button("photos-cleanup-cancel", tr("Cancel"), true, true)
+                                Button::new("photos-cleanup-cancel")
+                                    .outline()
+                                    .label(tr("Cancel"))
                                     .track_focus(&self.cleanup_cancel)
                                     .debug_selector(|| "cleanup-cancel".into())
                                     .on_click(cx.listener(|this, _, _, cx| this.close_review(cx))),
                             )
                             .child(
-                                button("photos-cleanup-apply", action_label, can_apply, false)
+                                Button::new("photos-cleanup-apply")
+                                    .outline()
+                                    .label(action_label)
+                                    .disabled(!can_apply)
+                                    .debug_selector(|| "cleanup-apply".into())
                                     .when(
-                                        can_apply && review.kind == PhotoActionKind::Trash,
-                                        |el| el.text_color(tone(Tone::Danger)),
+                                        review.kind == PhotoActionKind::Trash,
+                                        ButtonVariants::danger,
                                     )
                                     .when(can_apply, |el| {
                                         el.on_click(cx.listener(move |this, _, _, cx| {
@@ -1331,6 +1322,33 @@ impl PhotosPane {
                     ),
             )
             .into_any_element()
+    }
+
+    fn page_cleanup_review(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(review) = &self.cleanup_review else {
+            return;
+        };
+        if event.keystroke.modifiers != gpui::Modifiers::none() {
+            return;
+        }
+        let page = review.scroll.bounds().size.height;
+        let delta = match event.keystroke.key.as_str() {
+            "pageup" => page,
+            "pagedown" => -page,
+            _ => return,
+        };
+        let offset = review.scroll.offset();
+        let y = (offset.y + delta).clamp(-review.scroll.max_offset().y, px(0.));
+        if y != offset.y {
+            review.scroll.set_offset(gpui::point(offset.x, y));
+            window.refresh();
+        }
+        cx.stop_propagation();
     }
 
     fn loupe(&self, target: &PhotoKey, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
@@ -1658,6 +1676,68 @@ fn loupe_media_well(preview: Option<&Arc<gpui::RenderImage>>, height: f32, loadi
                     .child(Skeleton::new().secondary().size_full().rounded_md()),
             )
         })
+}
+
+fn cleanup_preview_content(review: &CleanupReview) -> Div {
+    match &review.result {
+        None => div().child(gpui::text!(
+            id = "cleanup-preview-pending",
+            tr("Reading selected photos locally…")
+        )),
+        Some(Err(message)) => div().w_full().min_w_0().child(
+            div()
+                .id("cleanup-preview-error")
+                .role(Role::Alert)
+                .aria_label(message.clone())
+                .debug_selector(|| "cleanup-preview-end".into())
+                .w_full()
+                .min_w_0()
+                .whitespace_normal()
+                .child(gpui::text!(
+                    id = "cleanup-preview-error-label",
+                    message.clone()
+                )),
+        ),
+        Some(Ok(preview)) => div()
+            .w_full()
+            .min_w_0()
+            .child(gpui::text!(
+                id = "cleanup-preview-summary",
+                message(
+                    if preview.actionable_count() == 1 {
+                        "{} distinct Google Photos item can be changed."
+                    } else {
+                        "{} distinct Google Photos items can be changed."
+                    },
+                    &[&preview.actionable_count()]
+                )
+            ))
+            .child(div().id("cleanup-photo-list").w_full().min_w_0().children(
+                preview.items().iter().enumerate().map(|(index, item)| {
+                    let album = item.album.as_deref().unwrap_or(tr("Unknown album"));
+                    let uid = item.uid.as_deref().unwrap_or("?");
+                    let pid = item.pid.as_deref().unwrap_or("?");
+                    let label = if item.outcome == PhotoActionOutcome::DryRunEligible {
+                        tr("Ready")
+                    } else {
+                        item.reason.as_deref().unwrap_or(tr("Blocked"))
+                    };
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .py_1()
+                        .text_sm()
+                        .whitespace_normal()
+                        .when(index + 1 == preview.items().len(), |row| {
+                            row.debug_selector(|| "cleanup-preview-end".into())
+                        })
+                        .child(gpui::text!(
+                            id = ("cleanup-preview-row", index),
+                            format!("{album} · {uid}:{pid} · {label}")
+                        ))
+                }),
+            )),
+    }
 }
 
 fn modal(id: &'static str) -> Stateful<Div> {
