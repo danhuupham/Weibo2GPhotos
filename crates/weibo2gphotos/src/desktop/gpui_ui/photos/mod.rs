@@ -1236,6 +1236,33 @@ mod gpui_tests {
     }
 
     #[cfg(debug_assertions)]
+    #[track_caller]
+    pub(super) fn require(condition: bool, expectation: &str) -> Result<(), String> {
+        if condition {
+            Ok(())
+        } else {
+            Err(format!("{}: {expectation}", std::panic::Location::caller()))
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[track_caller]
+    pub(super) fn require_equal<L, R>(actual: &L, expected: &R) -> Result<(), String>
+    where
+        L: std::fmt::Debug + PartialEq<R> + ?Sized,
+        R: std::fmt::Debug + ?Sized,
+    {
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(format!(
+                "{}: expected {expected:?}, got {actual:?}",
+                std::panic::Location::caller()
+            ))
+        }
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn compact_cleanup_waits_for_the_latest_note_query(cx: &mut TestAppContext) {
         let result = check_latest_note_cleanup(cx);
@@ -1289,31 +1316,34 @@ mod gpui_tests {
         });
         cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(560.)));
         cx.run_until_parked();
-        cx.update(|window, _| assert_eq!(window.rem_size(), gpui::px(18.)));
+        cx.update(|window, _| require_equal(&window.rem_size(), &gpui::px(18.)))?;
         let selection = pane.read_with(cx, |pane, _| {
-            assert!(!pane.loading && pane.error.is_none());
-            assert_eq!(pane.page_items().len(), 2);
-            pane.selection.selected.clone()
-        });
+            require(
+                !pane.loading && pane.error.is_none(),
+                "the initial page loaded successfully",
+            )?;
+            require_equal(&pane.page_items().len(), &2)?;
+            Ok::<_, String>(pane.selection.selected.clone())
+        })?;
         cx.update(|window, app| pane.update(app, |pane, cx| pane.focus_search(window, cx)));
         cx.simulate_input("ghi chu moi");
         clock.advance_clock(Duration::from_millis(249));
         cx.run_until_parked();
         reject_cleanup_while_note_is_pending(&pane, cx)?;
-        assert_eq!(
-            pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
-            selection
-        );
-        assert_eq!(w2g_db::db_version_token(&db_path), version);
+        require_equal(
+            &pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
+            &selection,
+        )?;
+        require_equal(&w2g_db::db_version_token(&db_path), &version)?;
 
         clock.advance_clock(Duration::from_millis(1));
         cx.run_until_parked();
         review_latest_note_match(&pane, cx, &keys[1], &settle)?;
-        assert_eq!(
-            pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
-            selection
-        );
-        assert_eq!(w2g_db::db_version_token(&db_path), version);
+        require_equal(
+            &pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
+            &selection,
+        )?;
+        require_equal(&w2g_db::db_version_token(&db_path), &version)?;
         Ok(())
     }
 
@@ -1352,30 +1382,41 @@ mod gpui_tests {
         cx: &mut gpui::VisualTestContext,
     ) -> Result<(), String> {
         let id = pane.read_with(cx, |pane, app| {
-            assert!(!pane.loading && pane.filters.note.is_empty());
-            assert_eq!(pane.note.read(app).text(), "ghi chu moi");
-            assert_eq!(pane.page_items().len(), 2);
-            pane.cleanup_id
-        });
-        assert!(cx.debug_bounds("photos-pending-summary").is_some());
+            require(
+                !pane.loading && pane.filters.note.is_empty(),
+                "the old page remains cached until debounce settles",
+            )?;
+            require_equal(&pane.note.read(app).text(), &"ghi chu moi")?;
+            require_equal(&pane.page_items().len(), &2)?;
+            Ok::<_, String>(pane.cleanup_id)
+        })?;
+        require(
+            cx.debug_bounds("photos-pending-summary").is_some(),
+            "pending search is visible",
+        )?;
         for (kind, label) in [
             (PhotoActionKind::Archive, tr("Review Archive")),
             (PhotoActionKind::Trash, tr("Review Trash")),
         ] {
             click_cleanup_control(cx, label)?;
-            assert!(cx.debug_bounds("cleanup-cancel").is_none());
+            require(
+                cx.debug_bounds("cleanup-cancel").is_none(),
+                "pending search cannot open cleanup",
+            )?;
             // A stale rendered callback must also be rejected by the pane itself.
             pane.update(cx, |pane, cx| pane.request_action(kind, cx));
         }
         pane.read_with(cx, |pane, _| {
-            assert_eq!(pane.cleanup_id, id);
-            assert!(pane.cleanup_review.is_none() && !pane.busy);
-            assert!(
+            require_equal(&pane.cleanup_id, &id)?;
+            require(
+                pane.cleanup_review.is_none() && !pane.busy,
+                "pending search cannot dispatch cleanup",
+            )?;
+            require(
                 pane.cleanup_preview_gate.is_some(),
-                "no local review request was started"
-            );
-        });
-        Ok(())
+                "no local review request was started",
+            )
+        })
     }
 
     #[cfg(debug_assertions)]
@@ -1386,12 +1427,18 @@ mod gpui_tests {
         settle: &async_channel::Sender<Option<String>>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         pane.read_with(cx, |pane, _| {
-            assert_eq!(pane.filters.note, "ghi chu moi");
-            assert!(!pane.loading && pane.error.is_none());
-            assert_eq!(pane.page_items().len(), 1);
-            assert_eq!(photo_key(&pane.page_items()[0]), *fresh);
-        });
-        assert!(cx.debug_bounds("photos-pending-summary").is_none());
+            require_equal(&pane.filters.note, &"ghi chu moi")?;
+            require(
+                !pane.loading && pane.error.is_none(),
+                "the latest page loaded successfully",
+            )?;
+            require_equal(&pane.page_items().len(), &1)?;
+            require_equal(&photo_key(&pane.page_items()[0]), fresh)
+        })?;
+        require(
+            cx.debug_bounds("photos-pending-summary").is_none(),
+            "settled query has no pending notice",
+        )?;
         click_cleanup_control(cx, tr("Review Trash"))?;
         settle.try_send(None)?;
         cx.run_until_parked();
@@ -1405,12 +1452,13 @@ mod gpui_tests {
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
                 .ok_or("latest note preview did not succeed")?;
-            assert_eq!(review.hidden, 1, "the stale selection stays off this page");
-            assert_eq!(preview.actionable_count(), 1);
-            assert_eq!(preview.items().len(), 1);
-            assert_eq!(preview.items()[0].uid.as_deref(), Some(fresh.0.as_str()));
-            assert_eq!(preview.items()[0].pid.as_deref(), Some(fresh.1.as_str()));
-            Ok::<_, &'static str>(())
+            require_equal(&review.hidden, &1)
+                .map_err(|error| format!("the stale selection stays off this page: {error}"))?;
+            require_equal(&preview.actionable_count(), &1)?;
+            require_equal(&preview.items().len(), &1)?;
+            require_equal(&preview.items()[0].uid.as_deref(), &Some(fresh.0.as_str()))?;
+            require_equal(&preview.items()[0].pid.as_deref(), &Some(fresh.1.as_str()))?;
+            Ok::<_, String>(())
         })?;
         pane.update(cx, |pane, cx| {
             let id = pane
@@ -1421,21 +1469,27 @@ mod gpui_tests {
             // A stale Apply callback must stop even with an otherwise valid preview.
             pane.note
                 .update(cx, |input, cx| input.set_text("changed note", cx));
-            assert!(pane.results_loading(cx));
+            require(
+                pane.results_loading(cx),
+                "the changed input invalidates the review",
+            )?;
             pane.confirm_cleanup(id, cx);
-            assert!(!pane.busy);
-            assert_eq!(
-                pane.cleanup_review.as_ref().map(|review| review.id),
-                Some(id)
-            );
+            require(!pane.busy, "stale Apply must not start an action")?;
+            require_equal(
+                &pane.cleanup_review.as_ref().map(|review| review.id),
+                &Some(id),
+            )?;
             pane.note
                 .update(cx, |input, cx| input.set_text("ghi chu moi", cx));
-            Ok::<_, &'static str>(())
+            Ok::<_, String>(())
         })?;
         click_cleanup_control(cx, "cleanup-cancel")?;
         pane.read_with(cx, |pane, _| {
-            assert!(pane.cleanup_review.is_none() && !pane.busy);
-        });
+            require(
+                pane.cleanup_review.is_none() && !pane.busy,
+                "Cancel closes the review without dispatch",
+            )
+        })?;
         Ok(())
     }
 

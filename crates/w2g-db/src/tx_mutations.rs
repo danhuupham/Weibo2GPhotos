@@ -145,8 +145,14 @@ pub(crate) fn put_photo(
     pid: &str,
     photo: &StoredPhoto,
 ) -> Result<(), DbError> {
-    if get_photo(conn, uid, pid)?.as_ref() == Some(photo) {
+    let previous = get_photo(conn, uid, pid)?;
+    if previous.as_ref() == Some(photo) {
         return Ok(());
+    }
+    let untouched = |row: &StoredPhoto| row.status == PhotoStatus::Pending && row.attempts == 0;
+    if previous.is_some_and(|old| untouched(&old) != untouched(photo)) {
+        // Settling consumes eligibility; manually requeuing an older terminal row must not restore it.
+        crate::watch_rechecks::forget_first_attempt(conn, uid, pid)?;
     }
     insert_photo(conn, uid, pid, photo)
 }

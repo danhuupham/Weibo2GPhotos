@@ -4,7 +4,11 @@ use gpui::{
     Entity, FocusHandle, Modifiers, MouseButton, TestAppContext, VisualTestContext, px, size,
 };
 
-use super::{PhotosPane, gpui_tests::make_cleanup_fixture, photo_key};
+use super::{
+    PhotosPane,
+    gpui_tests::{make_cleanup_fixture, require, require_equal},
+    photo_key,
+};
 use crate::desktop::gpui_ui::{StudioRoot, StudioRoute, Workspace};
 use crate::desktop::runtime::DesktopRuntime;
 use w2g_db::queries::{PhotoItem, PhotosPage};
@@ -653,10 +657,10 @@ fn check_compact_cleanup_preview(
     for failed in [true, false] {
         check_cleanup_preview_layout(cx, &pane, targets.len(), failed)?;
         pane.read_with(cx, |pane, _| {
-            assert_eq!(pane.selection.selected, selection);
-            assert!(!pane.busy);
-        });
-        assert_eq!(w2g_db::db_version_token(&db_path), version);
+            require_equal(&pane.selection.selected, &selection)?;
+            require(!pane.busy, "Cancel must not start an action")
+        })?;
+        require_equal(&w2g_db::db_version_token(&db_path), &version)?;
     }
     Ok(())
 }
@@ -719,10 +723,10 @@ fn check_cleanup_preview_layout(
     failed: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     cx.update(|window, app| window.draw(app).clear(app));
-    assert!(
+    require(
         cx.debug_bounds("studio-notice-photos").is_none(),
-        "fixture starts without a Photos action result"
-    );
+        "fixture starts without a Photos action result",
+    )?;
     let (reply, gate) = async_channel::bounded(1);
     pane.update(cx, |pane, _| pane.cleanup_preview_gate = Some(gate));
     let opener = open_cleanup_layout_review(cx)?;
@@ -731,15 +735,24 @@ fn check_cleanup_preview_layout(
             .cleanup_review
             .as_ref()
             .ok_or("routed review missing")?;
-        assert!(review.result.is_none());
-        Ok::<_, &'static str>((pane.cleanup_cancel.clone(), review.id))
+        require(
+            review.result.is_none(),
+            "the preview is pending before the reply",
+        )?;
+        Ok::<_, String>((pane.cleanup_cancel.clone(), review.id))
     })?;
     let pending = cleanup_preview_bounds(cx)?;
     let [_, viewport, cancel_button, apply] = pending;
-    assert!(cancel_button.bottom() <= px(COMPACT_VIEWPORT[1]));
-    assert!(apply.bottom() <= px(COMPACT_VIEWPORT[1]));
+    require(
+        cancel_button.bottom() <= px(COMPACT_VIEWPORT[1]),
+        "Cancel fits in the compact viewport",
+    )?;
+    require(
+        apply.bottom() <= px(COMPACT_VIEWPORT[1]),
+        "Apply fits in the compact viewport",
+    )?;
     cx.simulate_keystrokes("tab");
-    assert_eq!(focused(cx).as_ref(), Some(&cancel));
+    require_equal(&focused(cx).as_ref(), &Some(&cancel))?;
     assert_cleanup_apply_blocked(cx, pane, apply, id)?;
 
     reply.try_send(failed.then(|| "Không thể đọc bản xem trước dọn ảnh trên máy. ".repeat(50)))?;
@@ -755,42 +768,51 @@ fn check_cleanup_preview_layout(
             .ok_or("local preview did not settle")?
         {
             Ok(preview) => {
-                assert!(!failed);
-                assert_eq!(preview.actionable_count(), count);
-                assert_eq!(preview.items().len(), count);
+                require(!failed, "failed reply cannot yield a successful preview")?;
+                require_equal(&preview.actionable_count(), &count)?;
+                require_equal(&preview.items().len(), &count)?;
             }
-            Err(_) => assert!(failed),
+            Err(_) => require(failed, "a successful reply must produce a preview")?,
         }
-        Ok::<_, &'static str>(())
+        Ok::<_, String>(())
     })?;
-    assert_eq!(cleanup_preview_bounds(cx)?, pending);
-    assert_eq!(focused(cx).as_ref(), Some(&cancel));
+    require_equal(&cleanup_preview_bounds(cx)?, &pending)?;
+    require_equal(&focused(cx).as_ref(), &Some(&cancel))?;
     cx.simulate_keystrokes("tab");
-    assert_eq!(focused(cx).as_ref() == Some(&cancel), failed);
+    require_equal(&(focused(cx).as_ref() == Some(&cancel)), &failed)?;
     if failed {
         assert_cleanup_apply_blocked(cx, pane, apply, id)?;
         let accessibility = cx.update(|window, app| {
             window.draw(app).clear(app);
             window.debug_a11y_tree_json()
         });
-        assert!(accessibility.is_some_and(|tree| tree.contains("Không thể đọc bản xem trước")));
+        require(
+            accessibility.is_some_and(|tree| tree.contains("Không thể đọc bản xem trước")),
+            "the failure message is exposed",
+        )?;
     } else {
-        assert!(cleanup_apply_exposes_click(cx)?);
+        require(
+            cleanup_apply_exposes_click(cx)?,
+            "Apply exposes its click action when ready",
+        )?;
         cx.simulate_keystrokes("shift-tab");
-        assert_eq!(focused(cx).as_ref(), Some(&cancel));
+        require_equal(&focused(cx).as_ref(), &Some(&cancel))?;
     }
     reveal_cleanup_preview_end(cx, pane, viewport)?;
-    assert_eq!(cleanup_preview_bounds(cx)?, pending);
-    assert_eq!(focused(cx).as_ref(), Some(&cancel));
+    require_equal(&cleanup_preview_bounds(cx)?, &pending)?;
+    require_equal(&focused(cx).as_ref(), &Some(&cancel))?;
     dismiss_cleanup_layout_review(cx, cancel_button, failed)?;
     cx.run_until_parked();
-    assert!(pane.read_with(cx, |pane, _| pane.cleanup_review.is_none()));
-    assert_eq!(focused(cx).as_ref(), Some(&opener));
+    require(
+        pane.read_with(cx, |pane, _| pane.cleanup_review.is_none()),
+        "Cancel dismisses the preview",
+    )?;
+    require_equal(&focused(cx).as_ref(), &Some(&opener))?;
     // Even a submitted action that fails without credentials posts a result.
-    assert!(
+    require(
         cx.debug_bounds("studio-notice-photos").is_none(),
-        "Cancel must not dispatch a Photos action"
-    );
+        "Cancel must not dispatch a Photos action",
+    )?;
     Ok(())
 }
 
@@ -834,20 +856,20 @@ fn assert_cleanup_apply_blocked(
     id: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let before = focused(cx).ok_or("Cancel focus missing")?;
-    assert!(!cleanup_apply_exposes_click(cx)?);
+    require(
+        !cleanup_apply_exposes_click(cx)?,
+        "disabled Apply cannot expose a click action",
+    )?;
     cx.simulate_click(apply.center(), Modifiers::none());
-    assert_eq!(
-        focused(cx).as_ref(),
-        Some(&before),
-        "disabled Apply cannot take focus"
-    );
+    require_equal(&focused(cx).as_ref(), &Some(&before))
+        .map_err(|error| format!("disabled Apply cannot take focus: {error}"))?;
     pane.read_with(cx, |pane, _| {
-        assert_eq!(
-            pane.cleanup_review.as_ref().map(|review| review.id),
-            Some(id)
-        );
-        assert!(!pane.busy);
-    });
+        require_equal(
+            &pane.cleanup_review.as_ref().map(|review| review.id),
+            &Some(id),
+        )?;
+        require(!pane.busy, "disabled Apply must not start an action")
+    })?;
     Ok(())
 }
 
@@ -879,7 +901,7 @@ fn reveal_cleanup_preview_end(
     cx: &mut VisualTestContext,
     pane: &Entity<PhotosPane>,
     viewport: gpui::Bounds<gpui::Pixels>,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     let (review, gallery, body) = pane.read_with(cx, |pane, _| {
         Ok::<_, &'static str>((
             pane.cleanup_review
@@ -893,7 +915,7 @@ fn reveal_cleanup_preview_end(
     })?;
     let underlying = (gallery.offset(), body.offset());
     let max_offset = review.max_offset().y;
-    assert!(max_offset > px(0.), "fixture must overflow");
+    require(max_offset > px(0.), "fixture must overflow")?;
     let position = viewport.center();
     cx.simulate_mouse_move(position, None, Modifiers::none());
     cx.simulate_event(gpui::ScrollEvent {
@@ -904,17 +926,20 @@ fn reveal_cleanup_preview_end(
         source: gpui::ScrollSource::Pointer,
     });
     let bottom = review.offset().y;
-    assert!(bottom < px(0.), "wheel scrolls the preview");
+    require(bottom < px(0.), "wheel scrolls the preview")?;
     cx.simulate_keystrokes("pageup");
     let above = review.offset().y;
-    assert!(above > bottom, "Page Up scrolls with focus still on Cancel");
+    require(above > bottom, "Page Up scrolls with focus still on Cancel")?;
     cx.simulate_keystrokes("pagedown");
-    assert!(review.offset().y < above, "Page Down scrolls the preview");
+    require(review.offset().y < above, "Page Down scrolls the preview")?;
     let end = cx
         .debug_bounds("cleanup-preview-end")
         .ok_or("rendered details missing")?;
-    assert!(end.bottom() > viewport.top() && end.bottom() <= viewport.bottom() + px(1.));
-    assert_eq!((gallery.offset(), body.offset()), underlying);
+    require(
+        end.bottom() > viewport.top() && end.bottom() <= viewport.bottom() + px(1.),
+        "the end of the review content becomes visible",
+    )?;
+    require_equal(&(gallery.offset(), body.offset()), &underlying)?;
     Ok(())
 }
 

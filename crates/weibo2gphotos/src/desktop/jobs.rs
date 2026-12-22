@@ -840,6 +840,73 @@ mod tests {
     }
 
     #[test]
+    fn quiet_watch_after_restart_scopes_a_late_pid_without_reopening_its_whole_post() {
+        use w2g_db::PendingPhoto;
+
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let mut settings = Settings::with_defaults(
+            vec![("Album".to_owned(), vec!["u1".to_owned()])],
+            runner.db_path.clone(),
+        );
+        let now = DateTime::parse_from_rfc3339("2026-12-02T18:30:00+08:00")
+            .unwrap()
+            .timestamp();
+        let due = now + 30 * 60;
+        let db = SyncDatabase::open(&runner.db_path).unwrap();
+        db.albums
+            .upsert_album_preserving_metadata(None, "Album", None, vec!["u1".to_owned()])
+            .unwrap();
+        let album = db.albums.album_num_for_name("Album").unwrap().unwrap();
+        let post = sample_watch_post("u1", "500100", "original");
+        db.discovery
+            .add_watch_discovery("u1", &post.record, &post.photos, now)
+            .unwrap();
+        let tickets = db
+            .read_view()
+            .due_watch_rechecks(&HashSet::from(["u1".to_owned()]), due, 1)
+            .unwrap();
+        let ticket = db
+            .discovery
+            .claim_watch_recheck(&tickets[0], due)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            db.discovery
+                .commit_watch_recheck(
+                    &ticket,
+                    &[PendingPhoto::new("late", "500100", None, 1, 1)],
+                    due,
+                    None,
+                )
+                .unwrap(),
+            1
+        );
+        drop(db);
+        drop(runner);
+
+        let restarted = make_test_runner(dir.path());
+        let (db, commit, attempts) = restarted
+            .prepare_watch_sync_commit(&mut settings, WatchBatch::new(&[]), None)
+            .unwrap();
+        assert_eq!(commit.photos_inserted, 0);
+        assert!(attempts["u1"].fresh_posts.is_empty());
+        assert!(
+            restarted
+                .watch_pending_attempts(&db.read_view(), |_| false)
+                .unwrap()
+                .is_empty()
+        );
+        let rows = db
+            .discovery
+            .collect_album_pending_chunk_filtered(album, 10, &[], Some(&attempts), None)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1.len(), 1);
+        assert_eq!(rows[0].1[0].pid, "late");
+    }
+
+    #[test]
     fn watch_retries_survive_restart_join_new_posts_and_stop_at_the_limit() {
         use w2g_db::PhotoFailureParams;
 
