@@ -354,7 +354,7 @@ interval. Choose what that clock runs via **Settings** → **Sync & schedules** 
 
 Scheduled Search & Trash uses the same sources and album filters as manual
 Search, with a separate authorization for sources without an effective include
-list. Those sources are skipped unless `[search_trash].allow_all_albums = true`.
+list. Those sources are skipped unless `[search_trash].scheduled_search_allow_all_albums = true`.
 Changing the cleanup mode does not widen Search. An explicit
 `include_albums = []` always matches nothing, even after opting in. Studio
 **Settings** and `schedule show` distinguish missing scopes from active sources,

@@ -63,7 +63,7 @@ title changes and repeat `album set` to retry mismatches.
 
 > [!WARNING]
 > Review [search filters](../../../docs/design/configuration-and-profiles.md#resolution-and-cli-management) before `album remove`.
-> Removing the only album in `include_albums` or a `keyword_includes` entry leaves
+> Removing the only album in `include_albums` or a keyword’s `only` list leaves
 > an explicit empty scope that matches nothing.
 
 ```powershell
@@ -165,7 +165,7 @@ Use `--rebuild` to skip shard reuse on eligible splits. To merge shards back int
 Follow the [Studio launch guidance](../sync-ops/SKILL.md#cold-starting-desktop-studio-in-the-background-windows) for the interactive Windows session. Opening Studio can start scheduled work or Live Feed Watch.
 
 - Configure recurring sync, Live Feed Watch and scheduled cleanup in **Settings** → **Sync & schedules** or under `[desktop]` in [`config.toml`](../../../config.example.toml).
-- [Scheduled cleanup](../../../docs/design/operations.md#scheduled-jobs) defaults to Search & Trash. A scheduled source without an include list needs `[search_trash].allow_all_albums = true`; manual Search previews can be broader. Archive on the cleanup clock requires an Archive mode and separate approval of its all-albums scope. Preview Search and Archive separately with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
+- [Scheduled cleanup](../../../docs/design/operations.md#scheduled-jobs) defaults to Search & Trash. A scheduled source without an include list needs `[search_trash].scheduled_search_allow_all_albums = true`; manual Search previews can be broader. Archive on the cleanup clock requires an Archive mode and separate approval of its all-albums scope. Preview Search and Archive separately with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
 - For [Windows startup](../../../docs/design/operations.md#windows-startup), select **Start in the tray when I sign in to Windows**, then **Save Schedule**.
 - Closing the window hides to the system tray when `close_to_tray = true`; quit cleanly via the tray menu.
 
@@ -189,9 +189,10 @@ for non-default files.
   `.gphotos_maint.lock`. They cannot run alongside Sync writing the same database.
   CLI lock contention exits with code `2`. Preview takes neither lock; both paths
   reserve remote calls through the separate [search budget lock](../../../docs/design/storage-and-run-safety.md#the-single-instance-lock).
-- Pass-wide album filters apply to both keywords and collections. Use
-  `keyword_includes` and `keyword_excludes` for individual keywords. Use quoted
-  phrases or album filters rather than unquoted `-term`, which validation rejects.
+- Set shared album filters in `[search_trash]`. In `[search_trash.keywords]`,
+  write [one query and scope per line](../../../docs/design/configuration-and-profiles.md#trash-targets-and-scoping).
+  Use `"all"` for the shared scope, `only` to limit albums and `except` to skip albums.
+  Keep exact phrases quoted. Validation rejects unquoted `-term`.
 - Report the scope, observed matches, changes and failures. Only `status: complete`
   with no matches means the required scan found nothing. An incomplete scan exits
   nonzero without search-driven changes. In scheduled `both` mode, Archive-to-Trash

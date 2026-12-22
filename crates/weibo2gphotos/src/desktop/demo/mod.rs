@@ -25,8 +25,8 @@ auto_trash_times = ["03:00"]
 live_watch_enabled = true
 live_watch_interval_minutes = 30
 
-[search_trash]
-keywords = ["poster"]
+[search_trash.keywords]
+poster = "all"
 "#;
 
 pub(super) fn auth_status(scenario: Scenario) -> AuthStatusDto {

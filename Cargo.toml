@@ -43,6 +43,7 @@ ctrlc = { version = "3.5", features = ["termination"] }
 flate2 = "1"
 httpdate = "1"
 image = { version = "0.25", default-features = false }
+indexmap = { version = "2", features = ["serde"] }
 insta = { version = "1", default-features = false, features = ["json"] }
 keyring-core = "1.1"
 libc = "0.2"

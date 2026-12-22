@@ -72,19 +72,21 @@ live_watch_enabled = false
 live_watch_interval_minutes = 60
 
 [search_trash]
-collections = []
-keywords = [] # e.g. ["poster", "meme", "cartoon"]
-# include_albums = ["Example Album"] # Explicit [] always matches nothing.
-# Manual Search can omit the include list. Scheduled sources without one require a separate opt-in.
-allow_all_albums = false
+# The auto_trash_* clock in [desktop] runs "search_and_trash", "archive_to_trash" or "both".
+scheduled_cleanup = "search_and_trash"
+scheduled_search_allow_all_albums = false # Allow scheduled searches without an include list.
+scheduled_archive_allow_all_albums = false # Allow scheduled Archive-to-Trash across all tracked albums.
+
+# These filters apply to collections and keywords. Archive-to-Trash ignores them.
+# include_albums = ["Example Album"] # Omit for no limit. An empty list matches nothing.
 exclude_albums = []
-scheduled_cleanup = "search_and_trash" # Or "archive_to_trash" / "both" (also editable in Studio Settings).
-# For Archive on the cleanup clock, confirm its all-albums scope as well as selecting its mode.
-scheduled_archive_allow_all_albums = false
+collections = [] # e.g. ["Screenshots & recordings"]
 
-[search_trash.keyword_includes]
-
-[search_trash.keyword_excludes]
+[search_trash.keywords]
+# Write one query per line, in search order. Each rule respects the shared filters above.
+# "poster"  = "all"
+# "cartoon" = { except = ["Album A", "Album B"] }
+# '"MENU"'  = { only = ["Album C"] } # Keep the inner quotes for an exact phrase.
 
 # Albums live in state.sqlite3 — add or update an album via:
 #   weibo2gphotos album set --name "Example Album" --uids 1234567890
