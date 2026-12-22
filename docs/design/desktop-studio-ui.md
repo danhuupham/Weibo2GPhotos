@@ -171,16 +171,20 @@ the same UTF-8 JSON up to 4096 bytes and rejects extra fields. In Settings,
 palette by name; type to filter the dropdown. **Default font** searches the
 system and bundled font families without downloading anything. If a chosen
 family is unavailable, Studio uses the system font without discarding your
-choice. Select **Apply appearance** to save a preview, or **Cancel** to
-restore your previous settings.
+choice. Expand **Fonts by area** for headings, navigation, workspace content
+and form fields, or table and diagnostic text. **Use default font** follows
+your Default font; **System** always requests the system font. A missing area
+font falls back to the effective default. Select **Apply appearance** to save
+a preview, or **Cancel** to restore your previous settings.
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "theme": "dark",
   "palette": "solarized-dark",
   "language": "system",
-  "font": {"family": "IBM Plex Mono"},
+  "font": "system",
+  "font_overrides": {"headings": "serif", "data": {"family": "IBM Plex Mono"}},
   "size": 16,
   "compact": false,
   "contrast": false,
@@ -192,16 +196,18 @@ restore your previous settings.
 Choose `dark`, `light` or `system` for the color scheme (`theme`), `en`, `vi` or
 `system` for language, and 14, 16 or 18 for size. For `font`, use `system`,
 `sans` (IBM Plex Sans), `serif` (IBM Plex Serif), or a named family object
-as shown. Only the selected value is saved or copied, never the font list.
+as shown. The optional `font_overrides` object accepts `headings`, `navigation`,
+`body`, and `data` with the same values. Omit a role to follow the default.
+Only selected values are saved or copied, never the font list.
 A palette follows the color scheme using its own light or dark partner. If a
 family has no partner in that scheme (for example Aurora in Dark), Studio
 uses Classic until the matching scheme returns. Your saved choice does not
 change. All palettes work offline.
 
-Studio reads version 1 and 2 files and clipboard documents without changing
+Studio reads version 1–3 files and clipboard documents without changing
 their saved font, size, scheme, or other choices. Version 1 uses Classic;
-version 2 preserves its chosen palette. Bundled palettes supply their own
-accent. Version 3 still accepts the legacy accent for Classic, but Settings
+versions 2 and 3 preserve their chosen palette. Bundled palettes supply their
+own accent. The document still accepts the legacy accent for Classic; Settings
 has no Accent control. The local file upgrades on the next Apply, not on
 preview or import. Invalid imports leave the current style intact. An
 unreadable file uses defaults.

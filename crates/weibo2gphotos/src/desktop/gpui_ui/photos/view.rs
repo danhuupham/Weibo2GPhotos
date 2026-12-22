@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::gpui_ui::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, number,
-    theme::{Tone, card, empty_state, eyebrow, paint_scope, tone},
+    theme::{FontRole, Tone, card, empty_state, eyebrow, paint_scope, tone, with_role_font},
 };
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, ElementId, Focusable as _, FontWeight,
@@ -1365,7 +1365,7 @@ impl PhotosPane {
                                     .gap_1()
                                     .child(eyebrow(tr("PHOTO DETAILS")))
                                     .child(
-                                        div()
+                                        with_role_font(div(), FontRole::Headings)
                                             .id("photos-loupe-title")
                                             .role(Role::Heading)
                                             .text_xl()

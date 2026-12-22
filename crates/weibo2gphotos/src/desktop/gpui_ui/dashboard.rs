@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::desktop::gpui_ui::theme::{
-    Tone, card, empty_state, eyebrow, paint_scope, section_title, tone,
+    FontRole, Tone, card, empty_state, eyebrow, paint_scope, section_title, tone, with_role_font,
 };
 use gpui::{
     AnyWindowHandle, App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
@@ -1267,7 +1267,7 @@ fn metric_value(value: String, badge: Option<String>, color: Tone) -> Div {
 }
 
 fn display_number(value: String) -> Div {
-    div()
+    with_role_font(div(), FontRole::Data)
         .text_2xl()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(value)
@@ -1613,7 +1613,11 @@ fn upload_stats(buckets: &[UploadBucket], uploaded: bool, filtered: bool, peak: 
                 .flex_1()
                 .items_center()
                 .child(div().text_xs().text_color(tone(Tone::Muted)).child(label))
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(value))
+                .child(
+                    with_role_font(div(), FontRole::Data)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(value),
+                )
         }))
 }
 
