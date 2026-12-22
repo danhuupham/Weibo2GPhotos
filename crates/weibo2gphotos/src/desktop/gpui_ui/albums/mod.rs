@@ -301,6 +301,7 @@ impl AlbumsPane {
 
     pub(crate) fn revert(&mut self, cx: &mut Context<'_, Self>) {
         self.draft = self.baseline.clone();
+        self.lookups.draft_replaced();
         self.sync_fields(cx);
         self.confirmation = None;
         cx.notify();
@@ -354,14 +355,24 @@ impl AlbumsPane {
     ) {
         self.config_error = view.error;
         self.albums = view.albums;
-        if self.creating && preferred.is_none() {
+        let passive_refresh = preferred.is_none();
+        if (self.creating && passive_refresh) || self.is_dirty() {
             return;
         }
         let selected = preferred
             .or_else(|| self.selected.clone())
             .filter(|name| self.albums.iter().any(|album| album.name == *name))
             .or_else(|| self.albums.first().map(|album| album.name.clone()));
-        if !self.is_dirty() {
+        // An unchanged background snapshot does not replace an active draft.
+        // Preserve the existing refresh behavior for open confirmations.
+        let same_draft = passive_refresh
+            && self.confirmation.is_none()
+            && selected == self.selected
+            && selected
+                .as_deref()
+                .and_then(|name| self.albums.iter().find(|album| album.name == name))
+                .is_some_and(|album| self.baseline == AlbumDraft::from_album(Some(album)));
+        if !same_draft {
             self.select(selected, cx);
         }
     }
