@@ -25,7 +25,7 @@ use w2g_db::{DbError, FailureClass, FailuresPayload, ReadOnlyDb, SyncRunRecord};
 
 use super::{
     StudioRoute,
-    theme::{Tone, paint_scope, tone},
+    theme::{FontRole, Tone, paint_scope, tone, with_role_font},
 };
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind};
@@ -548,7 +548,7 @@ impl IssuesPane {
             Some(RunStatus::Failed) => tone(Tone::Danger),
             _ => tone(Tone::Warning),
         };
-        let mut row = v_flex()
+        let mut row = with_role_font(v_flex(), FontRole::Data)
             .id(format!("issues-run-{id}"))
             .gap_1()
             .pt_2()
@@ -737,7 +737,7 @@ impl Render for IssuesPane {
 }
 
 fn section_heading(text: &'static str) -> gpui::Stateful<Div> {
-    div()
+    with_role_font(div(), FontRole::Headings)
         .id(text)
         .role(Role::Heading)
         .text_lg()
