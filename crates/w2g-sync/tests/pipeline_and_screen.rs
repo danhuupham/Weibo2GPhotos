@@ -1481,11 +1481,7 @@ mod tests {
             assert_eq!(fixture.due(due - 1), Vec::new());
             let outcome = fixture.apply(due);
             assert_eq!(outcome.photos_inserted, 1);
-            assert!(
-                outcome
-                    .fresh_posts
-                    .contains(&("u_cfg".to_owned(), "500010".to_owned()))
-            );
+            assert!(outcome.fresh_posts.is_empty());
             assert_eq!(fixture.apply(due + 60).photos_inserted, 0);
             let db = fixture.db();
             let original = db
@@ -1509,27 +1505,16 @@ mod tests {
                 .album_num_for_name("Album A")
                 .unwrap()
                 .unwrap();
-            // Without a fresh-post marker (e.g. after a restart loses the
-            // in-memory set), a retries-only watch scope skips the untouched
-            // late row; the next ordinary sync collects it.
+            // This is a new DB session; no in-memory post submission grants eligibility.
+            let scope = reopened_watch_scope(&db);
+            assert_eq!(scope.len(), 1);
             let watch_scope = db
                 .discovery
-                .collect_album_pending_chunk_filtered(
-                    album_num,
-                    10,
-                    &[],
-                    Some(&std::collections::HashMap::from([(
-                        "u_cfg".to_owned(),
-                        w2g_db::PendingAttempts::retries(3),
-                    )])),
-                    None,
-                )
+                .collect_album_pending_chunk_filtered(album_num, 10, &[], Some(&scope), None)
                 .unwrap();
-            assert!(
-                watch_scope
-                    .iter()
-                    .all(|(_, rows)| rows.iter().all(|row| row.pid != "pic_late_b"))
-            );
+            assert_eq!(watch_scope.len(), 1);
+            assert_eq!(watch_scope[0].1.len(), 1);
+            assert_eq!(watch_scope[0].1[0].pid, "pic_late_b");
             let pending = db
                 .discovery
                 .collect_album_pending_chunk(album_num, 10, &[])
@@ -1812,10 +1797,56 @@ mod tests {
         assert!(has_late(&db));
     }
 
+    fn reopened_watch_scope(db: &w2g_db::SyncDatabase) -> w2g_db::PendingAttemptsByUid {
+        db.read_view()
+            .pending_watch_uids(3)
+            .unwrap()
+            .into_iter()
+            .map(|uid| (uid, w2g_db::PendingAttempts::retries(3)))
+            .collect()
+    }
+
+    #[test]
+    fn quiet_watch_uploads_only_the_late_pid_after_restart() {
+        let fixture = LateWatchFixture::seeded();
+        fixture.detail(Ok(Post {
+            id: "500010".to_owned(),
+            user_id: "u_cfg".to_owned(),
+            created_at: Some(dt("2026-12-02T18:10:00+08:00")),
+            is_original: true,
+            pic_urls: vec!["https://wx1.sinaimg.cn/large/pic_late_b.jpg".to_owned()],
+            ..Post::default()
+        }));
+        assert_eq!(fixture.apply(fixture.now + 30 * 60).photos_inserted, 1);
+        let albums = vec![("Album A".to_owned(), vec!["u_cfg".to_owned()])];
+        let (settings, db) = temp_settings_and_db(fixture.db_path.parent().unwrap(), albums);
+        let scope = reopened_watch_scope(&db);
+        run_watch_drain_check(&settings, &db, &fixture.weibo, "pic_late_b", scope);
+        assert_eq!(
+            db.query_photo_detail("u_cfg", "pic_late_b")
+                .unwrap()
+                .unwrap()
+                .item
+                .status,
+            PhotoStatus::Uploaded.as_str(),
+        );
+        // Original, still unattempted sibling from before the restart stays for ordinary Sync.
+        let sibling = db
+            .query_photo_detail("u_cfg", "pic_watch_1")
+            .unwrap()
+            .unwrap()
+            .item;
+        assert_eq!(sibling.status, PhotoStatus::Pending.as_str());
+        assert_eq!(sibling.attempts, 0);
+        assert!(reopened_watch_scope(&db).is_empty());
+    }
+
     fn run_watch_drain_check(
         settings: &w2g_core::config::Settings,
         db: &std::sync::Arc<w2g_db::SyncDatabase>,
         weibo: &std::sync::Arc<WatchMockWeibo>,
+        pid: &str,
+        scope: w2g_db::PendingAttemptsByUid,
     ) {
         use crate::support::{MockRpcBackend, make_patterned_jpeg};
         use std::sync::Arc;
@@ -1827,11 +1858,11 @@ mod tests {
         let media = Arc::new(MockMedia::default());
         let jpg = make_patterned_jpeg(200, 200, 11);
         media.previews.lock().unwrap().insert(
-            "https://wx1.sinaimg.cn/mw1024/pic_watch_1.jpg".to_owned(),
+            format!("https://wx1.sinaimg.cn/mw1024/{pid}.jpg"),
             jpg.clone(),
         );
         media.originals.lock().unwrap().insert(
-            "https://wx1.sinaimg.cn/large/pic_watch_1.jpg".to_owned(),
+            format!("https://wx1.sinaimg.cn/large/{pid}.jpg"),
             Ok(Some(jpg)),
         );
         let backend = Arc::new(MockRpcBackend::default());
@@ -1860,13 +1891,7 @@ mod tests {
                 trigger_name: Some("watch"),
                 skip_discovery: true,
                 skip_startup_metadata: true,
-                pending_attempts_by_uid: Some(w2g_db::PendingAttemptsByUid::from([(
-                    "u_cfg".to_owned(),
-                    w2g_db::PendingAttempts {
-                        max_attempts: 3,
-                        fresh_posts: ["500010".to_owned()].into(),
-                    },
-                )])),
+                pending_attempts_by_uid: Some(scope),
                 on_bridge_ready: None,
                 face_filter_override: None,
             },
@@ -1972,7 +1997,19 @@ mod tests {
             })
         );
 
-        run_watch_drain_check(&settings, &db, &weibo);
+        run_watch_drain_check(
+            &settings,
+            &db,
+            &weibo,
+            "pic_watch_1",
+            w2g_db::PendingAttemptsByUid::from([(
+                "u_cfg".to_owned(),
+                w2g_db::PendingAttempts {
+                    max_attempts: 3,
+                    fresh_posts: ["500010".to_owned()].into(),
+                },
+            )]),
+        );
     }
 
     fn seed_live_bridge_fixture() -> (std::sync::Arc<MockWeibo>, std::sync::Arc<MockMedia>) {

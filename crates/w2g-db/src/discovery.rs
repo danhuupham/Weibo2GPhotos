@@ -20,9 +20,11 @@ use crate::tx_mutations::{
     put_post, refresh_post_statuses, set_meta_i64, stage_post_metadata, unique_ids,
 };
 use crate::values::{normalize_cursor, now_utc_sql, truncate_error};
-use crate::watch_rechecks::{Rechecks, WatchRecheck, uid_has_configured_album};
+use crate::watch_rechecks::{
+    FIRST_ATTEMPT_FILTER, Rechecks, WatchRecheck, uid_has_configured_album,
+};
 
-/// A filtered drain skips unlisted UIDs and only takes untouched photos from submitted posts.
+/// A filtered drain skips unlisted UIDs and limits untouched photos to new posts or marked PIDs.
 pub type PendingAttemptsByUid = HashMap<String, PendingAttempts>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,12 +99,16 @@ fn insert_late_watch_photos(
         .ok_or_else(|| {
             DbError::InvalidInput("No free local photo slot for the watched post".to_owned())
         })?;
+    let mut mark = conn.prepare_cached(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('watch_first_attempt:' || json_array(?1, ?2), '1')",
+    )?;
     for (photo, slot) in photos
         .iter_mut()
         .zip(last_slot.max(0).saturating_add(1)..=last_new_slot)
     {
         photo.pic_idx = slot;
         photo.total_pics = last_new_slot;
+        mark.execute(params![ticket.uid, photo.pid])?;
     }
     DiscoveryStore::insert_discovery_tx(conn, &ticket.uid, &[&ticket.post_id], photos, &[])
 }
@@ -246,6 +252,10 @@ impl DiscoveryStore {
             if !has_pending {
                 return Ok(None);
             }
+            let count_eligible = format!(
+                "SELECT COUNT(*) FROM photos p WHERE p.uid = ?1 AND p.post_id = ?2
+                 AND p.status = 'pending' {FIRST_ATTEMPT_FILTER}"
+            );
             let mut stmt = conn.prepare_cached(PENDING_POSTS_SQL)?;
             let mut rows = stmt.query(params![album, uid_filter])?;
             while let Some(row) = rows.next()? {
@@ -262,13 +272,10 @@ impl DiscoveryStore {
                         continue;
                     };
                     let range = attempts.for_post(&post_id);
-                    conn.prepare_cached(
-                        "SELECT COUNT(*) FROM photos p WHERE p.uid = ?1 AND p.post_id = ?2
-                             AND p.status = 'pending' AND p.attempts BETWEEN ?3 AND ?4",
-                    )?
-                    .query_row(params![uid, post_id, range.start(), range.end()], |row| {
-                        row.get(0)
-                    })?
+                    conn.prepare_cached(&count_eligible)?
+                        .query_row(params![uid, post_id, range.start(), range.end()], |row| {
+                            row.get(0)
+                        })?
                 } else {
                     conn.prepare_cached(
                         "SELECT COUNT(*) FROM photos p WHERE p.uid = ?1 AND p.post_id = ?2
@@ -320,6 +327,13 @@ impl DiscoveryStore {
             let mut rows = stmt.query(params![i64::from(album_num), uid_filter])?;
             let mut out: Vec<(AlbumPendingPost, Vec<PendingPhoto>)> = Vec::new();
             let mut collected_photos = 0_usize;
+            let select_photos = format!(
+                "SELECT p.pid, p.post_id, p.taken_at, p.pic_idx, p.total_pics, p.ext,
+                 p.live_video_url, p.taken_ts, p.attempts FROM photos p
+                 WHERE p.uid = ?1 AND p.post_id = ?2 AND p.status = 'pending' {FIRST_ATTEMPT_FILTER}
+                 ORDER BY p.pic_idx ASC, p.pid ASC"
+            );
+            let mut p_stmt = conn.prepare_cached(&select_photos)?;
             while let Some(row) = rows.next()? {
                 if !out.is_empty() && collected_photos >= budget {
                     break;
@@ -340,23 +354,16 @@ impl DiscoveryStore {
                 }
                 let posted_ts: Option<f64> = row.get(2)?;
 
-                let mut p_stmt = conn.prepare_cached(
-                    "SELECT p.pid, p.post_id, p.taken_at, p.pic_idx, p.total_pics, p.ext,
-                     p.live_video_url, p.taken_ts, p.attempts FROM photos p
-                     WHERE p.uid = ?1 AND p.post_id = ?2 AND p.status = 'pending'
-                     ORDER BY p.pic_idx ASC, p.pid ASC",
-                )?;
                 let mut post_photos = Vec::new();
                 {
-                    let mut prows = p_stmt.query(params![uid, post_id])?;
+                    let mut prows = p_stmt.query(params![
+                        uid,
+                        post_id,
+                        range.as_ref().map(RangeInclusive::start),
+                        range.as_ref().map(RangeInclusive::end),
+                    ])?;
                     while let Some(prow) = prows.next()? {
                         let attempts: i32 = prow.get(8)?;
-                        if range
-                            .as_ref()
-                            .is_some_and(|allowed| !allowed.contains(&attempts))
-                        {
-                            continue;
-                        }
                         post_photos.push(PendingPhoto {
                             pid: prow.get(0)?,
                             post_id: prow.get(1)?,

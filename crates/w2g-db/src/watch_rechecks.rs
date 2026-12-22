@@ -29,15 +29,28 @@ pub(crate) fn uid_has_configured_album(conn: &Connection, uid: &str) -> Result<b
     Ok(exists.unwrap_or(false))
 }
 
+/// The value is intentionally irrelevant, including obsolete route data on older rows.
+pub(crate) const FIRST_ATTEMPT_FILTER: &str = "AND (?3 IS NULL OR p.attempts BETWEEN ?3 AND ?4
+    OR (?4 >= 0 AND p.attempts = 0 AND EXISTS(SELECT 1 FROM meta WHERE key IN
+        ('watch_first_attempt:' || json_array(p.uid, p.pid), 'watch_add_only:' || json_array(p.uid, p.pid)))))";
+
+pub(crate) fn forget_first_attempt(conn: &Connection, uid: &str, pid: &str) -> Result<(), DbError> {
+    conn.prepare_cached(
+        "DELETE FROM meta WHERE key IN ('watch_first_attempt:' || json_array(?1, ?2),
+                                       'watch_add_only:' || json_array(?1, ?2))",
+    )?
+    .execute(params![uid, pid])?;
+    Ok(())
+}
+
 pub(crate) fn purge_watch_state(conn: &Connection, uid: &str) -> Result<(), DbError> {
     let mut pending = Rechecks::load(conn)?;
     if pending.purge_uid(uid) {
         pending.save(conn)?;
     }
-    // Legacy rows written before late photos became ordinary pending photos.
     conn.execute(
-        "DELETE FROM meta WHERE key GLOB 'watch_add_only:*'
-         AND json_extract(substr(key, length('watch_add_only:') + 1), '$[0]') = ?1",
+        "DELETE FROM meta WHERE (key GLOB 'watch_first_attempt:*' OR key GLOB 'watch_add_only:*')
+         AND json_extract(substr(key, instr(key, ':') + 1), '$[0]') = ?1",
         params![uid],
     )?;
     Ok(())

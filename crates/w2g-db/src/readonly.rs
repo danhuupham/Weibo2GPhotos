@@ -586,13 +586,32 @@ impl ReadOnlyDb {
 
     /// Accounts with retryable pending photos, including work from previous sessions.
     pub fn pending_retry_uids(&self, max_attempts: i32) -> Result<HashSet<String>, DbError> {
+        self.watch_queue_uids(max_attempts, false)
+    }
+
+    /// Accounts with retryable photos or a durable, untouched Watch PID, including after restart.
+    pub fn pending_watch_uids(&self, max_attempts: i32) -> Result<HashSet<String>, DbError> {
+        self.watch_queue_uids(max_attempts, true)
+    }
+
+    fn watch_queue_uids(
+        &self,
+        max_attempts: i32,
+        include_first_attempts: bool,
+    ) -> Result<HashSet<String>, DbError> {
         self.with_read(|conn| {
             // Restate the partial index predicate so SQLite can use the failure index.
             let sql = "SELECT DISTINCT p.uid FROM photos p INDEXED BY idx_photos_failures
                 WHERE p.status = 'pending' AND p.attempts BETWEEN 1 AND ?1
-                AND ((p.status = 'pending' AND p.attempts > 0) OR p.status = 'failed')";
+                AND ((p.status = 'pending' AND p.attempts > 0) OR p.status = 'failed')
+                UNION
+                SELECT p.uid FROM meta m CROSS JOIN photos p
+                WHERE ?2 AND ?1 >= 0 AND (m.key GLOB 'watch_first_attempt:*' OR m.key GLOB 'watch_add_only:*')
+                AND p.uid = json_extract(substr(m.key, instr(m.key, ':') + 1), '$[0]')
+                AND p.pid = json_extract(substr(m.key, instr(m.key, ':') + 1), '$[1]')
+                AND p.status = 'pending' AND p.attempts = 0";
             let mut stmt = conn.prepare_cached(sql)?;
-            let rows = stmt.query_map([max_attempts], |row| row.get(0))?;
+            let rows = stmt.query_map(rusqlite::params![max_attempts, include_first_attempts], |row| row.get(0))?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
     }

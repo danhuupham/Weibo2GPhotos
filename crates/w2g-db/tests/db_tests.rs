@@ -3091,6 +3091,107 @@ fn pending_head_sees_new_work_and_drain_on_a_sibling_uid() {
 }
 
 #[test]
+fn legacy_watch_marker_grants_only_the_exact_pending_uid_pid_until_requeue() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("legacy-watch.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    let album = db
+        .albums
+        .ensure_runtime_album_for_uids("Album", &["u1".to_owned(), "u2".to_owned()])
+        .unwrap();
+    for uid in ["u1", "u2"] {
+        db.discovery
+            .add_pending(
+                uid,
+                &["post"],
+                &[
+                    PendingPhoto::new("late", "post", None, 1, 2),
+                    PendingPhoto::new("sibling", "post", None, 2, 2),
+                ],
+                &[],
+            )
+            .unwrap();
+    }
+    // Identity only: the old destination no longer matches, and a half-attached PID may have a key.
+    let conn = raw_sqlite(&path);
+    conn.execute_batch(
+        "INSERT INTO meta (key, value) VALUES ('watch_add_only:' || json_array('u1','late'), '[99,\"obsolete\",null,null,\"obsolete\"]');
+         UPDATE photos SET media_key = 'checkpoint' WHERE uid = 'u1' AND pid = 'late';"
+    ).unwrap();
+    drop(conn);
+    let ro = db.read_view();
+    assert_eq!(
+        ro.pending_watch_uids(0).unwrap(),
+        HashSet::from(["u1".to_owned()])
+    );
+    assert!(ro.pending_watch_uids(-1).unwrap().is_empty());
+    assert!(ro.pending_retry_uids(3).unwrap().is_empty());
+    for limit in [0, -1] {
+        let filter = HashMap::from(
+            ["u1", "u2"].map(|uid| (uid.to_owned(), w2g_db::PendingAttempts::retries(limit))),
+        );
+        let head = db
+            .discovery
+            .peek_album_pending_head_filtered(album, &[], Some(&filter), None)
+            .unwrap();
+        let chunk = db
+            .discovery
+            .collect_album_pending_chunk_filtered(album, 10, &[], Some(&filter), None)
+            .unwrap();
+        if limit < 0 {
+            assert!(head.is_none());
+            assert!(chunk.is_empty());
+        } else {
+            let head = head.unwrap();
+            assert_eq!((head.uid.as_str(), head.photo_count), ("u1", 1));
+            assert_eq!(chunk.len(), 1);
+            assert_eq!(chunk[0].1.len(), 1);
+            assert_eq!(chunk[0].1[0].pid, "late");
+        }
+    }
+
+    // A terminal row left by an older binary can still have its marker. A manual requeue is not a new Watch submission.
+    raw_sqlite(&path)
+        .execute(
+            "UPDATE photos SET status = 'no_face' WHERE uid = 'u1' AND pid = 'late'",
+            [],
+        )
+        .unwrap();
+    assert!(ro.pending_watch_uids(0).unwrap().is_empty());
+    db.photos
+        .requeue_photos_by_status(PhotoStatus::NoFace, None, Some("u1"), false)
+        .unwrap();
+    assert!(ro.pending_watch_uids(0).unwrap().is_empty());
+
+    let conn = raw_sqlite(&path);
+    conn.execute(
+        "INSERT INTO meta VALUES('watch_first_attempt:' || json_array('u1','sibling'), '1')",
+        [],
+    )
+    .unwrap();
+    db.photos
+        .record_batch_sync(
+            "u1",
+            1,
+            &["post"],
+            &[PhotoRecord::new("sibling", "post", PhotoStatus::NoFace)],
+            None,
+            &[],
+        )
+        .unwrap();
+    // Neither requeue nor a settled first attempt leaves provenance behind.
+    let markers: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM meta WHERE key IN ('watch_add_only:' || json_array('u1','late'),
+         'watch_first_attempt:' || json_array('u1','sibling'))",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(markers, 0);
+}
+
+#[test]
 fn filtered_pending_queue_uses_the_same_attempt_ranges_for_ranking_and_selection() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("filtered_pending.sqlite3");

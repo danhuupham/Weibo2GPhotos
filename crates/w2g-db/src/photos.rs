@@ -297,7 +297,9 @@ impl PhotosStore {
                  WHERE uid = ?2 AND pid = ?3 AND media_key = ?4 AND status = 'pending'",
             )?;
             for &(uid, pid, media_key) in keys {
-                stmt.execute(params![now, uid, pid, media_key])?;
+                if stmt.execute(params![now, uid, pid, media_key])? > 0 {
+                    crate::watch_rechecks::forget_first_attempt(conn, uid, pid)?;
+                }
             }
             Ok(())
         })
