@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::desktop::gpui_ui::locale::{message, tr};
@@ -368,6 +369,16 @@ fn selection_label(label: &str, selected: bool) -> String {
     } else {
         label.to_owned()
     }
+}
+
+fn photo_status_label(status: &str) -> Cow<'_, str> {
+    if status.is_empty() {
+        return Cow::Borrowed("—");
+    }
+    STATUSES.iter().find(|(id, _)| *id == status).map_or_else(
+        || Cow::Owned(status.replace('_', " ")),
+        |(_, label)| Cow::Borrowed(tr(label)),
+    )
 }
 
 fn gallery_width(viewport_width: f32) -> f32 {
@@ -1342,7 +1353,10 @@ impl PhotosPane {
                             } else {
                                 Tone::Muted
                             }))
-                            .child(format!("{} · {flags}", photo.status.replace('_', " "))),
+                            .child(gpui::text!(format!(
+                                "{} · {flags}",
+                                photo_status_label(&photo.status)
+                            ))),
                     )
                     .child(
                         button(("photos-checkbox", index), label, enabled, selected)
@@ -1829,13 +1843,16 @@ impl PhotosPane {
         let weibo_url = crate::cli::photo::format_weibo_url(detail);
         panel
             .child(
-                hint(format!(
-                    "{} · {} · {}",
-                    photo.status.replace('_', " "),
-                    photo.album_name.as_deref().unwrap_or(tr("Unassigned")),
-                    detail.screen_name.as_deref().unwrap_or(&photo.uid)
-                ))
-                .mb_1(),
+                div()
+                    .text_sm()
+                    .text_color(tone(Tone::Muted))
+                    .mb_1()
+                    .child(gpui::text!(format!(
+                        "{} · {} · {}",
+                        photo_status_label(&photo.status),
+                        photo.album_name.as_deref().unwrap_or(tr("Unassigned")),
+                        detail.screen_name.as_deref().unwrap_or(&photo.uid)
+                    ))),
             )
             .child(
                 row()

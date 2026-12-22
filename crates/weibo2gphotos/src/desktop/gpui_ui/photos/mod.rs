@@ -2396,6 +2396,12 @@ mod gpui_tests {
     pub(super) fn make_cleanup_fixture(
         path: &std::path::Path,
     ) -> Result<PhotoItem, Box<dyn std::error::Error>> {
+        make_cleanup_detail_fixture(path).map(|detail| detail.item)
+    }
+
+    fn make_cleanup_detail_fixture(
+        path: &std::path::Path,
+    ) -> Result<PhotoDetail, Box<dyn std::error::Error>> {
         use w2g_core::config_profiles::AlbumEntry;
         use w2g_core::models::PhotoStatus;
         use w2g_db::records::{PhotoRecord, PostRecord};
@@ -2419,21 +2425,47 @@ mod gpui_tests {
         let detail = w2g_db::ReadOnlyDb::open(path)?
             .query_photo_detail("100", "current-page")?
             .ok_or("missing current-page fixture photo")?;
-        Ok(detail.item)
+        Ok(detail)
+    }
+
+    fn photo_text_values(
+        cx: &mut gpui::VisualTestContext,
+        language: crate::desktop::gpui_ui::preferences::Language,
+    ) -> Vec<String> {
+        use crate::desktop::gpui_ui::{preferences::Style, theme};
+
+        let text = cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.language = language;
+            theme::update(app, style, window.appearance());
+            window.refresh();
+            window.draw(app).clear(app);
+            window.debug_a11y_tree_json().expect("render Photos")
+        });
+        let tree: serde_json::Value = serde_json::from_str(&text).expect("parse a11y tree");
+        tree["nodes"]
+            .as_object()
+            .expect("a11y node map")
+            .values()
+            .filter_map(|node| node["aria"]["value"].as_str().map(str::to_owned))
+            .collect()
     }
 
     #[gpui::test]
-    fn photos_grid_assigns_unique_accessibility_ids_for_same_pid_across_uids(
-        cx: &mut TestAppContext,
-    ) {
+    fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::{locale, preferences::Language};
         use gpui::{px, size};
         use image::{Frame, Rgba, RgbaImage};
 
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         let db_path = temp.path().join("empty.sqlite3");
         drop(w2g_db::SyncDatabase::open(&db_path).expect("create empty db"));
-        let fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3"))
-            .expect("seed the grid photo");
+        let mut detail = make_cleanup_detail_fixture(&temp.path().join("fixture.sqlite3"))
+            .expect("seed an offline photo");
+        detail.item.pid = "shared-pid".to_owned();
+        detail.item.album_name = Some("Album Alpha".to_owned());
+        detail.item.status = "no_face".to_owned();
+        detail.screen_name = None;
         let runtime = DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
@@ -2442,6 +2474,7 @@ mod gpui_tests {
             Arc::new(|| {}),
             Arc::new(|| {}),
         );
+        let _locale = locale::lock_component_locale_for_test();
         cx.update(gpui_component::init);
         let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
         cx.simulate_resize(size(px(1440.), px(900.)));
@@ -2449,14 +2482,11 @@ mod gpui_tests {
         cx.run_until_parked();
 
         pane.update(cx, |pane, cx| {
-            let mut first = fixture.clone();
-            first.uid = "100".to_owned();
-            first.pid = "shared-pid".to_owned();
-            first.album_name = Some("Album Alpha".to_owned());
-            let mut second = fixture.clone();
+            let first = detail.item.clone();
+            let mut second = first.clone();
             second.uid = "200".to_owned();
-            second.pid = "shared-pid".to_owned();
             second.album_name = Some("Album Beta".to_owned());
+            second.status = "future_status".to_owned();
             for item in [&first, &second] {
                 let image = RgbaImage::from_pixel(32, 32, Rgba([60, 90, 130, 255]));
                 pane.thumbnails.insert(
@@ -2475,23 +2505,55 @@ mod gpui_tests {
         });
         cx.run_until_parked();
 
-        let text = cx.update(|window, _| {
-            window
-                .debug_a11y_tree_json()
-                .expect("render accessibility tree with two tiles sharing a PID")
+        let languages = [
+            (Language::En, "No face · "),
+            (Language::Vi, "Không thấy khuôn mặt · "),
+        ];
+        for (language, known) in languages {
+            let values = photo_text_values(cx, language);
+            assert!(
+                values.iter().any(|value| value == "Album Alpha"),
+                "{values:?}"
+            );
+            assert!(
+                values.iter().any(|value| value == "Album Beta"),
+                "{values:?}"
+            );
+            assert!(
+                values.iter().any(|value| value.starts_with(known)),
+                "{values:?}"
+            );
+            assert!(
+                values
+                    .iter()
+                    .any(|value| value.starts_with("future status · ")),
+                "{values:?}"
+            );
+            assert!(
+                !values.iter().any(|value| value.starts_with("no face · ")),
+                "{values:?}"
+            );
+        }
+
+        // Render the loaded Loupe without starting a network preview.
+        pane.update(cx, |pane, cx| {
+            pane.loupe.target = Some(photo_key(&detail.item));
+            pane.loupe.detail = Some(detail);
+            cx.notify();
         });
-        let tree: serde_json::Value = serde_json::from_str(&text).expect("parse a11y tree");
-        let nodes = tree["nodes"].as_object().expect("a11y node map");
-        let has_value =
-            |expected: &str| nodes.values().any(|node| node["aria"]["value"] == expected);
-        assert!(
-            has_value("Album Alpha"),
-            "missing first tile title in {text}"
-        );
-        assert!(
-            has_value("Album Beta"),
-            "missing second tile title in {text}"
-        );
+        for (language, known) in languages {
+            let values = photo_text_values(cx, language);
+            let expected = format!("{known}Album Alpha · 100");
+            assert!(values.contains(&expected), "{values:?}");
+        }
+
+        pane.read_with(cx, |pane, _| {
+            let items = pane.page_items();
+            assert_eq!(
+                (items[0].status.as_str(), items[1].status.as_str()),
+                ("no_face", "future_status")
+            );
+        });
     }
 
     #[gpui::test]
