@@ -725,6 +725,15 @@ fn fetch_keyword_page(
     };
     if cursor.previous_token.as_deref() == Some(tok.as_str()) {
         cursor.done = true;
+        log_warn(
+            "mobile.search",
+            Some("search_repeated_token"),
+            &[
+                ("keyword", LogFieldValue::from(keyword)),
+                ("class", LogFieldValue::from(source)),
+            ],
+            &format!("Search {keyword:?} (class {source}) kept the same page token; stopping."),
+        );
         return Ok(PageOutcome::Halt(SearchWalkBlock::Stalled));
     }
     if !required_more && (items.is_empty() || class_new_empty) {
@@ -949,6 +958,7 @@ fn walk_collection_url(
     };
     let hint = format!("'{label}'");
     let mut seen = HashSet::new();
+    let mut seen_tokens = HashSet::new();
     let mut keys = Vec::new();
     let mut token: Option<String> = None;
     let mut non_empty_pages = 0usize;
@@ -1009,13 +1019,12 @@ fn walk_collection_url(
             non_empty_pages += 1;
             empty_pages = 0;
         }
-        let previous_token = token;
         token = next_tok;
 
         let Some(ref tok) = token else {
             break;
         };
-        if Some(tok.as_str()) == previous_token.as_deref() {
+        if !seen_tokens.insert(tok.clone()) {
             if non_empty_pages < max_pages {
                 report.blocked = Some(SearchWalkBlock::Stalled);
             }
@@ -1027,8 +1036,19 @@ fn walk_collection_url(
             );
             break;
         }
-        if empty_pages > MAX_EMPTY_COLLECTION_PAGES.saturating_sub(1) {
-            report.blocked = Some(SearchWalkBlock::Stalled);
+        if empty_pages > MAX_EMPTY_COLLECTION_PAGES {
+            log_debug(
+                "mobile.search",
+                Some("collection_empty_page_limit"),
+                &[
+                    ("collection", LogFieldValue::from(hint.as_str())),
+                    ("empty_pages", LogFieldValue::from(empty_pages)),
+                    ("non_empty_pages", LogFieldValue::from(non_empty_pages)),
+                ],
+                &format!(
+                    "The collection {hint} returned an empty page with a continuation token; stopping after {non_empty_pages} non-empty page(s)."
+                ),
+            );
             break;
         }
     }

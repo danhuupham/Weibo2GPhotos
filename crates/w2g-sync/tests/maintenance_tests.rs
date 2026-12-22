@@ -2214,6 +2214,7 @@ mod tests {
         RepeatedCursor,
         AdvancingDuplicate,
         AdvancingEmpty,
+        EmptyCollectionWithNextToken,
         BulkMatches,
     }
 
@@ -2334,6 +2335,9 @@ mod tests {
                         .collect::<Vec<_>>();
                     return Ok(json!([items, null]));
                 }
+                if self.keyword_fixture == KeywordFixture::EmptyCollectionWithNextToken {
+                    return Ok(json!([[["id-a", null, null, "dk-a"]], Value::Null]));
+                }
                 let token = (self.keyword_fixture == KeywordFixture::RepeatedCursor)
                     .then_some("fixture-next");
                 Ok(json!([
@@ -2349,9 +2353,30 @@ mod tests {
                 Ok(json!([[], Value::Null]))
             }
         }
-        fn search_items_proto(&self, _: &[u8]) -> Result<Vec<u8>, RpcError> {
+        fn search_items_proto(&self, req: &[u8]) -> Result<Vec<u8>, RpcError> {
             self.search_calls.fetch_add(1, Ordering::SeqCst);
             let mut w = w2g_gphotos::proto::ProtoWriter::new();
+            if self.keyword_fixture == KeywordFixture::EmptyCollectionWithNextToken {
+                let screens_filter =
+                    w2g_gphotos::rpc::protocol::encode_special_category_filter(14).unwrap();
+                let mut reader = w2g_gphotos::proto::ProtoReader::new(req);
+                let mut f8 = None;
+                while let Some((field, wire)) = reader.read_tag().unwrap() {
+                    if field == 8 && wire == w2g_gphotos::proto::WireKind::Bytes {
+                        f8 = Some(reader.read_bytes().unwrap().to_vec());
+                    } else {
+                        reader.skip_field(wire).unwrap();
+                    }
+                }
+                if f8.as_deref() == Some(screens_filter.as_slice()) {
+                    // Sparse utility collection: empty page 1 with a fresh continuation cursor.
+                    w.write_str(2, "col-sparse-next").unwrap();
+                } else {
+                    w.write_message(1, |item| item.write_str(4, "dk-b"))
+                        .unwrap();
+                }
+                return Ok(w.into_bytes());
+            }
             for dk in ["dk-a", "dk-b", "dk-c", "dk-foreign"] {
                 w.write_message(1, |item| item.write_str(4, dk)).unwrap();
             }
@@ -2390,6 +2415,22 @@ mod tests {
         }
         fn reorder_collection_by_timestamp(&self, _: &str, _: bool) -> Result<Value, RpcError> {
             Ok(json!([]))
+        }
+        fn get_document_cluster_filters(
+            &self,
+        ) -> Result<HashMap<String, w2g_gphotos::rpc::protocol::DocumentCluster>, RpcError>
+        {
+            let mut clusters = HashMap::new();
+            if self.keyword_fixture == KeywordFixture::EmptyCollectionWithNextToken {
+                clusters.insert(
+                    "fixture docs".to_owned(),
+                    w2g_gphotos::rpc::protocol::DocumentCluster {
+                        title: "Fixture Docs".to_owned(),
+                        filter_bytes: b"fixture-docs-filter".to_vec(),
+                    },
+                );
+            }
+            Ok(clusters)
         }
     }
 
@@ -2799,6 +2840,55 @@ mod tests {
             assert!(!db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
             assert!(!db.read_view().has_uploaded_dedup_key("dk-b").unwrap());
         }
+    }
+
+    #[test]
+    fn empty_collection_page_with_continuation_token_completes_and_applies_matches() {
+        use w2g_sync::maint::search_trash::SearchScanStatus::Complete;
+        use w2g_sync::maint::search_trash::format_collection_trash_note;
+
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.collections = vec![
+            "Screenshots & recordings".to_owned(),
+            "Fixture Docs".to_owned(),
+        ];
+        record_budget_fixture(&db, "kw-item", "dk-a");
+        record_budget_fixture(&db, "col-item", "dk-b");
+
+        let (backend, client) =
+            search_fixture_backend(KeywordFixture::EmptyCollectionWithNextToken);
+        let summary = search_and_trash_pass_with_sleep(
+            &settings,
+            &db.db_path,
+            Some(&client),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+
+        assert_scan(&summary, Complete, (3, 2, 2));
+        assert_eq!(summary.required_pages_read, 4);
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 4);
+        let mut trashed = backend.trashed.lock().unwrap().clone();
+        trashed.sort_unstable();
+        assert_eq!(trashed, ["dk-a", "dk-b"]);
+        assert!(!db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
+        assert!(!db.read_view().has_uploaded_dedup_key("dk-b").unwrap());
+        assert_eq!(
+            db.read_view()
+                .trashed_dedup_keys_with_note(&format_trash_note("poster"))
+                .unwrap(),
+            vec!["dk-a"]
+        );
+        assert_eq!(
+            db.read_view()
+                .trashed_dedup_keys_with_note(&format_collection_trash_note("Fixture Docs"))
+                .unwrap(),
+            vec!["dk-b"]
+        );
     }
 
     #[test]
