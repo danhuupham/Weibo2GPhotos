@@ -3045,8 +3045,8 @@ mod tests {
             assert_eq!(
                 req,
                 CredentialsUpdateReq {
-                    weibo_cookie,
                     gp_auth_data,
+                    weibo_cookie,
                 }
             );
             assert!(!format!("{req:?}").contains("fixture"));
