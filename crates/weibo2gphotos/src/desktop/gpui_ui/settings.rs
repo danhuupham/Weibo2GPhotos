@@ -774,7 +774,6 @@ struct ConnectionView<'a> {
 enum CredentialEdit {
     Save(Service),
     Clear(Service),
-    SaveAll,
 }
 
 fn credential_req(
@@ -806,14 +805,6 @@ fn credential_req(
             .state(auth)
             .has_keyring_entry
             .then(|| update(service, Some(String::new()))),
-        CredentialEdit::SaveAll => {
-            let weibo_cookie = draft(Service::Weibo);
-            let gp_auth_data = draft(Service::GooglePhotos);
-            (weibo_cookie.is_some() || gp_auth_data.is_some()).then_some(CredentialsUpdateReq {
-                gp_auth_data,
-                weibo_cookie,
-            })
-        }
     }
 }
 
@@ -1392,9 +1383,23 @@ impl SettingsPane {
     }
 
     pub(crate) fn save(&mut self, cx: &mut Context<'_, Self>) {
-        self.apply_style(cx);
-        self.save_schedule(cx);
-        self.update_credentials(CredentialEdit::SaveAll, cx);
+        let mut sections = self.visible_sections(cx);
+        // The shortcut only submits an unambiguous visible form. Connections
+        // always uses its explicit per-service Save buttons.
+        match (sections.next(), sections.next()) {
+            (Some(Section::Appearance), None) => self.apply_style(cx),
+            (Some(Section::Schedule), None) => self.save_schedule(cx),
+            _ => {}
+        }
+    }
+
+    fn visible_sections(&self, cx: &App) -> impl Iterator<Item = Section> + use<> {
+        let query = vietnamese_fold(self.search.read(cx).text().trim());
+        query
+            .is_empty()
+            .then_some(self.section)
+            .into_iter()
+            .chain(search_sections(&query))
     }
 
     fn reset_secret(form: &mut CredentialsForm, service: Service, cx: &mut Context<'_, Self>) {
@@ -2255,7 +2260,7 @@ fn push_search_key(terms: &mut String, key: &str) {
     }
 }
 
-fn search_sections(query: &str) -> impl Iterator<Item = Section> {
+fn search_sections(query: &str) -> impl Iterator<Item = Section> + use<> {
     let scores = Section::ALL.map(|section| section.search_score(query));
     let best = scores.iter().copied().flatten().max();
     Section::ALL
@@ -2529,13 +2534,9 @@ impl Render for SettingsPane {
         let style = Style::current(cx);
         self.pickers.sync(&style, window, cx);
         self.sync_cleanup_mode_picker(&style, window, cx);
-        let query = vietnamese_fold(self.search.read(cx).text().trim());
         let mut body = div().w_full().min_w_0().flex().flex_col().gap_4();
         let mut found = false;
-        let sections = std::iter::once(self.section)
-            .filter(|_| query.is_empty())
-            .chain(search_sections(&query));
-        for section in sections {
+        for section in self.visible_sections(cx) {
             found = true;
             body = body.child(match section {
                 Section::Appearance => self.appearance(cx),
@@ -2745,7 +2746,6 @@ fn show_credential_success(edit: CredentialEdit, cx: &mut Context<'_, SettingsPa
             "Cleared {} credential from this computer.",
             &[&service.name()],
         ),
-        CredentialEdit::SaveAll => tr("Connection changes saved.").to_owned(),
     };
     cx.emit(NoticeEvent::Show(
         NoticeSource::Credentials,
@@ -3011,7 +3011,7 @@ mod tests {
         for edit in [
             CredentialEdit::Save(Service::Weibo),
             CredentialEdit::Clear(Service::GooglePhotos),
-            CredentialEdit::SaveAll,
+            CredentialEdit::Save(Service::GooglePhotos),
         ] {
             assert!(credential_req(false, edit, Some(&auth), drafts).is_none());
         }
@@ -3036,9 +3036,21 @@ mod tests {
             )
             .is_none()
         );
-        let req =
-            credential_req(true, CredentialEdit::SaveAll, Some(&auth), drafts).unwrap_or_default();
-        assert!(!format!("{req:?}").contains("fixture"));
+        for (service, weibo_cookie, gp_auth_data) in [
+            (Service::Weibo, Some("fixture-weibo".to_owned()), None),
+            (Service::GooglePhotos, None, Some("fixture-gp".to_owned())),
+        ] {
+            let req = credential_req(true, CredentialEdit::Save(service), Some(&auth), drafts)
+                .expect("save exactly one credential");
+            assert_eq!(
+                req,
+                CredentialsUpdateReq {
+                    gp_auth_data,
+                    weibo_cookie,
+                }
+            );
+            assert!(!format!("{req:?}").contains("fixture"));
+        }
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
@@ -3516,6 +3528,70 @@ mod tests {
                 check_rejected_schedule(cx).is_some(),
                 "use the real Settings save shortcut"
             );
+        }
+
+        #[gpui::test]
+        fn settings_save_shortcut_leaves_a_hidden_schedule_draft_untouched(
+            cx: &mut TestAppContext,
+        ) {
+            assert_eq!(check_save_visible_settings(cx), Some(()));
+        }
+
+        fn check_save_visible_settings(cx: &mut TestAppContext) -> Option<()> {
+            const ORIGINAL: &str =
+                "[desktop]\nlive_watch_enabled = false\nlive_watch_interval_minutes = 60\n";
+            let (studio, cx, temp) = compact_settings(cx, Language::En)?;
+            let path = temp.path().join("config.toml");
+            std::fs::write(&path, ORIGINAL).ok()?;
+            click(cx, "settings-Schedule")?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            pane.update(cx, |pane, cx| {
+                let mut app = fixture();
+                app.schedule.live_watch_enabled = false;
+                app.schedule.live_watch_interval_minutes = 60;
+                pane.bind_schedule(&app.schedule, cx);
+                pane.app = Some(app);
+                pane.timers[TimerField::WatchMinutes as usize]
+                    .update(cx, |input, cx| input.set_text("73", cx));
+                pane.refresh_dirty(cx);
+                cx.notify();
+            });
+            redraw(cx);
+            assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
+
+            let save = if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            };
+            click(cx, "settings-Appearance")?;
+            assert!(cx.debug_bounds("style-color-scheme").is_some());
+            assert!(cx.debug_bounds("timer-0").is_none());
+            cx.simulate_keystrokes(save);
+            redraw(cx);
+            assert_eq!(std::fs::read(&path).ok()?.as_slice(), ORIGINAL.as_bytes());
+            assert!(pane.read_with(cx, |pane, app| {
+                pane.schedule_dirty
+                    && pane.timers[TimerField::WatchMinutes as usize]
+                        .read(app)
+                        .text()
+                        == "73"
+            }));
+
+            // A unique visible result, not the underlying Appearance tab,
+            // determines the handler while Settings search is active.
+            click(cx, "settings-search")?;
+            cx.simulate_input("watch");
+            redraw(cx);
+            assert!(cx.debug_bounds("timer-0").is_some());
+            assert!(cx.debug_bounds("style-color-scheme").is_none());
+            cx.simulate_keystrokes(save);
+            redraw(cx);
+            let saved = w2g_core::config::load_config_doc(&path).ok()?.desktop;
+            assert_eq!(saved.live_watch_interval_minutes, 73);
+            assert!(!saved.live_watch_enabled);
+            assert!(!pane.read_with(cx, |pane, _| pane.schedule_dirty));
+            Some(())
         }
 
         #[gpui::test]
