@@ -133,9 +133,9 @@ pub(crate) struct PhotosPane {
     users: Vec<UserRow>,
     picker_choices: PickerChoices,
     note: Entity<Input>,
-    picker_search: Entity<Input>,
+    pickers: view::PhotoPickers,
     jump: Entity<Input>,
-    picker: Option<view::Picker>,
+    picker_choices_revision: u64,
     compact_filters_open: bool,
     selection: Selection,
     cleanup_review: Option<CleanupReview>,
@@ -178,14 +178,11 @@ impl PhotosPane {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let note = cx.new(|cx| Input::new("", "Find by note…", false, cx));
-        let picker_search = cx.new(|cx| Input::new("", "Filter choices…", false, cx));
         let jump = cx.new(|cx| Input::new("1", "Page", false, cx));
-        let mut subscriptions = vec![
-            cx.subscribe(&note, |this, field, _: &InputChanged, cx| {
-                this.note_changed(&field, cx);
-            }),
-            cx.subscribe(&picker_search, |_, _, _: &InputChanged, cx| cx.notify()),
-        ];
+        let mut subscriptions = vec![cx.subscribe(&note, |this, field, _: &InputChanged, cx| {
+            this.note_changed(&field, cx);
+        })];
+        let pickers = view::PhotoPickers::new(window, cx, &mut subscriptions);
         let data = Arc::new(DashboardState::new(
             runtime.db_path().to_path_buf(),
             cdn_fetcher(&runtime),
@@ -208,9 +205,9 @@ impl PhotosPane {
             users: Vec::new(),
             picker_choices: PickerChoices::Loading,
             note,
-            picker_search,
+            pickers,
             jump,
-            picker: None,
+            picker_choices_revision: 0,
             compact_filters_open: false,
             selection: Selection::default(),
             cleanup_review: None,
@@ -272,7 +269,6 @@ impl PhotosPane {
         self.note.update(cx, |input, cx| input.set_text("", cx));
         self.search_id = self.search_id.wrapping_add(1);
         self.selection.clear();
-        self.picker = None;
         self.close_review(cx);
         self.reset_scroll();
         self.close_loupe(cx);
@@ -354,6 +350,7 @@ impl PhotosPane {
                     this.picker_choices = if let (Some(albums), Some(users)) = choices {
                         this.albums = albums;
                         this.users = users;
+                        this.picker_choices_revision = this.picker_choices_revision.wrapping_add(1);
                         PickerChoices::Ready
                     } else {
                         PickerChoices::Unavailable
@@ -986,7 +983,7 @@ impl PhotosPane {
         let disabled = self.loupe.target.is_some() || self.cleanup_review.is_some();
         if disabled != self.fields_disabled {
             self.fields_disabled = disabled;
-            for field in [&self.note, &self.picker_search, &self.jump] {
+            for field in [&self.note, &self.jump] {
                 field.update(cx, |input, cx| input.set_disabled(disabled, cx));
             }
         }
@@ -1648,13 +1645,13 @@ mod gpui_tests {
             let trigger = cx.debug_bounds(id)?;
             cx.simulate_click(trigger.center(), gpui::Modifiers::default());
             cx.run_until_parked();
-            let picker = cx.debug_bounds("photos-picker")?;
-            assert!(picker.top() >= trigger.bottom());
+            let picker = cx.debug_bounds("photos-picker-all")?;
+            assert!(picker.top() >= trigger.bottom() || picker.bottom() <= trigger.top());
             assert!(picker.left() < trigger.right() && picker.right() >= trigger.left());
             assert_eq!(cx.debug_bounds("photos-media-0"), Some(before));
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
-            assert!(cx.debug_bounds("photos-picker").is_none());
+            assert!(cx.debug_bounds("photos-picker-all").is_none());
         }
         assert!(cx.debug_bounds("photos-selection-actions").is_none());
         cx.simulate_click(select, gpui::Modifiers::default());
