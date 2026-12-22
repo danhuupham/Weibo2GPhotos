@@ -9,6 +9,7 @@ use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, InteractiveElementExt as _,
     button::{Button, ButtonVariants},
     collapsible::Collapsible,
+    empty::{Empty, EmptyDescription, EmptyHeader},
     scroll::{ScrollableElement as _, ScrollableMask},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     skeleton::Skeleton,
@@ -47,6 +48,7 @@ const RESET_STYLE_LABEL: &str = "Reset to defaults";
 const DEFAULT_FONT_LABEL: &str = "Default font";
 const FONT_AREAS_LABEL: &str = "Fonts by area";
 const INHERIT_FONT_LABEL: &str = "Use default font";
+const TEXT_SIZES: [(u8, &str); 3] = [(14, "Small"), (16, "Default"), (18, "Large")];
 #[derive(Clone)]
 struct PickerItem<T> {
     value: T,
@@ -74,6 +76,7 @@ impl<T: Copy + PartialEq> SelectItem for PickerItem<T> {
 
 type ThemeList = SearchableVec<PickerItem<Choice>>;
 type SchemeList = Vec<PickerItem<Preference>>;
+type AppearanceList<T> = SearchableVec<PickerItem<T>>;
 type FontList = SearchableVec<FontItem>;
 type CleanupModeList = Vec<CleanupModeItem>;
 
@@ -155,6 +158,8 @@ impl SelectItem for FontItem {
 struct AppearancePickers {
     theme: Entity<SelectState<ThemeList>>,
     scheme: Entity<SelectState<SchemeList>>,
+    interface_language: Entity<SelectState<AppearanceList<Language>>>,
+    text_size: Entity<SelectState<AppearanceList<u8>>>,
     font: FontPicker,
     role_fonts: [FontPicker; 4],
     language: Language,
@@ -315,6 +320,69 @@ fn theme_items(language: Language) -> ThemeList {
     SearchableVec::new(items)
 }
 
+fn appearance_items<T: Copy + PartialEq>(
+    options: &[(T, &'static str)],
+    language: Language,
+) -> AppearanceList<T> {
+    SearchableVec::new(
+        options
+            .iter()
+            .map(|&(value, label)| PickerItem {
+                value,
+                label: language.translate(label),
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn new_appearance_picker<T: Copy + PartialEq + 'static>(
+    items: AppearanceList<T>,
+    selected: T,
+    field: fn(&mut Style) -> &mut T,
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsPane>,
+    subscriptions: &mut Vec<Subscription>,
+) -> Entity<SelectState<AppearanceList<T>>> {
+    let picker = cx.new(|cx| {
+        let mut state = SelectState::new(items, None, window, cx).searchable(true);
+        state.set_selected_value(&selected, window, cx);
+        state
+    });
+    subscriptions.push(cx.subscribe(
+        &picker,
+        move |pane, _, event: &SelectEvent<AppearanceList<T>>, cx| {
+            if let SelectEvent::Confirm(Some(next)) = event {
+                let mut style = Style::current(cx);
+                let selected = field(&mut style);
+                if *selected != *next {
+                    *selected = *next;
+                    pane.preview(style, cx);
+                }
+            }
+        },
+    ));
+    picker
+}
+
+fn sync_appearance_picker<T: Copy + PartialEq + 'static>(
+    picker: &Entity<SelectState<AppearanceList<T>>>,
+    value: T,
+    translated: Option<AppearanceList<T>>,
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsPane>,
+) {
+    if translated.is_some() || picker.read(cx).selected_value() != Some(&value) {
+        picker.update(cx, |state, cx| {
+            if let Some(items) = translated {
+                state.set_items(items, window, cx);
+            }
+            if state.selected_value() != Some(&value) {
+                state.set_selected_value(&value, window, cx);
+            }
+        });
+    }
+}
+
 impl AppearancePickers {
     fn new(
         window: &mut Window,
@@ -334,6 +402,22 @@ impl AppearancePickers {
             state.set_selected_value(&style.palette, window, cx);
             state
         });
+        let interface_language = new_appearance_picker(
+            appearance_items(Language::CHOICES, language),
+            style.language,
+            |style| &mut style.language,
+            window,
+            cx,
+            subscriptions,
+        );
+        let text_size = new_appearance_picker(
+            appearance_items(&TEXT_SIZES, language),
+            style.size,
+            |style| &mut style.size,
+            window,
+            cx,
+            subscriptions,
+        );
         let font = FontPicker::new(&style, None, window, cx);
         let role_fonts = FontRole::ALL.map(|role| {
             let picker = FontPicker::new(&style, Some(role), window, cx);
@@ -389,6 +473,8 @@ impl AppearancePickers {
         Self {
             theme,
             scheme,
+            interface_language,
+            text_size,
             font,
             role_fonts,
             language,
@@ -418,6 +504,20 @@ impl AppearancePickers {
                 state.set_selected_value(&style.theme, window, cx);
             });
         }
+        sync_appearance_picker(
+            &self.interface_language,
+            style.language,
+            language_changed.then(|| appearance_items(Language::CHOICES, language)),
+            window,
+            cx,
+        );
+        sync_appearance_picker(
+            &self.text_size,
+            style.size,
+            language_changed.then(|| appearance_items(&TEXT_SIZES, language)),
+            window,
+            cx,
+        );
         self.font.sync(style, None, language_changed, window, cx);
         for role in FontRole::ALL {
             self.role_fonts[role.index()].sync(style, Some(role), language_changed, window, cx);
@@ -2214,39 +2314,9 @@ impl SettingsPane {
         }
     }
 
-    fn choices<T: Copy + Eq + 'static>(
-        label: &'static str,
-        value: T,
-        options: &[(T, &'static str)],
-        set: fn(&mut Style, T),
-        cx: &Context<'_, Self>,
-    ) -> Div {
-        row()
-            .flex_wrap()
-            .justify_between()
-            .child(tr(label))
-            .child(row().flex_wrap().children(options.iter().enumerate().map(
-                |(index, &(choice, text))| {
-                    Button::new((label, index))
-                        .when_else(
-                            choice == value,
-                            |b| b.primary().icon(IconName::Check),
-                            Button::outline,
-                        )
-                        .label(tr(text))
-                        .toggled(choice == value)
-                        .debug_selector(move || format!("style-{label}-{index}"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut style = Style::current(cx);
-                            set(&mut style, choice);
-                            this.preview(style, cx);
-                        }))
-                },
-            )))
-    }
-
     fn appearance(&self, cx: &Context<'_, Self>) -> Div {
         let style = Style::current(cx);
+        let search_options = tr("Search options");
         let toggle = |label: &'static str, checked, set: fn(&mut Style, bool)| {
             Switch::new(label)
                 .label(tr(label))
@@ -2262,12 +2332,14 @@ impl SettingsPane {
             tr("Appearance & language"),
             tr("Preview changes throughout Studio. Apply to keep them on this computer."),
         )
-        .child(Self::choices(
+        .child(picker_row(
             "Language",
-            style.language,
-            Language::CHOICES,
-            |s, v| s.language = v,
-            cx,
+            "style-language-picker",
+            Select::new(&self.pickers.interface_language)
+                .id("language-picker")
+                .w_full()
+                .accessibility_label(tr("Language"))
+                .search_placeholder(search_options),
         ))
         .child(picker_row(
             "Color scheme",
@@ -2299,12 +2371,14 @@ impl SettingsPane {
                 .font
                 .row(DEFAULT_FONT_LABEL, "style-font-picker"),
         )
-        .child(Self::choices(
+        .child(picker_row(
             "Text size",
-            style.size,
-            &[(14, tr("Small")), (16, tr("Default")), (18, tr("Large"))],
-            |s, v| s.size = v,
-            cx,
+            "style-text-size-picker",
+            Select::new(&self.pickers.text_size)
+                .id("text-size-picker")
+                .w_full()
+                .accessibility_label(tr("Text size"))
+                .search_placeholder(search_options),
         ))
         .child(
             block()
@@ -2395,15 +2469,18 @@ impl SettingsPane {
                         .child(self.search.clone()),
                 )
                 .when(searching, |row| {
-                    row.child(button(
-                        "clear-setting-search",
-                        tr("Clear"),
-                        true,
-                        cx.listener(|this, _, _, cx| {
-                            this.search.update(cx, |input, cx| input.set_text("", cx));
-                            cx.notify();
-                        }),
-                    ))
+                    row.child(
+                        button(
+                            "clear-setting-search",
+                            tr("Clear"),
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.search.update(cx, |input, cx| input.set_text("", cx));
+                                cx.notify();
+                            }),
+                        )
+                        .debug_selector(|| "clear-setting-search".into()),
+                    )
                 }),
         );
         for section in Section::ALL {
@@ -2468,9 +2545,20 @@ impl Render for SettingsPane {
             });
         }
         if !found {
-            body = body.child(card().child(tr(
-                "No settings found. Try another term or clear the search.",
-            )));
+            body = body.child(
+                Empty::new().flex_none().header(
+                    EmptyHeader::new().description(
+                        EmptyDescription::new().child(
+                            div()
+                                .id("settings-search-empty")
+                                .debug_selector(|| "settings-search-empty".into())
+                                .child(tr(
+                                    "No settings found. Try another term or clear the search.",
+                                )),
+                        ),
+                    ),
+                ),
+            );
         }
         // Own the form handle so the raw status regions can reveal themselves
         // on focus. The Kit scrollbar still handles stock controls' reveals.
@@ -4012,6 +4100,65 @@ mod tests {
                     "{query}"
                 );
             }
+            Some(())
+        }
+
+        #[gpui::test]
+        fn empty_settings_search_keeps_focus_and_appearance_draft(cx: &mut TestAppContext) {
+            assert_eq!(
+                check_empty_settings_search(cx),
+                Some(()),
+                "use Settings search, clear it, and cancel an existing appearance draft"
+            );
+        }
+
+        fn check_empty_settings_search(cx: &mut TestAppContext) -> Option<()> {
+            let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            let focus = pane.read_with(cx, |pane, app| {
+                gpui::Focusable::focus_handle(pane.search.read(app), app)
+            });
+            let original = cx.update(|_, app| Style::current(app).theme);
+            click(cx, "settings-Appearance")?;
+            click(cx, "style-color-scheme")?;
+            click(cx, "style-option-Sáng")?;
+            let apply = cx.debug_bounds("apply-style")?;
+            let cancel = cx.debug_bounds("cancel-style")?;
+            assert!(cx.debug_bounds("settings-search-empty").is_none());
+
+            click(cx, "settings-search")?;
+            cx.simulate_input("qzxqzx");
+            let tree = tree(cx)?;
+            let empty = cx.debug_bounds("settings-search-empty")?;
+            let viewport = cx.debug_bounds("settings-form-viewport")?;
+            assert!(viewport.contains(&empty.center()));
+            assert!(tree.contains(
+                Language::Vi.translate("No settings found. Try another term or clear the search.")
+            ));
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+            assert_eq!(cx.debug_bounds("apply-style"), Some(apply));
+            assert_eq!(cx.debug_bounds("cancel-style"), Some(cancel));
+
+            click(cx, "clear-setting-search")?;
+            assert!(cx.debug_bounds("settings-search-empty").is_none());
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+            cx.simulate_input("cỡ chữ");
+            redraw(cx);
+            assert_eq!(
+                pane.read_with(cx, |pane, app| pane.search.read(app).text().to_owned()),
+                "cỡ chữ"
+            );
+            assert!(cx.debug_bounds("style-theme-picker").is_some());
+            assert!(cx.debug_bounds("settings-search-empty").is_none());
+            assert_eq!(cx.debug_bounds("apply-style"), Some(apply));
+            assert_eq!(cx.debug_bounds("cancel-style"), Some(cancel));
+            assert_eq!(
+                cx.update(|_, app| Style::current(app).theme),
+                Preference::Light
+            );
+
+            click(cx, "cancel-style")?;
+            assert_eq!(cx.update(|_, app| Style::current(app).theme), original);
             Some(())
         }
 
