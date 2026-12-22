@@ -342,7 +342,9 @@ values stay unchanged).
 ### Scheduled jobs
 
 The existing cleanup clock uses `[desktop].auto_trash_enabled` and its times or
-interval. Set `[search_trash].scheduled_cleanup` to choose what that clock may do:
+interval. Choose what that clock runs via **Settings** → **Sync & schedules** →
+**Cleanup mode**, `weibo2gphotos schedule set --cleanup-mode`, or
+`[search_trash].scheduled_cleanup`:
 
 | Mode | What runs |
 | :--- | :--- |
@@ -350,17 +352,17 @@ interval. Set `[search_trash].scheduled_cleanup` to choose what that clock may d
 | `archive_to_trash` | Archive cleanup only. |
 | `both` | Search & Trash, then Archive cleanup. |
 
-Give enabled searches an album scope, or allow all tracked albums explicitly
-with `[search_trash].allow_all_albums = true` and no global include list.
-An explicitly empty include list matches nothing. Preview with
-`search-and-trash --dry-run`.
+Scheduled Search & Trash uses the exact same `[search_trash]` sources and album
+filters as `search-and-trash --dry-run`. Omitting `include_albums` targets all
+tracked albums; an explicitly empty `include_albums = []` matches nothing and
+never widens. Sources skipped due to an empty album scope are reported in
+Studio **Settings**, `schedule show`, and `search_sources_skipped` log warnings.
 
 `archive_to_trash` reads the existing Google Photos Archive without querying
 keywords or Collections, so it can process a deliberately designated personal
-Archive queue. Both modes that sweep Archive also require
-`[search_trash].scheduled_archive_allow_all_albums = true`.
-It can move manually archived, tracked uploads to Trash across the library.
-Preview with `archive-to-trash --dry-run`. The
+Archive queue. Selecting `archive_to_trash` or `both` opts in explicitly and
+moves tracked uploads in Archive to Trash across the library, independently of
+Search album filters. Preview with `archive-to-trash --dry-run`. The
 [manual command](configuration-and-profiles.md#archive-staging-and-manual-archive-cleanup)
 remains separate.
 
@@ -377,7 +379,7 @@ An existing `trash-pending` backlog stays recorded while the policy is off.
   while Watch is enabled.
 - Scheduled cleanup uses the DB run lock before the Google Photos maintenance
   lock and waits for Sync or Watch using the same DB. When both are due while
-  idle, Sync goes first. Cleanup skips a missing database or unauthorized work.
+  idle, Sync goes first. Cleanup skips a missing database or empty cleanup targets.
   These locks do not prevent changes made directly in Google Photos.
 
 ### Windows startup

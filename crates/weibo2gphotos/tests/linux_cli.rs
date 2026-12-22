@@ -407,6 +407,7 @@ fn studio_schedule_save_uses_the_same_validation_and_toml_editor() {
             auto_trash_enabled: false,
             auto_trash_times: vec!["05:00".to_owned()],
             auto_trash_interval_hours: 0,
+            scheduled_cleanup: None,
             live_watch_enabled: false,
             live_watch_interval_minutes: current_watch_interval,
             run_at_login: false,
@@ -492,6 +493,8 @@ fn linux_schedule_can_preview_save_and_clear_without_launching_jobs() {
             "off",
             "--sync-at",
             "",
+            "--cleanup-mode",
+            "both",
             "--json",
         ],
     );
@@ -501,6 +504,15 @@ fn linux_schedule_can_preview_save_and_clear_without_launching_jobs() {
     assert_eq!(
         settings["schedule"]["auto_sync_times"],
         serde_json::json!([])
+    );
+    assert_eq!(
+        settings["schedule"]["cleanup_scope"]["configured_mode"],
+        "both"
+    );
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("scheduled_cleanup = \"both\"")
     );
     assert!(!home.path().join("state.sqlite3").exists());
 }
@@ -532,7 +544,7 @@ fn schedule_help_distinguishes_sync_trash_retries_from_separate_maintenance() {
     let help = String::from_utf8_lossy(&output.stdout);
     let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(help.contains("duplicate Trash requires safety.trash_displaced_duplicates"));
-    assert!(help.contains("Archive and sync duplicate Trash require separate consent"));
+    assert!(help.contains("Enable the configured cleanup schedule and queued album repairs; sync duplicate Trash requires safety.trash_displaced_duplicates"));
     assert!(!home.path().join("state.sqlite3").exists());
 }
 

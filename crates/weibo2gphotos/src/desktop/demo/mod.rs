@@ -27,7 +27,6 @@ live_watch_interval_minutes = 30
 
 [search_trash]
 keywords = ["poster"]
-allow_all_albums = true
 "#;
 
 pub(super) fn auth_status(scenario: Scenario) -> AuthStatusDto {
@@ -247,6 +246,7 @@ mod tests {
                     auto_trash_enabled: false,
                     auto_trash_times: vec![],
                     auto_trash_interval_hours: 0,
+                    scheduled_cleanup: None,
                     live_watch_enabled: false,
                     live_watch_interval_minutes: 30,
                     run_at_login: false,

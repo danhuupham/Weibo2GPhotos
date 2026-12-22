@@ -327,11 +327,19 @@ impl Default for LiveWatchStatusDto {
     }
 }
 
-/// Cleanup mode and scope from the saved configuration, not the timer draft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Cleanup mode and resolved search source counts from the saved configuration, not the timer draft.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupScopeDto {
     pub configured_mode: ScheduledCleanup,
     pub allowed_mode: Option<ScheduledCleanup>,
+    #[serde(default)]
+    pub configured_search_sources: usize,
+    #[serde(default)]
+    pub active_search_sources: usize,
+    #[serde(default)]
+    pub skipped_search_sources: usize,
+    #[serde(default)]
+    pub restricted_albums: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,6 +398,8 @@ pub struct ScheduleUpdateReq {
     pub auto_trash_times: Vec<String>,
     #[serde(default)]
     pub auto_trash_interval_hours: u32,
+    #[serde(default)]
+    pub scheduled_cleanup: Option<ScheduledCleanup>,
     #[serde(default)]
     pub live_watch_enabled: bool,
     #[serde(default = "default_watch_interval_minutes")]

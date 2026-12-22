@@ -8,16 +8,18 @@ use chrono::Local;
 use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use w2g_core::config::load_config_doc;
-use w2g_core::config_profiles::{ConfigError, DesktopSettings, validate_config_doc};
+use w2g_core::config_profiles::{
+    ConfigError, DesktopSettings, ScheduledCleanup, SearchTrashConfig, validate_config_doc,
+};
 use w2g_core::shutdown::GracefulShutdown;
 
 use super::dispatch::CliIo;
 use super::foreground::{ForegroundMode, lock_foreground_app, write_job_failures};
 use super::{OutputArgs, OutputFormat};
 use crate::desktop::config_service::{normalize_schedule_times, validate_schedule_trigger};
-use crate::desktop::runtime::{DesktopRuntime, build_schedule_dto};
+use crate::desktop::runtime::{DesktopRuntime, build_schedule_dto, with_cleanup_scope};
 use crate::error::AppError;
-use crate::platform::desktop_config::edit_desktop_settings;
+use crate::platform::desktop_config::edit_schedule_settings;
 use crate::platform::lock::acquire_config_lock;
 use crate::platform::signal::install_signal_handler;
 use crate::platform::startup::{is_run_at_login_enabled, set_run_at_login_with_home};
@@ -50,6 +52,23 @@ impl Toggle {
     }
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CleanupModeArg {
+    SearchAndTrash,
+    ArchiveToTrash,
+    Both,
+}
+
+impl CleanupModeArg {
+    const fn into_mode(self) -> ScheduledCleanup {
+        match self {
+            Self::SearchAndTrash => ScheduledCleanup::SearchAndTrash,
+            Self::ArchiveToTrash => ScheduledCleanup::ArchiveToTrash,
+            Self::Both => ScheduledCleanup::Both,
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 struct ScheduleSetArgs {
     #[arg(long, value_enum)]
@@ -70,6 +89,12 @@ struct ScheduleSetArgs {
     trash_at: Option<String>,
     #[arg(long, help = "Trash interval in hours; 0 disables the interval")]
     trash_every_hours: Option<u32>,
+    #[arg(
+        long,
+        value_enum,
+        help = "What scheduled cleanup runs: search-and-trash, archive-to-trash, or both"
+    )]
+    cleanup_mode: Option<CleanupModeArg>,
     #[arg(long, value_enum)]
     watch: Option<Toggle>,
     #[arg(long, help = "Live Feed Watch polling interval in minutes")]
@@ -95,7 +120,7 @@ struct ScheduleRunArgs {
     #[arg(
         long,
         requires = "apply",
-        help = "Enable the configured cleanup schedule and queued album repairs; Archive and sync duplicate Trash require separate consent"
+        help = "Enable the configured cleanup schedule and queued album repairs; sync duplicate Trash requires safety.trash_displaced_duplicates"
     )]
     allow_maintenance: bool,
     #[arg(
@@ -129,9 +154,16 @@ pub(super) fn schedule(
         ScheduleAction::Show(_) => {
             let doc = load_config_doc(config_path)?;
             validate_config_doc(&doc)?;
-            show_schedule(&doc.desktop, false, false, io)
+            show_schedule(
+                &doc.desktop,
+                &doc.search_trash,
+                db_path.is_file(),
+                false,
+                false,
+                io,
+            )
         }
-        ScheduleAction::Set(args) => set_schedule(config_path, args, io),
+        ScheduleAction::Set(args) => set_schedule(config_path, db_path, args, io),
         ScheduleAction::Run(args) => run_schedule(app_home, config_path, db_path, args, io),
     }
 }
@@ -179,7 +211,7 @@ fn apply_schedule_edits(
     }
     if args.trash.is_some() || args.trash_at.is_some() || args.trash_every_hours.is_some() {
         validate_schedule_trigger(
-            "Search & Trash",
+            "Scheduled Cleanup",
             next.auto_trash_enabled,
             &next.auto_trash_times,
             next.auto_trash_interval_hours,
@@ -190,6 +222,7 @@ fn apply_schedule_edits(
 
 fn set_schedule(
     config_path: &Path,
+    db_path: &Path,
     args: &ScheduleSetArgs,
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
@@ -198,24 +231,42 @@ fn set_schedule(
     } else {
         Some(acquire_config_lock(config_path)?)
     };
-    let (desktop, changed) = edit_desktop_settings(config_path, args.dry_run, |old| {
-        apply_schedule_edits(old, args)
-    })?;
-    show_schedule(&desktop, args.dry_run, changed, io)
+    let (desktop, search_trash, changed) =
+        edit_schedule_settings(config_path, args.dry_run, |old, old_cleanup| {
+            let next_desktop = apply_schedule_edits(old, args)?;
+            let next_cleanup = args
+                .cleanup_mode
+                .map_or(old_cleanup, CleanupModeArg::into_mode);
+            Ok((next_desktop, next_cleanup))
+        })?;
+    show_schedule(
+        &desktop,
+        &search_trash,
+        db_path.is_file(),
+        args.dry_run,
+        changed,
+        io,
+    )
 }
 
 fn show_schedule(
     settings: &DesktopSettings,
+    search_trash: &SearchTrashConfig,
+    db_exists: bool,
     dry_run: bool,
     changed: bool,
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
-    let schedule = build_schedule_dto(
-        settings,
-        is_run_at_login_enabled(),
-        None,
-        None,
-        Local::now().naive_local(),
+    let schedule = with_cleanup_scope(
+        build_schedule_dto(
+            settings,
+            is_run_at_login_enabled(),
+            None,
+            None,
+            Local::now().naive_local(),
+        ),
+        Some(search_trash),
+        db_exists,
     );
     if let Some(format) = io.format {
         format.write(
@@ -237,10 +288,14 @@ fn show_schedule(
             schedule.auto_sync_interval_hours,
             schedule.next_sync_at.as_deref().unwrap_or("-")
         )?;
+        let scope = schedule.cleanup_scope.unwrap_or_default();
         writeln!(
             io.out,
-            "Search & Trash: {} (times: {}; every {} h; next estimate: {})",
+            "Cleanup: {} (mode: {}; active search sources: {}/{}; times: {}; every {} h; next estimate: {})",
             schedule.auto_trash_enabled,
+            scope.configured_mode.as_str(),
+            scope.active_search_sources,
+            scope.configured_search_sources,
             schedule.auto_trash_times.join(", "),
             schedule.auto_trash_interval_hours,
             schedule.next_trash_at.as_deref().unwrap_or("-")
@@ -458,5 +513,89 @@ mod tests {
                 duplicate_trash
             );
         }
+    }
+
+    #[test]
+    fn schedule_show_and_set_cleanup_mode_work_cross_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        let db = dir.path().join("state.sqlite3");
+
+        // Missing config.toml and missing state.sqlite3: dry-run previews mode without creating files.
+        let preview_args = ScheduleArgs {
+            action: ScheduleAction::Set(ScheduleSetArgs {
+                sync: None,
+                sync_at: None,
+                sync_every_hours: None,
+                trash: None,
+                trash_at: None,
+                trash_every_hours: None,
+                cleanup_mode: Some(CleanupModeArg::Both),
+                watch: None,
+                watch_every_minutes: None,
+                close_to_tray: None,
+                dry_run: true,
+                output: OutputArgs {
+                    json: true,
+                    toon: false,
+                },
+            }),
+        };
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut io = CliIo {
+            format: Some(OutputFormat::Json),
+            out: &mut out,
+            err: &mut err,
+        };
+        assert_eq!(
+            schedule(dir.path(), &config, &db, &preview_args, &mut io).unwrap(),
+            0
+        );
+        assert!(!config.exists());
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(json["dry_run"], true);
+        assert_eq!(json["changed"], true);
+        assert_eq!(json["schedule"]["cleanup_scope"]["configured_mode"], "both");
+        assert!(json["schedule"]["cleanup_scope"]["allowed_mode"].is_null());
+
+        // Applying persists scheduled_cleanup and text show reports mode and source counts.
+        std::fs::write(&config, "[search_trash]\nkeywords = [\"poster\"]\n").unwrap();
+        let apply_args = ScheduleArgs {
+            action: ScheduleAction::Set(ScheduleSetArgs {
+                sync: None,
+                sync_at: None,
+                sync_every_hours: None,
+                trash: Some(Toggle::On),
+                trash_at: None,
+                trash_every_hours: Some(2),
+                cleanup_mode: Some(CleanupModeArg::Both),
+                watch: None,
+                watch_every_minutes: None,
+                close_to_tray: None,
+                dry_run: false,
+                output: OutputArgs::default(),
+            }),
+        };
+        out.clear();
+        let mut io = CliIo {
+            format: None,
+            out: &mut out,
+            err: &mut err,
+        };
+        assert_eq!(
+            schedule(dir.path(), &config, &db, &apply_args, &mut io).unwrap(),
+            0
+        );
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("Cleanup: true (mode: both; active search sources: 1/1;"),
+            "{text}"
+        );
+        assert!(
+            std::fs::read_to_string(&config)
+                .unwrap()
+                .contains("scheduled_cleanup = \"both\"")
+        );
     }
 }

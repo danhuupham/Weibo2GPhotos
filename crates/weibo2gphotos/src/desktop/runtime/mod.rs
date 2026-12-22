@@ -467,14 +467,16 @@ impl DesktopRuntime {
         Ok(view)
     }
 
-    /// Validate and persist `[desktop]` schedule preferences and Windows Run-at-Login registration.
+    /// Validate and persist `[desktop]` schedule preferences, optional `[search_trash].scheduled_cleanup`, and Windows Run-at-Login registration.
     pub fn update_schedule_sync(
         &self,
         req: &ScheduleUpdateReq,
     ) -> Result<ScheduleDto, BackendError> {
         self.inner.config.require_live()?;
         let (desktop, _) = validate_schedule_req(req).map_err(BackendError::bad_request)?;
-        self.inner.config.save_desktop_settings(&desktop)?;
+        self.inner
+            .config
+            .save_schedule_settings(&desktop, req.scheduled_cleanup)?;
         let exe = std::env::current_exe()
             .map_err(|e| BackendError::internal(format!("current_exe failed: {e}")))?;
         set_run_at_login_with_home(req.run_at_login, &exe, &self.inner.app_home).map_err(|e| {
@@ -872,18 +874,25 @@ impl DesktopRuntime {
     }
 }
 
-fn with_cleanup_scope(
+pub(crate) fn with_cleanup_scope(
     mut schedule: ScheduleDto,
     config: Option<&SearchTrashConfig>,
     db_exists: bool,
 ) -> ScheduleDto {
-    schedule.cleanup_scope = config.map(|config| CleanupScopeDto {
-        configured_mode: config.scheduled_cleanup,
-        allowed_mode: if db_exists {
-            config.effective_scheduled_cleanup()
-        } else {
-            None
-        },
+    schedule.cleanup_scope = config.map(|config| {
+        let summary = config.search_scope_summary();
+        CleanupScopeDto {
+            configured_mode: config.scheduled_cleanup,
+            allowed_mode: if db_exists {
+                config.effective_scheduled_cleanup()
+            } else {
+                None
+            },
+            configured_search_sources: summary.configured_sources,
+            active_search_sources: summary.active_sources,
+            skipped_search_sources: summary.skipped_sources,
+            restricted_albums: summary.restricted_albums,
+        }
     });
     if schedule
         .cleanup_scope
@@ -984,8 +993,8 @@ mod tests {
         };
         let mut config = SearchTrashConfig {
             scheduled_cleanup: ScheduledCleanup::Both,
-            scheduled_archive_allow_all_albums: true,
             keywords: vec!["fixture".to_owned()],
+            include_albums: Some(Vec::new()),
             ..SearchTrashConfig::default()
         };
         let one_pass = with_cleanup_scope(schedule.clone(), Some(&config), true);
@@ -995,14 +1004,25 @@ mod tests {
             Some(CleanupScopeDto {
                 configured_mode: ScheduledCleanup::Both,
                 allowed_mode: Some(ScheduledCleanup::ArchiveToTrash),
+                configured_search_sources: 1,
+                active_search_sources: 0,
+                skipped_search_sources: 1,
+                restricted_albums: true,
             })
         );
 
-        config.allow_all_albums = true;
+        config.include_albums = None;
         let both = with_cleanup_scope(schedule.clone(), Some(&config), true);
         assert_eq!(
-            both.cleanup_scope.unwrap().allowed_mode,
-            Some(ScheduledCleanup::Both)
+            both.cleanup_scope,
+            Some(CleanupScopeDto {
+                configured_mode: ScheduledCleanup::Both,
+                allowed_mode: Some(ScheduledCleanup::Both),
+                configured_search_sources: 1,
+                active_search_sources: 1,
+                skipped_search_sources: 0,
+                restricted_albums: false,
+            })
         );
 
         let no_db = with_cleanup_scope(schedule.clone(), Some(&config), false);
@@ -1014,7 +1034,7 @@ mod tests {
         assert!(invalid.next_trash_at.is_none());
 
         config.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
-        config.allow_all_albums = false;
+        config.include_albums = Some(Vec::new());
         let no_scope = with_cleanup_scope(schedule, Some(&config), true);
         assert!(no_scope.auto_trash_enabled);
         assert_eq!(no_scope.cleanup_scope.unwrap().allowed_mode, None);
@@ -1025,7 +1045,6 @@ mod tests {
     fn disabled_cleanup_clock_does_not_hide_the_saved_scope() {
         let config = SearchTrashConfig {
             scheduled_cleanup: ScheduledCleanup::ArchiveToTrash,
-            scheduled_archive_allow_all_albums: true,
             ..SearchTrashConfig::default()
         };
         let schedule = with_cleanup_scope(ScheduleDto::default(), Some(&config), true);

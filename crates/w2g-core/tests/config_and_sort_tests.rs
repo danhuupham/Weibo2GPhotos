@@ -666,25 +666,101 @@ fn test_config_search_trash_sync_and_atomic_save() {
 }
 
 #[test]
-fn scheduled_cleanup_requires_explicit_scope_and_independent_archive_consent() {
-    use w2g_core::config_profiles::{ScheduledCleanup, validate_config_doc};
+fn scheduled_cleanup_uses_unified_album_scope_and_explicit_mode() {
+    use w2g_core::config_profiles::{ScheduledCleanup, SearchScopeSummary, validate_config_doc};
 
     let mut doc = ConfigDocument::default();
-    doc.search_trash.keywords.push("poster".to_owned());
     assert!(!doc.search_trash.has_scheduled_targets());
-    doc.search_trash.allow_all_albums = true;
-    assert!(doc.search_trash.has_scheduled_targets());
-    doc.search_trash.include_albums = Some(Vec::new());
-    assert!(validate_config_doc(&doc).is_err());
-    doc.search_trash.allow_all_albums = false;
-    assert!(!doc.search_trash.has_scheduled_targets());
-    assert!(validate_config_doc(&doc).is_ok());
+    assert_eq!(
+        doc.search_trash.search_scope_summary(),
+        SearchScopeSummary::default()
+    );
 
-    doc.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
-    assert!(validate_config_doc(&doc).is_err());
-    doc.search_trash.scheduled_archive_allow_all_albums = true;
+    // Omitting include_albums targets all tracked albums identically to manual search.
+    doc.search_trash.keywords.push("poster".to_owned());
+    doc.search_trash.keywords.push("menu".to_owned());
+    doc.search_trash
+        .collections
+        .push("Screenshots & recordings".to_owned());
     assert!(validate_config_doc(&doc).is_ok());
     assert!(doc.search_trash.has_scheduled_targets());
+    assert_eq!(
+        doc.search_trash.search_scope_summary(),
+        SearchScopeSummary {
+            configured_sources: 3,
+            active_sources: 3,
+            skipped_sources: 0,
+            restricted_albums: false,
+        }
+    );
+
+    // An empty per-keyword include skips only that keyword and reports it in the summary.
+    doc.search_trash
+        .keyword_includes
+        .insert("menu".to_owned(), Vec::new());
+    assert_eq!(
+        doc.search_trash.search_scope_summary(),
+        SearchScopeSummary {
+            configured_sources: 3,
+            active_sources: 2,
+            skipped_sources: 1,
+            restricted_albums: true,
+        }
+    );
+
+    // An explicit empty pass-wide include_albums matches nothing and never widens.
+    doc.search_trash.include_albums = Some(Vec::new());
+    assert!(validate_config_doc(&doc).is_ok());
+    assert!(!doc.search_trash.has_scheduled_targets());
+    assert_eq!(doc.search_trash.effective_scheduled_cleanup(), None);
+    assert_eq!(
+        doc.search_trash.search_scope_summary(),
+        SearchScopeSummary {
+            configured_sources: 3,
+            active_sources: 0,
+            skipped_sources: 3,
+            restricted_albums: true,
+        }
+    );
+
+    // Selecting Both or ArchiveToTrash explicitly opts into scheduled Archive without extra flags.
+    doc.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
+    assert!(validate_config_doc(&doc).is_ok());
+    assert!(doc.search_trash.has_scheduled_targets());
+    assert_eq!(
+        doc.search_trash.effective_scheduled_cleanup(),
+        Some(ScheduledCleanup::ArchiveToTrash)
+    );
+
+    doc.search_trash.include_albums = None;
+    assert_eq!(
+        doc.search_trash.effective_scheduled_cleanup(),
+        Some(ScheduledCleanup::Both)
+    );
+
+    // Non-canonical collection URLs match validation normalization and empty excludes do not look restricted.
+    let mut normalized_doc = ConfigDocument::default();
+    normalized_doc.search_trash.collections = vec![
+        "https://photos.google.com/documents/AbCdEf".to_owned(),
+        "documents/AbCdEf".to_owned(),
+        "documents/ABCDEF".to_owned(),
+    ];
+    normalized_doc.search_trash.keywords = vec!["poster".to_owned()];
+    normalized_doc.search_trash.exclude_albums = vec!["  ".to_owned()];
+    normalized_doc
+        .search_trash
+        .keyword_excludes
+        .insert("poster".to_owned(), Vec::new());
+    assert!(validate_config_doc(&normalized_doc).is_ok());
+    assert_eq!(
+        normalized_doc.search_trash.search_scope_summary(),
+        SearchScopeSummary {
+            configured_sources: 3, // 2 distinct document tokens + 1 keyword
+            active_sources: 3,
+            skipped_sources: 0,
+            restricted_albums: false,
+        }
+    );
 }
 
 #[test]

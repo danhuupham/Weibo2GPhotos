@@ -538,9 +538,7 @@ pub fn load_settings_with_albums_and_store(
         same_uid_overrides: validated.phash_same_uid_overrides,
     };
     let search_trash = SearchTrashConfig {
-        allow_all_albums: doc.search_trash.allow_all_albums,
         scheduled_cleanup: doc.search_trash.scheduled_cleanup,
-        scheduled_archive_allow_all_albums: doc.search_trash.scheduled_archive_allow_all_albums,
         collections: validated.search_collections,
         keywords: validated.search_keywords,
         include_albums: validated.search_include_albums,

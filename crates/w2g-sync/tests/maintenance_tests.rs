@@ -2810,8 +2810,6 @@ mod tests {
             let dir = TempDir::new().unwrap();
             let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
             settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
-            settings.search_trash.scheduled_archive_allow_all_albums = true;
-            settings.search_trash.allow_all_albums = true;
             settings.search_trash.keywords = vec!["poster".to_owned()];
             record_budget_fixture(&db, "keyword", "dk1");
             record_budget_fixture(&db, "archive", "fixture-archive-only");
@@ -3218,17 +3216,8 @@ mod tests {
         assert_eq!(scoped_inc.skipped_excluded, 1);
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
 
-        // An exclusion alone does not authorize scheduled Trash.
+        // An explicit empty include list disables scheduled Search without widening.
         settings.search_trash.keyword_includes.clear();
-        settings
-            .search_trash
-            .keyword_excludes
-            .insert("\"MENU\"".to_owned(), vec!["AlbProtected".to_owned()]);
-        let unconfirmed =
-            auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
-        assert_eq!(unconfirmed.search.trashed, 0);
-        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
-
         settings.search_trash.include_albums = Some(Vec::new());
         let empty =
             auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
@@ -3236,7 +3225,12 @@ mod tests {
         assert_eq!(empty.search.trashed, 0);
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
 
-        settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
+        // Omitting include_albums with keyword_excludes matches all non-excluded albums identically to manual search.
+        settings.search_trash.include_albums = None;
+        settings
+            .search_trash
+            .keyword_excludes
+            .insert("\"MENU\"".to_owned(), vec!["AlbProtected".to_owned()]);
         let auto_sum =
             auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
         assert_eq!(auto_sum.search.matched, 1);
@@ -3264,7 +3258,7 @@ mod tests {
     }
 
     #[test]
-    fn scheduled_archive_needs_separate_library_wide_consent_and_both_reports_totals() {
+    fn scheduled_both_and_archive_only_report_totals_and_respect_shared_owners() {
         use w2g_core::config_profiles::ScheduledCleanup;
 
         let dir = TempDir::new().unwrap();
@@ -3294,11 +3288,7 @@ mod tests {
         settings.search_trash.keywords = vec!["\"MENU\"".to_owned()];
         settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
         settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
-        assert!(auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).is_err());
-        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 0);
 
-        settings.search_trash.scheduled_archive_allow_all_albums = true;
         let report =
             auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
         assert_eq!((report.search.trashed, report.archive.trashed), (1, 1));
@@ -3347,7 +3337,6 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.search_trash.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
-        settings.search_trash.scheduled_archive_allow_all_albums = true;
         let db_path = db.db_path.clone();
 
         let keys: Vec<_> = (0..51).map(|i| format!("archive-fixture-{i:02}")).collect();
