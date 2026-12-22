@@ -4,7 +4,9 @@ use crate::desktop::gpui_ui::locale::{message, tr};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{Tone, card, paint_scope, section_title, tone};
+use crate::desktop::gpui_ui::theme::{
+    FontRole, Tone, card, paint_scope, section_title, tone, with_role_font,
+};
 use gpui::{
     Context, Div, EventEmitter, KeyDownEvent, Render, Role, SharedString, Stateful, Subscription,
     Window, div, prelude::*, px, uniform_list,
@@ -1174,7 +1176,7 @@ impl AlbumsPane {
                             .gap_x_2()
                             .gap_y_0p5()
                             .child(
-                                div()
+                                with_role_font(div(), FontRole::Headings)
                                     .id("selected-album-heading")
                                     .role(Role::Heading)
                                     .aria_label(title.clone())
