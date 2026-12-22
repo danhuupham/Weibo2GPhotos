@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use w2g_core::logging::{LogFieldValue, LogLevel, log_error, log_info, log_record};
+use w2g_core::logging::{LogFieldValue, LogLevel, log_error, log_info, log_record, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_db::{DbAccess, DbError, ReadOnlyDb, SyncDatabase};
 use w2g_gphotos::archive::{MAX_ARCHIVE_PAGES, list_archive_dedup_keys};
