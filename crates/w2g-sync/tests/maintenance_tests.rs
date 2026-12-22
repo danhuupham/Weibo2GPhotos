@@ -77,6 +77,7 @@ mod tests {
         fail_cover_album: Mutex<Option<String>>,
         fail_restore_on_call: Mutex<Option<usize>>,
         fail_trash_calls: Mutex<bool>,
+        trash_calls: AtomicUsize,
         restore_calls: AtomicUsize,
         collection_pages: AtomicUsize,
         cover_collection_reads: Mutex<Vec<String>>,
@@ -87,6 +88,7 @@ mod tests {
         stop_bin_listing: Mutex<Option<Arc<StopEvent>>>,
         stop_after_restore: Option<Arc<StopEvent>>,
         archive_keys: Mutex<Vec<String>>,
+        archive_calls: AtomicUsize,
         scripted_archive_pages: Mutex<std::collections::VecDeque<Value>>,
         stop_after_archive_list: Mutex<Option<Arc<StopEvent>>>,
         proto_search_dk: Mutex<Option<String>>,
@@ -132,6 +134,7 @@ mod tests {
             Ok(())
         }
         fn move_remote_media_to_trash(&self, dedup_keys: &[String]) -> Result<(), RpcError> {
+            self.trash_calls.fetch_add(1, Ordering::Relaxed);
             if *self.fail_trash_calls.lock().unwrap() {
                 return Err(RpcError::Other("simulated trash batch error".to_owned()));
             }
@@ -213,6 +216,7 @@ mod tests {
             Ok(())
         }
         fn get_user_archive_page(&self, _: Option<&str>, _: usize) -> Result<Value, RpcError> {
+            self.archive_calls.fetch_add(1, Ordering::Relaxed);
             if let Some(stop) = self.stop_after_archive_list.lock().unwrap().as_ref() {
                 stop.set();
             }
@@ -1741,7 +1745,8 @@ mod tests {
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<MockFeMaintenanceBackend>::clone(&backend);
         let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
 
-        // Pre-set StopEvent exits cleanly without flagging batch failure.
+        // Stopping before the first page is not a completed empty scan or a failed batch.
+        let db_before = w2g_db::db_version_token(&db_path);
         let stopped = StopEvent::new();
         stopped.set();
         let stop_sum = archive_to_trash_pass_with_sleep(
@@ -1753,8 +1758,15 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(stop_sum.trashed, 0);
-        assert!(!stop_sum.has_failures());
+        assert!(stop_sum.scan_stopped && stop_sum.has_failures());
+        assert_eq!(stop_sum.archived_remote, 0);
+        assert_archive_trash_counts(&stop_sum, 0, 0, 0);
+        assert_eq!(stop_sum.not_completed, None, "no Archive plan was made");
+        assert_eq!(backend.archive_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(backend.trash_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(w2g_db::db_version_token(&db_path), db_before);
+        let ro = w2g_db::ReadOnlyDb::open(&db_path).unwrap();
+        assert!(ro.has_uploaded_dedup_key("dk-arch").unwrap());
 
         // Failed remote trash batch sets `failed > 0` and leaves rows `uploaded`.
         *backend.fail_trash_calls.lock().unwrap() = true;
@@ -1769,8 +1781,10 @@ mod tests {
         .unwrap();
         assert_eq!(fail_sum.trashed, 0);
         assert_eq!(fail_sum.failed, 1);
-        assert!(fail_sum.has_failures());
+        assert!(!fail_sum.scan_stopped && fail_sum.has_failures());
+        assert!(backend.trash_calls.load(Ordering::Relaxed) > 0);
         assert!(backend.trashed.lock().unwrap().is_empty());
+        assert!(ro.has_uploaded_dedup_key("dk-arch").unwrap());
     }
 
     #[test]
