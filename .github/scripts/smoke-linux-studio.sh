@@ -6,7 +6,23 @@ binary=$(realpath -- "${1:?usage: smoke-linux-studio.sh path/to/weibo2gphotos}")
 mode=${2:-ipc}
 case $mode in
   ipc|window-close) ;;
-  *) echo 'Expected ipc or window-close.' >&2; exit 2 ;;
+  dirty-window-close)
+    # The AT-SPI service is D-Bus activated and can write a desktop preference.
+    # Give just this fixture a new bus, home, and in-memory settings backend.
+    bus_home=$(mktemp -d)
+    trap 'rm -rf -- "$bus_home"' EXIT
+    mkdir -m 700 -- "$bus_home/runtime"
+    env -u AT_SPI_BUS_ADDRESS HOME="$bus_home" XDG_CONFIG_HOME="$bus_home" \
+      XDG_RUNTIME_DIR="$bus_home/runtime" GSETTINGS_BACKEND=memory \
+      dbus-run-session -- bash "${BASH_SOURCE[0]}" "$binary" dirty-window-close-on-private-bus
+    exit
+    ;;
+  dirty-window-close-on-private-bus)
+    test "${GSETTINGS_BACKEND:-}" = memory
+    test "${XDG_RUNTIME_DIR:-}" = "$HOME/runtime"
+    mode=dirty-window-close
+    ;;
+  *) echo 'Expected ipc, window-close, or dirty-window-close.' >&2; exit 2 ;;
 esac
 display=${DISPLAY:?run under an isolated Xvfb display}
 icd=${VK_DRIVER_FILES:?point VK_DRIVER_FILES at the lavapipe manifest}
@@ -39,7 +55,17 @@ app=(env -i PATH="$PATH" LC_ALL=C HOME="$home" XDG_CONFIG_HOME="$home"
   XDG_RUNTIME_DIR="$home/runtime" DISPLAY="$display" XAUTHORITY="${XAUTHORITY:-}"
   VK_DRIVER_FILES="$icd" W2G_CREDENTIALS_DIR="$home/no-credentials")
 if [[ -n ${LD_LIBRARY_PATH:-} ]]; then app+=("LD_LIBRARY_PATH=$LD_LIBRARY_PATH"); fi
-if [[ $mode == window-close ]]; then
+if [[ $mode == dirty-window-close ]]; then
+  phase='enabling AT-SPI on the private fixture bus'
+  bus=${DBUS_SESSION_BUS_ADDRESS:?run this mode in a private dbus-run-session}
+  status=(gdbus call --address "$bus" --dest org.a11y.Bus --object-path /org/a11y/bus)
+  timeout 10 "${status[@]}" --method org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>' >/dev/null
+  enabled=$(timeout 10 "${status[@]}" --method org.freedesktop.DBus.Properties.Get org.a11y.Status IsEnabled)
+  test "$enabled" = '(<true>,)'
+  app+=("DBUS_SESSION_BUS_ADDRESS=$bus")
+  observe=("${app[@]}" /usr/bin/python3 "$(dirname -- "${BASH_SOURCE[0]}")/smoke-linux-studio-dirty-close.py")
+fi
+if [[ $mode != ipc ]]; then
   phase='starting a window manager on the private X display'
   "${app[@]}" openbox --sm-disable >"$home/wm.log" 2>&1 &
   wm_pid=$!
@@ -66,8 +92,14 @@ test "$(cat "$home/insecure/.weibo2gphotos.app.lock")" = 'synthetic unused lock'
 
 phase='seeding a local album'
 printf '[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n' >"$home/config.toml"
+if [[ $mode == dirty-window-close ]]; then
+  printf 'auto_sync_times = ["08:30"]\n' >>"$home/config.toml"
+fi
 app+=(--home "$home")
 timeout 10 "${app[@]}" album set --name 'Synthetic Studio smoke' --uids 123456 --json >/dev/null
+if [[ $mode == dirty-window-close ]]; then
+  timeout 10 "${app[@]}" album list --json >"$home/albums.before"
+fi
 
 cp -- "$home/config.toml" "$home/config.before"
 phase='waiting for the mapped window and authenticated IPC status'
@@ -93,8 +125,8 @@ while :; do
 done
 test "$(stat -c '%a' "$home/.weibo2gphotos.app.lock")" = 600
 
-if [[ $mode == window-close ]]; then
-  phase='requesting Close on the clean Studio window through Openbox'
+if [[ $mode != ipc ]]; then
+  phase='confirming the managed Studio window is owned by this process'
   # wmctrl lists managed client windows as hex XIDs, with PID in column 3.
   # Refuse multiple matches or a window owned by another process.
   window=$(timeout 5 xdotool search --all --onlyvisible --pid "$pid" --name '^Weibo2GPhotos Studio$')
@@ -106,8 +138,14 @@ if [[ $mode == window-close ]]; then
     kill -0 "$pid" && (( SECONDS < deadline )) || exit 1
     sleep 0.1
   done
-  # Request a normal close; destroying the X window would bypass Studio.
-  timeout 5 wmctrl -i -c "$xid"
+  if [[ $mode == dirty-window-close ]]; then
+    phase='exercising Keep editing and explicit Discard on a dirty Settings window'
+    timeout 90 "${observe[@]}" "$pid" "$xid" "$home"
+  else
+    phase='requesting Close on the clean Studio window through Openbox'
+    # Request a normal close; destroying the X window would bypass Studio.
+    timeout 5 wmctrl -i -c "$xid"
+  fi
 else
   phase='quitting through IPC'
   timeout 20 "${app[@]}" quit --json >"$home/quit.json" 2>"$home/quit.err"
@@ -125,4 +163,9 @@ wait "$pid"
 pid=
 test ! -s "$home/.weibo2gphotos.app.lock"
 cmp -s -- "$home/config.before" "$home/config.toml"
+if [[ $mode == dirty-window-close ]]; then
+  phase='checking the disposable album list after Discard'
+  timeout 10 "${app[@]}" album list --json >"$home/albums.after"
+  cmp -s -- "$home/albums.before" "$home/albums.after"
+fi
 echo "Native Studio smoke passed: mapped Studio, authenticated album status, $mode shutdown, and unchanged fixture config."
