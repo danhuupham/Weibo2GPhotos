@@ -624,6 +624,301 @@ fn loupe_busy_cover_keeps_escape_and_tab_without_applying_a_cover(cx: &mut TestA
 }
 
 #[gpui::test]
+fn cleanup_preview_keeps_cancel_and_apply_still_in_compact_vietnamese_studio(
+    cx: &mut TestAppContext,
+) {
+    let result = check_compact_cleanup_preview(cx);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+fn check_compact_cleanup_preview(
+    cx: &mut TestAppContext,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::desktop::gpui_ui::preferences::{Language, Style};
+    cx.update(|app| {
+        let mut style = Style::current(app);
+        style.language = Language::Vi;
+        style.size = 18;
+        style.reduce_motion = true;
+        app.set_global(style);
+    });
+    let (temp, _studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT)?;
+    let db_path = temp.path().join("empty.sqlite3");
+    let targets = super::gpui_tests::seed_cleanup_pages(&db_path, 15)?;
+    install_cleanup_selection(cx, &pane, &targets)?;
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let selection = pane.read_with(cx, |pane, _| pane.selection.selected.clone());
+    let version = w2g_db::db_version_token(&db_path);
+    for failed in [true, false] {
+        check_cleanup_preview_layout(cx, &pane, targets.len(), failed)?;
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.selection.selected, selection);
+            assert!(!pane.busy);
+        });
+        assert_eq!(w2g_db::db_version_token(&db_path), version);
+    }
+    Ok(())
+}
+
+fn install_cleanup_selection(
+    cx: &mut VisualTestContext,
+    pane: &Entity<PhotosPane>,
+    targets: &[super::PhotoKey],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let total = i64::try_from(targets.len())?;
+    pane.update(cx, |pane, cx| {
+        let fixture = pane
+            .page_items()
+            .first()
+            .ok_or("offline grid tile missing")?
+            .clone();
+        let items = targets
+            .iter()
+            .map(|(uid, pid)| {
+                let mut photo = fixture.clone();
+                photo.uid.clone_from(uid);
+                photo.pid.clone_from(pid);
+                let key = photo_key(&photo);
+                pane.thumbnails
+                    .insert(key.clone(), Err("synthetic offline tile".to_owned()));
+                pane.selection.selected.insert(key, photo.status.clone());
+                photo
+            })
+            .collect::<Vec<_>>();
+        pane.page = Some(PhotosPage {
+            items,
+            total,
+            page: 1,
+            per_page: pane.filters.per_page,
+            pages: 1,
+        });
+        cx.notify();
+        Ok::<_, &'static str>(())
+    })?;
+    cx.run_until_parked();
+    Ok(())
+}
+
+fn cleanup_preview_bounds(
+    cx: &mut VisualTestContext,
+) -> Result<[gpui::Bounds<gpui::Pixels>; 4], &'static str> {
+    let mut show = |selector: &'static str| cx.debug_bounds(selector).ok_or(selector);
+    Ok([
+        show("cleanup-modal-card")?,
+        show("cleanup-content-viewport")?,
+        show("cleanup-cancel")?,
+        show("cleanup-apply")?,
+    ])
+}
+
+fn check_cleanup_preview_layout(
+    cx: &mut VisualTestContext,
+    pane: &Entity<PhotosPane>,
+    count: usize,
+    failed: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    cx.update(|window, app| window.draw(app).clear(app));
+    assert!(
+        cx.debug_bounds("studio-notice-photos").is_none(),
+        "fixture starts without a Photos action result"
+    );
+    let (reply, gate) = async_channel::bounded(1);
+    pane.update(cx, |pane, _| pane.cleanup_preview_gate = Some(gate));
+    let opener = open_cleanup_layout_review(cx)?;
+    let (cancel, id) = pane.read_with(cx, |pane, _| {
+        let review = pane
+            .cleanup_review
+            .as_ref()
+            .ok_or("routed review missing")?;
+        assert!(review.result.is_none());
+        Ok::<_, &'static str>((pane.cleanup_cancel.clone(), review.id))
+    })?;
+    let pending = cleanup_preview_bounds(cx)?;
+    let [_, viewport, cancel_button, apply] = pending;
+    assert!(cancel_button.bottom() <= px(COMPACT_VIEWPORT[1]));
+    assert!(apply.bottom() <= px(COMPACT_VIEWPORT[1]));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused(cx).as_ref(), Some(&cancel));
+    assert_cleanup_apply_blocked(cx, pane, apply, id)?;
+
+    reply.try_send(failed.then(|| "Không thể đọc bản xem trước dọn ảnh trên máy. ".repeat(50)))?;
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| {
+        let review = pane
+            .cleanup_review
+            .as_ref()
+            .ok_or("review closed unexpectedly")?;
+        match review
+            .result
+            .as_ref()
+            .ok_or("local preview did not settle")?
+        {
+            Ok(preview) => {
+                assert!(!failed);
+                assert_eq!(preview.actionable_count(), count);
+                assert_eq!(preview.items().len(), count);
+            }
+            Err(_) => assert!(failed),
+        }
+        Ok::<_, &'static str>(())
+    })?;
+    assert_eq!(cleanup_preview_bounds(cx)?, pending);
+    assert_eq!(focused(cx).as_ref(), Some(&cancel));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused(cx).as_ref() == Some(&cancel), failed);
+    if failed {
+        assert_cleanup_apply_blocked(cx, pane, apply, id)?;
+        let accessibility = cx.update(|window, app| {
+            window.draw(app).clear(app);
+            window.debug_a11y_tree_json()
+        });
+        assert!(accessibility.is_some_and(|tree| tree.contains("Không thể đọc bản xem trước")));
+    } else {
+        assert!(cleanup_apply_exposes_click(cx)?);
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(cx).as_ref(), Some(&cancel));
+    }
+    reveal_cleanup_preview_end(cx, pane, viewport)?;
+    assert_eq!(cleanup_preview_bounds(cx)?, pending);
+    assert_eq!(focused(cx).as_ref(), Some(&cancel));
+    dismiss_cleanup_layout_review(cx, cancel_button, failed)?;
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.cleanup_review.is_none()));
+    assert_eq!(focused(cx).as_ref(), Some(&opener));
+    // Even a submitted action that fails without credentials posts a result.
+    assert!(
+        cx.debug_bounds("studio-notice-photos").is_none(),
+        "Cancel must not dispatch a Photos action"
+    );
+    Ok(())
+}
+
+fn dismiss_cleanup_layout_review(
+    cx: &mut VisualTestContext,
+    cancel: gpui::Bounds<gpui::Pixels>,
+    failed: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if failed {
+        cx.simulate_click(cancel.center(), Modifiers::none());
+        return Ok(());
+    }
+    // Cancel keeps the default Enter action even with a valid preview.
+    let keystroke = gpui::Keystroke::parse("enter")?;
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    Ok(())
+}
+
+fn open_cleanup_layout_review(cx: &mut VisualTestContext) -> Result<FocusHandle, &'static str> {
+    let target = cx
+        .debug_bounds(super::tr("Review Trash"))
+        .ok_or("rendered Trash review button missing")?
+        .center();
+    let modifiers = Modifiers::none();
+    cx.simulate_mouse_move(target, None, modifiers);
+    cx.simulate_mouse_down(target, MouseButton::Left, modifiers);
+    let opener = focused(cx).ok_or("review button did not take focus")?;
+    cx.simulate_mouse_up(target, MouseButton::Left, modifiers);
+    Ok(opener)
+}
+
+fn assert_cleanup_apply_blocked(
+    cx: &mut VisualTestContext,
+    pane: &Entity<PhotosPane>,
+    apply: gpui::Bounds<gpui::Pixels>,
+    id: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let before = focused(cx).ok_or("Cancel focus missing")?;
+    assert!(!cleanup_apply_exposes_click(cx)?);
+    cx.simulate_click(apply.center(), Modifiers::none());
+    assert_eq!(
+        focused(cx).as_ref(),
+        Some(&before),
+        "disabled Apply cannot take focus"
+    );
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(
+            pane.cleanup_review.as_ref().map(|review| review.id),
+            Some(id)
+        );
+        assert!(!pane.busy);
+    });
+    Ok(())
+}
+
+fn cleanup_apply_exposes_click(
+    cx: &mut VisualTestContext,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let tree = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .ok_or("active accessibility tree missing")?;
+    let tree = serde_json::from_str::<serde_json::Value>(&tree)?;
+    let label = super::tr("Move to Trash");
+    let button = tree["nodes"]
+        .as_object()
+        .ok_or("accessibility nodes missing")?
+        .values()
+        .map(|node| &node["aria"])
+        .find(|aria| {
+            aria["role"].as_str() == Some("Button") && aria["label"].as_str() == Some(label)
+        })
+        .ok_or("Apply is missing its localized accessible name")?;
+    Ok(button["on_action"].as_array().is_some_and(|actions| {
+        actions
+            .iter()
+            .any(|action| action.as_str() == Some("Click"))
+    }))
+}
+
+fn reveal_cleanup_preview_end(
+    cx: &mut VisualTestContext,
+    pane: &Entity<PhotosPane>,
+    viewport: gpui::Bounds<gpui::Pixels>,
+) -> Result<(), &'static str> {
+    let (review, gallery, body) = pane.read_with(cx, |pane, _| {
+        Ok::<_, &'static str>((
+            pane.cleanup_review
+                .as_ref()
+                .ok_or("cleanup modal missing")?
+                .scroll
+                .clone(),
+            pane.gallery_scroll.clone(),
+            pane.body_scroll.clone(),
+        ))
+    })?;
+    let underlying = (gallery.offset(), body.offset());
+    let max_offset = review.max_offset().y;
+    assert!(max_offset > px(0.), "fixture must overflow");
+    let position = viewport.center();
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -max_offset)),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    let bottom = review.offset().y;
+    assert!(bottom < px(0.), "wheel scrolls the preview");
+    cx.simulate_keystrokes("pageup");
+    let above = review.offset().y;
+    assert!(above > bottom, "Page Up scrolls with focus still on Cancel");
+    cx.simulate_keystrokes("pagedown");
+    assert!(review.offset().y < above, "Page Down scrolls the preview");
+    let end = cx
+        .debug_bounds("cleanup-preview-end")
+        .ok_or("rendered details missing")?;
+    assert!(end.bottom() > viewport.top() && end.bottom() <= viewport.bottom() + px(1.));
+    assert_eq!((gallery.offset(), body.offset()), underlying);
+    Ok(())
+}
+
+#[gpui::test]
 fn cleanup_starts_on_cancel_and_blocks_shell_shortcuts(cx: &mut TestAppContext) {
     let (_temp, studio, pane, cx) = fixture(cx, COMPACT_VIEWPORT).unwrap();
     pane.update(cx, |pane, cx| {
