@@ -212,16 +212,25 @@ has no Accent control. The local file upgrades on the next Apply, not on
 preview or import. Invalid imports leave the current style intact. An
 unreadable file uses defaults.
 
-Use English interface strings as keys. In the [Vietnamese catalog](../../crates/weibo2gphotos/src/desktop/gpui_ui/vi.tsv),
-put the key and translation on one line separated by a tab. Preserve the order
-and count of `{}` placeholders and provide complete singular and plural phrases
-where the language needs them. To add a catalog, put its UTF-8 TSV beside `vi.tsv`
-and append one row to [`bundled_languages!`](../../crates/weibo2gphotos/src/desktop/gpui_ui/locale.rs)
-with its primary language ID, native display name, and filename. That row supplies
-the Settings choice, persisted ID, system-language match, and catalog lookup.
+Studio uses [`rust-i18n`](../../crates/weibo2gphotos/src/lib.rs) following GPUI
+Kit's i18n architecture (`rust_i18n::i18n!("locales", fallback = "en")`,
+`rust_i18n::extend!(gpui_component)` before `gpui_component::init(cx)`, and
+`gpui_component::set_locale` on language changes). Use English interface strings
+as Studio keys in per-locale catalogs such as the
+[Vietnamese catalog](../../crates/weibo2gphotos/locales/vi.yml), and place GPUI
+Component overrides under the `gpui_component` namespace in
+[`locales/ui.yml`](../../crates/weibo2gphotos/locales/ui.yml). Preserve the
+order and count of `{}` placeholders in Studio messages and provide complete
+singular and plural phrases where the language needs them. To add a language,
+place `<id>.yml` beside `vi.yml`, add any needed `gpui_component` entries to
+`locales/ui.yml`, and append one row to
+[`bundled_languages!`](../../crates/weibo2gphotos/src/desktop/gpui_ui/locale.rs)
+with its primary language ID and native display name. That row supplies the
+Settings choice, persisted ID, system-language match, and locale lookup.
 Run `cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui`
-and check wrapping and focus in the native app. Missing entries use English.
-Service responses and technical error details can retain their original language.
+and check wrapping and focus in the native app. Missing entries fall back to
+English. Service responses and technical error details can retain their original
+language.
 
 ### Fonts, textures, and background workers
 

@@ -200,6 +200,13 @@ pub(crate) struct StudioRoot {
 }
 
 impl StudioRoot {
+    pub(crate) fn init_kit(cx: &mut App) {
+        locale::extend_component_locales();
+        if !cx.has_global::<Theme>() {
+            gpui_component::init(cx);
+        }
+    }
+
     pub(crate) fn in_kit(
         runtime: DesktopRuntime,
         initially_visible: bool,
@@ -292,19 +299,17 @@ impl StudioRoot {
             KeyBinding::new("ctrl-j", ToggleActivity, Some("StudioActivity")),
             KeyBinding::new("escape", ToggleActivity, Some("StudioActivity")),
         ]);
-        if !cx.has_global::<Theme>() {
-            gpui_component::init(cx);
-        }
+        Self::init_kit(cx);
         Launcher::bind_keys(cx);
+        let style = preferences::Style::current(cx);
+        let saved_scheme = style.theme;
+        theme::update(cx, style, window.appearance());
         let dashboard = cx.new(|cx| DashboardPane::new(runtime.clone(), cx));
         let route = Self::subscribe(&dashboard, window, cx);
         let feedback = Self::subscribe_notice(&dashboard, cx);
         let controls = cx.observe(&dashboard, |_, _, cx| cx.notify());
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let style = preferences::Style::current(cx);
-        let saved_scheme = style.theme;
-        theme::update(cx, style, window.appearance());
         let appearance = cx.observe_window_appearance(window, |_, window, cx| {
             let style = preferences::Style::current(cx);
             theme::update(cx, style, window.appearance());

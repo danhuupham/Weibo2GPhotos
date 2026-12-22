@@ -121,7 +121,7 @@ impl AlbumStatusPane {
     ) -> Self {
         let pane = cx.weak_entity();
         let table = cx.new(|cx| {
-            TableState::new(StatusTable::new(pane), window, cx)
+            TableState::new(StatusTable::new(pane, cx), window, cx)
                 .row_selectable(true)
                 .col_selectable(false)
                 .loop_selection(false)
@@ -554,6 +554,8 @@ impl gpui::EventEmitter<StudioRoute> for AlbumStatusPane {}
 
 impl Render for AlbumStatusPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = super::theme::paint_scope(cx);
+        StatusTable::sync_language(&self.table, cx);
         let has_rows = !self.value.rows.is_empty();
         div()
             .id("album-status")

@@ -13,7 +13,10 @@ use gpui_component::{
     tooltip::Tooltip,
 };
 
-use crate::desktop::gpui_ui::theme::{FontRole, role_font_in};
+use crate::desktop::gpui_ui::{
+    preferences::{Language, Style},
+    theme::{FontRole, paint_scope, role_font_in},
+};
 
 use super::{
     AlbumStatusPane,
@@ -166,9 +169,8 @@ impl StatusColumn {
                         .child(han.clone())
                 })),
             Self::Discovery => {
-                use crate::desktop::gpui_ui::theme::{Tone, paint_scope, tone};
+                use crate::desktop::gpui_ui::theme::{Tone, tone};
 
-                let _palette = paint_scope(cx);
                 let color = match row.discovery {
                     Discovery::Complete => Tone::Success,
                     Discovery::NotStarted => Tone::Muted,
@@ -197,14 +199,30 @@ pub(super) struct StatusTable {
     pub(super) rows: Arc<[AlbumStatus]>,
     pane: WeakEntity<AlbumStatusPane>,
     scale: f32,
+    pub(super) language: Language,
 }
 
 impl StatusTable {
-    pub(super) fn new(pane: WeakEntity<AlbumStatusPane>) -> Self {
+    pub(super) fn new(pane: WeakEntity<AlbumStatusPane>, cx: &App) -> Self {
         Self {
             rows: Arc::default(),
             pane,
             scale: 1.,
+            language: Style::current(cx).language.resolved(),
+        }
+    }
+
+    pub(super) fn sync_language(table: &gpui::Entity<TableState<Self>>, cx: &mut App) {
+        let language = Style::current(cx).language.resolved();
+        if table.read(cx).delegate().language != language {
+            let table = table.clone();
+            cx.defer(move |cx| {
+                table.update(cx, |state, cx| {
+                    state.delegate_mut().language = language;
+                    state.refresh(cx);
+                    cx.notify();
+                });
+            });
         }
     }
 
@@ -239,7 +257,8 @@ impl TableDelegate for StatusTable {
         self.rows.len()
     }
 
-    fn column(&self, col_ix: usize, _: &App) -> Column {
+    fn column(&self, col_ix: usize, cx: &App) -> Column {
+        let _palette = paint_scope(cx);
         COLUMNS[col_ix].kit(self.scale)
     }
 
@@ -249,6 +268,7 @@ impl TableDelegate for StatusTable {
         _: &mut Window,
         cx: &mut Context<'_, TableState<Self>>,
     ) -> impl IntoElement {
+        let _palette = paint_scope(cx);
         let column = COLUMNS[col_ix];
         let full_label = SharedString::from(column.spec().1);
         let label = match column {
@@ -296,18 +316,22 @@ impl TableDelegate for StatusTable {
         _: &mut Window,
         cx: &mut Context<'_, TableState<Self>>,
     ) -> impl IntoElement {
+        let _palette = paint_scope(cx);
         COLUMNS[col_ix].cell(&self.rows[row_ix], cx)
     }
 
-    fn row_label(&self, row_ix: usize, _: &App) -> Option<SharedString> {
+    fn row_label(&self, row_ix: usize, cx: &App) -> Option<SharedString> {
+        let _palette = paint_scope(cx);
         Some(StatusColumn::Album.labels(self.rows.get(row_ix)?).1.into())
     }
 
-    fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
+    fn cell_label(&self, row_ix: usize, col_ix: usize, cx: &App) -> Option<SharedString> {
+        let _palette = paint_scope(cx);
         Some(COLUMNS.get(col_ix)?.labels(self.rows.get(row_ix)?).1.into())
     }
 
-    fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {
+    fn cell_text(&self, row_ix: usize, col_ix: usize, cx: &App) -> String {
+        let _palette = paint_scope(cx);
         COLUMNS
             .get(col_ix)
             .zip(self.rows.get(row_ix))

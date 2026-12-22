@@ -439,15 +439,18 @@ impl StudioRoot {
         SYSTEM_LANGUAGE
             .get_or_init(|| Language::from_locale(&sys_locale::get_locale().unwrap_or_default()));
         let style = Style::read(&runtime.preferences_path());
-        move |cx| match style {
-            Ok(value) => cx.set_global(value),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => w2g_core::logging::log_error(
-                "desktop.window",
-                Some("studio_preferences_failed"),
-                &[],
-                &e.to_string(),
-            ),
+        move |cx| {
+            match style {
+                Ok(value) => cx.set_global(value),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => w2g_core::logging::log_error(
+                    "desktop.window",
+                    Some("studio_preferences_failed"),
+                    &[],
+                    &e.to_string(),
+                ),
+            }
+            super::locale::apply_component_locale(Style::current(cx).language);
         }
     }
 

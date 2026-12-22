@@ -150,6 +150,7 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     cx.set_global(palette);
     cx.set_global(style);
     PAINT_PALETTE.set(palette);
+    super::locale::apply_component_locale(palette.language);
 }
 
 struct CommunityBrushes(Option<Rc<ThemeColor>>);

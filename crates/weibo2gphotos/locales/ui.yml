@@ -1,0 +1,150 @@
+# GPUI Component translations extended into `gpui_component` via `rust_i18n::extend!`.
+# Application-owned Studio strings live in per-locale catalogs beside this file (e.g. `vi.yml`).
+_version: 2
+gpui_component:
+  Attachment:
+    Remove:
+      vi: "Gỡ bỏ"
+    Retry:
+      vi: "Thử lại"
+  Calendar:
+    week.0:
+      vi: "CN"
+    week.1:
+      vi: "T2"
+    week.2:
+      vi: "T3"
+    week.3:
+      vi: "T4"
+    week.4:
+      vi: "T5"
+    week.5:
+      vi: "T6"
+    week.6:
+      vi: "T7"
+    month.January:
+      vi: "Tháng 1"
+    month.February:
+      vi: "Tháng 2"
+    month.March:
+      vi: "Tháng 3"
+    month.April:
+      vi: "Tháng 4"
+    month.May:
+      vi: "Tháng 5"
+    month.June:
+      vi: "Tháng 6"
+    month.July:
+      vi: "Tháng 7"
+    month.August:
+      vi: "Tháng 8"
+    month.September:
+      vi: "Tháng 9"
+    month.October:
+      vi: "Tháng 10"
+    month.November:
+      vi: "Tháng 11"
+    month.December:
+      vi: "Tháng 12"
+    year_first:
+      vi: "false"
+  DatePicker:
+    placeholder:
+      vi: "Chọn ngày"
+    time:
+      vi: "Giờ"
+  Select:
+    placeholder:
+      vi: "Vui lòng chọn"
+  ComboBox:
+    placeholder:
+      vi: "Vui lòng chọn"
+    search_placeholder:
+      vi: "Tìm kiếm…"
+    empty:
+      vi: "Không có kết quả"
+  DropdownButton:
+    more_options:
+      vi: "Thêm tùy chọn"
+  Dialog:
+    ok:
+      vi: "OK"
+    cancel:
+      vi: "Hủy"
+  Command:
+    placeholder:
+      vi: "Nhập lệnh hoặc tìm kiếm…"
+    empty:
+      vi: "Không tìm thấy kết quả."
+  List:
+    search_placeholder:
+      vi: "Tìm kiếm…"
+  Copy:
+    vi: "Sao chép"
+  Input:
+    Decrement:
+      vi: "Giảm"
+    Increment:
+      vi: "Tăng"
+    Replace:
+      vi: "Thay thế"
+    Replace All:
+      vi: "Thay thế tất cả"
+    Whole Word:
+      vi: "Khớp cả từ"
+    Clear:
+      vi: "Xóa"
+    Cut:
+      vi: "Cắt"
+    Copy:
+      vi: "Sao chép"
+    Paste:
+      vi: "Dán"
+    Select All:
+      vi: "Chọn tất cả"
+    No Guesses Found:
+      vi: "Không có gợi ý"
+    Learn Spelling:
+      vi: "Học chính tả"
+    Go to Definition:
+      vi: "Đi tới định nghĩa"
+    Show Code Actions:
+      vi: "Hiện thao tác mã"
+    Show Password:
+      vi: "Hiện mật khẩu"
+    Hide Password:
+      vi: "Ẩn mật khẩu"
+    Fold:
+      vi: "Thu gọn"
+    Unfold:
+      vi: "Mở rộng"
+  Settings:
+    search_placeholder:
+      vi: "Tìm kiếm…"
+    no_results:
+      vi: "Không có cài đặt phù hợp"
+    no_results_description:
+      vi: "Hãy thử từ khóa khác."
+    Reset All:
+      vi: "Đặt lại tất cả"
+  Pagination:
+    previous:
+      vi: "Trước"
+    next:
+      vi: "Sau"
+    more_pages:
+      vi: "Thêm trang"
+  Table:
+    SortBy:
+      vi: "Sắp xếp theo %{column}"
+    SortPriority:
+      vi: "Sắp xếp theo %{column}, ưu tiên %{priority}"
+  TitleBar:
+    minimize:
+      vi: "Thu nhỏ"
+    maximize:
+      vi: "Phóng to"
+    restore:
+      vi: "Khôi phục"
+    close:
+      vi: "Đóng"
