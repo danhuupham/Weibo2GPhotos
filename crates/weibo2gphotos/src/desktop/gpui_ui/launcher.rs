@@ -803,32 +803,10 @@ mod interaction_tests {
     fn pending_album_lookup_keeps_static_commands_without_claiming_no_matches(
         cx: &mut TestAppContext,
     ) {
-        let tmp = tempfile::tempdir().expect("create a disposable launcher home");
-        let runtime = DesktopRuntime::with_credential_store(
-            tmp.path().to_owned(),
-            tmp.path().join("config.toml"),
-            tmp.path().join("state.sqlite3"),
-            Arc::new(MemoryCredentialStore::default()),
-            Arc::new(|| {}),
-            Arc::new(|| {}),
-        );
-        cx.update(|app| {
-            gpui_component::init(app);
-            Launcher::bind_keys(app);
-        });
-        let (launcher, cx) = cx.add_window_view(|window, cx| {
-            let mut style = super::super::preferences::Style::current(cx);
-            style.language = super::super::preferences::Language::En;
-            style.reduce_motion = true;
-            super::super::theme::update(cx, style, window.appearance());
-            Launcher::new(runtime, None, window, cx)
-        });
-        cx.simulate_accessibility_activation();
-        cx.run_until_parked();
+        let (_temp, launcher, cx) = mount_offline_launcher(cx).expect("mount an offline launcher");
         let actions = Rc::new(RefCell::new(Vec::new()));
         let observed = Rc::clone(&actions);
-        let _subscription = cx.update(|window, cx| {
-            launcher.update(cx, |launcher, cx| launcher.focus(window, cx));
+        let _subscription = cx.update(|_, cx| {
             cx.subscribe(&launcher, move |_, action, _| {
                 observed.borrow_mut().push(action.clone());
             })
@@ -867,7 +845,7 @@ mod interaction_tests {
         assert!(pending.contains("Loading saved album titles…"));
         assert!(!pending.contains("No matching command or album."));
         assert!(actions.borrow().is_empty());
-        let pending_shell = launcher_geometry(cx);
+        let pending_shell = launcher_geometry(cx).expect("measure the pending album lookup");
 
         launcher.update(cx, |palette, cx| {
             palette.loading_albums = false;
@@ -883,24 +861,39 @@ mod interaction_tests {
         assert!(settled.contains("No matching command or album."));
         assert!(!settled.contains("Loading saved album titles…"));
         assert!(actions.borrow().is_empty());
-        assert_eq!(launcher_geometry(cx), pending_shell);
+        assert_eq!(
+            launcher_geometry(cx).expect("measure the completed album lookup"),
+            pending_shell
+        );
 
         launcher.update(cx, |palette, cx| {
             palette.config_warning = Some("Fixture invalid configuration detail.\n".repeat(40));
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert_eq!(launcher_geometry(cx), pending_shell);
+        assert_eq!(
+            launcher_geometry(cx).expect("measure the configuration warning"),
+            pending_shell
+        );
         let warning = cx
             .debug_bounds("launcher-config-status")
             .expect("bounded warning");
         assert!(warning.bottom() <= pending_shell[2].top());
         let tree = cx.update(|window, _| window.debug_a11y_tree_json());
         assert!(tree.is_some_and(|tree| tree.contains("Fixture invalid configuration detail.")));
-        launcher.update(cx, |palette, cx| {
-            palette.config_warning = None;
-            cx.notify();
-        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn han_viet_lookup_keeps_results_and_copy_in_place(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::{
+            locale,
+            preferences::{Language, Style},
+            theme,
+        };
+
+        let _locale = locale::lock_component_locale_for_test();
+        let (_temp, launcher, cx) = mount_offline_launcher(cx).expect("mount an offline launcher");
 
         // Model provider replies locally; never start an external lookup in this fixture.
         for (lookup, text, pending) in [
@@ -932,28 +925,6 @@ mod interaction_tests {
             assert!(result.is_some_and(|tree| tree.contains(text)));
         }
 
-        check_lookup_viewport(&launcher, cx);
-    }
-
-    #[cfg(debug_assertions)]
-    fn launcher_geometry(cx: &mut VisualTestContext) -> [Bounds<Pixels>; 3] {
-        [
-            "studio-launcher",
-            "launcher-command-box",
-            "launcher-shortcut-footer",
-        ]
-        .map(|selector| cx.debug_bounds(selector).expect(selector))
-    }
-
-    #[cfg(debug_assertions)]
-    fn check_lookup_viewport(launcher: &Entity<Launcher>, cx: &mut VisualTestContext) {
-        use crate::desktop::gpui_ui::{
-            locale,
-            preferences::{Language, Style},
-            theme,
-        };
-
-        let _locale = locale::lock_component_locale_for_test();
         let long = "Fixture Hán–Việt reading for an offline result.\n".repeat(40);
         for (width, height, language, text_size, query) in [
             (960., 560., Language::Vi, 18, "hv:"),
@@ -977,8 +948,8 @@ mod interaction_tests {
                 assert!(palette.translation_task.is_none());
                 assert!(matches!(palette.lookup, Lookup::Idle));
             });
-            set_fixture_lookup(launcher, cx, Lookup::Loading);
-            let shell = launcher_geometry(cx);
+            set_fixture_lookup(&launcher, cx, Lookup::Loading);
+            let shell = launcher_geometry(cx).expect("measure the pending lookup");
             let viewport = cx
                 .debug_bounds("launcher-lookup-viewport")
                 .expect("pending result viewport");
@@ -987,13 +958,19 @@ mod interaction_tests {
             assert!(viewport.bottom() <= shell[2].top());
             assert!(shell[2].bottom() <= px(height));
 
-            set_fixture_lookup(launcher, cx, Lookup::Failed(long.clone()));
-            assert_eq!(launcher_geometry(cx), shell);
+            set_fixture_lookup(&launcher, cx, Lookup::Failed(long.clone()));
+            assert_eq!(
+                launcher_geometry(cx).expect("measure the failed lookup"),
+                shell
+            );
             assert_eq!(cx.debug_bounds("launcher-lookup-viewport"), Some(viewport));
             assert!(cx.debug_bounds("copy-han-viet").is_none());
 
-            set_fixture_lookup(launcher, cx, Lookup::Ready(long.clone()));
-            assert_eq!(launcher_geometry(cx), shell);
+            set_fixture_lookup(&launcher, cx, Lookup::Ready(long.clone()));
+            assert_eq!(
+                launcher_geometry(cx).expect("measure the completed lookup"),
+                shell
+            );
             assert_eq!(cx.debug_bounds("launcher-lookup-viewport"), Some(viewport));
             assert!(cx.debug_bounds("launcher-han-viet-pending").is_none());
             let copy = cx.debug_bounds("copy-han-viet").expect("ready Copy");
@@ -1010,6 +987,50 @@ mod interaction_tests {
             let copied = cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
             assert_eq!(copied.as_deref(), Some(long.as_str()));
         }
+    }
+
+    #[cfg(debug_assertions)]
+    fn mount_offline_launcher(
+        cx: &mut TestAppContext,
+    ) -> std::io::Result<(tempfile::TempDir, Entity<Launcher>, &mut VisualTestContext)> {
+        let tmp = tempfile::tempdir()?;
+        let runtime = DesktopRuntime::with_credential_store(
+            tmp.path().to_owned(),
+            tmp.path().join("config.toml"),
+            tmp.path().join("state.sqlite3"),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(|app| {
+            gpui_component::init(app);
+            Launcher::bind_keys(app);
+        });
+        let (launcher, cx) = cx.add_window_view(|window, cx| {
+            let mut style = super::super::preferences::Style::current(cx);
+            style.language = super::super::preferences::Language::En;
+            style.reduce_motion = true;
+            super::super::theme::update(cx, style, window.appearance());
+            Launcher::new(runtime, None, window, cx)
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.update(|window, app| {
+            launcher.update(app, |launcher, cx| launcher.focus(window, cx));
+        });
+        cx.run_until_parked();
+        Ok((tmp, launcher, cx))
+    }
+
+    #[cfg(debug_assertions)]
+    fn launcher_geometry(cx: &mut VisualTestContext) -> Result<[Bounds<Pixels>; 3], &'static str> {
+        let [shell, command, footer] = [
+            "studio-launcher",
+            "launcher-command-box",
+            "launcher-shortcut-footer",
+        ]
+        .map(|selector| cx.debug_bounds(selector).ok_or(selector));
+        Ok([shell?, command?, footer?])
     }
 
     #[cfg(debug_assertions)]
