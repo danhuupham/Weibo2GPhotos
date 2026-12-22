@@ -84,6 +84,7 @@ pub(crate) struct MockHttpServer {
     handle: Option<JoinHandle<()>>,
 }
 
+#[cfg(test)]
 impl MockHttpServer {
     pub(crate) fn from_queue(responses: Vec<MockResponse>) -> Self {
         let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(responses)));
@@ -94,7 +95,6 @@ impl MockHttpServer {
         })
     }
 
-    #[expect(clippy::expect_used, reason = "loopback test server must bind")]
     pub(crate) fn with_handler<F>(handler: F) -> Self
     where
         F: Fn(&RecordedRequest) -> MockResponse + Send + Sync + 'static,

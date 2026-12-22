@@ -6,6 +6,7 @@ use std::error::Error as StdError;
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,18 +23,26 @@ use w2g_core::pacing::{MAX_RETRY_AFTER_SECONDS, parse_retry_after};
 use w2g_core::shutdown::StopEvent;
 use w2g_core::sina_cdn::DESKTOP_USER_AGENT;
 
+use crate::feed::{parse_all_groups_response, verified_account_uid_from_groups};
 use crate::models::{ImageWallPage, Post, User, WeiboError, first_json_str};
 use crate::parser::{parse_image_wall_response, parse_post};
-use crate::personal_session::{EXPIRED_HINT, KeyringSession, personal_login_id};
+use crate::personal_session::{
+    EXPIRED_HINT, KeyringSession, SsoPersistOutcome, is_sso_renewal_cookie, parse_personal_session,
+    personal_login_id,
+};
 use crate::session::{
-    DEFAULT_VISITOR_GEN_URLS, VISITOR_CACHE_TTL_SECS, VISITOR_REFERER, VisitorCookieCache,
-    WeiboCookieJar, WeiboSessionMode, apply_cookie_pairs_to_jar, current_epoch_seconds,
-    is_weibo_personal_domain, load_visitor_cache, parse_visitor_jsonp, personal_cookies,
-    resolve_visitor_cache_path, resolve_weibo_credential, save_visitor_cache,
+    DEFAULT_VISITOR_GEN_URLS, StorageCookie, VISITOR_CACHE_TTL_SECS, VISITOR_REFERER,
+    VisitorCookieCache, WeiboCookieJar, WeiboSessionMode, apply_cookie_pairs_to_jar,
+    current_epoch_seconds, has_sina_sso_renewal_at, is_weibo_personal_domain, load_visitor_cache,
+    parse_visitor_jsonp, resolve_visitor_cache_path, resolve_weibo_credential, save_visitor_cache,
     target_cookie_domains,
 };
-pub use crate::sso_renew::{DEFAULT_SINA_SSO_LOGIN_URL, DEFAULT_SSO_RENEW_COOLDOWN};
-use crate::sso_renew::{can_attempt_sso_renewal, is_loopback_url, renew_personal_sso};
+pub use crate::sso_renew::{
+    DEFAULT_SINA_SSO_LOGIN_URL, DEFAULT_SSO_RENEW_COOLDOWN, DEFAULT_SSO_TRANSIENT_COOLDOWN,
+};
+#[cfg(test)]
+use crate::sso_renew::{TestSsoEndpoints, is_loopback_url};
+use crate::sso_renew::{can_attempt_sso_renewal, renew_personal_sso};
 use crate::user_parser::{parse_user, parse_user_search, parse_user_search_html};
 
 /// Default base URL for Weibo desktop AJAX endpoints.
@@ -72,10 +81,31 @@ struct VisitorState {
     last_mint_at: Option<Instant>,
 }
 
+#[derive(Debug, Clone)]
+enum SsoAttemptOutcome {
+    Renewed,
+    StaleCredential,
+    AuthRejected,
+    TransientFailure(WeiboError),
+}
+
 #[derive(Debug, Default)]
 struct SsoRefreshState {
-    generation: u64,
+    attempt_seq: u64,
     last_attempt_at: Option<Instant>,
+    last_transient_at: Option<Instant>,
+    last_outcome: Option<SsoAttemptOutcome>,
+}
+
+enum SsoRenewAction {
+    Renewed,
+    StaleCredential,
+}
+
+enum SsoExecutionPlan {
+    Retry,
+    ReturnErr(WeiboError),
+    RejectLogin,
 }
 
 #[derive(Debug, Default)]
@@ -232,13 +262,15 @@ pub struct WeiboClientBuilder {
     connect_timeout: Duration,
     visitor_remint_cooldown: Duration,
     sso_renew_cooldown: Duration,
+    sso_transient_cooldown: Duration,
     throttle_cooldown_base: Duration,
     throttle_cooldown_max: Duration,
     stop_event: Option<StopEvent>,
     weibo_base_url: String,
     search_base_url: String,
     visitor_urls: Vec<String>,
-    sso_login_url: String,
+    #[cfg(test)]
+    test_sso_login_url: Option<String>,
 }
 
 impl Default for WeiboClientBuilder {
@@ -253,6 +285,7 @@ impl Default for WeiboClientBuilder {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             visitor_remint_cooldown: DEFAULT_VISITOR_REMINT_COOLDOWN,
             sso_renew_cooldown: DEFAULT_SSO_RENEW_COOLDOWN,
+            sso_transient_cooldown: DEFAULT_SSO_TRANSIENT_COOLDOWN,
             throttle_cooldown_base: DEFAULT_API_THROTTLE_COOLDOWN_BASE,
             throttle_cooldown_max: DEFAULT_API_THROTTLE_COOLDOWN_MAX,
             stop_event: None,
@@ -262,7 +295,8 @@ impl Default for WeiboClientBuilder {
                 .iter()
                 .map(|u| (*u).to_owned())
                 .collect(),
-            sso_login_url: DEFAULT_SINA_SSO_LOGIN_URL.to_owned(),
+            #[cfg(test)]
+            test_sso_login_url: None,
         }
     }
 }
@@ -377,17 +411,27 @@ impl WeiboClientBuilder {
         self
     }
 
-    /// Override the Sina SSO gateway URL used for silent personal session renewal (for offline tests).
+    /// Test-only loopback seam for overriding the Sina SSO gateway URL in offline unit tests.
+    #[cfg(test)]
     #[must_use]
-    pub fn sso_login_url(mut self, url: impl Into<String>) -> Self {
-        self.sso_login_url = url.into();
+    pub(crate) fn test_sso_login_url(mut self, url: impl Into<String>) -> Self {
+        self.test_sso_login_url = Some(url.into());
         self
     }
 
-    /// Override the minimum cooldown between silent Sina SSO renewal attempts (primarily for tests).
+    /// Test-only override for the minimum cooldown between silent Sina SSO renewal attempts.
+    #[cfg(test)]
     #[must_use]
-    pub const fn sso_renew_cooldown(mut self, cooldown: Duration) -> Self {
+    pub(crate) const fn test_sso_renew_cooldown(mut self, cooldown: Duration) -> Self {
         self.sso_renew_cooldown = cooldown;
+        self
+    }
+
+    /// Test-only override for the shared transient Sina SSO failure backoff window.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn test_sso_transient_cooldown(mut self, cooldown: Duration) -> Self {
+        self.sso_transient_cooldown = cooldown;
         self
     }
 
@@ -416,6 +460,7 @@ impl WeiboClientBuilder {
 
         let mut keyring_session = None;
         let mut explicit_login = None;
+        let mut sso_cookies = Vec::new();
         let session_mode = if self.load_cookies {
             let store = self
                 .credential_store
@@ -424,38 +469,52 @@ impl WeiboClientBuilder {
                 Some(credential) => credential,
                 None => resolve_weibo_credential(store.as_ref())?,
             };
-            let cookies = personal_cookies(&resolved)?;
-            if cookies.is_empty() {
+            let parsed = parse_personal_session(&resolved)?;
+            if parsed.cookies.is_empty() {
                 WeiboSessionMode::Visitor
             } else {
                 if matches!(
                     resolved.source,
                     CredentialSource::Keyring | CredentialSource::CredentialFile
                 ) {
-                    keyring_session = Some(KeyringSession::new(store, resolved, &cookies));
-                    let loopback = is_loopback_url(&self.weibo_base_url);
-                    let loopback_domains = if loopback {
+                    keyring_session = Some(KeyringSession::new(
+                        store,
+                        resolved,
+                        &parsed.cookies,
+                        parsed.account_uid,
+                    ));
+                    #[cfg(test)]
+                    let test_loopback_domains = if self.test_sso_login_url.is_some()
+                        && is_loopback_url(&self.weibo_base_url)
+                    {
                         target_cookie_domains(&self.weibo_base_url, &self.search_base_url)
                     } else {
                         Vec::new()
                     };
-                    for cookie in cookies {
-                        if loopback && is_weibo_personal_domain(&cookie.domain) {
-                            for (host, secure) in &loopback_domains {
+                    for cookie in parsed.cookies {
+                        if is_sso_renewal_cookie(&cookie) {
+                            sso_cookies.push(cookie);
+                            continue;
+                        }
+                        if is_weibo_personal_domain(&cookie.domain) {
+                            #[cfg(test)]
+                            for (host, secure) in &test_loopback_domains {
                                 let mut mirrored = cookie.clone();
                                 mirrored.domain.clone_from(host);
                                 mirrored.secure = *secure;
                                 cookie_jar.set_cookie(mirrored);
                             }
+                            cookie_jar.set_cookie(cookie);
                         }
-                        cookie_jar.set_cookie(cookie);
                     }
                 } else {
-                    explicit_login = personal_login_id(&cookies);
+                    explicit_login = personal_login_id(&parsed.cookies);
                     let domains =
                         target_cookie_domains(&self.weibo_base_url, &self.search_base_url);
-                    let pairs = cookies
+                    let pairs = parsed
+                        .cookies
                         .into_iter()
+                        .filter(|c| !is_sso_renewal_cookie(c))
                         .map(|c| (c.name, c.value))
                         .collect::<Vec<_>>();
                     apply_cookie_pairs_to_jar(&cookie_jar, &pairs, &domains, None);
@@ -482,6 +541,7 @@ impl WeiboClientBuilder {
             connect_timeout,
             visitor_remint_cooldown: self.visitor_remint_cooldown,
             sso_renew_cooldown: self.sso_renew_cooldown,
+            sso_transient_cooldown: self.sso_transient_cooldown,
             throttle_gate: ApiThrottleGate::new(
                 self.throttle_cooldown_base,
                 self.throttle_cooldown_max,
@@ -490,9 +550,12 @@ impl WeiboClientBuilder {
             weibo_base_url: self.weibo_base_url,
             search_base_url: self.search_base_url,
             visitor_urls: self.visitor_urls,
-            sso_login_url: self.sso_login_url,
+            #[cfg(test)]
+            test_sso_login_url: self.test_sso_login_url,
             visitor_state: Mutex::new(VisitorState::default()),
             sso_state: Mutex::new(SsoRefreshState::default()),
+            sso_cookies: Mutex::new(sso_cookies),
+            uid_probe_attempted: AtomicBool::new(false),
         };
 
         if session_mode == WeiboSessionMode::Visitor {
@@ -517,14 +580,20 @@ pub struct WeiboClient {
     connect_timeout: Duration,
     visitor_remint_cooldown: Duration,
     sso_renew_cooldown: Duration,
+    sso_transient_cooldown: Duration,
     throttle_gate: ApiThrottleGate,
     stop_event: Option<StopEvent>,
     weibo_base_url: String,
     search_base_url: String,
     visitor_urls: Vec<String>,
-    sso_login_url: String,
+    #[cfg(test)]
+    test_sso_login_url: Option<String>,
     visitor_state: Mutex<VisitorState>,
     sso_state: Mutex<SsoRefreshState>,
+    /// Renewal-only credentials (`.sina.com.cn` cookies and `.weibo.com` `SCF`/`ALF`) isolated
+    /// from the normal Weibo request cookie jar.
+    sso_cookies: Mutex<Vec<StorageCookie>>,
+    uid_probe_attempted: AtomicBool,
 }
 
 impl WeiboClient {
@@ -716,6 +785,57 @@ impl WeiboClient {
             .or_else(|| self.keyring_session.as_ref()?.login_id())
     }
 
+    pub(crate) fn record_verified_account_uid(&self, uid: &str) {
+        if let Some(session) = &self.keyring_session {
+            session.record_verified_account_uid(uid);
+        }
+    }
+
+    pub(crate) fn try_bind_account_uid_once(&self) {
+        let Some(session) = &self.keyring_session else {
+            return;
+        };
+        if session.account_uid().is_some() {
+            return;
+        }
+        let has_sso = has_sina_sso_renewal_at(
+            &w2g_core::lock_mutex(&self.sso_cookies),
+            current_epoch_seconds(),
+        );
+        if !has_sso || self.uid_probe_attempted.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let url = format!("{}/ajax/feed/allGroups", self.weibo_base_url);
+        let referer = format!("{}/mygroups", self.weibo_base_url);
+        let probe = self
+            .send_get_with_headers(
+                &url,
+                &[("is_new_segment", "1"), ("fetch_hot", "1")],
+                Some(&referer),
+                None,
+                None,
+                "allGroups account binding",
+            )
+            .and_then(|resp| self.json_response(resp, "allGroups account binding"))
+            .and_then(|payload| parse_all_groups_response(&payload));
+        match probe {
+            Ok(groups) => {
+                if let Some(uid) = verified_account_uid_from_groups(&groups) {
+                    session.record_verified_account_uid(&uid);
+                }
+            }
+            Err(err) if !err.is_login_required() => {
+                // Allow a later personal request to retry account binding after transient failures.
+                self.uid_probe_attempted.store(false, Ordering::Release);
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn verified_account_uid(&self) -> Option<String> {
+        self.keyring_session.as_ref()?.account_uid()
+    }
+
     fn with_cookie_hint(login: Option<LoginId>, mut err: WeiboError) -> WeiboError {
         if let Some(id) = login
             && let WeiboError::LoginRequired { message, .. } = &mut err
@@ -727,28 +847,138 @@ impl WeiboClient {
         err
     }
 
-    fn renew_personal_sso_unlocked(&self) -> Result<(), WeiboError> {
+    fn renew_personal_sso_unlocked(&self) -> Result<SsoRenewAction, WeiboError> {
+        let Some(expected_uid) = self.verified_account_uid() else {
+            return Err(WeiboError::login_required(
+                "Cannot renew Weibo session without a verified account identity",
+            ));
+        };
+        if let Some(session) = &self.keyring_session
+            && !session.is_backing_credential_current()?
+        {
+            return Ok(SsoRenewAction::StaleCredential);
+        }
+        let sso_snapshot = w2g_core::lock_mutex(&self.sso_cookies).clone();
+        #[cfg(test)]
+        let test_endpoints =
+            self.test_sso_login_url
+                .as_ref()
+                .map(|sso_login_url| TestSsoEndpoints {
+                    weibo_base_url: self.weibo_base_url.clone(),
+                    sso_login_url: sso_login_url.clone(),
+                });
         let renewed = renew_personal_sso(
-            &self.cookie_jar,
-            &self.weibo_base_url,
-            &self.sso_login_url,
+            &sso_snapshot,
+            &expected_uid,
             self.request_timeout,
             self.connect_timeout,
+            self.stop_event.as_ref(),
+            #[cfg(test)]
+            test_endpoints.as_ref(),
         )?;
-        for cookie in renewed.jar_cookies {
+
+        // Confirm persistence (and that the saved login was not cleared or replaced in flight)
+        // BEFORE mutating the active cookie jar or retrying the failed request.
+        if let Some(session) = &self.keyring_session {
+            match session.record_sso_renewal(&renewed.persistent_cookies, &renewed.account_uid) {
+                SsoPersistOutcome::Persisted | SsoPersistOutcome::InMemoryOnly => {}
+                SsoPersistOutcome::StaleCredential => {
+                    return Ok(SsoRenewAction::StaleCredential);
+                }
+                SsoPersistOutcome::Failed => {
+                    return Err(WeiboError::network(
+                        "Could not confirm OS keyring persistence for renewed Weibo session",
+                    ));
+                }
+            }
+        }
+
+        for cookie in renewed.runtime_jar_cookies {
             self.cookie_jar.set_cookie(cookie);
         }
-        if let Some(session) = &self.keyring_session {
-            session.record_sso_renewal(&renewed.persistent_cookies);
+        *w2g_core::lock_mutex(&self.sso_cookies) = renewed.sso_cookies;
+        Ok(SsoRenewAction::Renewed)
+    }
+
+    fn coordinate_sso_renewal(&self, seq_before: u64) -> SsoExecutionPlan {
+        let mut state = w2g_core::lock_mutex(&self.sso_state);
+        if state.attempt_seq > seq_before {
+            return match state.last_outcome.as_ref() {
+                Some(SsoAttemptOutcome::Renewed) => SsoExecutionPlan::Retry,
+                Some(SsoAttemptOutcome::StaleCredential) => SsoExecutionPlan::ReturnErr(
+                    WeiboError::login_required("Weibo credential changed during session renewal"),
+                ),
+                Some(SsoAttemptOutcome::TransientFailure(err)) => {
+                    SsoExecutionPlan::ReturnErr(err.clone())
+                }
+                Some(SsoAttemptOutcome::AuthRejected) | None => SsoExecutionPlan::RejectLogin,
+            };
         }
-        Ok(())
+        if matches!(state.last_outcome, Some(SsoAttemptOutcome::StaleCredential)) {
+            return SsoExecutionPlan::ReturnErr(WeiboError::login_required(
+                "Weibo credential changed during session renewal",
+            ));
+        }
+        if let Some(SsoAttemptOutcome::TransientFailure(err)) = state.last_outcome.as_ref()
+            && state
+                .last_transient_at
+                .is_some_and(|t| t.elapsed() < self.sso_transient_cooldown)
+        {
+            return SsoExecutionPlan::ReturnErr(err.clone());
+        }
+        if matches!(
+            state.last_outcome,
+            Some(SsoAttemptOutcome::Renewed | SsoAttemptOutcome::AuthRejected)
+        ) && state
+            .last_attempt_at
+            .is_some_and(|t| t.elapsed() < self.sso_renew_cooldown)
+        {
+            return SsoExecutionPlan::RejectLogin;
+        }
+
+        match self.renew_personal_sso_unlocked() {
+            Ok(SsoRenewAction::Renewed) => {
+                state.attempt_seq = state.attempt_seq.saturating_add(1);
+                state.last_attempt_at = Some(Instant::now());
+                state.last_outcome = Some(SsoAttemptOutcome::Renewed);
+                SsoExecutionPlan::Retry
+            }
+            Ok(SsoRenewAction::StaleCredential) => {
+                state.attempt_seq = state.attempt_seq.saturating_add(1);
+                state.last_attempt_at = Some(Instant::now());
+                state.last_outcome = Some(SsoAttemptOutcome::StaleCredential);
+                SsoExecutionPlan::ReturnErr(WeiboError::login_required(
+                    "Weibo credential changed during session renewal",
+                ))
+            }
+            Err(err) if err.is_aborted() => SsoExecutionPlan::ReturnErr(err),
+            Err(err) => {
+                let summary = w2g_core::logging::compact_error_text(&err.to_string());
+                log_warn(
+                    "weibo.session",
+                    Some("personal_sso_renew_failed"),
+                    &[],
+                    &format!("Silent Sina SSO renewal failed: {summary}"),
+                );
+                state.attempt_seq = state.attempt_seq.saturating_add(1);
+                if err.is_login_required() {
+                    state.last_attempt_at = Some(Instant::now());
+                    state.last_outcome = Some(SsoAttemptOutcome::AuthRejected);
+                    SsoExecutionPlan::RejectLogin
+                } else {
+                    state.last_transient_at = Some(Instant::now());
+                    state.last_outcome = Some(SsoAttemptOutcome::TransientFailure(err.clone()));
+                    SsoExecutionPlan::ReturnErr(err)
+                }
+            }
+        }
     }
 
     fn execute_personal_request<T>(
         &self,
         mut op: impl FnMut() -> Result<T, WeiboError>,
     ) -> Result<T, WeiboError> {
-        let gen_before = w2g_core::lock_mutex(&self.sso_state).generation;
+        let seq_before = w2g_core::lock_mutex(&self.sso_state).attempt_seq;
         let login_before = self.login_id();
         let first_err = match op() {
             Ok(val) => return Ok(val),
@@ -756,64 +986,44 @@ impl WeiboClient {
             Err(err) => return Err(err),
         };
 
-        if !can_attempt_sso_renewal(&self.cookie_jar) {
-            return Err(Self::with_cookie_hint(login_before, first_err));
-        }
-
-        let mut sso_transient_err: Option<WeiboError> = None;
-        let should_retry = {
-            let mut state = w2g_core::lock_mutex(&self.sso_state);
-            if state.generation > gen_before {
+        let verified_uid = self.verified_account_uid();
+        let eligible = {
+            let sso_cookies = w2g_core::lock_mutex(&self.sso_cookies);
+            if can_attempt_sso_renewal(&sso_cookies, verified_uid.as_deref()) {
                 true
-            } else if state
-                .last_attempt_at
-                .is_none_or(|t| t.elapsed() >= self.sso_renew_cooldown)
-            {
-                match self.renew_personal_sso_unlocked() {
-                    Ok(()) => {
-                        state.last_attempt_at = Some(Instant::now());
-                        state.generation += 1;
-                        true
-                    }
-                    Err(err) => {
-                        let summary = w2g_core::logging::compact_error_text(&err.to_string());
-                        log_warn(
-                            "weibo.session",
-                            Some("personal_sso_renew_failed"),
-                            &[],
-                            &format!("Silent Sina SSO renewal failed: {summary}"),
-                        );
-                        if err.is_login_required() {
-                            state.last_attempt_at = Some(Instant::now());
-                        } else {
-                            sso_transient_err = Some(err);
-                        }
-                        false
-                    }
-                }
             } else {
+                if verified_uid.is_none()
+                    && has_sina_sso_renewal_at(&sso_cookies, current_epoch_seconds())
+                {
+                    log_warn(
+                        "weibo.session",
+                        Some("personal_sso_unverified_account"),
+                        &[],
+                        "Skipping silent Sina SSO renewal because the current Weibo account identity has not been verified.",
+                    );
+                }
                 false
             }
         };
-
-        if let Some(transient_err) = sso_transient_err {
-            return Err(transient_err);
-        }
-        if !should_retry {
+        if !eligible {
             return Err(Self::with_cookie_hint(login_before, first_err));
         }
 
-        match op() {
-            Ok(val) => {
-                if let Some(id) = login_before {
-                    id.set_rejected(false);
+        match self.coordinate_sso_renewal(seq_before) {
+            SsoExecutionPlan::Retry => match op() {
+                Ok(val) => {
+                    if let Some(id) = login_before {
+                        id.set_rejected(false);
+                    }
+                    if let Some(id) = self.login_id() {
+                        id.set_rejected(false);
+                    }
+                    Ok(val)
                 }
-                if let Some(id) = self.login_id() {
-                    id.set_rejected(false);
-                }
-                Ok(val)
-            }
-            Err(err) => Err(Self::with_cookie_hint(self.login_id(), err)),
+                Err(err) => Err(Self::with_cookie_hint(self.login_id(), err)),
+            },
+            SsoExecutionPlan::ReturnErr(err) => Err(err),
+            SsoExecutionPlan::RejectLogin => Err(Self::with_cookie_hint(login_before, first_err)),
         }
     }
 
@@ -1250,7 +1460,7 @@ pub(crate) fn read_capped_text(resp: &mut Response, endpoint: &str) -> Result<St
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn handle_response(resp: &mut Response, endpoint: &str) -> Result<String, WeiboError> {
+pub(crate) fn handle_response(resp: &mut Response, endpoint: &str) -> Result<String, WeiboError> {
     let status = resp.status();
     let retry_after = extract_retry_after_from_headers(resp.headers());
 
@@ -1279,7 +1489,7 @@ fn handle_response(resp: &mut Response, endpoint: &str) -> Result<String, WeiboE
     read_capped_text(resp, endpoint)
 }
 
-fn decode_json_body(body: &str, endpoint: &str) -> Result<Value, WeiboError> {
+pub(crate) fn decode_json_body(body: &str, endpoint: &str) -> Result<Value, WeiboError> {
     let payload: Value = if let Ok(val) = serde_json::from_str(body) {
         val
     } else {

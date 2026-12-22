@@ -74,10 +74,12 @@ on the items still being available in Google Photos.
 
 Weibo typically expires a personal `SUB` session after about 7 days. When you
 import the browser DevTools Cookies table (including `.sina.com.cn` `SCF` and
-`ALF`), the app can [silently renew `SUB` through Sina SSO and save the update
-in the Windows keyring](design/operations.md#personal-cookie-updates). On Linux,
-renewed cookies stay in memory for the active process and the CLI never updates
-mounted credential files. If Weibo revokes the long-lived SSO token or asks for
+`ALF`), the app binds the signed-in account during active personal feed or
+follow access and can [silently renew `SUB` for that same account through Sina
+SSO and save the update in the Windows keyring](design/operations.md#personal-cookie-updates).
+On Linux, renewed cookies stay in memory for the active process and the CLI
+never updates mounted credential files. If account identity cannot be verified,
+changes account, or Weibo revokes the long-lived SSO token or asks for
 interactive sign-in:
 
 1. Sign in to `https://weibo.com` in your browser, open **F12 → Application →

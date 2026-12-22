@@ -19,12 +19,15 @@ mod personal_session;
 pub mod session;
 pub mod shard_selector;
 mod sso_renew;
+#[cfg(test)]
+mod sso_renew_tests;
 pub mod user_parser;
 pub mod weibo_follow;
 
 pub use cdn::{LiveClipGate, MediaFetchError, ReqwestTransport};
 pub use client::{
-    DEFAULT_SINA_SSO_LOGIN_URL, DEFAULT_SSO_RENEW_COOLDOWN, WeiboClient, WeiboClientBuilder,
+    DEFAULT_SINA_SSO_LOGIN_URL, DEFAULT_SSO_RENEW_COOLDOWN, DEFAULT_SSO_TRANSIENT_COOLDOWN,
+    WeiboClient, WeiboClientBuilder,
 };
 pub use feed::{
     parse_all_groups_response, parse_group_timeline_response, select_latest_weibo_group,

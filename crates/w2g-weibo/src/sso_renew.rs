@@ -1,5 +1,6 @@
 //! Silent Sina SSO renewal (`login.sina.com.cn/sso/login.php` -> `passport.weibo.com/wbsso/login`)
-//! for personal Weibo sessions backed by a long-lived `.sina.com.cn` `SCF` cookie.
+//! for personal Weibo sessions backed by a long-lived `.sina.com.cn` `SCF` cookie and a verified
+//! Weibo account UID.
 
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -9,14 +10,19 @@ use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, HeaderValue, LOCATION, REFERER, USER_AGENT};
 use reqwest::redirect::Policy;
 use url::Url;
+use w2g_core::shutdown::StopEvent;
 use w2g_core::sina_cdn::DESKTOP_USER_AGENT;
 
-use crate::client::{DEFAULT_WEIBO_BASE_URL, read_capped_text};
+use crate::client::{DEFAULT_WEIBO_BASE_URL, decode_json_body, handle_response, read_capped_text};
+use crate::feed::{parse_all_groups_response, verified_account_uid_from_groups};
 use crate::models::WeiboError;
+use crate::personal_session::{
+    is_runtime_weibo_cookie, is_sso_renewal_cookie, is_valid_account_uid,
+};
 use crate::session::{
-    ESSENTIAL_SINA_SSO_COOKIE_NAMES, ESSENTIAL_WEIBO_COOKIE_NAMES, StorageCookie, WeiboCookieJar,
-    current_epoch_seconds, has_sina_sso_renewal_at, is_allowed_personal_cookie, is_cookie_expired,
-    is_sina_sso_domain, is_valid_auth_cookie_value, is_weibo_personal_domain,
+    StorageCookie, WeiboCookieJar, current_epoch_seconds, has_sina_sso_renewal_at,
+    is_allowed_personal_cookie, is_cookie_expired, is_sina_sso_domain, is_valid_auth_cookie_value,
+    is_weibo_personal_domain,
 };
 
 /// Default Sina SSO gateway endpoint used by `weibo.com` to silently re-issue expired `SUB` cookies.
@@ -25,12 +31,17 @@ pub const DEFAULT_SINA_SSO_LOGIN_URL: &str = "https://login.sina.com.cn/sso/logi
 /// Default minimum cooldown between silent Sina SSO renewal attempts within one client instance.
 pub const DEFAULT_SSO_RENEW_COOLDOWN: Duration = Duration::from_secs(300);
 
+/// Default cooldown sharing a transient Sina SSO network failure across concurrent callers.
+pub const DEFAULT_SSO_TRANSIENT_COOLDOWN: Duration = Duration::from_secs(15);
+
 const MAX_SSO_REDIRECT_HOPS: usize = 6;
 const SSO_CLIENT_VERSION: &str = "0.6.36";
 const ALLOWED_PRODUCTION_SSO_HOSTS: [&str; 3] =
     ["login.sina.com.cn", "passport.weibo.com", "weibo.com"];
 const HTML_ACCEPT_VALUE: HeaderValue =
     HeaderValue::from_static("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+const JSON_ACCEPT_VALUE: HeaderValue =
+    HeaderValue::from_static("application/json, text/plain, */*");
 
 static LOCATION_REPLACE_RE: LazyLock<Regex> = LazyLock::new(|| {
     w2g_core::compile_regex(r#"location\.replace\(\s*(?:"([^"]+)"|'([^']+)')\s*\)"#)
@@ -43,14 +54,30 @@ static META_REFRESH_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
 static CONTENT_ATTR_RE: LazyLock<Regex> =
     LazyLock::new(|| w2g_core::compile_regex(r#"(?i)\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')"#));
 
+/// Test-only loopback fixture endpoints for offline SSO renewal tests.
+///
+/// Compiled exclusively under `#[cfg(test)]` so production builds never accept custom SSO URLs or
+/// loopback HTTP transports.
+#[cfg(test)]
 #[derive(Debug, Clone)]
-pub(crate) struct SsoRenewalResult {
-    /// Essential `.weibo.com` and `.sina.com.cn` cookies to persist in the OS keyring.
-    pub(crate) persistent_cookies: Vec<StorageCookie>,
-    /// Cookies to apply to the live `WeiboCookieJar` (includes loopback mirrors in offline tests).
-    pub(crate) jar_cookies: Vec<StorageCookie>,
+pub(crate) struct TestSsoEndpoints {
+    pub(crate) weibo_base_url: String,
+    pub(crate) sso_login_url: String,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct SsoRenewalResult {
+    /// Verified numeric Weibo account UID confirmed via first-party `allGroups`.
+    pub(crate) account_uid: String,
+    /// Essential `.weibo.com` and `.sina.com.cn` cookies to persist in the OS keyring.
+    pub(crate) persistent_cookies: Vec<StorageCookie>,
+    /// Runtime `.weibo.com` session cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) for `cookie_jar`.
+    pub(crate) runtime_jar_cookies: Vec<StorageCookie>,
+    /// Renewal-only cookies (`.sina.com.cn` cookies plus `.weibo.com` `SCF`/`ALF`).
+    pub(crate) sso_cookies: Vec<StorageCookie>,
+}
+
+#[cfg(test)]
 pub(crate) fn is_loopback_url(raw: &str) -> bool {
     let Ok(parsed) = Url::parse(raw) else {
         return false;
@@ -61,12 +88,12 @@ pub(crate) fn is_loopback_url(raw: &str) -> bool {
     )
 }
 
-fn is_loopback_test_mode(weibo_base_url: &str, sso_login_url: &str) -> bool {
-    is_loopback_url(weibo_base_url) && is_loopback_url(sso_login_url)
-}
-
-pub(crate) fn can_attempt_sso_renewal(jar: &WeiboCookieJar) -> bool {
-    has_sina_sso_renewal_at(&jar.snapshot(), current_epoch_seconds())
+pub(crate) fn can_attempt_sso_renewal(
+    sso_cookies: &[StorageCookie],
+    verified_account_uid: Option<&str>,
+) -> bool {
+    verified_account_uid.is_some_and(is_valid_account_uid)
+        && has_sina_sso_renewal_at(sso_cookies, current_epoch_seconds())
 }
 
 fn decode_basic_html_entities(raw: &str) -> String {
@@ -133,12 +160,7 @@ fn has_rejected_retcode(url: &Url) -> Option<String> {
     })
 }
 
-pub(crate) fn validate_sso_hop_url(
-    url: &Url,
-    weibo_base_url: &str,
-    sso_login_url: &str,
-    is_initial_hop: bool,
-) -> Result<(), WeiboError> {
+fn validate_common_sso_hop(url: &Url) -> Result<String, WeiboError> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err(WeiboError::network(
             "Blocked SSO redirect URL with embedded credentials",
@@ -149,48 +171,20 @@ pub(crate) fn validate_sso_hop_url(
             "Sina SSO renewal rejected (retcode={retcode})"
         )));
     }
-
     let path_lower = url.path().to_ascii_lowercase();
     if path_lower.starts_with("/sso/signin") || path_lower.starts_with("/visitor/") {
         return Err(WeiboError::login_required(
             "Sina SSO renewal redirected to interactive sign-in",
         ));
     }
+    Ok(path_lower)
+}
 
-    let loopback_mode = is_loopback_test_mode(weibo_base_url, sso_login_url);
-    if loopback_mode {
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(WeiboError::network(
-                "Blocked non-HTTP redirect scheme during Sina SSO renewal",
-            ));
-        }
-        let allowed_pair = |raw: &str| {
-            Url::parse(raw).ok().map(|u| {
-                (
-                    u.host_str().map(str::to_ascii_lowercase),
-                    u.port_or_known_default(),
-                )
-            })
-        };
-        let target = (
-            url.host_str().map(str::to_ascii_lowercase),
-            url.port_or_known_default(),
-        );
-        let matches_weibo = allowed_pair(weibo_base_url).as_ref() == Some(&target);
-        let matches_sso = allowed_pair(sso_login_url).as_ref() == Some(&target);
-        if !matches_weibo && !matches_sso {
-            return Err(WeiboError::network(
-                "Blocked unexpected redirect host during Sina SSO renewal",
-            ));
-        }
-        if !is_initial_hop && matches_weibo && path_lower.starts_with("/login.php") {
-            return Err(WeiboError::login_required(
-                "Sina SSO renewal redirected to Weibo login",
-            ));
-        }
-        return Ok(());
-    }
-
+pub(crate) fn validate_production_sso_hop_url(
+    url: &Url,
+    is_initial_hop: bool,
+) -> Result<(), WeiboError> {
+    let path_lower = validate_common_sso_hop(url)?;
     if url.scheme() != "https" || url.port().is_some() {
         return Err(WeiboError::network(
             "Blocked non-HTTPS or non-standard-port redirect during Sina SSO renewal",
@@ -215,6 +209,50 @@ pub(crate) fn validate_sso_hop_url(
     Ok(())
 }
 
+#[cfg(test)]
+fn validate_test_sso_hop_url(
+    url: &Url,
+    endpoints: &TestSsoEndpoints,
+    is_initial_hop: bool,
+) -> Result<(), WeiboError> {
+    let path_lower = validate_common_sso_hop(url)?;
+    if !is_loopback_url(&endpoints.weibo_base_url) || !is_loopback_url(&endpoints.sso_login_url) {
+        return Err(WeiboError::network(
+            "Test SSO endpoints must use loopback URLs",
+        ));
+    }
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(WeiboError::network(
+            "Blocked non-HTTP redirect scheme during Sina SSO renewal",
+        ));
+    }
+    let allowed_pair = |raw: &str| {
+        Url::parse(raw).ok().map(|u| {
+            (
+                u.host_str().map(str::to_ascii_lowercase),
+                u.port_or_known_default(),
+            )
+        })
+    };
+    let target = (
+        url.host_str().map(str::to_ascii_lowercase),
+        url.port_or_known_default(),
+    );
+    let matches_weibo = allowed_pair(&endpoints.weibo_base_url).as_ref() == Some(&target);
+    let matches_sso = allowed_pair(&endpoints.sso_login_url).as_ref() == Some(&target);
+    if !matches_weibo && !matches_sso {
+        return Err(WeiboError::network(
+            "Blocked unexpected redirect host during Sina SSO renewal",
+        ));
+    }
+    if !is_initial_hop && matches_weibo && path_lower.starts_with("/login.php") {
+        return Err(WeiboError::login_required(
+            "Sina SSO renewal redirected to Weibo login",
+        ));
+    }
+    Ok(())
+}
+
 fn is_usable_cookie_value(val: &str) -> bool {
     !val.is_empty() && !val.eq_ignore_ascii_case("deleted") && is_valid_auth_cookie_value(val)
 }
@@ -229,27 +267,28 @@ fn has_fresh_weibo_sub(jar: &WeiboCookieJar, weibo_host: &str, now_epoch: f64) -
 }
 
 fn seed_temp_jar(
-    current_cookies: &[StorageCookie],
-    sso_login_url: &str,
-    loopback_mode: bool,
+    sso_cookies: &[StorageCookie],
     now_epoch: f64,
+    #[cfg(test)] test_endpoints: Option<&TestSsoEndpoints>,
 ) -> Arc<WeiboCookieJar> {
     let temp_jar = Arc::new(WeiboCookieJar::new());
-    let sso_target = loopback_mode
-        .then(|| Url::parse(sso_login_url).ok())
-        .flatten()
+    #[cfg(test)]
+    let test_sso_target = test_endpoints
+        .filter(|ep| is_loopback_url(&ep.weibo_base_url) && is_loopback_url(&ep.sso_login_url))
+        .and_then(|ep| Url::parse(&ep.sso_login_url).ok())
         .and_then(|u| {
             let secure = u.scheme().eq_ignore_ascii_case("https");
             u.host_str().map(|h| (h.to_ascii_lowercase(), secure))
         });
 
-    for cookie in current_cookies {
+    for cookie in sso_cookies {
         if is_cookie_expired(cookie, now_epoch) || !is_valid_auth_cookie_value(&cookie.value) {
             continue;
         }
         if is_sina_sso_domain(&cookie.domain) {
             temp_jar.set_cookie(cookie.clone());
-            if let Some((ref host, secure)) = sso_target {
+            #[cfg(test)]
+            if let Some((ref host, secure)) = test_sso_target {
                 let mut mirrored = cookie.clone();
                 mirrored.domain.clone_from(host);
                 mirrored.secure = secure;
@@ -264,60 +303,12 @@ fn seed_temp_jar(
     temp_jar
 }
 
-fn collect_refreshed_cookies(
-    temp_jar: &WeiboCookieJar,
-    current_cookies: &[StorageCookie],
-    weibo_base_url: &str,
-    sso_login_url: &str,
-    loopback_mode: bool,
+fn preserve_existing_scf(
+    persistent: &mut Vec<StorageCookie>,
+    existing_sso: &[StorageCookie],
     now_epoch: f64,
-) -> Result<SsoRenewalResult, WeiboError> {
-    let weibo_host = Url::parse(weibo_base_url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-        .unwrap_or_else(|| "weibo.com".to_owned());
-    let sso_host = Url::parse(sso_login_url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-        .unwrap_or_else(|| "login.sina.com.cn".to_owned());
-
-    let mut persistent: Vec<StorageCookie> = Vec::new();
-    let mut jar_cookies: Vec<StorageCookie> = Vec::new();
-
-    for mut cookie in temp_jar.snapshot() {
-        if is_cookie_expired(&cookie, now_epoch) || !is_usable_cookie_value(&cookie.value) {
-            continue;
-        }
-        if loopback_mode && cookie.domain.eq_ignore_ascii_case(&weibo_host) {
-            if ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&cookie.name.as_str()) {
-                jar_cookies.push(cookie.clone());
-                ".weibo.com".clone_into(&mut cookie.domain);
-                "/".clone_into(&mut cookie.path);
-                cookie.secure = true;
-                persistent.push(cookie);
-            }
-            continue;
-        }
-        if loopback_mode && sso_host != weibo_host && cookie.domain.eq_ignore_ascii_case(&sso_host)
-        {
-            if ESSENTIAL_SINA_SSO_COOKIE_NAMES.contains(&cookie.name.as_str()) {
-                ".sina.com.cn".clone_into(&mut cookie.domain);
-                "/".clone_into(&mut cookie.path);
-                cookie.secure = true;
-                persistent.push(cookie.clone());
-                jar_cookies.push(cookie);
-            }
-            continue;
-        }
-        if is_allowed_personal_cookie(&cookie) {
-            cookie.secure = true;
-            persistent.push(cookie.clone());
-            jar_cookies.push(cookie);
-        }
-    }
-
-    // Preserve existing unexpired SCF cookies on either domain if the renewal did not re-issue them.
-    for existing in current_cookies {
+) {
+    for existing in existing_sso {
         if existing.name != "SCF"
             || is_cookie_expired(existing, now_epoch)
             || !is_allowed_personal_cookie(existing)
@@ -332,9 +323,73 @@ fn collect_refreshed_cookies(
         });
         if !same_scope_present {
             persistent.push(existing.clone());
-            jar_cookies.push(existing.clone());
         }
     }
+}
+
+fn collect_refreshed_cookies(
+    temp_jar: &WeiboCookieJar,
+    existing_sso: &[StorageCookie],
+    expected_account_uid: &str,
+    now_epoch: f64,
+    #[cfg(test)] test_endpoints: Option<&TestSsoEndpoints>,
+) -> Result<SsoRenewalResult, WeiboError> {
+    let mut persistent: Vec<StorageCookie> = Vec::new();
+    let mut runtime_jar_cookies: Vec<StorageCookie> = Vec::new();
+
+    #[cfg(test)]
+    let test_hosts = test_endpoints
+        .filter(|ep| is_loopback_url(&ep.weibo_base_url) && is_loopback_url(&ep.sso_login_url))
+        .and_then(|ep| {
+            let w = Url::parse(&ep.weibo_base_url).ok()?;
+            let s = Url::parse(&ep.sso_login_url).ok()?;
+            Some((
+                w.host_str()?.to_ascii_lowercase(),
+                w.scheme().eq_ignore_ascii_case("https"),
+                s.host_str()?.to_ascii_lowercase(),
+            ))
+        });
+
+    for mut cookie in temp_jar.snapshot() {
+        if is_cookie_expired(&cookie, now_epoch) || !is_usable_cookie_value(&cookie.value) {
+            continue;
+        }
+        #[cfg(test)]
+        if let Some((ref weibo_host, _, ref sso_host)) = test_hosts {
+            if cookie.domain.eq_ignore_ascii_case(weibo_host) {
+                if crate::session::ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&cookie.name.as_str()) {
+                    let mut canonical = cookie.clone();
+                    ".weibo.com".clone_into(&mut canonical.domain);
+                    "/".clone_into(&mut canonical.path);
+                    canonical.secure = true;
+                    if is_runtime_weibo_cookie(&canonical) {
+                        runtime_jar_cookies.push(cookie);
+                        runtime_jar_cookies.push(canonical.clone());
+                    }
+                    persistent.push(canonical);
+                }
+                continue;
+            }
+            if sso_host != weibo_host && cookie.domain.eq_ignore_ascii_case(sso_host) {
+                if crate::session::ESSENTIAL_SINA_SSO_COOKIE_NAMES.contains(&cookie.name.as_str()) {
+                    ".sina.com.cn".clone_into(&mut cookie.domain);
+                    "/".clone_into(&mut cookie.path);
+                    cookie.secure = true;
+                    persistent.push(cookie);
+                }
+                continue;
+            }
+        }
+        if is_allowed_personal_cookie(&cookie) {
+            cookie.secure = true;
+            if is_runtime_weibo_cookie(&cookie) {
+                runtime_jar_cookies.push(cookie.clone());
+            }
+            persistent.push(cookie);
+        }
+    }
+
+    preserve_existing_scf(&mut persistent, existing_sso, now_epoch);
 
     let has_sub = persistent
         .iter()
@@ -345,70 +400,100 @@ fn collect_refreshed_cookies(
         ));
     }
 
-    // In loopback mode, also mirror refreshed `.weibo.com` cookies onto the loopback host so
-    // the retried request to the loopback mock server sends the fresh SUB immediately.
-    if loopback_mode {
-        let weibo_secure =
-            Url::parse(weibo_base_url).is_ok_and(|u| u.scheme().eq_ignore_ascii_case("https"));
+    #[cfg(test)]
+    if let Some((ref weibo_host, weibo_secure, _)) = test_hosts {
         for cookie in &persistent {
-            if is_weibo_personal_domain(&cookie.domain)
-                && !jar_cookies
+            if is_runtime_weibo_cookie(cookie)
+                && !runtime_jar_cookies
                     .iter()
-                    .any(|c| c.domain.eq_ignore_ascii_case(&weibo_host) && c.name == cookie.name)
+                    .any(|c| c.domain.eq_ignore_ascii_case(weibo_host) && c.name == cookie.name)
             {
                 let mut mirrored = cookie.clone();
-                mirrored.domain.clone_from(&weibo_host);
+                mirrored.domain.clone_from(weibo_host);
                 mirrored.secure = weibo_secure;
-                jar_cookies.push(mirrored);
+                runtime_jar_cookies.push(mirrored);
             }
         }
     }
 
+    let sso_cookies = persistent
+        .iter()
+        .filter(|c| is_sso_renewal_cookie(c))
+        .cloned()
+        .collect();
+
     Ok(SsoRenewalResult {
+        account_uid: expected_account_uid.to_owned(),
         persistent_cookies: persistent,
-        jar_cookies,
+        runtime_jar_cookies,
+        sso_cookies,
     })
 }
 
-/// Perform a bounded, single-flight Sina SSO silent renewal against `sso_login_url`.
-///
-/// Uses an isolated temporary cookie jar so a partial or rejected renewal never corrupts
-/// the active session's cookies.
-pub(crate) fn renew_personal_sso(
-    current_jar: &WeiboCookieJar,
+/// Verify in the isolated renewal jar that the newly minted `SUB` belongs to `expected_account_uid`.
+fn verify_renewed_account_identity(
+    http: &Client,
     weibo_base_url: &str,
-    sso_login_url: &str,
-    request_timeout: Duration,
-    connect_timeout: Duration,
-) -> Result<SsoRenewalResult, WeiboError> {
-    let now_epoch = current_epoch_seconds();
-    let current_cookies = current_jar.snapshot();
-    if !has_sina_sso_renewal_at(&current_cookies, now_epoch) {
-        return Err(WeiboError::login_required(
-            "No unexpired Sina SSO SCF cookie available for silent renewal",
+    expected_account_uid: &str,
+    stop_event: Option<&StopEvent>,
+) -> Result<(), WeiboError> {
+    if stop_event.is_some_and(StopEvent::is_set) {
+        return Err(WeiboError::aborted(
+            "Sina SSO renewal aborted by stop request",
         ));
     }
-
-    let loopback_mode = is_loopback_test_mode(weibo_base_url, sso_login_url);
-    let temp_jar = seed_temp_jar(&current_cookies, sso_login_url, loopback_mode, now_epoch);
-
-    let mut builder = Client::builder()
-        .cookie_provider(Arc::clone(&temp_jar))
-        .redirect(Policy::none())
-        .connect_timeout(connect_timeout.min(request_timeout))
-        .timeout(request_timeout);
-    if !loopback_mode {
-        builder = builder.dns_resolver(Arc::new(w2g_core::net::FastestIpResolver::for_weibo()));
+    let base = weibo_base_url.trim_end_matches('/');
+    let url = format!("{base}/ajax/feed/allGroups");
+    let referer = format!("{base}/mygroups");
+    let mut resp = http
+        .get(&url)
+        .query(&[("is_new_segment", "1"), ("fetch_hot", "1")])
+        .header(USER_AGENT, HeaderValue::from_static(DESKTOP_USER_AGENT))
+        .header(ACCEPT, JSON_ACCEPT_VALUE)
+        .header(REFERER, referer.as_str())
+        .header(
+            "X-Requested-With",
+            HeaderValue::from_static("XMLHttpRequest"),
+        )
+        .send()
+        .map_err(|e| {
+            let clean = e.without_url();
+            WeiboError::transport(
+                format!("Sina SSO account verification request failed: {clean}"),
+                clean,
+            )
+        })?;
+    if resp.status().is_redirection() {
+        return Err(WeiboError::login_required(
+            "Sina SSO renewal redirected during account verification",
+        ));
     }
-    let http = builder
-        .build()
-        .map_err(|e| WeiboError::network(format!("Failed to build Sina SSO client: {e}")))?;
+    let body = handle_response(&mut resp, "SSO account verification")?;
+    let payload = decode_json_body(&body, "SSO account verification")?;
+    let groups = parse_all_groups_response(&payload)?;
+    let Some(renewed_uid) = verified_account_uid_from_groups(&groups) else {
+        return Err(WeiboError::login_required(
+            "Sina SSO renewal could not establish a verified Weibo account identity",
+        ));
+    };
+    if renewed_uid != expected_account_uid {
+        return Err(WeiboError::login_required(
+            "Sina SSO renewal returned a different Weibo account; keeping existing login unchanged",
+        ));
+    }
+    Ok(())
+}
 
-    let mut current_url = Url::parse(sso_login_url)
+fn build_sso_entry_url(
+    sso_login_url: &str,
+    weibo_base_url: &str,
+    now_epoch: f64,
+) -> Result<Url, WeiboError> {
+    let mut entry = Url::parse(sso_login_url)
         .map_err(|e| WeiboError::network(format!("Invalid Sina SSO login URL: {e}")))?;
     let return_url = format!("{}/", weibo_base_url.trim_end_matches('/'));
     let rand_str = format!("{now_epoch:.3}");
-    current_url
+    entry
         .query_pairs_mut()
         .append_pair("url", &return_url)
         .append_pair("_rand", &rand_str)
@@ -419,7 +504,17 @@ pub(crate) fn renew_personal_sso(
         .append_pair("returntype", "META")
         .append_pair("sudaref", "")
         .append_pair("_client_version", SSO_CLIENT_VERSION);
+    Ok(entry)
+}
 
+fn follow_sso_hops(
+    http: &Client,
+    temp_jar: &WeiboCookieJar,
+    weibo_base_url: &str,
+    mut current_url: Url,
+    stop_event: Option<&StopEvent>,
+    #[cfg(test)] test_endpoints: Option<&TestSsoEndpoints>,
+) -> Result<(), WeiboError> {
     let weibo_target = Url::parse(weibo_base_url).ok().map(|u| {
         (
             u.host_str().map(str::to_ascii_lowercase),
@@ -430,17 +525,23 @@ pub(crate) fn renew_personal_sso(
         .as_ref()
         .and_then(|(h, _)| h.clone())
         .unwrap_or_else(|| "weibo.com".to_owned());
-    let referer = format!(
-        "{}/",
-        if loopback_mode {
-            weibo_base_url.trim_end_matches('/')
-        } else {
-            DEFAULT_WEIBO_BASE_URL
+    let referer = format!("{}/", weibo_base_url.trim_end_matches('/'));
+
+    let validate_hop = |url: &Url, initial: bool| -> Result<(), WeiboError> {
+        #[cfg(test)]
+        if let Some(ep) = test_endpoints {
+            return validate_test_sso_hop_url(url, ep, initial);
         }
-    );
+        validate_production_sso_hop_url(url, initial)
+    };
 
     for hop in 0..MAX_SSO_REDIRECT_HOPS {
-        validate_sso_hop_url(&current_url, weibo_base_url, sso_login_url, hop == 0)?;
+        if stop_event.is_some_and(StopEvent::is_set) {
+            return Err(WeiboError::aborted(
+                "Sina SSO renewal aborted by stop request",
+            ));
+        }
+        validate_hop(&current_url, hop == 0)?;
         let mut resp = http
             .get(current_url.clone())
             .header(USER_AGENT, HeaderValue::from_static(DESKTOP_USER_AGENT))
@@ -467,10 +568,10 @@ pub(crate) fn renew_personal_sso(
                 current_url.host_str().map(str::to_ascii_lowercase),
                 current_url.port_or_known_default(),
             ));
-        let minted_sub = has_fresh_weibo_sub(&temp_jar, &weibo_host, current_epoch_seconds());
+        let minted_sub = has_fresh_weibo_sub(temp_jar, &weibo_host, current_epoch_seconds());
 
         if let Some(next) = next_location {
-            validate_sso_hop_url(&next, weibo_base_url, sso_login_url, false)?;
+            validate_hop(&next, false)?;
             current_url = next;
             continue;
         }
@@ -490,20 +591,103 @@ pub(crate) fn renew_personal_sso(
 
         let body = read_capped_text(&mut resp, "Sina SSO renewal")?;
         if let Some(next) = extract_html_redirect_url(&body, &current_url) {
-            validate_sso_hop_url(&next, weibo_base_url, sso_login_url, false)?;
+            validate_hop(&next, false)?;
             current_url = next;
             continue;
         }
         break;
     }
+    Ok(())
+}
+
+/// Perform a bounded, single-flight Sina SSO silent renewal in an isolated cookie jar and verify
+/// that the renewed session belongs to `expected_account_uid` before returning any cookies.
+pub(crate) fn renew_personal_sso(
+    sso_cookies: &[StorageCookie],
+    expected_account_uid: &str,
+    request_timeout: Duration,
+    connect_timeout: Duration,
+    stop_event: Option<&StopEvent>,
+    #[cfg(test)] test_endpoints: Option<&TestSsoEndpoints>,
+) -> Result<SsoRenewalResult, WeiboError> {
+    if stop_event.is_some_and(StopEvent::is_set) {
+        return Err(WeiboError::aborted(
+            "Sina SSO renewal aborted by stop request",
+        ));
+    }
+    if !is_valid_account_uid(expected_account_uid) {
+        return Err(WeiboError::login_required(
+            "Cannot renew Weibo session without a verified account identity",
+        ));
+    }
+    let now_epoch = current_epoch_seconds();
+    if !has_sina_sso_renewal_at(sso_cookies, now_epoch) {
+        return Err(WeiboError::login_required(
+            "No unexpired Sina SSO SCF cookie available for silent renewal",
+        ));
+    }
+
+    #[cfg(test)]
+    let (weibo_base_url, sso_login_url, use_test_dns) = match test_endpoints {
+        Some(ep) => (ep.weibo_base_url.as_str(), ep.sso_login_url.as_str(), true),
+        None => (DEFAULT_WEIBO_BASE_URL, DEFAULT_SINA_SSO_LOGIN_URL, false),
+    };
+    #[cfg(not(test))]
+    let (weibo_base_url, sso_login_url, use_test_dns) =
+        (DEFAULT_WEIBO_BASE_URL, DEFAULT_SINA_SSO_LOGIN_URL, false);
+
+    let temp_jar = seed_temp_jar(
+        sso_cookies,
+        now_epoch,
+        #[cfg(test)]
+        test_endpoints,
+    );
+
+    let mut builder = Client::builder()
+        .cookie_provider(Arc::clone(&temp_jar))
+        .redirect(Policy::none())
+        .connect_timeout(connect_timeout.min(request_timeout))
+        .timeout(request_timeout);
+    if !use_test_dns {
+        builder = builder.dns_resolver(Arc::new(w2g_core::net::FastestIpResolver::for_weibo()));
+    }
+    let http = builder
+        .build()
+        .map_err(|e| WeiboError::network(format!("Failed to build Sina SSO client: {e}")))?;
+
+    let entry_url = build_sso_entry_url(sso_login_url, weibo_base_url, now_epoch)?;
+    follow_sso_hops(
+        &http,
+        &temp_jar,
+        weibo_base_url,
+        entry_url,
+        stop_event,
+        #[cfg(test)]
+        test_endpoints,
+    )?;
+
+    let weibo_host = Url::parse(weibo_base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .unwrap_or_else(|| "weibo.com".to_owned());
+    if !has_fresh_weibo_sub(&temp_jar, &weibo_host, current_epoch_seconds()) {
+        return Err(WeiboError::login_required(
+            "Sina SSO renewal did not issue a fresh Weibo SUB cookie",
+        ));
+    }
+
+    // Confirm the newly minted session in `temp_jar` belongs to the exact same Weibo account
+    // before collecting any cookies for `WeiboClient::cookie_jar` or OS keyring persistence,
+    // capturing any `Set-Cookie` updates returned on the verification response as well.
+    verify_renewed_account_identity(&http, weibo_base_url, expected_account_uid, stop_event)?;
 
     collect_refreshed_cookies(
         &temp_jar,
-        &current_cookies,
-        weibo_base_url,
-        sso_login_url,
-        loopback_mode,
+        sso_cookies,
+        expected_account_uid,
         current_epoch_seconds(),
+        #[cfg(test)]
+        test_endpoints,
     )
 }
 
@@ -537,7 +721,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_sso_hop_url_enforces_https_allowlist_and_rejects_failure_codes() {
+    fn validate_production_sso_hop_url_enforces_https_allowlist_and_rejects_failure_codes() {
         let ok_urls = [
             (
                 "https://login.sina.com.cn/sso/login.php?gateway=1&retcode=0",
@@ -551,13 +735,8 @@ mod tests {
         ];
         for (raw, initial) in ok_urls {
             let u = Url::parse(raw).unwrap();
-            validate_sso_hop_url(
-                &u,
-                DEFAULT_WEIBO_BASE_URL,
-                DEFAULT_SINA_SSO_LOGIN_URL,
-                initial,
-            )
-            .unwrap_or_else(|e| panic!("expected {raw} to pass: {e}"));
+            validate_production_sso_hop_url(&u, initial)
+                .unwrap_or_else(|e| panic!("expected {raw} to pass: {e}"));
         }
 
         let rejected_login = [
@@ -568,13 +747,7 @@ mod tests {
         ];
         for raw in rejected_login {
             let u = Url::parse(raw).unwrap();
-            let err = validate_sso_hop_url(
-                &u,
-                DEFAULT_WEIBO_BASE_URL,
-                DEFAULT_SINA_SSO_LOGIN_URL,
-                false,
-            )
-            .expect_err(raw);
+            let err = validate_production_sso_hop_url(&u, false).expect_err(raw);
             assert!(err.is_login_required(), "raw={raw}, err={err:?}");
         }
 
@@ -590,9 +763,7 @@ mod tests {
             with_embedded_creds,
         ];
         for u in &blocked_hosts {
-            let err =
-                validate_sso_hop_url(u, DEFAULT_WEIBO_BASE_URL, DEFAULT_SINA_SSO_LOGIN_URL, false)
-                    .expect_err(u.as_str());
+            let err = validate_production_sso_hop_url(u, false).expect_err(u.as_str());
             assert!(!err.is_login_required(), "url={}, err={err:?}", u.as_str());
         }
     }

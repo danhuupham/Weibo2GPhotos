@@ -266,6 +266,46 @@ pub fn parse_group_timeline_response(
     Ok(FeedTimelinePage { items, next_max_id })
 }
 
+/// Extract an unambiguous personal numeric Weibo UID from parsed `allGroups` entries.
+///
+/// Requires the `"最新微博"` group to carry a non-zero numeric `uid` matching its `11000<uid>`
+/// system group ID and rejects conflicting system-group UIDs.
+#[must_use]
+pub(crate) fn verified_account_uid_from_groups(groups: &[FeedGroup]) -> Option<String> {
+    let latest = select_latest_weibo_group(groups)?;
+    if latest.title.trim() != LATEST_WEIBO_TITLE {
+        return None;
+    }
+    let uid = latest.uid.as_deref()?.trim();
+    if uid.is_empty()
+        || uid.len() > 32
+        || !uid.bytes().all(|b| b.is_ascii_digit())
+        || uid.bytes().all(|b| b == b'0')
+    {
+        return None;
+    }
+    let expected_gid = format!("{LATEST_GROUP_PREFIX}{uid}");
+    if latest.gid != expected_gid && latest.list_id != expected_gid {
+        return None;
+    }
+    for group in groups {
+        let is_system_group = group.title.trim() == LATEST_WEIBO_TITLE
+            || group.gid.starts_with(LATEST_GROUP_PREFIX)
+            || group.list_id.starts_with(LATEST_GROUP_PREFIX)
+            || group.gid.starts_with("10001")
+            || group.list_id.starts_with("10001");
+        if is_system_group
+            && let Some(other) = group.uid.as_deref().map(str::trim)
+            && !other.is_empty()
+            && !other.bytes().all(|b| b == b'0')
+            && other != uid
+        {
+            return None;
+        }
+    }
+    Some(uid.to_owned())
+}
+
 impl WeiboClient {
     /// Fetch all feed groups (`ajax/feed/allGroups`) for the logged-in account.
     pub fn get_feed_groups(&self) -> Result<Vec<FeedGroup>, WeiboError> {
@@ -282,6 +322,9 @@ impl WeiboClient {
         )?;
         // Public pages can succeed without a login. The personal feed requires one.
         let groups = parse_all_groups_response(&payload)?;
+        if let Some(uid) = verified_account_uid_from_groups(&groups) {
+            self.record_verified_account_uid(&uid);
+        }
         if let Some(id) = self.login_id() {
             id.set_rejected(false);
         }
@@ -327,9 +370,92 @@ impl WeiboClient {
         let endpoint = format!("group timeline (list_id={list_id})");
         let payload = self.get_json_with_xsrf(&url, &query, Some(&referer), &endpoint)?;
         let page = parse_group_timeline_response(list_id, norm_max.as_deref(), &payload)?;
+        self.try_bind_account_uid_once();
         if let Some(id) = self.login_id() {
             id.set_rejected(false);
         }
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(gid: &str, list_id: &str, title: &str, uid: Option<&str>) -> FeedGroup {
+        FeedGroup {
+            gid: gid.to_owned(),
+            list_id: list_id.to_owned(),
+            title: title.to_owned(),
+            uid: uid.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn verified_account_uid_from_groups_validates_strictly() {
+        let valid = vec![
+            group(
+                "100011000000001",
+                "100011000000001",
+                "全部关注",
+                Some("1000000001"),
+            ),
+            group(
+                "110001000000001",
+                "110001000000001",
+                "最新微博",
+                Some("1000000001"),
+            ),
+        ];
+        assert_eq!(
+            verified_account_uid_from_groups(&valid).as_deref(),
+            Some("1000000001")
+        );
+
+        // Conflicting system-group UIDs must be rejected.
+        let conflicting = vec![
+            group(
+                "100011000000002",
+                "100011000000002",
+                "全部关注",
+                Some("1000000002"),
+            ),
+            group(
+                "110001000000001",
+                "110001000000001",
+                "最新微博",
+                Some("1000000001"),
+            ),
+        ];
+        assert_eq!(verified_account_uid_from_groups(&conflicting), None);
+
+        // Mismatched 11000<uid> gid/list_id must be rejected.
+        let mismatched_gid = vec![group(
+            "110001000000002",
+            "110001000000002",
+            "最新微博",
+            Some("1000000001"),
+        )];
+        assert_eq!(verified_account_uid_from_groups(&mismatched_gid), None);
+
+        // Zero, non-numeric, and overlong UIDs must be rejected.
+        for bad_uid in ["0", "0000", "abc123", &"1".repeat(33)] {
+            let gid = format!("11000{bad_uid}");
+            let bad = vec![group(&gid, &gid, "最新微博", Some(bad_uid))];
+            assert_eq!(
+                verified_account_uid_from_groups(&bad),
+                None,
+                "bad_uid={bad_uid}"
+            );
+        }
+
+        // Non-"最新微博" fallback group must never establish identity.
+        let non_latest = vec![group(
+            "110001000000001",
+            "110001000000001",
+            "全部关注",
+            Some("1000000001"),
+        )];
+        assert_eq!(verified_account_uid_from_groups(&non_latest), None);
     }
 }
