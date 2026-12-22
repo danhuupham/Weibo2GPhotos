@@ -259,12 +259,7 @@ fn photo_grid(columns: usize, card_width: f32, compact: bool) -> Div {
         .gap(px(GRID_GAP))
 }
 
-fn loading_photo_grid(
-    columns: usize,
-    card_width: f32,
-    compact: bool,
-    cx: &gpui::App,
-) -> Stateful<Div> {
+fn loading_photo_grid(columns: usize, card_width: f32, compact: bool, cx: &App) -> Stateful<Div> {
     let background = cx.theme().skeleton;
     let squares = (0..columns).map(|index| {
         let square = div()
@@ -522,8 +517,8 @@ impl PhotosPane {
                     }))
                     .child(self.note.clone()),
             )
-            .child(self.picker_control(Picker::Album, compact, cx))
-            .child(self.picker_control(Picker::Account, compact, cx))
+            .child(self.picker_control(Picker::Album, compact))
+            .child(self.picker_control(Picker::Account, compact))
             .when(compact, |el| el.child(self.compact_filters_button(cx)))
             .child(self.picker_retry_control(cx))
     }
@@ -653,12 +648,7 @@ impl PhotosPane {
             }))
     }
 
-    fn picker_control(
-        &self,
-        picker: Picker,
-        compact: bool,
-        cx: &Context<'_, Self>,
-    ) -> Stateful<Div> {
+    fn picker_control(&self, picker: Picker, compact: bool) -> Stateful<Div> {
         let state = &self.pickers.states[picker.index()];
         let choices = self.pickers.snapshots[picker.index()]
             .as_ref()
@@ -2047,7 +2037,7 @@ fn ledger_metadata(detail: &PhotoDetail) -> Div {
 
 fn ledger_copy_rows(
     detail: &PhotoDetail,
-    handles: &[gpui::FocusHandle; 3],
+    handles: &[FocusHandle; 3],
 ) -> impl Iterator<Item = Stateful<Div>> {
     let photo = &detail.item;
     [
@@ -2254,7 +2244,7 @@ mod tests {
                 studio.photos.clone().expect("mount Photos with test data")
             });
             pane.read_with(cx, |pane, _| {
-                assert_eq!(pane.picker_choices, PickerChoices::Ready)
+                assert_eq!(pane.picker_choices, PickerChoices::Ready);
             });
             (temp, pane, cx)
         }
@@ -2386,7 +2376,7 @@ mod tests {
             cx.simulate_mouse_move(target, None, modifiers);
             cx.simulate_mouse_down(target, MouseButton::Left, modifiers);
             update_roster(&pane, cx, |pane| {
-                pane.users.retain(|user| user.uid != "31002")
+                pane.users.retain(|user| user.uid != "31002");
             });
             cx.simulate_mouse_up(target, MouseButton::Left, modifiers);
             cx.run_until_parked();
@@ -2407,7 +2397,7 @@ mod tests {
             cx.update(|window, app| pane.update(app, |pane, cx| pane.focus_search(window, cx)));
             cx.run_until_parked();
             assert!(query(&pane, cx, Picker::Album).is_empty());
-            pane.read_with(cx, |pane, _| assert!(pane.filters.album.is_empty()));
+            pane.read_with(cx, |pane, _| assert_eq!(pane.filters.album, ""));
 
             open(cx, Picker::Album);
             assert!(query(&pane, cx, Picker::Album).is_empty());
@@ -2527,7 +2517,7 @@ mod tests {
                 assert_eq!(snapshot.language, Language::Vi);
             });
             update_roster(&pane, cx, |pane| {
-                pane.picker_choices = PickerChoices::Unavailable
+                pane.picker_choices = PickerChoices::Unavailable;
             });
             let toolbar = tree(cx);
             assert!(toolbar.contains("Thử tải lại"));
