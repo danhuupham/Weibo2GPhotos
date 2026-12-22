@@ -985,39 +985,8 @@ impl SettingsPane {
         let search = cx.new(|cx| Input::new("", "Search settings", false, cx));
         subscriptions.push(cx.subscribe(&search, |_, _, _: &InputChanged, cx| cx.notify()));
         let pickers = AppearancePickers::new(window, cx, &mut subscriptions);
-        let cleanup_mode_language = Style::current(cx).language.resolved();
-        let cleanup_mode_choice = ScheduledCleanup::default();
-        let cleanup_mode_select = cx.new(|cx| {
-            let mut state =
-                SelectState::new(cleanup_mode_items(cleanup_mode_language), None, window, cx);
-            state.set_selected_value(&cleanup_mode_choice, window, cx);
-            state
-        });
-        subscriptions.push(cx.subscribe(
-            &cleanup_mode_select,
-            |pane, _, event: &SelectEvent<CleanupModeList>, cx| {
-                if let SelectEvent::Confirm(Some(next)) = event {
-                    if pane.schedule_flags_editable() {
-                        let confirm_archive = *next == pane.cleanup_saved.mode.mode
-                            && next.includes_archive()
-                            && !pane.cleanup_saved.mode.archive_allowed;
-                        if pane.cleanup_mode_choice != *next
-                            || pane.confirm_archive_mode != confirm_archive
-                        {
-                            pane.cleanup_mode_choice = *next;
-                            pane.confirm_archive_mode = confirm_archive;
-                            pane.refresh_dirty(cx);
-                            pane.schedule_error = None;
-                            clear_notice(NoticeSource::Schedule, cx);
-                            cx.notify();
-                        }
-                    } else {
-                        // Snap the Select widget back to the accepted draft mode on the next render.
-                        cx.notify();
-                    }
-                }
-            },
-        ));
+        let (cleanup_mode_select, cleanup_mode_language) =
+            Self::new_cleanup_mode_picker(window, cx, &mut subscriptions);
         let credentials = (cfg!(windows) && !runtime.is_demo()).then(|| {
             let inputs =
                 Service::ALL.map(|svc| cx.new(|cx| Input::new("", svc.placeholder(), true, cx)));
@@ -1063,7 +1032,7 @@ impl SettingsPane {
             app: None,
             timers,
             flags: ScheduleFlags::default(),
-            cleanup_mode_choice,
+            cleanup_mode_choice: ScheduledCleanup::default(),
             confirm_archive_mode: false,
             cleanup_saved: CleanupScheduleSnapshot::default(),
             run_at_login_saved: false,
@@ -1088,6 +1057,47 @@ impl SettingsPane {
         };
         pane.refresh(cx);
         pane
+    }
+
+    fn new_cleanup_mode_picker(
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        subscriptions: &mut Vec<Subscription>,
+    ) -> (Entity<SelectState<CleanupModeList>>, Language) {
+        let cleanup_mode_language = Style::current(cx).language.resolved();
+        let cleanup_mode_choice = ScheduledCleanup::default();
+        let cleanup_mode_select = cx.new(|cx| {
+            let mut state =
+                SelectState::new(cleanup_mode_items(cleanup_mode_language), None, window, cx);
+            state.set_selected_value(&cleanup_mode_choice, window, cx);
+            state
+        });
+        subscriptions.push(cx.subscribe(
+            &cleanup_mode_select,
+            |pane, _, event: &SelectEvent<CleanupModeList>, cx| {
+                if let SelectEvent::Confirm(Some(next)) = event {
+                    if pane.schedule_flags_editable() {
+                        let confirm_archive = *next == pane.cleanup_saved.mode.mode
+                            && next.includes_archive()
+                            && !pane.cleanup_saved.mode.archive_allowed;
+                        if pane.cleanup_mode_choice != *next
+                            || pane.confirm_archive_mode != confirm_archive
+                        {
+                            pane.cleanup_mode_choice = *next;
+                            pane.confirm_archive_mode = confirm_archive;
+                            pane.refresh_dirty(cx);
+                            pane.schedule_error = None;
+                            clear_notice(NoticeSource::Schedule, cx);
+                            cx.notify();
+                        }
+                    } else {
+                        // Snap the Select widget back to the accepted draft mode on the next render.
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        (cleanup_mode_select, cleanup_mode_language)
     }
 
     fn reveal_schedule_status(
@@ -1161,24 +1171,25 @@ impl SettingsPane {
     fn reconcile_schedule(&mut self, dto: &ScheduleDto, cx: &mut Context<'_, Self>) {
         if !self.schedule_dirty {
             self.bind_schedule(dto, cx);
-        } else {
-            // A timer edit must not freeze otherwise unedited cleanup or startup choices.
-            if !self.cleanup_schedule_dirty(cx) {
-                self.bind_cleanup(dto);
-                for (field, value) in [
-                    (TimerField::CleanupTimes, dto.auto_trash_times.join(", ")),
-                    (
-                        TimerField::CleanupHours,
-                        dto.auto_trash_interval_hours.to_string(),
-                    ),
-                ] {
-                    self.timers[field as usize].update(cx, |input, cx| input.set_text(&value, cx));
-                }
+            return;
+        }
+
+        // A timer edit must not freeze otherwise unedited cleanup or startup choices.
+        if !self.cleanup_schedule_dirty(cx) {
+            self.bind_cleanup(dto);
+            for (field, value) in [
+                (TimerField::CleanupTimes, dto.auto_trash_times.join(", ")),
+                (
+                    TimerField::CleanupHours,
+                    dto.auto_trash_interval_hours.to_string(),
+                ),
+            ] {
+                self.timers[field as usize].update(cx, |input, cx| input.set_text(&value, cx));
             }
-            if self.flags.start_at_login == self.run_at_login_saved {
-                self.run_at_login_saved = dto.run_at_login;
-                self.flags.start_at_login = dto.run_at_login;
-            }
+        }
+        if self.flags.start_at_login == self.run_at_login_saved {
+            self.run_at_login_saved = dto.run_at_login;
+            self.flags.start_at_login = dto.run_at_login;
         }
     }
 

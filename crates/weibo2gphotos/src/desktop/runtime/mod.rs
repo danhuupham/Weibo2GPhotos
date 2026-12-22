@@ -1161,7 +1161,7 @@ mod tests {
             assert!(enabled);
             // Make the destination unwritable after validation, without a real registry write.
             std::fs::rename(&config, &backup)?;
-            std::fs::create_dir(&config)
+            std::fs::create_dir_all(&config)
         });
         let error = result.unwrap_err();
         assert!(
