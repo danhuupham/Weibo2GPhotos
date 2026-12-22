@@ -205,7 +205,8 @@ fn read_font_overrides<'de, D: serde::Deserializer<'de>>(
         type Value = Option<FontOverrides>;
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("an object with area font choices")
+            const EXPECTED: &str = "an object with area font choices";
+            formatter.write_str(EXPECTED)
         }
 
         fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
