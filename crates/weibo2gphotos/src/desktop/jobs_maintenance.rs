@@ -6,14 +6,16 @@ use std::sync::{Arc, Mutex};
 use crate::desktop::types::{
     ActionRespDto, BackendError, JobKind, JobPhase, JobProgressDto, JobStartReq, SyncStartReq,
 };
+use w2g_core::config_profiles::ScheduledCleanup;
 use w2g_core::logging::set_thread_log_job;
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_db::{ReadOnlyDb, ResetMode, SyncDatabase};
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_sync::maint::album_split::run_pending_repairs;
 use w2g_sync::maint::search_trash::{
-    SearchArchiveSummary, SearchTrashSummary, archive_to_trash_pass, auto_trash_pass,
-    restore_trash_pass, search_and_archive_pass, search_and_trash_pass,
+    ArchiveTrashSummary, AutoTrashSummary, SearchArchiveSummary, SearchTrashSummary,
+    archive_to_trash_pass, auto_trash_pass, restore_trash_pass, search_and_archive_pass,
+    search_and_trash_pass,
 };
 use w2g_sync::maint::set_covers::{
     ExactCoverScope, set_covers_with_stop_and_progress, set_exact_covers_with_client_and_progress,
@@ -104,6 +106,14 @@ fn search_apply_stopped_message(
     format!(
         "Search apply stopped: {applied} {action}, {failed} failed, {not_completed} not completed."
     )
+}
+
+fn archive_apply_stopped_message(sum: &ArchiveTrashSummary) -> Option<String> {
+    let not_completed = sum.not_completed?;
+    Some(format!(
+        "Archive apply stopped: {} of {} trashed, {} failed, {not_completed} not completed.",
+        sum.trashed, sum.matched_uploaded, sum.failed
+    ))
 }
 
 enum CoverJobScope {
@@ -425,6 +435,13 @@ impl JobRunner {
         };
         self.set_job_progress(progress, phase, "Running authorized scheduled cleanup...");
         let sum = auto_trash_pass(&settings, &self.db_path, None, Some(&shutdown.stop_event))?;
+        Self::auto_trash_job_result(&sum, mode)
+    }
+
+    pub(super) fn auto_trash_job_result(
+        sum: &AutoTrashSummary,
+        mode: ScheduledCleanup,
+    ) -> Result<String, DesktopJobError> {
         let mut results = Vec::new();
         if mode.includes_search() {
             let search = &sum.search;
@@ -450,10 +467,22 @@ impl JobRunner {
             });
         }
         if mode.includes_archive() {
-            results.push(format!(
-                "Archive: {}/{} trashed ({} failed)",
-                sum.archive.trashed, sum.archive.matched_uploaded, sum.archive.failed
-            ));
+            let archive = &sum.archive;
+            if archive.scan_stopped {
+                if !mode.includes_search() {
+                    return Err(DesktopJobError::CleanupScanStopped(
+                        ArchiveTrashSummary::SCAN_STOPPED_MESSAGE,
+                    ));
+                }
+                results.push(ArchiveTrashSummary::SCAN_STOPPED_MESSAGE.to_owned());
+            } else if let Some(message) = archive_apply_stopped_message(archive) {
+                results.push(message);
+            } else {
+                results.push(format!(
+                    "Archive: {}/{} trashed ({} failed)",
+                    archive.trashed, archive.matched_uploaded, archive.failed
+                ));
+            }
         }
         let message = results.join("; ");
         if sum.has_failures() {
@@ -795,6 +824,21 @@ impl JobRunner {
             dry_run,
             Some(&shutdown.stop_event),
         )?;
+        Self::archive_trash_job_result(&sum, dry_run)
+    }
+
+    pub(super) fn archive_trash_job_result(
+        sum: &ArchiveTrashSummary,
+        dry_run: bool,
+    ) -> Result<String, DesktopJobError> {
+        if sum.scan_stopped {
+            return Err(DesktopJobError::CleanupScanStopped(
+                ArchiveTrashSummary::SCAN_STOPPED_MESSAGE,
+            ));
+        }
+        if let Some(message) = archive_apply_stopped_message(sum) {
+            return Err(DesktopJobError::Message(message));
+        }
         if sum.has_failures() {
             return Err(DesktopJobError::Message(format!(
                 "Archive-to-trash completed with failures: {} trashed, {} failed (of {} uploaded Archive items)",

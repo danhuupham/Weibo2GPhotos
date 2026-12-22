@@ -894,15 +894,19 @@ pub fn auto_trash_pass_with_sleep(
     } else {
         SearchTrashSummary::default()
     };
-    let archive = if mode.includes_archive() && !stop_event.is_some_and(StopEvent::is_set) {
-        archive_to_trash_pass_with_sleep(
-            &settings.gp_auth_data,
-            db_path,
-            Some(client),
-            false,
-            stop_event,
-            sleep_enabled,
-        )?
+    let archive = if mode.includes_archive() {
+        if stop_event.is_some_and(StopEvent::is_set) {
+            ArchiveTrashSummary::stopped_scan()
+        } else {
+            archive_to_trash_pass_with_sleep(
+                &settings.gp_auth_data,
+                db_path,
+                Some(client),
+                false,
+                stop_event,
+                sleep_enabled,
+            )?
+        }
     } else {
         ArchiveTrashSummary::default()
     };

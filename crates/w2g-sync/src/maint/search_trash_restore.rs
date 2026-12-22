@@ -33,13 +33,32 @@ pub struct ArchiveTrashSummary {
     /// Matched targets not completed or confirmed before the live apply stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_completed: Option<NonZeroUsize>,
+    /// The Archive listing did not finish, so no Archive mutation plan was made.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scan_stopped: bool,
 }
 
 impl ArchiveTrashSummary {
-    /// Return `true` when a live archive-to-trash apply failed or left known work unfinished.
+    pub const SCAN_STOPPED_MESSAGE: &str =
+        "Archive scan stopped before completion; no Archive changes were made.";
+
+    /// Return `true` when the scan or apply did not complete successfully.
     #[must_use]
     pub const fn has_failures(&self) -> bool {
-        self.failed > 0 || self.not_completed.is_some()
+        self.scan_stopped || self.failed > 0 || self.not_completed.is_some()
+    }
+
+    pub(super) fn stopped_scan() -> Self {
+        log_warn(
+            "maintenance.search_trash",
+            Some("archive_scan_stopped"),
+            &[],
+            Self::SCAN_STOPPED_MESSAGE,
+        );
+        Self {
+            scan_stopped: true,
+            ..Self::default()
+        }
     }
 
     fn record_apply_outcome(&mut self, trashed: usize, failed: usize) {
@@ -207,7 +226,7 @@ impl TrashPassSpec for ArchiveTrashPass {
             list_archive_dedup_keys(c, MAX_ARCHIVE_PAGES, pause, stop)
         })?
         else {
-            return Ok(Err(ArchiveTrashSummary::default()));
+            return Ok(Err(ArchiveTrashSummary::stopped_scan()));
         };
         let mut summary = ArchiveTrashSummary {
             archived_remote: archived_keys.len(),

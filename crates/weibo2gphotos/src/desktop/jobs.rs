@@ -93,6 +93,8 @@ pub enum DesktopJobError {
     Settings(String),
     #[error("{0}")]
     Message(String),
+    #[error("{0}")]
+    CleanupScanStopped(&'static str),
     #[error("Database error: {0}")]
     Db(#[from] DbError),
     #[error("Database not found at {}", .0.display())]
@@ -701,9 +703,10 @@ impl JobRunner {
         let finished_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let (summary, error, interrupted) = match res {
             Ok(summary) => (summary, None, false),
-            Err(err @ DesktopJobError::Maint(MaintError::ScheduledCleanupStoppedBeforeScan)) => {
-                (err.to_string(), None, true)
-            }
+            Err(
+                err @ (DesktopJobError::Maint(MaintError::ScheduledCleanupStoppedBeforeScan)
+                | DesktopJobError::CleanupScanStopped(_)),
+            ) => (err.to_string(), None, true),
             Err(err) => {
                 let reason = err.foreground_reason();
                 log_warn(
@@ -1091,6 +1094,82 @@ mod tests {
                 .contains("2 database row(s) already restored")
         );
         assert_eq!(runner.tray_snapshot(&watch).visual, TrayVisualState::Error);
+    }
+
+    #[test]
+    fn archive_scan_cancel_and_partial_apply_have_distinct_activity_outcomes() {
+        use std::num::NonZeroUsize;
+        use w2g_core::config_profiles::ScheduledCleanup;
+        use w2g_sync::maint::search_trash::{
+            ArchiveTrashSummary, AutoTrashSummary, SearchTrashSummary,
+        };
+
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let failures = runner.subscribe_job_failures();
+        let mut summary = AutoTrashSummary::default();
+        let manual =
+            |sum: &AutoTrashSummary| JobRunner::archive_trash_job_result(&sum.archive, false);
+        let scheduled = |sum: &AutoTrashSummary| {
+            JobRunner::auto_trash_job_result(sum, ScheduledCleanup::ArchiveToTrash)
+        };
+        let snapshot = |result| {
+            runner.finish_job_slot(1, JobKind::ArchiveToTrash, "fixture".into(), result);
+            runner.snapshot_for_app_state().last_outcome.unwrap()
+        };
+
+        for result in [manual(&summary), scheduled(&summary)] {
+            let completed = snapshot(result);
+            assert!(completed.ok && !completed.interrupted && completed.error.is_none());
+        }
+        summary.archive.scan_stopped = true;
+        for result in [manual(&summary), scheduled(&summary)] {
+            let stopped = snapshot(result);
+            assert!(!stopped.ok && stopped.interrupted && !stopped.is_failure());
+            assert!(stopped.error.is_none());
+            assert_eq!(stopped.summary, ArchiveTrashSummary::SCAN_STOPPED_MESSAGE);
+        }
+        assert!(matches!(
+            failures.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+
+        summary.search = SearchTrashSummary {
+            matched: 2,
+            trashed: 2,
+            ..SearchTrashSummary::default()
+        };
+        let both = snapshot(JobRunner::auto_trash_job_result(
+            &summary,
+            ScheduledCleanup::Both,
+        ));
+        assert!(both.is_failure() && !both.interrupted);
+        assert!(both.summary.contains("Search: 2/2 trashed (0 failed)"));
+        assert!(
+            both.summary
+                .contains(ArchiveTrashSummary::SCAN_STOPPED_MESSAGE)
+        );
+
+        summary.archive = ArchiveTrashSummary {
+            matched_uploaded: 51,
+            trashed: 50,
+            not_completed: Some(NonZeroUsize::MIN),
+            ..ArchiveTrashSummary::default()
+        };
+        for result in [manual(&summary), scheduled(&summary)] {
+            let partial = snapshot(result);
+            assert!(partial.is_failure() && !partial.interrupted);
+            assert!(
+                partial
+                    .summary
+                    .contains("50 of 51 trashed, 0 failed, 1 not completed")
+            );
+            assert!(
+                !partial
+                    .summary
+                    .contains(ArchiveTrashSummary::SCAN_STOPPED_MESSAGE)
+            );
+        }
     }
 
     #[test]

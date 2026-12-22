@@ -18,6 +18,7 @@ const TRASH_WALK_LABELS: JspbWalkLabels = JspbWalkLabels {
     page_subject: "bin",
     repeated_token_event: "trash_repeated_token",
     walk_name: "Trash",
+    keep_partial_on_stop: true,
 };
 
 /// Walk the Google Photos bin via `PhotosGetUserTrash` and return every item's deduplication key.
