@@ -20,6 +20,7 @@ const ARCHIVE_WALK_LABELS: JspbWalkLabels = JspbWalkLabels {
     page_subject: "archive",
     repeated_token_event: "archive_repeated_token",
     walk_name: "Archive",
+    keep_partial_on_stop: false,
 };
 
 fn item_explicitly_unarchived(arr: &[Value]) -> bool {
@@ -82,7 +83,8 @@ pub fn set_archive_batch(
     )
 }
 
-/// Walk the Google Photos archive via `PhotosGetUserItems` (`sourceCode = 2`) and return every item's dedup key.
+/// Walk the Google Photos archive via `PhotosGetUserItems` (`sourceCode = 2`).
+/// A canceled walk returns `RpcError::Aborted`, never a partial set of keys.
 pub fn list_archive_dedup_keys(
     client: &Client,
     max_pages: usize,

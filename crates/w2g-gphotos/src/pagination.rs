@@ -15,6 +15,7 @@ pub(crate) struct JspbWalkLabels {
     pub page_subject: &'static str,
     pub repeated_token_event: &'static str,
     pub walk_name: &'static str,
+    pub keep_partial_on_stop: bool,
 }
 
 /// Retry a Google Photos RPC under `policy`, preserving fatal auth failures and stop cancellation.
@@ -117,11 +118,17 @@ pub(crate) fn walk_jspb_dedup_keys(
     let sleep_enabled = page_pause_sec > 0.0;
 
     for page in 0..max_pages {
-        if stop_event.is_some_and(StopEvent::is_set) {
-            return Ok(found);
-        }
-        if page > 0 && sleep_enabled && sleep_with_stop(page_pause_sec, stop_event) {
-            return Ok(found);
+        if stop_event.is_some_and(StopEvent::is_set)
+            || (page > 0 && sleep_enabled && sleep_with_stop(page_pause_sec, stop_event))
+        {
+            return if labels.keep_partial_on_stop {
+                Ok(found)
+            } else {
+                Err(RpcError::Aborted(format!(
+                    "{} walk stopped before all pages were read.",
+                    labels.walk_name
+                )))
+            };
         }
         let payload = retry_mutation_rpc(
             &format!("Google Photos {} page {}", labels.page_subject, page + 1),

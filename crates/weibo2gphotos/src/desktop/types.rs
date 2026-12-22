@@ -142,7 +142,7 @@ pub struct LastJobOutcomeDto {
     pub kind: JobKind,
     /// False for both interruptions and failures, including on older IPC clients.
     pub ok: bool,
-    /// Work explicitly stopped before any scheduled cleanup scan; older snapshots default to false.
+    /// Cleanup stopped before making changes; older snapshots default to false.
     #[serde(default)]
     pub interrupted: bool,
     pub started_at: String,

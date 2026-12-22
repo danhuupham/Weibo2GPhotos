@@ -77,6 +77,7 @@ mod tests {
         fail_cover_album: Mutex<Option<String>>,
         fail_restore_on_call: Mutex<Option<usize>>,
         fail_trash_calls: Mutex<bool>,
+        trash_calls: AtomicUsize,
         restore_calls: AtomicUsize,
         collection_pages: AtomicUsize,
         cover_collection_reads: Mutex<Vec<String>>,
@@ -87,6 +88,8 @@ mod tests {
         stop_bin_listing: Mutex<Option<Arc<StopEvent>>>,
         stop_after_restore: Option<Arc<StopEvent>>,
         archive_keys: Mutex<Vec<String>>,
+        archive_calls: AtomicUsize,
+        scripted_archive_pages: Mutex<std::collections::VecDeque<Value>>,
         stop_after_archive_list: Mutex<Option<Arc<StopEvent>>>,
         proto_search_dk: Mutex<Option<String>>,
         stop_after_trash: Mutex<Option<Arc<StopEvent>>>,
@@ -131,6 +134,7 @@ mod tests {
             Ok(())
         }
         fn move_remote_media_to_trash(&self, dedup_keys: &[String]) -> Result<(), RpcError> {
+            self.trash_calls.fetch_add(1, Ordering::Relaxed);
             if *self.fail_trash_calls.lock().unwrap() {
                 return Err(RpcError::Other("simulated trash batch error".to_owned()));
             }
@@ -212,8 +216,13 @@ mod tests {
             Ok(())
         }
         fn get_user_archive_page(&self, _: Option<&str>, _: usize) -> Result<Value, RpcError> {
+            self.archive_calls.fetch_add(1, Ordering::Relaxed);
             if let Some(stop) = self.stop_after_archive_list.lock().unwrap().as_ref() {
                 stop.set();
+            }
+            let scripted = self.scripted_archive_pages.lock().unwrap().pop_front();
+            if let Some(page) = scripted {
+                return Ok(page);
             }
             let arch = self.archive_keys.lock().unwrap();
             if arch.is_empty() {
@@ -1736,7 +1745,8 @@ mod tests {
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<MockFeMaintenanceBackend>::clone(&backend);
         let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
 
-        // Pre-set StopEvent exits cleanly without flagging batch failure.
+        // Stopping before the first page is not a completed empty scan or a failed batch.
+        let db_before = w2g_db::db_version_token(&db_path);
         let stopped = StopEvent::new();
         stopped.set();
         let stop_sum = archive_to_trash_pass_with_sleep(
@@ -1748,8 +1758,15 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(stop_sum.trashed, 0);
-        assert!(!stop_sum.has_failures());
+        assert!(stop_sum.scan_stopped && stop_sum.has_failures());
+        assert_eq!(stop_sum.archived_remote, 0);
+        assert_archive_trash_counts(&stop_sum, 0, 0, 0);
+        assert_eq!(stop_sum.not_completed, None, "no Archive plan was made");
+        assert_eq!(backend.archive_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(backend.trash_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(w2g_db::db_version_token(&db_path), db_before);
+        let ro = w2g_db::ReadOnlyDb::open(&db_path).unwrap();
+        assert!(ro.has_uploaded_dedup_key("dk-arch").unwrap());
 
         // Failed remote trash batch sets `failed > 0` and leaves rows `uploaded`.
         *backend.fail_trash_calls.lock().unwrap() = true;
@@ -1764,8 +1781,10 @@ mod tests {
         .unwrap();
         assert_eq!(fail_sum.trashed, 0);
         assert_eq!(fail_sum.failed, 1);
-        assert!(fail_sum.has_failures());
+        assert!(!fail_sum.scan_stopped && fail_sum.has_failures());
+        assert!(backend.trash_calls.load(Ordering::Relaxed) > 0);
         assert!(backend.trashed.lock().unwrap().is_empty());
+        assert!(ro.has_uploaded_dedup_key("dk-arch").unwrap());
     }
 
     #[test]
@@ -3754,6 +3773,60 @@ mod tests {
             backend.trashed.lock().unwrap().as_slice(),
             &["dk-target", "dk-arch"]
         );
+    }
+
+    #[test]
+    fn stopped_archive_listing_is_not_a_successful_empty_scan() {
+        use w2g_core::config_profiles::ScheduledCleanup;
+
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        settings.search_trash.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
+        settings.search_trash.scheduled_archive_allow_all_albums = true;
+        record_budget_fixture(&db, "archive-tracked", "archive-page-two");
+        let stop = Arc::new(StopEvent::new());
+        let backend = Arc::new(MockFeMaintenanceBackend {
+            scripted_archive_pages: Mutex::new(
+                [
+                    json!([[], "archive-page-two"]),
+                    json!([[["id-arch", null, null, "archive-page-two"]], null]),
+                ]
+                .into(),
+            ),
+            stop_after_archive_list: Mutex::new(Some(Arc::clone(&stop))),
+            ..MockFeMaintenanceBackend::default()
+        });
+        let gp = mock_gp_client(&backend);
+        let run = || {
+            auto_trash_pass_with_sleep(&settings, &db.db_path, Some(&gp), Some(&stop), false)
+                .unwrap()
+        };
+
+        let stopped = run();
+        assert!(stop.is_set());
+        assert!(stopped.archive.scan_stopped && stopped.has_failures());
+        assert_eq!(stopped.archive.not_completed, None, "no plan was made");
+        assert_eq!(backend.scripted_archive_pages.lock().unwrap().len(), 1);
+        assert!(backend.trashed.lock().unwrap().is_empty());
+        assert!(
+            db.read_view()
+                .has_uploaded_dedup_key("archive-page-two")
+                .unwrap()
+        );
+        let stopped_json = serde_json::to_value(&stopped.archive).unwrap();
+        assert_eq!(stopped_json["scan_stopped"], true);
+
+        // The same stop on a terminal empty page does not leave an unread page.
+        *backend.scripted_archive_pages.lock().unwrap() = [json!([[], null])].into();
+        stop.clear();
+        let complete = run();
+        assert!(stop.is_set());
+        assert!(!complete.archive.scan_stopped && !complete.has_failures());
+        assert_archive_trash_counts(&complete.archive, 0, 0, 0);
+        assert!(backend.scripted_archive_pages.lock().unwrap().is_empty());
+        assert!(backend.trashed.lock().unwrap().is_empty());
+        let complete_json = serde_json::to_value(&complete.archive).unwrap();
+        assert!(complete_json.get("scan_stopped").is_none());
     }
 
     #[test]
