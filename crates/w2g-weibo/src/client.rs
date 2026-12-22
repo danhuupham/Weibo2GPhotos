@@ -28,9 +28,12 @@ use crate::personal_session::{EXPIRED_HINT, KeyringSession, personal_login_id};
 use crate::session::{
     DEFAULT_VISITOR_GEN_URLS, VISITOR_CACHE_TTL_SECS, VISITOR_REFERER, VisitorCookieCache,
     WeiboCookieJar, WeiboSessionMode, apply_cookie_pairs_to_jar, current_epoch_seconds,
-    load_visitor_cache, parse_visitor_jsonp, personal_cookies, resolve_visitor_cache_path,
-    resolve_weibo_credential, save_visitor_cache, target_cookie_domains,
+    is_weibo_personal_domain, load_visitor_cache, parse_visitor_jsonp, personal_cookies,
+    resolve_visitor_cache_path, resolve_weibo_credential, save_visitor_cache,
+    target_cookie_domains,
 };
+pub use crate::sso_renew::{DEFAULT_SINA_SSO_LOGIN_URL, DEFAULT_SSO_RENEW_COOLDOWN};
+use crate::sso_renew::{can_attempt_sso_renewal, is_loopback_url, renew_personal_sso};
 use crate::user_parser::{parse_user, parse_user_search, parse_user_search_html};
 
 /// Default base URL for Weibo desktop AJAX endpoints.
@@ -67,6 +70,12 @@ const HTML_ACCEPT_VALUE: HeaderValue =
 struct VisitorState {
     generation: u64,
     last_mint_at: Option<Instant>,
+}
+
+#[derive(Debug, Default)]
+struct SsoRefreshState {
+    generation: u64,
+    last_attempt_at: Option<Instant>,
 }
 
 #[derive(Debug, Default)]
@@ -222,12 +231,14 @@ pub struct WeiboClientBuilder {
     request_timeout: Duration,
     connect_timeout: Duration,
     visitor_remint_cooldown: Duration,
+    sso_renew_cooldown: Duration,
     throttle_cooldown_base: Duration,
     throttle_cooldown_max: Duration,
     stop_event: Option<StopEvent>,
     weibo_base_url: String,
     search_base_url: String,
     visitor_urls: Vec<String>,
+    sso_login_url: String,
 }
 
 impl Default for WeiboClientBuilder {
@@ -241,6 +252,7 @@ impl Default for WeiboClientBuilder {
             request_timeout: Duration::from_secs(15),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             visitor_remint_cooldown: DEFAULT_VISITOR_REMINT_COOLDOWN,
+            sso_renew_cooldown: DEFAULT_SSO_RENEW_COOLDOWN,
             throttle_cooldown_base: DEFAULT_API_THROTTLE_COOLDOWN_BASE,
             throttle_cooldown_max: DEFAULT_API_THROTTLE_COOLDOWN_MAX,
             stop_event: None,
@@ -250,6 +262,7 @@ impl Default for WeiboClientBuilder {
                 .iter()
                 .map(|u| (*u).to_owned())
                 .collect(),
+            sso_login_url: DEFAULT_SINA_SSO_LOGIN_URL.to_owned(),
         }
     }
 }
@@ -364,6 +377,20 @@ impl WeiboClientBuilder {
         self
     }
 
+    /// Override the Sina SSO gateway URL used for silent personal session renewal (for offline tests).
+    #[must_use]
+    pub fn sso_login_url(mut self, url: impl Into<String>) -> Self {
+        self.sso_login_url = url.into();
+        self
+    }
+
+    /// Override the minimum cooldown between silent Sina SSO renewal attempts (primarily for tests).
+    #[must_use]
+    pub const fn sso_renew_cooldown(mut self, cooldown: Duration) -> Self {
+        self.sso_renew_cooldown = cooldown;
+        self
+    }
+
     /// Build the [`WeiboClient`], loading `WEIBO_COOKIE` or cached/minted Visitor cookies.
     pub fn build(self) -> Result<WeiboClient, WeiboError> {
         let app_home = self
@@ -406,7 +433,21 @@ impl WeiboClientBuilder {
                     CredentialSource::Keyring | CredentialSource::CredentialFile
                 ) {
                     keyring_session = Some(KeyringSession::new(store, resolved, &cookies));
+                    let loopback = is_loopback_url(&self.weibo_base_url);
+                    let loopback_domains = if loopback {
+                        target_cookie_domains(&self.weibo_base_url, &self.search_base_url)
+                    } else {
+                        Vec::new()
+                    };
                     for cookie in cookies {
+                        if loopback && is_weibo_personal_domain(&cookie.domain) {
+                            for (host, secure) in &loopback_domains {
+                                let mut mirrored = cookie.clone();
+                                mirrored.domain.clone_from(host);
+                                mirrored.secure = *secure;
+                                cookie_jar.set_cookie(mirrored);
+                            }
+                        }
                         cookie_jar.set_cookie(cookie);
                     }
                 } else {
@@ -438,7 +479,9 @@ impl WeiboClientBuilder {
             keyring_session,
             explicit_login,
             request_timeout: self.request_timeout,
+            connect_timeout,
             visitor_remint_cooldown: self.visitor_remint_cooldown,
+            sso_renew_cooldown: self.sso_renew_cooldown,
             throttle_gate: ApiThrottleGate::new(
                 self.throttle_cooldown_base,
                 self.throttle_cooldown_max,
@@ -447,7 +490,9 @@ impl WeiboClientBuilder {
             weibo_base_url: self.weibo_base_url,
             search_base_url: self.search_base_url,
             visitor_urls: self.visitor_urls,
+            sso_login_url: self.sso_login_url,
             visitor_state: Mutex::new(VisitorState::default()),
+            sso_state: Mutex::new(SsoRefreshState::default()),
         };
 
         if session_mode == WeiboSessionMode::Visitor {
@@ -469,13 +514,17 @@ pub struct WeiboClient {
     keyring_session: Option<KeyringSession>,
     explicit_login: Option<LoginId>,
     request_timeout: Duration,
+    connect_timeout: Duration,
     visitor_remint_cooldown: Duration,
+    sso_renew_cooldown: Duration,
     throttle_gate: ApiThrottleGate,
     stop_event: Option<StopEvent>,
     weibo_base_url: String,
     search_base_url: String,
     visitor_urls: Vec<String>,
+    sso_login_url: String,
     visitor_state: Mutex<VisitorState>,
+    sso_state: Mutex<SsoRefreshState>,
 }
 
 impl WeiboClient {
@@ -678,10 +727,103 @@ impl WeiboClient {
         err
     }
 
+    fn renew_personal_sso_unlocked(&self) -> Result<(), WeiboError> {
+        let renewed = renew_personal_sso(
+            &self.cookie_jar,
+            &self.weibo_base_url,
+            &self.sso_login_url,
+            self.request_timeout,
+            self.connect_timeout,
+        )?;
+        for cookie in renewed.jar_cookies {
+            self.cookie_jar.set_cookie(cookie);
+        }
+        if let Some(session) = &self.keyring_session {
+            session.record_sso_renewal(&renewed.persistent_cookies);
+        }
+        Ok(())
+    }
+
+    fn execute_personal_request<T>(
+        &self,
+        mut op: impl FnMut() -> Result<T, WeiboError>,
+    ) -> Result<T, WeiboError> {
+        let gen_before = w2g_core::lock_mutex(&self.sso_state).generation;
+        let login_before = self.login_id();
+        let first_err = match op() {
+            Ok(val) => return Ok(val),
+            Err(err) if err.is_login_required() => err,
+            Err(err) => return Err(err),
+        };
+
+        if !can_attempt_sso_renewal(&self.cookie_jar) {
+            return Err(Self::with_cookie_hint(login_before, first_err));
+        }
+
+        let mut sso_transient_err: Option<WeiboError> = None;
+        let should_retry = {
+            let mut state = w2g_core::lock_mutex(&self.sso_state);
+            if state.generation > gen_before {
+                true
+            } else if state
+                .last_attempt_at
+                .is_none_or(|t| t.elapsed() >= self.sso_renew_cooldown)
+            {
+                match self.renew_personal_sso_unlocked() {
+                    Ok(()) => {
+                        state.last_attempt_at = Some(Instant::now());
+                        state.generation += 1;
+                        true
+                    }
+                    Err(err) => {
+                        let summary = w2g_core::logging::compact_error_text(&err.to_string());
+                        log_warn(
+                            "weibo.session",
+                            Some("personal_sso_renew_failed"),
+                            &[],
+                            &format!("Silent Sina SSO renewal failed: {summary}"),
+                        );
+                        if err.is_login_required() {
+                            state.last_attempt_at = Some(Instant::now());
+                        } else {
+                            sso_transient_err = Some(err);
+                        }
+                        false
+                    }
+                }
+            } else {
+                false
+            }
+        };
+
+        if let Some(transient_err) = sso_transient_err {
+            return Err(transient_err);
+        }
+        if !should_retry {
+            return Err(Self::with_cookie_hint(login_before, first_err));
+        }
+
+        match op() {
+            Ok(val) => {
+                if let Some(id) = login_before {
+                    id.set_rejected(false);
+                }
+                if let Some(id) = self.login_id() {
+                    id.set_rejected(false);
+                }
+                Ok(val)
+            }
+            Err(err) => Err(Self::with_cookie_hint(self.login_id(), err)),
+        }
+    }
+
     fn execute_visitor_request<T>(
         &self,
         mut op: impl FnMut() -> Result<T, WeiboError>,
     ) -> Result<T, WeiboError> {
+        if self.session_mode == WeiboSessionMode::PersonalCookie {
+            return self.execute_personal_request(op);
+        }
         if self.session_mode != WeiboSessionMode::Visitor {
             let login = self.login_id();
             return op().map_err(|err| Self::with_cookie_hint(login, err));
@@ -729,20 +871,28 @@ impl WeiboClient {
         referer: Option<&str>,
         endpoint: &str,
     ) -> Result<Value, WeiboError> {
-        self.get_json_with_headers(url, query, referer, None, endpoint)
+        self.execute_visitor_request(|| {
+            let resp = self.send_get_with_headers(url, query, referer, None, None, endpoint)?;
+            self.json_response(resp, endpoint)
+        })
     }
 
-    pub(crate) fn get_json_with_headers(
+    pub(crate) fn get_json_with_xsrf(
         &self,
         url: &str,
         query: &[(&str, &str)],
         referer: Option<&str>,
-        extra_headers: Option<&HeaderMap>,
         endpoint: &str,
     ) -> Result<Value, WeiboError> {
         self.execute_visitor_request(|| {
-            let resp =
-                self.send_get_with_headers(url, query, referer, None, extra_headers, endpoint)?;
+            let mut headers = HeaderMap::new();
+            if let Some(tok) = self.desktop_xsrf_token()
+                && let Ok(val) = HeaderValue::from_str(&tok)
+            {
+                headers.insert("X-XSRF-TOKEN", val);
+            }
+            let extra = (!headers.is_empty()).then_some(&headers);
+            let resp = self.send_get_with_headers(url, query, referer, None, extra, endpoint)?;
             self.json_response(resp, endpoint)
         })
     }
@@ -1084,7 +1234,7 @@ impl WeiboClient {
 }
 
 /// Read a response body with a hard size cap instead of unbounded `text()`.
-fn read_capped_text(resp: &mut Response, endpoint: &str) -> Result<String, WeiboError> {
+pub(crate) fn read_capped_text(resp: &mut Response, endpoint: &str) -> Result<String, WeiboError> {
     let mut buf = Vec::new();
     resp.by_ref()
         .take((MAX_WEIBO_TEXT_BYTES as u64) + 1)

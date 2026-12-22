@@ -11,8 +11,8 @@ use w2g_core::credentials::{
 use w2g_gphotos::auth::validate_gp_auth_locally;
 use w2g_weibo::models::WeiboError;
 use w2g_weibo::session::{
-    ESSENTIAL_WEIBO_COOKIE_NAMES, load_visitor_cache, personal_cookies, personal_login_id,
-    resolve_visitor_cache_path,
+    ESSENTIAL_WEIBO_COOKIE_NAMES, has_sina_sso_renewal, is_weibo_personal_domain,
+    load_visitor_cache, personal_cookies, personal_login_id, resolve_visitor_cache_path,
 };
 
 use crate::desktop::config_service::FileStamp;
@@ -209,18 +209,30 @@ fn format_weibo_status(
                     "Weibo requested sign-in. Please update your cookie.".to_owned(),
                 );
             }
-            let names: Vec<&str> = cookies
-                .iter()
-                .map(|c| c.name.as_str())
-                .filter(|name| ESSENTIAL_WEIBO_COOKIE_NAMES.contains(name))
-                .collect();
-            (
-                ConnectionStatus::Configured,
-                format!(
+            let mut names: Vec<&str> = Vec::new();
+            for cookie in &cookies {
+                if is_weibo_personal_domain(&cookie.domain)
+                    && ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&cookie.name.as_str())
+                    && !names.contains(&cookie.name.as_str())
+                {
+                    names.push(cookie.name.as_str());
+                }
+            }
+            let sso = has_sina_sso_renewal(&cookies);
+            let detail = match (names.is_empty(), sso) {
+                (true, true) => {
+                    "Personal cookie configured (SSO auto-renew ready). Checked locally.".to_owned()
+                }
+                (false, true) => format!(
+                    "Personal cookie configured ({}; SSO auto-renew ready). Checked locally.",
+                    names.join(", ")
+                ),
+                _ => format!(
                     "Personal cookie configured ({}). Checked locally.",
                     names.join(", ")
                 ),
-            )
+            };
+            (ConnectionStatus::Configured, detail)
         }
         Ok(_) => {
             if load_visitor_cache(visitor_path).is_some() {
@@ -388,5 +400,25 @@ mod tests {
         assert_eq!(probe.check_cached().gp_auth_status, LoginRequired);
         gp.login_id(&token).set_rejected(false);
         assert_eq!(probe.check_cached().gp_auth_status, Configured);
+    }
+
+    #[test]
+    fn personal_cookie_status_deduplicates_names_and_reports_sso_auto_renew() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let credential = ResolvedCredential {
+            source: CredentialSource::Keyring,
+            value: Some(
+                r#"[{"name":"SUB","value":"weibo_sub","domain":".weibo.com"},{"name":"SUBP","value":"weibo_subp","domain":".weibo.com"},{"name":"SCF","value":"weibo_scf","domain":".weibo.com"},{"name":"SUB","value":"sina_sub","domain":".sina.com.cn"},{"name":"SCF","value":"sina_scf","domain":".sina.com.cn"}]"#
+                    .to_owned(),
+            ),
+        };
+        let (status, detail) = format_weibo_status(&credential, dir.path());
+        assert_eq!(status, ConnectionStatus::Configured);
+        assert!(
+            detail.contains("SUB, SUBP, SCF; SSO auto-renew ready"),
+            "{detail}"
+        );
+        assert!(!detail.contains("weibo_sub"));
+        assert!(!detail.contains("sina_scf"));
     }
 }

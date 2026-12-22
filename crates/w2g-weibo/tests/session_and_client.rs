@@ -242,11 +242,11 @@ fn normalize_weibo_cookie_retains_only_essential_cookies() {
     assert_eq!(normalize_weibo_cookie("   ").unwrap(), None);
     assert_eq!(normalize_weibo_cookie("WEIBO_COOKIE=\"\"").unwrap(), None);
 
-    let full = "Cookie: SINAGLOBAL=1.2.3; wbpsess=sess_tok; subp=0033xyz; UOR=google; SUB=_2A25main==; ALF=1700000; xsrf-token=csrf99; _s_tentry=direct; wb_view_log=1920x1080;";
+    let full = "Cookie: SINAGLOBAL=1.2.3; wbpsess=sess_tok; subp=0033xyz; UOR=google; SUB=_2A25main==; ALF=1899999999; SCF=scf_tok; xsrf-token=csrf99; _s_tentry=direct; wb_view_log=1920x1080;";
     let normalized = normalize_weibo_cookie(full).unwrap().unwrap();
     assert_eq!(
         normalized.serialized,
-        "SUB=_2A25main==; SUBP=0033xyz; XSRF-TOKEN=csrf99; WBPSESS=sess_tok"
+        "SUB=_2A25main==; SUBP=0033xyz; XSRF-TOKEN=csrf99; WBPSESS=sess_tok; SCF=scf_tok; ALF=1899999999"
     );
     assert_eq!(
         normalized.kept_names,
@@ -254,10 +254,13 @@ fn normalize_weibo_cookie_retains_only_essential_cookies() {
             "SUB".to_owned(),
             "SUBP".to_owned(),
             "XSRF-TOKEN".to_owned(),
-            "WBPSESS".to_owned()
+            "WBPSESS".to_owned(),
+            "SCF".to_owned(),
+            "ALF".to_owned(),
         ]
     );
-    assert_eq!(normalized.dropped_count, 5);
+    assert_eq!(normalized.dropped_count, 4);
+    assert!(!normalized.sso_auto_renew);
     assert!(
         !format!("{normalized:?}").contains("_2A25main"),
         "Debug output must not leak raw cookies"
@@ -1238,4 +1241,468 @@ fn api_throttle_cooldown_pauses_subsequent_calls_and_aborts_promptly_on_stop() {
     );
     // The 4th queued response was never consumed because the aborted request did not hit HTTP.
     assert_eq!(server.requests().len(), 3);
+}
+
+fn sample_devtools_cookie_table() -> &'static str {
+    concat!(
+        "Name\tValue\tDomain\tPath\tExpires / Max-Age\tSize\tHttpOnly\tSecure\tSameSite\n",
+        "ALF\t1900000001\t.weibo.com\t/\t2037-01-01T00:00:00.000Z\t10\t\t✓\tNone\n",
+        "ALF\t1900000000\t.sina.com.cn\t/\t2037-01-01T00:00:00.000Z\t10\t\t✓\tNone\n",
+        "SCF\tSyntheticWeiboScfToken.\t.weibo.com\t/\t2037-06-01T00:00:00.000Z\t23\t✓\t✓\tNone\n",
+        "SCF\tSyntheticSinaScfToken.\t.sina.com.cn\t/\t2037-06-01T00:00:00.000Z\t22\t✓\t✓\tNone\n",
+        "SINAGLOBAL\t1234567890.001\t.weibo.com\t/\t2037-06-01T00:00:00.000Z\t14\t\t\t\n",
+        "SUB\t_2A25SyntheticWeiboSub\t.weibo.com\t/\t2037-12-01T00:00:00.000Z\t22\t✓\t✓\tNone\n",
+        "SUB\t_2A25SyntheticSinaSub\t.sina.com.cn\t/\t2037-12-01T00:00:00.000Z\t21\t✓\t✓\tNone\n",
+        "SUBP\t0033SyntheticWeiboSubp\t.weibo.com\t/\t2037-12-01T00:00:00.000Z\t22\t\t✓\tNone\n",
+        "SUBP\t0033SyntheticSinaSubp\t.sina.com.cn\t/\t2037-12-08T00:00:00.000Z\t21\t\t✓\tNone\n",
+        "UOR\t,,www.example.invalid\t.weibo.com\t/\t2037-08-01T00:00:00.000Z\t21\t\t\t\n",
+        "EVIL\tignored\t.attacker.example\t/\t2037-08-01T00:00:00.000Z\t7\t\t✓\t\n",
+        "WBPSESS\tSyntheticWbpsess==\tweibo.com\t/\t2037-02-01T00:00:00.000Z\t18\t✓\t✓\t\n",
+        "XSRF-TOKEN\tSyntheticXsrf\tweibo.com\t/\tSession\t13\t\t✓\t\n",
+    )
+}
+
+#[test]
+fn normalize_weibo_cookie_parses_devtools_table_and_json_with_sina_sso() {
+    use w2g_core::credentials::{CredentialSource, ResolvedCredential};
+    use w2g_weibo::session::{has_sina_sso_renewal, personal_cookies};
+
+    let norm = normalize_weibo_cookie(sample_devtools_cookie_table())
+        .expect("parse DevTools table")
+        .expect("non-empty normalized cookie");
+    assert!(norm.sso_auto_renew);
+    assert_eq!(
+        norm.kept_names,
+        vec![
+            "SUB".to_owned(),
+            "SUBP".to_owned(),
+            "XSRF-TOKEN".to_owned(),
+            "WBPSESS".to_owned(),
+            "SCF".to_owned(),
+            "ALF".to_owned(),
+        ]
+    );
+    assert_eq!(norm.dropped_count, 3);
+    assert!(norm.serialized.starts_with('['));
+    assert!(!format!("{norm:?}").contains("SyntheticWeiboSub"));
+    assert!(!format!("{norm:?}").contains("SyntheticSinaScf"));
+
+    let resolved = ResolvedCredential {
+        value: Some(norm.serialized.clone()),
+        source: CredentialSource::Keyring,
+    };
+    let parsed = personal_cookies(&resolved).expect("round-trip stored JSON cookies");
+    assert_eq!(parsed.len(), 10);
+    assert!(has_sina_sso_renewal(&parsed));
+    assert!(parsed.iter().any(|c| {
+        c.name == "SUB" && c.domain == ".weibo.com" && c.http_only && c.expires.is_some()
+    }));
+    assert!(parsed.iter().any(|c| {
+        c.name == "SCF" && c.domain == ".sina.com.cn" && c.http_only && c.expires.is_some()
+    }));
+    assert!(
+        parsed
+            .iter()
+            .any(|c| { c.name == "XSRF-TOKEN" && c.domain == "weibo.com" && c.expires.is_none() })
+    );
+
+    // JSON array input also normalizes cleanly and drops non-essential entries.
+    let from_json = normalize_weibo_cookie(&norm.serialized)
+        .expect("parse JSON cookie array")
+        .expect("non-empty JSON");
+    assert!(from_json.sso_auto_renew);
+    assert_eq!(from_json.kept_names, norm.kept_names);
+
+    // Malformed TSV rows and expired weibo SUB without fresh login fail without leaking secrets.
+    let bad_row = "SUB\t_2A25SecretBadRow\nSUBP\tval\t.weibo.com\t/";
+    let bad_err = normalize_weibo_cookie(bad_row).expect_err("malformed TSV row");
+    assert!(bad_err.is_login_required());
+    assert!(!bad_err.to_string().contains("SecretBadRow"));
+
+    let expired_tsv = "SUB\t_2A25ExpiredSecret\t.weibo.com\t/\t2000-01-01T00:00:00Z\t10\t✓\t✓\t";
+    let exp_err = normalize_weibo_cookie(expired_tsv).expect_err("expired SUB must fail");
+    assert!(matches!(
+        exp_err,
+        WeiboError::LoginRequired { expired: true, .. }
+    ));
+    assert!(!exp_err.to_string().contains("ExpiredSecret"));
+}
+
+fn sso_renewal_mock_servers(
+    fresh_sub: &'static str,
+    post_id: &'static str,
+) -> (MockHttpServer, MockHttpServer) {
+    let weibo_api = MockHttpServer::with_handler(move |req| match req.path.as_str() {
+        "/ajax/feed/friendstimeline" => {
+            let cookie_hdr = req.header("cookie").unwrap_or("");
+            if cookie_hdr.contains(&format!("SUB={fresh_sub}")) {
+                MockResponse::json(json!({
+                    "ok": 1,
+                    "max_id_str": "0",
+                    "statuses": [{"idstr": post_id, "user": {"idstr": "42"}, "pic_num": 2}]
+                }))
+            } else {
+                MockResponse::json(json!({
+                    "ok": -100,
+                    "url": "https://weibo.com/login.php"
+                }))
+            }
+        }
+        "/wbsso/login" => MockResponse::status(302, "Found")
+            .with_header("Location", "/")
+            .with_header(
+                "Set-Cookie",
+                format!("SUB={fresh_sub}; Path=/; Max-Age=31536000; HttpOnly"),
+            )
+            .with_header(
+                "Set-Cookie",
+                "SUBP=0033FreshWeiboSubp; Path=/; Max-Age=31536000",
+            )
+            .with_header("Set-Cookie", "ALF=1900001111; Path=/; Max-Age=2592000"),
+        "/" => MockResponse::html(
+            "<html><script>location.replace('https://evil.example/ignored');</script></html>",
+        )
+        .with_header("Set-Cookie", "XSRF-TOKEN=FreshXsrfAfterSso; Path=/")
+        .with_header(
+            "Set-Cookie",
+            "WBPSESS=FreshWbpsessAfterSso; Path=/; Max-Age=86400; HttpOnly",
+        ),
+        _ => MockResponse::status(404, "Not Found"),
+    });
+
+    let weibo_base = weibo_api.base_url().to_owned();
+    let sso_gateway = MockHttpServer::with_handler(move |req| {
+        let cookie_hdr = req.header("cookie").unwrap_or("");
+        assert!(
+            cookie_hdr.contains("SCF=SyntheticSinaScfToken."),
+            "SSO gateway must receive Sina SCF cookie, got: {cookie_hdr}"
+        );
+        let q = req.query_pairs();
+        assert_eq!(q.get("gateway").map(String::as_str), Some("1"));
+        assert_eq!(q.get("useticket").map(String::as_str), Some("1"));
+        assert_eq!(q.get("returntype").map(String::as_str), Some("META"));
+        let redirect = format!("{weibo_base}/wbsso/login?ticket=ST-synthetic&retcode=0");
+        MockResponse::html(format!(
+            r#"<html><script>location.replace("{redirect}");</script></html>"#
+        ))
+        .with_header(
+            "Set-Cookie",
+            "SUB=_2A25FreshSinaSub; Path=/; Max-Age=31536000; HttpOnly",
+        )
+        .with_header("Set-Cookie", "ALF=1900001110; Path=/; Max-Age=2592000")
+    });
+    (weibo_api, sso_gateway)
+}
+
+#[test]
+fn personal_session_silently_renews_via_sina_sso_on_login_required_and_persists_to_keyring() {
+    use w2g_core::credentials::{CredentialSource, ResolvedCredential};
+    use w2g_weibo::session::personal_cookies;
+
+    let norm = normalize_weibo_cookie(sample_devtools_cookie_table())
+        .unwrap()
+        .unwrap();
+    let store: Arc<dyn w2g_core::credentials::CredentialStore> =
+        Arc::new(MemoryCredentialStore::new());
+    save_credential_to(store.as_ref(), CredentialKey::WeiboCookie, &norm.serialized).unwrap();
+
+    let (weibo_api, sso_gateway) = sso_renewal_mock_servers("_2A25FreshRenewedSub", "9001");
+    let client = WeiboClient::builder()
+        .credential_store(Arc::clone(&store))
+        .resolved_weibo_cookie(ResolvedCredential {
+            value: Some(norm.serialized),
+            source: CredentialSource::Keyring,
+        })
+        .base_urls(weibo_api.base_url(), weibo_api.base_url())
+        .sso_login_url(format!("{}/sso/login.php", sso_gateway.base_url()))
+        .sso_renew_cooldown(Duration::ZERO)
+        .build()
+        .expect("build personal client");
+
+    let page = client
+        .get_group_timeline("110001000000001", None, 20)
+        .expect("timeline should recover transparently via silent Sina SSO renewal");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].post_id, "9001");
+
+    // Retried timeline request received the refreshed XSRF token and fresh SUB.
+    let api_reqs = weibo_api.requests();
+    let timeline_reqs: Vec<_> = api_reqs
+        .iter()
+        .filter(|r| r.path == "/ajax/feed/friendstimeline")
+        .collect();
+    assert_eq!(timeline_reqs.len(), 2);
+    assert_eq!(
+        timeline_reqs[1].header("x-xsrf-token"),
+        Some("FreshXsrfAfterSso")
+    );
+    assert!(
+        timeline_reqs[1]
+            .header("cookie")
+            .unwrap_or("")
+            .contains("SUB=_2A25FreshRenewedSub")
+    );
+    assert_eq!(sso_gateway.requests().len(), 1);
+
+    // Keyring persisted the renewed SUB and preserved the long-lived Sina SCF cookie.
+    let updated_raw = store
+        .get(CredentialKey::WeiboCookie)
+        .unwrap()
+        .expect("keyring entry present");
+    let updated_cookies = personal_cookies(&ResolvedCredential {
+        value: Some(updated_raw),
+        source: CredentialSource::Keyring,
+    })
+    .expect("updated keyring parses");
+    assert!(
+        updated_cookies.iter().any(|c| c.name == "SUB"
+            && c.domain == ".weibo.com"
+            && c.value == "_2A25FreshRenewedSub")
+    );
+    assert!(updated_cookies.iter().any(|c| {
+        c.name == "SCF" && c.domain == ".sina.com.cn" && c.value == "SyntheticSinaScfToken."
+    }));
+    assert!(
+        !CredentialKey::WeiboCookie
+            .login_id("_2A25FreshRenewedSub")
+            .is_rejected()
+    );
+}
+
+#[test]
+fn personal_sso_renewal_degrades_cleanly_on_retcode_6102_and_honors_cooldown() {
+    use w2g_core::credentials::{CredentialSource, ResolvedCredential};
+
+    let norm = normalize_weibo_cookie(sample_devtools_cookie_table())
+        .unwrap()
+        .unwrap();
+    let store: Arc<dyn w2g_core::credentials::CredentialStore> =
+        Arc::new(MemoryCredentialStore::new());
+    save_credential_to(store.as_ref(), CredentialKey::WeiboCookie, &norm.serialized).unwrap();
+
+    let weibo_api = MockHttpServer::from_queue(vec![
+        MockResponse::json(json!({"ok": -100, "url": "https://weibo.com/login.php"})),
+        MockResponse::json(json!({"ok": -100, "url": "https://weibo.com/login.php"})),
+    ]);
+    let weibo_base = weibo_api.base_url().to_owned();
+    let sso_gateway = MockHttpServer::with_handler(move |_req| {
+        let failed_redirect = format!("{weibo_base}/?display=0&retcode=6102");
+        MockResponse::html(format!(
+            r#"<html><script>location.replace("{failed_redirect}");</script></html>"#
+        ))
+    });
+
+    let client = WeiboClient::builder()
+        .credential_store(Arc::clone(&store))
+        .resolved_weibo_cookie(ResolvedCredential {
+            value: Some(norm.serialized.clone()),
+            source: CredentialSource::Keyring,
+        })
+        .base_urls(weibo_api.base_url(), weibo_api.base_url())
+        .sso_login_url(format!("{}/sso/login.php", sso_gateway.base_url()))
+        .sso_renew_cooldown(Duration::from_secs(300))
+        .build()
+        .expect("build client");
+
+    let err1 = client
+        .get_group_timeline("110001000000001", None, 20)
+        .unwrap_err();
+    assert!(err1.is_login_required());
+    assert!(err1.to_string().contains("copy a fresh cookie"));
+    assert_eq!(sso_gateway.requests().len(), 1);
+    assert_eq!(
+        store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+        Some(norm.serialized.as_str())
+    );
+
+    // Second failure within cooldown skips SSO gateway and fails fast.
+    let err2 = client
+        .get_group_timeline("110001000000001", None, 20)
+        .unwrap_err();
+    assert!(err2.is_login_required());
+    assert_eq!(sso_gateway.requests().len(), 1);
+}
+
+#[test]
+fn personal_sso_renewal_in_credential_file_mode_renews_in_memory_without_writing_store() {
+    use w2g_core::credentials::{CredentialSource, ResolvedCredential};
+
+    let norm = normalize_weibo_cookie(sample_devtools_cookie_table())
+        .unwrap()
+        .unwrap();
+    let store: Arc<dyn w2g_core::credentials::CredentialStore> =
+        Arc::new(MemoryCredentialStore::new());
+    store
+        .set(CredentialKey::WeiboCookie, &norm.serialized)
+        .unwrap();
+
+    let weibo_api = MockHttpServer::with_handler(|req| match req.path.as_str() {
+        "/ajax/feed/friendstimeline" => {
+            if req
+                .header("cookie")
+                .unwrap_or("")
+                .contains("SUB=_2A25FileRenewedSub")
+            {
+                MockResponse::json(json!({
+                    "ok": 1,
+                    "max_id_str": "0",
+                    "statuses": [{"idstr": "9002", "user": {"idstr": "43"}, "pic_num": 1}]
+                }))
+            } else {
+                MockResponse::json(json!({"ok": -100, "url": "https://weibo.com/login.php"}))
+            }
+        }
+        "/wbsso/login" => MockResponse::status(302, "Found")
+            .with_header("Location", "/")
+            .with_header(
+                "Set-Cookie",
+                "SUB=_2A25FileRenewedSub; Path=/; Max-Age=31536000; HttpOnly",
+            ),
+        "/" => MockResponse::html("<html>ok</html>"),
+        _ => MockResponse::status(404, "Not Found"),
+    });
+    let weibo_base = weibo_api.base_url().to_owned();
+    let sso_gateway = MockHttpServer::with_handler(move |_req| {
+        let redirect = format!("{weibo_base}/wbsso/login?ticket=ST-file&retcode=0");
+        MockResponse::html(format!(
+            r#"<html><script>location.replace("{redirect}");</script></html>"#
+        ))
+    });
+
+    let client = WeiboClient::builder()
+        .credential_store(Arc::clone(&store))
+        .resolved_weibo_cookie(ResolvedCredential {
+            value: Some(norm.serialized.clone()),
+            source: CredentialSource::CredentialFile,
+        })
+        .base_urls(weibo_api.base_url(), weibo_api.base_url())
+        .sso_login_url(format!("{}/sso/login.php", sso_gateway.base_url()))
+        .sso_renew_cooldown(Duration::ZERO)
+        .build()
+        .expect("build credential-file client");
+
+    let page = client
+        .get_group_timeline("110001000000001", None, 20)
+        .expect("credential-file session recovers in memory");
+    assert_eq!(page.items.len(), 1);
+    // Read-only credential file backend must never receive write-back.
+    assert_eq!(
+        store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+        Some(norm.serialized.as_str())
+    );
+}
+
+#[test]
+fn personal_sso_transient_gateway_error_preserves_login_state_and_retries() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use w2g_core::credentials::{CredentialSource, ResolvedCredential};
+
+    let tsv = concat!(
+        "SUB\t_2A25TransientTestSub\t.weibo.com\t/\t2037-12-01T00:00:00.000Z\t21\t✓\t✓\n",
+        "SCF\tTransientSinaScfToken\t.sina.com.cn\t/\t2037-06-01T00:00:00.000Z\t21\t✓\t✓\n",
+    );
+    let norm = normalize_weibo_cookie(tsv).unwrap().unwrap();
+    let store: Arc<dyn w2g_core::credentials::CredentialStore> =
+        Arc::new(MemoryCredentialStore::new());
+    save_credential_to(store.as_ref(), CredentialKey::WeiboCookie, &norm.serialized).unwrap();
+
+    let (weibo_api, _) = sso_renewal_mock_servers("_2A25AfterTransientSub", "9003");
+    let weibo_base = weibo_api.base_url().to_owned();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_ref = Arc::clone(&attempts);
+    let sso_gateway = MockHttpServer::with_handler(move |_req| {
+        if attempts_ref.fetch_add(1, Ordering::SeqCst) == 0 {
+            MockResponse::status(502, "Bad Gateway")
+        } else {
+            let redirect = format!("{weibo_base}/wbsso/login?ticket=ST-retry&retcode=0");
+            MockResponse::html(format!(
+                r#"<html><script>location.replace("{redirect}");</script></html>"#
+            ))
+        }
+    });
+
+    let client = WeiboClient::builder()
+        .credential_store(Arc::clone(&store))
+        .resolved_weibo_cookie(ResolvedCredential {
+            value: Some(norm.serialized),
+            source: CredentialSource::Keyring,
+        })
+        .base_urls(weibo_api.base_url(), weibo_api.base_url())
+        .sso_login_url(format!("{}/sso/login.php", sso_gateway.base_url()))
+        .sso_renew_cooldown(Duration::from_secs(300))
+        .build()
+        .expect("build client");
+
+    let err = client
+        .get_group_timeline("110001000000001", None, 20)
+        .unwrap_err();
+    assert!(
+        matches!(err, WeiboError::Network { .. }),
+        "transient 502 from SSO must stay a retryable Network error, got: {err:?}"
+    );
+    assert!(
+        !CredentialKey::WeiboCookie
+            .login_id("_2A25TransientTestSub")
+            .is_rejected(),
+        "transient SSO network error must not mark the personal login rejected"
+    );
+
+    // Next attempt is not blocked by cooldown and recovers transparently.
+    let page = client
+        .get_group_timeline("110001000000001", None, 20)
+        .expect("second attempt should retry SSO and succeed");
+    assert_eq!(page.items[0].post_id, "9003");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn credential_file_post_renewal_challenge_marks_backing_login_rejected() {
+    use w2g_core::credentials::{CredentialSource, ResolvedCredential};
+
+    let tsv = concat!(
+        "SUB\t_2A25ReadOnlyRejectSub\t.weibo.com\t/\t2037-12-01T00:00:00.000Z\t22\t✓\t✓\n",
+        "SCF\tReadOnlyRejectScf\t.sina.com.cn\t/\t2037-06-01T00:00:00.000Z\t17\t✓\t✓\n",
+    );
+    let weibo_api = MockHttpServer::with_handler(|req| match req.path.as_str() {
+        "/ajax/feed/friendstimeline" => {
+            MockResponse::json(json!({"ok": -100, "url": "https://weibo.com/login.php"}))
+        }
+        "/wbsso/login" => MockResponse::status(302, "Found")
+            .with_header("Location", "/")
+            .with_header(
+                "Set-Cookie",
+                "SUB=_2A25EphemeralStillBlocked; Path=/; Max-Age=31536000; HttpOnly",
+            ),
+        "/" => MockResponse::html("<html>ok</html>"),
+        _ => MockResponse::status(404, "Not Found"),
+    });
+    let weibo_base = weibo_api.base_url().to_owned();
+    let sso_gateway = MockHttpServer::with_handler(move |_req| {
+        let redirect = format!("{weibo_base}/wbsso/login?ticket=ST-ro&retcode=0");
+        MockResponse::html(format!(
+            r#"<html><script>location.replace("{redirect}");</script></html>"#
+        ))
+    });
+
+    let client = WeiboClient::builder()
+        .resolved_weibo_cookie(ResolvedCredential {
+            value: Some(tsv.to_owned()),
+            source: CredentialSource::CredentialFile,
+        })
+        .base_urls(weibo_api.base_url(), weibo_api.base_url())
+        .sso_login_url(format!("{}/sso/login.php", sso_gateway.base_url()))
+        .sso_renew_cooldown(Duration::ZERO)
+        .build()
+        .expect("build credential-file client from DevTools TSV");
+
+    let err = client
+        .get_group_timeline("110001000000001", None, 20)
+        .unwrap_err();
+    assert!(err.is_login_required());
+    assert!(
+        CredentialKey::WeiboCookie
+            .login_id("_2A25ReadOnlyRejectSub")
+            .is_rejected(),
+        "backing CredentialFile LoginId must be rejected when retry after SSO renewal still fails"
+    );
 }

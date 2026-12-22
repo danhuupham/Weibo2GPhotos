@@ -5,55 +5,98 @@ use std::sync::{Arc, Mutex};
 use reqwest::header::{HeaderMap, SET_COOKIE};
 use url::Url;
 use w2g_core::credentials::{
-    CredentialKey, CredentialSource, CredentialStore, LoginId, ResolvedCredential,
-    rotate_credential_if_current,
+    CredentialKey, CredentialSource, CredentialStore, LoginId, MAX_KEYRING_SECRET_BYTES,
+    ResolvedCredential, rotate_credential_if_current,
 };
-use w2g_core::logging::log_warn;
+use w2g_core::logging::{log_info, log_warn};
 
 use crate::models::WeiboError;
 use crate::session::{
     ESSENTIAL_WEIBO_COOKIE_NAMES, StorageCookie, WeiboCookieJar, current_epoch_seconds,
-    is_valid_auth_cookie_value, parse_weibo_cookie_str, storage_cookie_from_store,
+    filter_essential_cookie_records, has_sina_sso_renewal_at, is_allowed_personal_cookie,
+    is_cookie_expired, is_devtools_cookie_table, is_sina_sso_domain, is_valid_auth_cookie_value,
+    is_weibo_personal_domain, parse_devtools_tsv_cookies, parse_weibo_cookie_str,
+    personal_domain_scope, sort_personal_cookies, storage_cookie_from_store,
 };
 
 pub(crate) const EXPIRED_HINT: &str =
     "WEIBO_COOKIE may have expired. Sign in to Weibo in your browser and copy a fresh cookie.";
 
+fn finalize_structured_personal_cookies(
+    mut cookies: Vec<StorageCookie>,
+) -> Result<Vec<StorageCookie>, WeiboError> {
+    if !cookies
+        .iter()
+        .any(|c| c.name == "SUB" && is_weibo_personal_domain(&c.domain))
+    {
+        return Err(WeiboError::login_required(
+            "Invalid stored WEIBO_COOKIE. Save a fresh cookie.",
+        ));
+    }
+    let now = current_epoch_seconds();
+    cookies.retain(|c| c.expires.is_none_or(|exp| exp > now));
+    let mut deduped: Vec<StorageCookie> = Vec::with_capacity(cookies.len());
+    for cookie in cookies {
+        let Some(scope) = personal_domain_scope(&cookie.domain) else {
+            continue;
+        };
+        if let Some(existing) = deduped.iter_mut().find(|existing| {
+            personal_domain_scope(&existing.domain) == Some(scope) && existing.name == cookie.name
+        }) {
+            *existing = cookie;
+        } else {
+            deduped.push(cookie);
+        }
+    }
+    let has_weibo_sub = deduped
+        .iter()
+        .any(|c| c.name == "SUB" && is_weibo_personal_domain(&c.domain));
+    if !has_weibo_sub && !has_sina_sso_renewal_at(&deduped, now) {
+        return Err(WeiboError::LoginRequired {
+            message: "WEIBO_COOKIE expired. Sign in to Weibo and copy a fresh cookie.".to_owned(),
+            expired: true,
+        });
+    }
+    sort_personal_cookies(&mut deduped);
+    Ok(deduped)
+}
+
 /// Read an imported header or stored cookies with server-provided scope and expiration.
 /// An expired personal login must never silently turn into Visitor access.
 pub fn personal_cookies(resolved: &ResolvedCredential) -> Result<Vec<StorageCookie>, WeiboError> {
     let raw = resolved.value.as_deref().unwrap_or_default();
-    if matches!(
-        resolved.source,
-        CredentialSource::Keyring | CredentialSource::CredentialFile
-    ) && raw.starts_with('[')
-    {
+    let trimmed = raw.trim_start_matches('\u{FEFF}').trim();
+    if resolved.source == CredentialSource::Keyring && trimmed.starts_with('[') {
         let invalid =
             || WeiboError::login_required("Invalid stored WEIBO_COOKIE. Save a fresh cookie.");
-        let Ok(mut cookies) = serde_json::from_str::<Vec<StorageCookie>>(raw) else {
+        let Ok(cookies) = serde_json::from_str::<Vec<StorageCookie>>(trimmed) else {
             return Err(invalid());
         };
-        if cookies.iter().any(|c| {
-            !ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&c.name.as_str())
-                || !is_valid_auth_cookie_value(&c.value)
-                || !matches!(c.domain.as_str(), "weibo.com" | ".weibo.com")
-                || c.path != "/"
-        }) {
+        if cookies.iter().any(|c| !is_allowed_personal_cookie(c)) {
             return Err(invalid());
         }
-        if !cookies.iter().any(|c| c.name == "SUB") {
-            return Err(invalid());
+        return finalize_structured_personal_cookies(cookies);
+    }
+    if resolved.source == CredentialSource::CredentialFile
+        && (trimmed.starts_with('[') || is_devtools_cookie_table(trimmed))
+    {
+        if trimmed
+            .chars()
+            .any(|c| c.is_ascii_control() && !matches!(c, '\t' | '\r' | '\n'))
+        {
+            return Err(WeiboError::login_required(
+                "Invalid stored WEIBO_COOKIE. Save a fresh cookie.",
+            ));
         }
-        let now = current_epoch_seconds();
-        cookies.retain(|c| c.expires.is_none_or(|exp| exp > now));
-        if !cookies.iter().any(|c| c.name == "SUB") {
-            return Err(WeiboError::LoginRequired {
-                message: "WEIBO_COOKIE expired. Sign in to Weibo and copy a fresh cookie."
-                    .to_owned(),
-                expired: true,
-            });
-        }
-        return Ok(cookies);
+        let records = if trimmed.starts_with('[') {
+            serde_json::from_str::<Vec<StorageCookie>>(trimmed).map_err(|_err| {
+                WeiboError::login_required("Invalid stored WEIBO_COOKIE. Save a fresh cookie.")
+            })?
+        } else {
+            parse_devtools_tsv_cookies(trimmed)?
+        };
+        let filtered = filter_essential_cookie_records(records)?;
+        return finalize_structured_personal_cookies(filtered);
     }
     let pairs = parse_weibo_cookie_str(raw)?.unwrap_or_default();
     Ok(pairs
@@ -70,13 +113,31 @@ pub fn personal_cookies(resolved: &ResolvedCredential) -> Result<Vec<StorageCook
         .collect())
 }
 
-/// Only SUB identifies the personal login. Companion cookies can rotate on public pages.
+/// Only the `.weibo.com` `SUB` identifies the personal login (falling back to `.sina.com.cn` `SCF`
+/// only when a locally expired `SUB` is awaiting immediate SSO renewal).
 #[must_use]
 pub fn personal_login_id(cookies: &[StorageCookie]) -> Option<LoginId> {
     cookies
         .iter()
-        .find(|c| c.name == "SUB")
+        .find(|c| c.name == "SUB" && is_weibo_personal_domain(&c.domain))
+        .or_else(|| {
+            cookies
+                .iter()
+                .find(|c| c.name == "SCF" && is_sina_sso_domain(&c.domain))
+        })
         .map(|c| CredentialKey::WeiboCookie.login_id(&c.value))
+}
+
+fn parse_stored_cookies_for_merge(saved: &ResolvedCredential) -> Option<Vec<StorageCookie>> {
+    let raw = saved.value.as_deref().unwrap_or_default();
+    if raw.starts_with('[') {
+        let mut cookies = serde_json::from_str::<Vec<StorageCookie>>(raw).ok()?;
+        cookies.retain(is_allowed_personal_cookie);
+        let now = current_epoch_seconds();
+        cookies.retain(|c| !is_cookie_expired(c, now));
+        return Some(cookies);
+    }
+    personal_cookies(saved).ok()
 }
 
 #[derive(Debug)]
@@ -132,7 +193,7 @@ impl KeyringSession {
         let Ok(mut cookies) = personal_cookies(saved) else {
             return;
         };
-        cookies.retain(|c| ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&c.name.as_str()));
+        cookies.retain(is_allowed_personal_cookie);
         for update in updates {
             if update.value.is_empty()
                 || update
@@ -142,16 +203,29 @@ impl KeyringSession {
                 if update.name == "SUB" {
                     return;
                 }
-                cookies.retain(|c| c.name != update.name);
-            } else if let Some(old) = cookies.iter_mut().find(|c| c.name == update.name) {
+                cookies.retain(|c| !(is_weibo_personal_domain(&c.domain) && c.name == update.name));
+            } else if let Some(old) = cookies
+                .iter_mut()
+                .find(|c| is_weibo_personal_domain(&c.domain) && c.name == update.name)
+            {
                 *old = update;
             } else {
                 cookies.push(update);
             }
         }
+        if !cookies
+            .iter()
+            .any(|c| c.name == "SUB" && is_weibo_personal_domain(&c.domain))
+        {
+            return;
+        }
+        sort_personal_cookies(&mut cookies);
         let Ok(next) = serde_json::to_string(&cookies) else {
             return;
         };
+        if next.len() > MAX_KEYRING_SECRET_BYTES {
+            return;
+        }
         let Some(previous) = saved.value.as_deref() else {
             return;
         };
@@ -175,6 +249,87 @@ impl KeyringSession {
                 &[],
                 "Could not save the updated Weibo cookie to the OS keyring. The current session can continue.",
             ),
+        }
+    }
+
+    pub(crate) fn record_sso_renewal(&self, refreshed: &[StorageCookie]) {
+        let (saved, login) = &mut *w2g_core::lock_mutex(&self.saved);
+        if saved.source != CredentialSource::Keyring {
+            // Keep `*login` aligned with the immutable backing credential so a post-renewal
+            // rejection marks the mounted credential's LoginId instead of an ephemeral in-memory SUB.
+            return;
+        }
+        let Some(mut cookies) = parse_stored_cookies_for_merge(saved) else {
+            return;
+        };
+        let now = current_epoch_seconds();
+        for update in refreshed {
+            if !is_allowed_personal_cookie(update) || is_cookie_expired(update, now) {
+                continue;
+            }
+            let Some(scope) = personal_domain_scope(&update.domain) else {
+                continue;
+            };
+            if let Some(old) = cookies
+                .iter_mut()
+                .find(|c| personal_domain_scope(&c.domain) == Some(scope) && c.name == update.name)
+            {
+                *old = update.clone();
+            } else {
+                cookies.push(update.clone());
+            }
+        }
+        if !cookies
+            .iter()
+            .any(|c| c.name == "SUB" && is_weibo_personal_domain(&c.domain))
+        {
+            return;
+        }
+        sort_personal_cookies(&mut cookies);
+        let Ok(next) = serde_json::to_string(&cookies) else {
+            return;
+        };
+        if next.len() > MAX_KEYRING_SECRET_BYTES {
+            log_warn(
+                "weibo.session",
+                Some("cookie_save_failed"),
+                &[],
+                "Renewed Weibo cookies exceeded the OS keyring size limit. The current session can continue.",
+            );
+            return;
+        }
+        let Some(previous) = saved.value.as_deref() else {
+            return;
+        };
+        if previous == next {
+            *login = personal_login_id(&cookies);
+            return;
+        }
+        match rotate_credential_if_current(
+            self.store.as_ref(),
+            CredentialKey::WeiboCookie,
+            previous,
+            &next,
+        ) {
+            Ok(true) => {
+                saved.value = Some(next);
+                *login = personal_login_id(&cookies);
+                log_info(
+                    "weibo.session",
+                    Some("personal_sso_renewed"),
+                    &[],
+                    "Renewed personal Weibo session via Sina SSO and updated the OS keyring.",
+                );
+            }
+            Ok(false) => {}
+            Err(_) => {
+                log_warn(
+                    "weibo.session",
+                    Some("cookie_save_failed"),
+                    &[],
+                    "Could not save the SSO-renewed Weibo cookie to the OS keyring. The current session can continue.",
+                );
+            }
         }
     }
 }
@@ -414,5 +569,147 @@ mod tests {
             ));
             assert!(!err.to_string().contains("old_secret"));
         }
+    }
+
+    fn test_cookie(name: &str, value: &str, domain: &str, expires: Option<f64>) -> StorageCookie {
+        StorageCookie {
+            name: name.to_owned(),
+            value: value.to_owned(),
+            domain: domain.to_owned(),
+            path: "/".to_owned(),
+            expires,
+            secure: true,
+            http_only: true,
+        }
+    }
+
+    #[test]
+    fn weibo_rotation_preserves_sina_sso_cookies_and_sso_renewal_merges_both_domains() {
+        let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+        let future = current_epoch_seconds() + 86_400.0;
+        let initial = serde_json::to_string(&vec![
+            test_cookie("SUB", "old_weibo_sub", ".weibo.com", Some(future)),
+            test_cookie("SCF", "long_weibo_scf", ".weibo.com", Some(future)),
+            test_cookie("SCF", "long_sina_scf", ".sina.com.cn", Some(future)),
+            test_cookie("SUB", "old_sina_sub", ".sina.com.cn", Some(future)),
+        ])
+        .unwrap();
+        store.set(KEY, &initial).unwrap();
+        let session = test_session(&store);
+        assert_eq!(session.login_id(), Some(KEY.login_id("old_weibo_sub")));
+        let jar = WeiboCookieJar::new();
+
+        // Passive weibo.com WBPSESS rotation must never drop or overwrite `.sina.com.cn` cookies.
+        respond(
+            &session,
+            &jar,
+            "https://weibo.com/ajax/test",
+            1,
+            &["WBPSESS=rotated_sess; Path=/; Max-Age=86400; HttpOnly"],
+        );
+        let after_wbpsess = personal_cookies(&credential(store.as_ref())).unwrap();
+        assert!(after_wbpsess.iter().any(|c| {
+            c.name == "SCF" && c.domain == ".sina.com.cn" && c.value == "long_sina_scf"
+        }));
+        assert!(after_wbpsess.iter().any(|c| {
+            c.name == "SUB" && c.domain == ".sina.com.cn" && c.value == "old_sina_sub"
+        }));
+        assert!(
+            after_wbpsess
+                .iter()
+                .any(|c| c.name == "WBPSESS" && c.value == "rotated_sess")
+        );
+
+        // Silent SSO renewal merges fresh `.weibo.com` + `.sina.com.cn` cookies while keeping SCF.
+        session.record_sso_renewal(&[
+            test_cookie("SUB", "new_weibo_sub", ".weibo.com", Some(future)),
+            test_cookie("ALF", "1900000001", ".sina.com.cn", Some(future)),
+        ]);
+        let after_sso = personal_cookies(&credential(store.as_ref())).unwrap();
+        assert_eq!(session.login_id(), Some(KEY.login_id("new_weibo_sub")));
+        assert!(after_sso.iter().any(|c| {
+            c.name == "SUB" && c.domain == ".weibo.com" && c.value == "new_weibo_sub"
+        }));
+        assert!(after_sso.iter().any(|c| {
+            c.name == "SCF" && c.domain == ".sina.com.cn" && c.value == "long_sina_scf"
+        }));
+        assert!(
+            after_sso.iter().any(|c| {
+                c.name == "ALF" && c.domain == ".sina.com.cn" && c.value == "1900000001"
+            })
+        );
+    }
+
+    #[test]
+    fn expired_sub_still_loads_when_unexpired_sina_scf_is_available() {
+        let future = current_epoch_seconds() + 86_400.0;
+        let expired_sub_with_scf = ResolvedCredential {
+            source: CredentialSource::Keyring,
+            value: Some(
+                serde_json::to_string(&vec![
+                    test_cookie("SUB", "expired_sub", ".weibo.com", Some(1.0)),
+                    test_cookie("SCF", "valid_sina_scf", ".sina.com.cn", Some(future)),
+                ])
+                .unwrap(),
+            ),
+        };
+        let loaded = personal_cookies(&expired_sub_with_scf).expect("valid Sina SCF allows load");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].domain, ".sina.com.cn");
+
+        // Passive WBPSESS rotation while SUB is locally expired must never overwrite the keyring
+        // with a SUB-less JSON array.
+        let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+        let raw = expired_sub_with_scf.value.unwrap();
+        store.set(KEY, &raw).unwrap();
+        let session = test_session(&store);
+        let jar = WeiboCookieJar::new();
+        respond(
+            &session,
+            &jar,
+            "https://weibo.com/ajax/test",
+            1,
+            &["WBPSESS=passive_update; Path=/; Max-Age=86400; HttpOnly"],
+        );
+        assert_eq!(store.get(KEY).unwrap().as_deref(), Some(raw.as_str()));
+        assert!(personal_cookies(&credential(store.as_ref())).is_ok());
+    }
+
+    #[test]
+    fn credential_file_accepts_devtools_tsv_and_bom_json_exports() {
+        let tsv = concat!(
+            "\u{FEFF}Name\tValue\tDomain\tPath\tExpires / Max-Age\tSize\tHttpOnly\tSecure\n",
+            "SUB\t_2A25LinuxSub\t.weibo.com\t/\t2037-01-01T00:00:00.000Z\t13\t✓\t✓\n",
+            "SCF\tLinuxSinaScf\t.sina.com.cn\t/\t2037-06-01T00:00:00.000Z\t12\t✓\t✓\n",
+            "UOR\t,,example.invalid\t.weibo.com\t/\t2037-01-01T00:00:00.000Z\t17\t\t\n",
+        );
+        let from_tsv = personal_cookies(&ResolvedCredential {
+            source: CredentialSource::CredentialFile,
+            value: Some(tsv.to_owned()),
+        })
+        .expect("mounted DevTools TSV table");
+        assert_eq!(from_tsv.len(), 2);
+        assert!(
+            from_tsv
+                .iter()
+                .any(|c| c.name == "SUB" && c.domain == ".weibo.com")
+        );
+        assert!(
+            from_tsv
+                .iter()
+                .any(|c| c.name == "SCF" && c.domain == ".sina.com.cn")
+        );
+
+        let future = current_epoch_seconds() + 86_400.0;
+        let bom_json = format!(
+            "\u{FEFF}[{{\"name\":\"SUB\",\"value\":\"_2A25JsonSub\",\"domain\":\".weibo.com\",\"expirationDate\":{future}}},{{\"name\":\"SCF\",\"value\":\"JsonSinaScf\",\"domain\":\".sina.com.cn\",\"expirationDate\":{future}}},{{\"name\":\"SINAGLOBAL\",\"value\":\"123.456\",\"domain\":\".weibo.com\"}}]"
+        );
+        let from_json = personal_cookies(&ResolvedCredential {
+            source: CredentialSource::CredentialFile,
+            value: Some(bom_json),
+        })
+        .expect("mounted BOM-prefixed browser JSON export");
+        assert_eq!(from_json.len(), 2);
+        assert!(from_json.iter().all(|c| c.name != "SINAGLOBAL"));
     }
 }
