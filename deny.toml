@@ -31,7 +31,7 @@ allow = [
 
 # Stock GPUI Kit dependencies at these reviewed versions only.
 exceptions = [
-    { crate = "notify@9.0.0", allow = ["CC0-1.0"] },
+    { crate = "notify@9.0.1", allow = ["CC0-1.0"] },
     { crate = "enum-iterator@2.3.0", allow = ["0BSD"] },
     { crate = "enum-iterator-derive@1.5.0", allow = ["0BSD"] },
 ]
