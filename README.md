@@ -253,7 +253,7 @@ summary, `uploaded` counts photos that would be uploaded.
 ### Desktop Studio
 
 1. Open Studio on [Windows](#open-desktop-studio) or [Linux](#build-linux-studio) and check **Settings** → **Connections**. Look for **Visitor** or **Configured** for Weibo and **Configured** for Google Photos. [Check your settings](docs/user-guide.md#check-your-settings) explains each status.
-2. Use the [one-album preview](#preview-one-album) before your first upload. Select **Sync all albums** in the Studio toolbar (**Sync Now** in legacy Studio), or **Sync Album** in **Albums** to sync only the selected saved album.
+2. Use the [one-album preview](#preview-one-album) before your first upload. Select **Sync all albums** in the Studio toolbar, or **Sync Album** in **Albums** to sync only the selected saved album.
 3. Press **Ctrl+J** for **Activity**, inspect photos in **Photos** and review retries in **Issues**.
 
 In **Settings** → **Appearance & language**, preview English or Vietnamese,

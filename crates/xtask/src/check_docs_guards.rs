@@ -820,10 +820,10 @@ pub(crate) fn check_doc_flags(root: &Path, files: &[PathBuf], issues: &mut Vec<D
         for (idx, line) in content.lines().enumerate() {
             for flag in extract_flags(line) {
                 let converted = flag.replace('-', "_");
-                if tokens.contains(&converted)
-                    || FLAG_ALLOWLIST.contains(&flag.as_str())
-                    || is_developer_command_flag(line, &flag)
-                {
+                // A source word like "recycle bin" does not make this a CLI option.
+                let app_or_common_flag = flag != "bin"
+                    && (tokens.contains(&converted) || FLAG_ALLOWLIST.contains(&flag.as_str()));
+                if app_or_common_flag || is_developer_command_flag(line, &flag) {
                     continue;
                 }
                 issues.push(DocIssue {
@@ -841,6 +841,9 @@ pub(crate) fn check_doc_flags(root: &Path, files: &[PathBuf], issues: &mut Vec<D
 fn is_developer_command_flag(line: &str, flag: &str) -> bool {
     let command = line.trim_start();
     match flag {
+        "bin" => command.strip_prefix("cargo build ").is_some_and(|args| {
+            !args.contains([';', '&', '|']) && !args.split_ascii_whitespace().any(|arg| arg == "--")
+        }),
         "output" => command.starts_with("git diff "),
         "checks-only" | "tests-only" => command.starts_with("cargo gate "),
         "list" => command.starts_with("cargo mutants "),
@@ -911,4 +914,43 @@ fn is_const_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_doc_flags;
+    use crate::test_support::temp_dir;
+
+    #[test]
+    fn bin_is_only_a_cargo_build_flag() {
+        let root = temp_dir("cargo-bin-flag");
+        let readme = root.join("README.md");
+        std::fs::write(
+            &readme,
+            concat!(
+                "cargo build --release --locked -p weibo2gphotos --bin weibo2gphotos\n",
+                "weibo2gphotos sync --bin weibo2gphotos\n",
+                "cargo run --locked -p weibo2gphotos -- sync --bin weibo2gphotos\n",
+                "cargo build --locked -- --bin weibo2gphotos\n",
+                "cargo build --bin weibo2gphotos && weibo2gphotos sync --bin bad\n",
+            ),
+        )
+        .unwrap();
+
+        let mut issues = Vec::new();
+        check_doc_flags(&root, std::slice::from_ref(&readme), &mut issues);
+        assert_eq!(
+            issues.iter().map(|issue| issue.line).collect::<Vec<_>>(),
+            [2, 3, 4, 5],
+            "{issues:?}"
+        );
+        assert!(issues.iter().all(|issue| issue.message.contains("`--bin`")));
+
+        let source = root.join("crates/weibo2gphotos/src");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("lib.rs"), "// Recycle bin.\n").unwrap();
+        let mut issues_with_source = Vec::new();
+        check_doc_flags(&root, &[readme], &mut issues_with_source);
+        assert_eq!(issues_with_source, issues);
+    }
 }
