@@ -2,7 +2,7 @@
 use super::{
     StudioRoot, StudioRoute, Workspace,
     dashboard::{EXTERNAL_LIBRARY_LOCK_REASON, render_activity},
-    theme::{Tone, card, tone},
+    theme::{FontRole, Tone, card, tone, with_role_font},
 };
 use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::types::AppStateDto;
@@ -38,7 +38,7 @@ impl StudioRoot {
 
     pub(super) fn activity_panel(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let app = self.dashboard.read(cx).app.as_ref();
-        let mut panel = v_flex()
+        let mut panel = with_role_font(v_flex(), FontRole::Data)
             .w_full()
             .max_w(px(860.))
             .mx_auto()
@@ -47,9 +47,13 @@ impl StudioRoot {
             .child(
                 h_flex()
                     .justify_between()
-                    .child(div().text_2xl().child(tr("Activity")))
                     .child(
-                        Button::new("close-activity")
+                        with_role_font(div(), FontRole::Headings)
+                            .text_2xl()
+                            .child(tr("Activity")),
+                    )
+                    .child(
+                        with_role_font(Button::new("close-activity"), FontRole::Navigation)
                             .outline()
                             .label(tr("Close"))
                             .on_click(
@@ -113,15 +117,7 @@ impl StudioRoot {
                 (tr("Connections"), StudioRoute::Connections),
             ]
             .into_iter()
-            .map(|(label, route)| {
-                Button::new(label)
-                    .outline()
-                    .label(label)
-                    .on_click(cx.listener(move |root, _, window, cx| {
-                        root.toggle_activity(window, cx);
-                        root.navigate(route.clone(), window, cx);
-                    }))
-            });
+            .map(|(label, route)| Self::activity_route_button(label, route, cx));
             panel = panel
                 .child(h_flex().gap_2().flex_wrap().children(links))
                 .child(self.activity_diagnostics(cx));
@@ -145,6 +141,21 @@ impl StudioRoot {
                     .overflow_y_scrollbar(),
             )
             .child(self.activity_copy_notice(cx))
+    }
+
+    pub(super) fn activity_route_button(
+        label: &'static str,
+        route: StudioRoute,
+        cx: &Context<'_, Self>,
+    ) -> Button {
+        with_role_font(Button::new(label), FontRole::Navigation)
+            .outline()
+            .label(label)
+            .debug_selector(move || format!("activity-route-{label}"))
+            .on_click(cx.listener(move |root, _, window, cx| {
+                root.toggle_activity(window, cx);
+                root.navigate(route.clone(), window, cx);
+            }))
     }
 
     fn activity_diagnostics(&self, cx: &Context<'_, Self>) -> Div {
