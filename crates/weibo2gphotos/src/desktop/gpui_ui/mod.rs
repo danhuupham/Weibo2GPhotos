@@ -1572,9 +1572,50 @@ mod interaction_tests {
     }
 
     #[cfg(debug_assertions)]
+    fn assert_picker_search_prompt(cx: &mut gpui::VisualTestContext, expected: &str) {
+        let placeholder = format!("\"placeholder\": \"{expected}\"");
+        assert!(screen(cx).is_some_and(|tree| tree.contains(&placeholder)));
+    }
+
+    #[cfg(debug_assertions)]
+    fn pick_appearance_by_keyboard(
+        cx: &mut gpui::VisualTestContext,
+        picker: &'static str,
+        prompt: &str,
+        query: &str,
+        option: &'static str,
+        excluded: &'static str,
+    ) {
+        click(cx, picker);
+        assert_picker_search_prompt(cx, prompt);
+        cx.simulate_input(query);
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds(option).is_some(),
+            "query must find {option}"
+        );
+        assert!(
+            cx.debug_bounds(excluded).is_none(),
+            "query must filter {excluded}"
+        );
+        cx.simulate_keystrokes("down enter");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds(option).is_none(),
+            "confirm must close the list"
+        );
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn localized_preferences_preview_cancel_and_apply_without_saving_jobs(cx: &mut TestAppContext) {
         use preferences::{Language, Style};
+        let _locale = locale::lock_component_locale_for_test();
+        cx.update(|app| {
+            let mut style = Style::current(app);
+            style.language = Language::En;
+            app.set_global(style);
+        });
         let temp = tempfile::tempdir().unwrap();
         let runtime = fixture_runtime(temp.path());
         let path = runtime.preferences_path();
@@ -1585,19 +1626,48 @@ mod interaction_tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("5");
         click(cx, "settings-Appearance");
-        click(cx, "style-Language-2");
+        pick_appearance_by_keyboard(
+            cx,
+            "style-language-picker",
+            "Search options",
+            "Việt",
+            "style-option-Tiếng Việt",
+            "style-option-English",
+        );
         assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
+        assert_eq!(&*gpui_component::locale(), "vi");
+        click(cx, "style-language-picker");
+        assert_picker_search_prompt(cx, "Tìm tùy chọn");
+        cx.simulate_keystrokes("escape");
         click(cx, "style-color-scheme");
         click(cx, "style-option-Sáng");
         click(cx, "cancel-style");
-        assert!(screen(cx).is_some_and(|tree| tree.contains("Appearance & language")));
+        assert_eq!(&*gpui_component::locale(), "en");
+        click(cx, "style-language-picker");
+        assert_picker_search_prompt(cx, "Search options");
+        click(cx, "style-option-System");
+        let system = Language::System.resolved();
+        let heading = system.translate("Appearance & language");
+        assert!(screen(cx).is_some_and(|tree| tree.contains(heading)));
+        cx.update(|_, app| assert_eq!(Style::current(app).language, Language::System));
+        assert_eq!(&*gpui_component::locale(), system.locale_id());
+        click(cx, "cancel-style");
+        cx.update(|_, app| assert_eq!(Style::current(app).language, Language::En));
         assert!(!path.exists());
         for (width, height) in [(960., 560.), (1440., 900.), (1600., 900.)] {
             cx.simulate_resize(size(px(width), px(height)));
-            click(cx, "style-Language-2");
+            click(cx, "style-language-picker");
+            click(cx, "style-option-Tiếng Việt");
             click(cx, "style-color-scheme");
             click(cx, "style-option-Sáng");
-            click(cx, "style-Text size-2");
+            pick_appearance_by_keyboard(
+                cx,
+                "style-text-size-picker",
+                "Tìm tùy chọn",
+                "Lớn",
+                "style-option-Lớn",
+                "style-option-Nhỏ",
+            );
             let apply = cx.debug_bounds("apply-style").unwrap();
             assert!(apply.bottom() <= px(height) && apply.right() <= px(width));
             if width < 1600. {
