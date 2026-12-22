@@ -1515,3 +1515,127 @@ fn collection_repeated_token_before_cap_still_blocks_as_stalled() {
     assert_eq!(cycle_report.pages_read, 3);
     assert_eq!(transport_cycle.calls().len(), 3);
 }
+
+#[test]
+fn keyword_deepen_retry_stops_at_reserve_floor_and_preserves_collection_slots() {
+    use w2g_gphotos::rpc::protocol::encode_special_category_filter;
+
+    let screens_filter = encode_special_category_filter(14).unwrap();
+    let url_books = build_documents_url("Books & magazines", 1_795_000_000);
+    let books_filter = extract_collection_filter_from_url(&url_books).unwrap();
+    let screens_filter_h = screens_filter;
+    let books_filter_h = books_filter;
+
+    let transport = MockFeTransport::new(move |_m, url, headers, body| {
+        assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
+        let ct = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
+            .map_or("", |(_, v)| *v);
+        if ct.starts_with("application/json+protobuf") {
+            let v: Value = serde_json::from_slice(body).unwrap();
+            let class_num = v[6].as_i64().unwrap();
+            let tok = v[2].as_str();
+            return match (class_num, tok) {
+                (1, None) => Ok(json_ok(url, &json!([[["id1", null, null, "dk-1"]], "p2"]))),
+                (2, None) => Ok(json_ok(url, &json!([[], Value::Null]))),
+                (1, Some("p2")) => Ok(HttpResponse {
+                    status: 429,
+                    url: url.to_owned(),
+                    headers: Vec::new(),
+                    body: b"rate limited".to_vec(),
+                }),
+                other => panic!("unexpected keyword search request {other:?}"),
+            };
+        }
+        let mut r = ProtoReader::new(body);
+        let mut f8 = None;
+        let mut tok = None;
+        while let Some((f, w)) = r.read_tag().unwrap() {
+            if f == 8 && w == WireKind::Bytes {
+                f8 = Some(r.read_bytes().unwrap().to_vec());
+            } else if f == 3 && w == WireKind::Bytes {
+                tok = Some(r.read_str().unwrap());
+            } else {
+                r.skip_field(w).unwrap();
+            }
+        }
+        let resp = if f8.as_deref() == Some(screens_filter_h.as_slice()) {
+            match tok.as_deref() {
+                None => encode_proto_search_response(&[], Some("scr-p2")),
+                Some("scr-p2") => encode_proto_search_response(&["scr-1"], None),
+                other => panic!("unexpected screens cursor {other:?}"),
+            }
+        } else if f8.as_deref() == Some(books_filter_h.as_slice()) {
+            match tok.as_deref() {
+                None => encode_proto_search_response(&[], Some("book-p2")),
+                Some("book-p2") => encode_proto_search_response(&["book-1"], None),
+                other => panic!("unexpected books cursor {other:?}"),
+            }
+        } else {
+            panic!("unexpected collection filter in test");
+        };
+        Ok(HttpResponse {
+            status: 200,
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: resp,
+        })
+    });
+
+    let client = mock_client(Arc::clone(&transport));
+    let dir = tempdir().unwrap();
+    let budget_path = dir.path().join(".search_rpc_budget.json");
+    let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| 1_000.0);
+    // 7 total slots: 2 guaranteed keyword + 1 spare + 4 reserved for two 2-page collections.
+    let mut budget = RpcBudget::new(7, 2700.0, Some(budget_path), Some(clock));
+
+    let mut kw_results = HashMap::new();
+    let kw_report = collect_keyword_dedup_keys(
+        &client,
+        &["poster".to_owned()],
+        SearchOptions {
+            max_pages: 1,
+            keyword_max_pages: None,
+            budget: Some(&mut budget),
+            reserve_calls: 4,
+            sleep_enabled: false,
+            stop_event: None,
+        },
+        |kw, keys| {
+            kw_results.insert(kw, keys);
+        },
+    )
+    .unwrap();
+    assert_eq!(kw_report.blocked, None);
+    assert_eq!(kw_report.pages_read, 2);
+    assert_eq!(kw_results["poster"], vec!["dk-1"]);
+    // Attempt 1 of optional deepen spent the single spare slot and hit 429; retry stopped at reserve=4.
+    assert_eq!(transport.calls().len(), 3);
+    assert_eq!(budget.remaining(), 4);
+    assert!(!budget.exhausted);
+
+    let mut col_results = HashMap::new();
+    let col_report = collect_collection_dedup_keys(
+        &client,
+        &["Screenshots & recordings".to_owned(), url_books],
+        SearchOptions {
+            max_pages: 1,
+            keyword_max_pages: None,
+            budget: Some(&mut budget),
+            reserve_calls: 0,
+            sleep_enabled: false,
+            stop_event: None,
+        },
+        |label, keys| {
+            col_results.insert(label, keys);
+        },
+    )
+    .unwrap();
+    assert_eq!(col_report.blocked, None);
+    assert_eq!(col_report.pages_read, 4);
+    assert_eq!(col_results["Screenshots & recordings"], vec!["scr-1"]);
+    assert_eq!(col_results["Books & magazines"], vec!["book-1"]);
+    assert_eq!(transport.calls().len(), 7);
+    assert_eq!(budget.remaining(), 0);
+}

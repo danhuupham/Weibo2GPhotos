@@ -2215,6 +2215,7 @@ mod tests {
         AdvancingDuplicate,
         AdvancingEmpty,
         EmptyCollectionThenMatch,
+        DeepenRetryWithOneSpareAndTwoSparseCollections,
         EmptyCollectionCapExhausted,
         UnusableCollectionRows,
         BulkMatches,
@@ -2340,9 +2341,21 @@ mod tests {
                 if matches!(
                     self.keyword_fixture,
                     KeywordFixture::EmptyCollectionThenMatch
+                        | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
                         | KeywordFixture::EmptyCollectionCapExhausted
                         | KeywordFixture::UnusableCollectionRows
                 ) {
+                    if self.keyword_fixture
+                        == KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
+                        && args[2].as_str().is_some()
+                    {
+                        return Err(RpcError::HttpStatus {
+                            status: 429,
+                            body: "rate limited".to_owned(),
+                            retry_after: None,
+                            url: String::new(),
+                        });
+                    }
                     if self.keyword_fixture == KeywordFixture::EmptyCollectionThenMatch
                         && args[2].as_str().is_some()
                     {
@@ -2351,8 +2364,12 @@ mod tests {
                             format!("kw-deepen-{earlier}")
                         ]));
                     }
-                    let token = (self.keyword_fixture == KeywordFixture::EmptyCollectionThenMatch)
-                        .then_some("kw-deepen");
+                    let token = matches!(
+                        self.keyword_fixture,
+                        KeywordFixture::EmptyCollectionThenMatch
+                            | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
+                    )
+                    .then_some("kw-deepen");
                     return Ok(json!([
                         [
                             ["id-a", null, null, "dk-a"],
@@ -2382,6 +2399,7 @@ mod tests {
             if matches!(
                 self.keyword_fixture,
                 KeywordFixture::EmptyCollectionThenMatch
+                    | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
                     | KeywordFixture::EmptyCollectionCapExhausted
                     | KeywordFixture::UnusableCollectionRows
             ) {
@@ -2401,11 +2419,19 @@ mod tests {
                 }
                 if f8.as_deref() == Some(screens_filter.as_slice()) {
                     match (self.keyword_fixture, tok.as_deref()) {
-                        (KeywordFixture::EmptyCollectionThenMatch, None) => {
+                        (
+                            KeywordFixture::EmptyCollectionThenMatch
+                            | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections,
+                            None,
+                        ) => {
                             // Truly empty wire page 1 with a fresh continuation cursor.
                             w.write_str(2, "col-sparse-p2").unwrap();
                         }
-                        (KeywordFixture::EmptyCollectionThenMatch, Some("col-sparse-p2")) => {
+                        (
+                            KeywordFixture::EmptyCollectionThenMatch
+                            | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections,
+                            Some("col-sparse-p2"),
+                        ) => {
                             for dk in ["dk-overlap", "dk-col-only"] {
                                 w.write_message(1, |item| item.write_str(4, dk)).unwrap();
                             }
@@ -2424,6 +2450,21 @@ mod tests {
                         (_, other) => {
                             return Err(RpcError::Other(format!(
                                 "unexpected synthetic collection cursor {other:?}"
+                            )));
+                        }
+                    }
+                } else if self.keyword_fixture
+                    == KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
+                {
+                    match tok.as_deref() {
+                        None => w.write_str(2, "docs-sparse-p2").unwrap(),
+                        Some("docs-sparse-p2") => {
+                            w.write_message(1, |item| item.write_str(4, "dk-b"))
+                                .unwrap();
+                        }
+                        other => {
+                            return Err(RpcError::Other(format!(
+                                "unexpected synthetic docs cursor {other:?}"
                             )));
                         }
                     }
@@ -2480,6 +2521,7 @@ mod tests {
             if matches!(
                 self.keyword_fixture,
                 KeywordFixture::EmptyCollectionThenMatch
+                    | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
                     | KeywordFixture::EmptyCollectionCapExhausted
                     | KeywordFixture::UnusableCollectionRows
             ) {
@@ -3041,6 +3083,65 @@ mod tests {
         assert_eq!(*backend_bad.trashed.lock().unwrap(), Vec::<String>::new());
         assert!(db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
         assert!(db.read_view().has_uploaded_dedup_key("dk-overlap").unwrap());
+    }
+
+    #[test]
+    fn optional_deepen_retryable_429_with_one_spare_call_preserves_collection_reserve() {
+        use w2g_gphotos::search::SEARCH_RPC_LIMIT;
+        use w2g_sync::maint::search_trash::SearchScanStatus::Complete;
+
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.collections = vec![
+            "Screenshots & recordings".to_owned(),
+            "Fixture Docs".to_owned(),
+        ];
+        record_budget_fixture(&db, "kw-item", "dk-a");
+        record_budget_fixture(&db, "overlap-item", "dk-overlap");
+        record_budget_fixture(&db, "col-only-item", "dk-col-only");
+        record_budget_fixture(&db, "second-col-item", "dk-b");
+
+        let (backend, client) =
+            search_fixture_backend(KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections);
+        // 7 slots left: 2 guaranteed keyword + 1 spare + 4 reserved (2 sparse collections x 2).
+        // The optional deepen call spends the 1 spare slot and gets a retryable 429; its retry
+        // must stop at the 4-slot reserve floor so all 4 collection reads still succeed.
+        set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 7);
+        let summary = search_and_trash_pass_with_sleep(
+            &settings,
+            &db.db_path,
+            Some(&client),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+
+        assert_scan(&summary, Complete, (3, 4, 4));
+        assert_eq!(summary.required_pages_read, 6);
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 7);
+        let mut trashed = backend.trashed.lock().unwrap().clone();
+        trashed.sort_unstable();
+        assert_eq!(trashed, ["dk-a", "dk-b", "dk-col-only", "dk-overlap"]);
+        assert_eq!(
+            restore_test_source(&settings, &client, "search:poster", true).unwrap(),
+            2
+        );
+        assert_eq!(
+            restore_test_source(
+                &settings,
+                &client,
+                "collection:Screenshots & recordings",
+                true
+            )
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            restore_test_source(&settings, &client, "collection:Fixture Docs", true).unwrap(),
+            1
+        );
     }
 
     #[test]

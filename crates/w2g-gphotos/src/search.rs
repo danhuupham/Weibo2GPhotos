@@ -269,9 +269,41 @@ impl RpcBudget {
         }
     }
 
+    fn try_record_slot(
+        timestamps: &mut Vec<f64>,
+        now: f64,
+        window_sec: f64,
+        limit: usize,
+        reserve: usize,
+        exhausted: &mut bool,
+    ) -> bool {
+        let cutoff = now - window_sec;
+        timestamps.retain(|&ts| ts > cutoff);
+        if timestamps.len() >= limit {
+            *exhausted = true;
+            return false;
+        }
+        if timestamps.len() >= limit.saturating_sub(reserve) {
+            return false;
+        }
+        timestamps.push(now);
+        true
+    }
+
     /// Reserve one call slot in the rolling window and persist, or mark exhausted.
     pub fn try_consume(&mut self) -> bool {
+        self.try_consume_reserving(0)
+    }
+
+    /// Reserve one call slot only if at least `reserve` slots remain untouched afterward.
+    ///
+    /// Enforces the reserve floor inside the cross-process budget file lock so retries and
+    /// concurrent processes cannot spend into reserved slots. Marks `exhausted` only when
+    /// the overall window `limit` is reached.
+    pub fn try_consume_reserving(&mut self, reserve: usize) -> bool {
         let now = (self.clock)();
+        let window_sec = self.window_sec;
+        let limit = self.limit;
         self.lock_failed = false;
         if let Some(path) = self.state_path.clone() {
             // Fail closed: without the cross-process lock another instance may consume the same slot.
@@ -279,12 +311,16 @@ impl RpcBudget {
                 if path.exists() {
                     self.timestamps = Self::load_from_path(&path);
                 }
-                self.prune(now);
-                if self.timestamps.len() >= self.limit {
-                    self.exhausted = true;
+                if !Self::try_record_slot(
+                    &mut self.timestamps,
+                    now,
+                    window_sec,
+                    limit,
+                    reserve,
+                    &mut self.exhausted,
+                ) {
                     return false;
                 }
-                self.timestamps.push(now);
                 self.save();
                 true
             }) else {
@@ -293,13 +329,14 @@ impl RpcBudget {
             };
             return consumed;
         }
-        self.prune(now);
-        if self.timestamps.len() >= self.limit {
-            self.exhausted = true;
-            return false;
-        }
-        self.timestamps.push(now);
-        true
+        Self::try_record_slot(
+            &mut self.timestamps,
+            now,
+            window_sec,
+            limit,
+            reserve,
+            &mut self.exhausted,
+        )
     }
 }
 
@@ -517,15 +554,15 @@ pub fn extract_jspb_dedup_keys(items: &[Value], seen: &mut HashSet<String>) -> V
     keys
 }
 
-fn consume_budget(budget: &mut Option<&mut RpcBudget>) -> Result<(), RpcError> {
+fn consume_budget(budget: &mut Option<&mut RpcBudget>, reserve: usize) -> Result<(), RpcError> {
     let Some(b) = budget.as_deref_mut() else {
         return Ok(());
     };
-    if b.try_consume() {
+    if b.try_consume_reserving(reserve) {
         return Ok(());
     }
     if b.lock_failed {
-        // The lock warning was already emitted by try_consume; do not re-lock via used().
+        // The lock warning was already emitted by try_consume_reserving; do not re-lock via used().
         return Err(RpcError::Other(
             "Search RPC budget unavailable: could not acquire the cross-process budget lock."
                 .to_owned(),
@@ -533,6 +570,11 @@ fn consume_budget(budget: &mut Option<&mut RpcBudget>) -> Result<(), RpcError> {
     }
     let used = b.used();
     let limit = b.limit;
+    if reserve > 0 && used < limit {
+        return Err(RpcError::SearchBudgetExhausted(format!(
+            "Search RPC budget reached reserve floor ({used}/{limit} calls used, {reserve} reserved)."
+        )));
+    }
     Err(RpcError::SearchBudgetExhausted(format!(
         "Search RPC budget exhausted ({used}/{limit} calls in the 45-minute window)."
     )))
@@ -549,13 +591,14 @@ fn budget_has_room(budget: &mut Option<&mut RpcBudget>) -> Option<(usize, usize)
 
 fn run_search_call<T>(
     budget: &mut Option<&mut RpcBudget>,
+    reserve: usize,
     sleep_enabled: bool,
     stop_event: Option<&StopEvent>,
     label: &str,
     mut call: impl FnMut() -> Result<T, RpcError>,
 ) -> Result<T, RpcError> {
     retry_google_rpc(RETRY_SEARCH, label, sleep_enabled, stop_event, || {
-        consume_budget(budget)?;
+        consume_budget(budget, reserve)?;
         call()
     })
 }
@@ -647,6 +690,13 @@ impl KeywordWalkState {
     }
 }
 
+/// Whether a keyword page fetch belongs to the required scan or optional deepening.
+#[derive(Clone, Copy)]
+enum KeywordPageMode {
+    Required { more_required: bool },
+    OptionalDeepen { reserve_calls: usize },
+}
+
 /// Fetch one page for `cursor`, unioning new keys into `seen`/`keys`.
 fn fetch_keyword_page(
     client: &Client,
@@ -654,9 +704,13 @@ fn fetch_keyword_page(
     cursor: &mut KeywordClassCursor,
     seen: &mut HashSet<String>,
     keys: &mut Vec<String>,
-    required_more: bool,
+    mode: KeywordPageMode,
     options: &mut SearchOptions<'_>,
 ) -> Result<PageOutcome, RpcError> {
+    let (required_more, reserve_calls) = match mode {
+        KeywordPageMode::Required { more_required } => (more_required, 0),
+        KeywordPageMode::OptionalDeepen { reserve_calls } => (false, reserve_calls),
+    };
     if options.stop_event.is_some_and(StopEvent::is_set) {
         return Ok(PageOutcome::Halt(SearchWalkBlock::Stopped));
     }
@@ -675,24 +729,40 @@ fn fetch_keyword_page(
     );
     let payload = match run_search_call(
         &mut options.budget,
+        reserve_calls,
         options.sleep_enabled,
         options.stop_event,
         &format!("Google Photos search {keyword:?}"),
         || client.search_items_jspb(&args),
     ) {
         Ok(p) => p,
-        Err(RpcError::SearchBudgetExhausted(_)) => {
-            log_warn(
-                "mobile.search",
-                Some("search_budget_exhausted"),
-                &[
-                    ("keyword", LogFieldValue::from(keyword)),
-                    ("class", LogFieldValue::from(source)),
-                ],
-                &format!(
-                    "Search RPC budget exhausted during {keyword:?} (class {source}); stopping the search walk."
-                ),
-            );
+        Err(RpcError::SearchBudgetExhausted(msg)) => {
+            if reserve_calls > 0 {
+                log_debug(
+                    "mobile.search",
+                    Some("search_deepen_reserve_reached"),
+                    &[
+                        ("keyword", LogFieldValue::from(keyword)),
+                        ("class", LogFieldValue::from(source)),
+                        ("reserve", LogFieldValue::from(reserve_calls)),
+                    ],
+                    &format!(
+                        "Stopping optional keyword deepening during {keyword:?} (class {source}): {msg}"
+                    ),
+                );
+            } else {
+                log_warn(
+                    "mobile.search",
+                    Some("search_budget_exhausted"),
+                    &[
+                        ("keyword", LogFieldValue::from(keyword)),
+                        ("class", LogFieldValue::from(source)),
+                    ],
+                    &format!(
+                        "Search RPC budget exhausted during {keyword:?} (class {source}); stopping the search walk."
+                    ),
+                );
+            }
             return Ok(PageOutcome::Halt(SearchWalkBlock::Budget));
         }
         Err(RpcError::Aborted(_)) => return Ok(PageOutcome::Halt(SearchWalkBlock::Stopped)),
@@ -801,7 +871,9 @@ fn walk_keywords_guaranteed(
                     &mut state.cursors[ci],
                     &mut state.seen,
                     &mut state.keys,
-                    page + 1 < depth,
+                    KeywordPageMode::Required {
+                        more_required: page + 1 < depth,
+                    },
                     options,
                 )? {
                     PageOutcome::Proceed => {
@@ -858,7 +930,7 @@ fn deepen_keywords(
                     cursor,
                     &mut state.seen,
                     &mut state.keys,
-                    false,
+                    KeywordPageMode::OptionalDeepen { reserve_calls },
                     options,
                 );
                 match outcome {
@@ -990,6 +1062,7 @@ fn walk_collection_url(
             encode_collection_search_request_from_filter(&filter_bytes, token.as_deref())?;
         let body = match run_search_call(
             &mut options.budget,
+            0,
             options.sleep_enabled,
             options.stop_event,
             &format!("Google Photos collection {hint}"),
@@ -1255,7 +1328,7 @@ mod tests {
         let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| 1_000.0);
         let mut budget = RpcBudget::new(5, 2700.0, Some(state_path), Some(clock));
 
-        let err = consume_budget(&mut Some(&mut budget)).unwrap_err();
+        let err = consume_budget(&mut Some(&mut budget), 0).unwrap_err();
         let message = err.to_string();
         assert!(
             message.contains("cross-process budget lock"),
@@ -1266,5 +1339,40 @@ mod tests {
             "lock failure must not be reported as quota exhaustion: {message}"
         );
         assert!(budget.lock_failed);
+    }
+
+    #[test]
+    fn budget_try_consume_reserving_enforces_floor_under_file_lock_without_marking_exhausted() {
+        let dir = tempdir().unwrap();
+        let state_path = dir.path().join(".search_rpc_budget.json");
+        let clock: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| 5_000.0);
+        let mut budget_a = RpcBudget::new(
+            5,
+            2700.0,
+            Some(state_path.clone()),
+            Some(Arc::clone(&clock)),
+        );
+        let mut budget_b = RpcBudget::new(5, 2700.0, Some(state_path), Some(clock));
+
+        // With 5 slots and reserve=4, only 1 spare slot can be consumed; retries or peers
+        // seeing the same file must stop at the floor without marking the overall budget exhausted.
+        assert!(budget_a.try_consume_reserving(4));
+        assert_eq!(budget_a.used(), 1);
+        assert_eq!(budget_a.remaining(), 4);
+        assert!(!budget_a.exhausted);
+
+        assert!(!budget_a.try_consume_reserving(4));
+        assert!(!budget_a.exhausted);
+        assert!(!budget_b.try_consume_reserving(4));
+        assert!(!budget_b.exhausted);
+        assert_eq!(budget_b.remaining(), 4);
+
+        // Required consumers (`reserve = 0`) can still spend all 4 reserved slots.
+        for _ in 0..4 {
+            assert!(budget_b.try_consume());
+        }
+        assert_eq!(budget_b.remaining(), 0);
+        assert!(!budget_b.try_consume());
+        assert!(budget_b.exhausted);
     }
 }
