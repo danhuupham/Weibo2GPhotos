@@ -2431,24 +2431,26 @@ mod gpui_tests {
     fn photo_text_values(
         cx: &mut gpui::VisualTestContext,
         language: crate::desktop::gpui_ui::preferences::Language,
-    ) -> Vec<String> {
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         use crate::desktop::gpui_ui::{preferences::Style, theme};
 
-        let text = cx.update(|window, app| {
-            let mut style = Style::current(app);
-            style.language = language;
-            theme::update(app, style, window.appearance());
-            window.refresh();
-            window.draw(app).clear(app);
-            window.debug_a11y_tree_json().expect("render Photos")
-        });
-        let tree: serde_json::Value = serde_json::from_str(&text).expect("parse a11y tree");
-        tree["nodes"]
-            .as_object()
-            .expect("a11y node map")
+        let text = cx
+            .update(|window, app| {
+                let mut style = Style::current(app);
+                style.language = language;
+                theme::update(app, style, window.appearance());
+                window.refresh();
+                window.draw(app).clear(app);
+                window.debug_a11y_tree_json()
+            })
+            .ok_or("render Photos accessibility tree")?;
+        let tree: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|err| format!("parse accessibility tree: {err}"))?;
+        let nodes = tree["nodes"].as_object().ok_or("accessibility node map")?;
+        Ok(nodes
             .values()
             .filter_map(|node| node["aria"]["value"].as_str().map(str::to_owned))
-            .collect()
+            .collect())
     }
 
     #[gpui::test]
@@ -2510,7 +2512,7 @@ mod gpui_tests {
             (Language::Vi, "Không thấy khuôn mặt · "),
         ];
         for (language, known) in languages {
-            let values = photo_text_values(cx, language);
+            let values = photo_text_values(cx, language).expect("read rendered Photos tile text");
             assert!(
                 values.iter().any(|value| value == "Album Alpha"),
                 "{values:?}"
@@ -2542,7 +2544,7 @@ mod gpui_tests {
             cx.notify();
         });
         for (language, known) in languages {
-            let values = photo_text_values(cx, language);
+            let values = photo_text_values(cx, language).expect("read rendered Loupe text");
             let expected = format!("{known}Album Alpha · 100");
             assert!(values.contains(&expected), "{values:?}");
         }
