@@ -95,6 +95,7 @@ struct CleanupReview {
     kind: PhotoActionKind,
     hidden: usize,
     result: Option<Result<PhotoCleanupPreview, String>>,
+    scroll: ScrollHandle,
 }
 
 #[derive(Default)]
@@ -138,6 +139,8 @@ pub(crate) struct PhotosPane {
     compact_filters_open: bool,
     selection: Selection,
     cleanup_review: Option<CleanupReview>,
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    cleanup_preview_gate: Option<async_channel::Receiver<Option<String>>>,
     cleanup_id: u64,
     busy: bool,
     notices: Option<Entity<Notices>>,
@@ -211,6 +214,8 @@ impl PhotosPane {
             compact_filters_open: false,
             selection: Selection::default(),
             cleanup_review: None,
+            #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+            cleanup_preview_gate: None,
             cleanup_id: 0,
             busy: false,
             notices: None,
@@ -276,6 +281,10 @@ impl PhotosPane {
     fn reset_scroll(&self) {
         self.gallery_scroll.set_offset(gpui::Point::default());
         self.body_scroll.set_offset(gpui::Point::default());
+    }
+
+    fn results_loading(&self, cx: &Context<'_, Self>) -> bool {
+        self.loading || self.note.read(cx).text().trim() != self.filters.note.trim()
     }
 
     fn note_changed(&mut self, field: &Entity<Input>, cx: &mut Context<'_, Self>) {
@@ -824,6 +833,9 @@ impl PhotosPane {
     }
 
     fn request_cleanup_review(&mut self, kind: PhotoActionKind, cx: &mut Context<'_, Self>) {
+        if self.results_loading(cx) {
+            return;
+        }
         let targets: Vec<_> = self
             .page_items()
             .iter()
@@ -839,6 +851,7 @@ impl PhotosPane {
             kind,
             hidden,
             result: empty.then(|| Err(tr("No selected photos are on this page.").to_owned())),
+            scroll: ScrollHandle::new(),
         });
         self.focus_cleanup_review = true;
         cx.emit(PhotoDialogChanged);
@@ -847,7 +860,15 @@ impl PhotosPane {
             return;
         }
         let db_path = self.runtime.db_path().to_path_buf();
+        #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+        let gate = self.cleanup_preview_gate.take();
         let task = cx.background_spawn(async move {
+            #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+            if let Some(gate) = gate
+                && let Ok(Some(error)) = gate.recv().await
+            {
+                return Err(error);
+            }
             preview_photo_cleanup(&db_path, kind, targets).map_err(|err| err.to_string())
         });
         cx.spawn(async move |this, cx| {
@@ -875,7 +896,7 @@ impl PhotosPane {
     }
 
     fn confirm_cleanup(&mut self, id: u64, cx: &mut Context<'_, Self>) {
-        if self.busy || self.loading || self.cleanup_review.as_ref().is_none_or(|review| {
+        if self.busy || self.results_loading(cx) || self.cleanup_review.as_ref().is_none_or(|review| {
             review.id != id
                 || !matches!(&review.result, Some(Ok(preview)) if preview.actionable_count() > 0)
         }) {
@@ -1212,6 +1233,210 @@ mod gpui_tests {
             assert_eq!(pane.page_items().first().map(photo_key), Some(key));
         });
         assert_eq!(w2g_db::db_version_token(&db_path), version);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn compact_cleanup_waits_for_the_latest_note_query(cx: &mut TestAppContext) {
+        let result = check_latest_note_cleanup(cx);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_latest_note_cleanup(
+        cx: &mut TestAppContext,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::desktop::gpui_ui::{
+            preferences::{Language, Style},
+            theme,
+        };
+
+        let temp = tempfile::tempdir()?;
+        let db_path = temp.path().join("state.sqlite3");
+        let keys = seed_note_cleanup(&db_path)?;
+        let version = w2g_db::db_version_token(&db_path);
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path.clone(),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let clock = cx.background_executor.clone();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let mut style = Style::current(cx);
+            style.language = Language::Vi;
+            style.size = 18;
+            style.reduce_motion = true;
+            theme::update(cx, style, gpui::WindowAppearance::Dark);
+        });
+        let (settle, gate) = async_channel::bounded(1);
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            // This fixture mounts the pane without the Kit root that sets the base font.
+            window.set_rem_size(gpui::px(18.));
+            let mut pane = PhotosPane::new(runtime, window, cx);
+            for key in &keys {
+                pane.thumbnails
+                    .insert(key.clone(), Err("offline fixture thumbnail".to_owned()));
+                pane.selection
+                    .selected
+                    .insert(key.clone(), "uploaded".to_owned());
+            }
+            pane.cleanup_preview_gate = Some(gate);
+            pane
+        });
+        cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(560.)));
+        cx.run_until_parked();
+        cx.update(|window, _| assert_eq!(window.rem_size(), gpui::px(18.)));
+        let selection = pane.read_with(cx, |pane, _| {
+            assert!(!pane.loading && pane.error.is_none());
+            assert_eq!(pane.page_items().len(), 2);
+            pane.selection.selected.clone()
+        });
+        cx.update(|window, app| pane.update(app, |pane, cx| pane.focus_search(window, cx)));
+        cx.simulate_input("ghi chu moi");
+        clock.advance_clock(Duration::from_millis(249));
+        cx.run_until_parked();
+        reject_cleanup_while_note_is_pending(&pane, cx)?;
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
+            selection
+        );
+        assert_eq!(w2g_db::db_version_token(&db_path), version);
+
+        clock.advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        review_latest_note_match(&pane, cx, &keys[1], &settle)?;
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.selection.selected.clone()),
+            selection
+        );
+        assert_eq!(w2g_db::db_version_token(&db_path), version);
+        Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    fn seed_note_cleanup(path: &std::path::Path) -> Result<[PhotoKey; 2], w2g_db::DbError> {
+        use w2g_core::config_profiles::AlbumEntry;
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::records::{PhotoRecord, PostRecord};
+
+        let db = w2g_db::SyncDatabase::open(path)?;
+        db.albums
+            .upsert_album_entry(None, AlbumEntry::new("Album A", vec!["100".to_owned()]))?;
+        db.albums.set_album_id("Album A", "saved-fixture")?;
+        let pids = ["old-match", "new-match"];
+        let mut records = pids.map(|pid| {
+            let mut photo = PhotoRecord::new(pid, "post", PhotoStatus::Uploaded);
+            photo.dedup_key = Some(format!("dedup-{pid}"));
+            photo.media_key = Some(format!("media-{pid}"));
+            photo
+        });
+        records[1].last_error = Some("Ghi chú mới".to_owned());
+        db.photos.record_batch_sync(
+            "100",
+            1,
+            &["post"],
+            &records,
+            Some("Album A"),
+            &[PostRecord::new("post")],
+        )?;
+        Ok(pids.map(|pid| ("100".to_owned(), pid.to_owned())))
+    }
+
+    #[cfg(debug_assertions)]
+    fn reject_cleanup_while_note_is_pending(
+        pane: &Entity<PhotosPane>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Result<(), String> {
+        let id = pane.read_with(cx, |pane, app| {
+            assert!(!pane.loading && pane.filters.note.is_empty());
+            assert_eq!(pane.note.read(app).text(), "ghi chu moi");
+            assert_eq!(pane.page_items().len(), 2);
+            pane.cleanup_id
+        });
+        assert!(cx.debug_bounds("photos-pending-summary").is_some());
+        for (kind, label) in [
+            (PhotoActionKind::Archive, tr("Review Archive")),
+            (PhotoActionKind::Trash, tr("Review Trash")),
+        ] {
+            click_cleanup_control(cx, label)?;
+            assert!(cx.debug_bounds("cleanup-cancel").is_none());
+            // A stale rendered callback must also be rejected by the pane itself.
+            pane.update(cx, |pane, cx| pane.request_action(kind, cx));
+        }
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.cleanup_id, id);
+            assert!(pane.cleanup_review.is_none() && !pane.busy);
+            assert!(
+                pane.cleanup_preview_gate.is_some(),
+                "no local review request was started"
+            );
+        });
+        Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    fn review_latest_note_match(
+        pane: &Entity<PhotosPane>,
+        cx: &mut gpui::VisualTestContext,
+        fresh: &PhotoKey,
+        settle: &async_channel::Sender<Option<String>>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.filters.note, "ghi chu moi");
+            assert!(!pane.loading && pane.error.is_none());
+            assert_eq!(pane.page_items().len(), 1);
+            assert_eq!(photo_key(&pane.page_items()[0]), *fresh);
+        });
+        assert!(cx.debug_bounds("photos-pending-summary").is_none());
+        click_cleanup_control(cx, tr("Review Trash"))?;
+        settle.try_send(None)?;
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            let review = pane
+                .cleanup_review
+                .as_ref()
+                .ok_or("latest note review missing")?;
+            let preview = review
+                .result
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .ok_or("latest note preview did not succeed")?;
+            assert_eq!(review.hidden, 1, "the stale selection stays off this page");
+            assert_eq!(preview.actionable_count(), 1);
+            assert_eq!(preview.items().len(), 1);
+            assert_eq!(preview.items()[0].uid.as_deref(), Some(fresh.0.as_str()));
+            assert_eq!(preview.items()[0].pid.as_deref(), Some(fresh.1.as_str()));
+            Ok::<_, &'static str>(())
+        })?;
+        pane.update(cx, |pane, cx| {
+            let id = pane
+                .cleanup_review
+                .as_ref()
+                .ok_or("ready review missing")?
+                .id;
+            // A stale Apply callback must stop even with an otherwise valid preview.
+            pane.note
+                .update(cx, |input, cx| input.set_text("changed note", cx));
+            assert!(pane.results_loading(cx));
+            pane.confirm_cleanup(id, cx);
+            assert!(!pane.busy);
+            assert_eq!(
+                pane.cleanup_review.as_ref().map(|review| review.id),
+                Some(id)
+            );
+            pane.note
+                .update(cx, |input, cx| input.set_text("ghi chu moi", cx));
+            Ok::<_, &'static str>(())
+        })?;
+        click_cleanup_control(cx, "cleanup-cancel")?;
+        pane.read_with(cx, |pane, _| {
+            assert!(pane.cleanup_review.is_none() && !pane.busy);
+        });
+        Ok(())
     }
 
     #[cfg(debug_assertions)]
@@ -1935,7 +2160,7 @@ mod gpui_tests {
     }
 
     #[cfg(debug_assertions)]
-    fn seed_cleanup_pages(
+    pub(super) fn seed_cleanup_pages(
         path: &std::path::Path,
         per_page: i64,
     ) -> Result<Vec<PhotoKey>, Box<dyn std::error::Error>> {
