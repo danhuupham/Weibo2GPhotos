@@ -608,7 +608,7 @@ mod tests {
         let db_path = dir.path().join("state.sqlite3");
         std::fs::write(
             &cfg_path,
-            "# user comment\n[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n\n[search_trash]\nkeywords = [\"poster\"]\n",
+            "# user comment\n[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n\n[search_trash.keywords]\nposter = \"all\"\n",
         )
         .unwrap();
         let svc = ConfigService::new(dir.path().to_path_buf(), cfg_path.clone(), db_path);
@@ -638,10 +638,10 @@ mod tests {
         .unwrap();
         let rendered = std::fs::read_to_string(&cfg_path).unwrap();
         assert!(rendered.contains("# user comment"));
-        assert!(rendered.contains("keywords = [\"poster\"]"));
+        assert!(rendered.contains("poster = \"all\""));
         assert!(rendered.contains("scheduled_cleanup = \"both\""));
         assert!(rendered.contains("scheduled_archive_allow_all_albums = true"));
-        assert!(!rendered.contains("\nallow_all_albums = true"));
+        assert!(!rendered.contains("\nscheduled_search_allow_all_albums = true"));
 
         let (reloaded, err) = svc.load_cached();
         assert!(err.is_none());

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use w2g_core::config::{load_config_doc, save_config_doc};
+use w2g_core::config_profiles::KeywordScope;
 use w2g_core::config_profiles::{AlbumEntry, ConfigDocument};
 use w2g_core::credentials::{CredentialKey, CredentialStore, MemoryCredentialStore};
 use w2g_db::{ReadOnlyDb, SyncDatabase};
@@ -500,11 +501,15 @@ fn test_desktop_runtime_db_backed_albums_and_search_trash_sync() {
     let db = tmp.path().join("state.sqlite3");
 
     let mut doc = ConfigDocument::default();
-    doc.search_trash.keywords = vec!["meme".to_owned()];
     doc.search_trash.include_albums = Some(vec!["OldName".to_owned(), "Keep".to_owned()]);
-    doc.search_trash
-        .keyword_excludes
-        .insert("meme".to_owned(), vec!["OldName".to_owned()]);
+    doc.search_trash.keywords = [(
+        "meme".to_owned(),
+        KeywordScope::Filtered {
+            only: None,
+            except: vec!["OldName".to_owned()],
+        },
+    )]
+    .into();
     save_config_doc(&cfg, &doc).unwrap();
 
     let conn = SyncDatabase::open(&db).unwrap();
@@ -551,12 +556,11 @@ fn test_desktop_runtime_db_backed_albums_and_search_trash_sync() {
         vec!["NewName", "Keep"]
     );
     assert_eq!(
-        after_rename
-            .search_trash
-            .keyword_excludes
-            .get("meme")
-            .cloned(),
-        Some(vec!["NewName".to_owned()])
+        after_rename.search_trash.keywords["meme"],
+        KeywordScope::Filtered {
+            only: None,
+            except: vec!["NewName".to_owned()]
+        }
     );
     let raw_toml = std::fs::read_to_string(&cfg).unwrap();
     assert!(!raw_toml.contains("[[albums]]"));
@@ -575,8 +579,11 @@ fn test_desktop_runtime_db_backed_albums_and_search_trash_sync() {
         vec!["Keep"]
     );
     assert_eq!(
-        after_delete.search_trash.keyword_excludes["meme"],
-        vec!["NewName"]
+        after_delete.search_trash.keywords["meme"],
+        KeywordScope::Filtered {
+            only: None,
+            except: vec!["NewName".to_owned()]
+        }
     );
     let ro = ReadOnlyDb::open(&db).unwrap();
     assert_eq!(ro.list_configured_albums().unwrap(), []);

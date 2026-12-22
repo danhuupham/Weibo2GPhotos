@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use clap::{CommandFactory, Parser};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use w2g_core::config_profiles::KeywordScope;
 use w2g_core::models::{CaptionStatus, PhotoStatus};
 use w2g_db::records::{PendingPhoto, PhotoRecord, PostRecord};
 use w2g_db::{ReadOnlyDb, ResetMode, SyncDatabase};
@@ -806,12 +807,15 @@ fn assert_album_cli_roundtrip(dir: &std::path::Path) {
     let album_cfg = dir.join("albums.toml");
     let album_db = dir.join("albums.sqlite3");
     let mut initial_doc = w2g_core::config_profiles::ConfigDocument::default();
-    initial_doc.search_trash.keywords = vec!["meme".to_owned()];
     initial_doc.search_trash.include_albums = Some(vec!["Album Mẫu".to_owned(), "Keep".to_owned()]);
-    initial_doc
-        .search_trash
-        .keyword_excludes
-        .insert("meme".to_owned(), vec!["Album Mẫu".to_owned()]);
+    initial_doc.search_trash.keywords = [(
+        "meme".to_owned(),
+        KeywordScope::Filtered {
+            only: None,
+            except: vec!["Album Mẫu".to_owned()],
+        },
+    )]
+    .into();
     w2g_core::config::save_config_doc(&album_cfg, &initial_doc).unwrap();
 
     assert_album_cli_set_and_list(&album_cfg, &album_db);
@@ -983,12 +987,11 @@ fn assert_album_cli_rename_remove_and_preserve(
         vec!["Album Mẫu Mới", "Keep"]
     );
     assert_eq!(
-        renamed_doc
-            .search_trash
-            .keyword_excludes
-            .get("meme")
-            .cloned(),
-        Some(vec!["Album Mẫu Mới".to_owned()])
+        renamed_doc.search_trash.keywords["meme"],
+        KeywordScope::Filtered {
+            only: None,
+            except: vec!["Album Mẫu Mới".to_owned()]
+        }
     );
 
     let (rem_code, rem_json, _) = run_json_cli([
@@ -1014,8 +1017,11 @@ fn assert_album_cli_rename_remove_and_preserve(
         vec!["Keep"]
     );
     assert_eq!(
-        cleaned_doc.search_trash.keyword_excludes["meme"],
-        vec!["Album Mẫu Mới"]
+        cleaned_doc.search_trash.keywords["meme"],
+        KeywordScope::Filtered {
+            only: None,
+            except: vec!["Album Mẫu Mới".to_owned()]
+        }
     );
 
     let (miss_code, miss_json, _) = run_json_cli([

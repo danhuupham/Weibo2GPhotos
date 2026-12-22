@@ -3637,7 +3637,7 @@ mod tests {
                 .search_trash;
             assert_eq!(saved.scheduled_cleanup, ScheduledCleanup::ArchiveToTrash);
             assert!(saved.scheduled_archive_allow_all_albums);
-            assert!(!saved.allow_all_albums);
+            assert!(!saved.scheduled_search_allow_all_albums);
             Some(())
         }
 
@@ -3654,7 +3654,7 @@ mod tests {
             let cfg_path = temp.path().join("config.toml");
             std::fs::write(
                 &cfg_path,
-                "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n\n[search_trash]\nkeywords = [\"poster\"]\nallow_all_albums = true\n",
+                "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n\n[search_trash]\nscheduled_search_allow_all_albums = true\n[search_trash.keywords]\nposter = \"all\"\n",
             )
             .ok()?;
             w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).ok()?;

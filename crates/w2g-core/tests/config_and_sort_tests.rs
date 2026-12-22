@@ -9,8 +9,8 @@ use w2g_core::config::{
     sync_search_trash_album_rename,
 };
 use w2g_core::config_profiles::{
-    AlbumEntry, AlbumOverrides, ConfigDocument, MAX_INTERVAL_HOURS, MetadataMode, ScreeningMode,
-    parse_csv_values, parse_uid_list_str, validate_album_entry, validate_hhmm,
+    AlbumEntry, AlbumOverrides, ConfigDocument, KeywordScope, MAX_INTERVAL_HOURS, MetadataMode,
+    ScreeningMode, parse_csv_values, parse_uid_list_str, validate_album_entry, validate_hhmm,
 };
 use w2g_core::credentials::{CredentialKey, MemoryCredentialStore, save_credential_to};
 use w2g_core::paths::resolve_path_from_root;
@@ -330,56 +330,84 @@ fn test_search_keywords_and_album_scopes_normalization() {
     let dir = TempDir::new().unwrap();
     let ex = load_with_overrides(
         dir.path(),
-        "[search_trash]\nkeywords = [\" kid \", \"mask\", \"kid\", \" \", \"t-shirt\", \"\\\"-literal\\\"\"]\ninclude_albums = [\" Album \", \"Album\"]\nexclude_albums = [\"Other\"]\n[search_trash.keyword_includes]\nkid = [\" Album \", \"Album\"]\n[search_trash.keyword_excludes]\nkid = [\" Album \", \"Album\", \" \"]\n",
+        r#"[search_trash]
+include_albums = [" Album ", "Album", "Second"]
+exclude_albums = ["Other"]
+[search_trash.keywords]
+" kid " = { only = [" Album ", "Album", "Third"], except = ["Other", "Fourth", "Fourth", " "] }
+mask = "all"
+t-shirt = "all"
+'"-literal"' = "all"
+"#,
     )
     .unwrap();
     assert_eq!(
-        ex.search_trash.keywords,
-        vec!["kid", "mask", "t-shirt", "\"-literal\""]
+        ex.search_trash.keywords.keys().collect::<Vec<_>>(),
+        ["kid", "mask", "t-shirt", "\"-literal\""]
     );
     assert_eq!(
         ex.search_trash.include_albums.as_deref().unwrap(),
-        vec!["Album"]
+        ["Album", "Second"]
     );
-    assert_eq!(ex.search_trash.exclude_albums, vec!["Other"]);
-    assert_eq!(ex.search_trash.keyword_includes["kid"], vec!["Album"]);
-    assert_eq!(ex.search_trash.keyword_excludes["kid"], vec!["Album"]);
+    assert_eq!(ex.search_trash.exclude_albums, ["Other"]);
+    assert_eq!(
+        ex.search_trash.keywords["kid"],
+        KeywordScope::Filtered {
+            only: Some(vec!["Album".to_owned(), "Third".to_owned()]),
+            except: vec!["Other".to_owned(), "Fourth".to_owned()],
+        }
+    );
     assert_eq!(
         ex.search_trash.effective_keyword_albums("kid"),
         (
             Some(vec!["Album".to_owned()]),
-            vec!["Other".to_owned(), "Album".to_owned()]
+            vec!["Other".to_owned(), "Fourth".to_owned()]
+        )
+    );
+    assert_eq!(
+        ex.search_trash.effective_keyword_albums("mask"),
+        (
+            Some(vec!["Album".to_owned(), "Second".to_owned()]),
+            vec!["Other".to_owned()]
         )
     );
     assert_eq!(
         ex.search_trash.effective_collection_albums(),
-        (Some(vec!["Album".to_owned()]), vec!["Other".to_owned()])
+        ex.search_trash.effective_keyword_albums("mask")
     );
+}
 
-    // Unquoted `-term` negation in keywords is rejected before triggering Google Photos HTTP 500.
-    for bad_kw in ["-meme", "poster -white"] {
-        let toml_txt = format!("[search_trash]\nkeywords = [{bad_kw:?}]\n");
+#[test]
+fn keyword_scope_rejects_ambiguous_or_invalid_rules() {
+    let dir = TempDir::new().unwrap();
+    for rule in [
+        r#""-meme" = "all""#,
+        r#""poster -white" = { only = ["Album"] }"#,
+        r#"" " = "all""#,
+        r#"poster = "any""#,
+        "poster = {}",
+        "poster = { all = {} }",
+        "poster = [[], []]",
+        r#"poster = { except = [" "] }"#,
+        r#"poster = { only = ["Album"], excep = ["Other"] }"#,
+        r#"poster = { only = "Album" }"#,
+        "poster = \"all\"\n\" poster \" = { only = [] }",
+        "poster = \"all\"\nposter = { only = [] }",
+    ] {
+        let text = format!("[search_trash.keywords]\n{rule}\n");
         assert!(
-            load_with_overrides(dir.path(), &toml_txt).is_err(),
-            "expected error for {bad_kw}"
+            load_with_overrides(dir.path(), &text).is_err(),
+            "accepted {rule}"
         );
     }
-
-    assert!(
-        load_with_overrides(
-            dir.path(),
-            "[search_trash]\nkeywords = [\"kid\"]\n[search_trash.keyword_includes]\nkyd = [\"Album\"]\n"
-        )
-        .is_err()
-    );
-
-    assert!(
-        load_with_overrides(
-            dir.path(),
-            "[search_trash]\nkeywords = [\"kid\"]\n[search_trash.keyword_excludes]\nkyd = [\"Album\"]\n"
-        )
-        .is_err()
-    );
+    for old in [
+        "allow_all_albums = true",
+        "keywords = [\"poster\"]",
+        "[search_trash.keyword_includes]",
+        "[search_trash.keyword_excludes]",
+    ] {
+        assert!(parse_config_doc_str(&format!("[search_trash]\n{old}")).is_err());
+    }
 }
 
 #[test]
@@ -602,10 +630,11 @@ fn test_config_search_trash_sync_and_atomic_save() {
     fs::write(
         &cfg_path,
         "\u{FEFF}[discovery]\nwall_page_delay = 4.5\n\n\
-         [search_trash]\nkeywords = [\"poster\"]\ninclude_albums = [\"Album A\", \"Album B\"]\n\
+         [search_trash]\ninclude_albums = [\"Album A\", \"Album B\"]\n\
          exclude_albums = [\"Album A\"]\n\
-         [search_trash.keyword_includes]\nposter = [\"Album A\"]\n\
-         [search_trash.keyword_excludes]\nposter = [\"Album A\"]\n",
+         [search_trash.keywords]\nposter = { only = [\" Album A \"], except = [\"Album A\"] }\n\
+         '\"MENU\"' = \"all\"\n\
+         \"group photo\" = { only = [\"Album A\", \"Another album with a long title\", \"One more album with a long title\"] }\n",
     )
     .unwrap();
 
@@ -623,13 +652,24 @@ fn test_config_search_trash_sync_and_atomic_save() {
         vec!["Album Alpha"]
     );
     assert_eq!(
-        after_rename.search_trash.keyword_includes["poster"],
-        vec!["Album Alpha"]
+        after_rename.search_trash.keywords["poster"],
+        KeywordScope::Filtered {
+            only: Some(vec!["Album Alpha".to_owned()]),
+            except: vec!["Album Alpha".to_owned()]
+        }
     );
     assert_eq!(
-        after_rename.search_trash.keyword_excludes["poster"],
-        vec!["Album Alpha"]
+        after_rename
+            .search_trash
+            .keywords
+            .keys()
+            .collect::<Vec<_>>(),
+        ["poster", "\"MENU\"", "group photo"]
     );
+    let saved = fs::read_to_string(&cfg_path).unwrap();
+    assert!(saved.contains("poster = { only = "), "{saved}");
+    assert!(saved.contains("only = [\n    \"Album Alpha\","), "{saved}");
+    assert!(!saved.contains("[search_trash.keywords."));
 
     sync_search_trash_album_remove(&cfg_path, " Album Alpha ").unwrap();
     let after_remove = load_config_doc(&cfg_path).unwrap();
@@ -642,12 +682,18 @@ fn test_config_search_trash_sync_and_atomic_save() {
         vec!["Album Alpha"]
     );
     assert_eq!(
-        after_remove.search_trash.keyword_includes["poster"],
-        Vec::<String>::new()
+        after_remove.search_trash.keywords["poster"],
+        KeywordScope::Filtered {
+            only: Some(vec![]),
+            except: vec!["Album Alpha".to_owned()]
+        }
     );
     assert_eq!(
-        after_remove.search_trash.keyword_excludes["poster"],
-        vec!["Album Alpha"]
+        after_remove
+            .search_trash
+            .effective_keyword_albums("poster")
+            .0,
+        Some(Vec::new())
     );
 
     sync_search_trash_album_remove(&cfg_path, "Album B").unwrap();
@@ -666,18 +712,16 @@ fn test_config_search_trash_sync_and_atomic_save() {
 }
 
 #[test]
-fn scheduled_cleanup_keeps_legacy_opt_ins_and_requires_explicit_scope() {
+fn scheduled_cleanup_requires_explicit_scope() {
     use w2g_core::config_profiles::{ScheduledCleanup, SearchScopeSummary, validate_config_doc};
 
-    // Both retired keys appeared in the old example. Explicit false and omission both
-    // preserve the previous schedule, rather than opting in or breaking config loading.
     for flags in [
         "",
-        "allow_all_albums = false\nscheduled_archive_allow_all_albums = false\n",
+        "scheduled_search_allow_all_albums = false\nscheduled_archive_allow_all_albums = false\n",
     ] {
         let config = format!(
-            "[desktop]\nauto_trash_enabled = true\n[search_trash]\nkeywords = [\"poster\", \"menu\"]\n{flags}\
-             [search_trash.keyword_includes]\nposter = [\"Album A\"]"
+            "[desktop]\nauto_trash_enabled = true\n[search_trash]\n{flags}\
+             [search_trash.keywords]\nposter = {{ only = [\"Album A\"] }}\nmenu = \"all\""
         );
         let doc = parse_config_doc_str(&config).unwrap();
         assert!(validate_config_doc(&doc).is_ok());
@@ -699,9 +743,9 @@ fn scheduled_cleanup_keeps_legacy_opt_ins_and_requires_explicit_scope() {
     }
 
     let mut doc = parse_config_doc_str(
-        "[search_trash]\nkeywords = [\"poster\", \"menu\"]\nallow_all_albums = true\n\
+        "[search_trash]\nscheduled_search_allow_all_albums = true\n\
          scheduled_cleanup = \"both\"\nscheduled_archive_allow_all_albums = true\n\
-         [search_trash.keyword_includes]\nposter = [\"Album A\"]",
+         [search_trash.keywords]\nposter = { only = [\"Album A\"] }\nmenu = \"all\"",
     )
     .unwrap();
     assert!(validate_config_doc(&doc).is_ok());
@@ -758,17 +802,16 @@ fn scheduled_search_summary_normalizes_source_identity_and_counts_actual_filters
         doc.search_trash.search_scope_summary(),
         SearchScopeSummary::default()
     );
-    doc.search_trash.allow_all_albums = true;
+    doc.search_trash.scheduled_search_allow_all_albums = true;
     doc.search_trash.collections = vec![
         "https://photos.google.com/documents/AbCdEf".to_owned(),
         "documents/AbCdEf".to_owned(),
         "documents/ABCDEF".to_owned(),
     ];
-    doc.search_trash.keywords = vec!["poster".to_owned()];
-    doc.search_trash.exclude_albums = vec!["  ".to_owned()];
     doc.search_trash
-        .keyword_excludes
-        .insert("poster".to_owned(), Vec::new());
+        .keywords
+        .insert("poster".to_owned(), KeywordScope::All);
+    doc.search_trash.exclude_albums = vec!["  ".to_owned()];
     assert!(validate_config_doc(&doc).is_ok());
     assert_eq!(
         doc.search_trash.search_scope_summary(),
@@ -780,9 +823,13 @@ fn scheduled_search_summary_normalizes_source_identity_and_counts_actual_filters
             restricted_albums: false,
         }
     );
-    doc.search_trash
-        .keyword_excludes
-        .insert("poster".to_owned(), vec!["Album A".to_owned()]);
+    doc.search_trash.keywords.insert(
+        "poster".to_owned(),
+        KeywordScope::Filtered {
+            only: None,
+            except: vec!["Album A".to_owned()],
+        },
+    );
     assert_eq!(
         doc.search_trash
             .search_scope_summary()

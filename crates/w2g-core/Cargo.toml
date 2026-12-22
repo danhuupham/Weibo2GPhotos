@@ -10,6 +10,7 @@ description = "Pure core domain vocabulary, configuration, media magic, cover sc
 chrono = { workspace = true, features = ["serde"] }
 flate2.workspace = true
 httpdate.workspace = true
+indexmap.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
 regex.workspace = true
@@ -18,7 +19,8 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-toml.workspace = true
+toml = { workspace = true, features = ["preserve_order"] }
+toml_edit = { workspace = true, features = ["serde"] }
 url.workspace = true
 
 [features]

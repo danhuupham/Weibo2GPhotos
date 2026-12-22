@@ -287,7 +287,7 @@ fn collect_configured_search_matches(
 
     let mut active_keywords = Vec::new();
     let mut keyword_depths = HashMap::new();
-    for kw in &config.keywords {
+    for kw in config.keywords.keys() {
         let (inc, exc) = config.effective_keyword_albums(kw);
         if !eligible(inc.as_deref(), &exc) {
             skipped_sources.push(format!("keyword:{kw}"));
@@ -618,7 +618,7 @@ fn run_search_action_pass(
             "maintenance.search_trash",
             None,
             &[],
-            "No search_keywords or search_collections configured; nothing to do.",
+            "No keywords or collections configured in [search_trash].",
         );
         return Ok(SearchPassCounts::default());
     }
@@ -763,7 +763,7 @@ fn log_incomplete_search(result: &SearchPassCounts) {
     );
 }
 
-/// Walk configured `search_keywords` and `search_collections` via `GP_AUTH_DATA`, and trash matching library photos.
+/// Walk configured keywords and collections via `GP_AUTH_DATA`, and trash matching library photos.
 pub fn search_and_trash_pass(
     settings: &Settings,
     db_path: &Path,
@@ -796,7 +796,7 @@ pub fn search_and_trash_pass_with_sleep(
     .map(SearchPassCounts::trash_summary)
 }
 
-/// Walk configured `search_keywords` and `search_collections` via `GP_AUTH_DATA`, and archive matching library photos for review.
+/// Walk configured keywords and collections via `GP_AUTH_DATA`, and archive matching library photos for review.
 pub fn search_and_archive_pass(
     settings: &Settings,
     db_path: &Path,

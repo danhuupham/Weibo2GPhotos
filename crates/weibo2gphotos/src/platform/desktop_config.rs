@@ -346,7 +346,7 @@ mod tests {
         assert!(!text.contains("[desktop]"), "{text}");
         assert!(text.contains("scheduled_cleanup = \"both\""), "{text}");
         assert!(search_trash.scheduled_archive_allow_all_albums);
-        assert!(!search_trash.allow_all_albums);
+        assert!(!search_trash.scheduled_search_allow_all_albums);
 
         // Changed [desktop] with unchanged scheduled_cleanup does not insert [search_trash].
         let only_desktop = dir.path().join("only_desktop.toml");
@@ -364,7 +364,11 @@ mod tests {
 
         // Inline search_trash table is updated without clobbering sibling keys.
         let inline = dir.path().join("inline.toml");
-        fs::write(&inline, "search_trash = { keywords = [\"poster\"] }\n").unwrap();
+        fs::write(
+            &inline,
+            "search_trash = { keywords = { poster = \"all\" } }\n",
+        )
+        .unwrap();
         edit_schedule_settings(&inline, false, |d, _| {
             Ok((
                 d.clone(),
@@ -373,7 +377,10 @@ mod tests {
         })
         .unwrap();
         let parsed = parse_config_doc_str(&fs::read_to_string(&inline).unwrap()).unwrap();
-        assert_eq!(parsed.search_trash.keywords, vec!["poster"]);
+        assert_eq!(
+            parsed.search_trash.keywords["poster"],
+            w2g_core::config_profiles::KeywordScope::All
+        );
         assert_eq!(
             parsed.search_trash.scheduled_cleanup,
             ScheduledCleanup::ArchiveToTrash
@@ -381,7 +388,11 @@ mod tests {
 
         // Implicit parent [search_trash] (only child subtable present) materializes cleanly.
         let implicit = dir.path().join("implicit.toml");
-        fs::write(&implicit, "[search_trash.keyword_excludes]\n").unwrap();
+        fs::write(
+            &implicit,
+            "[search_trash.keywords]\nposter = { except = [\"Album A\"] }\n",
+        )
+        .unwrap();
         edit_schedule_settings(&implicit, false, |d, _| {
             Ok((
                 d.clone(),
@@ -397,7 +408,7 @@ mod tests {
 
         // BOM + CRLF + inline comment on scheduled_cleanup are preserved without doubling \r.
         let bom_crlf = dir.path().join("bom_crlf.toml");
-        let original = "\u{feff}[search_trash]\r\nkeywords = [\"poster\"]\r\nscheduled_cleanup = \"search_and_trash\" # keep comment\r\n";
+        let original = "\u{feff}[search_trash]\r\nkeywords = { poster = \"all\" }\r\nscheduled_cleanup = \"search_and_trash\" # keep comment\r\n";
         fs::write(&bom_crlf, original).unwrap();
         edit_schedule_settings(&bom_crlf, false, |d, _| {
             Ok((
