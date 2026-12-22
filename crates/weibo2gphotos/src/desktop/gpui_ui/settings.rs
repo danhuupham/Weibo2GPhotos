@@ -2552,8 +2552,9 @@ impl Render for SettingsPane {
                             div()
                                 .id("settings-search-empty")
                                 .debug_selector(|| "settings-search-empty".into())
-                                .child(tr(
-                                    "No settings found. Try another term or clear the search.",
+                                .child(gpui::text!(
+                                    id = "settings-search-empty-message",
+                                    tr("No settings found. Try another term or clear the search.")
                                 )),
                         ),
                     ),
@@ -4132,9 +4133,22 @@ mod tests {
             let empty = cx.debug_bounds("settings-search-empty")?;
             let viewport = cx.debug_bounds("settings-form-viewport")?;
             assert!(viewport.contains(&empty.center()));
-            assert!(tree.contains(
-                Language::Vi.translate("No settings found. Try another term or clear the search.")
-            ));
+            let rendered: serde_json::Value = serde_json::from_str(&tree).ok()?;
+            let label_id = format!(
+                "{:?}",
+                gpui::ElementId::from("settings-search-empty-message")
+            );
+            let expected =
+                Language::Vi.translate("No settings found. Try another term or clear the search.");
+            assert!(
+                rendered["nodes"].as_object()?.values().any(|node| {
+                    let aria = &node["aria"];
+                    node["element_id"].as_str() == Some(label_id.as_str())
+                        && aria["role"].as_str() == Some("Label")
+                        && aria["value"].as_str() == Some(expected)
+                }),
+                "the Empty message must expose its full translated text: {expected}"
+            );
             assert!(cx.update(|window, _| focus.is_focused(window)));
             assert_eq!(cx.debug_bounds("apply-style"), Some(apply));
             assert_eq!(cx.debug_bounds("cancel-style"), Some(cancel));
