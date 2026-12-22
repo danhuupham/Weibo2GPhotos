@@ -20,7 +20,7 @@ const MAX_FONT_FAMILY_BYTES: usize = 160;
 const SYSTEM_FONT_FAMILY: &str = ".SystemUIFont";
 const PLEX_SANS: &str = "IBM Plex Sans";
 const PLEX_SERIF: &str = "IBM Plex Serif";
-const STYLE_VERSION: u8 = 3;
+const STYLE_VERSION: u8 = 4;
 
 static SYSTEM_LANGUAGE: std::sync::OnceLock<Language> = std::sync::OnceLock::new();
 
@@ -143,6 +143,79 @@ impl FontCatalog {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FontRole {
+    Headings,
+    Navigation,
+    Body,
+    Data,
+}
+
+impl FontRole {
+    pub(super) const ALL: [Self; 4] = [Self::Headings, Self::Navigation, Self::Body, Self::Data];
+
+    pub(super) const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct FontOverrides {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    headings: Option<Typeface>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    navigation: Option<Typeface>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<Typeface>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Typeface>,
+}
+
+impl FontOverrides {
+    const fn get(&self, role: FontRole) -> Option<&Typeface> {
+        match role {
+            FontRole::Headings => self.headings.as_ref(),
+            FontRole::Navigation => self.navigation.as_ref(),
+            FontRole::Body => self.body.as_ref(),
+            FontRole::Data => self.data.as_ref(),
+        }
+    }
+
+    const fn get_mut(&mut self, role: FontRole) -> &mut Option<Typeface> {
+        match role {
+            FontRole::Headings => &mut self.headings,
+            FontRole::Navigation => &mut self.navigation,
+            FontRole::Body => &mut self.body,
+            FontRole::Data => &mut self.data,
+        }
+    }
+}
+
+// Distinguish an omitted v4 field (allowed in legacy versions) from a present
+// field, even an empty overrides object. An explicit null is not an object.
+fn read_font_overrides<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<FontOverrides>, D::Error> {
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+
+    struct OverridesObject;
+
+    impl<'de> Visitor<'de> for OverridesObject {
+        type Value = Option<FontOverrides>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("an object with area font choices")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            FontOverrides::deserialize(MapAccessDeserializer::new(map)).map(Some)
+        }
+    }
+
+    value.deserialize_map(OverridesObject)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Style {
@@ -151,6 +224,12 @@ pub(super) struct Style {
     pub(super) palette: Choice,
     pub(super) language: Language,
     pub(super) font: Typeface,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_font_overrides"
+    )]
+    font_overrides: Option<FontOverrides>,
     pub(super) size: u8,
     pub(super) compact: bool,
     pub(super) contrast: bool,
@@ -166,6 +245,7 @@ impl Default for Style {
             theme: Preference::Dark,
             language: Language::System,
             font: Typeface::System,
+            font_overrides: None,
             size: 16,
             compact: false,
             contrast: false,
@@ -201,6 +281,7 @@ impl LegacyStyle {
             palette: Choice::Classic,
             language: self.language,
             font: self.font,
+            font_overrides: None,
             size: self.size,
             compact: self.compact,
             contrast: self.contrast,
@@ -225,7 +306,10 @@ impl Style {
                 .ok()?
                 .migrate()?,
         };
-        if style.version == 2 && !matches!(style.font, Typeface::Family(_)) {
+        if style.font_overrides.is_none()
+            && (style.version == 3
+                || (style.version == 2 && !matches!(style.font, Typeface::Family(_))))
+        {
             style.version = STYLE_VERSION;
         }
         if style.version != STYLE_VERSION || !matches!(style.size, 14 | 16 | 18) {
@@ -240,7 +324,39 @@ impl Style {
             return None;
         }
         style.font = style.font.canonical();
+        if let Some(overrides) = style.font_overrides.as_mut() {
+            for role in FontRole::ALL {
+                let value = overrides.get_mut(role);
+                *value = value.take().map(Typeface::canonical);
+            }
+            if *overrides == FontOverrides::default() {
+                style.font_overrides = None;
+            }
+        }
         Some(style)
+    }
+
+    pub(super) fn font_override(&self, role: FontRole) -> Option<&Typeface> {
+        self.font_overrides.as_ref()?.get(role)
+    }
+
+    pub(super) fn set_font_override(&mut self, role: FontRole, font: Option<Typeface>) {
+        let overrides = self
+            .font_overrides
+            .get_or_insert_with(FontOverrides::default);
+        *overrides.get_mut(role) = font;
+        if *overrides == FontOverrides::default() {
+            self.font_overrides = None;
+        }
+    }
+
+    pub(super) fn resolve_roles(&self, default: &SharedString, cx: &mut App) -> [SharedString; 4] {
+        let catalog = self.font_overrides.as_ref().map(|_| FontCatalog::get(cx));
+        FontRole::ALL.map(|role| {
+            self.font_override(role)
+                .filter(|font| !catalog.is_some_and(|catalog| font.unavailable(catalog)))
+                .map_or_else(|| default.clone(), Typeface::family)
+        })
     }
 
     fn read(path: &Path) -> io::Result<Self> {
@@ -393,17 +509,17 @@ mod tests {
     }
 
     #[test]
-    fn legacy_v2_preserves_the_palette_and_named_v3_fonts_are_strict() {
+    fn legacy_v2_preserves_the_palette_and_named_fonts_are_strict() {
         let v2 = r#"{"version":2,"theme":"system","palette":"solarized-dark","language":"vi","font":"sans","size":14,"compact":true,"contrast":false,"reduce_motion":true}"#;
         let style = Style::parse(v2.as_bytes()).unwrap();
         assert_eq!(style.palette, Choice::SolarizedDark);
         assert_eq!(style.font, Typeface::Sans);
         assert!(style.compact && style.reduce_motion);
-        let mut v3 = serde_json::to_value(&style).unwrap();
-        assert_eq!(v3["version"], STYLE_VERSION);
-        v3["font"] = serde_json::json!({"family":"Ứng dụng 字体"});
+        let mut current = serde_json::to_value(&style).unwrap();
+        assert_eq!(current["version"], STYLE_VERSION);
+        current["font"] = serde_json::json!({"family":"Ứng dụng 字体"});
         assert_eq!(
-            Style::parse(&serde_json::to_vec(&v3).unwrap())
+            Style::parse(&serde_json::to_vec(&current).unwrap())
                 .unwrap()
                 .font
                 .family(),
@@ -412,11 +528,51 @@ mod tests {
         let mixed = v2.replace(r#""sans""#, r#"{"family":"New font"}"#);
         assert!(Style::parse(mixed.as_bytes()).is_none());
         for font in ["", " Bad", "Bad ", "Bad\u{0}", "Bad\n", SYSTEM_FONT_FAMILY] {
-            v3["font"]["family"] = font.into();
-            assert!(Style::parse(&serde_json::to_vec(&v3).unwrap()).is_none());
+            current["font"]["family"] = font.into();
+            assert!(Style::parse(&serde_json::to_vec(&current).unwrap()).is_none());
         }
-        v3["font"]["family"] = "x".repeat(MAX_FONT_FAMILY_BYTES + 1).into();
-        assert!(Style::parse(&serde_json::to_vec(&v3).unwrap()).is_none());
+        current["font"]["family"] = "x".repeat(MAX_FONT_FAMILY_BYTES + 1).into();
+        assert!(Style::parse(&serde_json::to_vec(&current).unwrap()).is_none());
+    }
+
+    #[test]
+    fn v3_inherits_default_and_v4_is_strict_about_area_font_names() {
+        let v3 = r#"{"version":3,"theme":"system","palette":"classic","language":"vi","font":{"family":"Fixture default"},"size":16,"compact":false,"contrast":false,"reduce_motion":false}"#;
+        let mut style = Style::parse(v3.as_bytes()).unwrap();
+        assert_eq!(style.font.family(), "Fixture default");
+        assert!(
+            FontRole::ALL
+                .into_iter()
+                .all(|role| style.font_override(role).is_none())
+        );
+
+        style.set_font_override(FontRole::Navigation, Some(Typeface::System));
+        style.set_font_override(FontRole::Data, Some(Typeface::Serif));
+        let json = serde_json::to_string(&style).unwrap();
+        assert_eq!(Style::parse(json.as_bytes()).as_ref(), Some(&style));
+        for invalid in [
+            json.replace(r#""version":4"#, r#""version":3"#),
+            json.replace(r#""navigation":"system""#, r#""toolbar":"system""#),
+            json.replace(
+                r#""navigation":"system""#,
+                r#""navigation":"system","navigation":"sans""#,
+            ),
+            json.replace(r#""navigation":"system""#, r#""navigation":{"family":""}"#),
+        ] {
+            assert!(Style::parse(invalid.as_bytes()).is_none());
+        }
+        let mut wire = serde_json::to_value(&style).unwrap();
+        for invalid in [
+            serde_json::json!(["serif", "system", null, null]),
+            serde_json::Value::Null,
+        ] {
+            wire["font_overrides"] = invalid;
+            assert!(Style::parse(&serde_json::to_vec(&wire).unwrap()).is_none());
+        }
+        for role in FontRole::ALL {
+            style.set_font_override(role, None);
+        }
+        assert_eq!(Style::parse(v3.as_bytes()), Some(style));
     }
 
     #[cfg(feature = "gpui-ui-test")]
@@ -435,10 +591,17 @@ mod tests {
             assert!(font.unavailable(catalog));
             FontCatalog::get_or_load(cx, |_| panic!("must reuse the first catalog"));
             assert_eq!(font.effective(cx), SYSTEM_FONT_FAMILY);
-            let style = Style {
-                font,
+            let mut style = Style {
+                font: Typeface::Sans,
                 ..Style::default()
             };
+            style.set_font_override(FontRole::Data, Some(font));
+            style.set_font_override(FontRole::Navigation, Some(Typeface::System));
+            let default = style.font.effective(cx);
+            let families = style.resolve_roles(&default, cx);
+            assert_eq!(families[FontRole::Data.index()], PLEX_SANS);
+            assert_eq!(families[FontRole::Headings.index()], PLEX_SANS);
+            assert_eq!(families[FontRole::Navigation.index()], SYSTEM_FONT_FAMILY);
             let exported = serde_json::to_string(&style).unwrap();
             assert!(!exported.contains("Unused fixture font"));
             assert_eq!(Style::parse(exported.as_bytes()), Some(style));
