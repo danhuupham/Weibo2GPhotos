@@ -188,6 +188,13 @@ First	Đầu
 Font	Phông chữ
 Default font	Phông chữ mặc định
 Search fonts	Tìm phông chữ
+Fonts by area	Phông chữ theo khu vực
+Use default font	Dùng phông mặc định
+Headings	Tiêu đề
+Navigation	Điều hướng
+Body and forms	Nội dung và biểu mẫu
+Tables and logs	Bảng và nhật ký
+Missing font: {} (using default)	Thiếu phông: {} (dùng phông mặc định)
 Missing font: {} (using System)	Thiếu phông: {} (dùng phông hệ thống)
 Force Stop	Buộc dừng
 Force re-apply	Buộc áp dụng lại

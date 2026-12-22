@@ -40,8 +40,9 @@ Vietnamese, with or without accents. A dot marks groups with unsaved edits.
 In **Appearance & language**, choose **Color scheme** (System, Light or
 Dark) separately from **Theme**. Type in **Default font** to find an installed
 or bundled family. If a selected font is missing on this machine, Studio keeps
-your choice and uses the system font. You can also change text size, contrast,
-card density and motion. **System** language follows the operating system at
+your choice and uses the system font. Expand **Fonts by area** to override the
+default for headings, navigation, content and forms, or tables and logs.
+You can also change text size, contrast, card density and motion. **System** language follows the operating system at
 launch and falls back to English. Album names stay as entered.
 
 **Apply appearance** saves the preview in `studio-preferences.json` in the

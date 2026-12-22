@@ -13,6 +13,8 @@ use gpui_component::{
     tooltip::Tooltip,
 };
 
+use crate::desktop::gpui_ui::theme::{FontRole, role_font_in};
+
 use super::{
     AlbumStatusPane,
     data::{AlbumStatus, Discovery},
@@ -137,10 +139,14 @@ impl StatusColumn {
 
     fn cell(self, row: &AlbumStatus, cx: &App) -> Stateful<Div> {
         let (label, tooltip) = self.labels(row);
-        let cell = with_tooltip(div().id("status-cell"), tooltip)
-            .w_full()
-            .min_w_0()
-            .text_sm();
+        let cell = role_font_in(
+            with_tooltip(div().id("status-cell"), tooltip),
+            FontRole::Data,
+            cx,
+        )
+        .w_full()
+        .min_w_0()
+        .text_sm();
         match self {
             Self::Album => cell
                 .flex()
@@ -250,14 +256,18 @@ impl TableDelegate for StatusTable {
             StatusColumn::Overrides => SharedString::from(tr("Custom")),
             _ => full_label.clone(),
         };
-        with_tooltip(div().id(("status-column", col_ix)), full_label.to_string())
-            .w_full()
-            .min_w_0()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(cx.theme().foreground)
-            .truncate()
-            .child(label)
+        role_font_in(
+            with_tooltip(div().id(("status-column", col_ix)), full_label.to_string()),
+            FontRole::Data,
+            cx,
+        )
+        .w_full()
+        .min_w_0()
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().foreground)
+        .truncate()
+        .child(label)
     }
 
     fn render_tr(
