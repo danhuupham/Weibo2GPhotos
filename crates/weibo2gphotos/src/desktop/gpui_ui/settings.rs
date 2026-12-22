@@ -1,6 +1,6 @@
 //! GPUI Settings: local connection readiness and editable schedule timers.
 use crate::desktop::gpui_ui::locale::{message, tr};
-use crate::desktop::gpui_ui::theme::{Tone, card, paint_scope, tone};
+use crate::desktop::gpui_ui::theme::{FontRole, Tone, card, paint_scope, tone, with_role_font};
 use gpui::{
     App, ClickEvent, Context, Div, Entity, IntoElement, Render, Subscription, Window, div,
     prelude::*, px,
@@ -8,6 +8,7 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, InteractiveElementExt as _,
     button::{Button, ButtonVariants},
+    collapsible::Collapsible,
     scroll::{ScrollableElement as _, ScrollableMask},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     skeleton::Skeleton,
@@ -40,6 +41,9 @@ const WATCH_CHECK_LABEL: &str = "Check Now";
 const COPY_THEME_LABEL: &str = "Copy theme JSON";
 const PREVIEW_THEME_LABEL: &str = "Preview from clipboard";
 const RESET_STYLE_LABEL: &str = "Reset to defaults";
+const DEFAULT_FONT_LABEL: &str = "Default font";
+const FONT_AREAS_LABEL: &str = "Fonts by area";
+const INHERIT_FONT_LABEL: &str = "Use default font";
 #[derive(Clone)]
 struct PickerItem<T> {
     value: T,
@@ -71,19 +75,19 @@ type FontList = SearchableVec<FontItem>;
 
 #[derive(Clone)]
 struct FontItem {
-    value: Typeface,
+    value: Option<Typeface>,
     label: gpui::SharedString,
     unavailable: bool,
 }
 
 impl SelectItem for FontItem {
-    type Value = Typeface;
+    type Value = Option<Typeface>;
 
     fn title(&self) -> gpui::SharedString {
         self.label.clone()
     }
 
-    fn value(&self) -> &Typeface {
+    fn value(&self) -> &Option<Typeface> {
         &self.value
     }
 
@@ -95,32 +99,137 @@ impl SelectItem for FontItem {
 struct AppearancePickers {
     theme: Entity<SelectState<ThemeList>>,
     scheme: Entity<SelectState<SchemeList>>,
-    font: Entity<SelectState<FontList>>,
-    missing_font: Option<Typeface>,
+    font: FontPicker,
+    role_fonts: [FontPicker; 4],
     language: Language,
 }
 
-fn font_items(language: Language, catalog: &FontCatalog, current: &Typeface) -> FontList {
+struct FontPicker {
+    state: Entity<SelectState<FontList>>,
+    missing: Option<Typeface>,
+}
+
+impl FontPicker {
+    fn new(
+        style: &Style,
+        role: Option<FontRole>,
+        window: &mut Window,
+        cx: &mut Context<'_, SettingsPane>,
+    ) -> Self {
+        let current = font_choice(style, role);
+        let catalog = FontCatalog::get(cx);
+        let missing = missing_font(catalog, current);
+        let items = font_items(style.language.resolved(), catalog, role, missing.as_ref());
+        let state = cx.new(|cx| {
+            let mut state = SelectState::new(items, None, window, cx).searchable(true);
+            state.set_selected_value(&current.cloned(), window, cx);
+            state
+        });
+        Self { state, missing }
+    }
+
+    fn sync(
+        &mut self,
+        style: &Style,
+        role: Option<FontRole>,
+        language_changed: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, SettingsPane>,
+    ) {
+        let current = font_choice(style, role);
+        let catalog = FontCatalog::get(cx);
+        let missing = missing_font(catalog, current);
+        if language_changed || self.missing != missing {
+            let items = font_items(style.language.resolved(), catalog, role, missing.as_ref());
+            self.missing = missing;
+            self.state
+                .update(cx, |state, cx| state.set_items(items, window, cx));
+        }
+        // Kit clears the search query on programmatic selection, so leave it alone unless changed.
+        if self.state.read(cx).selected_value().map(Option::as_ref) != Some(current) {
+            self.state.update(cx, |state, cx| {
+                state.set_selected_value(&current.cloned(), window, cx);
+            });
+        }
+    }
+
+    fn row(&self, label: &'static str, id: &'static str) -> Div {
+        picker_row(
+            label,
+            id,
+            Select::new(&self.state)
+                .id(id)
+                .w_full()
+                .accessibility_label(tr(label))
+                .search_placeholder(tr("Search fonts")),
+        )
+    }
+}
+
+fn font_choice(style: &Style, role: Option<FontRole>) -> Option<&Typeface> {
+    role.map_or(Some(&style.font), |role| style.font_override(role))
+}
+
+fn missing_font(catalog: &FontCatalog, value: Option<&Typeface>) -> Option<Typeface> {
+    value.filter(|font| font.unavailable(catalog)).cloned()
+}
+
+fn font_items(
+    language: Language,
+    catalog: &FontCatalog,
+    role: Option<FontRole>,
+    missing: Option<&Typeface>,
+) -> FontList {
+    let inherit = role.map(|_| FontItem {
+        value: None,
+        label: language.translate(INHERIT_FONT_LABEL).into(),
+        unavailable: false,
+    });
     let installed = catalog.choices().map(|value| {
         let label = match &value {
             Typeface::System => language.translate("System").into(),
             _ => value.family(),
         };
         FontItem {
-            value,
+            value: Some(value),
             label,
             unavailable: false,
         }
     });
-    let missing = current.unavailable(catalog).then(|| FontItem {
-        value: current.clone(),
+    let missing = missing.map(|font| FontItem {
+        value: Some(font.clone()),
         label: language
-            .translate("Missing font: {} (using System)")
-            .replacen("{}", current.family().as_str(), 1)
+            .translate(if role.is_some() {
+                "Missing font: {} (using default)"
+            } else {
+                "Missing font: {} (using System)"
+            })
+            .replacen("{}", font.family().as_str(), 1)
             .into(),
         unavailable: true,
     });
-    SearchableVec::new(installed.chain(missing).collect::<Vec<_>>())
+    SearchableVec::new(
+        inherit
+            .into_iter()
+            .chain(installed)
+            .chain(missing)
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn role_label(role: FontRole) -> (&'static str, &'static str) {
+    match role {
+        FontRole::Headings => ("Headings", "style-font-headings"),
+        FontRole::Navigation => ("Navigation", "style-font-navigation"),
+        FontRole::Body => ("Body and forms", "style-font-body"),
+        FontRole::Data => ("Tables and logs", "style-font-data"),
+    }
+}
+
+fn font_search_labels() -> impl Iterator<Item = &'static str> {
+    [DEFAULT_FONT_LABEL, FONT_AREAS_LABEL, INHERIT_FONT_LABEL]
+        .into_iter()
+        .chain(FontRole::ALL.into_iter().map(|role| role_label(role).0))
 }
 
 fn scheme_items(language: Language) -> SchemeList {
@@ -169,13 +278,22 @@ impl AppearancePickers {
             state.set_selected_value(&style.palette, window, cx);
             state
         });
-        let catalog = FontCatalog::get(cx);
-        let missing_font = style.font.unavailable(catalog).then(|| style.font.clone());
-        let font_items = font_items(language, catalog, &style.font);
-        let font = cx.new(|cx| {
-            let mut state = SelectState::new(font_items, None, window, cx).searchable(true);
-            state.set_selected_value(&style.font, window, cx);
-            state
+        let font = FontPicker::new(&style, None, window, cx);
+        let role_fonts = FontRole::ALL.map(|role| {
+            let picker = FontPicker::new(&style, Some(role), window, cx);
+            subscriptions.push(cx.subscribe(
+                &picker.state,
+                move |pane, _, event: &SelectEvent<FontList>, cx| {
+                    if let SelectEvent::Confirm(Some(next)) = event {
+                        let mut style = Style::current(cx);
+                        if style.font_override(role) != next.as_ref() {
+                            style.set_font_override(role, next.clone());
+                            pane.preview(style, cx);
+                        }
+                    }
+                },
+            ));
+            picker
         });
         subscriptions.push(cx.subscribe(
             &scheme,
@@ -200,22 +318,23 @@ impl AppearancePickers {
                 }
             }),
         );
-        subscriptions.push(
-            cx.subscribe(&font, |pane, _, event: &SelectEvent<FontList>, cx| {
-                if let SelectEvent::Confirm(Some(next)) = event {
+        subscriptions.push(cx.subscribe(
+            &font.state,
+            |pane, _, event: &SelectEvent<FontList>, cx| {
+                if let SelectEvent::Confirm(Some(Some(next))) = event {
                     let mut style = Style::current(cx);
                     if style.font != *next {
                         style.font = next.clone();
                         pane.preview(style, cx);
                     }
                 }
-            }),
-        );
+            },
+        ));
         Self {
             theme,
             scheme,
             font,
-            missing_font,
+            role_fonts,
             language,
         }
     }
@@ -232,14 +351,6 @@ impl AppearancePickers {
                 state.set_items(theme_items(language), window, cx);
             });
         }
-        let catalog = FontCatalog::get(cx);
-        let missing = style.font.unavailable(catalog).then(|| style.font.clone());
-        if language_changed || self.missing_font != missing {
-            let items = font_items(language, catalog, &style.font);
-            self.missing_font = missing;
-            self.font
-                .update(cx, |state, cx| state.set_items(items, window, cx));
-        }
         // set_selected_value clears a Kit search. Do not call it on passive renders.
         if self.theme.read(cx).selected_value() != Some(&style.palette) {
             self.theme.update(cx, |state, cx| {
@@ -251,10 +362,9 @@ impl AppearancePickers {
                 state.set_selected_value(&style.theme, window, cx);
             });
         }
-        if self.font.read(cx).selected_value() != Some(&style.font) {
-            self.font.update(cx, |state, cx| {
-                state.set_selected_value(&style.font, window, cx);
-            });
+        self.font.sync(style, None, language_changed, window, cx);
+        for role in FontRole::ALL {
+            self.role_fonts[role.index()].sync(style, Some(role), language_changed, window, cx);
         }
     }
 }
@@ -682,6 +792,7 @@ fn schedule_status_slot(
 pub(crate) struct SettingsPane {
     search: Entity<Input>,
     pickers: AppearancePickers,
+    show_role_fonts: bool,
     section: Section,
     original: Option<Style>,
     appearance_error: Option<&'static str>,
@@ -774,6 +885,7 @@ impl SettingsPane {
         let mut pane = Self {
             search,
             pickers,
+            show_role_fonts: false,
             section: Section::Connections,
             original: None,
             appearance_error: None,
@@ -1690,6 +1802,7 @@ impl Section {
             .copied()
             .chain((self == Self::Appearance).then_some("Color scheme"))
             .chain((self == Self::Appearance).then_some("Classic"))
+            .chain(font_search_labels().filter(|_| self == Self::Appearance))
             .chain(
                 Choice::variants()
                     .filter(|_| self == Self::Appearance)
@@ -1873,15 +1986,11 @@ impl SettingsPane {
             .min_w_0()
             .truncate(),
         )
-        .child(picker_row(
-            "Default font",
-            "style-font-picker",
-            Select::new(&self.pickers.font)
-                .id("font-picker")
-                .w_full()
-                .accessibility_label(tr("Default font"))
-                .search_placeholder(tr("Search fonts")),
-        ))
+        .child(
+            self.pickers
+                .font
+                .row(DEFAULT_FONT_LABEL, "style-font-picker"),
+        )
         .child(Self::choices(
             "Text size",
             style.size,
@@ -1941,7 +2050,29 @@ impl SettingsPane {
                     .debug_selector(|| "reset-style".into()),
                 ),
         )
+        .child(self.role_font_controls(cx))
         .children(self.appearance_error.map(|error| note(tr(error))))
+    }
+
+    fn role_font_controls(&self, cx: &Context<'_, Self>) -> Collapsible {
+        Collapsible::new()
+            .w_full()
+            .open(self.show_role_fonts)
+            .child(
+                Button::new("style-font-areas")
+                    .ghost()
+                    .aria_expanded(self.show_role_fonts)
+                    .label(tr(FONT_AREAS_LABEL))
+                    .debug_selector(|| "style-font-areas".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_role_fonts = !this.show_role_fonts;
+                        cx.notify();
+                    })),
+            )
+            .content(block().children(FontRole::ALL.map(|role| {
+                let (label, id) = role_label(role);
+                self.pickers.role_fonts[role.index()].row(label, id)
+            })))
     }
 
     fn settings_menu(&self, cx: &Context<'_, Self>) -> Div {
@@ -1977,7 +2108,7 @@ impl SettingsPane {
             let label = section.label();
             let selected = !searching && self.section == section;
             menu = menu.child(
-                Button::new(label)
+                with_role_font(Button::new(label), FontRole::Navigation)
                     .when_else(
                         selected,
                         |b| b.primary().icon(IconName::Check),
@@ -2130,7 +2261,7 @@ fn section_card(icon: IconName, heading: &str, subtitle: &str) -> Div {
             .child(
                 row()
                     .child(Icon::new(icon).size_5().text_color(tone(Tone::Accent)))
-                    .child(title(heading).text_lg()),
+                    .child(with_role_font(title(heading).text_lg(), FontRole::Headings)),
             )
             .child(note(subtitle.to_owned())),
     )
@@ -2290,6 +2421,7 @@ mod tests {
         ]
         .into_iter()
         .chain(Choice::variants().map(|variant| (Section::Appearance, variant.name)))
+        .chain(font_search_labels().map(|label| (Section::Appearance, label)))
         {
             for language in [Language::En, Language::Vi] {
                 let label = language.translate(label);
@@ -3250,6 +3382,12 @@ mod tests {
                 ("color sch", false),
                 ("Chế độ màu", false),
                 ("Solarized", false),
+                ("Fonts by area", false),
+                ("Phông chữ theo khu vực", false),
+                ("phong chu theo khu vuc", false),
+                ("dieu huong", false),
+                ("Tables and logs", false),
+                ("Bang va nhat ky", false),
             ] {
                 // Use the real Search input with the test platform's Unicode clipboard.
                 cx.update(|_, app| {
