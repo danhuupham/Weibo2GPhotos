@@ -10,6 +10,8 @@ pub use w2g_core::config_profiles::{
 pub use w2g_core::credentials::CredentialSource;
 use w2g_weibo::find_uid::DEFAULT_FIND_UID_LIMIT;
 
+use crate::platform::desktop_config::CleanupModeSettings;
+
 pub use crate::services::sino_vietnamese::{
     HanMode, HanTokenEntry, HanTranscriptResult, ParseHanModeError, ReverseHanResult,
     ReverseTokenEntry, SinoLookupReq, SinoLookupRespDto,
@@ -327,11 +329,23 @@ impl Default for LiveWatchStatusDto {
     }
 }
 
-/// Cleanup mode and scope from the saved configuration, not the timer draft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Cleanup mode and resolved search source counts from the saved configuration, not the timer draft.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupScopeDto {
     pub configured_mode: ScheduledCleanup,
     pub allowed_mode: Option<ScheduledCleanup>,
+    #[serde(default)]
+    pub configured_search_sources: usize,
+    #[serde(default)]
+    pub active_search_sources: usize,
+    #[serde(default)]
+    pub skipped_search_sources: usize,
+    #[serde(default)]
+    pub unrestricted_search_sources: usize,
+    #[serde(default)]
+    pub restricted_albums: bool,
+    #[serde(default)]
+    pub archive_allowed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -380,6 +394,25 @@ impl Default for ScheduleDto {
     }
 }
 
+/// The saved cleanup settings a Studio draft was based on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupScheduleSnapshot {
+    pub mode: CleanupModeSettings,
+    pub enabled: bool,
+    pub times: Vec<String>,
+    pub interval_hours: u32,
+}
+
+/// Changes to cleanup controls, guarded by the snapshot shown before the edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupScheduleChange {
+    pub expected: CleanupScheduleSnapshot,
+    pub mode: Option<ScheduledCleanup>,
+    pub enabled: Option<bool>,
+    pub update_times: bool,
+    pub update_interval: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduleUpdateReq {
     pub auto_sync_enabled: bool,
@@ -391,10 +424,13 @@ pub struct ScheduleUpdateReq {
     #[serde(default)]
     pub auto_trash_interval_hours: u32,
     #[serde(default)]
+    pub cleanup_change: Option<CleanupScheduleChange>,
+    #[serde(default)]
     pub live_watch_enabled: bool,
     #[serde(default = "default_watch_interval_minutes")]
     pub live_watch_interval_minutes: u32,
-    pub run_at_login: bool,
+    #[serde(default)]
+    pub run_at_login: Option<bool>,
     pub close_to_tray: bool,
 }
 

@@ -415,7 +415,9 @@ impl JobRunner {
             .config
             .load_runtime_settings(None, None, None, false, true)
             .map_err(|e| DesktopJobError::Settings(e.message))?;
-        let mode = settings.search_trash.scheduled_cleanup;
+        let Some(mode) = settings.search_trash.effective_scheduled_cleanup() else {
+            return Ok("Scheduled cleanup skipped: no authorized scope.".to_owned());
+        };
         let phase = if mode.includes_search() {
             JobPhase::SearchAndTrash
         } else {

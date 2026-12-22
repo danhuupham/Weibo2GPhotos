@@ -2017,6 +2017,7 @@ mod tests {
         app.schedule.cleanup_scope = Some(CleanupScopeDto {
             configured_mode: ScheduledCleanup::ArchiveToTrash,
             allowed_mode: Some(ScheduledCleanup::ArchiveToTrash),
+            ..CleanupScopeDto::default()
         });
 
         cx.update(gpui_component::init);
@@ -2042,6 +2043,7 @@ mod tests {
             fixture.0.schedule.cleanup_scope = Some(CleanupScopeDto {
                 configured_mode: ScheduledCleanup::ArchiveToTrash,
                 allowed_mode: None,
+                ..CleanupScopeDto::default()
             });
             cx.notify();
         });
@@ -2688,6 +2690,7 @@ mod tests {
         app.schedule.cleanup_scope = Some(crate::desktop::types::CleanupScopeDto {
             configured_mode: crate::desktop::types::ScheduledCleanup::SearchAndTrash,
             allowed_mode: Some(crate::desktop::types::ScheduledCleanup::SearchAndTrash),
+            ..crate::desktop::types::CleanupScopeDto::default()
         });
         app.last_outcome = Some(LastJobOutcomeDto {
             id: 1,

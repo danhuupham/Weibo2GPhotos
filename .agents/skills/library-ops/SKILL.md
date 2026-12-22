@@ -165,7 +165,7 @@ Use `--rebuild` to skip shard reuse on eligible splits. To merge shards back int
 Follow the [Studio launch guidance](../sync-ops/SKILL.md#cold-starting-desktop-studio-in-the-background-windows) for the interactive Windows session. Opening Studio can start scheduled work or Live Feed Watch.
 
 - Configure recurring sync, Live Feed Watch and scheduled cleanup in **Settings** → **Sync & schedules** or under `[desktop]` in [`config.toml`](../../../config.example.toml).
-- [Scheduled cleanup](../../../docs/design/operations.md#scheduled-jobs) defaults to Search & Trash only. Archive scheduling requires an explicit mode and all-albums permission. Preview search and Archive separately with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
+- [Scheduled cleanup](../../../docs/design/operations.md#scheduled-jobs) defaults to Search & Trash. A scheduled source without an include list needs `[search_trash].allow_all_albums = true`; manual Search previews can be broader. Archive on the cleanup clock requires an Archive mode and separate approval of its all-albums scope. Preview Search and Archive separately with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
 - For [Windows startup](../../../docs/design/operations.md#windows-startup), select **Start in the tray when I sign in to Windows**, then **Save Schedule**.
 - Closing the window hides to the system tray when `close_to_tray = true`; quit cleanly via the tray menu.
 
@@ -194,8 +194,8 @@ for non-default files.
   phrases or album filters rather than unquoted `-term`, which validation rejects.
 - Report the scope, observed matches, changes and failures. Only `status: complete`
   with no matches means the required scan found nothing. An incomplete scan exits
-  nonzero without search-driven changes. In scheduled `both` mode, separately
-  authorized Archive-to-Trash may still run; report it separately. For status
+  nonzero without search-driven changes. In scheduled `both` mode, Archive-to-Trash
+  may still run; report it separately. For status
   values and retry guidance, see [Search completion and safe retry](../../../docs/design/configuration-and-profiles.md#search-completion-and-safe-retry).
 
 ### Run search-and-archive (review in Archive before trashing)

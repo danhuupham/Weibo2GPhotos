@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 use crate::desktop::types::{
-    AlbumConfigDto, AlbumUpsertReq, BackendError, ConfigViewDto, ScheduleUpdateReq,
+    AlbumConfigDto, AlbumUpsertReq, BackendError, CleanupScheduleChange, ConfigViewDto,
+    ScheduleUpdateReq,
 };
 use w2g_core::config::{
     LoadSettingsArgs, Settings, load_config_doc, load_settings_with_albums_and_store,
@@ -22,10 +23,12 @@ use crate::app_ops::{
     warn_config_sync_failed,
 };
 use crate::platform::desktop_config::{
-    DesktopSettings, edit_desktop_settings, validate_hhmm, validate_interval_hours,
-    validate_watch_interval_minutes,
+    CleanupModeSettings, DesktopSettings, edit_schedule_before_commit, validate_hhmm,
+    validate_interval_hours, validate_watch_interval_minutes,
 };
 use crate::platform::lock::{ProcessLock, acquire_config_lock, acquire_run_lock_for_db};
+
+pub(super) const CLEANUP_SETTINGS_CHANGED: &str = "Cleanup settings changed on disk.";
 
 #[derive(Clone, Copy)]
 pub(crate) enum AlbumSave {
@@ -351,19 +354,73 @@ impl ConfigService {
         &self,
         desktop: &DesktopSettings,
     ) -> Result<(), BackendError> {
+        self.save_schedule_settings(desktop, None, || Ok(()))
+            .map(|_| ())
+    }
+
+    pub(crate) fn save_schedule_settings(
+        &self,
+        desktop: &DesktopSettings,
+        cleanup: Option<&CleanupScheduleChange>,
+        before_commit: impl FnOnce() -> Result<(), ConfigError>,
+    ) -> Result<DesktopSettings, BackendError> {
         let _cfg_guard = w2g_core::lock_mutex(&self.write_lock);
         let _os_guard = self.config_os_lock()?;
-        edit_desktop_settings(&self.config_path, false, |old| {
-            let mut next = desktop.clone();
-            preserve_unedited_times(&old.auto_sync_times, &mut next.auto_sync_times);
-            preserve_unedited_times(&old.auto_trash_times, &mut next.auto_trash_times);
-            Ok(next)
-        })
-        .map_err(|e| BackendError::bad_request(e.to_string()))?;
+        let mut cleanup_conflict = false;
+        let (saved, _, _) = edit_schedule_before_commit(
+            &self.config_path,
+            false,
+            |old, old_cleanup| {
+                let mut next = desktop.clone();
+                preserve_unedited_times(&old.auto_sync_times, &mut next.auto_sync_times);
+                let mut next_cleanup = old_cleanup;
+                next.auto_trash_enabled = old.auto_trash_enabled;
+                next.auto_trash_times.clone_from(&old.auto_trash_times);
+                next.auto_trash_interval_hours = old.auto_trash_interval_hours;
+                if let Some(change) = cleanup {
+                    if change.expected.mode != old_cleanup
+                        || change.expected.enabled != old.auto_trash_enabled
+                        || change.expected.times != old.auto_trash_times
+                        || change.expected.interval_hours != old.auto_trash_interval_hours
+                    {
+                        cleanup_conflict = true;
+                        return Err(ConfigError::Validation(CLEANUP_SETTINGS_CHANGED.to_owned()));
+                    }
+                    if let Some(mode) = change.mode {
+                        next_cleanup = CleanupModeSettings::selected(mode);
+                    }
+                    if let Some(enabled) = change.enabled {
+                        next.auto_trash_enabled = enabled;
+                    }
+                    if change.update_times {
+                        next.auto_trash_times.clone_from(&desktop.auto_trash_times);
+                        preserve_unedited_times(&old.auto_trash_times, &mut next.auto_trash_times);
+                    }
+                    if change.update_interval {
+                        next.auto_trash_interval_hours = desktop.auto_trash_interval_hours;
+                    }
+                    validate_schedule_trigger(
+                        "Scheduled Cleanup",
+                        next.auto_trash_enabled,
+                        &next.auto_trash_times,
+                        next.auto_trash_interval_hours,
+                    )?;
+                }
+                Ok((next, next_cleanup))
+            },
+            before_commit,
+        )
+        .map_err(|e| {
+            if cleanup_conflict {
+                BackendError::conflict(e.to_string())
+            } else {
+                BackendError::bad_request(e.to_string())
+            }
+        })?;
         self.close_to_tray
-            .store(desktop.close_to_tray, Ordering::Relaxed);
+            .store(saved.close_to_tray, Ordering::Relaxed);
         self.invalidate_cache();
-        Ok(())
+        Ok(saved)
     }
 
     pub(crate) fn uid_to_album_map(&self) -> BTreeMap<String, String> {
@@ -457,13 +514,6 @@ pub(crate) fn validate_schedule_req(
         auto_sync_interval_hours,
     )
     .map_err(|e| e.to_string())?;
-    validate_schedule_trigger(
-        "Search & Trash",
-        req.auto_trash_enabled,
-        &auto_trash_times,
-        auto_trash_interval_hours,
-    )
-    .map_err(|e| e.to_string())?;
     let live_watch_interval_minutes =
         validate_watch_interval_minutes(req.live_watch_interval_minutes)
             .map_err(|e| e.to_string())?;
@@ -486,6 +536,7 @@ pub(crate) fn validate_schedule_req(
         auto_trash_enabled: req.auto_trash_enabled,
         auto_trash_times,
         auto_trash_interval_hours,
+        cleanup_change: req.cleanup_change.clone(),
         live_watch_enabled: req.live_watch_enabled,
         live_watch_interval_minutes,
         run_at_login: req.run_at_login,
@@ -497,6 +548,7 @@ pub(crate) fn validate_schedule_req(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use w2g_core::config_profiles::ScheduledCleanup;
 
     #[test]
     fn album_count_for_version_caches_until_version_changes() {
@@ -547,5 +599,55 @@ mod tests {
             config_doc_to_view("config.toml".to_owned(), Some("bad config".to_owned()), &[]);
         assert_eq!(empty.error.as_deref(), Some("bad config"));
         assert_eq!(empty.albums.len(), 0);
+    }
+
+    #[test]
+    fn save_schedule_settings_preserves_comments_and_updates_cleanup_mode() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let db_path = dir.path().join("state.sqlite3");
+        std::fs::write(
+            &cfg_path,
+            "# user comment\n[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n\n[search_trash]\nkeywords = [\"poster\"]\n",
+        )
+        .unwrap();
+        let svc = ConfigService::new(dir.path().to_path_buf(), cfg_path.clone(), db_path);
+        let (doc, err) = svc.load_cached();
+        assert!(err.is_none());
+        assert_eq!(
+            doc.search_trash.scheduled_cleanup,
+            ScheduledCleanup::SearchAndTrash
+        );
+
+        svc.save_schedule_settings(
+            &doc.desktop,
+            Some(&CleanupScheduleChange {
+                expected: crate::desktop::types::CleanupScheduleSnapshot {
+                    mode: CleanupModeSettings::from_config(&doc.search_trash),
+                    enabled: true,
+                    interval_hours: 1,
+                    ..Default::default()
+                },
+                mode: Some(ScheduledCleanup::Both),
+                enabled: None,
+                update_times: false,
+                update_interval: false,
+            }),
+            || Ok(()),
+        )
+        .unwrap();
+        let rendered = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(rendered.contains("# user comment"));
+        assert!(rendered.contains("keywords = [\"poster\"]"));
+        assert!(rendered.contains("scheduled_cleanup = \"both\""));
+        assert!(rendered.contains("scheduled_archive_allow_all_albums = true"));
+        assert!(!rendered.contains("\nallow_all_albums = true"));
+
+        let (reloaded, err) = svc.load_cached();
+        assert!(err.is_none());
+        assert_eq!(
+            reloaded.search_trash.scheduled_cleanup,
+            ScheduledCleanup::Both
+        );
     }
 }

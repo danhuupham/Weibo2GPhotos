@@ -24,20 +24,23 @@ use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, Notices};
 use super::preferences::{Edit, FontCatalog, Language, Style, Typeface};
 use super::theme::Preference;
 use crate::desktop::{
-    config_service::validate_schedule_req,
+    config_service::{CLEANUP_SETTINGS_CHANGED, validate_schedule_req},
     runtime::DesktopRuntime,
     types::{
-        AppStateDto, AuthStatusDto, ConnectionStatus, CredentialSource, CredentialsUpdateReq,
-        CredentialsUpdateResp, LiveWatchState, LiveWatchStatusDto, ScheduleDto, ScheduleUpdateReq,
-        ScheduledCleanup,
+        AppStateDto, AuthStatusDto, BackendErrorKind, CleanupScheduleChange,
+        CleanupScheduleSnapshot, CleanupScopeDto, ConnectionStatus, CredentialSource,
+        CredentialsUpdateReq, CredentialsUpdateResp, LiveWatchState, LiveWatchStatusDto,
+        ScheduleDto, ScheduleUpdateReq, ScheduledCleanup,
     },
 };
+use crate::platform::desktop_config::CleanupModeSettings;
 use w2g_core::text::vietnamese_fold;
 
 const READ_ONLY: &str = "Credentials are read-only on Linux. Mount owner-only credential files in a private directory, set W2G_CREDENTIALS_DIR or CREDENTIALS_DIRECTORY, and restart Studio.";
 const ARCHIVE_WARNING: &str = "Archive to Trash covers all tracked uploads in Archive, including photos you archived manually. Search album exclusions don't limit it.";
 
 const WATCH_CHECK_LABEL: &str = "Check Now";
+const CLEANUP_MODE_LABEL: &str = "Cleanup mode";
 const COPY_THEME_LABEL: &str = "Copy theme JSON";
 const PREVIEW_THEME_LABEL: &str = "Preview from clipboard";
 const RESET_STYLE_LABEL: &str = "Reset to defaults";
@@ -72,6 +75,59 @@ impl<T: Copy + PartialEq> SelectItem for PickerItem<T> {
 type ThemeList = SearchableVec<PickerItem<Choice>>;
 type SchemeList = Vec<PickerItem<Preference>>;
 type FontList = SearchableVec<FontItem>;
+type CleanupModeList = Vec<CleanupModeItem>;
+
+#[derive(Clone)]
+struct CleanupModeItem {
+    value: ScheduledCleanup,
+    label: &'static str,
+}
+
+impl SelectItem for CleanupModeItem {
+    type Value = ScheduledCleanup;
+
+    fn title(&self) -> gpui::SharedString {
+        self.label.into()
+    }
+
+    fn value(&self) -> &ScheduledCleanup {
+        &self.value
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let value = self.value;
+        div()
+            .debug_selector(move || format!("cleanup-mode-option-{}", value.as_str()))
+            .child(self.label)
+    }
+}
+
+fn cleanup_mode_items(language: Language) -> CleanupModeList {
+    [
+        (ScheduledCleanup::SearchAndTrash, "Search & Trash"),
+        (ScheduledCleanup::ArchiveToTrash, "Archive to Trash"),
+        (ScheduledCleanup::Both, "Search & Trash + Archive to Trash"),
+    ]
+    .map(|(value, label)| CleanupModeItem {
+        value,
+        label: language.translate(label),
+    })
+    .to_vec()
+}
+
+fn saved_cleanup(dto: &ScheduleDto) -> CleanupScheduleSnapshot {
+    CleanupScheduleSnapshot {
+        mode: dto
+            .cleanup_scope
+            .map_or_else(CleanupModeSettings::default, |scope| CleanupModeSettings {
+                mode: scope.configured_mode,
+                archive_allowed: scope.archive_allowed,
+            }),
+        enabled: dto.auto_trash_enabled,
+        times: dto.auto_trash_times.clone(),
+        interval_hours: dto.auto_trash_interval_hours,
+    }
+}
 
 #[derive(Clone)]
 struct FontItem {
@@ -492,6 +548,8 @@ fn timer_values(dto: &ScheduleDto) -> [String; 5] {
 
 fn timer_req(
     flags: ScheduleFlags,
+    cleanup_change: Option<CleanupScheduleChange>,
+    run_at_login: Option<bool>,
     text: [impl AsRef<str>; 5],
 ) -> Result<ScheduleUpdateReq, String> {
     let [
@@ -522,9 +580,10 @@ fn timer_req(
         auto_trash_enabled: flags.cleanup,
         auto_trash_times: times(cleanup_times.as_ref()),
         auto_trash_interval_hours: number(cleanup_hours.as_ref(), "Cleanup interval")?,
+        cleanup_change,
         live_watch_enabled: flags.watch,
         live_watch_interval_minutes: number(watch_minutes.as_ref(), "Watch interval")?,
-        run_at_login: flags.start_at_login,
+        run_at_login,
         close_to_tray: flags.close_to_tray,
     };
     validate_schedule_req(&raw).map(|(_, normalized)| normalized)
@@ -668,63 +727,135 @@ struct CredentialsForm {
 
 #[derive(Debug, PartialEq, Eq)]
 struct CleanupView {
-    mode: Option<&'static str>,
     state: String,
-    warning: bool,
+    state_warning: bool,
+    archive_warning: bool,
     unsaved: bool,
 }
 
-fn cleanup_label(mode: ScheduledCleanup) -> &'static str {
-    match mode {
-        ScheduledCleanup::SearchAndTrash => tr("Search & Trash"),
-        ScheduledCleanup::ArchiveToTrash => tr("Archive to Trash"),
-        ScheduledCleanup::Both => tr("Search & Trash + Archive to Trash"),
-    }
-}
-
-fn cleanup_view(app: Option<&AppStateDto>, unsaved: bool) -> CleanupView {
+fn cleanup_view(
+    app: Option<&AppStateDto>,
+    selected_mode: ScheduledCleanup,
+    draft_enabled: bool,
+    unsaved: bool,
+    draft_authorizes_archive: bool,
+) -> CleanupView {
     let Some(app) = app else {
         return CleanupView {
-            mode: None,
             state: tr("Checking saved cleanup scope…").to_owned(),
-            warning: false,
+            state_warning: false,
+            archive_warning: false,
             unsaved,
         };
     };
     let Some(scope) = app.schedule.cleanup_scope else {
         return CleanupView {
-            mode: None,
             state: if app.config_error.is_some() {
                 tr("Cleanup blocked: fix the errors in config.toml.")
             } else {
                 tr("Saved cleanup scope is unavailable.")
             }
             .to_owned(),
-            warning: false,
+            state_warning: true,
+            archive_warning: selected_mode.includes_archive(),
             unsaved,
         };
     };
-    let state = if !app.schedule.auto_trash_enabled {
-        tr("Saved schedule: Off").to_owned()
+    let archive_warning = selected_mode.includes_archive();
+    let archive_allowed = archive_warning && (scope.archive_allowed || draft_authorizes_archive);
+    let archive_blocked = archive_warning && !archive_allowed;
+    let (mut state, state_warning) = if !app.schedule.auto_trash_enabled && !draft_enabled {
+        (tr("Saved schedule: Off").to_owned(), false)
     } else if !app.db_exists {
-        tr("Cleanup blocked: no local library database.").to_owned()
+        (
+            tr("Cleanup blocked: no local library database.").to_owned(),
+            true,
+        )
+    } else if selected_mode.includes_search() {
+        cleanup_search_state(&scope, archive_allowed)
+    } else if archive_allowed {
+        (
+            tr("Sweeps tracked uploads currently in Google Photos Archive.").to_owned(),
+            false,
+        )
     } else {
-        match scope.allowed_mode {
-            Some(allowed) if allowed != scope.configured_mode => format!(
-                "Effective scope: {} only. No Search & Trash source has an allowed album scope.",
-                cleanup_label(allowed)
-            ),
-            Some(allowed) if allowed.includes_search() =>
-                tr("Search & Trash uses the sources and album scopes in config.toml.").to_owned(),
-            Some(_) => tr("Saved schedule: On").to_owned(),
-            None => tr("Cleanup blocked: configure a keyword or collection with an allowed album scope in config.toml.").to_owned(),
-        }
+        (String::new(), false)
     };
+    if archive_blocked {
+        if !state.is_empty() {
+            state.push(' ');
+        }
+        state.push_str(tr(
+            "Archive to Trash is blocked. Select an Archive mode and save to allow it.",
+        ));
+    }
     CleanupView {
-        mode: Some(cleanup_label(scope.configured_mode)),
         state,
-        warning: scope.configured_mode.includes_archive(),
+        state_warning: state_warning || archive_blocked,
+        archive_warning,
         unsaved,
+    }
+}
+
+fn cleanup_search_state(scope: &CleanupScopeDto, archive_allowed: bool) -> (String, bool) {
+    if scope.configured_search_sources == 0 {
+        let text = if archive_allowed {
+            tr(
+                "Effective scope: Archive to Trash only. No search keywords or collections configured in config.toml.",
+            )
+        } else {
+            tr("Cleanup blocked: add search keywords or collections in config.toml.")
+        };
+        (text.to_owned(), true)
+    } else if scope.active_search_sources == 0 {
+        let text = if archive_allowed {
+            tr(
+                "Effective scope: Archive to Trash only. No search source is allowed by the scheduled search rules in config.toml.",
+            )
+        } else {
+            tr("Cleanup blocked: scheduled search rules in config.toml do not allow any source.")
+        };
+        (text.to_owned(), true)
+    } else if scope.restricted_albums && scope.unrestricted_search_sources > 0 {
+        (
+            message(
+                "{} of {} search sources active; {} span all tracked albums and the other active sources are filtered.",
+                &[
+                    &scope.active_search_sources,
+                    &scope.configured_search_sources,
+                    &scope.unrestricted_search_sources,
+                ],
+            ),
+            true,
+        )
+    } else if scope.skipped_search_sources > 0 {
+        (
+            message(
+                "{} of {} search sources active ({} skipped by scheduled search rules in config.toml).",
+                &[
+                    &scope.active_search_sources,
+                    &scope.configured_search_sources,
+                    &scope.skipped_search_sources,
+                ],
+            ),
+            true,
+        )
+    } else {
+        let text = match (scope.active_search_sources, scope.restricted_albums) {
+            (1, true) => {
+                tr("1 search source active (filtered by album rules in config.toml).").to_owned()
+            }
+            (1, false) => tr("1 search source active across all tracked albums.").to_owned(),
+            (count, true) => message(
+                "{} search sources active (filtered by album rules in config.toml).",
+                &[&count],
+            ),
+            (count, false) => message(
+                "{} search sources active across all tracked albums.",
+                &[&count],
+            ),
+        };
+        (text, false)
     }
 }
 
@@ -800,6 +931,12 @@ pub(crate) struct SettingsPane {
     app: Option<AppStateDto>,
     timers: [Entity<Input>; 5],
     flags: ScheduleFlags,
+    cleanup_mode_choice: ScheduledCleanup,
+    confirm_archive_mode: bool,
+    cleanup_saved: CleanupScheduleSnapshot,
+    run_at_login_saved: bool,
+    cleanup_mode_select: Entity<SelectState<CleanupModeList>>,
+    cleanup_mode_language: Language,
     schedule_dirty: bool,
     saving_schedule: bool,
     schedule_error: Option<String>,
@@ -848,6 +985,8 @@ impl SettingsPane {
         let search = cx.new(|cx| Input::new("", "Search settings", false, cx));
         subscriptions.push(cx.subscribe(&search, |_, _, _: &InputChanged, cx| cx.notify()));
         let pickers = AppearancePickers::new(window, cx, &mut subscriptions);
+        let (cleanup_mode_select, cleanup_mode_language) =
+            Self::new_cleanup_mode_picker(window, cx, &mut subscriptions);
         let credentials = (cfg!(windows) && !runtime.is_demo()).then(|| {
             let inputs =
                 Service::ALL.map(|svc| cx.new(|cx| Input::new("", svc.placeholder(), true, cx)));
@@ -893,6 +1032,12 @@ impl SettingsPane {
             app: None,
             timers,
             flags: ScheduleFlags::default(),
+            cleanup_mode_choice: ScheduledCleanup::default(),
+            confirm_archive_mode: false,
+            cleanup_saved: CleanupScheduleSnapshot::default(),
+            run_at_login_saved: false,
+            cleanup_mode_select,
+            cleanup_mode_language,
             schedule_dirty: false,
             saving_schedule: false,
             schedule_error: None,
@@ -912,6 +1057,47 @@ impl SettingsPane {
         };
         pane.refresh(cx);
         pane
+    }
+
+    fn new_cleanup_mode_picker(
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        subscriptions: &mut Vec<Subscription>,
+    ) -> (Entity<SelectState<CleanupModeList>>, Language) {
+        let cleanup_mode_language = Style::current(cx).language.resolved();
+        let cleanup_mode_choice = ScheduledCleanup::default();
+        let cleanup_mode_select = cx.new(|cx| {
+            let mut state =
+                SelectState::new(cleanup_mode_items(cleanup_mode_language), None, window, cx);
+            state.set_selected_value(&cleanup_mode_choice, window, cx);
+            state
+        });
+        subscriptions.push(cx.subscribe(
+            &cleanup_mode_select,
+            |pane, _, event: &SelectEvent<CleanupModeList>, cx| {
+                if let SelectEvent::Confirm(Some(next)) = event {
+                    if pane.schedule_flags_editable() {
+                        let confirm_archive = *next == pane.cleanup_saved.mode.mode
+                            && next.includes_archive()
+                            && !pane.cleanup_saved.mode.archive_allowed;
+                        if pane.cleanup_mode_choice != *next
+                            || pane.confirm_archive_mode != confirm_archive
+                        {
+                            pane.cleanup_mode_choice = *next;
+                            pane.confirm_archive_mode = confirm_archive;
+                            pane.refresh_dirty(cx);
+                            pane.schedule_error = None;
+                            clear_notice(NoticeSource::Schedule, cx);
+                            cx.notify();
+                        }
+                    } else {
+                        // Snap the Select widget back to the accepted draft mode on the next render.
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        (cleanup_mode_select, cleanup_mode_language)
     }
 
     fn reveal_schedule_status(
@@ -969,9 +1155,7 @@ impl SettingsPane {
                     && !this.saving_schedule
                     && !this.credentials.as_ref().is_some_and(|c| c.saving)
                 {
-                    if !this.schedule_dirty {
-                        this.bind_schedule(&app.schedule, cx);
-                    }
+                    this.reconcile_schedule(&app.schedule, cx);
                     this.app = Some(app);
                     this.refresh_dirty(cx);
                     cx.notify();
@@ -984,8 +1168,42 @@ impl SettingsPane {
         .detach();
     }
 
+    fn reconcile_schedule(&mut self, dto: &ScheduleDto, cx: &mut Context<'_, Self>) {
+        if !self.schedule_dirty {
+            self.bind_schedule(dto, cx);
+            return;
+        }
+
+        // A timer edit must not freeze otherwise unedited cleanup or startup choices.
+        if !self.cleanup_schedule_dirty(cx) {
+            self.bind_cleanup(dto);
+            for (field, value) in [
+                (TimerField::CleanupTimes, dto.auto_trash_times.join(", ")),
+                (
+                    TimerField::CleanupHours,
+                    dto.auto_trash_interval_hours.to_string(),
+                ),
+            ] {
+                self.timers[field as usize].update(cx, |input, cx| input.set_text(&value, cx));
+            }
+        }
+        if self.flags.start_at_login == self.run_at_login_saved {
+            self.run_at_login_saved = dto.run_at_login;
+            self.flags.start_at_login = dto.run_at_login;
+        }
+    }
+
+    fn bind_cleanup(&mut self, dto: &ScheduleDto) {
+        self.cleanup_saved = saved_cleanup(dto);
+        self.cleanup_mode_choice = self.cleanup_saved.mode.mode;
+        self.confirm_archive_mode = false;
+        self.flags.cleanup = dto.auto_trash_enabled;
+    }
+
     fn bind_schedule(&mut self, dto: &ScheduleDto, cx: &mut Context<'_, Self>) {
         self.flags = ScheduleFlags::from_dto(dto);
+        self.bind_cleanup(dto);
+        self.run_at_login_saved = dto.run_at_login;
         for (input, val) in self.timers.iter().zip(timer_values(dto)) {
             input.update(cx, |input, cx| {
                 input.set_text(&val, cx);
@@ -994,9 +1212,32 @@ impl SettingsPane {
         }
     }
 
+    fn sync_cleanup_mode_picker(
+        &mut self,
+        style: &Style,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let language = style.language.resolved();
+        if self.cleanup_mode_language != language {
+            self.cleanup_mode_language = language;
+            self.cleanup_mode_select.update(cx, |state, cx| {
+                state.set_items(cleanup_mode_items(language), window, cx);
+            });
+        }
+        if self.cleanup_mode_select.read(cx).selected_value() != Some(&self.cleanup_mode_choice) {
+            let selected = self.cleanup_mode_choice;
+            self.cleanup_mode_select.update(cx, |state, cx| {
+                state.set_selected_value(&selected, window, cx);
+            });
+        }
+    }
+
     fn refresh_dirty(&mut self, cx: &App) {
         self.schedule_dirty = self.app.as_ref().is_some_and(|app| {
             self.flags != ScheduleFlags::from_dto(&app.schedule)
+                || self.cleanup_schedule_dirty(cx)
+                || self.flags.start_at_login != self.run_at_login_saved
                 || self
                     .timers
                     .iter()
@@ -1076,6 +1317,35 @@ impl SettingsPane {
         }
     }
 
+    fn cleanup_mode_edit(&self) -> Option<ScheduledCleanup> {
+        (self.cleanup_mode_choice != self.cleanup_saved.mode.mode || self.confirm_archive_mode)
+            .then_some(self.cleanup_mode_choice)
+    }
+
+    fn schedule_request(&self, cx: &App) -> Result<ScheduleUpdateReq, String> {
+        let mode = self.cleanup_mode_edit();
+        let enabled =
+            (self.flags.cleanup != self.cleanup_saved.enabled).then_some(self.flags.cleanup);
+        let (update_times, update_interval) = self.cleanup_timing_edits(cx);
+        let cleanup_change =
+            (mode.is_some() || enabled.is_some() || update_times || update_interval).then(|| {
+                CleanupScheduleChange {
+                    expected: self.cleanup_saved.clone(),
+                    mode,
+                    enabled,
+                    update_times,
+                    update_interval,
+                }
+            });
+        timer_req(
+            self.flags,
+            cleanup_change,
+            (self.flags.start_at_login != self.run_at_login_saved)
+                .then_some(self.flags.start_at_login),
+            self.timers.each_ref().map(|input| input.read(cx).text()),
+        )
+    }
+
     fn save_schedule(&mut self, cx: &mut Context<'_, Self>) {
         if !self.schedule_dirty || self.saving_schedule {
             return;
@@ -1083,10 +1353,7 @@ impl SettingsPane {
         self.schedule_status_scroll
             .set_offset(gpui::Point::default());
         clear_notice(NoticeSource::Schedule, cx);
-        let req = match timer_req(
-            self.flags,
-            self.timers.each_ref().map(|input| input.read(cx).text()),
-        ) {
+        let req = match self.schedule_request(cx) {
             Ok(req) => req,
             Err(err) => {
                 self.schedule_error = Some(err);
@@ -1116,6 +1383,12 @@ impl SettingsPane {
                             app.schedule = dto;
                         }
                         show_notice(NoticeSource::Schedule, "Schedule saved.", cx);
+                    }
+                    Err(err) if err.kind == BackendErrorKind::Conflict
+                        && err.message == CLEANUP_SETTINGS_CHANGED => {
+                        this.schedule_error = Some(tr(
+                            "Saved cleanup settings changed. Revert the draft, then choose the cleanup settings again.",
+                        ).to_owned());
                     }
                     Err(err) => this.schedule_error = Some(err.message),
                 }
@@ -1512,19 +1785,28 @@ impl SettingsPane {
             ))
     }
 
+    fn cleanup_timing_edits(&self, cx: &App) -> (bool, bool) {
+        (
+            self.timers[TimerField::CleanupTimes as usize]
+                .read(cx)
+                .text()
+                != self.cleanup_saved.times.join(", "),
+            self.timers[TimerField::CleanupHours as usize]
+                .read(cx)
+                .text()
+                != self.cleanup_saved.interval_hours.to_string(),
+        )
+    }
+
     fn cleanup_schedule_dirty(&self, cx: &App) -> bool {
-        self.app.as_ref().is_some_and(|app| {
-            let dto = &app.schedule;
-            self.flags.cleanup != dto.auto_trash_enabled
-                || self.timers[TimerField::CleanupTimes as usize]
-                    .read(cx)
-                    .text()
-                    != dto.auto_trash_times.join(", ")
-                || self.timers[TimerField::CleanupHours as usize]
-                    .read(cx)
-                    .text()
-                    != dto.auto_trash_interval_hours.to_string()
-        })
+        if self.app.is_none() {
+            return false;
+        }
+        let (times, interval) = self.cleanup_timing_edits(cx);
+        self.flags.cleanup != self.cleanup_saved.enabled
+            || self.cleanup_mode_edit().is_some()
+            || times
+            || interval
     }
 
     fn schedule_rule(&self, cleanup: Option<CleanupView>, cx: &mut Context<'_, Self>) -> Div {
@@ -1573,20 +1855,34 @@ impl SettingsPane {
                     )),
             );
         if let Some(view) = cleanup {
-            if let Some(mode) = view.mode {
-                rule = rule.child(
-                    note(gpui::text!(message(
-                        "Saved mode: {} (config.toml)",
-                        &[&mode]
-                    )))
-                    .debug_selector(|| "settings-cleanup-saved-mode".into()),
-                );
-            }
+            rule = rule.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .max_w_full()
+                    .child(note(tr(CLEANUP_MODE_LABEL)))
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-cleanup-mode".into())
+                            .w(px(346.))
+                            .max_w_full()
+                            .child(
+                                Select::new(&self.cleanup_mode_select)
+                                    .id("settings-cleanup-mode-select")
+                                    .w_full()
+                                    .disabled(!self.schedule_flags_editable())
+                                    .accessibility_label(tr(CLEANUP_MODE_LABEL)),
+                            ),
+                    ),
+            );
             rule = if saved.is_some() {
-                rule.child(
+                let status = if view.state_warning {
+                    warning(gpui::text!(view.state))
+                } else {
                     note(gpui::text!(view.state))
-                        .debug_selector(|| "settings-cleanup-effective-scope".into()),
-                )
+                };
+                rule.child(status.debug_selector(|| "settings-cleanup-effective-scope".into()))
             } else {
                 rule.child(pending_line(
                     "settings-cleanup-scope-pending",
@@ -1595,7 +1891,7 @@ impl SettingsPane {
                     cx,
                 ))
             };
-            if view.warning {
+            if view.archive_warning {
                 rule = rule.child(
                     warning(gpui::text!(tr(ARCHIVE_WARNING)))
                         .debug_selector(|| "settings-cleanup-archive-warning".into()),
@@ -1606,7 +1902,14 @@ impl SettingsPane {
     }
 
     fn schedule(&self, cx: &mut Context<'_, Self>) -> Div {
-        let cleanup = cleanup_view(self.app.as_ref(), self.cleanup_schedule_dirty(cx));
+        let cleanup = cleanup_view(
+            self.app.as_ref(),
+            self.cleanup_mode_choice,
+            self.flags.cleanup,
+            self.cleanup_schedule_dirty(cx),
+            self.cleanup_mode_edit()
+                .is_some_and(ScheduledCleanup::includes_archive),
+        );
         let cleanup_unsaved = cleanup.unsaved;
         let mut result = section_card(
             IconName::Calendar,
@@ -1794,7 +2097,12 @@ impl Section {
         };
         let commands: &[&str] = match self {
             Self::Appearance => &[COPY_THEME_LABEL, PREVIEW_THEME_LABEL, RESET_STYLE_LABEL],
-            Self::Schedule => &[WATCH_CHECK_LABEL],
+            Self::Schedule => &[
+                WATCH_CHECK_LABEL,
+                CLEANUP_MODE_LABEL,
+                "Search & Trash",
+                "Archive to Trash",
+            ],
             _ => &[],
         };
         let keys = commands
@@ -2141,7 +2449,9 @@ impl SettingsPane {
 impl Render for SettingsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        self.pickers.sync(&Style::current(cx), window, cx);
+        let style = Style::current(cx);
+        self.pickers.sync(&style, window, cx);
+        self.sync_cleanup_mode_picker(&style, window, cx);
         let query = vietnamese_fold(self.search.read(cx).text().trim());
         let mut body = div().w_full().min_w_0().flex().flex_col().gap_4();
         let mut found = false;
@@ -2474,25 +2784,112 @@ mod tests {
     }
 
     #[test]
-    fn both_mode_is_saved_even_with_a_pending_timer_edit() {
+    fn cleanup_view_reports_mode_sources_and_blockers() {
         let mut app = fixture();
         app.schedule.cleanup_scope = Some(CleanupScopeDto {
             configured_mode: ScheduledCleanup::Both,
             allowed_mode: Some(ScheduledCleanup::ArchiveToTrash),
+            configured_search_sources: 2,
+            active_search_sources: 0,
+            skipped_search_sources: 2,
+            unrestricted_search_sources: 0,
+            restricted_albums: false,
+            archive_allowed: true,
         });
-        let off = cleanup_view(Some(&app), true);
-        assert_eq!(off.mode, Some("Search & Trash + Archive to Trash"));
+        let off = cleanup_view(Some(&app), ScheduledCleanup::Both, false, true, false);
         assert_eq!(off.state, "Saved schedule: Off");
-        assert!(off.warning && off.unsaved);
+        assert!(!off.state_warning && off.archive_warning && off.unsaved);
+
         app.schedule.auto_trash_enabled = true;
-        assert!(
-            cleanup_view(Some(&app), false)
-                .state
-                .contains("Archive to Trash only")
+        let all_excluded = cleanup_view(Some(&app), ScheduledCleanup::Both, true, false, false);
+        assert!(all_excluded.state.contains("Archive to Trash only"));
+        assert!(all_excluded.state_warning && all_excluded.archive_warning);
+
+        app.schedule.cleanup_scope = Some(CleanupScopeDto {
+            configured_mode: ScheduledCleanup::SearchAndTrash,
+            allowed_mode: Some(ScheduledCleanup::SearchAndTrash),
+            configured_search_sources: 17,
+            active_search_sources: 16,
+            skipped_search_sources: 1,
+            unrestricted_search_sources: 0,
+            restricted_albums: true,
+            archive_allowed: false,
+        });
+        let partial = cleanup_view(
+            Some(&app),
+            ScheduledCleanup::SearchAndTrash,
+            true,
+            false,
+            false,
         );
+        assert!(partial.state.contains("16 of 17 search sources active"));
+        assert!(partial.state_warning && !partial.archive_warning);
+
+        app.schedule.cleanup_scope = Some(CleanupScopeDto {
+            configured_mode: ScheduledCleanup::SearchAndTrash,
+            allowed_mode: Some(ScheduledCleanup::SearchAndTrash),
+            configured_search_sources: 17,
+            active_search_sources: 17,
+            skipped_search_sources: 0,
+            unrestricted_search_sources: 17,
+            restricted_albums: false,
+            archive_allowed: false,
+        });
+        let all_active = cleanup_view(
+            Some(&app),
+            ScheduledCleanup::SearchAndTrash,
+            true,
+            false,
+            false,
+        );
+        assert_eq!(
+            all_active.state,
+            "17 search sources active across all tracked albums."
+        );
+        assert!(!all_active.state_warning && !all_active.archive_warning);
+
+        if let Some(scope) = &mut app.schedule.cleanup_scope {
+            scope.restricted_albums = true;
+            scope.unrestricted_search_sources = 5;
+        }
+        let mixed = cleanup_view(
+            Some(&app),
+            ScheduledCleanup::SearchAndTrash,
+            true,
+            false,
+            false,
+        );
+        assert!(mixed.state.contains("5 span all tracked albums"));
+        assert!(mixed.state_warning);
+
+        if let Some(scope) = &mut app.schedule.cleanup_scope {
+            scope.configured_mode = ScheduledCleanup::ArchiveToTrash;
+            scope.archive_allowed = false;
+            scope.allowed_mode = None;
+        }
+        let blocked = cleanup_view(
+            Some(&app),
+            ScheduledCleanup::ArchiveToTrash,
+            true,
+            false,
+            false,
+        );
+        assert!(blocked.state.contains("Archive to Trash is blocked."));
+        assert!(!blocked.state.contains("Sweeps"));
+        assert!(blocked.state_warning);
+        let preview = cleanup_view(
+            Some(&app),
+            ScheduledCleanup::ArchiveToTrash,
+            true,
+            true,
+            true,
+        );
+        assert!(preview.state.contains("Sweeps"));
+        assert!(!preview.state.contains("blocked"));
+
         app.db_exists = false;
         assert!(
-            cleanup_view(Some(&app), false)
+            cleanup_view(Some(&app), ScheduledCleanup::Both, true, false, false)
                 .state
                 .contains("no local library")
         );
@@ -2505,12 +2902,13 @@ mod tests {
             close_to_tray: true,
             ..Default::default()
         };
-        let req = timer_req(flags, ["5", "", "0", "03:00, 03:00", "6"])
+        let req = timer_req(flags, None, None, ["5", "", "0", "03:00, 03:00", "6"])
             .expect("validate the fixture schedule");
         assert_eq!(req.auto_trash_times, ["03:00"]);
+        assert_eq!(req.cleanup_change, None);
         assert!(req.close_to_tray);
-        assert!(timer_req(flags, ["five", "", "0", "03:00", "6"]).is_err());
-        assert!(timer_req(flags, ["5", "", "0", "25:00", "6"]).is_err());
+        assert!(timer_req(flags, None, None, ["five", "", "0", "03:00", "6"]).is_err());
+        assert!(timer_req(flags, None, None, ["5", "", "0", "25:00", "6"]).is_err());
     }
 
     #[test]
@@ -3039,6 +3437,213 @@ mod tests {
             );
         }
 
+        #[gpui::test]
+        fn watch_timer_edit_follows_an_external_cleanup_update(cx: &mut TestAppContext) {
+            assert!(check_unedited_cleanup_refresh(cx).is_some());
+        }
+
+        fn check_unedited_cleanup_refresh(cx: &mut TestAppContext) -> Option<()> {
+            let (studio, cx, _temp) = compact_settings(cx, Language::En)?;
+            click(cx, "settings-Schedule")?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            pane.update(cx, |pane, cx| {
+                let mut app = fixture();
+                app.schedule.cleanup_scope = Some(CleanupScopeDto {
+                    configured_mode: ScheduledCleanup::Both,
+                    archive_allowed: true,
+                    ..CleanupScopeDto::default()
+                });
+                pane.bind_schedule(&app.schedule, cx);
+                pane.app = Some(app.clone());
+                pane.timers[TimerField::WatchMinutes as usize].update(cx, |input, cx| {
+                    input.set_text("61", cx);
+                });
+                pane.refresh_dirty(cx);
+                assert!(pane.schedule_dirty);
+                let scope = app.schedule.cleanup_scope.as_mut();
+                if let Some(scope) = scope {
+                    scope.configured_mode = ScheduledCleanup::SearchAndTrash;
+                    scope.archive_allowed = false;
+                }
+                app.schedule.auto_trash_interval_hours = 24;
+                app.schedule.auto_trash_times = vec!["05:00".to_owned()];
+                pane.reconcile_schedule(&app.schedule, cx);
+                pane.app = Some(app);
+                pane.refresh_dirty(cx);
+                assert_eq!(pane.cleanup_mode_choice, ScheduledCleanup::SearchAndTrash);
+                assert!(pane.schedule_dirty);
+                let request = pane.schedule_request(cx).ok()?;
+                assert_eq!(request.cleanup_change, None);
+                assert_eq!(request.run_at_login, None);
+                assert_eq!(request.live_watch_interval_minutes, 61);
+                assert_eq!(request.auto_trash_interval_hours, 24);
+                assert_eq!(request.auto_trash_times, ["05:00"]);
+                Some(())
+            })
+        }
+
+        #[gpui::test]
+        fn blocked_archive_needs_an_explicit_picker_confirmation(cx: &mut TestAppContext) {
+            assert!(check_same_mode_archive_consent(cx).is_some());
+        }
+
+        fn check_same_mode_archive_consent(cx: &mut TestAppContext) -> Option<()> {
+            let (studio, cx, temp) = compact_settings(cx, Language::En)?;
+            let config = temp.path().join("config.toml");
+            std::fs::write(
+                &config,
+                "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n[search_trash]\nscheduled_cleanup = \"archive_to_trash\"\n",
+            ).ok()?;
+            w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).ok()?;
+            click(cx, "settings-Schedule")?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            pane.update(cx, SettingsPane::refresh);
+            redraw(cx);
+            assert!(tree(cx)?.contains("Archive to Trash is blocked."));
+            assert!(!tree(cx)?.contains("Sweeps tracked uploads"));
+
+            let choose = |cx: &mut VisualTestContext| {
+                let form = cx.debug_bounds("settings-form-viewport")?;
+                scroll_at(cx, form.center(), -1_500.);
+                click(cx, "settings-cleanup-mode")?;
+                click(cx, "cleanup-mode-option-archive_to_trash")
+            };
+            choose(cx)?;
+            let pending = pane.read_with(cx, SettingsPane::schedule_request).ok()?;
+            assert_eq!(
+                pending.cleanup_change.and_then(|change| change.mode),
+                Some(ScheduledCleanup::ArchiveToTrash)
+            );
+            assert!(tree(cx)?.contains("Sweeps tracked uploads"));
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            scroll_at(cx, form.center(), -1_500.);
+            click(cx, "settings-revert-schedule")?;
+            assert!(tree(cx)?.contains("Archive to Trash is blocked."));
+
+            cx.update(|window, app| {
+                studio.update(app, |studio, cx| {
+                    let mut style = Style::current(cx);
+                    style.language = Language::Vi;
+                    studio.change_style(style, window, cx);
+                });
+            });
+            redraw(cx);
+            assert!(tree(cx)?.contains("Chưa cho phép chuyển ảnh lưu trữ vào thùng rác."));
+            let reverted = pane.read_with(cx, SettingsPane::schedule_request).ok()?;
+            assert!(reverted.cleanup_change.is_none());
+            assert!(
+                !w2g_core::config::load_config_doc(&config)
+                    .ok()?
+                    .search_trash
+                    .scheduled_archive_allow_all_albums
+            );
+
+            choose(cx)?;
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            scroll_at(cx, form.center(), -1_500.);
+            click(cx, "settings-save-schedule")?;
+            redraw(cx);
+            let saved = w2g_core::config::load_config_doc(&config)
+                .ok()?
+                .search_trash;
+            assert_eq!(saved.scheduled_cleanup, ScheduledCleanup::ArchiveToTrash);
+            assert!(saved.scheduled_archive_allow_all_albums);
+            assert!(!saved.allow_all_albums);
+            Some(())
+        }
+
+        #[gpui::test]
+        fn cleanup_mode_select_updates_draft_warning_request_and_revert(cx: &mut TestAppContext) {
+            assert!(
+                check_cleanup_mode_select_and_revert(cx).is_some(),
+                "select a cleanup mode in Studio, preview the warning, verify the typed save request, and revert"
+            );
+        }
+
+        fn check_cleanup_mode_select_and_revert(cx: &mut TestAppContext) -> Option<()> {
+            let (studio, cx, temp) = compact_settings(cx, Language::En)?;
+            let cfg_path = temp.path().join("config.toml");
+            std::fs::write(
+                &cfg_path,
+                "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n\n[search_trash]\nkeywords = [\"poster\"]\nallow_all_albums = true\n",
+            )
+            .ok()?;
+            w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).ok()?;
+
+            click(cx, "settings-Schedule")?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            pane.update(cx, SettingsPane::refresh);
+            redraw(cx);
+            assert!(
+                tree(cx)?.contains("1 search source active across all tracked albums."),
+                "initial scope summary should report the active source"
+            );
+            assert!(
+                cx.debug_bounds("settings-cleanup-archive-warning")
+                    .is_none()
+            );
+
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            scroll_at(cx, form.center(), -1_500.);
+            click(cx, "settings-cleanup-mode")?;
+            click(cx, "cleanup-mode-option-both")?;
+
+            assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
+            assert_eq!(
+                pane.read_with(cx, |pane, _| pane.cleanup_mode_choice),
+                ScheduledCleanup::Both
+            );
+            assert!(
+                cx.debug_bounds("settings-cleanup-archive-warning")
+                    .is_some(),
+                "selecting Both must show the Archive warning before saving"
+            );
+            let req = pane.read_with(cx, SettingsPane::schedule_request).ok()?;
+            assert_eq!(
+                req.cleanup_change.and_then(|change| change.mode),
+                Some(ScheduledCleanup::Both)
+            );
+
+            scroll_at(cx, form.center(), -1_500.);
+            click(cx, "settings-revert-schedule")?;
+            assert!(
+                !pane.read_with(cx, |pane, _| pane.schedule_dirty),
+                "Revert Draft must clear dirty state"
+            );
+            assert_eq!(
+                pane.read_with(cx, |pane, _| pane.cleanup_mode_choice),
+                ScheduledCleanup::SearchAndTrash
+            );
+            assert!(
+                cx.debug_bounds("settings-cleanup-archive-warning")
+                    .is_none(),
+                "reverting to Search & Trash must hide the Archive warning"
+            );
+
+            // Switching Studio language refreshes Cleanup mode option labels live.
+            cx.update(|window, app| {
+                studio.update(app, |studio, cx| {
+                    let mut style = Style::current(cx);
+                    style.language = Language::Vi;
+                    studio.change_style(style, window, cx);
+                });
+            });
+            redraw(cx);
+            assert!(
+                tree(cx)?.contains("1 nguồn tìm kiếm đang hoạt động trên mọi album đang theo dõi."),
+                "Vietnamese scope summary should update after language switch"
+            );
+            assert!(
+                pane.read_with(cx, |pane, app| {
+                    pane.cleanup_mode_select.read(app).selected_value()
+                        == Some(&ScheduledCleanup::SearchAndTrash)
+                        && pane.cleanup_mode_language == Language::Vi
+                }),
+                "cleanup mode picker must preserve selection and update language"
+            );
+            Some(())
+        }
+
         fn check_schedule_feedback_layout(cx: &mut TestAppContext) -> Option<()> {
             const INTERVAL: &str = "timer-4";
             let (studio, cx, temp) = compact_settings(cx, Language::Vi)?;
@@ -3054,6 +3659,8 @@ mod tests {
                 app.schedule.cleanup_scope = Some(CleanupScopeDto {
                     configured_mode: ScheduledCleanup::ArchiveToTrash,
                     allowed_mode: Some(ScheduledCleanup::ArchiveToTrash),
+                    archive_allowed: true,
+                    ..CleanupScopeDto::default()
                 });
                 app.schedule.auto_trash_enabled = true;
                 app.schedule.live_watch_enabled = true;
@@ -3349,7 +3956,7 @@ mod tests {
                 cx.debug_bounds("settings-form-viewport")?,
                 cx.debug_bounds("watch-check")?,
                 cx.debug_bounds("settings-watch-status")?,
-                cx.debug_bounds("settings-cleanup-saved-mode")?,
+                cx.debug_bounds("settings-cleanup-mode")?,
                 cx.debug_bounds("settings-cleanup-effective-scope")?,
                 cx.debug_bounds("settings-cleanup-archive-warning")?,
                 cx.debug_bounds("settings-save-schedule")?,
@@ -3378,6 +3985,8 @@ mod tests {
                 ("sch", true),
                 ("Check Now", true),
                 ("Kiểm tra ngay", true),
+                ("Cleanup mode", true),
+                ("Chế độ dọn dẹp", true),
                 ("Ayu Dark", false),
                 ("color sch", false),
                 ("Chế độ màu", false),

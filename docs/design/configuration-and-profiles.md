@@ -90,7 +90,7 @@ edit it intentionally and preview with `search-and-trash --dry-run` first.
 - [`config.rs`](../../crates/w2g-core/src/config.rs) — loads global `config.toml`, resolves credentials via [`credentials.rs`](../../crates/w2g-core/src/credentials.rs), and owns atomic `save_config_doc`, `load_settings_with_albums`, `[search_trash]` sync helpers, and `Settings`.
 - [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) — defines `ConfigDocument`, global section structs, `DesktopSettings`, `AlbumEntry`, `AlbumOverrides`, `AlbumConfig`, `validate_album_entry`, and `validate_config_doc`.
 - [`albums.rs`](../../crates/w2g-db/src/albums.rs) — `AlbumsStore` CRUD (`list_configured_albums`, `upsert_album_entry`, `remove_configured_album`, `ensure_runtime_album_for_uids`), `1 UID = 1 Album` enforcement, and O(1) rename.
-- [`desktop_config.rs`](../../crates/weibo2gphotos/src/platform/desktop_config.rs) — persists `[desktop]` settings. Pure schedule math (`next_scheduled_run`, `next_interval_run`, `next_combined_run`, `due_schedule_slot`) lives in [`desktop/scheduler.rs`](../../crates/weibo2gphotos/src/desktop/scheduler.rs).
+- [`desktop_config.rs`](../../crates/weibo2gphotos/src/platform/desktop_config.rs) — persists `[desktop]` schedule settings and `[search_trash].scheduled_cleanup`. Pure schedule math (`next_scheduled_run`, `next_interval_run`, `next_combined_run`, `due_schedule_slot`) lives in [`desktop/scheduler.rs`](../../crates/weibo2gphotos/src/desktop/scheduler.rs).
 - [`models.rs`](../../crates/w2g-sync/src/models.rs) — `AlbumFilters` (small per-album `screening`/`favorites` copies, `Arc`-shared `phash`, run scalars, `face_policy()`) and `AlbumProfileFilters`, the shared screening policy bundle.
 - [`sync_run.rs`](../../crates/w2g-sync/src/sync_run.rs) — builds `AlbumProfileFilters` for each run and loads the one per-run `YuNet` detector in portrait mode (`build_face_filter`); the Desktop Studio cache in `jobs_sync.rs` likewise holds one detector per model path.
 
@@ -148,13 +148,12 @@ are documented separately. If quota runs out before required reads finish,
 - `--dry-run` reports observed uploaded matches without changing Google Photos items or `state.sqlite3`. Check the [scan status](#search-completion-and-safe-retry) before interpreting the count.
 - For a scoped Search & Trash or Search & Archive, every tracked owner of the library item must satisfy the same search source's album filters. Copies shared with an out-of-scope album, including aliases known only by media key, are skipped.
 - Live `search-and-trash` and `search-and-archive` take the DB run lock before `.gphotos_maint.lock` in the CLI and Studio. Sync and Watch using that DB cannot change ownership between target selection and the remote write. Preview takes neither lock.
-- [Scheduled cleanup](operations.md#scheduled-jobs) defaults to `search_and_trash` only. Its Search step needs a nonempty album scope for each source, or explicit `allow_all_albums = true` when the pass-wide list is omitted. For a restricted scope, library items with any tracked owner outside that scope are skipped, including shared media-key aliases.
-- To automate Archive, set `scheduled_cleanup` to `archive_to_trash` or `both` and separately set `scheduled_archive_allow_all_albums = true`. Archive targets tracked uploads currently in Google Photos Archive across all albums, independently of Search album filters. Without this separate consent, configuration validation fails and no scheduled Archive request runs.
+- [Scheduled cleanup](operations.md#scheduled-jobs) defaults to `search_and_trash`. Unlike an explicit manual pass, it skips any Search source without an effective include list unless `allow_all_albums = true`. A previously scoped configuration keeps its scope on upgrade. For example, a `poster` rule limited to Album A does not authorize a second, unscoped `menu` rule.
+- The Archive schedule requires mode `archive_to_trash` or `both` and separate consent for its library-wide scope (`scheduled_archive_allow_all_albums = true`). Previous explicit opt-ins remain valid; configs with false or omitted consent can still load but do not schedule Archive.
 
-If an older configuration used `include_albums = []` for scheduled search
-across all albums, that list now matches nothing. Leave it empty to keep
-cleanup disabled, or replace it with named albums. To intentionally recover
-the old all-album Search scope, remove that key and set `allow_all_albums = true`.
+An explicit `include_albums = []` matches nothing for Search, even with
+`allow_all_albums = true`. An explicit per-keyword include list takes precedence
+for that keyword, and still intersects with any pass-wide include list.
 
 ### Search completion and safe retry
 
@@ -184,8 +183,8 @@ as applied locally.
 
 Retry after the rolling quota allows the required scan, or correct a missing
 collection. If the required source set regularly exceeds a full quota window,
-run smaller groups of sources. In scheduled `both` mode, separately authorized
-Archive-to-Trash can still run when Search reports an incomplete status.
+run smaller groups of sources. In scheduled `both` mode, Archive-to-Trash can
+still run when Search reports an incomplete status.
 A hard Search error or a stop request prevents that sweep.
 
 ### Archive staging and manual archive cleanup
@@ -216,10 +215,10 @@ A hard Search error or a stop request prevents that sweep.
 | :--- | :--- | :--- |
 | `search_trash.collections` | `[]` | Utility collection names (e.g. `"Identity"`, `"Screenshots & recordings"`) or `/documents/` URLs to search for matching uploads. |
 | `search_trash.keywords` | `[]` | Free-text Google Photos searches whose matches get trashed (`"phrase"` for exact phrase; unquoted `-term` rejected). |
-| `search_trash.include_albums` | Omitted | An explicit empty list matches nothing. Omission allows manual search across tracked uploads, subject to other filters. Scheduled searches also need explicit scope. |
-| `search_trash.allow_all_albums` | `false` | Opts into scheduled Search without an include list. Cannot be combined with `include_albums`; per-keyword includes and exclusions still apply. |
-| `search_trash.scheduled_cleanup` | `search_and_trash` | Selects Search only, `archive_to_trash`, or `both` on the existing cleanup clock. |
-| `search_trash.scheduled_archive_allow_all_albums` | `false` | Explicitly authorizes the scheduled Archive step across tracked albums. Has no effect unless Archive is selected. |
+| `search_trash.include_albums` | Omitted | Explicit empty lists match nothing. Without an effective include list, manual Search covers all tracked albums subject to exclusions; scheduled Search requires separate consent. |
+| `search_trash.allow_all_albums` | `false` | Lets scheduled Search run sources without an effective include list. Existing include and exclude filters still apply. |
+| `search_trash.scheduled_cleanup` | `search_and_trash` | Selects Search only (`search_and_trash`), Archive only (`archive_to_trash`), or `both` on the scheduled cleanup clock. |
+| `search_trash.scheduled_archive_allow_all_albums` | `false` | Separately authorizes the all-albums Archive pass when the cleanup mode includes Archive. |
 | `search_trash.exclude_albums` | `[]` | Pass-wide album blocklist whose uploaded photos are skipped across all keywords and collections. |
 | `search_trash.keyword_includes` | `{}` | Maps a keyword to album names eligible for that keyword (intersected with `include_albums`). An explicit empty entry disables its search. |
 | `search_trash.keyword_excludes` | `{}` | Maps a keyword to album names skipped for that keyword (unioned with `exclude_albums`). |

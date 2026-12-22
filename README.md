@@ -79,10 +79,10 @@ the existing curation behavior. Nothing requires changing how you name albums.
 
 One safety default changes: ordinary sync will not move displaced duplicates
 to Trash without an explicit setting. Older queued moves stay pending.
-A previously enabled cleanup clock still uses its saved schedule, but it no
-longer sweeps Archive or searches every album without permission. To keep
-those actions, choose the [cleanup mode and scope](docs/design/operations.md#scheduled-jobs)
-explicitly rather than replacing your config.
+A previously enabled cleanup clock keeps its saved times, authorized Search
+sources and any explicit Archive opt-in. An upgrade does not turn on previously
+unscoped Search sources. Review the [cleanup mode and scope](docs/design/operations.md#scheduled-jobs)
+before authorizing anything more.
 
 ### Build
 
@@ -548,11 +548,13 @@ apply it through Google Photos.
 ```
 
 Only the selected settings change; surrounding TOML comments are kept.
-Enabling Sync or Search & Trash requires at least one fixed time or a nonzero
+Enabling Sync or scheduled cleanup requires at least one fixed time or a nonzero
 hourly interval, even in a dry run. If a saved schedule has neither, add a time
 or turn it off with `schedule set --sync off` or `schedule set --trash off`.
-Use an empty `--sync-at` or `--trash-at` to clear fixed times, and use `0`
-to turn off an hourly interval. Times use the host's local time zone. On a cloud host, set the process time zone if
+Use an empty `--sync-at` or `--trash-at` to clear fixed times, use `0`
+to turn off an hourly interval, and use `--cleanup-mode` (`search-and-trash`,
+`archive-to-trash`, or `both`) to choose which passes the cleanup clock may run.
+The [scope rules](docs/design/operations.md#scheduled-jobs) still apply. Times use the host's local time zone. On a cloud host, set the process time zone if
 it should not use the host default. The next-run values from `schedule show`
 are estimates for a fresh scheduler, not the state of an already-running one.
 

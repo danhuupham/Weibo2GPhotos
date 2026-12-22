@@ -54,7 +54,7 @@ use crate::desktop::watcher::LiveWatchLoop;
 use crate::platform::SINGLETON_LOG_THREADS;
 use crate::platform::desktop_config::DesktopSettings;
 use crate::platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path};
-use crate::platform::startup::set_run_at_login_with_home;
+use crate::platform::startup::{is_run_at_login_enabled, set_run_at_login_with_home};
 use crate::services::sino_vietnamese::{HanMode, han_to_sino_vietnamese, sino_vietnamese_to_han};
 
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
@@ -467,21 +467,57 @@ impl DesktopRuntime {
         Ok(view)
     }
 
-    /// Validate and persist `[desktop]` schedule preferences and Windows Run-at-Login registration.
+    /// Save schedule preferences and intentional cleanup or Windows Run-at-Login changes.
     pub fn update_schedule_sync(
         &self,
         req: &ScheduleUpdateReq,
     ) -> Result<ScheduleDto, BackendError> {
+        self.update_schedule_with_startup(req, is_run_at_login_enabled(), |enabled| {
+            let exe = std::env::current_exe()?;
+            set_run_at_login_with_home(enabled, &exe, &self.inner.app_home)
+        })
+    }
+
+    fn update_schedule_with_startup(
+        &self,
+        req: &ScheduleUpdateReq,
+        current_startup: bool,
+        set_startup: impl FnOnce(bool) -> std::io::Result<()>,
+    ) -> Result<ScheduleDto, BackendError> {
         self.inner.config.require_live()?;
         let (desktop, _) = validate_schedule_req(req).map_err(BackendError::bad_request)?;
-        self.inner.config.save_desktop_settings(&desktop)?;
-        let exe = std::env::current_exe()
-            .map_err(|e| BackendError::internal(format!("current_exe failed: {e}")))?;
-        set_run_at_login_with_home(req.run_at_login, &exe, &self.inner.app_home).map_err(|e| {
-            BackendError::internal(format!("Failed to update startup registration: {e}"))
-        })?;
+        let run_at_login = req.run_at_login.unwrap_or(current_startup);
+        let mut startup_changed = false;
+        let saved =
+            self.inner
+                .config
+                .save_schedule_settings(&desktop, req.cleanup_change.as_ref(), || {
+                    if run_at_login != current_startup {
+                        set_startup(run_at_login).map_err(|error| {
+                            w2g_core::config_profiles::ConfigError::Validation(format!(
+                                "Failed to update startup registration: {error}"
+                            ))
+                        })?;
+                        startup_changed = true;
+                    }
+                    Ok(())
+                });
+        let desktop = match saved {
+            Ok(desktop) => desktop,
+            Err(error) => {
+                if startup_changed {
+                    self.inner.jobs.set_run_at_login_flag(run_at_login);
+                    (self.inner.notify_ui)();
+                    return Err(BackendError::internal(format!(
+                        "Run at login changed, but the schedule was not saved: {}",
+                        error.message
+                    )));
+                }
+                return Err(error);
+            }
+        };
         let now = Local::now().naive_local();
-        self.inner.jobs.set_run_at_login_flag(req.run_at_login);
+        self.inner.jobs.set_run_at_login_flag(run_at_login);
         let (sync_anchor, trash_anchor) = self.inner.scheduler.sync_and_anchors(&desktop, now);
         self.inner.watcher.sync_config_snapshot(
             desktop.live_watch_enabled,
@@ -489,8 +525,7 @@ impl DesktopRuntime {
         );
         let (doc, config_error) = self.inner.config.load_cached();
         (self.inner.notify_ui)();
-        let schedule =
-            build_schedule_dto(&desktop, req.run_at_login, sync_anchor, trash_anchor, now);
+        let schedule = build_schedule_dto(&desktop, run_at_login, sync_anchor, trash_anchor, now);
         Ok(with_cleanup_scope(
             schedule,
             config_error.is_none().then_some(&doc.search_trash),
@@ -872,18 +907,27 @@ impl DesktopRuntime {
     }
 }
 
-fn with_cleanup_scope(
+pub(crate) fn with_cleanup_scope(
     mut schedule: ScheduleDto,
     config: Option<&SearchTrashConfig>,
     db_exists: bool,
 ) -> ScheduleDto {
-    schedule.cleanup_scope = config.map(|config| CleanupScopeDto {
-        configured_mode: config.scheduled_cleanup,
-        allowed_mode: if db_exists {
-            config.effective_scheduled_cleanup()
-        } else {
-            None
-        },
+    schedule.cleanup_scope = config.map(|config| {
+        let summary = config.search_scope_summary();
+        CleanupScopeDto {
+            configured_mode: config.scheduled_cleanup,
+            allowed_mode: if db_exists {
+                config.effective_scheduled_cleanup()
+            } else {
+                None
+            },
+            configured_search_sources: summary.configured_sources,
+            active_search_sources: summary.active_sources,
+            skipped_search_sources: summary.skipped_sources,
+            unrestricted_search_sources: summary.unrestricted_search_sources,
+            restricted_albums: summary.restricted_albums,
+            archive_allowed: config.scheduled_archive_allow_all_albums,
+        }
     });
     if schedule
         .cleanup_scope
@@ -973,7 +1017,182 @@ impl AppBackend for DesktopRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::types::ScheduledCleanup;
+    use crate::desktop::types::{
+        BackendErrorKind, CleanupScheduleChange, CleanupScheduleSnapshot, ScheduledCleanup,
+    };
+    use crate::platform::desktop_config::CleanupModeSettings;
+    use w2g_core::config::load_config_doc;
+
+    fn schedule_fixture() -> (
+        tempfile::TempDir,
+        PathBuf,
+        DesktopRuntime,
+        ScheduleUpdateReq,
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        std::fs::write(&config, "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n[search_trash]\nkeywords = [\"poster\"]\n").unwrap();
+        let runtime = DesktopRuntime::new(
+            home.path().to_path_buf(),
+            config.clone(),
+            home.path().join("state.sqlite3"),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let req = ScheduleUpdateReq {
+            auto_sync_enabled: false,
+            auto_sync_times: vec![],
+            auto_sync_interval_hours: 0,
+            auto_trash_enabled: true,
+            auto_trash_times: vec![],
+            auto_trash_interval_hours: 1,
+            cleanup_change: Some(CleanupScheduleChange {
+                expected: CleanupScheduleSnapshot {
+                    enabled: true,
+                    interval_hours: 1,
+                    ..CleanupScheduleSnapshot::default()
+                },
+                mode: Some(ScheduledCleanup::Both),
+                enabled: None,
+                update_times: false,
+                update_interval: false,
+            }),
+            live_watch_enabled: false,
+            live_watch_interval_minutes: 61,
+            run_at_login: None,
+            close_to_tray: true,
+        };
+        (home, config, runtime, req)
+    }
+
+    #[test]
+    fn stale_cleanup_edit_cannot_restore_archive_or_touch_startup() {
+        let (_home, config, runtime, mut req) = schedule_fixture();
+        let calls = std::cell::Cell::new(0);
+        let startup = |_| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        runtime
+            .update_schedule_with_startup(&req, false, startup)
+            .unwrap();
+        assert!(
+            load_config_doc(&config)
+                .unwrap()
+                .search_trash
+                .scheduled_archive_allow_all_albums
+        );
+        // Another process changes the saved mode using the same writer as the CLI.
+        crate::platform::desktop_config::edit_schedule_settings(&config, false, |desktop, _| {
+            Ok((
+                desktop.clone(),
+                CleanupModeSettings::selected(ScheduledCleanup::SearchAndTrash),
+            ))
+        })
+        .unwrap();
+        let before = std::fs::read(&config).unwrap();
+        req.cleanup_change = Some(CleanupScheduleChange {
+            expected: CleanupScheduleSnapshot {
+                mode: CleanupModeSettings::selected(ScheduledCleanup::Both),
+                enabled: true,
+                interval_hours: 1,
+                ..CleanupScheduleSnapshot::default()
+            },
+            mode: Some(ScheduledCleanup::ArchiveToTrash),
+            enabled: None,
+            update_times: false,
+            update_interval: false,
+        });
+        req.run_at_login = Some(true);
+        let error = runtime
+            .update_schedule_with_startup(&req, false, startup)
+            .unwrap_err();
+        assert_eq!(error.kind, BackendErrorKind::Conflict);
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+
+        req.cleanup_change = None;
+        req.run_at_login = None;
+        req.live_watch_interval_minutes = 62;
+        runtime
+            .update_schedule_with_startup(&req, true, startup)
+            .unwrap();
+        assert_eq!(calls.get(), 0, "no startup registration attempted");
+        let saved = load_config_doc(&config).unwrap();
+        assert_eq!(saved.desktop.live_watch_interval_minutes, 62);
+        assert_eq!(
+            saved.search_trash.scheduled_cleanup,
+            ScheduledCleanup::SearchAndTrash
+        );
+        assert!(!saved.search_trash.scheduled_archive_allow_all_albums);
+    }
+
+    #[test]
+    fn watch_only_save_preserves_cleanup_edits_from_another_process() {
+        let (_home, config, runtime, mut req) = schedule_fixture();
+        // CLI-style config edit after the Studio draft captured Search/1h/no fixed time.
+        crate::platform::desktop_config::edit_schedule_settings(&config, false, |old, _| {
+            let mut next = old.clone();
+            next.auto_trash_interval_hours = 24;
+            next.auto_trash_times = vec!["05:00".to_owned()];
+            Ok((next, CleanupModeSettings::selected(ScheduledCleanup::Both)))
+        })
+        .unwrap();
+        req.cleanup_change = None;
+        let schedule = runtime
+            .update_schedule_with_startup(&req, false, |_| Ok(()))
+            .unwrap();
+        let saved = load_config_doc(&config).unwrap();
+        assert_eq!(saved.desktop.live_watch_interval_minutes, 61);
+        assert_eq!(saved.desktop.auto_trash_interval_hours, 24);
+        assert_eq!(saved.desktop.auto_trash_times, ["05:00"]);
+        assert!(saved.desktop.auto_trash_enabled);
+        assert_eq!(saved.search_trash.scheduled_cleanup, ScheduledCleanup::Both);
+        assert!(saved.search_trash.scheduled_archive_allow_all_albums);
+        assert_eq!(schedule.auto_trash_interval_hours, 24);
+    }
+
+    #[test]
+    fn schedule_write_failure_reports_already_applied_startup_without_claiming_schedule_saved() {
+        let (_home, config, runtime, mut req) = schedule_fixture();
+        let backup = config.with_extension("original");
+        let before = std::fs::read(&config).unwrap();
+        req.run_at_login = Some(true);
+        let result = runtime.update_schedule_with_startup(&req, false, |enabled| {
+            assert!(enabled);
+            // Make the destination unwritable after validation, without a real registry write.
+            std::fs::rename(&config, &backup)?;
+            std::fs::create_dir_all(&config)
+        });
+        let error = result.unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("Run at login changed, but the schedule was not saved")
+        );
+        assert_eq!(std::fs::read(&backup).unwrap(), before);
+    }
+
+    #[test]
+    fn startup_registration_failure_cannot_enable_archive_on_disk() {
+        let (_home, config, runtime, mut req) = schedule_fixture();
+        let before = std::fs::read(&config).unwrap();
+        req.run_at_login = Some(true);
+        let result = runtime.update_schedule_with_startup(&req, false, |enabled| {
+            assert!(enabled);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "fixture denial",
+            ))
+        });
+        assert!(result.unwrap_err().message.contains("fixture denial"));
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        let doc = load_config_doc(&config).unwrap();
+        assert!(!doc.search_trash.scheduled_archive_allow_all_albums);
+        assert_eq!(
+            doc.search_trash.scheduled_cleanup,
+            ScheduledCleanup::SearchAndTrash
+        );
+    }
 
     #[test]
     fn cleanup_snapshot_shows_only_the_effective_passes_and_hides_blocked_clock() {
@@ -984,8 +1203,10 @@ mod tests {
         };
         let mut config = SearchTrashConfig {
             scheduled_cleanup: ScheduledCleanup::Both,
+            allow_all_albums: true,
             scheduled_archive_allow_all_albums: true,
             keywords: vec!["fixture".to_owned()],
+            include_albums: Some(Vec::new()),
             ..SearchTrashConfig::default()
         };
         let one_pass = with_cleanup_scope(schedule.clone(), Some(&config), true);
@@ -995,14 +1216,29 @@ mod tests {
             Some(CleanupScopeDto {
                 configured_mode: ScheduledCleanup::Both,
                 allowed_mode: Some(ScheduledCleanup::ArchiveToTrash),
+                configured_search_sources: 1,
+                active_search_sources: 0,
+                skipped_search_sources: 1,
+                unrestricted_search_sources: 0,
+                restricted_albums: false,
+                archive_allowed: true,
             })
         );
 
-        config.allow_all_albums = true;
+        config.include_albums = None;
         let both = with_cleanup_scope(schedule.clone(), Some(&config), true);
         assert_eq!(
-            both.cleanup_scope.unwrap().allowed_mode,
-            Some(ScheduledCleanup::Both)
+            both.cleanup_scope,
+            Some(CleanupScopeDto {
+                configured_mode: ScheduledCleanup::Both,
+                allowed_mode: Some(ScheduledCleanup::Both),
+                configured_search_sources: 1,
+                active_search_sources: 1,
+                skipped_search_sources: 0,
+                unrestricted_search_sources: 1,
+                restricted_albums: false,
+                archive_allowed: true,
+            })
         );
 
         let no_db = with_cleanup_scope(schedule.clone(), Some(&config), false);
@@ -1014,7 +1250,7 @@ mod tests {
         assert!(invalid.next_trash_at.is_none());
 
         config.scheduled_cleanup = ScheduledCleanup::SearchAndTrash;
-        config.allow_all_albums = false;
+        config.include_albums = Some(Vec::new());
         let no_scope = with_cleanup_scope(schedule, Some(&config), true);
         assert!(no_scope.auto_trash_enabled);
         assert_eq!(no_scope.cleanup_scope.unwrap().allowed_mode, None);

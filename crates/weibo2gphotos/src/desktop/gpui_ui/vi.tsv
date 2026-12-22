@@ -5,6 +5,8 @@
 (draft)	(nháp)
 0 to leave unset	0 để bỏ trống
 1 album profile	1 hồ sơ album
+1 search source active (filtered by album rules in config.toml).	1 nguồn tìm kiếm đang hoạt động (có lọc theo album trong config.toml).
+1 search source active across all tracked albums.	1 nguồn tìm kiếm đang hoạt động trên mọi album đang theo dõi.
 A personal cookie is required for Live Feed Watch and weibo-follow.	Theo dõi bảng tin và weibo-follow cần cookie cá nhân.
 Accent	Màu nhấn
 Account IDs: {}	ID tài khoản · {}
@@ -78,11 +80,13 @@ Choose a saved album from the library to view its cover candidates.	Chọn một
 Choose an album	Chọn album
 Choose an unused title. Creating this profile does not change Google Photos.	Chọn tên chưa dùng. Tạo hồ sơ không thay đổi Google Photos.
 Choose when Studio checks your feed, syncs photos and runs cleanup.	Chọn khi nào Studio kiểm tra bảng tin, đồng bộ ảnh và dọn dẹp.
-Cleanup blocked: configure a keyword or collection with an allowed album scope in config.toml.	Dọn dẹp bị chặn. Đặt từ khóa hoặc bộ sưu tập kèm phạm vi album trong config.toml.
+Cleanup blocked: add search keywords or collections in config.toml.	Dọn dẹp bị chặn. Hãy thêm từ khóa hoặc bộ sưu tập tìm kiếm trong config.toml.
+Cleanup blocked: all search sources are excluded by album filters in config.toml.	Dọn dẹp bị chặn. Mọi nguồn tìm kiếm đều bị bộ lọc album loại trừ trong config.toml.
 Cleanup blocked: fix the errors in config.toml.	Dọn dẹp bị chặn. Hãy sửa lỗi trong config.toml.
 Cleanup blocked: no local library database.	Dọn dẹp bị chặn. Chưa có dữ liệu thư viện trên máy.
 Cleanup interval	Khoảng dọn dẹp
 Cleanup interval in hours	Khoảng dọn dẹp, tính bằng giờ
+Cleanup mode	Chế độ dọn dẹp
 Clear	Xóa
 Clear Google Photos token…	Xóa mã Google Photos…
 Clear Saved Credential	Xóa thông tin đã lưu
@@ -166,6 +170,8 @@ ETA {} h	Còn khoảng {} giờ
 ETA {} min	Còn khoảng {} phút
 Edit album · {}	Sửa album · {}
 Edit local profile	Sửa hồ sơ trên máy
+Effective scope: Archive to Trash only. All search sources are excluded by album filters in config.toml.	Phạm vi thực tế: chỉ dọn ảnh lưu trữ. Mọi nguồn tìm kiếm đều bị bộ lọc album loại trừ trong config.toml.
+Effective scope: Archive to Trash only. No search keywords or collections configured in config.toml.	Phạm vi thực tế: chỉ dọn ảnh lưu trữ. Chưa có từ khóa hoặc bộ sưu tập tìm kiếm trong config.toml.
 Event Archive	Ảnh sự kiện
 Excluded by filters or on other pages · {}	Không tính ảnh bị ẩn hoặc ở trang khác · {}
 Expired	Hết hạn
@@ -439,11 +445,9 @@ Saved cleanup scope is unavailable.	Không đọc được phạm vi dọn dẹp
 Saved destination	Đích đã lưu
 Saved destination for the selected album	Đích đã lưu của album đang chọn
 Saved local album profile.	Đã lưu hồ sơ album trên máy.
-Saved mode: {} (config.toml)	Chế độ đã lưu · {} (config.toml)
 Saved {} credential.	Đã lưu thông tin đăng nhập {}.
 Saved primary destination (unverified) · {}	Đích chính đã lưu (chưa xác minh) · {}
 Saved schedule: Off	Lịch đã lưu · Tắt
-Saved schedule: On	Lịch đã lưu · Bật
 Saving credentials…	Đang lưu thông tin đăng nhập…
 Saving edits only the local profile. The UID list replaces all current Weibo sources; verify every UID before saving.	Chỉ lưu hồ sơ trên máy. Danh sách UID sẽ thay thế mọi nguồn Weibo hiện tại. Hãy kiểm tra từng UID trước khi lưu.
 Saving…	Đang lưu…
@@ -462,8 +466,7 @@ Scheduled sync · Paused by configuration	Đồng bộ định kỳ · Tạm d�
 Screening and favorites	Lọc và yêu thích
 Search & Archive	Tìm và lưu trữ
 Search & Trash	Tìm và chuyển vào thùng rác
-Search & Trash + Archive to Trash	Chuyển cả kết quả tìm kiếm và ảnh đã lưu trữ vào thùng rác
-Search & Trash uses the sources and album scopes in config.toml.	Tìm và xóa áp dụng cho nguồn và album đã đặt trong config.toml.
+Search & Trash + Archive to Trash	Tìm và xóa + Dọn kho lưu trữ
 Search Studio	Tìm trong Studio
 Search Studio, or use hv: for Hán–Việt	Tìm trong Studio hoặc dùng hv: để tra Hán Việt
 Search Weibo by exact UID or name. Check the account details, then add the source explicitly.	Tìm theo UID hoặc tên Weibo. Kiểm tra tài khoản trước khi thêm nguồn.
@@ -503,6 +506,7 @@ Studio activity	Hoạt động Studio
 Studio quick launcher	Mở nhanh trong Studio
 Studio schedules	Lịch Studio
 Studio stores its settings and photo history on this computer.	Studio lưu cài đặt và lịch sử ảnh trên máy này.
+Sweeps tracked uploads currently in Google Photos Archive.	Chuyển các ảnh đã tải lên trong Kho lưu trữ Google Photos vào thùng rác.
 Sync	Đồng bộ
 Sync & schedules	Đồng bộ và lịch chạy
 Sync Album	Đồng bộ album
@@ -612,6 +616,9 @@ vacuum	thu gọn cơ sở dữ liệu
 {} retrying	{} đang thử lại
 {} retrying · {} failed	{} đang thử lại · {} lỗi
 {} saved covers out of {} targets	Đã lưu {} ảnh bìa cho {} đích
+{} of {} search sources active ({} skipped by album filters in config.toml).	{}/{} nguồn tìm kiếm đang hoạt động ({} bị bỏ qua do bộ lọc album trong config.toml).
+{} search sources active (filtered by album rules in config.toml).	{} nguồn tìm kiếm đang hoạt động (có lọc theo album trong config.toml).
+{} search sources active across all tracked albums.	{} nguồn tìm kiếm đang hoạt động trên mọi album đang theo dõi.
 {} selected	Đã chọn {}
 {} selected ({} off this page)	Đã chọn {} ({} ngoài trang này)
 {} source account	{} tài khoản nguồn
@@ -644,3 +651,9 @@ Color scheme: System	Chế độ màu: Hệ thống
 Search themes	Tìm chủ đề
 Active palette: {}	Bảng màu hiện tại: {}
 Cycle color scheme	Chuyển chế độ màu
+Saved cleanup settings changed. Revert the draft, then choose the cleanup settings again.	Cài đặt dọn ảnh đã thay đổi. Hãy hoàn tác bản nháp rồi chọn lại cài đặt dọn ảnh.
+Effective scope: Archive to Trash only. No search source is allowed by the scheduled search rules in config.toml.	Phạm vi thực tế: chỉ chuyển ảnh lưu trữ vào thùng rác. Không có nguồn nào được phép tìm kiếm theo lịch trong config.toml.
+Cleanup blocked: scheduled search rules in config.toml do not allow any source.	Không thể dọn ảnh: quy tắc tìm kiếm theo lịch trong config.toml không cho phép nguồn nào.
+{} of {} search sources active; {} span all tracked albums and the other active sources are filtered.	Đang dùng {} trong {} nguồn tìm kiếm; {} nguồn áp dụng cho mọi album đang theo dõi, các nguồn đang dùng còn lại có bộ lọc.
+{} of {} search sources active ({} skipped by scheduled search rules in config.toml).	Đang dùng {} trong {} nguồn tìm kiếm (bỏ qua {} nguồn theo quy tắc tìm kiếm theo lịch trong config.toml).
+Archive to Trash is blocked. Select an Archive mode and save to allow it.	Chưa cho phép chuyển ảnh lưu trữ vào thùng rác. Hãy chọn chế độ dọn ảnh lưu trữ rồi lưu để cho phép.
