@@ -77,6 +77,12 @@ filtered series. Average, peak and active slots reflect the visible series.
 under one day it shows hours or minutes, with a minimum of one minute.
 **Sync all albums** starts a full configured run regardless of the current
 workspace or photo filters.
+Studio keeps the last overview for each chart range in
+`studio-dashboard-cache.json` in the app home. It stores aggregate counts, chart
+buckets, and the database path and size, never individual run records or their
+errors. Studio paints that placeholder at launch and replaces it when the fresh
+query finishes. The overview is not reloaded while a sync or maintenance job is
+active; it refreshes once the job goes idle.
 On first run, **Open album library** opens the local profiles without starting
 a job. Before uploading, use **Albums** or the CLI to
 [bind a destination](../../README.md#bind-a-google-photos-destination) and

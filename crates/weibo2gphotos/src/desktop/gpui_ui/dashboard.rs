@@ -4,7 +4,6 @@ use crate::desktop::gpui_ui::locale::{message, tr};
 use std::cmp::Reverse;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use crate::desktop::gpui_ui::theme::{
     FontRole, Tone, card, empty_state, eyebrow, paint_scope, section_title, tone, with_role_font,
@@ -28,7 +27,7 @@ use gpui_component::{
     v_flex,
 };
 use w2g_core::net::sina_cdn::CdnClient;
-use w2g_db::queries::{OverviewPayload, OverviewSummary, UploadBucket};
+use w2g_db::queries::{OverviewPayload, OverviewSummary, UploadBucket, upload_window_minutes};
 
 use super::{
     StudioRoute, Workspace,
@@ -37,7 +36,7 @@ use super::{
     notices::{NoticeEvent, NoticeLevel, NoticeSource},
     number,
 };
-use crate::desktop::dashboard_cache::DashboardState;
+use crate::desktop::dashboard_cache::{DashboardState, cached_overview, remember_overview};
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{
     ActiveJobDto, AppStateDto, ConnectionStatus, JobKind, SyncStartReq, SyncStopReq,
@@ -55,7 +54,6 @@ const RANGES: [(&str, i64, Option<i64>); 7] = [
     ("24D", 24, None),
     ("72D", 72, None),
 ];
-const DB_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const CHART_PLOT_HEIGHT: gpui::Pixels = px(196.);
 const PHOTO_STATUS_HEIGHT: gpui::Pixels = px(186.);
 const PHOTO_STATUS_ROW_HEIGHT: gpui::Pixels = px(31.);
@@ -116,7 +114,6 @@ pub(super) struct DashboardPane {
     overview_task: Option<Task<()>>,
     pending_overview: Option<bool>,
     overview_db_version: Option<String>,
-    last_overview_start: Option<Instant>,
     action_task: Option<Task<()>>,
     force_review: Option<ForceReview>,
     force_trigger: Option<ForceTrigger>,
@@ -150,7 +147,6 @@ impl DashboardPane {
             overview_task: None,
             pending_overview: None,
             overview_db_version: None,
-            last_overview_start: None,
             action_task: None,
             force_review: None,
             force_trigger: None,
@@ -173,6 +169,11 @@ impl DashboardPane {
             self.state_pending = true;
             return;
         }
+        if self.app.is_none() {
+            // The overview does not depend on the app snapshot, so do not make the
+            // first content wait for it.
+            self.load_overview(false, cx);
+        }
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move { runtime.app_state_sync() });
         self.state_task = Some(cx.spawn(async move |this, cx| {
@@ -182,16 +183,12 @@ impl DashboardPane {
     }
 
     fn apply_snapshot(&mut self, snapshot: AppStateDto, cx: &mut Context<'_, Self>) {
-        let initial = self.app.is_none();
         let outcome_changed = self
             .app
             .as_ref()
             .is_some_and(|previous| previous.last_outcome != snapshot.last_outcome);
         let db_changed = self.overview_db_version.as_deref() != Some(snapshot.db_version.as_str());
         let idle = snapshot.active_job.is_none() && snapshot.maintenance_job.is_none();
-        let due = self
-            .last_overview_start
-            .is_none_or(|last| last.elapsed() >= DB_REFRESH_INTERVAL);
         let abandoned_review = self
             .force_review
             .take_if(|review| !can_force(&snapshot, review.job_id));
@@ -210,7 +207,7 @@ impl DashboardPane {
         }
         self.app = Some(snapshot);
         self.state_task = None;
-        if initial || outcome_changed || (db_changed && (idle || due)) {
+        if overview_due(outcome_changed, db_changed, idle) {
             self.load_overview(outcome_changed, cx);
         }
         if std::mem::take(&mut self.state_pending) {
@@ -231,10 +228,15 @@ impl DashboardPane {
         }
         self.overview_error = None;
         self.overview_db_version = self.app.as_ref().map(|app| app.db_version.clone());
-        self.last_overview_start = Some(Instant::now());
         let range = self.range;
         let (_, days, hours) = range;
         let db = self.runtime.db_path().to_path_buf();
+        let cache_path = self.runtime.dashboard_cache_path();
+        if !force && self.overview.is_none() {
+            // Paint the previous payload instead of a skeleton; the fresh query
+            // below always replaces it.
+            self.overview = cached_overview(&cache_path, &db, upload_window_minutes(days, hours));
+        }
         let existing = self.cache.clone();
         let task = cx.background_spawn(async move {
             let cache = match existing {
@@ -248,6 +250,9 @@ impl DashboardPane {
                     let data: OverviewRead = cache
                         .overview_blocking(days, hours, force)
                         .map_err(|error| error.to_string());
+                    if let Ok(payload) = &data {
+                        remember_overview(&cache_path, payload);
+                    }
                     (Some(cache), data)
                 }
                 Err(error) => (None, Err(error)),
@@ -688,6 +693,13 @@ fn chart_control(
         .label(label)
         .debug_selector(move || format!("dashboard-chart-{label}"))
         .on_click(move |_, _, cx| action(cx))
+}
+
+/// Reload the overview after a job outcome, or once an idle snapshot shows the
+/// database changed - never while a job keeps rewriting it. The first load is
+/// started in parallel by `DashboardPane::refresh`.
+const fn overview_due(outcome_changed: bool, db_changed: bool, idle: bool) -> bool {
+    outcome_changed || (db_changed && idle)
 }
 
 impl Render for DashboardPane {
@@ -1608,6 +1620,15 @@ mod tests {
         assert_eq!(storage_size(17_900_000), "17.9 MB");
         assert_eq!(storage_size(4_530_000_000), "4.53 GB");
         assert_eq!(storage_size(6_120_000_000_000), "6.12 TB");
+    }
+
+    #[test]
+    fn overview_reloads_when_idle_but_not_during_a_job() {
+        assert!(overview_due(true, true, false));
+        assert!(overview_due(true, false, true));
+        assert!(overview_due(false, true, true));
+        assert!(!overview_due(false, true, false));
+        assert!(!overview_due(false, false, true));
     }
 
     #[test]
