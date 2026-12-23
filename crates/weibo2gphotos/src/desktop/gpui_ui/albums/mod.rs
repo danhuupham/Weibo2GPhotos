@@ -88,7 +88,7 @@ impl Confirmation {
             | Self::Preview { id, .. }
             | Self::Bind { id, .. }
             | Self::Remove { id, .. } => Some(*id),
-            _ => None,
+            Self::Discard(_) => None,
         }
     }
 }
