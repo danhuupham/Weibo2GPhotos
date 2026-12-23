@@ -4,26 +4,29 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use crate::desktop::types::{
-    ActionRespDto, BackendError, JobKind, JobPhase, JobProgressDto, JobStartReq, SyncStartReq,
+    ActionRespDto, BackendError, JobKind, JobOutcomeCounts, JobOutcomeKind, JobPhase,
+    JobProgressDto, JobStartReq, SyncStartReq,
 };
 use w2g_core::config_profiles::ScheduledCleanup;
 use w2g_core::logging::set_thread_log_job;
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_db::{ReadOnlyDb, ResetMode, SyncDatabase};
 use w2g_gphotos::rpc::client::GPhotosClient;
-use w2g_sync::maint::album_split::run_pending_repairs;
+use w2g_sync::maint::album_split::{AlbumRepairSummary, run_pending_repairs};
 use w2g_sync::maint::search_trash::{
-    ArchiveTrashSummary, AutoTrashSummary, SearchArchiveSummary, SearchTrashSummary,
-    archive_to_trash_pass, auto_trash_pass, restore_trash_pass, search_and_archive_pass,
-    search_and_trash_pass,
+    ArchiveTrashSummary, AutoTrashSummary, SearchArchiveSummary, SearchScanStatus,
+    SearchTrashSummary, archive_to_trash_pass, auto_trash_pass, restore_trash_pass,
+    search_and_archive_pass, search_and_trash_pass,
 };
 use w2g_sync::maint::set_covers::{
-    ExactCoverScope, set_covers_with_stop_and_progress, set_exact_covers_with_client_and_progress,
+    ExactCoverScope, SetCoversSummary, set_covers_with_stop_and_progress,
+    set_exact_covers_with_client_and_progress,
 };
-use w2g_sync::maint::set_sort_order::set_sort_order_with_stop;
+use w2g_sync::maint::set_sort_order::{SetSortOrderSummary, set_sort_order_with_stop};
 
 use crate::desktop::jobs::{
-    DesktopJobError, JobRunner, JobSlotTarget, MaintLane, ReservedJobSlot, SpawnJobMeta,
+    DesktopJobError, JobCompletion, JobRunner, JobSlotTarget, MaintLane, ReservedJobSlot,
+    SpawnJobMeta,
 };
 use crate::platform::lock::{GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path};
 
@@ -48,7 +51,7 @@ pub(super) struct JobFinishGuard {
     pub(super) job_kind: JobKind,
     pub(super) started_at: String,
     pub(super) lock: Option<ProcessLock>,
-    pub(super) result: Option<Result<String, DesktopJobError>>,
+    pub(super) result: Option<Result<JobCompletion, DesktopJobError>>,
 }
 
 impl Drop for JobFinishGuard {
@@ -153,6 +156,194 @@ enum MaintJobReq {
     },
 }
 
+fn cleanup_result(
+    message: String,
+    kind: JobOutcomeKind,
+    counts: JobOutcomeCounts,
+) -> Result<JobCompletion, DesktopJobError> {
+    match kind {
+        JobOutcomeKind::Completed
+        | JobOutcomeKind::NoMatches
+        | JobOutcomeKind::NoEligibleSource => Ok(JobCompletion::with_counts(message, kind, counts)),
+        _ => Err(DesktopJobError::outcome(message, kind, counts)),
+    }
+}
+
+fn cleanup_counts(
+    applied_live: bool,
+    applied: usize,
+    matched: usize,
+    skipped: Option<usize>,
+    failed: usize,
+    remaining: Option<NonZeroUsize>,
+) -> JobOutcomeCounts {
+    JobOutcomeCounts {
+        processed: applied_live.then_some(applied as u64),
+        skipped: skipped.map(|count| count as u64),
+        failed: applied_live.then_some(failed as u64),
+        matched: Some(matched as u64),
+        remaining: remaining.map(|count| count.get() as u64),
+    }
+}
+
+const fn search_outcome_kind(
+    status: SearchScanStatus,
+    sources_checked: usize,
+    matched: usize,
+    failed: usize,
+    remaining: Option<NonZeroUsize>,
+) -> JobOutcomeKind {
+    match status {
+        SearchScanStatus::Stopped => JobOutcomeKind::Cancelled,
+        SearchScanStatus::Deferred | SearchScanStatus::Partial => JobOutcomeKind::RateLimited,
+        SearchScanStatus::Unavailable => JobOutcomeKind::MissingSource,
+        SearchScanStatus::Stalled => JobOutcomeKind::ScanIncomplete,
+        SearchScanStatus::Complete if failed > 0 || remaining.is_some() => {
+            JobOutcomeKind::ApplyIncomplete
+        }
+        SearchScanStatus::Complete if matched > 0 => JobOutcomeKind::Completed,
+        SearchScanStatus::Complete if sources_checked == 0 => JobOutcomeKind::NoEligibleSource,
+        SearchScanStatus::Complete => JobOutcomeKind::NoMatches,
+    }
+}
+
+const fn search_trash_kind(sum: &SearchTrashSummary) -> JobOutcomeKind {
+    search_outcome_kind(
+        sum.status,
+        sum.sources_checked,
+        sum.matched,
+        sum.failed,
+        sum.not_completed,
+    )
+}
+
+const fn archive_trash_kind(sum: &ArchiveTrashSummary) -> JobOutcomeKind {
+    if sum.scan_stopped {
+        JobOutcomeKind::Cancelled
+    } else if sum.has_failures() {
+        JobOutcomeKind::ApplyIncomplete
+    } else if sum.matched_uploaded == 0 {
+        JobOutcomeKind::NoMatches
+    } else {
+        JobOutcomeKind::Completed
+    }
+}
+
+const fn scheduled_both_kind(
+    search: JobOutcomeKind,
+    archive: JobOutcomeKind,
+    applied: bool,
+) -> JobOutcomeKind {
+    use JobOutcomeKind::{ApplyIncomplete, Cancelled, Completed, NoEligibleSource, NoMatches};
+    match (search, archive) {
+        (ApplyIncomplete, _) | (_, ApplyIncomplete) => ApplyIncomplete,
+        (Completed, Completed | NoMatches) | (NoMatches, Completed) => Completed,
+        (NoMatches, NoMatches) => NoMatches,
+        (NoEligibleSource, NoMatches) => NoEligibleSource,
+        _ if applied => ApplyIncomplete,
+        (Cancelled | NoMatches | NoEligibleSource, Cancelled) => Cancelled,
+        (Completed, Cancelled) | (Cancelled, Completed | NoMatches) => {
+            JobOutcomeKind::ScanIncomplete
+        }
+        _ => search,
+    }
+}
+
+fn search_trash_summary(sum: &SearchTrashSummary, dry_run: bool) -> String {
+    if !sum.status.is_complete() {
+        return sum
+            .status
+            .no_mutation_message(sum.matched, &sum.unavailable_collections);
+    }
+    if let Some(not_completed) = sum.not_completed {
+        return search_apply_stopped_message("trashed", sum.trashed, sum.failed, not_completed);
+    }
+    if sum.has_failures() {
+        return format!(
+            "Search-and-trash completed with failures: {} trashed, {} failed (of {} matched)",
+            sum.trashed, sum.failed, sum.matched
+        );
+    }
+    if sum.sources_checked == 0 && sum.matched == 0 {
+        return "No eligible search source was checked.".to_owned();
+    }
+    format_dry_or_live(
+        dry_run,
+        || {
+            format!(
+                "Matched {} item(s) across {} source(s)",
+                sum.matched, sum.sources_checked
+            )
+        },
+        || format!("Trashed {} of {} matched item(s)", sum.trashed, sum.matched),
+    )
+}
+
+fn search_archive_summary(sum: &SearchArchiveSummary, dry_run: bool) -> String {
+    if !sum.status.is_complete() {
+        return sum
+            .status
+            .no_mutation_message(sum.matched, &sum.unavailable_collections);
+    }
+    if let Some(not_completed) = sum.not_completed {
+        return search_apply_stopped_message("archived", sum.archived, sum.failed, not_completed);
+    }
+    if sum.has_failures() {
+        return format!(
+            "Search-and-archive completed with failures: {} archived, {} failed (of {} matched)",
+            sum.archived, sum.failed, sum.matched
+        );
+    }
+    if sum.sources_checked == 0 && sum.matched == 0 {
+        return "No eligible search source was checked.".to_owned();
+    }
+    format_dry_or_live(
+        dry_run,
+        || {
+            format!(
+                "Matched {} unarchived item(s) across {} source(s)",
+                sum.matched, sum.sources_checked
+            )
+        },
+        || {
+            format!(
+                "Archived {} of {} matched item(s)",
+                sum.archived, sum.matched
+            )
+        },
+    )
+}
+
+fn archive_trash_summary(sum: &ArchiveTrashSummary, dry_run: bool) -> String {
+    if sum.scan_stopped {
+        return ArchiveTrashSummary::SCAN_STOPPED_MESSAGE.to_owned();
+    }
+    if let Some(message) = archive_apply_stopped_message(sum) {
+        return message;
+    }
+    if sum.has_failures() {
+        return format!(
+            "Archive-to-trash completed with failures: {} trashed, {} failed (of {} uploaded Archive items)",
+            sum.trashed, sum.failed, sum.matched_uploaded
+        );
+    }
+    format_dry_or_live(
+        dry_run,
+        || {
+            format!(
+                "Would trash {} uploaded item(s) from {} Archive item(s)",
+                sum.matched_uploaded, sum.archived_remote
+            )
+        },
+        || {
+            format!(
+                "Trashed {} of {} uploaded Archive item(s) ({} total remote)",
+                sum.trashed, sum.matched_uploaded, sum.archived_remote
+            )
+        },
+    )
+}
+
 impl JobRunner {
     fn classify_and_lock_maint_job(
         &self,
@@ -232,6 +423,7 @@ impl JobRunner {
         job_kind: JobKind,
         dry_run: bool,
         mut maybe_lock: Option<ProcessLock>,
+        album: Option<String>,
         work: F,
     ) -> Result<ActionRespDto, BackendError>
     where
@@ -239,7 +431,7 @@ impl JobRunner {
                 &Self,
                 &Arc<GracefulShutdown>,
                 &Arc<Mutex<JobProgressDto>>,
-            ) -> Result<String, DesktopJobError>
+            ) -> Result<JobCompletion, DesktopJobError>
             + Send
             + 'static,
     {
@@ -249,12 +441,13 @@ impl JobRunner {
             shutdown,
             progress,
             spawn_guard,
-        } = match self.reserve_slot(
+        } = match self.reserve_slot_with_scope(
             JobSlotTarget::Maint {
                 lane,
                 kind: job_kind,
             },
             dry_run,
+            album,
         ) {
             Ok(slot) => slot,
             Err(err) => {
@@ -368,11 +561,30 @@ impl JobRunner {
         .then(|| self.config.acquire_run_lock())
         .transpose()?;
         let (lane, maybe_lock) = self.classify_and_lock_maint_job(&maint_req, job_kind)?;
+        let album = match &maint_req {
+            MaintJobReq::SetCovers {
+                scope: CoverJobScope::Exact(scope),
+                ..
+            } => Some(match scope {
+                ExactCoverScope::LogicalAlbum { name, .. }
+                | ExactCoverScope::Pinned { title: name, .. } => name.clone(),
+                ExactCoverScope::Collection {
+                    name, start_year, ..
+                } => format!("{name} ({start_year})"),
+            }),
+            MaintJobReq::SetCovers {
+                scope: CoverJobScope::Legacy(album),
+                ..
+            }
+            | MaintJobReq::SetSortOrder { album, .. } => album.clone(),
+            _ => None,
+        };
         self.spawn_maint_lane_job(
             lane,
             job_kind,
             dry_run,
             maybe_lock,
+            album,
             move |runner, shutdown, progress| {
                 let _db_run = db_run;
                 runner.execute_maintenance_job(&maint_req, shutdown, progress)
@@ -391,7 +603,7 @@ impl JobRunner {
             &Self,
             &Arc<GracefulShutdown>,
             &Arc<Mutex<JobProgressDto>>,
-        ) -> Result<String, DesktopJobError>
+        ) -> Result<JobCompletion, DesktopJobError>
         + Send
         + 'static,
     ) -> Result<ActionRespDto, BackendError> {
@@ -409,6 +621,7 @@ impl JobRunner {
             kind,
             false,
             Some(lock),
+            None,
             move |runner, shutdown, progress| {
                 let _db_run = db_run;
                 work(runner, shutdown, progress)
@@ -420,13 +633,17 @@ impl JobRunner {
         &self,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
-    ) -> Result<String, DesktopJobError> {
+    ) -> Result<JobCompletion, DesktopJobError> {
         let settings = self
             .config
             .load_runtime_settings(None, None, None, false, true)
             .map_err(|e| DesktopJobError::Settings(e.message))?;
         let Some(mode) = settings.search_trash.effective_scheduled_cleanup() else {
-            return Ok("Scheduled cleanup skipped: no authorized scope.".to_owned());
+            return Ok(JobCompletion::with_counts(
+                "Scheduled cleanup skipped: no authorized scope.".to_owned(),
+                JobOutcomeKind::NoEligibleSource,
+                JobOutcomeCounts::default(),
+            ));
         };
         let phase = if mode.includes_search() {
             JobPhase::SearchAndTrash
@@ -441,56 +658,29 @@ impl JobRunner {
     pub(super) fn auto_trash_job_result(
         sum: &AutoTrashSummary,
         mode: ScheduledCleanup,
-    ) -> Result<String, DesktopJobError> {
-        let mut results = Vec::new();
-        if mode.includes_search() {
-            let search = &sum.search;
-            results.push(if let Some(not_completed) = search.not_completed {
-                search_apply_stopped_message(
-                    "trashed",
-                    search.trashed,
-                    search.failed,
-                    not_completed,
-                )
-            } else if search.status.is_complete() {
-                format!(
-                    "Search: {}/{} trashed ({} failed)",
-                    search.trashed, search.matched, search.failed
-                )
-            } else {
-                format!(
-                    "Search: {}",
-                    search
-                        .status
-                        .no_mutation_message(search.matched, &search.unavailable_collections)
-                )
-            });
-        }
-        if mode.includes_archive() {
-            let archive = &sum.archive;
-            if archive.scan_stopped {
-                if !mode.includes_search() {
-                    return Err(DesktopJobError::CleanupScanStopped(
-                        ArchiveTrashSummary::SCAN_STOPPED_MESSAGE,
-                    ));
-                }
-                results.push(ArchiveTrashSummary::SCAN_STOPPED_MESSAGE.to_owned());
-            } else if let Some(message) = archive_apply_stopped_message(archive) {
-                results.push(message);
-            } else {
-                results.push(format!(
-                    "Archive: {}/{} trashed ({} failed)",
-                    archive.trashed, archive.matched_uploaded, archive.failed
-                ));
+    ) -> Result<JobCompletion, DesktopJobError> {
+        let search = &sum.search;
+        let archive = &sum.archive;
+        match mode {
+            ScheduledCleanup::SearchAndTrash => Self::search_trash_job_result(search, false),
+            ScheduledCleanup::ArchiveToTrash => Self::archive_trash_job_result(archive, false),
+            ScheduledCleanup::Both => {
+                let search_kind = search_trash_kind(search);
+                let archive_kind = archive_trash_kind(archive);
+                let kind = scheduled_both_kind(
+                    search_kind,
+                    archive_kind,
+                    search.trashed > 0 || archive.trashed > 0,
+                );
+                let message = format!(
+                    "Search: {}; Archive: {}",
+                    search_trash_summary(search, false),
+                    archive_trash_summary(archive, false)
+                );
+                // Passes may intersect and an incomplete scan has no reliable denominator.
+                cleanup_result(message, kind, JobOutcomeCounts::default())
             }
         }
-        let message = results.join("; ");
-        if sum.has_failures() {
-            return Err(DesktopJobError::Message(format!(
-                "Scheduled cleanup did not finish successfully: {message}"
-            )));
-        }
-        Ok(message)
     }
 
     /// Whether any album repair job is currently due (scheduled drain check).
@@ -512,12 +702,12 @@ impl JobRunner {
         &self,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
-    ) -> Result<String, DesktopJobError> {
+    ) -> Result<JobCompletion, DesktopJobError> {
         self.set_job_progress(progress, JobPhase::AlbumRepair, "Repairing album shards...");
         let gp_auth_data = self.load_gp_auth_data()?;
         let db = SyncDatabase::open(&self.db_path)?;
         let gp_client = GPhotosClient::new(&gp_auth_data, "", "", None)
-            .map_err(|err| DesktopJobError::Message(err.to_string()))?;
+            .map_err(w2g_sync::maint::MaintError::from)?;
         let owner = format!("desktop-repair-{}", std::process::id());
         let summary = run_pending_repairs(
             &gp_client,
@@ -527,22 +717,52 @@ impl JobRunner {
             8,
             w2g_core::constants::ALBUM_SPLIT_THRESHOLD,
         )?;
-        if summary.failed.is_empty() {
-            Ok(format!(
-                "Repaired {} album(s) ({} processed)",
-                summary.completed, summary.processed
+        Self::repair_job_result(&summary)
+    }
+
+    fn repair_job_result(summary: &AlbumRepairSummary) -> Result<JobCompletion, DesktopJobError> {
+        let failed = summary.failed.len();
+        let counts = JobOutcomeCounts {
+            processed: Some(summary.processed as u64),
+            failed: Some(failed as u64),
+            ..Default::default()
+        };
+        if summary.stopped && failed == 0 {
+            return Err(DesktopJobError::outcome(
+                format!(
+                    "Album repair stopped before claiming more work ({} completed).",
+                    summary.completed
+                ),
+                JobOutcomeKind::Interrupted,
+                counts,
+            ));
+        }
+        if failed == 0 {
+            Ok(JobCompletion::with_counts(
+                format!(
+                    "Repaired {} album(s) ({} processed)",
+                    summary.completed, summary.processed
+                ),
+                JobOutcomeKind::Completed,
+                counts,
             ))
         } else {
-            Err(DesktopJobError::Message(format!(
-                "Album repair finished with {} failure(s): {}",
-                summary.failed.len(),
-                summary
-                    .failed
-                    .iter()
-                    .map(|(name, err)| format!("{name}: {err}"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )))
+            let errors = summary
+                .failed
+                .iter()
+                .map(|(name, err)| format!("{name}: {err}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let status = if summary.stopped {
+                "stopped"
+            } else {
+                "finished"
+            };
+            Err(DesktopJobError::outcome(
+                format!("Album repair {status} with {failed} failure(s): {errors}"),
+                JobOutcomeKind::ApplyIncomplete,
+                counts,
+            ))
         }
     }
 
@@ -576,7 +796,7 @@ impl JobRunner {
         force: bool,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
-    ) -> Result<String, DesktopJobError> {
+    ) -> Result<JobCompletion, DesktopJobError> {
         self.set_job_progress(
             progress,
             JobPhase::SetCovers,
@@ -616,23 +836,50 @@ impl JobRunner {
                 Some(&progress_report),
             ),
         }?;
-        if summary.has_failures() {
-            Err(DesktopJobError::SetCoversFailed)
+        Self::cover_job_result(&summary, dry_run)
+    }
+
+    pub(super) fn cover_job_result(
+        summary: &SetCoversSummary,
+        dry_run: bool,
+    ) -> Result<JobCompletion, DesktopJobError> {
+        let failed = summary.failed.len() + summary.unresolved.len();
+        let counts = JobOutcomeCounts {
+            processed: (!dry_run).then_some(summary.applied.len() as u64),
+            skipped: Some(summary.skipped.len() as u64),
+            failed: (!summary.no_matching_albums).then_some(failed as u64),
+            ..Default::default()
+        };
+        let kind = if summary.no_matching_albums {
+            JobOutcomeKind::MissingSource
+        } else if summary.has_failures() && dry_run {
+            JobOutcomeKind::ScanIncomplete
+        } else if summary.has_failures() {
+            JobOutcomeKind::ApplyIncomplete
         } else {
-            Ok(format_dry_or_live(
+            JobOutcomeKind::Completed
+        };
+        let message = if summary.no_matching_albums {
+            "No matching albums were available for the cover update.".to_owned()
+        } else {
+            format_dry_or_live(
                 dry_run,
-                || format!("Validated {} album cover(s)", summary.planned.len()),
                 || {
                     format!(
-                        "Applied {} / Skipped {} / Failed {} of {} album cover(s)",
-                        summary.applied.len(),
-                        summary.skipped.len(),
-                        summary.failed.len(),
+                        "Validated {} album cover(s); {failed} not resolved.",
                         summary.planned.len()
                     )
                 },
-            ))
-        }
+                || {
+                    format!(
+                        "Applied {} album cover(s); {} skipped, {failed} failed or unresolved.",
+                        summary.applied.len(),
+                        summary.skipped.len()
+                    )
+                },
+            )
+        };
+        cleanup_result(message, kind, counts)
     }
 
     fn run_set_sort_order_job(
@@ -641,7 +888,7 @@ impl JobRunner {
         dry_run: bool,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
-    ) -> Result<String, DesktopJobError> {
+    ) -> Result<JobCompletion, DesktopJobError> {
         self.set_job_progress(
             progress,
             JobPhase::SetSortOrder,
@@ -656,26 +903,45 @@ impl JobRunner {
             dry_run,
             Some(&shutdown.stop_event),
         )?;
-        if summary.has_failures() {
-            Err(DesktopJobError::SetSortOrderFailed)
+        Self::sort_order_job_result(&summary, dry_run)
+    }
+
+    pub(super) fn sort_order_job_result(
+        summary: &SetSortOrderSummary,
+        dry_run: bool,
+    ) -> Result<JobCompletion, DesktopJobError> {
+        let failed = summary.failed.len() + summary.missing_album_ids.len();
+        let counts = JobOutcomeCounts {
+            processed: (!dry_run).then_some(summary.updated.len() as u64),
+            failed: Some(failed as u64),
+            ..Default::default()
+        };
+        let kind = if summary.targets.is_empty() && !summary.missing_album_ids.is_empty() {
+            JobOutcomeKind::MissingSource
+        } else if summary.has_failures() && dry_run {
+            JobOutcomeKind::ScanIncomplete
+        } else if summary.has_failures() {
+            JobOutcomeKind::ApplyIncomplete
         } else {
-            Ok(format_dry_or_live(
-                dry_run,
-                || {
-                    format!(
-                        "Validated sort order for {} album(s)",
-                        summary.targets.len()
-                    )
-                },
-                || {
-                    format!(
-                        "Updated sort order for {} of {} album(s)",
-                        summary.updated.len(),
-                        summary.targets.len()
-                    )
-                },
-            ))
-        }
+            JobOutcomeKind::Completed
+        };
+        let message = format_dry_or_live(
+            dry_run,
+            || {
+                format!(
+                    "Validated sort order for {} album(s); {failed} missing or failed.",
+                    summary.targets.len()
+                )
+            },
+            || {
+                format!(
+                    "Updated sort order for {} of {} album(s); {failed} missing or failed.",
+                    summary.updated.len(),
+                    summary.targets.len()
+                )
+            },
+        );
+        cleanup_result(message, kind, counts)
     }
 
     fn run_search_and_trash_job(
@@ -683,7 +949,7 @@ impl JobRunner {
         dry_run: bool,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
-    ) -> Result<String, DesktopJobError> {
+    ) -> Result<JobCompletion, DesktopJobError> {
         self.set_job_progress(
             progress,
             JobPhase::SearchAndTrash,
@@ -706,37 +972,19 @@ impl JobRunner {
     pub(super) fn search_trash_job_result(
         sum: &SearchTrashSummary,
         dry_run: bool,
-    ) -> Result<String, DesktopJobError> {
-        if !sum.status.is_complete() {
-            return Err(DesktopJobError::Message(
-                sum.status
-                    .no_mutation_message(sum.matched, &sum.unavailable_collections),
-            ));
-        }
-        if let Some(not_completed) = sum.not_completed {
-            return Err(DesktopJobError::Message(search_apply_stopped_message(
-                "trashed",
+    ) -> Result<JobCompletion, DesktopJobError> {
+        cleanup_result(
+            search_trash_summary(sum, dry_run),
+            search_trash_kind(sum),
+            cleanup_counts(
+                sum.status.is_complete() && !dry_run,
                 sum.trashed,
+                sum.matched,
+                Some(sum.skipped_excluded),
                 sum.failed,
-                not_completed,
-            )));
-        }
-        if sum.has_failures() {
-            return Err(DesktopJobError::Message(format!(
-                "Search-and-trash completed with failures: {} trashed, {} failed (of {} matched)",
-                sum.trashed, sum.failed, sum.matched
-            )));
-        }
-        Ok(format_dry_or_live(
-            dry_run,
-            || {
-                format!(
-                    "Matched {} item(s) across {} source(s)",
-                    sum.matched, sum.sources_checked
-                )
-            },
-            || format!("Trashed {} of {} matched item(s)", sum.trashed, sum.matched),
-        ))
+                sum.not_completed,
+            ),
+        )
     }
 
     fn run_search_and_archive_job(
@@ -744,7 +992,7 @@ impl JobRunner {
         dry_run: bool,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
-    ) -> Result<String, DesktopJobError> {
+    ) -> Result<JobCompletion, DesktopJobError> {
         self.set_job_progress(
             progress,
             JobPhase::SearchAndArchive,
@@ -767,42 +1015,25 @@ impl JobRunner {
     pub(super) fn search_archive_job_result(
         sum: &SearchArchiveSummary,
         dry_run: bool,
-    ) -> Result<String, DesktopJobError> {
-        if !sum.status.is_complete() {
-            return Err(DesktopJobError::Message(
-                sum.status
-                    .no_mutation_message(sum.matched, &sum.unavailable_collections),
-            ));
-        }
-        if let Some(not_completed) = sum.not_completed {
-            return Err(DesktopJobError::Message(search_apply_stopped_message(
-                "archived",
-                sum.archived,
+    ) -> Result<JobCompletion, DesktopJobError> {
+        cleanup_result(
+            search_archive_summary(sum, dry_run),
+            search_outcome_kind(
+                sum.status,
+                sum.sources_checked,
+                sum.matched,
                 sum.failed,
-                not_completed,
-            )));
-        }
-        if sum.has_failures() {
-            return Err(DesktopJobError::Message(format!(
-                "Search-and-archive completed with failures: {} archived, {} failed (of {} matched)",
-                sum.archived, sum.failed, sum.matched
-            )));
-        }
-        Ok(format_dry_or_live(
-            dry_run,
-            || {
-                format!(
-                    "Matched {} unarchived item(s) across {} source(s)",
-                    sum.matched, sum.sources_checked
-                )
-            },
-            || {
-                format!(
-                    "Archived {} of {} matched item(s)",
-                    sum.archived, sum.matched
-                )
-            },
-        ))
+                sum.not_completed,
+            ),
+            cleanup_counts(
+                sum.status.is_complete() && !dry_run,
+                sum.archived,
+                sum.matched,
+                Some(sum.skipped_excluded),
+                sum.failed,
+                sum.not_completed,
+            ),
+        )
     }
 
     fn run_archive_to_trash_job(
@@ -810,7 +1041,7 @@ impl JobRunner {
         dry_run: bool,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
-    ) -> Result<String, DesktopJobError> {
+    ) -> Result<JobCompletion, DesktopJobError> {
         self.set_job_progress(
             progress,
             JobPhase::ArchiveToTrash,
@@ -830,36 +1061,24 @@ impl JobRunner {
     pub(super) fn archive_trash_job_result(
         sum: &ArchiveTrashSummary,
         dry_run: bool,
-    ) -> Result<String, DesktopJobError> {
-        if sum.scan_stopped {
-            return Err(DesktopJobError::CleanupScanStopped(
-                ArchiveTrashSummary::SCAN_STOPPED_MESSAGE,
-            ));
-        }
-        if let Some(message) = archive_apply_stopped_message(sum) {
-            return Err(DesktopJobError::Message(message));
-        }
-        if sum.has_failures() {
-            return Err(DesktopJobError::Message(format!(
-                "Archive-to-trash completed with failures: {} trashed, {} failed (of {} uploaded Archive items)",
-                sum.trashed, sum.failed, sum.matched_uploaded
-            )));
-        }
-        Ok(format_dry_or_live(
-            dry_run,
-            || {
-                format!(
-                    "Would trash {} uploaded item(s) from {} Archive item(s)",
-                    sum.matched_uploaded, sum.archived_remote
-                )
-            },
-            || {
-                format!(
-                    "Trashed {} of {} uploaded Archive item(s) ({} total remote)",
-                    sum.trashed, sum.matched_uploaded, sum.archived_remote
-                )
-            },
-        ))
+    ) -> Result<JobCompletion, DesktopJobError> {
+        let counts = if sum.scan_stopped {
+            JobOutcomeCounts::default()
+        } else {
+            cleanup_counts(
+                !dry_run,
+                sum.trashed,
+                sum.matched_uploaded,
+                None,
+                sum.failed,
+                sum.not_completed,
+            )
+        };
+        cleanup_result(
+            archive_trash_summary(sum, dry_run),
+            archive_trash_kind(sum),
+            counts,
+        )
     }
 
     fn run_restore_trash_job(
@@ -868,7 +1087,7 @@ impl JobRunner {
         dry_run: bool,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
-    ) -> Result<String, DesktopJobError> {
+    ) -> Result<JobCompletion, DesktopJobError> {
         let keyword = keyword.trim();
         if keyword.is_empty() {
             return Err(DesktopJobError::MissingArg(
@@ -889,10 +1108,25 @@ impl JobRunner {
             dry_run,
             Some(&shutdown.stop_event),
         )?;
-        Ok(format_dry_or_live(
-            dry_run,
-            || format!("Would restore {restored} photo(s) for '{keyword}'"),
-            || format!("Restored {restored} photo(s) for '{keyword}'"),
+        let kind = if restored == 0 {
+            JobOutcomeKind::NoMatches
+        } else {
+            JobOutcomeKind::Completed
+        };
+        let counts = JobOutcomeCounts {
+            processed: (!dry_run).then_some(restored as u64),
+            matched: dry_run.then_some(restored as u64),
+            failed: Some(0),
+            ..Default::default()
+        };
+        Ok(JobCompletion::with_counts(
+            format_dry_or_live(
+                dry_run,
+                || format!("Would restore {restored} photo(s) for '{keyword}'"),
+                || format!("Restored {restored} photo(s) for '{keyword}'"),
+            ),
+            kind,
+            counts,
         ))
     }
 
@@ -986,7 +1220,7 @@ impl JobRunner {
         req: &MaintJobReq,
         shutdown: &Arc<GracefulShutdown>,
         progress: &Arc<Mutex<JobProgressDto>>,
-    ) -> Result<String, DesktopJobError> {
+    ) -> Result<JobCompletion, DesktopJobError> {
         match req {
             MaintJobReq::SetCovers {
                 scope,
@@ -1008,11 +1242,56 @@ impl JobRunner {
             MaintJobReq::RestoreTrash { keyword, dry_run } => {
                 self.run_restore_trash_job(keyword, *dry_run, shutdown, progress)
             }
-            MaintJobReq::CheckDb => self.run_check_db_job(progress),
-            MaintJobReq::Vacuum => self.run_vacuum_job(progress),
-            MaintJobReq::ResetAccount { uid, wipe, dry_run } => {
-                self.run_reset_account_job(uid, *wipe, *dry_run, progress)
-            }
+            MaintJobReq::CheckDb => self.run_check_db_job(progress).map(JobCompletion::from),
+            MaintJobReq::Vacuum => self.run_vacuum_job(progress).map(JobCompletion::from),
+            MaintJobReq::ResetAccount { uid, wipe, dry_run } => self
+                .run_reset_account_job(uid, *wipe, *dry_run, progress)
+                .map(JobCompletion::from),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AlbumRepairSummary, DesktopJobError, JobOutcomeKind, JobRunner};
+
+    #[test]
+    fn repair_stop_does_not_hide_a_persisted_failure() {
+        let mut summary = AlbumRepairSummary {
+            stopped: true,
+            processed: 2,
+            completed: 1,
+            failed: vec![(
+                "fixture album".to_owned(),
+                "invalid destination binding".to_owned(),
+            )],
+            ..AlbumRepairSummary::default()
+        };
+        let Err(DesktopJobError::Outcome {
+            summary: message,
+            details,
+        }) = JobRunner::repair_job_result(&summary)
+        else {
+            panic!("a failed repair must not be reported as completed");
+        };
+        assert_eq!(details.kind, JobOutcomeKind::ApplyIncomplete);
+        assert_eq!(
+            (details.counts.processed, details.counts.failed),
+            (Some(2), Some(1))
+        );
+        assert!(message.contains("stopped with 1 failure(s)"));
+        assert!(message.contains("invalid destination binding"));
+
+        summary.failed.clear();
+        summary.processed = 1;
+        let Err(DesktopJobError::Outcome { details, .. }) = JobRunner::repair_job_result(&summary)
+        else {
+            panic!("a clean repair stop must not be reported as completed");
+        };
+        assert_eq!(details.kind, JobOutcomeKind::Interrupted);
+        assert_eq!(
+            (details.counts.processed, details.counts.failed),
+            (Some(1), Some(0))
+        );
     }
 }

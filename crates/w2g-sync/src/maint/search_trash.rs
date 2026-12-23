@@ -487,9 +487,9 @@ pub(super) fn execute_key_batches(
     if targets.is_empty() {
         return Ok((0, 0));
     }
-    let batch_size = match action {
-        SearchAction::Trash => TRASH_BATCH_SIZE,
-        SearchAction::Archive => ARCHIVE_BATCH_SIZE,
+    let (batch_size, action_label) = match action {
+        SearchAction::Trash => (TRASH_BATCH_SIZE, "trash"),
+        SearchAction::Archive => (ARCHIVE_BATCH_SIZE, "archive"),
     };
     let mut succeeded = 0usize;
     let mut failed = 0usize;
@@ -531,10 +531,6 @@ pub(super) fn execute_key_batches(
                     SearchAction::Archive => db.photos.mark_archived_notes_by_dedup_keys(&note_map),
                 };
                 if let Err(db_err) = persist_res {
-                    let action_label = match action {
-                        SearchAction::Trash => "trash",
-                        SearchAction::Archive => "archive",
-                    };
                     log_error(
                         "maintenance.search_trash",
                         Some("search_action_db_persist_failed"),
@@ -549,17 +545,19 @@ pub(super) fn execute_key_batches(
                             keys.len()
                         ),
                     );
-                    return Err(MaintError::from(db_err));
+                    return Err(MaintError::from(db_err).incomplete_apply(action_label, succeeded));
                 }
                 succeeded += keys.len();
             }
             Err(RpcError::Aborted(_)) => break,
             Err(err) => {
-                let err = split_non_auth_rpc(err)?;
-                let action_label = match action {
-                    SearchAction::Trash => "Trash",
-                    SearchAction::Archive => "Search-and-archive",
-                };
+                let err = split_non_auth_rpc(err).map_err(|cause| {
+                    if succeeded > 0 || failed > 0 {
+                        cause.incomplete_apply(action_label, succeeded)
+                    } else {
+                        cause
+                    }
+                })?;
                 log_warn(
                     "maintenance.search_trash",
                     None,
@@ -905,7 +903,17 @@ pub fn auto_trash_pass_with_sleep(
                 false,
                 stop_event,
                 sleep_enabled,
-            )?
+            )
+            .map_err(|cause| {
+                if search.trashed > 0 || search.failed > 0 {
+                    cause.incomplete_apply(
+                        "Scheduled Search and Archive cleanup (Search pass)",
+                        search.trashed,
+                    )
+                } else {
+                    cause
+                }
+            })?
         }
     } else {
         ArchiveTrashSummary::default()

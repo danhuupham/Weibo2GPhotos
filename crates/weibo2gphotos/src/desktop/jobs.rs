@@ -9,14 +9,15 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::desktop::types::{
-    ActiveJobDto, BackendError, JobKind, JobPhase, JobProgressDto, LastJobOutcomeDto,
-    LiveWatchState, LiveWatchStatusDto,
+    ActiveJobDto, BackendError, JobKind, JobOutcomeCounts, JobOutcomeDetails, JobOutcomeKind,
+    JobPhase, JobProgressDto, LastJobOutcomeDto, LiveWatchState, LiveWatchStatusDto,
 };
 use chrono::Local;
 use w2g_core::config::Settings;
 use w2g_core::logging::{LogFieldValue, log_warn};
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_db::DbError;
+use w2g_gphotos::error::{GPhotosError, RpcError, google_http_status};
 use w2g_sync::SyncError;
 use w2g_sync::discovery::watch::WatchCommitOutcome;
 use w2g_sync::maint::MaintError;
@@ -93,8 +94,11 @@ pub enum DesktopJobError {
     Settings(String),
     #[error("{0}")]
     Message(String),
-    #[error("{0}")]
-    CleanupScanStopped(&'static str),
+    #[error("{summary}")]
+    Outcome {
+        summary: String,
+        details: JobOutcomeDetails,
+    },
     #[error("Database error: {0}")]
     Db(#[from] DbError),
     #[error("Database not found at {}", .0.display())]
@@ -107,10 +111,6 @@ pub enum DesktopJobError {
     Media(#[from] MediaFetchError),
     #[error("{0}")]
     MissingArg(&'static str),
-    #[error("Some album covers failed or were unresolved")]
-    SetCoversFailed,
-    #[error("Some album sort order updates failed")]
-    SetSortOrderFailed,
     #[error("{0}")]
     DbIntegrityFailed(String),
     #[error("Failed to spawn {kind} thread: {source}")]
@@ -134,15 +134,102 @@ pub(crate) struct JobFailure {
 }
 
 impl DesktopJobError {
-    const fn foreground_reason(&self) -> &'static str {
+    pub(super) fn outcome(summary: String, kind: JobOutcomeKind, counts: JobOutcomeCounts) -> Self {
+        Self::Outcome {
+            summary,
+            details: JobOutcomeDetails {
+                kind,
+                counts,
+                phase: None,
+            },
+        }
+    }
+
+    fn details(&self) -> Option<JobOutcomeDetails> {
+        let mut counts = JobOutcomeCounts::default();
+        let kind = match self {
+            Self::Outcome { details, .. } => return Some(*details),
+            Self::Maint(
+                MaintError::ScheduledCleanupStoppedBeforeScan
+                | MaintError::RestoreStoppedBeforeApply
+                | MaintError::StoppedBeforeApply(_),
+            ) => JobOutcomeKind::Cancelled,
+            Self::Maint(MaintError::RestoreApplyInterrupted { persisted }) => {
+                counts.processed = Some(*persisted as u64);
+                JobOutcomeKind::ApplyIncomplete
+            }
+            Self::Maint(MaintError::ApplyIncomplete {
+                applied, source, ..
+            }) => {
+                // Nested passes can report separate confirmed prefixes; those are not a total.
+                if !matches!(source.as_ref(), MaintError::ApplyIncomplete { .. }) {
+                    counts.processed = Some(*applied as u64);
+                }
+                JobOutcomeKind::ApplyIncomplete
+            }
+            Self::Sync(SyncError::Interrupted(_)) => JobOutcomeKind::Interrupted,
+            Self::Sync(err) if err.is_login_required() => JobOutcomeKind::LoginRequired,
+            _ if self.google_login_required() => JobOutcomeKind::LoginRequired,
+            Self::Maint(MaintError::GPhotos(GPhotosError::Rpc(error)))
+            | Self::Sync(SyncError::GPhotos(GPhotosError::Rpc(error)))
+                if google_http_status(error) == Some(429) =>
+            {
+                JobOutcomeKind::RateLimited
+            }
+            _ => return None,
+        };
+        Some(JobOutcomeDetails {
+            kind,
+            phase: None,
+            counts,
+        })
+    }
+
+    fn google_login_required(&self) -> bool {
+        match self {
+            Self::Maint(MaintError::GPhotos(GPhotosError::Rpc(RpcError::InvalidAuthData(_))))
+            | Self::Sync(SyncError::GPhotos(GPhotosError::Rpc(RpcError::InvalidAuthData(_)))) => {
+                true
+            }
+            Self::Maint(err) => err.is_google_auth_expired(),
+            Self::Sync(err) => err.is_google_auth_expired(),
+            _ => false,
+        }
+    }
+
+    fn foreground_reason(&self) -> &'static str {
         match self {
             Self::Sync(SyncError::FaceFilter(_)) => {
                 "Could not initialize face screening; check the YuNet model."
             }
-            Self::Sync(SyncError::LoginRequired(_)) => "Weibo login required; check auth status.",
-            Self::Sync(SyncError::GoogleAuthExpired(_)) => {
-                "Google Photos authentication expired; check auth status."
+            Self::Sync(err) if err.is_login_required() => {
+                "Weibo login required; check auth status."
             }
+            Self::Maint(MaintError::RestoreApplyInterrupted { .. }) => {
+                "Restore did not finish. Review the current Trash before retrying."
+            }
+            Self::Maint(MaintError::ApplyIncomplete { .. }) => {
+                "Some changes may have applied. Review before retrying."
+            }
+            _ if self.google_login_required() => "Google Photos login required; check auth status.",
+            Self::Maint(MaintError::GPhotos(GPhotosError::Rpc(error)))
+            | Self::Sync(SyncError::GPhotos(GPhotosError::Rpc(error)))
+                if google_http_status(error) == Some(429) =>
+            {
+                "Rate limit reached. Review before retrying."
+            }
+            Self::Outcome { details, .. } => match details.kind {
+                JobOutcomeKind::MissingSource => "A configured cleanup source is unavailable.",
+                JobOutcomeKind::NoEligibleSource => "No eligible cleanup source was checked.",
+                JobOutcomeKind::RateLimited => {
+                    "Search stopped at its quota; review the scope later."
+                }
+                JobOutcomeKind::ScanIncomplete => "Cleanup could not finish scanning its sources.",
+                JobOutcomeKind::ApplyIncomplete => {
+                    "Some changes could not be confirmed. Review before retrying."
+                }
+                _ => "The background job did not complete.",
+            },
             Self::Settings(_) | Self::Sync(SyncError::Config(_)) => "Invalid job configuration.",
             Self::Db(_) | Self::DbNotFound(_) | Self::Sync(SyncError::Db(_)) => {
                 "The job could not access its database."
@@ -154,9 +241,41 @@ impl DesktopJobError {
     }
 }
 
+pub(super) struct JobCompletion {
+    summary: String,
+    details: Option<JobOutcomeDetails>,
+}
+
+impl JobCompletion {
+    pub(super) const fn with_counts(
+        summary: String,
+        kind: JobOutcomeKind,
+        counts: JobOutcomeCounts,
+    ) -> Self {
+        Self {
+            summary,
+            details: Some(JobOutcomeDetails {
+                kind,
+                counts,
+                phase: None,
+            }),
+        }
+    }
+}
+
+impl From<String> for JobCompletion {
+    fn from(summary: String) -> Self {
+        Self {
+            summary,
+            details: None,
+        }
+    }
+}
+
 pub(crate) struct JobAppStateSnapshot {
     pub(crate) active_job: Option<ActiveJobDto>,
     pub(crate) maintenance_job: Option<ActiveJobDto>,
+    pub(crate) active_jobs: Vec<ActiveJobDto>,
     pub(crate) last_outcome: Option<LastJobOutcomeDto>,
     pub(crate) holds_process_lock: bool,
     pub(crate) run_at_login: bool,
@@ -244,6 +363,7 @@ pub(super) struct ActiveJobState {
     pub(super) started_at: String,
     pub(super) stop_requested: bool,
     pub(super) dry_run: bool,
+    scope: Option<String>,
     pub(super) shutdown: Arc<GracefulShutdown>,
     pub(super) progress: Arc<Mutex<JobProgressDto>>,
     pub(super) batch_progress: Option<BatchProgress>,
@@ -251,23 +371,30 @@ pub(super) struct ActiveJobState {
 }
 
 impl ActiveJobState {
-    fn to_dto(&self) -> ActiveJobDto {
+    fn progress_snapshot(&self, stop_requested: bool) -> JobProgressDto {
         let mut progress = w2g_core::lock_mutex(&self.progress).clone();
         if self.kind == JobKind::Sync {
             sync_progress_from_trackers(
                 &mut progress,
                 self.batch_progress.as_ref(),
                 self.activity.as_ref(),
-                self.stop_requested,
+                stop_requested,
             );
+        } else if stop_requested {
+            progress.phase = JobPhase::Stopping;
         }
+        progress
+    }
+
+    fn to_dto(&self) -> ActiveJobDto {
         ActiveJobDto {
             id: self.id,
             kind: self.kind,
             started_at: self.started_at.clone(),
             stop_requested: self.stop_requested,
             dry_run: self.dry_run,
-            progress,
+            scope: self.scope.clone(),
+            progress: self.progress_snapshot(self.stop_requested),
         }
     }
 }
@@ -358,13 +485,22 @@ impl JobRunner {
     pub(crate) fn snapshot_for_app_state(&self) -> JobAppStateSnapshot {
         let state = w2g_core::lock_mutex(&self.state);
         let run_at_login = state.run_at_login;
-        let sync_dto = state.sync_job.as_ref().map(ActiveJobState::to_dto);
-        let maintenance_job = state
-            .maint_jobs
-            .values()
-            .max_by_key(|j| j.id)
-            .map(ActiveJobState::to_dto);
-        let active_job = sync_dto.or_else(|| maintenance_job.clone());
+        let mut active_jobs = state
+            .sync_job
+            .iter()
+            .chain(state.maint_jobs.values())
+            .map(ActiveJobState::to_dto)
+            .collect::<Vec<_>>();
+        active_jobs.sort_unstable_by_key(|job| job.id);
+        let maintenance_job = active_jobs
+            .iter()
+            .rfind(|job| job.kind != JobKind::Sync)
+            .map(legacy_active_job);
+        let active_job = active_jobs
+            .iter()
+            .find(|job| job.kind == JobKind::Sync)
+            .map(legacy_active_job)
+            .or_else(|| maintenance_job.clone());
         let last_outcome = state.last_outcome.clone();
         let holds_process_lock =
             state.sync_job.is_some() || state.maint_jobs.contains_key(&MaintLane::ExclusiveDb);
@@ -372,6 +508,7 @@ impl JobRunner {
         JobAppStateSnapshot {
             active_job,
             maintenance_job,
+            active_jobs,
             last_outcome,
             holds_process_lock,
             run_at_login,
@@ -563,12 +700,21 @@ impl JobRunner {
         target: JobSlotTarget,
         dry_run: bool,
     ) -> Result<ReservedJobSlot, BackendError> {
+        self.reserve_slot_with_scope(target, dry_run, None)
+    }
+
+    pub(super) fn reserve_slot_with_scope(
+        self: &Arc<Self>,
+        target: JobSlotTarget,
+        dry_run: bool,
+        scope: Option<String>,
+    ) -> Result<ReservedJobSlot, BackendError> {
         self.reap_finished_workers();
         let mut state = w2g_core::lock_mutex(&self.state);
         if state.shutting_down {
             return Err(BackendError::unavailable("Application is shutting down."));
         }
-        let (kind, initial_message, sync_trackers, maint_lane) = match target {
+        let (kind, sync_trackers, maint_lane) = match target {
             JobSlotTarget::Sync {
                 batch_progress,
                 activity,
@@ -576,12 +722,7 @@ impl JobRunner {
                 if state.sync_job.is_some() {
                     return Err(BackendError::conflict("Sync is already running."));
                 }
-                (
-                    JobKind::Sync,
-                    "Initializing discovery and upload pipeline...".to_owned(),
-                    Some((batch_progress, activity)),
-                    None,
-                )
+                (JobKind::Sync, Some((batch_progress, activity)), None)
             }
             JobSlotTarget::Maint { lane, kind } => {
                 if let Some(active) = state.maint_jobs.get(&lane) {
@@ -590,12 +731,7 @@ impl JobRunner {
                         active.kind.display_label()
                     )));
                 }
-                (
-                    kind,
-                    format!("Running {}...", kind.display_label()),
-                    None,
-                    Some(lane),
-                )
+                (kind, None, Some(lane))
             }
         };
         let id = state.next_job_id;
@@ -603,8 +739,7 @@ impl JobRunner {
         let started_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let shutdown = Arc::new(GracefulShutdown::new());
         let progress = Arc::new(Mutex::new(JobProgressDto {
-            phase: JobPhase::Starting,
-            message: initial_message,
+            phase: JobPhase::Queued,
             ..Default::default()
         }));
         let (batch_progress, activity) =
@@ -615,6 +750,7 @@ impl JobRunner {
             started_at: started_at.clone(),
             stop_requested: false,
             dry_run,
+            scope,
             shutdown: Arc::clone(&shutdown),
             progress: Arc::clone(&progress),
             batch_progress,
@@ -637,11 +773,29 @@ impl JobRunner {
         })
     }
 
+    fn mark_worker_started(&self, id: u64) {
+        let state = w2g_core::lock_mutex(&self.state);
+        let progress = state
+            .sync_job
+            .iter()
+            .chain(state.maint_jobs.values())
+            .find(|job| job.id == id)
+            .map(|job| Arc::clone(&job.progress));
+        drop(state);
+        if let Some(progress) = progress {
+            let mut progress = w2g_core::lock_mutex(&progress);
+            if progress.phase == JobPhase::Queued {
+                progress.phase = JobPhase::Starting;
+            }
+        }
+        (self.notify_ui)();
+    }
+
     pub(super) fn spawn_job(
         self: &Arc<Self>,
         meta: SpawnJobMeta,
         lock: Option<ProcessLock>,
-        work: impl FnOnce(&Self) -> Result<String, DesktopJobError> + Send + 'static,
+        work: impl FnOnce(&Self) -> Result<JobCompletion, DesktopJobError> + Send + 'static,
     ) -> Result<(), BackendError> {
         let SpawnJobMeta {
             thread_name,
@@ -664,6 +818,7 @@ impl JobRunner {
                     lock,
                     result: None,
                 };
+                runner.mark_worker_started(job_id);
                 finish_guard.result = Some(work(&runner));
             }) {
             Ok(handle) => handle,
@@ -698,34 +853,28 @@ impl JobRunner {
         id: u64,
         kind: JobKind,
         started_at: String,
-        res: Result<String, DesktopJobError>,
+        res: Result<JobCompletion, DesktopJobError>,
     ) {
         let finished_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        let (summary, error, interrupted) = match res {
-            Ok(summary) => (summary, None, false),
-            Err(
-                err @ (DesktopJobError::Maint(MaintError::ScheduledCleanupStoppedBeforeScan)
-                | DesktopJobError::CleanupScanStopped(_)),
-            ) => (err.to_string(), None, true),
+        let (summary, error, details, interrupted) = match res {
+            Ok(JobCompletion { summary, details }) => (summary, None, details, false),
             Err(err) => {
-                let reason = err.foreground_reason();
-                log_warn(
-                    "desktop.jobs",
-                    Some("job_failed"),
-                    &[
-                        ("job_id", LogFieldValue::from(id)),
-                        ("kind", LogFieldValue::from(kind.display_label())),
-                    ],
-                    reason,
-                );
-                if let Some(sender) = w2g_core::lock_mutex(&self.failure_events).as_ref() {
-                    let _ = sender.send(JobFailure { id, kind, reason });
-                }
+                let details = err.details();
                 let err_msg = err.to_string();
-                (err_msg.clone(), Some(err_msg), false)
+                let outcome_kind = details.map(|value| value.kind);
+                if outcome_kind == Some(JobOutcomeKind::Cancelled) {
+                    (err_msg, None, details, true)
+                } else {
+                    if outcome_kind != Some(JobOutcomeKind::Interrupted) {
+                        self.report_job_failure(id, kind, err.foreground_reason());
+                    }
+                    // Older readers may treat stopped work as failed, but must not assume
+                    // that an interrupted sync made no changes.
+                    (err_msg.clone(), Some(err_msg), details, false)
+                }
             }
         };
-        let outcome = LastJobOutcomeDto {
+        let mut outcome = LastJobOutcomeDto {
             id,
             kind,
             ok: error.is_none() && !interrupted,
@@ -734,11 +883,31 @@ impl JobRunner {
             finished_at,
             summary,
             error,
+            details,
+            scope: None,
         };
         if kind == JobKind::Sync || outcome.is_failure() {
             self.auth.invalidate();
         }
         if let Ok(mut state) = self.state.lock() {
+            let progress = state
+                .sync_job
+                .iter()
+                .chain(state.maint_jobs.values())
+                .find(|job| job.id == id)
+                .map(|job| (job.progress_snapshot(false).phase, job.scope.clone()));
+            if let Some((phase, scope)) = progress {
+                outcome.scope = scope;
+                let kind = outcome.outcome_kind();
+                outcome
+                    .details
+                    .get_or_insert(JobOutcomeDetails {
+                        kind,
+                        counts: JobOutcomeCounts::default(),
+                        phase: None,
+                    })
+                    .phase = Some(phase);
+            }
             if state.sync_job.as_ref().is_some_and(|j| j.id == id) {
                 state.sync_job = None;
             }
@@ -747,6 +916,30 @@ impl JobRunner {
         }
         (self.notify_ui)();
     }
+
+    fn report_job_failure(&self, id: u64, kind: JobKind, reason: &'static str) {
+        log_warn(
+            "desktop.jobs",
+            Some("job_failed"),
+            &[
+                ("job_id", LogFieldValue::from(id)),
+                ("kind", LogFieldValue::from(kind.display_label())),
+            ],
+            reason,
+        );
+        if let Some(sender) = w2g_core::lock_mutex(&self.failure_events).as_ref() {
+            let _ = sender.send(JobFailure { id, kind, reason });
+        }
+    }
+}
+
+// Older IPC clients know "starting", but not the more exact "queued" phase.
+fn legacy_active_job(job: &ActiveJobDto) -> ActiveJobDto {
+    let mut job = job.clone();
+    if job.progress.phase == JobPhase::Queued {
+        job.progress.phase = JobPhase::Starting;
+    }
+    job
 }
 
 #[cfg(test)]
@@ -1051,6 +1244,353 @@ mod tests {
         )
     }
 
+    fn start_held_fixture(
+        runner: &Arc<JobRunner>,
+        slot: ReservedJobSlot,
+        job_kind: JobKind,
+        report_phase: JobPhase,
+        complete: impl FnOnce() -> Result<JobCompletion, DesktopJobError> + Send + 'static,
+    ) -> Sender<()> {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (finish_tx, finish_rx) = mpsc::channel();
+        runner
+            .spawn_job(
+                SpawnJobMeta {
+                    thread_name: "w2g-test-activity",
+                    err_kind: "fixture",
+                    job_id: slot.id,
+                    job_kind,
+                    started_at: slot.started_at,
+                    spawn_guard: slot.spawn_guard,
+                },
+                None,
+                move |_| {
+                    let phase = {
+                        let mut progress = w2g_core::lock_mutex(&slot.progress);
+                        std::mem::replace(&mut progress.phase, report_phase)
+                    };
+                    entered_tx
+                        .send(phase)
+                        .map_err(|e| DesktopJobError::Message(e.to_string()))?;
+                    finish_rx
+                        .recv_timeout(Duration::from_secs(3))
+                        .map_err(|e| DesktopJobError::Message(e.to_string()))?;
+                    complete()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            entered_rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            JobPhase::Starting
+        );
+        finish_tx
+    }
+
+    #[test]
+    fn active_snapshot_keeps_each_accepted_lane_and_its_real_lifecycle() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let kinds = [
+            JobKind::CheckDb,
+            JobKind::SearchAndTrash,
+            JobKind::ArchiveToTrash,
+        ];
+        let slots = [
+            (MaintLane::CheckDb, kinds[0], JobPhase::CheckDb),
+            (MaintLane::SearchDryRun, kinds[1], JobPhase::SearchAndTrash),
+            (MaintLane::ArchiveTrash, kinds[2], JobPhase::ArchiveToTrash),
+        ];
+        let mut release = Vec::new();
+        for (lane, kind, phase) in slots {
+            let slot = runner
+                .reserve_slot(JobSlotTarget::Maint { lane, kind }, false)
+                .unwrap();
+            let queued = runner.snapshot_for_app_state();
+            let progress = &queued.active_jobs.last().unwrap().progress;
+            assert_eq!(progress.phase, JobPhase::Queued);
+            assert!(progress.message.is_empty());
+            assert_eq!(
+                queued.maintenance_job.unwrap().progress.phase,
+                JobPhase::Starting
+            );
+            assert!(
+                runner
+                    .reserve_slot(JobSlotTarget::Maint { lane, kind }, false)
+                    .is_err()
+            );
+            assert_eq!(
+                runner.snapshot_for_app_state().active_jobs.len(),
+                release.len() + 1
+            );
+            release.push(start_held_fixture(&runner, slot, kind, phase, || {
+                Ok("fake job completed".to_owned().into())
+            }));
+        }
+
+        let active = runner.snapshot_for_app_state().active_jobs;
+        assert!(active.iter().map(|job| job.kind).eq(kinds));
+        assert!(
+            active
+                .iter()
+                .map(|job| job.progress.phase)
+                .eq(slots.map(|(_, _, phase)| phase))
+        );
+        runner.begin_shutdown();
+        assert!(
+            runner
+                .snapshot_for_app_state()
+                .active_jobs
+                .iter()
+                .all(|job| { job.stop_requested && job.progress.phase == JobPhase::Stopping })
+        );
+        for signal in release {
+            signal.send(()).unwrap();
+        }
+        runner.drain_worker_blocking();
+        let final_snapshot = runner.snapshot_for_app_state();
+        assert!(final_snapshot.active_jobs.is_empty());
+        let outcome = final_snapshot.last_outcome.unwrap();
+        assert_eq!(outcome.outcome_kind(), JobOutcomeKind::Completed);
+        assert!(slots.into_iter().any(|(_, kind, phase)| {
+            outcome.kind == kind && outcome.details.unwrap().phase == Some(phase)
+        }));
+    }
+
+    #[test]
+    fn offline_login_is_typed_without_publishing_raw_details() {
+        use w2g_gphotos::rpc::client::GPhotosClient;
+
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let failures = runner.subscribe_job_failures();
+        // The real constructor rejects the absent credential before building a remote client.
+        let error = GPhotosClient::new("", "", "", None).unwrap_err();
+        runner.finish_job_slot(
+            1,
+            JobKind::SearchAndArchive,
+            "fixture".into(),
+            Err(MaintError::from(error).into()),
+        );
+        let blocked = runner.snapshot_for_app_state().last_outcome.unwrap();
+        assert_eq!(blocked.outcome_kind(), JobOutcomeKind::LoginRequired);
+        assert_eq!(blocked.details.unwrap().counts, JobOutcomeCounts::default());
+        assert_eq!(
+            failures.try_recv().unwrap().reason,
+            "Google Photos login required; check auth status."
+        );
+    }
+
+    #[test]
+    fn mixed_pass_errors_keep_both_facts_without_reporting_a_false_total() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let cause = MaintError::Other("fixture".into())
+            .incomplete_apply("Archive", 50)
+            .incomplete_apply("Scheduled cleanup Search pass", 1);
+        runner.finish_job_slot(
+            1,
+            JobKind::SearchAndTrash,
+            "fixture".into(),
+            Err(cause.into()),
+        );
+        let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+        assert_eq!(outcome.outcome_kind(), JobOutcomeKind::ApplyIncomplete);
+        assert!(
+            outcome
+                .summary
+                .contains("Search pass did not finish (1 changes confirmed locally)")
+        );
+        assert!(
+            outcome
+                .summary
+                .contains("Archive did not finish (50 changes confirmed locally)")
+        );
+        assert_eq!(outcome.details.unwrap().counts.processed, None);
+        assert!(outcome.is_failure());
+    }
+
+    #[test]
+    fn interrupted_sync_is_not_a_failure_or_a_no_change_cleanup_cancel() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let failures = runner.subscribe_job_failures();
+        for result in [
+            Err(SyncError::Interrupted("fixture stopped".into()).into()),
+            Err(DesktopJobError::outcome(
+                "fixture partially completed".into(),
+                JobOutcomeKind::Interrupted,
+                JobOutcomeCounts {
+                    processed: Some(2),
+                    ..Default::default()
+                },
+            )),
+        ] {
+            runner.finish_job_slot(1, JobKind::Sync, "fixture".into(), result);
+            let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+            assert_eq!(outcome.outcome_kind(), JobOutcomeKind::Interrupted);
+            assert!(!outcome.ok && !outcome.interrupted && !outcome.is_failure());
+            assert_eq!(
+                runner.tray_snapshot(&LiveWatchStatusDto::default()).visual,
+                TrayVisualState::Idle
+            );
+            assert!(failures.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn named_album_job_keeps_reviewed_scope_and_confirmed_effects() {
+        use w2g_sync::maint::set_sort_order::SetSortOrderSummary;
+
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let kind = JobKind::SetSortOrder;
+        let album = "fixture private album";
+        let slot = runner
+            .reserve_slot_with_scope(
+                JobSlotTarget::Maint {
+                    lane: MaintLane::SetSortOrder,
+                    kind,
+                },
+                false,
+                Some(album.to_owned()),
+            )
+            .unwrap();
+        assert_eq!(
+            runner.snapshot_for_app_state().active_jobs[0]
+                .scope
+                .as_deref(),
+            Some(album)
+        );
+        let all_targets = vec![
+            ("first".to_owned(), "id1".to_owned()),
+            ("second".to_owned(), "id2".to_owned()),
+        ];
+        let summary = SetSortOrderSummary {
+            targets: all_targets,
+            updated: vec!["first".to_owned()],
+            failed: vec!["second".to_owned()],
+            missing_album_ids: Vec::new(),
+        };
+        let release = start_held_fixture(&runner, slot, kind, JobPhase::SetSortOrder, move || {
+            JobRunner::sort_order_job_result(&summary, false)
+        });
+        release.send(()).unwrap();
+        runner.drain_worker_blocking();
+        let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+        assert_eq!(outcome.scope.as_deref(), Some(album));
+        assert_eq!(outcome.outcome_kind(), JobOutcomeKind::ApplyIncomplete);
+        let details = outcome.details.unwrap();
+        assert_eq!(details.phase, Some(JobPhase::SetSortOrder));
+        assert_eq!(details.counts.processed, Some(1));
+        assert_eq!(details.counts.failed, Some(1));
+    }
+
+    #[test]
+    fn scoped_sync_retains_the_requested_album_not_the_current_progress_album() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let slot = runner
+            .reserve_slot_with_scope(
+                JobSlotTarget::Sync {
+                    batch_progress: BatchProgress::default(),
+                    activity: RunActivity::default(),
+                },
+                false,
+                Some("requested scope".to_owned()),
+            )
+            .unwrap();
+        w2g_core::lock_mutex(&slot.progress).album = Some("currently uploading".to_owned());
+        let release = start_held_fixture(&runner, slot, JobKind::Sync, JobPhase::Uploading, || {
+            Ok("fixture completed".to_owned().into())
+        });
+        let active = runner.snapshot_for_app_state().active_job.unwrap();
+        assert_eq!(active.scope.as_deref(), Some("requested scope"));
+        assert_eq!(
+            active.progress.album.as_deref(),
+            Some("currently uploading")
+        );
+        release.send(()).unwrap();
+        runner.drain_worker_blocking();
+        let last = runner.snapshot_for_app_state().last_outcome.unwrap();
+        assert_eq!(last.scope.as_deref(), Some("requested scope"));
+    }
+
+    #[test]
+    fn search_results_distinguish_stopped_scan_from_zero_matches_and_other_blockers() {
+        use w2g_sync::maint::search_trash::{
+            SearchArchiveSummary, SearchScanStatus, SearchTrashSummary,
+        };
+
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let failures = runner.subscribe_job_failures();
+        for (status, expected) in [
+            (SearchScanStatus::Stopped, JobOutcomeKind::Cancelled),
+            (SearchScanStatus::Unavailable, JobOutcomeKind::MissingSource),
+            (SearchScanStatus::Deferred, JobOutcomeKind::RateLimited),
+            (SearchScanStatus::Partial, JobOutcomeKind::RateLimited),
+            (SearchScanStatus::Stalled, JobOutcomeKind::ScanIncomplete),
+            (SearchScanStatus::Complete, JobOutcomeKind::NoMatches),
+        ] {
+            let trash = SearchTrashSummary {
+                sources_checked: 1,
+                status,
+                ..Default::default()
+            };
+            let archive = SearchArchiveSummary {
+                sources_checked: 1,
+                status,
+                ..Default::default()
+            };
+            for (kind, result) in [
+                (
+                    JobKind::SearchAndTrash,
+                    JobRunner::search_trash_job_result(&trash, false),
+                ),
+                (
+                    JobKind::SearchAndArchive,
+                    JobRunner::search_archive_job_result(&archive, false),
+                ),
+            ] {
+                runner.finish_job_slot(1, kind, "fixture".into(), result);
+                let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
+                let counts = outcome.details.unwrap().counts;
+                assert_eq!(outcome.outcome_kind(), expected);
+                assert_eq!(outcome.ok, status.is_complete());
+                assert_eq!(outcome.interrupted, expected == JobOutcomeKind::Cancelled);
+                assert_eq!(counts.processed, status.is_complete().then_some(0));
+                assert_eq!(failures.try_recv().is_ok(), outcome.is_failure());
+            }
+        }
+        let no_scope = JobRunner::search_trash_job_result(&SearchTrashSummary::default(), true);
+        runner.finish_job_slot(2, JobKind::SearchAndTrash, "fixture".into(), no_scope);
+        assert_eq!(
+            runner
+                .snapshot_for_app_state()
+                .last_outcome
+                .unwrap()
+                .outcome_kind(),
+            JobOutcomeKind::NoEligibleSource
+        );
+    }
+
+    #[test]
+    fn old_job_outcome_json_retains_its_meaning_without_new_fields() {
+        let json = serde_json::json!({
+            "id": 1,
+            "kind": "sync",
+            "ok": false,
+            "started_at": "before",
+            "finished_at": "after",
+            "summary": "fixture",
+            "error": "fixture"
+        });
+        let old: LastJobOutcomeDto = serde_json::from_value(json).unwrap();
+        assert_eq!(old.outcome_kind(), JobOutcomeKind::Failed);
+        assert!(old.is_failure() && old.details.is_none());
+        assert!(serde_json::to_value(old).unwrap().get("details").is_none());
+    }
+
     #[test]
     fn scheduled_cleanup_pre_scan_stop_is_not_a_failure_but_partial_restore_is() {
         let dir = TempDir::new().unwrap();
@@ -1078,14 +1618,13 @@ mod tests {
             2,
             JobKind::RestoreTrash,
             "fixture".into(),
-            Err(MaintError::Interrupted(
-                "Restore stopped; 2 database row(s) already restored.".into(),
-            )
-            .into()),
+            Err(MaintError::RestoreApplyInterrupted { persisted: 2 }.into()),
         );
         assert_eq!(failures.try_recv().unwrap().id, 2);
         let partial = runner.snapshot_for_app_state().last_outcome.unwrap();
         assert!(partial.is_failure() && !partial.interrupted);
+        assert_eq!(partial.outcome_kind(), JobOutcomeKind::ApplyIncomplete);
+        assert_eq!(partial.details.unwrap().counts.processed, Some(2));
         assert!(
             partial
                 .error
@@ -1101,7 +1640,7 @@ mod tests {
         use std::num::NonZeroUsize;
         use w2g_core::config_profiles::ScheduledCleanup;
         use w2g_sync::maint::search_trash::{
-            ArchiveTrashSummary, AutoTrashSummary, SearchTrashSummary,
+            ArchiveTrashSummary, AutoTrashSummary, SearchScanStatus, SearchTrashSummary,
         };
 
         let dir = TempDir::new().unwrap();
@@ -1134,6 +1673,14 @@ mod tests {
             Err(mpsc::TryRecvError::Empty)
         ));
 
+        summary.search.status = SearchScanStatus::Stopped;
+        let cancelled = snapshot(JobRunner::auto_trash_job_result(
+            &summary,
+            ScheduledCleanup::Both,
+        ));
+        assert_eq!(cancelled.outcome_kind(), JobOutcomeKind::Cancelled);
+        assert!(cancelled.error.is_none() && failures.try_recv().is_err());
+
         summary.search = SearchTrashSummary {
             matched: 2,
             trashed: 2,
@@ -1144,7 +1691,11 @@ mod tests {
             ScheduledCleanup::Both,
         ));
         assert!(both.is_failure() && !both.interrupted);
-        assert!(both.summary.contains("Search: 2/2 trashed (0 failed)"));
+        assert_eq!(both.outcome_kind(), JobOutcomeKind::ApplyIncomplete);
+        assert!(
+            both.summary
+                .contains("Search: Trashed 2 of 2 matched item(s)")
+        );
         assert!(
             both.summary
                 .contains(ArchiveTrashSummary::SCAN_STOPPED_MESSAGE)
@@ -1209,7 +1760,12 @@ mod tests {
                 let outcome = runner.snapshot_for_app_state().last_outcome.unwrap();
                 assert_eq!(outcome.kind, kind);
                 assert_eq!(outcome.ok, remaining.is_none());
+                let counts = outcome.details.unwrap().counts;
+                assert_eq!(counts.matched, Some(51));
+                assert_eq!(counts.processed, Some(applied as u64));
+                assert_eq!(counts.remaining, remaining.map(|count| count.get() as u64));
                 if remaining.is_some() {
+                    assert_eq!(outcome.outcome_kind(), JobOutcomeKind::ApplyIncomplete);
                     let message =
                         format!("Search apply stopped: 50 {action}, 0 failed, 1 not completed.");
                     assert_eq!(outcome.summary, message);
@@ -1263,7 +1819,7 @@ mod tests {
                     finish_rx
                         .recv_timeout(Duration::from_secs(3))
                         .map_err(|e| DesktopJobError::Message(e.to_string()))?;
-                    Ok("offline guarded job finished".to_owned())
+                    Ok("offline guarded job finished".to_owned().into())
                 })
                 .unwrap();
             started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -1472,7 +2028,7 @@ mod tests {
                 move |_| {
                     thread::sleep(Duration::from_millis(40));
                     worker_ran_bg.store(true, Ordering::SeqCst);
-                    Ok("ok".to_owned())
+                    Ok("ok".to_owned().into())
                 },
             )
             .unwrap();
@@ -1516,7 +2072,7 @@ mod tests {
                 move |_| {
                     let _ = hold_rx.recv();
                     fc1.fetch_add(1, Ordering::SeqCst);
-                    Ok("ok1".to_owned())
+                    Ok("ok1".to_owned().into())
                 },
             )
             .unwrap();
@@ -1527,7 +2083,7 @@ mod tests {
             slot1.id,
             JobKind::Sync,
             "t1".to_owned(),
-            Ok("ok1".to_owned()),
+            Ok("ok1".to_owned().into()),
         );
 
         let slot2 = runner
@@ -1554,7 +2110,7 @@ mod tests {
                 move |_| {
                     thread::sleep(Duration::from_millis(30));
                     fc2.fetch_add(1, Ordering::SeqCst);
-                    Ok("ok2".to_owned())
+                    Ok("ok2".to_owned().into())
                 },
             )
             .unwrap();

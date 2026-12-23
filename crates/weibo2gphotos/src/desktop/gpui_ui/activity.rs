@@ -1,11 +1,13 @@
 //! Studio activity uses the same job snapshot as the toolbar.
 use super::{
     StudioRoot, StudioRoute, Workspace,
-    dashboard::{EXTERNAL_LIBRARY_LOCK_REASON, render_activity},
+    dashboard::{EXTERNAL_LIBRARY_LOCK_REASON, job_phase, render_activity},
     theme::{FontRole, Tone, card, tone, with_role_font},
 };
 use crate::desktop::gpui_ui::locale::{message, tr};
-use crate::desktop::types::AppStateDto;
+use crate::desktop::types::{
+    ActiveJobDto, AppStateDto, JobKind, JobOutcomeCounts, JobOutcomeKind, LastJobOutcomeDto,
+};
 use gpui::{ClipboardItem, Context, Div, Role, Window, div, prelude::*, px};
 use gpui_component::{
     ActiveTheme, Icon, IconName,
@@ -63,11 +65,10 @@ impl StudioRoot {
             );
         if let Some(app) = app {
             panel = panel.child(render_activity(app, false));
-            let (sync, maintenance) = super::dashboard::active_jobs(app);
             let locked = app.external_lock_holder.is_some();
             let job_status = if locked {
                 Some(tr(EXTERNAL_LIBRARY_LOCK_REASON))
-            } else if sync.is_none() && maintenance.is_none() {
+            } else if app.activity_jobs().next().is_none() {
                 Some(tr("No active jobs"))
             } else {
                 None
@@ -86,18 +87,6 @@ impl StudioRoot {
                             .when(locked, |status| status.text_color(tone(Tone::Warning)))
                     }),
             );
-            for job in [sync, maintenance].into_iter().flatten() {
-                let progress = &job.progress;
-                panel = panel.child(
-                    card()
-                        .child(tr(job.kind.display_label()))
-                        .children(progress.album.clone())
-                        .child(message(
-                            "Rejected {} · Failed {}",
-                            &[&progress.photos_rejected, &progress.photos_failed],
-                        )),
-                );
-            }
             if !app.auth.gp_auth_ok {
                 panel = panel.child(tr("Check your Google Photos connection before uploading."));
             }
@@ -265,6 +254,130 @@ fn activity_status_placeholder(fill: gpui::Hsla) -> gpui::Stateful<Div> {
         )
 }
 
+/// Dashboard and global Activity describe the same accepted jobs and their results.
+pub(super) fn active_job_row(job: &ActiveJobDto) -> gpui::Stateful<Div> {
+    let p = &job.progress;
+    let heading = format!(
+        "{} · {}{}",
+        tr(job.kind.display_label()),
+        job_phase(job),
+        if job.dry_run { tr(" · Preview") } else { "" },
+    );
+    v_flex()
+        .id(("activity-job", job.id))
+        .child(gpui::Text::new("phase".into(), heading.into()))
+        .when_some(job.scope.as_deref(), |row, scope| {
+            row.child(scope_label(scope))
+        })
+        .when_some(
+            p.album
+                .as_ref()
+                .filter(|album| job.scope.as_ref() != Some(*album)),
+            |row, album| {
+                row.child(gpui::Text::new(
+                    "album".into(),
+                    message("Album: {}", &[album]).into(),
+                ))
+            },
+        )
+        .when_some(p.uid.as_ref(), |row, uid| {
+            row.child(message("Weibo UID: {}", &[uid]))
+        })
+        .when(!p.message.is_empty(), |row| row.child(p.message.clone()))
+        .when(job.kind == JobKind::Sync, |row| {
+            row.child(message(
+                "Rejected {} · Failed {}",
+                &[&p.photos_rejected, &p.photos_failed],
+            ))
+        })
+}
+
+fn scope_label(scope: &str) -> gpui::Text {
+    gpui::Text::new("scope".into(), message("Scope: {}", &[&scope]).into())
+}
+
+fn outcome_presentation(kind: JobOutcomeKind) -> (&'static str, Tone) {
+    match kind {
+        JobOutcomeKind::Completed => (tr("Completed"), Tone::Success),
+        JobOutcomeKind::CompletedWithPhotoFailures => {
+            (tr("Completed with failed photos"), Tone::Warning)
+        }
+        JobOutcomeKind::NoMatches => (tr("No matches"), Tone::Success),
+        JobOutcomeKind::Interrupted => (tr("Interrupted"), Tone::Warning),
+        JobOutcomeKind::Cancelled => (tr("Canceled"), Tone::Muted),
+        JobOutcomeKind::LoginRequired => (tr("Sign-in required"), Tone::Warning),
+        JobOutcomeKind::MissingSource => (tr("Source not found"), Tone::Warning),
+        JobOutcomeKind::NoEligibleSource => (tr("No eligible source"), Tone::Warning),
+        JobOutcomeKind::RateLimited => (tr("Rate limit reached"), Tone::Warning),
+        JobOutcomeKind::ScanIncomplete => (tr("Scan incomplete"), Tone::Warning),
+        JobOutcomeKind::ApplyIncomplete => (tr("Changes not fully applied"), Tone::Warning),
+        JobOutcomeKind::Failed => (tr("Failed"), Tone::Danger),
+    }
+}
+
+// Unknown counts must not look like successful zeros, in the UI or in a report.
+fn known_counts(
+    counts: &JobOutcomeCounts,
+) -> impl Iterator<Item = (&'static str, &'static str, u64)> {
+    [
+        ("processed", "Processed: {}", counts.processed),
+        ("skipped", "Skipped: {}", counts.skipped),
+        ("failed", "Failed: {}", counts.failed),
+        ("matched", "Matched: {}", counts.matched),
+        ("remaining", "Remaining: {}", counts.remaining),
+    ]
+    .into_iter()
+    .filter_map(|(name, label, value)| Some((name, label, value?)))
+}
+
+pub(super) fn last_job_row(last: &LastJobOutcomeDto) -> gpui::Stateful<Div> {
+    let (label, color) = outcome_presentation(last.outcome_kind());
+    let counts = last
+        .details
+        .iter()
+        .flat_map(|details| known_counts(&details.counts))
+        .map(|(_, key, value)| message(key, &[&value]))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    v_flex()
+        .id("activity-last-job")
+        .child(
+            div().text_color(tone(color)).child(gpui::Text::new(
+                "result".into(),
+                message(
+                    "Last job · {} · {}",
+                    &[&tr(last.kind.display_label()), &label],
+                )
+                .into(),
+            )),
+        )
+        .when_some(last.scope.as_deref(), |row, scope| {
+            row.child(scope_label(scope))
+        })
+        .when(!counts.is_empty(), |row| {
+            row.child(gpui::Text::new("counts".into(), counts.into()))
+        })
+        .when(!last.summary.trim().is_empty(), |row| {
+            row.child(gpui::Text::new(
+                "summary".into(),
+                last.summary.clone().into(),
+            ))
+        })
+        .when_some(
+            last.error
+                .as_deref()
+                .filter(|error| !error.trim().is_empty() && *error != last.summary),
+            |row, error| {
+                row.child(
+                    div()
+                        .id("activity-last-error")
+                        .debug_selector(|| "activity-last-error".to_owned())
+                        .child(gpui::Text::new("detail".into(), error.to_owned().into())),
+                )
+            },
+        )
+}
+
 // Use only typed fields. Provider errors and progress messages can contain private data.
 pub(super) fn diagnostics(app: &AppStateDto) -> String {
     let mut lines = vec![format!(
@@ -274,26 +387,40 @@ pub(super) fn diagnostics(app: &AppStateDto) -> String {
         app.auth.weibo_status,
         app.auth.gp_auth_status
     )];
-    let (sync, maintenance) = super::dashboard::active_jobs(app);
-    for job in [sync, maintenance].into_iter().flatten() {
+    for job in app.activity_jobs() {
         let p = &job.progress;
-        lines.push(format!(
-            "{} · {} · preview={} · stopping={} · rejected={} · failed={}",
+        let line = format!(
+            "{} · {} · preview={} · stopping={}",
             job.kind.display_label(),
             p.phase,
             job.dry_run,
             job.stop_requested,
-            p.photos_rejected,
-            p.photos_failed
-        ));
+        );
+        lines.push(if job.kind == JobKind::Sync {
+            format!(
+                "{line} · rejected={} · failed={}",
+                p.photos_rejected, p.photos_failed
+            )
+        } else {
+            line
+        });
     }
     if let Some(last) = &app.last_outcome {
-        lines.push(format!(
-            "Last {} · job-level error={} (individual photo results excluded) · interrupted={}",
+        let mut fields = vec![format!(
+            "Last {} · outcome={} · job-level error={}",
             last.kind.display_label(),
+            last.outcome_kind().as_str(),
             last.is_failure(),
-            last.interrupted
-        ));
+        )];
+        if let Some(details) = &last.details {
+            if let Some(phase) = details.phase {
+                fields.push(format!("stage={phase}"));
+            }
+            fields.extend(
+                known_counts(&details.counts).map(|(name, _, value)| format!("{name}={value}")),
+            );
+        }
+        lines.push(fields.join(" · "));
     }
     lines.join("\n")
 }
@@ -309,7 +436,10 @@ mod gpui_tests {
             theme,
         },
         runtime::DesktopRuntime,
-        types::{AuthStatusDto, LiveWatchStatusDto, ScheduleDto},
+        types::{
+            AuthStatusDto, JobOutcomeDetails, JobPhase, JobProgressDto, LiveWatchStatusDto,
+            ScheduleDto,
+        },
     };
     use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, size};
     use std::sync::Arc;
@@ -317,6 +447,8 @@ mod gpui_tests {
 
     const GLOBAL: &str = "Synthetic global Sync status";
     const PRIVATE: &str = "Synthetic private diagnostic path";
+    const ACTIVE_SCOPE: &str = "Synthetic selected account";
+    const TERMINAL_SCOPE: &str = "Synthetic selected album";
 
     #[gpui::test]
     fn copy_diagnostics_floats_without_shifting_activity_or_leaking_to_other_routes(
@@ -476,8 +608,239 @@ mod gpui_tests {
         assert_activity_notice_layout(cx, geometry)
     }
 
+    #[gpui::test]
+    fn activity_shows_all_lanes_and_partial_results_but_copies_only_typed_fields(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().expect("temporary studio");
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            temp.path().join("state.sqlite3"),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
+        cx.simulate_resize(size(px(1200.), px(1100.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.language = Language::Vi;
+            theme::update(app, style, window.appearance());
+        });
+        cx.run_until_parked();
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("Studio");
+        let dashboard = studio.read_with(cx, |studio, _| studio.dashboard.clone());
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+
+        dashboard.update(cx, |pane, cx| {
+            pane.app = Some(concurrent_activity_fixture());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = activity_tree(cx).expect("render Activity");
+        for label in [
+            "Kiểm tra cơ sở dữ liệu · đang chờ",
+            "Đồng bộ · đang tải lên",
+            "Tìm và chuyển vào thùng rác · đang dừng",
+            "Không áp dụng được toàn bộ thay đổi",
+            "Đã xử lý: 7",
+            "Còn lại: 2",
+            "Đã bỏ qua: 0",
+            "Album: Synthetic private diagnostic path",
+            "Phạm vi: Synthetic selected account",
+            "Phạm vi: Synthetic selected album",
+        ] {
+            assert!(tree.contains(label), "Activity lacks {label}");
+        }
+        assert!(!tree.contains("Đã khớp: 0"), "unknown is not zero");
+        assert!(
+            cx.debug_bounds("activity-last-error").is_none(),
+            "do not repeat the producer's duplicate summary and error"
+        );
+
+        click_activity(cx, "copy-diagnostics").expect("copy by visible control");
+        let clipboard = cx
+            .update(|_, app| app.read_from_clipboard().and_then(|item| item.text()))
+            .expect("clipboard text");
+        assert_eq!(
+            clipboard,
+            format!(
+                "Studio {} · {}\nWeibo Checking · Google Photos Checking\n\
+                 Sync · uploading · preview=false · stopping=false · rejected=2 · failed=1\n\
+                 Check DB · queued · preview=false · stopping=false\n\
+                 Search & Trash · search_and_trash · preview=false · stopping=true\n\
+                 Last Sort Order · outcome=apply_incomplete · job-level error=true · stage=set_sort_order · processed=7 · skipped=0 · remaining=2",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+            ),
+            "clipboard must contain all lanes exactly once, no unknown counts or private data"
+        );
+
+        check_terminal_states(&dashboard, cx);
+        click_activity(cx, "activity-route-Kết nối").expect("Connections navigation");
+        assert!(!studio.read_with(cx, |studio, _| studio.activity_open));
+        assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Settings));
+        assert_eq!(
+            runtime.app_state_sync().activity_jobs().count(),
+            0,
+            "inspection cannot start a job"
+        );
+    }
+
+    fn check_terminal_states(
+        dashboard: &Entity<super::super::DashboardPane>,
+        cx: &mut VisualTestContext,
+    ) {
+        for (kind, label) in [
+            (JobOutcomeKind::Completed, "Đã hoàn tất"),
+            (
+                JobOutcomeKind::CompletedWithPhotoFailures,
+                "Đã hoàn tất nhưng có ảnh bị lỗi",
+            ),
+            (
+                JobOutcomeKind::Failed,
+                "Tác vụ gần nhất · Tìm và chuyển vào thùng rác · Lỗi",
+            ),
+            (JobOutcomeKind::RateLimited, "Đã đạt giới hạn yêu cầu"),
+            (JobOutcomeKind::ScanIncomplete, "Chưa quét hết"),
+            (JobOutcomeKind::MissingSource, "Không tìm thấy nguồn"),
+            (
+                JobOutcomeKind::NoEligibleSource,
+                "Không có nguồn đủ điều kiện",
+            ),
+            (JobOutcomeKind::NoMatches, "Không có kết quả phù hợp"),
+            (JobOutcomeKind::Interrupted, "Bị gián đoạn"),
+            (JobOutcomeKind::Cancelled, "Đã hủy"),
+            (JobOutcomeKind::LoginRequired, "Cần đăng nhập"),
+        ] {
+            dashboard.update(cx, |pane, cx| {
+                let mut app = diagnostics_fixture();
+                app.last_outcome = Some(fake_outcome(kind, JobOutcomeCounts::default()));
+                pane.app = Some(app);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let tree = activity_tree(cx).expect("render result");
+            assert!(tree.contains(label) && tree.contains("Không có tác vụ đang chạy"));
+            if kind == JobOutcomeKind::Interrupted {
+                click_activity(cx, "copy-diagnostics").expect("copy stopped Sync diagnostics");
+                let clipboard =
+                    cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
+                assert_eq!(
+                    clipboard,
+                    Some(format!(
+                        "Studio {} · {}\nWeibo Checking · Google Photos Checking\n\
+                         Last Sync · outcome=interrupted · job-level error=false · stage=uploading",
+                        env!("CARGO_PKG_VERSION"),
+                        std::env::consts::OS,
+                    ))
+                );
+            }
+        }
+        for (error, visible) in [("  ", false), ("Distinct synthetic detail", true)] {
+            dashboard.update(cx, |pane, cx| {
+                let mut app = diagnostics_fixture();
+                let mut result = fake_outcome(JobOutcomeKind::Failed, JobOutcomeCounts::default());
+                result.error = Some(error.to_owned());
+                app.last_outcome = Some(result);
+                pane.app = Some(app);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let tree = activity_tree(cx).expect("render diagnostic detail");
+            assert!(tree.contains(PRIVATE));
+            assert_eq!(cx.debug_bounds("activity-last-error").is_some(), visible);
+            assert_eq!(tree.contains("Distinct synthetic detail"), visible);
+        }
+    }
+
+    fn concurrent_activity_fixture() -> AppStateDto {
+        let mut app = diagnostics_fixture();
+        for (id, kind, phase, stopping) in [
+            (1, JobKind::Sync, JobPhase::Uploading, false),
+            (2, JobKind::CheckDb, JobPhase::Queued, false),
+            (3, JobKind::SearchAndTrash, JobPhase::SearchAndTrash, true),
+        ] {
+            app.active_jobs.push(ActiveJobDto {
+                id,
+                kind,
+                scope: (kind == JobKind::Sync).then(|| ACTIVE_SCOPE.to_owned()),
+                started_at: PRIVATE.into(),
+                stop_requested: stopping,
+                dry_run: false,
+                progress: JobProgressDto {
+                    phase,
+                    album: Some(PRIVATE.into()),
+                    message: PRIVATE.into(),
+                    ..JobProgressDto::default()
+                },
+            });
+        }
+        app.active_jobs[0].progress.photos_rejected = 2;
+        app.active_jobs[0].progress.photos_failed = 1;
+        app.active_job = app.active_jobs.first().cloned();
+        app.maintenance_job = app.active_jobs.last().cloned();
+        let mut last = fake_outcome(
+            JobOutcomeKind::ApplyIncomplete,
+            JobOutcomeCounts {
+                processed: Some(7),
+                remaining: Some(2),
+                skipped: Some(0),
+                ..JobOutcomeCounts::default()
+            },
+        );
+        last.scope = Some(TERMINAL_SCOPE.to_owned());
+        app.last_outcome = Some(last);
+        app
+    }
+
+    fn fake_outcome(kind: JobOutcomeKind, counts: JobOutcomeCounts) -> LastJobOutcomeDto {
+        let (job, phase) = match kind {
+            JobOutcomeKind::ApplyIncomplete => (JobKind::SetSortOrder, JobPhase::SetSortOrder),
+            JobOutcomeKind::Interrupted | JobOutcomeKind::CompletedWithPhotoFailures => {
+                (JobKind::Sync, JobPhase::Uploading)
+            }
+            JobOutcomeKind::NoMatches => (JobKind::RestoreTrash, JobPhase::RestoreTrash),
+            _ => (JobKind::SearchAndTrash, JobPhase::SearchAndTrash),
+        };
+        LastJobOutcomeDto {
+            id: 4,
+            kind: job,
+            scope: None,
+            ok: matches!(
+                kind,
+                JobOutcomeKind::Completed
+                    | JobOutcomeKind::CompletedWithPhotoFailures
+                    | JobOutcomeKind::NoMatches
+            ),
+            interrupted: kind == JobOutcomeKind::Cancelled,
+            details: Some(JobOutcomeDetails {
+                kind,
+                counts,
+                phase: Some(phase),
+            }),
+            started_at: PRIVATE.into(),
+            finished_at: PRIVATE.into(),
+            summary: PRIVATE.into(),
+            error: matches!(
+                kind,
+                JobOutcomeKind::Failed
+                    | JobOutcomeKind::ApplyIncomplete
+                    | JobOutcomeKind::Interrupted
+            )
+            .then(|| PRIVATE.to_owned()),
+        }
+    }
+
     fn diagnostics_fixture() -> AppStateDto {
         AppStateDto {
+            active_jobs: Vec::new(),
             active_job: None,
             maintenance_job: None,
             last_outcome: None,

@@ -499,6 +499,24 @@ pub fn run_sync_with_deps_options(
     force_upload: bool,
     options: SyncRunOptions,
 ) -> Result<SyncStats, SyncError> {
+    run_sync_with_deps_outcome(settings, deps, max_wall_pages, force_upload, options)
+        .map(|outcome| outcome.stats)
+}
+
+/// A successful pipeline can have stopped early; the state here is the one recorded in run history.
+pub struct SyncRunOutcome {
+    pub stats: SyncStats,
+    pub status: RunStatus,
+}
+
+/// Execute with injected clients and return the exact status accompanying the counts.
+pub fn run_sync_with_deps_outcome(
+    settings: &Settings,
+    deps: SyncDeps,
+    max_wall_pages: Option<u64>,
+    force_upload: bool,
+    options: SyncRunOptions,
+) -> Result<SyncRunOutcome, SyncError> {
     let started_at = std::time::Instant::now();
     let trigger = options.trigger_name.unwrap_or("sync");
     let run_id = if settings.dry_run {
@@ -617,7 +635,10 @@ pub fn run_sync_with_deps_options(
         &sched_res,
     );
     finish_recorded_run(&deps.db, run_id, started_at, run_status, &stats, err_text);
-    sched_res.map(|()| stats)
+    sched_res.map(|()| SyncRunOutcome {
+        stats,
+        status: run_status,
+    })
 }
 
 fn prepare_run_destinations<'a>(
@@ -760,8 +781,34 @@ pub fn run_sync_with_options(
     batch_progress: Option<BatchProgress>,
     activity: Option<RunActivity>,
     download_model: ModelDownloader,
-    mut options: SyncRunOptions,
+    options: SyncRunOptions,
 ) -> Result<SyncStats, SyncError> {
+    run_sync_with_outcome(
+        settings,
+        credentials,
+        db,
+        shutdown,
+        max_wall_pages,
+        batch_progress,
+        activity,
+        download_model,
+        options,
+    )
+    .map(|outcome| outcome.stats)
+}
+
+/// Run production Sync with progress trackers and return the same final status as run history.
+pub fn run_sync_with_outcome(
+    settings: &Settings,
+    credentials: Arc<dyn CredentialStore>,
+    db: Arc<SyncDatabase>,
+    shutdown: Arc<GracefulShutdown>,
+    max_wall_pages: Option<u64>,
+    batch_progress: Option<BatchProgress>,
+    activity: Option<RunActivity>,
+    download_model: ModelDownloader,
+    mut options: SyncRunOptions,
+) -> Result<SyncRunOutcome, SyncError> {
     let weibo = Arc::new(
         WeiboClient::builder()
             .app_home(&settings.app_home)
@@ -791,7 +838,7 @@ pub fn run_sync_with_options(
         "Starting discovery-first sync run.",
     );
 
-    run_sync_with_deps_options(
+    run_sync_with_deps_outcome(
         settings,
         SyncDeps {
             db,

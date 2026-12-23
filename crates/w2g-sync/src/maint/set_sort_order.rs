@@ -177,9 +177,7 @@ fn set_sort_order_with_client_and_stop(
         });
     }
     if stop_event.is_some_and(StopEvent::is_set) {
-        return Err(MaintError::Interrupted(
-            "Sort order update cancelled.".to_owned(),
-        ));
+        return Err(MaintError::StoppedBeforeApply("Sort order update"));
     }
 
     let owned_client;
@@ -199,9 +197,12 @@ fn set_sort_order_with_client_and_stop(
     let mut failed = Vec::new();
     for ((title, id), mark) in targets.iter().zip(marks) {
         if stop_event.is_some_and(StopEvent::is_set) {
-            return Err(MaintError::Interrupted(
-                "Sort order update cancelled.".to_owned(),
-            ));
+            return Err(if updated.is_empty() && failed.is_empty() {
+                MaintError::StoppedBeforeApply("Sort order update")
+            } else {
+                MaintError::Interrupted("Sort order update cancelled.".to_owned())
+                    .incomplete_apply("Sort order update", updated.len())
+            });
         }
         let sorted = match set_album_sort_orders_with_stop(
             client_ref,
@@ -211,8 +212,18 @@ fn set_sort_order_with_client_and_stop(
             stop_event,
         ) {
             Ok(sorted) => sorted,
-            Err(RpcError::Aborted(msg)) => return Err(MaintError::Interrupted(msg)),
-            Err(err) => return Err(MaintError::from(err)),
+            Err(RpcError::Aborted(msg)) => {
+                return Err(MaintError::Interrupted(msg)
+                    .incomplete_apply("Sort order update", updated.len()));
+            }
+            Err(err) => {
+                let err = MaintError::from(err);
+                return Err(if updated.is_empty() && failed.is_empty() {
+                    err
+                } else {
+                    err.incomplete_apply("Sort order update", updated.len())
+                });
+            }
         };
         let (album_name, start_year) = match mark {
             SortTargetMark::Primary { album_name } => (album_name, None),
@@ -224,7 +235,10 @@ fn set_sort_order_with_client_and_stop(
         if sorted.contains(id)
             && writer
                 .albums
-                .mark_sort_applied(&album_name, start_year, id)?
+                .mark_sort_applied(&album_name, start_year, id)
+                .map_err(|err| {
+                    MaintError::from(err).incomplete_apply("Sort order update", updated.len())
+                })?
         {
             updated.push(title.clone());
         } else {

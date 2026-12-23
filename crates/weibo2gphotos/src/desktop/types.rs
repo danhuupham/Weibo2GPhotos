@@ -61,6 +61,7 @@ impl JobKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobPhase {
+    Queued,
     #[default]
     Starting,
     Discovering,
@@ -83,6 +84,7 @@ impl JobPhase {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Queued => "queued",
             Self::Starting => "starting",
             Self::Discovering => "discovering",
             Self::Uploading => "uploading",
@@ -132,8 +134,77 @@ pub struct ActiveJobDto {
     pub stop_requested: bool,
     #[serde(default)]
     pub dry_run: bool,
+    /// Reviewed request scope for local Activity; distinct from the current progress album.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     #[serde(default)]
     pub progress: JobProgressDto,
+}
+
+/// Stable, non-sensitive reason for a background job's final outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobOutcomeKind {
+    Completed,
+    CompletedWithPhotoFailures,
+    NoMatches,
+    Cancelled,
+    Interrupted,
+    LoginRequired,
+    MissingSource,
+    NoEligibleSource,
+    RateLimited,
+    ScanIncomplete,
+    ApplyIncomplete,
+    Failed,
+}
+
+impl JobOutcomeKind {
+    /// Canonical diagnostic label, independent of the current language.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::CompletedWithPhotoFailures => "completed_with_photo_failures",
+            Self::NoMatches => "no_matches",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+            Self::LoginRequired => "login_required",
+            Self::MissingSource => "missing_source",
+            Self::NoEligibleSource => "no_eligible_source",
+            Self::RateLimited => "rate_limited",
+            Self::ScanIncomplete => "scan_incomplete",
+            Self::ApplyIncomplete => "apply_incomplete",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Only verified counts are populated. A missing count is not zero; mixed scheduled cleanup
+/// leaves totals absent rather than combining figures from different passes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobOutcomeCounts {
+    /// Items confirmed processed by this run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<u64>,
+    /// Matches observed so far. Not necessarily a complete tally when the scan did not finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobOutcomeDetails {
+    pub kind: JobOutcomeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<JobPhase>,
+    #[serde(default)]
+    pub counts: JobOutcomeCounts,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,13 +221,28 @@ pub struct LastJobOutcomeDto {
     pub summary: String,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<JobOutcomeDetails>,
+    /// Reviewed album name for local Activity only. Do not export it to diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 impl LastJobOutcomeDto {
+    #[must_use]
+    pub const fn outcome_kind(&self) -> JobOutcomeKind {
+        match self.details {
+            Some(details) => details.kind,
+            None if self.interrupted => JobOutcomeKind::Cancelled,
+            None if self.ok => JobOutcomeKind::Completed,
+            None => JobOutcomeKind::Failed,
+        }
+    }
+
     /// Failure that warrants a foreground alert, rather than a no-mutation stop.
     #[must_use]
     pub const fn is_failure(&self) -> bool {
-        !self.ok && !self.interrupted
+        !self.ok && !self.interrupted && !matches!(self.outcome_kind(), JobOutcomeKind::Interrupted)
     }
 }
 
@@ -439,6 +525,9 @@ pub struct AppStateDto {
     pub active_job: Option<ActiveJobDto>,
     #[serde(default)]
     pub maintenance_job: Option<ActiveJobDto>,
+    /// Every accepted Studio worker, oldest first. The legacy pair remains available via IPC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_jobs: Vec<ActiveJobDto>,
     pub last_outcome: Option<LastJobOutcomeDto>,
     pub external_lock_holder: Option<String>,
     pub db_exists: bool,
@@ -454,6 +543,19 @@ pub struct AppStateDto {
     pub rev: u64,
     #[serde(default)]
     pub db_version: String,
+}
+
+impl AppStateDto {
+    /// Iterate all active workers, including the legacy pair when reading an older snapshot.
+    pub fn activity_jobs(&self) -> impl Iterator<Item = &ActiveJobDto> {
+        let legacy = self.active_jobs.is_empty();
+        let active = self.active_job.as_ref().filter(|_| legacy);
+        let maintenance = self
+            .maintenance_job
+            .as_ref()
+            .filter(|job| legacy && active.is_none_or(|previous| previous.id != job.id));
+        self.active_jobs.iter().chain(active).chain(maintenance)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

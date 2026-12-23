@@ -32,6 +32,7 @@ use w2g_db::queries::{OverviewPayload, OverviewSummary, UploadBucket};
 
 use super::{
     StudioRoute, Workspace,
+    activity::{active_job_row, last_job_row},
     launcher::LauncherJob,
     notices::{NoticeEvent, NoticeLevel, NoticeSource},
     number,
@@ -922,8 +923,7 @@ fn library_setup(entity: &Entity<DashboardPane>) -> Stateful<Div> {
 }
 
 pub(super) fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
-    let (sync, maintenance) = active_jobs(app);
-    let mut output = card()
+    card()
         .gap_2()
         .id("dashboard-studio-activity")
         .child(
@@ -936,37 +936,10 @@ pub(super) fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
                 )
                 .child(section_title(tr("Studio activity"))),
         )
-        .text_sm();
-    for job in [sync, maintenance].into_iter().flatten() {
-        output = output.child(
-            div()
-                .child(format!(
-                    "{} · {}{}",
-                    tr(job.kind.display_label()),
-                    job_phase(job),
-                    if job.dry_run { tr(" · Preview") } else { "" },
-                ))
-                .child(job.progress.message.clone()),
-        );
-    }
-    if let Some(outcome) = &app.last_outcome {
-        output = output.child(
-            div()
-                .text_color(tone(if outcome.interrupted {
-                    Tone::Muted
-                } else if outcome.ok {
-                    Tone::Success
-                } else {
-                    Tone::Danger
-                }))
-                .child(message(
-                    "Last job · {} · {}",
-                    &[&tr(outcome.kind.display_label()), &outcome.summary],
-                ))
-                .children(outcome.error.clone()),
-        );
-    }
-    output.child(render_schedules(app, wide))
+        .text_sm()
+        .children(app.activity_jobs().map(active_job_row))
+        .children(app.last_outcome.as_ref().map(last_job_row))
+        .child(render_schedules(app, wide))
 }
 
 fn render_schedules(app: &AppStateDto, wide: bool) -> Stateful<Div> {
@@ -1647,6 +1620,7 @@ mod tests {
 
     fn fixture_app() -> AppStateDto {
         AppStateDto {
+            active_jobs: Vec::new(),
             active_job: None,
             maintenance_job: None,
             last_outcome: None,
@@ -1674,6 +1648,7 @@ mod tests {
         let job = ActiveJobDto {
             id: 777,
             kind: JobKind::Vacuum,
+            scope: None,
             started_at: private.to_owned(),
             stop_requested: true,
             dry_run: false,
@@ -1692,23 +1667,25 @@ mod tests {
             kind: JobKind::Sync,
             ok: true,
             interrupted: false,
+            details: None,
+            scope: None,
             started_at: String::new(),
             finished_at: String::new(),
             summary: format!("Synced: 2 uploaded, 3 matched, 1 failed {private}"),
             error: None,
         });
         let report = diagnostics(&app);
-        assert!(report.contains("job-level error=false (individual photo results excluded)"));
+        assert!(report.contains("outcome=completed") && report.contains("job-level error=false"));
         assert!(!report.contains("success=") && !report.contains("uploaded"));
         assert_eq!(report.matches("Vacuum").count(), 1);
-        assert!(report.contains("stopping=true") && report.contains("failed=3"));
+        assert!(report.contains("stopping=true") && !report.contains("failed=3"));
         assert!(!report.contains(private) && !report.contains("777"));
 
         let last = app.last_outcome.as_mut().unwrap();
         last.ok = false;
         last.interrupted = true;
         let stopped = diagnostics(&app);
-        assert!(stopped.contains("job-level error=false") && stopped.contains("interrupted=true"));
+        assert!(stopped.contains("job-level error=false") && stopped.contains("outcome=cancelled"));
         assert!(!stopped.contains(private));
     }
 
@@ -1718,6 +1695,7 @@ mod tests {
         let mut job = ActiveJobDto {
             id: 42,
             kind: JobKind::Sync,
+            scope: None,
             started_at: String::new(),
             stop_requested: false,
             dry_run: false,
@@ -1896,6 +1874,7 @@ mod tests {
             app.active_job = Some(ActiveJobDto {
                 id: 42,
                 kind: JobKind::Sync,
+                scope: None,
                 started_at: String::new(),
                 stop_requested: true,
                 dry_run: false,
@@ -2697,6 +2676,8 @@ mod tests {
             kind: JobKind::Sync,
             ok: true,
             interrupted: false,
+            details: None,
+            scope: None,
             started_at: String::new(),
             finished_at: String::new(),
             summary: "12 uploaded, 0 failed".into(),
