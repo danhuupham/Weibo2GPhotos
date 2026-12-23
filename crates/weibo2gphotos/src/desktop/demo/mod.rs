@@ -12,7 +12,9 @@ use super::types::{
     AuthStatusDto, ConnectionStatus, CredentialSource, LiveWatchState, LiveWatchStatusDto,
 };
 use super::{gpui_ui::StudioRoot, runtime::DesktopRuntime, shell::window::window_options};
+mod active_close;
 mod artwork;
+pub use active_close::run_active_vacuum_close_fixture;
 pub(super) use artwork::Artwork;
 
 const SCHEDULES: &str = r#"
@@ -118,6 +120,18 @@ fn open(
     scenario: Scenario,
     viewport: (f32, f32),
 ) -> Result<(), Box<dyn Error>> {
+    open_named(
+        runtime,
+        format!("Weibo2GPhotos Studio · Offline demo · {scenario:?}"),
+        viewport,
+    )
+}
+
+fn open_named(
+    runtime: DesktopRuntime,
+    title: String,
+    viewport: (f32, f32),
+) -> Result<(), Box<dyn Error>> {
     let opened = Rc::new(Cell::new(false));
     let ready = Rc::clone(&opened);
     let install_preferences = StudioRoot::load_preferences(&runtime);
@@ -134,8 +148,7 @@ fn open(
                 cx,
             )));
             if let Some(bar) = &mut options.titlebar {
-                bar.title =
-                    Some(format!("Weibo2GPhotos Studio · Offline demo · {scenario:?}").into());
+                bar.title = Some(title.into());
             }
             let window = cx.open_window(options, move |window, cx| {
                 cx.new(|cx| StudioRoot::in_kit(runtime, true, window, cx))
