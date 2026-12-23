@@ -1998,9 +1998,10 @@ impl SettingsPane {
         cx.notify();
     }
 
-    pub(super) fn open_connections(&mut self, cx: &mut Context<'_, Self>) {
-        self.section = Section::Connections;
+    pub(super) fn open_section(&mut self, section: Section, cx: &mut Context<'_, Self>) {
+        self.section = section;
         self.search.update(cx, |input, cx| input.set_text("", cx));
+        self.form_scroll.set_offset(gpui::Point::default());
         cx.notify();
     }
 
@@ -2532,7 +2533,7 @@ impl SettingsPane {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Section {
+pub(super) enum Section {
     Connections,
     Appearance,
     Schedule,
@@ -2556,7 +2557,7 @@ impl Section {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         tr(self.label_key())
     }
 
@@ -2644,7 +2645,7 @@ fn push_search_key(terms: &mut String, key: &str) {
     }
 }
 
-fn search_sections(query: &str) -> impl Iterator<Item = Section> + use<> {
+pub(super) fn search_sections(query: &str) -> impl Iterator<Item = Section> + use<> {
     let scores = Section::ALL.map(|section| section.search_score(query));
     let best = scores.iter().copied().flatten().max();
     Section::ALL
@@ -2899,11 +2900,7 @@ impl SettingsPane {
                     })
                     .toggled(selected)
                     .debug_selector(move || format!("settings-{section:?}"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.section = section;
-                        this.search.update(cx, |input, cx| input.set_text("", cx));
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_section(section, cx))),
             );
         }
         menu.when(self.is_dirty(), |menu| {
@@ -4603,6 +4600,48 @@ mod tests {
                     "{query}"
                 );
             }
+            Some(())
+        }
+
+        #[gpui::test]
+        fn launcher_opens_matching_settings_group_without_discarding_drafts(
+            cx: &mut TestAppContext,
+        ) {
+            assert_eq!(check_launcher_settings_route(cx), Some(()));
+        }
+
+        fn check_launcher_settings_route(cx: &mut TestAppContext) -> Option<()> {
+            let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            click(cx, "settings-Appearance")?;
+            click(cx, "style-color-scheme")?;
+            click(cx, "style-option-Sáng")?;
+            click(cx, "settings-search")?;
+            cx.simulate_input("theme");
+            redraw(cx);
+            assert!(cx.debug_bounds("style-theme-picker").is_some());
+            let scroll = pane.read_with(cx, |pane, _| pane.form_scroll.clone());
+            let center = cx.debug_bounds("settings-form-viewport")?.center();
+            scroll_at(cx, center, -1_500.);
+            assert!(scroll.offset().y < px(0.));
+
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            });
+            redraw(cx);
+            cx.simulate_input("don dep");
+            assert!(tree(cx)?.contains("Cài đặt · Đồng bộ và lịch chạy"));
+            cx.simulate_keystrokes("enter");
+            redraw(cx);
+            assert!(cx.debug_bounds("studio-launcher").is_none());
+            assert!(cx.debug_bounds("timer-0").is_some());
+            assert!(cx.debug_bounds("style-color-scheme").is_none());
+            assert_eq!(scroll.offset().y, px(0.));
+            assert!(pane.read_with(cx, |pane, app| {
+                pane.previewing() && pane.search.read(app).text().is_empty()
+            }));
             Some(())
         }
 
