@@ -60,6 +60,10 @@ fn join_worker_bounded(handle: JoinHandle<()>, deadline: Instant, kind: &str) {
 }
 
 /// Convert a local naive stamp to the UTC SQL form shared by run history rows.
+///
+/// shortcut: an ambiguous wall-clock time (DST fall-back) resolves to its first
+/// occurrence, so two jobs inside that hour can sort an hour off. Upgrade by
+/// recording the UTC instant when the job slot is reserved.
 fn local_stamp_to_utc(raw: &str) -> String {
     chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S")
         .ok()
@@ -939,6 +943,9 @@ impl JobRunner {
             state.last_outcome = Some(outcome.clone());
         }
         // Live syncs are already recorded in `sync_runs`; previews are not.
+        // A sync that fails before `start_sync_run` (DB open, face filter) is
+        // visible in Activity but not here: threading the sync run id through
+        // the outcome is the upgrade path.
         if kind != JobKind::Sync || dry_run {
             self.persist_job_history(&outcome, dry_run);
         }

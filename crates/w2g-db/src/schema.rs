@@ -82,6 +82,23 @@ pub(crate) fn open_writer(db_path: &Path) -> Result<Connection, DbError> {
     Ok(conn)
 }
 
+/// Open a read-write connection to an existing database; never creates the file.
+pub(crate) fn open_writer_existing(db_path: &Path) -> Result<Connection, DbError> {
+    let conn =
+        Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|err| {
+            match err {
+                rusqlite::Error::SqliteFailure(code, _)
+                    if code.code == rusqlite::ErrorCode::CannotOpen =>
+                {
+                    DbError::NotFound(db_path.display().to_string())
+                }
+                err => err.into(),
+            }
+        })?;
+    apply_pragmas(&conn, true)?;
+    Ok(conn)
+}
+
 /// Open a strictly read-only connection. Missing files are never created.
 pub(crate) fn open_reader(db_path: &Path) -> Result<Connection, DbError> {
     if !db_path.is_file() {

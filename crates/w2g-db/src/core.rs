@@ -29,7 +29,7 @@ use crate::rows::{get_album_by_num, get_photo, get_user};
 use crate::runs::RunsStore;
 use crate::schema::{
     META_NEXT_ALBUM_NUM, META_NEXT_RUN_ID, create_fresh, ensure_indexes, migrate_to_current,
-    open_reader, open_writer, verify_sqlite_schema,
+    open_reader, open_writer, open_writer_existing, verify_sqlite_schema,
 };
 use crate::tx_mutations::set_meta_i64;
 
@@ -337,8 +337,18 @@ fn has_sqlite_magic(path: &Path) -> bool {
 impl SyncDatabase {
     /// Open or create the SQLite state database at `db_path`.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
-        let path = db_path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent()
+        Self::open_mode(db_path.as_ref(), true)
+    }
+
+    /// Open an existing state database, never creating a missing file.
+    pub fn open_existing(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
+        Self::open_mode(db_path.as_ref(), false)
+    }
+
+    fn open_mode(path: &Path, allow_create: bool) -> Result<Self, DbError> {
+        let path = path.to_path_buf();
+        if allow_create
+            && let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)?;
@@ -353,6 +363,9 @@ impl SyncDatabase {
             )));
         }
         let existed_non_empty = existing_meta.is_some_and(|meta| meta.len() > 0);
+        if !allow_create && !existed_non_empty {
+            return Err(DbError::NotFound(path.display().to_string()));
+        }
         if existed_non_empty && !has_sqlite_magic(&path) {
             return Err(DbError::SchemaVersion(format!(
                 "{} is not a SQLite database; move it aside or restore a backup.",
@@ -360,7 +373,13 @@ impl SyncDatabase {
             )));
         }
 
-        let mut conn = open_writer(&path)?;
+        // Existing-only mode opens without CREATE, so a file removed after the
+        // check above is reported as missing instead of being recreated.
+        let mut conn = if allow_create {
+            open_writer(&path)?
+        } else {
+            open_writer_existing(&path)?
+        };
         if existed_non_empty {
             migrate_to_current(&mut conn, &path)?;
             ensure_indexes(&conn)?;
@@ -374,17 +393,6 @@ impl SyncDatabase {
             tx.commit()?;
         }
         Ok(Self::from_connection(path, conn))
-    }
-
-    /// Open an existing state database, never creating a missing file.
-    pub fn open_existing(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
-        let path = db_path.as_ref();
-        // TOCTOU note: if the file disappears between this check and `open`, `open` recreates it.
-        // Callers that need a stronger guarantee must serialize against external deletion.
-        if !path.is_file() {
-            return Err(DbError::NotFound(path.display().to_string()));
-        }
-        Self::open(path)
     }
 
     /// Open `db_path`, rebuild all SQLite indexes in place, and close the handle.

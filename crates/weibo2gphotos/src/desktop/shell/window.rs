@@ -20,7 +20,7 @@ use crate::desktop::ipc::{
 };
 use crate::desktop::ipc_server::IpcServer;
 use crate::desktop::runtime::DesktopRuntime;
-use crate::platform::lock::{LockError, ProcessLock};
+use crate::platform::lock::{LockError, ProcessLock, acquire_run_lock_for_db};
 
 #[cfg(windows)]
 use super::tray::{TrayAction, TrayController};
@@ -401,16 +401,29 @@ pub(crate) fn run_desktop_app(
         wake: wake_tx,
         show: Arc::new(AtomicBool::new(false)),
     };
-    // Upgrade the state database before the read-only pools open it.
+    // Upgrade the state database before the read-only pools open it, under the
+    // same run lock as CLI writers so a live sync is never migrated mid-run.
     if db_path.is_file()
-        && let Err(err) = w2g_db::SyncDatabase::open_existing(db_path)
+        && w2g_db::read_user_version(db_path) == Some(w2g_core::constants::SCHEMA_VERSION - 1)
     {
-        log_warn(
-            "desktop.window",
-            Some("state_db_migrate_failed"),
-            &[],
-            &err.to_string(),
-        );
+        match acquire_run_lock_for_db(db_path, app_home) {
+            Ok(_run_lock) => {
+                if let Err(err) = w2g_db::SyncDatabase::open_existing(db_path) {
+                    log_warn(
+                        "desktop.window",
+                        Some("state_db_migrate_failed"),
+                        &[],
+                        &err.to_string(),
+                    );
+                }
+            }
+            Err(err) => log_warn(
+                "desktop.window",
+                Some("state_db_migrate_busy"),
+                &[],
+                &err.to_string(),
+            ),
+        }
     }
     let runtime = DesktopRuntime::new(
         app_home.to_path_buf(),

@@ -138,7 +138,7 @@ class DirtyClose:
 
     def run(self):
         command("xdotool", "windowactivate", "--sync", str(int(self.xid, 16)))
-        self.keys("alt+5")
+        self.keys("alt+6")
         self.tab_to(SCHEDULE)
         self.keys("Return")
         self.tab_to(FIELD)
