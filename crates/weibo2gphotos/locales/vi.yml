@@ -9,7 +9,7 @@
 "1 album profile": "1 hồ sơ album"
 "1 search source active (filtered by album rules in config.toml).": "1 nguồn tìm kiếm đang hoạt động (có lọc theo album trong config.toml)."
 "1 search source active across all tracked albums.": "1 nguồn tìm kiếm đang hoạt động trên mọi album đang theo dõi."
-"A personal cookie is required for Live Feed Watch and weibo-follow. Paste the DevTools Cookies tables from weibo.com and login.sina.com.cn (ALC) for silent SSO renewal.": "Theo dõi bảng tin và weibo-follow cần cookie cá nhân. Dán bảng Cookies từ DevTools của weibo.com và login.sina.com.cn (ALC) để bật tự gia hạn SSO ngầm."
+"A personal cookie is required for Live Feed Watch and weibo-follow. For silent SSO renewal, paste the DevTools Cookies table from login.sina.com.cn/favicon.ico.": "Theo dõi bảng tin và weibo-follow cần cookie cá nhân. Để bật tự gia hạn SSO ngầm, chỉ cần dán bảng Cookies từ DevTools của login.sina.com.cn/favicon.ico."
 "Accent": "Màu nhấn"
 "Account IDs: {}": "ID tài khoản · {}"
 "Accounts": "Tài khoản"

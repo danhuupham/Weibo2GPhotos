@@ -10,8 +10,8 @@ use std::time::Duration;
 use mock_server::{MockHttpServer, MockResponse};
 use serde_json::json;
 use w2g_core::credentials::{
-    CredentialError, CredentialKey, CredentialSource, CredentialStore, MemoryCredentialStore,
-    ResolvedCredential, delete_credential_from, save_credential_to,
+    CredentialError, CredentialKey, CredentialSource, CredentialStore, MAX_KEYRING_SECRET_BYTES,
+    MemoryCredentialStore, ResolvedCredential, delete_credential_from, save_credential_to,
 };
 
 use crate::client::WeiboClient;
@@ -20,6 +20,7 @@ use crate::personal_session::parse_personal_session;
 use crate::session::{
     StorageCookie, current_epoch_seconds, is_sina_sso_domain, normalize_weibo_cookie,
 };
+use crate::sso_renew::{TestSsoEndpoints, prepare_weibo_cookie_for_save_with_endpoints};
 
 fn sample_devtools_table(sub: &str, alc: &str) -> String {
     format!(
@@ -1391,5 +1392,207 @@ fn try_bind_account_uid_rejects_redirect_without_mutating_cookie_jar() {
     assert!(
         !stored.contains("\"account_uid\""),
         "redirected desktop home probe must not persist an account UID"
+    );
+}
+
+fn sample_sina_login_only_devtools_table(alc: &str, expires: &str) -> String {
+    format!(
+        concat!(
+            "Name\tValue\tDomain\tPath\tExpires / Max-Age\tSize\tHttpOnly\tSecure\tSameSite\n",
+            "ALC\t{alc}\t.login.sina.com.cn\t/\t{expires}\t26\t✓\t✓\tNone\n",
+            "ALF\t1900000000\t.sina.com.cn\t/\t2037-01-21T00:00:00.000Z\t10\t\t✓\tNone\n",
+            "SCF\tSyntheticSinaLoginScf.\t.sina.com.cn\t/\t2037-10-28T00:00:00.000Z\t22\t✓\t✓\tNone\n",
+            "SUB\t_2A25SinaDomainOnlySub\t.sina.com.cn\t/\t2037-12-22T00:00:00.000Z\t22\t✓\t✓\tNone\n",
+            "SUBP\t0033SinaDomainSubp\t.sina.com.cn\t/\t2037-12-22T00:00:00.000Z\t18\t\t✓\tNone\n",
+            "SVB\t_2AkSyntheticLoginSvb\t.login.sina.com.cn\t/\t2037-09-23T00:00:00.000Z\t21\t\t✓\t\n",
+            "U_TRS1\t0000001d.ignored\t.sina.com.cn\t/\t2037-11-22T00:00:00.000Z\t16\t\t\t\n",
+            "ULV\t1792323922812:1:1:1::\t.sina.com.cn\t/\t2037-10-13T00:00:00.000Z\t21\t\t\t\n",
+        ),
+        alc = alc,
+        expires = expires,
+    )
+}
+
+#[test]
+fn alc_only_single_table_bootstraps_verified_session_with_bound_uid() {
+    let alc_table = sample_sina_login_only_devtools_table(
+        "ALC-SingleTableBootstrap",
+        "2037-01-21T00:00:00.000Z",
+    );
+
+    // Pure offline normalization rejects ALC-only tables without issuing network calls.
+    assert!(
+        normalize_weibo_cookie(&alc_table)
+            .expect_err("offline normalize_weibo_cookie must require weibo.com SUB")
+            .is_login_required()
+    );
+
+    let (weibo_api, sso_gateway) = sso_renewal_mock_servers(
+        "_2A25UnusedOldSub",
+        "_2A25BootstrappedWeiboSub",
+        "1000000001",
+        Some("1000000001"),
+        "9021",
+        "ALC-SingleTableBootstrap",
+    );
+    let endpoints = TestSsoEndpoints {
+        weibo_base_url: weibo_api.base_url().to_owned(),
+        sso_login_url: format!("{}/sso/login.php", sso_gateway.base_url()),
+    };
+
+    let norm = prepare_weibo_cookie_for_save_with_endpoints(&alc_table, &endpoints)
+        .expect("single-table ALC bootstrap succeeds")
+        .expect("non-empty bootstrapped cookie");
+    assert!(norm.sso_auto_renew);
+    assert_eq!(norm.dropped_count, 2);
+    assert!(norm.kept_names.iter().any(|n| n == "SUB"));
+    assert!(norm.kept_names.iter().any(|n| n == "SUBP"));
+    assert!(norm.serialized.len() <= MAX_KEYRING_SECRET_BYTES);
+    assert_eq!(sso_gateway.requests().len(), 1);
+
+    // Persisted payload already binds account_uid and retains fresh weibo.com + rotated ALC cookies.
+    let parsed = parse_personal_session(&ResolvedCredential {
+        value: Some(norm.serialized.clone()),
+        source: CredentialSource::Keyring,
+    })
+    .expect("parse bootstrapped personal session");
+    assert_eq!(parsed.account_uid.as_deref(), Some("1000000001"));
+    assert!(parsed.cookies.iter().any(|c| c.domain == ".weibo.com"
+        && c.name == "SUB"
+        && c.value == "_2A25BootstrappedWeiboSub"));
+    assert!(
+        parsed
+            .cookies
+            .iter()
+            .any(|c| c.domain == ".login.sina.com.cn"
+                && c.name == "ALC"
+                && c.value == "ALC-RotatedSynthetic")
+    );
+    assert!(
+        parsed
+            .cookies
+            .iter()
+            .any(|c| c.domain == ".login.sina.com.cn"
+                && c.name == "SVB"
+                && c.value == "_2AkSyntheticLoginSvb")
+    );
+
+    // Client loaded from the bootstrapped keyring entry immediately serves personal feed requests
+    // without needing an extra desktop-home UID binding probe.
+    let home_reqs_before = weibo_api
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/")
+        .count();
+    let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+    save_credential_to(store.as_ref(), CredentialKey::WeiboCookie, &norm.serialized).unwrap();
+    let client = WeiboClient::builder()
+        .credential_store(Arc::clone(&store))
+        .base_urls(weibo_api.base_url(), weibo_api.base_url())
+        .test_sso_login_url(format!("{}/sso/login.php", sso_gateway.base_url()))
+        .build()
+        .expect("build client from bootstrapped session");
+    let page = client
+        .get_group_timeline("110001000000001", None, 20)
+        .expect("bootstrapped session serves personal timeline");
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].post_id, "9021");
+    let home_reqs_after = weibo_api
+        .requests()
+        .into_iter()
+        .filter(|r| r.path == "/")
+        .count();
+    assert_eq!(
+        home_reqs_after, home_reqs_before,
+        "account_uid already bound at bootstrap must skip redundant desktop home probe"
+    );
+}
+
+#[test]
+fn alc_only_bootstrap_offline_shortcuts_and_rejection_guards() {
+    let unused_api = MockHttpServer::with_handler(|_| MockResponse::status(500, "unexpected call"));
+    let unused_sso = MockHttpServer::with_handler(|_| MockResponse::status(500, "unexpected call"));
+    let unused_ep = TestSsoEndpoints {
+        weibo_base_url: unused_api.base_url().to_owned(),
+        sso_login_url: format!("{}/sso/login.php", unused_sso.base_url()),
+    };
+
+    // 1. Fresh weibo.com SUB + ALC stays 100% offline with zero network calls.
+    let combined = sample_devtools_table("_2A25AlreadyHasSub", "ALC-AlreadyHasSub");
+    let norm = prepare_weibo_cookie_for_save_with_endpoints(&combined, &unused_ep)
+        .expect("combined table succeeds offline")
+        .expect("non-empty cookie");
+    assert!(norm.sso_auto_renew);
+    assert!(unused_api.requests().is_empty());
+    assert!(unused_sso.requests().is_empty());
+
+    // 2. Expired ALC-only table fails locally as expired with zero network calls.
+    let expired_alc =
+        sample_sina_login_only_devtools_table("ALC-ExpiredOnly", "2020-01-01T00:00:00.000Z");
+    let exp_err = prepare_weibo_cookie_for_save_with_endpoints(&expired_alc, &unused_ep)
+        .expect_err("expired ALC-only table must fail locally");
+    assert!(matches!(
+        exp_err,
+        WeiboError::LoginRequired { expired: true, .. }
+    ));
+    assert!(unused_sso.requests().is_empty());
+
+    // 3. `.sina.com.cn` SCF-only table (no weibo.com SUB, no ALC) fails locally with zero network calls.
+    let scf_only =
+        "SCF\tSyntheticSinaScf.\t.sina.com.cn\t/\t2037-06-01T00:00:00.000Z\t17\t✓\t✓\tNone\n";
+    assert!(
+        prepare_weibo_cookie_for_save_with_endpoints(scf_only, &unused_ep)
+            .expect_err("SCF-only table without ALC or SUB must fail locally")
+            .is_login_required()
+    );
+    assert!(unused_sso.requests().is_empty());
+
+    // 4. Revoked ALC (retcode=6102) fails closed with LoginRequired.
+    let valid_alc =
+        sample_sina_login_only_devtools_table("ALC-RevokedBootstrap", "2037-01-21T00:00:00.000Z");
+    let revoked_sso = MockHttpServer::with_handler(|_| {
+        MockResponse::html(
+            r#"<html><script>location.replace("https://weibo.com/?retcode=6102");</script></html>"#,
+        )
+    });
+    let revoked_ep = TestSsoEndpoints {
+        weibo_base_url: unused_api.base_url().to_owned(),
+        sso_login_url: format!("{}/sso/login.php", revoked_sso.base_url()),
+    };
+    assert!(
+        prepare_weibo_cookie_for_save_with_endpoints(&valid_alc, &revoked_ep)
+            .expect_err("retcode=6102 must reject bootstrap")
+            .is_login_required()
+    );
+
+    // 5. Hop JSON uniqueid disagreeing with desktop window.$CONFIG fails closed.
+    let mismatch_api = MockHttpServer::with_handler(|req| {
+        match req.path.as_str() {
+        "/" => desktop_home_html(Some("1000000001")),
+        "/wbsso/login" => MockResponse::html(
+            r#"<html><script>parent.sinaSSOController.feedBackUrlCallBack({"result":true,"userinfo":{"uniqueid":"1000000002"}});</script></html>"#,
+        )
+        .with_header(
+            "Set-Cookie",
+            "SUB=_2A25MismatchSub; Path=/; Max-Age=31536000; HttpOnly",
+        ),
+        _ => MockResponse::status(404, "Not Found"),
+    }
+    });
+    let mismatch_base = mismatch_api.base_url().to_owned();
+    let mismatch_sso = MockHttpServer::with_handler(move |_| {
+        let redirect = format!("{mismatch_base}/wbsso/login?ticket=ST-mismatch&retcode=0");
+        MockResponse::html(format!(
+            r#"<html><script>location.replace("{redirect}");</script></html>"#
+        ))
+    });
+    let mismatch_ep = TestSsoEndpoints {
+        weibo_base_url: mismatch_api.base_url().to_owned(),
+        sso_login_url: format!("{}/sso/login.php", mismatch_sso.base_url()),
+    };
+    assert!(
+        prepare_weibo_cookie_for_save_with_endpoints(&valid_alc, &mismatch_ep)
+            .expect_err("mismatched hop uniqueid vs desktop config must fail closed")
+            .is_login_required()
     );
 }

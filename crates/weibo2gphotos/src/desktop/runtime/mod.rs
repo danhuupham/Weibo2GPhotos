@@ -34,7 +34,7 @@ use w2g_sync::ports::FaceAnalyzer;
 use w2g_sync::sync_run::FaceFilterError;
 use w2g_weibo::client::WeiboClient;
 use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
-use w2g_weibo::session::normalize_weibo_cookie;
+use w2g_weibo::session::prepare_weibo_cookie_for_save;
 
 use crate::desktop::auth_probe::AuthProbe;
 use crate::desktop::config_service::{
@@ -544,10 +544,13 @@ impl DesktopRuntime {
             None => None,
         };
         let weibo_plan = match req.weibo_cookie.as_deref() {
-            Some(raw) => Some(
-                normalize_weibo_cookie(raw)
-                    .map_err(|e| BackendError::bad_request(e.to_string()))?,
-            ),
+            Some(raw) => Some(prepare_weibo_cookie_for_save(raw).map_err(|e| {
+                if e.is_login_required() {
+                    BackendError::bad_request(e.to_string())
+                } else {
+                    BackendError::internal(e.to_string())
+                }
+            })?),
             None => None,
         };
 

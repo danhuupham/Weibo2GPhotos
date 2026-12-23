@@ -722,7 +722,7 @@ impl Service {
     fn note(self) -> &'static str {
         match self {
             Self::Weibo => tr(
-                "A personal cookie is required for Live Feed Watch and weibo-follow. Paste the DevTools Cookies tables from weibo.com and login.sina.com.cn (ALC) for silent SSO renewal.",
+                "A personal cookie is required for Live Feed Watch and weibo-follow. For silent SSO renewal, paste the DevTools Cookies table from login.sina.com.cn/favicon.ico.",
             ),
             Self::GooglePhotos => tr(
                 "Required for uploads and maintenance. Only supported authentication fields are retained.",

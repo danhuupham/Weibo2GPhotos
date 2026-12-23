@@ -21,6 +21,7 @@ use w2g_core::credentials::{
 use crate::models::WeiboError;
 
 pub use crate::personal_session::{personal_cookies, personal_login_id};
+pub use crate::sso_renew::prepare_weibo_cookie_for_save;
 
 /// Essential Weibo session cookies retained when persisting personal cookies to the OS keyring.
 pub const ESSENTIAL_WEIBO_COOKIE_NAMES: [&str; 6] =
@@ -625,14 +626,25 @@ pub(crate) fn filter_essential_cookie_records(
     Ok(filtered)
 }
 
-fn normalize_cookie_records(
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ParsedWeiboCookieInput {
+    Empty,
+    Ready(NormalizedWeiboCookie),
+    NeedsSsoBootstrap {
+        sso_cookies: Vec<StorageCookie>,
+        dropped_count: usize,
+    },
+}
+
+fn parse_cookie_records_input(
     records: Vec<StorageCookie>,
     now_epoch: f64,
-) -> Result<NormalizedWeiboCookie, WeiboError> {
+) -> Result<ParsedWeiboCookieInput, WeiboError> {
     let total = records.len();
     let filtered = filter_essential_cookie_records(records)?;
     let mut kept: Vec<StorageCookie> = Vec::new();
     let mut saw_expired_weibo_sub = false;
+    let mut saw_expired_sina_alc = false;
 
     for cookie in filtered {
         let Some(scope) = personal_domain_scope(&cookie.domain) else {
@@ -641,6 +653,8 @@ fn normalize_cookie_records(
         if is_cookie_expired(&cookie, now_epoch) {
             if scope == PersonalDomainScope::Weibo && cookie.name == "SUB" {
                 saw_expired_weibo_sub = true;
+            } else if scope == PersonalDomainScope::SinaLogin && cookie.name == "ALC" {
+                saw_expired_sina_alc = true;
             }
             continue;
         }
@@ -658,7 +672,15 @@ fn normalize_cookie_records(
         .any(|c| is_weibo_personal_domain(&c.domain) && c.name == "SUB");
     let sso_auto_renew = has_sina_sso_renewal_at(&kept, now_epoch);
     if !has_weibo_sub {
-        if saw_expired_weibo_sub {
+        if sso_auto_renew {
+            sort_personal_cookies(&mut kept);
+            let dropped_count = total.saturating_sub(kept.len());
+            return Ok(ParsedWeiboCookieInput::NeedsSsoBootstrap {
+                sso_cookies: kept,
+                dropped_count,
+            });
+        }
+        if saw_expired_weibo_sub || saw_expired_sina_alc {
             return Err(WeiboError::LoginRequired {
                 message: "WEIBO_COOKIE expired. Sign in to Weibo and copy a fresh cookie."
                     .to_owned(),
@@ -666,43 +688,35 @@ fn normalize_cookie_records(
             });
         }
         return Err(WeiboError::login_required(
-            "Invalid WEIBO_COOKIE: expected a non-empty weibo.com SUB cookie.",
+            "Invalid WEIBO_COOKIE: expected a weibo.com SUB cookie or a .login.sina.com.cn ALC cookie.",
         ));
     }
 
-    sort_personal_cookies(&mut kept);
+    let serialized = crate::personal_session::serialize_personal_session_within_limit(None, &mut kept)
+        .ok_or_else(|| {
+            WeiboError::login_required(format!(
+                "Invalid WEIBO_COOKIE: essential cookies exceed the {MAX_KEYRING_SECRET_BYTES}-byte OS keyring limit."
+            ))
+        })?;
     let dropped_count = total.saturating_sub(kept.len());
     let kept_names: Vec<String> = kept
         .iter()
         .filter(|c| is_weibo_personal_domain(&c.domain))
         .map(|c| c.name.clone())
         .collect();
-    let serialized = serde_json::to_string(&kept).map_err(|_err| {
-        WeiboError::login_required("Invalid WEIBO_COOKIE: could not encode cookies.")
-    })?;
-    if serialized.len() > MAX_KEYRING_SECRET_BYTES {
-        return Err(WeiboError::login_required(format!(
-            "Invalid WEIBO_COOKIE: essential cookies are {} bytes, exceeding the {MAX_KEYRING_SECRET_BYTES}-byte OS keyring limit.",
-            serialized.len()
-        )));
-    }
-    Ok(NormalizedWeiboCookie {
+    let sso_auto_renew = has_sina_sso_renewal_at(&kept, now_epoch);
+    Ok(ParsedWeiboCookieInput::Ready(NormalizedWeiboCookie {
         serialized,
         kept_names,
         dropped_count,
         sso_auto_renew,
-    })
+    }))
 }
 
-/// Parse and compact `raw` to essential Weibo and Sina SSO cookies for OS keyring storage.
-///
-/// Accepts empty text (`Ok(None)`), a bare `SUB` token, a full browser `Cookie:` header,
-/// a pasted `WEIBO_COOKIE=...` line, a tab-separated browser `DevTools` Cookies table, or a JSON
-/// cookie array. Rejects invalid or oversized inputs without echoing secret token material.
-pub fn normalize_weibo_cookie(raw: &str) -> Result<Option<NormalizedWeiboCookie>, WeiboError> {
+pub(crate) fn parse_weibo_cookie_input(raw: &str) -> Result<ParsedWeiboCookieInput, WeiboError> {
     let trimmed = raw.trim_start_matches('\u{FEFF}').trim();
     if trimmed.is_empty() {
-        return Ok(None);
+        return Ok(ParsedWeiboCookieInput::Empty);
     }
     if trimmed
         .chars()
@@ -716,11 +730,11 @@ pub fn normalize_weibo_cookie(raw: &str) -> Result<Option<NormalizedWeiboCookie>
         let records = serde_json::from_str::<Vec<StorageCookie>>(trimmed).map_err(|_err| {
             WeiboError::login_required("Invalid WEIBO_COOKIE: malformed JSON cookie array.")
         })?;
-        return normalize_cookie_records(records, current_epoch_seconds()).map(Some);
+        return parse_cookie_records_input(records, current_epoch_seconds());
     }
     if is_devtools_cookie_table(trimmed) {
         let records = parse_devtools_tsv_cookies(trimmed)?;
-        return normalize_cookie_records(records, current_epoch_seconds()).map(Some);
+        return parse_cookie_records_input(records, current_epoch_seconds());
     }
     if trimmed.chars().any(|c| c.is_ascii_control()) {
         return Err(WeiboError::login_required(
@@ -729,7 +743,7 @@ pub fn normalize_weibo_cookie(raw: &str) -> Result<Option<NormalizedWeiboCookie>
     }
     let body = strip_weibo_cookie_assignment_prefix(trimmed);
     let Some(all_pairs) = parse_weibo_cookie_str(body)? else {
-        return Ok(None);
+        return Ok(ParsedWeiboCookieInput::Empty);
     };
 
     let mut essential: Vec<(String, String)> = Vec::new();
@@ -753,12 +767,29 @@ pub fn normalize_weibo_cookie(raw: &str) -> Result<Option<NormalizedWeiboCookie>
         )));
     }
 
-    Ok(Some(NormalizedWeiboCookie {
+    Ok(ParsedWeiboCookieInput::Ready(NormalizedWeiboCookie {
         serialized,
         kept_names,
         dropped_count,
         sso_auto_renew: false,
     }))
+}
+
+/// Parse and compact `raw` offline to essential Weibo and Sina SSO cookies for OS keyring storage.
+///
+/// Accepts empty text (`Ok(None)`), a bare `SUB` token, a full browser `Cookie:` header,
+/// a pasted `WEIBO_COOKIE=...` line, a tab-separated browser `DevTools` Cookies table, or a JSON
+/// cookie array containing a fresh `.weibo.com` `SUB`. Rejects invalid, oversized, or
+/// `ALC`-only inputs (use [`prepare_weibo_cookie_for_save`] to bootstrap `ALC`-only tables via
+/// Sina SSO) without echoing secret token material.
+pub fn normalize_weibo_cookie(raw: &str) -> Result<Option<NormalizedWeiboCookie>, WeiboError> {
+    match parse_weibo_cookie_input(raw)? {
+        ParsedWeiboCookieInput::Empty => Ok(None),
+        ParsedWeiboCookieInput::Ready(norm) => Ok(Some(norm)),
+        ParsedWeiboCookieInput::NeedsSsoBootstrap { .. } => Err(WeiboError::login_required(
+            "Invalid WEIBO_COOKIE: expected a non-empty weibo.com SUB cookie (or use save bootstrap with .login.sina.com.cn ALC).",
+        )),
+    }
 }
 
 /// Parse a `visitor_gray_callback({...})` JSONP or plain JSON payload from `genvisitor2`.

@@ -11,6 +11,7 @@ use reqwest::header::{ACCEPT, HeaderValue, LOCATION, REFERER, USER_AGENT};
 use reqwest::redirect::Policy;
 use serde_json::Value;
 use url::Url;
+use w2g_core::credentials::MAX_KEYRING_SECRET_BYTES;
 use w2g_core::shutdown::StopEvent;
 use w2g_core::sina_cdn::DESKTOP_USER_AGENT;
 
@@ -18,11 +19,13 @@ use crate::client::{DEFAULT_WEIBO_BASE_URL, handle_response, read_capped_text};
 use crate::models::WeiboError;
 use crate::personal_session::{
     is_runtime_weibo_cookie, is_sso_renewal_cookie, is_valid_account_uid,
+    serialize_personal_session_within_limit,
 };
 use crate::session::{
-    StorageCookie, WeiboCookieJar, current_epoch_seconds, has_sina_sso_renewal_at,
-    is_allowed_personal_cookie, is_cookie_expired, is_sina_sso_domain, is_valid_auth_cookie_value,
-    is_weibo_personal_domain, personal_domain_scope,
+    NormalizedWeiboCookie, ParsedWeiboCookieInput, StorageCookie, WeiboCookieJar,
+    current_epoch_seconds, has_sina_sso_renewal_at, is_allowed_personal_cookie, is_cookie_expired,
+    is_sina_sso_domain, is_valid_auth_cookie_value, is_weibo_personal_domain,
+    parse_weibo_cookie_input, personal_domain_scope,
 };
 
 /// Default Sina SSO gateway endpoint used by `weibo.com` to silently re-issue expired `SUB` cookies.
@@ -36,6 +39,8 @@ pub const DEFAULT_SSO_TRANSIENT_COOLDOWN: Duration = Duration::from_secs(15);
 
 const MAX_SSO_REDIRECT_HOPS: usize = 6;
 const SSO_CLIENT_VERSION: &str = "0.6.36";
+const SSO_BOOTSTRAP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SSO_BOOTSTRAP_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const ALLOWED_PRODUCTION_SSO_HOSTS: [&str; 3] =
     ["login.sina.com.cn", "passport.weibo.com", "weibo.com"];
 const HTML_ACCEPT_VALUE: HeaderValue =
@@ -189,9 +194,34 @@ pub(crate) fn parse_desktop_config_account_uid(html: &str) -> Option<String> {
     found_uid
 }
 
+fn record_hop_uid(
+    uid: String,
+    expected_account_uid: Option<&str>,
+    observed_hop_uid: &mut Option<String>,
+) -> Result<(), WeiboError> {
+    if let Some(expected) = expected_account_uid
+        && uid != expected
+    {
+        return Err(WeiboError::login_required(
+            "Sina SSO renewal returned a different Weibo account; keeping existing login unchanged",
+        ));
+    }
+    match observed_hop_uid.as_deref() {
+        Some(prev) if prev != uid => {
+            return Err(WeiboError::login_required(
+                "Sina SSO ticket exchange returned inconsistent Weibo account identifiers",
+            ));
+        }
+        None => *observed_hop_uid = Some(uid),
+        Some(_) => {}
+    }
+    Ok(())
+}
+
 fn validate_sso_hop_json_object(
     obj: &serde_json::Map<String, Value>,
-    expected_account_uid: &str,
+    expected_account_uid: Option<&str>,
+    observed_hop_uid: &mut Option<String>,
 ) -> Result<(), WeiboError> {
     if let Some(retcode) = obj.get("retcode") {
         let ok = match retcode {
@@ -216,11 +246,7 @@ fn validate_sso_hop_json_object(
                 "Sina SSO renewal returned an invalid account identifier",
             ));
         };
-        if uid != expected_account_uid {
-            return Err(WeiboError::login_required(
-                "Sina SSO renewal returned a different Weibo account; keeping existing login unchanged",
-            ));
-        }
+        record_hop_uid(uid, expected_account_uid, observed_hop_uid)?;
     }
     if let Some(uniqueid_val) = obj.get("userinfo").and_then(|u| u.get("uniqueid")) {
         let Some(uniqueid) = json_uid_value(uniqueid_val) else {
@@ -228,22 +254,22 @@ fn validate_sso_hop_json_object(
                 "Sina SSO ticket exchange returned an invalid account identifier",
             ));
         };
-        if uniqueid != expected_account_uid {
-            return Err(WeiboError::login_required(
-                "Sina SSO renewal returned a different Weibo account; keeping existing login unchanged",
-            ));
-        }
+        record_hop_uid(uniqueid, expected_account_uid, observed_hop_uid)?;
     }
     Ok(())
 }
 
-fn check_sso_hop_json_identity(body: &str, expected_account_uid: &str) -> Result<(), WeiboError> {
+fn check_sso_hop_json_identity(
+    body: &str,
+    expected_account_uid: Option<&str>,
+    observed_hop_uid: &mut Option<String>,
+) -> Result<(), WeiboError> {
     let trimmed = body.trim();
     if trimmed.starts_with('{')
         && let Some(json_slice) = extract_balanced_json_object(trimmed)
         && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(json_slice)
     {
-        validate_sso_hop_json_object(&obj, expected_account_uid)?;
+        validate_sso_hop_json_object(&obj, expected_account_uid, observed_hop_uid)?;
     }
 
     for (open, _) in body.match_indices('(') {
@@ -263,7 +289,7 @@ fn check_sso_hop_json_identity(body: &str, expected_account_uid: &str) -> Result
             continue;
         }
         if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(json_slice) {
-            validate_sso_hop_json_object(&obj, expected_account_uid)?;
+            validate_sso_hop_json_object(&obj, expected_account_uid, observed_hop_uid)?;
         }
     }
     Ok(())
@@ -641,14 +667,16 @@ fn collect_refreshed_cookies(
     })
 }
 
-/// Verify in the isolated renewal jar that the newly minted `SUB` belongs to `expected_account_uid`
-/// via `GET https://weibo.com/` (`window.$CONFIG.uid` and `window.$CONFIG.user.idstr`).
-fn verify_renewed_account_identity(
+/// Verify in the isolated renewal jar that the newly minted `SUB` belongs to a valid authenticated
+/// Weibo account via `GET https://weibo.com/` (`window.$CONFIG.uid` and `window.$CONFIG.user.idstr`),
+/// requiring exact agreement with `expected_account_uid` (for silent renewal) and any `observed_hop_uid`.
+fn verify_account_identity(
     http: &Client,
     weibo_base_url: &str,
-    expected_account_uid: &str,
+    expected_account_uid: Option<&str>,
+    observed_hop_uid: Option<&str>,
     stop_event: Option<&StopEvent>,
-) -> Result<(), WeiboError> {
+) -> Result<String, WeiboError> {
     if stop_event.is_some_and(StopEvent::is_set) {
         return Err(WeiboError::aborted(
             "Sina SSO renewal aborted by stop request",
@@ -674,17 +702,26 @@ fn verify_renewed_account_identity(
         ));
     }
     let body = handle_response(&mut resp, "SSO account verification")?;
-    let Some(renewed_uid) = parse_desktop_config_account_uid(&body) else {
+    let Some(verified_uid) = parse_desktop_config_account_uid(&body) else {
         return Err(WeiboError::login_required(
             "Sina SSO renewal could not establish a verified Weibo account identity",
         ));
     };
-    if renewed_uid != expected_account_uid {
+    if let Some(expected) = expected_account_uid
+        && verified_uid != expected
+    {
         return Err(WeiboError::login_required(
             "Sina SSO renewal returned a different Weibo account; keeping existing login unchanged",
         ));
     }
-    Ok(())
+    if let Some(hop_uid) = observed_hop_uid
+        && verified_uid != hop_uid
+    {
+        return Err(WeiboError::login_required(
+            "Sina SSO ticket exchange returned an inconsistent Weibo account identity",
+        ));
+    }
+    Ok(verified_uid)
 }
 
 fn build_sso_entry_url(
@@ -714,11 +751,11 @@ fn follow_sso_hops(
     http: &Client,
     temp_jar: &WeiboCookieJar,
     weibo_base_url: &str,
-    expected_account_uid: &str,
+    expected_account_uid: Option<&str>,
     mut current_url: Url,
     stop_event: Option<&StopEvent>,
     #[cfg(test)] test_endpoints: Option<&TestSsoEndpoints>,
-) -> Result<(), WeiboError> {
+) -> Result<Option<String>, WeiboError> {
     let weibo_target = Url::parse(weibo_base_url).ok().map(|u| {
         (
             u.host_str().map(str::to_ascii_lowercase),
@@ -730,6 +767,7 @@ fn follow_sso_hops(
         .and_then(|(h, _)| h.clone())
         .unwrap_or_else(|| "weibo.com".to_owned());
     let referer = format!("{}/", weibo_base_url.trim_end_matches('/'));
+    let mut observed_hop_uid: Option<String> = None;
 
     let validate_hop = |url: &Url, initial: bool| -> Result<(), WeiboError> {
         #[cfg(test)]
@@ -767,11 +805,12 @@ fn follow_sso_hops(
             None
         };
 
-        let on_weibo_host = weibo_target.as_ref()
+        let on_weibo_home = weibo_target.as_ref()
             == Some(&(
                 current_url.host_str().map(str::to_ascii_lowercase),
                 current_url.port_or_known_default(),
-            ));
+            ))
+            && current_url.path() == "/";
         let minted_sub = has_fresh_weibo_sub(temp_jar, &weibo_host, current_epoch_seconds());
 
         if let Some(next) = next_location {
@@ -787,14 +826,14 @@ fn follow_sso_hops(
             ));
         }
 
-        // Once we have landed on `weibo.com` with a freshly minted `SUB`, do not scan the
+        // Once we have landed on `weibo.com/` with a freshly minted `SUB`, do not scan the
         // desktop SPA HTML for unrelated `location.replace` snippets.
-        if hop > 0 && on_weibo_host && minted_sub {
+        if hop > 0 && on_weibo_home && minted_sub {
             break;
         }
 
         let body = read_capped_text(&mut resp, "Sina SSO renewal")?;
-        check_sso_hop_json_identity(&body, expected_account_uid)?;
+        check_sso_hop_json_identity(&body, expected_account_uid, &mut observed_hop_uid)?;
         if let Some(next) = extract_html_redirect_url(&body, &current_url) {
             validate_hop(&next, false)?;
             current_url = next;
@@ -802,14 +841,12 @@ fn follow_sso_hops(
         }
         break;
     }
-    Ok(())
+    Ok(observed_hop_uid)
 }
 
-/// Perform a bounded, single-flight Sina SSO silent renewal in an isolated cookie jar and verify
-/// that the renewed session belongs to `expected_account_uid` before returning any cookies.
-pub(crate) fn renew_personal_sso(
+fn run_personal_sso_exchange(
     sso_cookies: &[StorageCookie],
-    expected_account_uid: &str,
+    expected_account_uid: Option<&str>,
     request_timeout: Duration,
     connect_timeout: Duration,
     stop_event: Option<&StopEvent>,
@@ -820,7 +857,9 @@ pub(crate) fn renew_personal_sso(
             "Sina SSO renewal aborted by stop request",
         ));
     }
-    if !is_valid_account_uid(expected_account_uid) {
+    if let Some(expected) = expected_account_uid
+        && !is_valid_account_uid(expected)
+    {
         return Err(WeiboError::login_required(
             "Cannot renew Weibo session without a verified account identity",
         ));
@@ -861,7 +900,7 @@ pub(crate) fn renew_personal_sso(
         .map_err(|e| WeiboError::network(format!("Failed to build Sina SSO client: {e}")))?;
 
     let entry_url = build_sso_entry_url(sso_login_url, weibo_base_url, now_epoch)?;
-    follow_sso_hops(
+    let observed_hop_uid = follow_sso_hops(
         &http,
         &temp_jar,
         weibo_base_url,
@@ -882,19 +921,119 @@ pub(crate) fn renew_personal_sso(
         ));
     }
 
-    // Confirm the newly minted session in `temp_jar` belongs to the exact same Weibo account
-    // before collecting any cookies for `WeiboClient::cookie_jar` or OS keyring persistence,
-    // capturing any `Set-Cookie` updates returned on the verification response as well.
-    verify_renewed_account_identity(&http, weibo_base_url, expected_account_uid, stop_event)?;
+    // Confirm the newly minted session in `temp_jar` belongs to a verified Weibo account
+    // (matching `expected_account_uid` for silent renewal and any hop-level UID) before
+    // collecting any cookies for `WeiboClient::cookie_jar` or OS keyring persistence.
+    let verified_uid = verify_account_identity(
+        &http,
+        weibo_base_url,
+        expected_account_uid,
+        observed_hop_uid.as_deref(),
+        stop_event,
+    )?;
 
     collect_refreshed_cookies(
         &temp_jar,
         sso_cookies,
-        expected_account_uid,
+        &verified_uid,
         current_epoch_seconds(),
         #[cfg(test)]
         test_endpoints,
     )
+}
+
+/// Perform a bounded, single-flight Sina SSO silent renewal in an isolated cookie jar and verify
+/// that the renewed session belongs to `expected_account_uid` before returning any cookies.
+pub(crate) fn renew_personal_sso(
+    sso_cookies: &[StorageCookie],
+    expected_account_uid: &str,
+    request_timeout: Duration,
+    connect_timeout: Duration,
+    stop_event: Option<&StopEvent>,
+    #[cfg(test)] test_endpoints: Option<&TestSsoEndpoints>,
+) -> Result<SsoRenewalResult, WeiboError> {
+    run_personal_sso_exchange(
+        sso_cookies,
+        Some(expected_account_uid),
+        request_timeout,
+        connect_timeout,
+        stop_event,
+        #[cfg(test)]
+        test_endpoints,
+    )
+}
+
+fn prepare_weibo_cookie_for_save_inner(
+    raw: &str,
+    #[cfg(test)] test_endpoints: Option<&TestSsoEndpoints>,
+) -> Result<Option<NormalizedWeiboCookie>, WeiboError> {
+    match parse_weibo_cookie_input(raw)? {
+        ParsedWeiboCookieInput::Empty => Ok(None),
+        ParsedWeiboCookieInput::Ready(norm) => Ok(Some(norm)),
+        ParsedWeiboCookieInput::NeedsSsoBootstrap {
+            sso_cookies,
+            dropped_count,
+        } => {
+            let mut bootstrapped = run_personal_sso_exchange(
+                &sso_cookies,
+                None,
+                SSO_BOOTSTRAP_REQUEST_TIMEOUT,
+                SSO_BOOTSTRAP_CONNECT_TIMEOUT,
+                None,
+                #[cfg(test)]
+                test_endpoints,
+            )?;
+            let serialized = serialize_personal_session_within_limit(
+                Some(&bootstrapped.account_uid),
+                &mut bootstrapped.persistent_cookies,
+            )
+            .ok_or_else(|| {
+                WeiboError::login_required(format!(
+                    "Invalid WEIBO_COOKIE: essential cookies exceed the {MAX_KEYRING_SECRET_BYTES}-byte OS keyring limit."
+                ))
+            })?;
+            let kept_names: Vec<String> = bootstrapped
+                .persistent_cookies
+                .iter()
+                .filter(|c| is_weibo_personal_domain(&c.domain))
+                .map(|c| c.name.clone())
+                .collect();
+            let sso_auto_renew =
+                has_sina_sso_renewal_at(&bootstrapped.persistent_cookies, current_epoch_seconds());
+            Ok(Some(NormalizedWeiboCookie {
+                serialized,
+                kept_names,
+                dropped_count,
+                sso_auto_renew,
+            }))
+        }
+    }
+}
+
+/// Normalize a user-supplied Weibo credential for OS keyring storage, bootstrapping `.weibo.com`
+/// cookies and the verified account UID via Sina SSO when given an `ALC`-only table.
+///
+/// Inputs that already contain a fresh `.weibo.com` `SUB` cookie are normalized completely offline
+/// with zero network requests. When the input provides an unexpired `.login.sina.com.cn` `ALC`
+/// cookie without a fresh `.weibo.com` `SUB` (such as copying only the `DevTools` Cookies table from
+/// `https://login.sina.com.cn/favicon.ico`), performs one bounded Sina SSO exchange in an isolated
+/// cookie jar to mint fresh `.weibo.com` cookies and persist the verified `account_uid`.
+pub fn prepare_weibo_cookie_for_save(
+    raw: &str,
+) -> Result<Option<NormalizedWeiboCookie>, WeiboError> {
+    prepare_weibo_cookie_for_save_inner(
+        raw,
+        #[cfg(test)]
+        None,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn prepare_weibo_cookie_for_save_with_endpoints(
+    raw: &str,
+    endpoints: &TestSsoEndpoints,
+) -> Result<Option<NormalizedWeiboCookie>, WeiboError> {
+    prepare_weibo_cookie_for_save_inner(raw, Some(endpoints))
 }
 
 #[cfg(test)]
@@ -1024,17 +1163,21 @@ mod tests {
 
         // SSO JSON/JSONP identity guard catches mismatched uniqueid/uid and non-zero retcode,
         // including callbacks wrapped inside HTML scripts with other `(...)` calls.
+        let mut observed = None;
         assert!(
             check_sso_hop_json_identity(
                 r#"{"result":true,"userinfo":{"uniqueid":"1000000001"}}"#,
-                "1000000001"
+                Some("1000000001"),
+                &mut observed,
             )
             .is_ok()
         );
+        assert_eq!(observed.as_deref(), Some("1000000001"));
         assert!(
             check_sso_hop_json_identity(
                 r#"<html><script>parent.sinaSSOController.feedBackUrlCallBack({"result":true,"userinfo":{"uniqueid":"1000000002"}}); location.replace("https://weibo.com/");</script></html>"#,
-                "1000000001"
+                Some("1000000001"),
+                &mut None,
             )
             .unwrap_err()
             .is_login_required()
@@ -1042,15 +1185,40 @@ mod tests {
         assert!(
             check_sso_hop_json_identity(
                 r#"{"result":true,"userinfo":{"uniqueid":"1000000002"}}"#,
-                "1000000001"
+                Some("1000000001"),
+                &mut None,
+            )
+            .unwrap_err()
+            .is_login_required()
+        );
+        // Bootstrap mode (`expected_account_uid = None`) captures hop UID and rejects conflicting hops.
+        let mut bootstrap_uid = None;
+        assert!(
+            check_sso_hop_json_identity(
+                r#"{"result":true,"userinfo":{"uniqueid":"1000000001"}}"#,
+                None,
+                &mut bootstrap_uid,
+            )
+            .is_ok()
+        );
+        assert_eq!(bootstrap_uid.as_deref(), Some("1000000001"));
+        assert!(
+            check_sso_hop_json_identity(
+                r#"{"result":true,"userinfo":{"uniqueid":"1000000002"}}"#,
+                None,
+                &mut bootstrap_uid,
             )
             .unwrap_err()
             .is_login_required()
         );
         assert!(
-            check_sso_hop_json_identity(r#"{"retcode":"6102","reason":""}"#, "1000000001")
-                .unwrap_err()
-                .is_login_required()
+            check_sso_hop_json_identity(
+                r#"{"retcode":"6102","reason":""}"#,
+                Some("1000000001"),
+                &mut None,
+            )
+            .unwrap_err()
+            .is_login_required()
         );
     }
 }

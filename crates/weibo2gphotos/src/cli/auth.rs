@@ -9,7 +9,7 @@ use w2g_core::credentials::{
     CredentialKey, CredentialSource, CredentialStore, delete_credential_from, save_credential_to,
 };
 use w2g_gphotos::auth::normalize_gp_auth_data;
-use w2g_weibo::session::normalize_weibo_cookie;
+use w2g_weibo::session::prepare_weibo_cookie_for_save;
 
 use crate::cli::{AuthClearTargetArg, AuthTargetArg, OutputFormat};
 use crate::desktop::auth_probe::AuthProbe;
@@ -184,8 +184,14 @@ pub(crate) fn cmd_auth_set_with_reader(
             }
         }
         AuthTargetArg::WeiboCookie => {
-            let norm = normalize_weibo_cookie(trimmed)
-                .map_err(|e| AppError::InvalidInput(e.to_string()))?
+            let norm = prepare_weibo_cookie_for_save(trimmed)
+                .map_err(|e| {
+                    if e.is_login_required() {
+                        AppError::InvalidInput(e.to_string())
+                    } else {
+                        AppError::Weibo(e)
+                    }
+                })?
                 .ok_or_else(|| {
                     AppError::InvalidInput(
                         "WEIBO_COOKIE is empty. Use `weibo2gphotos auth clear weibo-cookie` to remove it."

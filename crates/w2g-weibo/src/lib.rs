@@ -43,8 +43,8 @@ pub use session::{
     VisitorCookieCache, VisitorTokens, WeiboCookieJar, WeiboSessionMode, has_sina_sso_renewal,
     has_sina_sso_renewal_at, is_sina_login_domain, is_sina_sso_domain, is_weibo_domain,
     is_weibo_personal_domain, load_visitor_cache, normalize_weibo_cookie, parse_visitor_jsonp,
-    parse_weibo_cookie_str, resolve_visitor_cache_path, resolve_weibo_cookie_with_store,
-    save_visitor_cache,
+    parse_weibo_cookie_str, prepare_weibo_cookie_for_save, resolve_visitor_cache_path,
+    resolve_weibo_cookie_with_store, save_visitor_cache,
 };
 pub use shard_selector::{ShardFailureKind, SinaShardSelector};
 pub use user_parser::{

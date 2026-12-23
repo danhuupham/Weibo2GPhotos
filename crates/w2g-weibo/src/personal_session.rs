@@ -13,12 +13,12 @@ use w2g_core::logging::{log_info, log_warn};
 
 use crate::models::WeiboError;
 use crate::session::{
-    ESSENTIAL_WEIBO_COOKIE_NAMES, StorageCookie, WeiboCookieJar, current_epoch_seconds,
-    filter_essential_cookie_records, has_sina_sso_renewal_at, is_allowed_personal_cookie,
-    is_cookie_expired, is_devtools_cookie_table, is_sina_login_domain, is_sina_sso_domain,
-    is_valid_auth_cookie_value, is_weibo_personal_domain, parse_devtools_tsv_cookies,
-    parse_weibo_cookie_str, personal_domain_scope, sort_personal_cookies,
-    storage_cookie_from_store,
+    ESSENTIAL_WEIBO_COOKIE_NAMES, PersonalDomainScope, StorageCookie, WeiboCookieJar,
+    current_epoch_seconds, filter_essential_cookie_records, has_sina_sso_renewal_at,
+    is_allowed_personal_cookie, is_cookie_expired, is_devtools_cookie_table, is_sina_login_domain,
+    is_sina_sso_domain, is_valid_auth_cookie_value, is_weibo_personal_domain,
+    parse_devtools_tsv_cookies, parse_weibo_cookie_str, personal_domain_scope,
+    sort_personal_cookies, storage_cookie_from_store,
 };
 
 pub(crate) const EXPIRED_HINT: &str =
@@ -72,7 +72,7 @@ pub(crate) fn is_sso_renewal_cookie(cookie: &StorageCookie) -> bool {
             && matches!(cookie.name.as_str(), "SCF" | "ALF"))
 }
 
-fn serialize_personal_session(
+pub(crate) fn serialize_personal_session(
     account_uid: Option<&str>,
     cookies: &[StorageCookie],
 ) -> Option<String> {
@@ -88,6 +88,31 @@ fn serialize_personal_session(
     } else {
         serde_json::to_string(cookies).ok()
     }
+}
+
+/// Sort and serialize personal cookies within [`MAX_KEYRING_SECRET_BYTES`].
+///
+/// When the full cookie set exceeds the OS keyring size limit and an unexpired
+/// `.login.sina.com.cn` `ALC` token is present, drops optional `.sina.com.cn` companion cookies
+/// first so `.weibo.com` and `.login.sina.com.cn` credentials remain within budget.
+pub(crate) fn serialize_personal_session_within_limit(
+    account_uid: Option<&str>,
+    cookies: &mut Vec<StorageCookie>,
+) -> Option<String> {
+    sort_personal_cookies(cookies);
+    let serialized = serialize_personal_session(account_uid, cookies)?;
+    if serialized.len() <= MAX_KEYRING_SECRET_BYTES {
+        return Some(serialized);
+    }
+    if has_sina_sso_renewal_at(cookies, current_epoch_seconds()) {
+        cookies.retain(|c| personal_domain_scope(&c.domain) != Some(PersonalDomainScope::SinaSso));
+        sort_personal_cookies(cookies);
+        let trimmed = serialize_personal_session(account_uid, cookies)?;
+        if trimmed.len() <= MAX_KEYRING_SECRET_BYTES {
+            return Some(trimmed);
+        }
+    }
+    None
 }
 
 fn finalize_structured_personal_session(
@@ -327,15 +352,10 @@ impl KeyringSession {
             state.account_uid = Some(uid.to_owned());
             return;
         }
-        sort_personal_cookies(&mut cookies);
-        let Some(next) = serialize_personal_session(Some(uid), &cookies) else {
+        let Some(next) = serialize_personal_session_within_limit(Some(uid), &mut cookies) else {
             state.account_uid = Some(uid.to_owned());
             return;
         };
-        if next.len() > MAX_KEYRING_SECRET_BYTES {
-            state.account_uid = Some(uid.to_owned());
-            return;
-        }
         let Some(previous) = state.saved.value.as_deref() else {
             state.account_uid = Some(uid.to_owned());
             return;
@@ -447,13 +467,11 @@ impl KeyringSession {
         {
             return;
         }
-        sort_personal_cookies(&mut cookies);
-        let Some(next) = serialize_personal_session(state.account_uid.as_deref(), &cookies) else {
+        let Some(next) =
+            serialize_personal_session_within_limit(state.account_uid.as_deref(), &mut cookies)
+        else {
             return;
         };
-        if next.len() > MAX_KEYRING_SECRET_BYTES {
-            return;
-        }
         let Some(previous) = state.saved.value.as_deref() else {
             return;
         };
@@ -521,11 +539,8 @@ impl KeyringSession {
         {
             return SsoPersistOutcome::Failed;
         }
-        sort_personal_cookies(&mut cookies);
-        let Some(next) = serialize_personal_session(Some(verified_uid), &cookies) else {
-            return SsoPersistOutcome::Failed;
-        };
-        if next.len() > MAX_KEYRING_SECRET_BYTES {
+        let Some(next) = serialize_personal_session_within_limit(Some(verified_uid), &mut cookies)
+        else {
             log_warn(
                 "weibo.session",
                 Some("cookie_save_failed"),
@@ -533,7 +548,7 @@ impl KeyringSession {
                 "Renewed Weibo cookies exceeded the OS keyring size limit.",
             );
             return SsoPersistOutcome::Failed;
-        }
+        };
         let Some(previous) = state.saved.value.as_deref() else {
             return SsoPersistOutcome::Failed;
         };
@@ -1104,5 +1119,57 @@ mod tests {
         client_c.record_verified_account_uid("1000000001");
         assert_eq!(client_c.account_uid(), None);
         assert!(!client_c.is_backing_credential_current().unwrap());
+    }
+
+    #[test]
+    fn serialize_personal_session_within_limit_trims_optional_sina_sso_cookies_when_oversized() {
+        let future = current_epoch_seconds() + 86_400.0;
+        let large_pad = "a".repeat(900);
+
+        // 1. Oversized with unexpired ALC: drops optional `.sina.com.cn` cookies and keeps
+        // `.weibo.com` + `.login.sina.com.cn` within MAX_KEYRING_SECRET_BYTES.
+        let mut with_alc = vec![
+            test_cookie("SUB", &large_pad, ".weibo.com", Some(future)),
+            test_cookie("SUBP", &large_pad, ".weibo.com", Some(future)),
+            test_cookie("ALC", "ALC-KeepMe", ".login.sina.com.cn", Some(future)),
+            test_cookie("SVB", "SVB-KeepMe", ".login.sina.com.cn", Some(future)),
+            test_cookie("SCF", &large_pad, ".sina.com.cn", Some(future)),
+        ];
+        let trimmed = serialize_personal_session_within_limit(Some("1000000001"), &mut with_alc)
+            .expect("trimming optional .sina.com.cn cookies brings payload within keyring limit");
+        assert!(trimmed.len() <= MAX_KEYRING_SECRET_BYTES);
+        assert!(with_alc.iter().all(|c| c.domain != ".sina.com.cn"));
+        assert!(
+            with_alc
+                .iter()
+                .any(|c| c.name == "SUB" && c.domain == ".weibo.com")
+        );
+        assert!(
+            with_alc
+                .iter()
+                .any(|c| c.name == "ALC" && c.domain == ".login.sina.com.cn")
+        );
+        assert!(
+            with_alc
+                .iter()
+                .any(|c| c.name == "SVB" && c.domain == ".login.sina.com.cn")
+        );
+
+        // 2. Oversized without ALC: does not trim and returns None.
+        let mut without_alc = vec![
+            test_cookie("SUB", &large_pad, ".weibo.com", Some(future)),
+            test_cookie("SUBP", &large_pad, ".weibo.com", Some(future)),
+            test_cookie("SCF", &large_pad, ".sina.com.cn", Some(future)),
+        ];
+        assert!(serialize_personal_session_within_limit(None, &mut without_alc).is_none());
+
+        // 3. Still oversized even after dropping optional `.sina.com.cn` cookies: returns None.
+        let mut still_too_big = vec![
+            test_cookie("SUB", &"b".repeat(1400), ".weibo.com", Some(future)),
+            test_cookie("SUBP", &"c".repeat(1400), ".weibo.com", Some(future)),
+            test_cookie("ALC", "ALC-KeepMe", ".login.sina.com.cn", Some(future)),
+            test_cookie("SCF", "short_scf", ".sina.com.cn", Some(future)),
+        ];
+        assert!(serialize_personal_session_within_limit(None, &mut still_too_big).is_none());
     }
 }
