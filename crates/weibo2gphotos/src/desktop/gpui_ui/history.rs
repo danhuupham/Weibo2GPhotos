@@ -450,7 +450,7 @@ impl HistoryPane {
                         .whitespace_normal()
                         .text_sm()
                         .text_color(cx.theme().foreground)
-                        .child(error.clone()),
+                        .child(gpui::Text::new("error-detail".into(), error.clone().into())),
                 );
             }
         }
@@ -565,6 +565,7 @@ impl Render for HistoryPane {
                         with_role_font(div(), FontRole::Headings)
                             .id("history-heading")
                             .role(Role::Heading)
+                            .aria_label(super::tr("Run history"))
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(super::tr("Run history")),
@@ -703,6 +704,66 @@ mod tests {
             Some("Trashed 2 items")
         );
         assert_eq!(visible_summary("done", None), Some("done"));
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", feature = "studio-demo", debug_assertions))]
+    #[gpui::test]
+    fn history_error_is_accessible_only_after_disclosure(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::gpui_ui::{
+            locale,
+            preferences::{Language, Style},
+            theme,
+        };
+        use w2g_db::demo::{self, Scenario};
+
+        const DIAGNOSTIC: &str = "HTTP 503 · sample service temporarily unavailable";
+        let temp = tempfile::tempdir().expect("isolated demo home");
+        demo::create(
+            &temp.path().join("demo.sqlite3"),
+            Scenario::Errors,
+            chrono::Utc::now(),
+        )
+        .expect("seed demo history");
+        let runtime = DesktopRuntime::demo(temp.path(), Scenario::Errors);
+        let _locale = locale::lock_component_locale_for_test();
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|window, cx| HistoryPane::new(runtime, window, cx));
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+
+        let assert_tree = |cx: &mut gpui::VisualTestContext, expanded| {
+            let tree = cx
+                .update(|window, app| {
+                    let mut style = Style::current(app);
+                    style.language = Language::En;
+                    theme::update(app, style, window.appearance());
+                    window.refresh();
+                    window.draw(app).clear(app);
+                    window.debug_a11y_tree_json()
+                })
+                .expect("read History accessibility tree");
+            let tree: serde_json::Value = serde_json::from_str(&tree).expect("parse tree");
+            let nodes = tree["nodes"].as_object().expect("node map");
+            assert!(nodes.values().any(|node| {
+                node["aria"]["role"] == "Heading" && node["aria"]["label"] == "Run history"
+            }));
+            assert_eq!(
+                nodes.values().any(|node| {
+                    node["aria"]["label"] == DIAGNOSTIC || node["aria"]["value"] == DIAGNOSTIC
+                }),
+                expanded
+            );
+        };
+        assert_tree(cx, false);
+        for expanded in [true, false] {
+            let toggle = cx
+                .debug_bounds("history-error-sync-18")
+                .expect("latest failed run control");
+            cx.simulate_click(toggle.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_tree(cx, expanded);
+        }
     }
 
     #[test]
