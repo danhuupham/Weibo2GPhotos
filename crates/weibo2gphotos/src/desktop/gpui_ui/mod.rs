@@ -10,11 +10,15 @@ mod input;
 mod issues;
 mod launcher;
 mod locale;
+#[cfg(feature = "studio-demo")]
+mod native_typography;
 mod notices;
 mod photos;
 mod preferences;
 mod settings;
 mod theme;
+#[cfg(feature = "studio-demo")]
+pub(crate) use native_typography::run as check_native_typography;
 mod thumbnails;
 mod weibo_qr;
 

@@ -210,8 +210,11 @@ family is unavailable, Studio uses the system font without discarding your
 choice. Expand **Fonts by area** for headings, navigation, workspace content and
 form fields, or table and diagnostic text. **Use default font** follows your
 Default font; **System** always requests the system font. A missing area font
-falls back to the effective default. Select **Apply appearance** to save a
-preview, or **Cancel** to restore your previous settings.
+falls back to the effective default. Album Status count cells use tabular digits
+in the table font when native shaping confirms equal advances; otherwise they
+try the bundled monospace face. Textual cells retain the chosen table font.
+Select **Apply appearance** to save a preview, or **Cancel** to restore your
+previous settings.
 
 ```json
 {
