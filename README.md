@@ -111,12 +111,14 @@ if (-not (Test-Path config.toml) -and -not (Test-Path state.sqlite3)) {
 ```
 
 On Windows, save credentials in **Settings** → **Connections** or with
-`weibo2gphotos auth set`. Both use Windows Credential Manager.
+`weibo2gphotos auth`. Both use Windows Credential Manager.
 
 - **Weibo:** Leave `WEIBO_COOKIE` unset for public posts and account search in
   Visitor mode. [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch),
-  `weibo-follow` and restricted posts need a personal session. If it is rejected,
-  [replace the cookie](docs/user-guide.md#weibo-asks-me-to-sign-in-again).
+  `weibo-follow` and restricted posts need a personal session: choose
+  **Sign in with QR…** in Studio, run `weibo2gphotos auth qr-login`, or paste a
+  browser cookie. If Weibo rejects the session,
+  [sign in again](docs/user-guide.md#weibo-asks-me-to-sign-in-again).
 - **Google Photos:** A screening preview does not need `GP_AUTH_DATA`. To
   inspect or bind a destination and upload, [configure Google Photos](docs/user-guide.md#check-your-settings)
   in Studio or use `weibo2gphotos auth set gp-auth`.
@@ -450,7 +452,7 @@ regular files (mode `0400` or `0600`) named `GP_AUTH_DATA` and, optionally,
 `W2G_CREDENTIALS_DIR` to its path or use systemd's `CREDENTIALS_DIRECTORY`.
 The CLI reads these files without writing back. Check readiness with
 `"$w2g" auth status`; rotate or remove the files through the service
-that mounted them, not through `auth set` or `auth clear`. Never put the files
+that mounted them, not through `auth set`, `auth qr-login` or `auth clear`. Never put the files
 in the repository or the app configuration.
 
 Choose [screening](#choose-a-photo-screening-mode) and

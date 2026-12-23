@@ -16,6 +16,7 @@ mod live_clip_gate;
 pub mod models;
 pub mod parser;
 mod personal_session;
+pub mod qr_login;
 pub mod session;
 pub mod shard_selector;
 pub mod user_parser;
@@ -31,6 +32,10 @@ pub use models::{
     VerificationKind, WeiboError,
 };
 pub use parser::{clean_html_text, normalize_live_video_url, parse_post_str, parse_weibo_datetime};
+pub use qr_login::{
+    DEFAULT_PASSPORT_BASE_URL, DEFAULT_QR_POLL_INTERVAL, DEFAULT_QR_TIMEOUT, QrLoginResult,
+    QrPollOutcome, WeiboQrSession,
+};
 pub use session::{
     DESKTOP_HOME_URL, ESSENTIAL_WEIBO_COOKIE_NAMES, NormalizedWeiboCookie, StorageCookie,
     VISITOR_CACHE_FILENAME, VisitorCookieCache, VisitorTokens, WeiboCookieJar, WeiboSessionMode,

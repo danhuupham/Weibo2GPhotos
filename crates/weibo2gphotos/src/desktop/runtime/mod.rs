@@ -34,7 +34,8 @@ use w2g_sync::ports::FaceAnalyzer;
 use w2g_sync::sync_run::FaceFilterError;
 use w2g_weibo::client::WeiboClient;
 use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
-use w2g_weibo::session::normalize_weibo_cookie;
+use w2g_weibo::qr_login::QrLoginResult;
+use w2g_weibo::session::{normalize_weibo_cookie, personal_cookies, personal_login_id};
 
 use crate::desktop::auth_probe::AuthProbe;
 use crate::desktop::config_service::{
@@ -614,6 +615,36 @@ impl DesktopRuntime {
             summary,
             updated_gp_auth: req.gp_auth_data.is_some(),
             updated_weibo_cookie: req.weibo_cookie.is_some(),
+        })
+    }
+
+    /// Persist a verified Weibo QR sign-in session to the OS keyring and refresh auth state.
+    pub fn save_weibo_qr_session_sync(
+        &self,
+        result: &QrLoginResult,
+    ) -> Result<CredentialsUpdateResp, BackendError> {
+        self.inner.config.require_live()?;
+        let store = self.inner.credentials.as_ref();
+        let cookies = personal_cookies(&w2g_core::credentials::ResolvedCredential {
+            source: w2g_core::credentials::CredentialSource::Keyring,
+            value: Some(result.serialized().to_owned()),
+        })
+        .map_err(|e| BackendError::bad_request(e.to_string()))?;
+        save_credential_to(store, CredentialKey::WeiboCookie, result.serialized())
+            .map_err(|e| BackendError::internal(e.to_string()))?;
+        if let Some(login) = personal_login_id(&cookies) {
+            login.set_rejected(false);
+        }
+        self.inner.auth.invalidate();
+        self.inner.watcher.notify_credentials_changed();
+        (self.inner.notify_ui)();
+        let auth = self.inner.auth.check_cached();
+        let kept = result.kept_names().join(", ");
+        Ok(CredentialsUpdateResp {
+            auth,
+            summary: format!("Signed in to Weibo via QR ({kept})"),
+            updated_gp_auth: false,
+            updated_weibo_cookie: true,
         })
     }
 
@@ -1283,5 +1314,59 @@ mod tests {
                 .cleanup_scope
                 .is_none()
         );
+    }
+
+    #[test]
+    fn save_weibo_qr_session_clears_rejected_login_and_blocks_demo_mode() {
+        use w2g_core::credentials::{CredentialSource, MemoryCredentialStore, ResolvedCredential};
+
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryCredentialStore::default());
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            temp.path().join("state.sqlite3"),
+            store,
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let serialized = serde_json::json!([
+            {
+                "name": "SUB",
+                "value": "_2A25RuntimeQrClearRejected",
+                "domain": ".weibo.com",
+                "path": "/",
+                "expires": 4_102_444_800.0,
+                "secure": true,
+                "httpOnly": true
+            }
+        ])
+        .to_string();
+        let cookies = personal_cookies(&ResolvedCredential {
+            source: CredentialSource::Keyring,
+            value: Some(serialized.clone()),
+        })
+        .unwrap();
+        let login = personal_login_id(&cookies).unwrap();
+        login.set_rejected(true);
+        assert!(login.is_rejected());
+
+        let result = QrLoginResult::from_parts(serialized, vec!["SUB".to_owned()]);
+        let resp = runtime.save_weibo_qr_session_sync(&result).unwrap();
+        assert!(!login.is_rejected());
+        assert!(resp.updated_weibo_cookie);
+        assert_eq!(
+            resp.auth.weibo_status,
+            crate::desktop::types::ConnectionStatus::Configured
+        );
+
+        let invalid = QrLoginResult::from_parts("[]".to_owned(), Vec::new());
+        assert!(runtime.save_weibo_qr_session_sync(&invalid).is_err());
+
+        #[cfg(feature = "studio-demo")]
+        {
+            let demo_runtime = DesktopRuntime::demo(temp.path(), w2g_db::demo::Scenario::Empty);
+            assert!(demo_runtime.save_weibo_qr_session_sync(&result).is_err());
+        }
     }
 }
