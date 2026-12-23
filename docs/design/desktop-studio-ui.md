@@ -34,6 +34,11 @@ controls. The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
 search for **Cycle color scheme** in Quick Launcher.
 
+The native X11 window-size smoke exercises a normal resize, restart and the
+maximized, fullscreen and minimized shutdown paths with disposable fixtures.
+It compares restored X11 client dimensions and confirms that those other window
+states do not replace the saved normal size.
+
 | Shortcut | Action |
 | :--- | :--- |
 | `1` through `6` | Dashboard, Issues, History, Photos, Albums, Settings when no input or modal holds focus |

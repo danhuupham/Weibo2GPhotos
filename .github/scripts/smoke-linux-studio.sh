@@ -5,7 +5,7 @@ set -euo pipefail
 binary=$(realpath -- "${1:?usage: smoke-linux-studio.sh path/to/weibo2gphotos}")
 mode=${2:-ipc}
 case $mode in
-  ipc|window-close) ;;
+  ipc|window-close|window-size) ;;
   dirty-window-close)
     # The AT-SPI service is D-Bus activated and can write a desktop preference.
     # Give just this fixture a new bus, home, and in-memory settings backend.
@@ -28,7 +28,7 @@ case $mode in
     [[ $language == en || $language == vi ]]
     mode=dirty-window-close
     ;;
-  *) echo 'Expected ipc, window-close, or dirty-window-close.' >&2; exit 2 ;;
+  *) echo 'Expected ipc, window-close, dirty-window-close, or window-size.' >&2; exit 2 ;;
 esac
 display=${DISPLAY:?run under an isolated Xvfb display}
 icd=${VK_DRIVER_FILES:?point VK_DRIVER_FILES at the lavapipe manifest}
@@ -106,47 +106,81 @@ if [[ $mode == dirty-window-close ]]; then
 fi
 app+=(--home "$home")
 timeout 10 "${app[@]}" album set --name 'Synthetic Studio smoke' --uids 123456 --json >/dev/null
-if [[ $mode == dirty-window-close ]]; then
+if [[ $mode == dirty-window-close || $mode == window-size ]]; then
   timeout 10 "${app[@]}" album list --json >"$home/albums.before"
 fi
 
 cp -- "$home/config.toml" "$home/config.before"
-phase='waiting for the mapped window and authenticated IPC status'
-"${app[@]}" app >"$home/app.log" 2>&1 &
-pid=$!
-deadline=$((SECONDS + 45))
-while :; do
-  if ! kill -0 "$pid" 2>/dev/null; then
-    echo 'Studio exited before producing a visible window and IPC status.' >&2
-    exit 1
-  fi
-  if timeout 5 xdotool search --all --onlyvisible --pid "$pid" --name '^Weibo2GPhotos Studio$' >/dev/null 2>&1 &&
-    timeout 5 "${app[@]}" status --json >"$home/status.json" 2>"$home/status.err" &&
-    python3 -c 'import json, sys; app = json.load(sys.stdin).get("desktop_app"); sys.exit(not (isinstance(app, dict) and app.get("album_count") == 1))' <"$home/status.json"
-  then
-    break
-  fi
-  if (( SECONDS >= deadline )); then
-    echo 'Timed out waiting for the Studio window from this process and the synthetic album in IPC status.' >&2
-    exit 1
-  fi
-  sleep 0.25
-done
-test "$(stat -c '%a' "$home/.weibo2gphotos.app.lock")" = 600
+start_studio() {
+  phase='waiting for the mapped window and authenticated IPC status'
+  "${app[@]}" app >"$home/app.log" 2>&1 &
+  pid=$!
+  local deadline=$((SECONDS + 45))
+  while :; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo 'Studio exited before producing a visible window and IPC status.' >&2
+      exit 1
+    fi
+    if timeout 5 xdotool search --all --onlyvisible --pid "$pid" --name '^Weibo2GPhotos Studio$' >/dev/null 2>&1 &&
+      timeout 5 "${app[@]}" status --json >"$home/status.json" 2>"$home/status.err" &&
+      python3 -c 'import json, sys; app = json.load(sys.stdin).get("desktop_app"); sys.exit(not (isinstance(app, dict) and app.get("album_count") == 1))' <"$home/status.json"
+    then
+      break
+    fi
+    if (( SECONDS >= deadline )); then
+      echo 'Timed out waiting for the Studio window from this process and the synthetic album in IPC status.' >&2
+      exit 1
+    fi
+    sleep 0.25
+  done
+  test "$(stat -c '%a' "$home/.weibo2gphotos.app.lock")" = 600
+}
 
-if [[ $mode != ipc ]]; then
+managed_studio_window() {
   phase='confirming the managed Studio window is owned by this process'
   # wmctrl lists managed client windows as hex XIDs, with PID in column 3.
   # Refuse multiple matches or a window owned by another process.
   window=$(timeout 5 xdotool search --all --onlyvisible --pid "$pid" --name '^Weibo2GPhotos Studio$')
   [[ $window =~ ^[0-9]+$ ]]
   printf -v xid '0x%08x' "$window"
-  deadline=$((SECONDS + 10))
+  local deadline=$((SECONDS + 10))
   until timeout 2 wmctrl -lp | awk -v id="$xid" -v pid="$pid" \
     '$1 == id && $3 == pid { found = 1 } END { exit !found }'; do
     kill -0 "$pid" && (( SECONDS < deadline )) || exit 1
     sleep 0.1
   done
+}
+
+quit_over_ipc() {
+  phase='quitting through IPC'
+  timeout 20 "${app[@]}" quit --json >"$home/quit.json" 2>"$home/quit.err"
+  python3 -c 'import json, sys; reply = json.load(sys.stdin); sys.exit(not (reply.get("ok") is True and reply.get("exited") is True))' <"$home/quit.json"
+}
+
+finish_studio() {
+  local deadline=$((SECONDS + 5))
+  while kill -0 "$pid" 2>/dev/null; do
+    if (( SECONDS >= deadline )); then
+      echo "Studio did not exit after $mode shutdown." >&2
+      exit 1
+    fi
+    sleep 0.1
+  done
+  wait "$pid"
+  pid=
+  test ! -s "$home/.weibo2gphotos.app.lock"
+  cmp -s -- "$home/config.before" "$home/config.toml"
+}
+
+start_studio
+if [[ $mode != ipc ]]; then
+  managed_studio_window
+  if [[ $mode == window-size ]]; then
+    # shellcheck source=smoke-linux-studio-window-size.sh
+    source "$(dirname -- "${BASH_SOURCE[0]}")/smoke-linux-studio-window-size.sh"
+    verify_remembered_window_size
+    exit 0
+  fi
   if [[ $mode == dirty-window-close ]]; then
     phase="resizing the $language fixture to its compact X11 client size"
     timeout 5 wmctrl -i -r "$xid" -e 0,-1,-1,960,560
@@ -164,22 +198,9 @@ if [[ $mode != ipc ]]; then
     timeout 5 wmctrl -i -c "$xid"
   fi
 else
-  phase='quitting through IPC'
-  timeout 20 "${app[@]}" quit --json >"$home/quit.json" 2>"$home/quit.err"
-  python3 -c 'import json, sys; reply = json.load(sys.stdin); sys.exit(not (reply.get("ok") is True and reply.get("exited") is True))' <"$home/quit.json"
+  quit_over_ipc
 fi
-deadline=$((SECONDS + 5))
-while kill -0 "$pid" 2>/dev/null; do
-  if (( SECONDS >= deadline )); then
-    echo "Studio did not exit after $mode shutdown." >&2
-    exit 1
-  fi
-  sleep 0.1
-done
-wait "$pid"
-pid=
-test ! -s "$home/.weibo2gphotos.app.lock"
-cmp -s -- "$home/config.before" "$home/config.toml"
+finish_studio
 if [[ $mode == dirty-window-close ]]; then
   phase='checking the disposable album list after Discard'
   timeout 10 "${app[@]}" album list --json >"$home/albums.after"

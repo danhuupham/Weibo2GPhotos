@@ -260,7 +260,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libssl-dev libfontconfig1-dev libwayland-dev \
             libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers \
-            xvfb xauth xdotool
+            xvfb xauth xdotool x11-utils
           sudo apt-get install -y --no-install-recommends openbox wmctrl dbus-daemon libglib2.0-bin \
             at-spi2-core gir1.2-atspi-2.0 python3-gi xclip
       - name: Lint native Studio
@@ -275,6 +275,12 @@ jobs:
             VK_DRIVER_FILES="${icd[0]}" xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' \
               bash .github/scripts/smoke-linux-studio.sh target/debug/weibo2gphotos "$mode"
           done
+      - name: Verify remembered Studio window size
+        run: |
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icd[0]}"
+          VK_DRIVER_FILES="${icd[0]}" xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' \
+            bash .github/scripts/smoke-linux-studio.sh target/debug/weibo2gphotos window-size
 
   required-lints:
     # Keep the exact context required by the main ruleset. Linux failures now block a full PR.
