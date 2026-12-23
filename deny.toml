@@ -3,8 +3,8 @@
 # notices, and unmaintained direct (workspace) dependencies; yanked warns.
 
 [graph]
-# This workspace only builds for Windows MSVC; prune other platforms'
-# dependency branches (e.g. OpenSSL/Security.framework via native-tls).
+# The workspace gate audits Windows MSVC by default. Linux Studio CI
+# explicitly selects its own target and features.
 targets = ["x86_64-pc-windows-msvc"]
 
 [advisories]
@@ -29,11 +29,15 @@ allow = [
     "CDLA-Permissive-2.0", # webpki-root-certs (build dep of ort-sys)
 ]
 
-# Stock GPUI Kit dependencies at these reviewed versions only.
+# Reviewed dependency exceptions only.
 exceptions = [
+    # Stock GPUI Kit dependencies.
     { crate = "notify@9.0.1", allow = ["CC0-1.0"] },
     { crate = "enum-iterator@2.3.0", allow = ["0BSD"] },
     { crate = "enum-iterator-derive@1.5.0", allow = ["0BSD"] },
+    # Linux X11 input method: zed-xim -> ahash/compile-time-rng -> const-random
+    # -> const-random-macro. No compatible release removes this path (#65).
+    { crate = "tiny-keccak@2.0.2", allow = ["CC0-1.0"] },
 ]
 
 [bans]

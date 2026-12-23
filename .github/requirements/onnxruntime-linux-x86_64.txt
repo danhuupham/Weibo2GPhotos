@@ -1,0 +1,2 @@
+# Ubuntu 24.04 x86_64, CPython 3.12. Hash from the PyPI 1.31.0 wheel.
+onnxruntime==1.31.0 --hash=sha256:5e129d6c56abd53e659cb70f00a108d6824086470ff99c2e47a82e5786563db3
