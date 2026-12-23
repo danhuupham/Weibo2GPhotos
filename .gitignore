@@ -14,3 +14,4 @@ Thumbs.db
 /.worktrees/
 /config.toml
 /studio-preferences.json
+studio-dashboard-cache.json

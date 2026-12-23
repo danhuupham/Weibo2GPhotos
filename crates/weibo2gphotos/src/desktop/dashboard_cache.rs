@@ -682,7 +682,8 @@ impl DashboardState {
     }
 }
 
-const OVERVIEW_CACHE_VERSION: u8 = 1;
+// Version 1 persisted recent runs, including their raw errors. Never reuse those entries.
+const OVERVIEW_CACHE_VERSION: u8 = 2;
 const MAX_OVERVIEW_CACHE_ENTRIES: usize = 8;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -720,11 +721,14 @@ pub fn remember_overview(path: &Path, payload: &OverviewPayload) {
     let window_minutes = payload.series.chart_window_minutes;
     let mut file = read_overview_cache(path);
     file.version = OVERVIEW_CACHE_VERSION;
-    file.entries.insert(window_minutes, payload.clone());
-    if file.entries.len() > MAX_OVERVIEW_CACHE_ENTRIES {
+    if file.entries.len() >= MAX_OVERVIEW_CACHE_ENTRIES
+        && !file.entries.contains_key(&window_minutes)
+    {
         file.entries.clear();
-        file.entries.insert(window_minutes, payload.clone());
     }
+    let mut placeholder = payload.clone();
+    placeholder.summary.recent_runs.clear();
+    file.entries.insert(window_minutes, placeholder);
     let _ = write_json_atomic(path, &file);
 }
 
@@ -883,6 +887,53 @@ mod tests {
         assert!(cached_overview(&cache, &db, 4320).is_none());
         remember_overview(&cache, &fixture_payload(&db, 1440));
         assert!(cached_overview(&cache, &db, 1440).is_some());
+    }
+
+    #[test]
+    fn overview_cache_never_persists_recent_runs_or_reuses_the_old_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("studio-dashboard-cache.json");
+        let db = dir.path().join("library.sqlite3");
+        let mut payload = fixture_payload(&db, 4320);
+        let canary = "synthetic private run error";
+        payload
+            .summary
+            .recent_runs
+            .push(w2g_db::queries::SyncRunRow {
+                run_id: 1,
+                started_at: "synthetic start".into(),
+                completed_at: None,
+                duration_sec: None,
+                mode: None,
+                status: None,
+                photos_discovered: 0,
+                photos_matched: 0,
+                photos_uploaded: 0,
+                photos_rejected: 0,
+                photos_failed: 1,
+                bytes_downloaded: 0,
+                error_message: Some(canary.into()),
+            });
+        let old = OverviewCacheFile {
+            version: 1,
+            entries: BTreeMap::from([(4320, payload.clone())]),
+        };
+        write_json_atomic(&cache, &old).unwrap();
+        assert!(cached_overview(&cache, &db, 4320).is_none());
+
+        payload.series.chart_window_minutes = 1440;
+        remember_overview(&cache, &payload);
+        let disk = std::fs::read_to_string(&cache).unwrap();
+        assert!(!disk.contains(canary));
+        assert_eq!(
+            payload.summary.recent_runs[0].error_message.as_deref(),
+            Some(canary)
+        );
+        assert!(cached_overview(&cache, &db, 4320).is_none());
+        let hit = cached_overview(&cache, &db, 1440).expect("new aggregate placeholder");
+        let mut expected = serde_json::to_value(&payload).unwrap();
+        expected["recent_runs"] = serde_json::json!([]);
+        assert_eq!(serde_json::to_value(&*hit).unwrap(), expected);
     }
 
     #[test]
