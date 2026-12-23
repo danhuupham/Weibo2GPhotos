@@ -1749,7 +1749,7 @@ mod tests {
         let studio = root
             .read_with(cx, |root, _| StudioRoot::entity(root))
             .expect("stock Kit Root contains Studio");
-        cx.simulate_keystrokes("4");
+        cx.simulate_keystrokes("5");
         cx.run_until_parked();
         let albums = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
         albums.update(cx, |pane, _| {
@@ -1783,10 +1783,10 @@ mod tests {
         cancel_cover_review_by_keyboard(cx, &albums, &enter)
             .expect("Apply review keyboard controls and focus");
         click_cover_control(cx, "apply-covers");
-        cx.simulate_keystrokes("3");
+        cx.simulate_keystrokes("4");
         cx.run_until_parked();
         assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Photos));
-        cx.simulate_keystrokes("4");
+        cx.simulate_keystrokes("5");
         cx.run_until_parked();
         assert!(
             cx.debug_bounds("album-confirm").is_none(),
@@ -2575,7 +2575,7 @@ mod tests {
         let studio = root
             .read_with(cx, |root, _| StudioRoot::entity(root))
             .expect("stock Kit Root contains Studio");
-        cx.simulate_keystrokes("4");
+        cx.simulate_keystrokes("5");
         cx.run_until_parked();
         let albums = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
         seed_cover_sheet_candidates(&db_path, ALBUM, &albums, cx).expect("seed cover sheet");
@@ -2808,7 +2808,7 @@ mod tests {
         let studio = root
             .read_with(cx, |root, _| StudioRoot::entity(root))
             .ok_or("Kit hosts Studio")?;
-        cx.simulate_keystrokes("4");
+        cx.simulate_keystrokes("5");
         cx.run_until_parked();
         let albums = studio
             .read_with(cx, |studio, _| studio.albums.clone())

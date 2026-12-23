@@ -1957,7 +1957,7 @@ mod gpui_tests {
         let studio = root
             .read_with(cx, |root, _| StudioRoot::entity(root))
             .expect("stock Kit Root contains Studio");
-        cx.simulate_keystrokes("4");
+        cx.simulate_keystrokes("5");
         cx.run_until_parked();
         let albums = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
         cx.update(|window, app| {

@@ -5,6 +5,7 @@ mod album_status;
 mod albums;
 mod appearance;
 mod dashboard;
+mod history;
 mod input;
 mod issues;
 mod launcher;
@@ -42,6 +43,7 @@ use self::{
     album_status::AlbumStatusPane,
     albums::AlbumsPane,
     dashboard::DashboardPane,
+    history::HistoryPane,
     issues::IssuesPane,
     launcher::{Launcher, LauncherAction},
     notices::{NoticeEvent, Notices},
@@ -75,6 +77,7 @@ pub(super) enum Workspace {
     #[default]
     Dashboard,
     Issues,
+    History,
     Photos,
     Albums,
     AlbumStatus,
@@ -82,9 +85,10 @@ pub(super) enum Workspace {
 }
 
 impl Workspace {
-    const MAIN: [Self; 5] = [
+    const MAIN: [Self; 6] = [
         Self::Dashboard,
         Self::Issues,
+        Self::History,
         Self::Photos,
         Self::Albums,
         Self::Settings,
@@ -102,6 +106,7 @@ impl Workspace {
         match self {
             Self::Dashboard => IconName::LayoutDashboard,
             Self::Issues => IconName::CircleAlert,
+            Self::History => IconName::FileText,
             Self::Photos => IconName::GalleryVerticalEnd,
             Self::Albums | Self::AlbumStatus => IconName::FolderOpen,
             Self::Settings => IconName::Settings,
@@ -112,6 +117,7 @@ impl Workspace {
         match self {
             Self::Dashboard => "Dashboard",
             Self::Issues => "Issues",
+            Self::History => "History",
             Self::Photos => "Photos",
             Self::Albums => "Albums",
             Self::AlbumStatus => "Album Status",
@@ -153,6 +159,7 @@ actions!(
     [
         DashboardTab,
         IssuesTab,
+        HistoryTab,
         PhotosTab,
         AlbumsTab,
         SettingsTab,
@@ -184,6 +191,7 @@ pub(crate) struct StudioRoot {
     status: Option<Entity<AlbumStatusPane>>,
     albums: Option<Entity<AlbumsPane>>,
     issues: Option<Entity<IssuesPane>>,
+    history: Option<Entity<HistoryPane>>,
     photos: Option<Entity<PhotosPane>>,
     settings: Option<Entity<SettingsPane>>,
     subscriptions: Vec<Subscription>,
@@ -278,14 +286,16 @@ impl StudioRoot {
         cx.bind_keys([
             KeyBinding::new("1", DashboardTab, outside_input),
             KeyBinding::new("2", IssuesTab, outside_input),
-            KeyBinding::new("3", PhotosTab, outside_input),
-            KeyBinding::new("4", AlbumsTab, outside_input),
-            KeyBinding::new("5", SettingsTab, outside_input),
+            KeyBinding::new("3", HistoryTab, outside_input),
+            KeyBinding::new("4", PhotosTab, outside_input),
+            KeyBinding::new("5", AlbumsTab, outside_input),
+            KeyBinding::new("6", SettingsTab, outside_input),
             KeyBinding::new("alt-1", DashboardTab, scope),
             KeyBinding::new("alt-2", IssuesTab, scope),
-            KeyBinding::new("alt-3", PhotosTab, scope),
-            KeyBinding::new("alt-4", AlbumsTab, scope),
-            KeyBinding::new("alt-5", SettingsTab, scope),
+            KeyBinding::new("alt-3", HistoryTab, scope),
+            KeyBinding::new("alt-4", PhotosTab, scope),
+            KeyBinding::new("alt-5", AlbumsTab, scope),
+            KeyBinding::new("alt-6", SettingsTab, scope),
             KeyBinding::new(refresh_key, RefreshStudio, scope),
             KeyBinding::new(save_key, SaveWorkspace, scope),
             KeyBinding::new(
@@ -331,6 +341,7 @@ impl StudioRoot {
             albums: None,
             status: None,
             issues: None,
+            history: None,
             photos: None,
             settings: None,
             subscriptions: vec![route, controls, appearance, feedback],
@@ -418,6 +429,7 @@ impl StudioRoot {
         match self.page {
             Workspace::Dashboard => {}
             Workspace::Issues => refresh(self.issues.as_ref(), cx, IssuesPane::refresh),
+            Workspace::History => refresh(self.history.as_ref(), cx, HistoryPane::refresh),
             Workspace::Albums => refresh(self.albums.as_ref(), cx, AlbumsPane::refresh),
             Workspace::AlbumStatus => refresh(self.status.as_ref(), cx, AlbumStatusPane::refresh),
             Workspace::Photos => refresh(self.photos.as_ref(), cx, PhotosPane::refresh),
@@ -578,6 +590,14 @@ impl StudioRoot {
                     pane
                 });
                 pane.update(cx, IssuesPane::refresh);
+            }
+            Workspace::History => {
+                let pane = self.history.get_or_insert_with(|| {
+                    let pane = cx.new(|cx| HistoryPane::new(self.runtime.clone(), window, cx));
+                    self.subscriptions.push(Self::subscribe(&pane, window, cx));
+                    pane
+                });
+                pane.update(cx, HistoryPane::refresh);
             }
             Workspace::Settings => {
                 let pane = self.settings.get_or_insert_with(|| {
@@ -791,6 +811,7 @@ impl StudioRoot {
             Workspace::Albums => self.albums.clone().map(AnyView::from),
             Workspace::Photos => self.photos.clone().map(AnyView::from),
             Workspace::Issues => self.issues.clone().map(AnyView::from),
+            Workspace::History => self.history.clone().map(AnyView::from),
             Workspace::Settings => self.settings.clone().map(AnyView::from),
         }
     }
@@ -873,6 +894,9 @@ impl Render for StudioRoot {
             }))
             .on_action(cx.listener(|root, _: &IssuesTab, w, cx| {
                 root.navigate(StudioRoute::Workspace(Workspace::Issues), w, cx);
+            }))
+            .on_action(cx.listener(|root, _: &HistoryTab, w, cx| {
+                root.navigate(StudioRoute::Workspace(Workspace::History), w, cx);
             }))
             .on_action(cx.listener(|root, _: &PhotosTab, w, cx| {
                 root.navigate(StudioRoute::Workspace(Workspace::Photos), w, cx);
@@ -1071,12 +1095,12 @@ mod interaction_tests {
         cx.run_until_parked();
         // Start on a nondefault tab so even the Dashboard key must cause a change.
         for (key, expected) in [
-            ("5", Workspace::Settings),
+            ("6", Workspace::Settings),
             ("1", Workspace::Dashboard),
             ("2", Workspace::Issues),
-            ("3", Workspace::Photos),
-            ("4", Workspace::Albums),
-            ("5", Workspace::Settings),
+            ("3", Workspace::History),
+            ("4", Workspace::Photos),
+            ("5", Workspace::Albums),
             ("6", Workspace::Settings),
         ] {
             cx.simulate_keystrokes(key);
@@ -1109,6 +1133,52 @@ mod interaction_tests {
         });
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn history_page_lists_persisted_job_runs(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let db = w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3"))
+            .expect("open fixture database");
+        db.job_runs
+            .insert(&w2g_db::NewJobRun {
+                kind: "search_and_trash".to_owned(),
+                outcome: "completed".to_owned(),
+                ok: true,
+                interrupted: false,
+                dry_run: false,
+                started_at: "2026-12-23 10:00:00".to_owned(),
+                finished_at: "2026-12-23 10:01:00".to_owned(),
+                summary: "Trashed 2 of 2 matched items".to_owned(),
+                error: None,
+                scope: None,
+                phase: None,
+                processed: Some(2),
+                skipped: None,
+                failed: Some(0),
+                matched: Some(2),
+                remaining: None,
+            })
+            .expect("seed one finished Studio job");
+        db.close();
+        let runtime = fixture_runtime(temp.path());
+        let (studio, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::new(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("3");
+        cx.run_until_parked();
+        studio.update(cx, |studio, _| {
+            assert_eq!(studio.page, Workspace::History);
+            assert!(studio.active_pane().is_some(), "mounted History");
+        });
+        assert!(cx.debug_bounds("history-page").is_some(), "paint History");
+        assert!(
+            cx.debug_bounds("history-run-job-1").is_some(),
+            "list the persisted job run"
+        );
+    }
+
     #[gpui::test]
     fn full_sync_is_labeled_for_all_albums_even_in_scoped_views(cx: &mut TestAppContext) {
         use gpui::{Modifiers, size};
@@ -1134,7 +1204,7 @@ mod interaction_tests {
         let studio = root.read_with(cx, |root, _| {
             StudioRoot::entity(root).expect("mount Studio inside Kit")
         });
-        cx.simulate_keystrokes("4");
+        cx.simulate_keystrokes("5");
         cx.run_until_parked();
         let row = cx
             .debug_bounds("album-roster-row-0")
@@ -1372,7 +1442,7 @@ mod interaction_tests {
             StudioRoot::entity(root).expect("mount the Studio inside Kit")
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("5 tab");
+        cx.simulate_keystrokes("6 tab");
         let prior = cx.update(|window, cx| window.focused(cx).expect("focus the workspace"));
         cx.simulate_keystrokes(if cfg!(target_os = "macos") {
             "cmd-k"
@@ -1408,7 +1478,7 @@ mod interaction_tests {
             "ctrl-k"
         };
         cx.run_until_parked();
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         for dismiss in ["enter", "escape"] {
             cx.update(|window, cx| {
                 studio.update(cx, |studio, cx| {
@@ -1449,7 +1519,7 @@ mod interaction_tests {
         let (studio, cx) =
             cx.add_window_view(|window, cx| StudioRoot::new(runtime, true, window, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         cx.simulate_keystrokes("ctrl-k");
         studio.update(cx, |studio, _| {
             assert_eq!(studio.page, Workspace::Settings);
@@ -1498,7 +1568,7 @@ mod interaction_tests {
                 "Sync result fixture".into(),
             ));
         });
-        cx.simulate_keystrokes("3");
+        cx.simulate_keystrokes("4");
         cx.run_until_parked();
         let photos = studio.read_with(cx, |studio, _| studio.photos.clone())?;
         photos.update(cx, |_, cx| {
@@ -1510,15 +1580,15 @@ mod interaction_tests {
         });
         assert_photo_notice_projection(cx, EARLY, true)?;
 
-        for key in ["1", "5"] {
+        for key in ["1", "6"] {
             cx.simulate_keystrokes(key);
             assert_photo_notice_projection(cx, EARLY, false)?;
         }
-        cx.simulate_keystrokes("3");
+        cx.simulate_keystrokes("4");
         assert_photo_notice_projection(cx, EARLY, true)?;
 
         // A completion from the unmounted Photos pane still belongs there.
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         cx.run_until_parked();
         photos.update(cx, |_, cx| {
             cx.emit(NoticeEvent::Show(
@@ -1528,7 +1598,7 @@ mod interaction_tests {
             ));
         });
         assert_photo_notice_projection(cx, LATE, false)?;
-        cx.simulate_keystrokes("3");
+        cx.simulate_keystrokes("4");
         assert_photo_notice_projection(cx, LATE, true)?;
         assert!(
             !screen(cx)?.contains(EARLY),
@@ -1625,7 +1695,7 @@ mod interaction_tests {
         cx.simulate_accessibility_activation();
         cx.simulate_resize(size(px(960.), px(560.)));
         cx.run_until_parked();
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         click(cx, "settings-Appearance");
         pick_appearance_by_keyboard(
             cx,
@@ -1722,7 +1792,7 @@ mod interaction_tests {
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.run_until_parked();
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         click(cx, "settings-Appearance");
         let original = cx.update(|_, cx| (Style::current(cx), cx.theme().background));
         let select_font = |cx: &mut gpui::VisualTestContext| {
@@ -1793,7 +1863,7 @@ mod interaction_tests {
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
         cx.simulate_resize(size(px(1600.), px(1200.)));
         cx.run_until_parked();
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         click(cx, "settings-Appearance");
         let original = cx.update(|_, cx| Style::current(cx));
         let changed = |cx: &mut gpui::VisualTestContext| {
@@ -1838,8 +1908,8 @@ mod interaction_tests {
         root.update(cx, |_, cx| {
             let _scope = paint_scope(cx);
             let mut action = StudioRoot::activity_route_button(
-                tr("Sync history"),
-                StudioRoute::Workspace(Workspace::Issues),
+                tr("History"),
+                StudioRoute::Workspace(Workspace::History),
                 cx,
             );
             assert_eq!(action.text_style().font_family.as_deref(), Some(expected));
@@ -1868,7 +1938,7 @@ mod interaction_tests {
             .expect("Kit hosts the typed Studio view");
         cx.simulate_resize(size(px(1600.), px(1200.)));
         cx.run_until_parked();
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         click(cx, "settings-Appearance");
         pick_font(cx, "style-font-picker", DEFAULT);
         click(cx, "apply-style");
@@ -1888,7 +1958,7 @@ mod interaction_tests {
         assert_activity_route_font(&studio, cx, ".SystemUIFont");
         cx.simulate_keystrokes("ctrl-j");
         cx.run_until_parked();
-        assert!(cx.debug_bounds("activity-route-Sync history").is_some());
+        assert!(cx.debug_bounds("activity-route-History").is_some());
         cx.simulate_keystrokes("ctrl-j");
         cx.run_until_parked();
 
@@ -1913,7 +1983,7 @@ mod interaction_tests {
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.run_until_parked();
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         click(cx, "settings-Appearance");
         assert!(cx.debug_bounds("style-Accent-0").is_none());
         let color = |cx: &mut gpui::VisualTestContext| {
@@ -2015,7 +2085,7 @@ mod interaction_tests {
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         click(cx, "settings-search");
         cx.simulate_input("dong bo");
         assert!(screen(cx).is_some_and(
@@ -2061,7 +2131,7 @@ mod interaction_tests {
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         click(cx, "settings-Schedule");
         click(cx, "timer-1");
         cx.simulate_keystrokes("ctrl-a");
@@ -2168,7 +2238,7 @@ mod interaction_tests {
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.run_until_parked();
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         // TestPlatform can answer the native prompt but cannot deliver its
         // keyboard events. This checks the app's answer handling, not Windows keys.
         let clear_weibo = [Mutation::Delete(CredentialKey::WeiboCookie)];

@@ -31,8 +31,8 @@ search for **Cycle color scheme** in Quick Launcher.
 
 | Shortcut | Action |
 | :--- | :--- |
-| `1` through `5` | Dashboard, Issues, Photos, Albums, Settings when no input or modal holds focus |
-| `Alt+1` through `Alt+5` | Switch workspace without taking the number key away from text entry |
+| `1` through `6` | Dashboard, Issues, History, Photos, Albums, Settings when no input or modal holds focus |
+| `Alt+1` through `Alt+6` | Switch workspace without taking the number key away from text entry |
 | `Ctrl+K` | Open Quick Launcher |
 | `Ctrl+J` | Open or close Activity. Escape also closes it. |
 | `Ctrl+R` | Refresh Studio |
@@ -94,10 +94,22 @@ Inspect failed or rejected photos and review eligible retry or maintenance
 actions before dispatch. Read the result before widening the selection.
 **Sync history** lists each run’s outcome, counts, local start time and
 duration, scrolling locally inside its panel in wide windows while triage
-shortcuts and failure groups stay pinned in their own column. Expand
+shortcuts and failure groups stay pinned in their own column. **View all
+history** opens the History workspace for the complete merged list. Expand
 **Show error details** to read a longer error. **Retry…** queues one failed
 photo after confirmation. A stale failure or an item with upload progress
 cannot be requeued here.
+
+#### History
+
+The run history merges sync runs from the state database with finished Studio
+jobs, newest first. Each row shows the job kind, its outcome, the summary and
+known counts, the local start time and duration. Sync runs
+keep their uploaded, filtered and error counts; Studio jobs show the counts
+reported by the job, where a missing count is unknown rather than zero. Filter
+chips narrow the list to one job kind. Expand **Show error details** to read a
+stored error. Only the newest rows are kept: the state database prunes Studio
+job rows on insert, and the page reads the most recent sync runs too.
 
 #### Photos
 

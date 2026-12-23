@@ -91,10 +91,7 @@ impl StudioRoot {
                 panel = panel.child(tr("Check your Google Photos connection before uploading."));
             }
             let links = [
-                (
-                    tr("Sync history"),
-                    StudioRoute::Workspace(Workspace::Issues),
-                ),
+                (tr("History"), StudioRoute::Workspace(Workspace::History)),
                 (
                     tr("Failed photos"),
                     StudioRoute::PhotosStatus("failed".into()),
@@ -296,7 +293,7 @@ fn scope_label(scope: &str) -> gpui::Text {
     gpui::Text::new("scope".into(), message("Scope: {}", &[&scope]).into())
 }
 
-fn outcome_presentation(kind: JobOutcomeKind) -> (&'static str, Tone) {
+pub(super) fn outcome_presentation(kind: JobOutcomeKind) -> (&'static str, Tone) {
     match kind {
         JobOutcomeKind::Completed => (tr("Completed"), Tone::Success),
         JobOutcomeKind::CompletedWithPhotoFailures => {

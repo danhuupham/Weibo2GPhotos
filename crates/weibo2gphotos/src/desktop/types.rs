@@ -55,6 +55,43 @@ impl JobKind {
             Self::AlbumRepair => "Album Repair",
         }
     }
+
+    /// Return the canonical `snake_case` identifier persisted in job history.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sync => "sync",
+            Self::SetCovers => "set_covers",
+            Self::SetSortOrder => "set_sort_order",
+            Self::SearchAndTrash => "search_and_trash",
+            Self::SearchAndArchive => "search_and_archive",
+            Self::ArchiveToTrash => "archive_to_trash",
+            Self::RestoreTrash => "restore_trash",
+            Self::CheckDb => "check_db",
+            Self::Vacuum => "vacuum",
+            Self::ResetAccount => "reset_account",
+            Self::AlbumRepair => "album_repair",
+        }
+    }
+
+    /// Parse a persisted [`JobKind`] identifier.
+    #[must_use]
+    pub fn from_canonical(text: &str) -> Option<Self> {
+        match text {
+            "sync" => Some(Self::Sync),
+            "set_covers" => Some(Self::SetCovers),
+            "set_sort_order" => Some(Self::SetSortOrder),
+            "search_and_trash" => Some(Self::SearchAndTrash),
+            "search_and_archive" => Some(Self::SearchAndArchive),
+            "archive_to_trash" => Some(Self::ArchiveToTrash),
+            "restore_trash" => Some(Self::RestoreTrash),
+            "check_db" => Some(Self::CheckDb),
+            "vacuum" => Some(Self::Vacuum),
+            "reset_account" => Some(Self::ResetAccount),
+            "album_repair" => Some(Self::AlbumRepair),
+            _ => None,
+        }
+    }
 }
 
 /// Typed execution phase serialized into [`JobProgressDto::phase`].
@@ -176,6 +213,26 @@ impl JobOutcomeKind {
             Self::ScanIncomplete => "scan_incomplete",
             Self::ApplyIncomplete => "apply_incomplete",
             Self::Failed => "failed",
+        }
+    }
+
+    /// Parse a persisted [`JobOutcomeKind`] identifier.
+    #[must_use]
+    pub fn from_canonical(text: &str) -> Option<Self> {
+        match text {
+            "completed" => Some(Self::Completed),
+            "completed_with_photo_failures" => Some(Self::CompletedWithPhotoFailures),
+            "no_matches" => Some(Self::NoMatches),
+            "cancelled" => Some(Self::Cancelled),
+            "interrupted" => Some(Self::Interrupted),
+            "login_required" => Some(Self::LoginRequired),
+            "missing_source" => Some(Self::MissingSource),
+            "no_eligible_source" => Some(Self::NoEligibleSource),
+            "rate_limited" => Some(Self::RateLimited),
+            "scan_incomplete" => Some(Self::ScanIncomplete),
+            "apply_incomplete" => Some(Self::ApplyIncomplete),
+            "failed" => Some(Self::Failed),
+            _ => None,
         }
     }
 }
@@ -797,5 +854,55 @@ impl BackendError {
             kind: BackendErrorKind::Unavailable,
             message: message.into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_identifiers_round_trip() {
+        for kind in [
+            JobKind::Sync,
+            JobKind::SetCovers,
+            JobKind::SetSortOrder,
+            JobKind::SearchAndTrash,
+            JobKind::SearchAndArchive,
+            JobKind::ArchiveToTrash,
+            JobKind::RestoreTrash,
+            JobKind::CheckDb,
+            JobKind::Vacuum,
+            JobKind::ResetAccount,
+            JobKind::AlbumRepair,
+        ] {
+            assert_eq!(
+                JobKind::from_canonical(kind.as_str()),
+                Some(kind),
+                "{kind:?}"
+            );
+        }
+        for outcome in [
+            JobOutcomeKind::Completed,
+            JobOutcomeKind::CompletedWithPhotoFailures,
+            JobOutcomeKind::NoMatches,
+            JobOutcomeKind::Cancelled,
+            JobOutcomeKind::Interrupted,
+            JobOutcomeKind::LoginRequired,
+            JobOutcomeKind::MissingSource,
+            JobOutcomeKind::NoEligibleSource,
+            JobOutcomeKind::RateLimited,
+            JobOutcomeKind::ScanIncomplete,
+            JobOutcomeKind::ApplyIncomplete,
+            JobOutcomeKind::Failed,
+        ] {
+            assert_eq!(
+                JobOutcomeKind::from_canonical(outcome.as_str()),
+                Some(outcome),
+                "{outcome:?}"
+            );
+        }
+        assert_eq!(JobKind::from_canonical("future_kind"), None);
+        assert_eq!(JobOutcomeKind::from_canonical("future_outcome"), None);
     }
 }

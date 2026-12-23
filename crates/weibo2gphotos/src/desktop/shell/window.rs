@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::Root;
 use rand::Rng;
-use w2g_core::logging::{log_error, log_info};
+use w2g_core::logging::{log_error, log_info, log_warn};
 
 use crate::desktop::gpui_ui::StudioRoot;
 use crate::desktop::ipc::{
@@ -401,6 +401,17 @@ pub(crate) fn run_desktop_app(
         wake: wake_tx,
         show: Arc::new(AtomicBool::new(false)),
     };
+    // Upgrade the state database before the read-only pools open it.
+    if db_path.is_file()
+        && let Err(err) = w2g_db::SyncDatabase::open_existing(db_path)
+    {
+        log_warn(
+            "desktop.window",
+            Some("state_db_migrate_failed"),
+            &[],
+            &err.to_string(),
+        );
+    }
     let runtime = DesktopRuntime::new(
         app_home.to_path_buf(),
         config_path.to_path_buf(),
