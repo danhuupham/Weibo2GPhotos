@@ -256,8 +256,16 @@ fn test_previous_schema_version_migrates_in_place() {
         other => panic!("expected schema error, got {other:?}"),
     }
 
-    // A writer migrates in place.
-    let db = SyncDatabase::open(&db_path).unwrap();
+    // A plain writer open of an existing file must not migrate either: only
+    // the explicitly locked upgrade path may change the schema.
+    assert!(matches!(
+        SyncDatabase::open_existing(&db_path),
+        Err(DbError::SchemaVersion(_))
+    ));
+    assert_eq!(read_user_version(&db_path), Some(SCHEMA_VERSION - 1));
+
+    // The upgrade path migrates in place.
+    let db = SyncDatabase::open_existing_for_upgrade(&db_path).unwrap();
     assert_eq!(read_user_version(&db_path), Some(SCHEMA_VERSION));
     assert_eq!(db.runs.get_recent_runs(10).unwrap().len(), 1);
     db.job_runs.insert(&sample_job_run("first")).unwrap();
@@ -290,6 +298,15 @@ fn test_job_runs_history_is_bounded() {
     assert_eq!(i64::try_from(rows.len()).unwrap(), JOB_RUNS_RETENTION);
     assert_eq!(rows[0].summary, format!("run {}", JOB_RUNS_RETENTION + 1));
     assert_eq!(rows.last().unwrap().summary, format!("run {}", 2));
+}
+
+#[test]
+fn test_latest_run_id_tracks_the_newest_sync_run() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap();
+    assert_eq!(db.runs.latest_run_id().unwrap(), 0);
+    let run_id = db.runs.start_sync_run(Some("sync")).unwrap();
+    assert_eq!(db.runs.latest_run_id().unwrap(), run_id);
 }
 
 #[test]

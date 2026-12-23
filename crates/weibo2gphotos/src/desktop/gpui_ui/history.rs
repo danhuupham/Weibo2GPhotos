@@ -30,7 +30,6 @@ use crate::desktop::types::{JobKind, JobOutcomeKind};
 const REFRESH_DURING_JOB: Duration = Duration::from_secs(5);
 /// UI cap for the merged list; keep in step with `w2g_db::JOB_RUNS_RETENTION`.
 const HISTORY_LIMIT: usize = 500;
-const PREVIEW_CHARS: usize = 120;
 
 #[derive(Default)]
 struct HistoryReport {
@@ -207,6 +206,17 @@ fn merge_entries(sync: &[SyncRunRecord], jobs: &[JobRunRecord]) -> Vec<HistoryEn
     entries
 }
 
+/// Decide whether a refresh must re-read the database. A failed read leaves
+/// the previous version cached, so the next refresh retries the same version.
+fn should_reload(
+    loaded_version: Option<&str>,
+    current_version: &str,
+    running: bool,
+    interval_elapsed: bool,
+) -> bool {
+    loaded_version != Some(current_version) && (!running || interval_elapsed)
+}
+
 impl HistoryReport {
     fn read(path: &Path) -> Result<Self, DbError> {
         if !path.is_file() {
@@ -266,9 +276,13 @@ impl HistoryPane {
         let task = cx.background_spawn(async move {
             let app = runtime.app_state_sync();
             let running = app.active_job.is_some() || app.maintenance_job.is_some();
-            let changed = loaded_version.as_deref() != Some(app.db_version.as_str());
-            let report = (changed && (!running || interval_elapsed))
-                .then(|| HistoryReport::read(runtime.db_path()));
+            let reload = should_reload(
+                loaded_version.as_deref(),
+                &app.db_version,
+                running,
+                interval_elapsed,
+            );
+            let report = reload.then(|| HistoryReport::read(runtime.db_path()));
             (app, report)
         });
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -368,7 +382,15 @@ impl HistoryPane {
                             note(scope.clone()).text_color(cx.theme().muted_foreground)
                         }))
                         .child(div().flex_1())
-                        .child(note(status).text_color(tone(color))),
+                        .child(
+                            div()
+                                .id(format!("history-status-{}", entry.key))
+                                .role(Role::Status)
+                                .aria_label(status)
+                                .text_sm()
+                                .text_color(tone(color))
+                                .child(status),
+                        ),
                 )
                 .child(
                     h_flex()
@@ -387,38 +409,44 @@ impl HistoryPane {
         if let Some(error) = &entry.error {
             let entity = entity.clone();
             let toggle_key = entry.key.clone();
-            row = row
-                .child(
-                    h_flex().child(
-                        Button::new(format!("history-error-{}", entry.key))
-                            .ghost()
-                            .aria_expanded(open)
-                            .label(if open {
-                                super::tr("Hide error details")
-                            } else {
-                                super::tr("Show error details")
-                            })
-                            .icon(if open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |pane, cx| {
-                                    toggle(&mut pane.expanded_errors, toggle_key.clone());
-                                    cx.notify();
-                                });
-                            }),
-                    ),
-                )
-                .child(
+            let button_key = entry.key.clone();
+            row = row.child(
+                h_flex().child(
+                    Button::new(format!("history-error-{}", entry.key))
+                        .ghost()
+                        .debug_selector(move || format!("history-error-{button_key}"))
+                        .aria_expanded(open)
+                        .label(if open {
+                            super::tr("Hide error details")
+                        } else {
+                            super::tr("Show error details")
+                        })
+                        .icon(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .on_click(move |_, _, cx| {
+                            entity.update(cx, |pane, cx| {
+                                toggle(&mut pane.expanded_errors, toggle_key.clone());
+                                cx.notify();
+                            });
+                        }),
+                ),
+            );
+            if open {
+                // Raw diagnostics appear only after the explicit disclosure.
+                let text_key = entry.key.clone();
+                row = row.child(
                     div()
+                        .debug_selector(move || format!("history-error-text-{text_key}"))
                         .min_w_0()
                         .whitespace_normal()
                         .text_sm()
                         .text_color(cx.theme().foreground)
-                        .child(error_preview(error, open)),
+                        .child(error.clone()),
                 );
+            }
         }
         row
     }
@@ -474,7 +502,7 @@ impl HistoryPane {
         match &self.report {
             None if self.error.is_some() => surface.child(empty_state(
                 super::tr("History is unavailable"),
-                super::tr("Use Retry to read the library again."),
+                super::tr("Use Refresh in the toolbar to read the library again."),
             )),
             None => surface.child(placeholder("history-loading", cx)),
             Some(report) if report.entries.is_empty() => surface.child(empty_state(
@@ -597,18 +625,6 @@ fn elapsed_seconds(started: &str, finished: &str) -> Option<u64> {
     u64::try_from(millis).ok().map(|millis| millis / 1000)
 }
 
-fn error_preview(error: &str, open: bool) -> String {
-    if open {
-        return error.to_owned();
-    }
-    let mut chars = error.chars();
-    let mut preview = chars.by_ref().take(PREVIEW_CHARS).collect::<String>();
-    if chars.next().is_some() {
-        preview.push('…');
-    }
-    preview
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,5 +697,17 @@ mod tests {
             Some("Trashed 2 items")
         );
         assert_eq!(visible_summary("done", None), Some("done"));
+    }
+
+    #[test]
+    fn a_failed_read_is_retried_for_the_same_database_version() {
+        // The failed read leaves the previous version cached...
+        assert!(should_reload(Some("v1"), "v2", false, false));
+        // ...while a version that was read successfully is not read again.
+        assert!(!should_reload(Some("v2"), "v2", false, false));
+        // During a job, the interval throttles retries instead of dropping them.
+        assert!(!should_reload(Some("v1"), "v2", true, false));
+        assert!(should_reload(Some("v1"), "v2", true, true));
+        assert!(should_reload(None, "v1", false, false));
     }
 }

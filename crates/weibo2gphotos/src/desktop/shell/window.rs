@@ -408,7 +408,7 @@ pub(crate) fn run_desktop_app(
     {
         match acquire_run_lock_for_db(db_path, app_home) {
             Ok(_run_lock) => {
-                if let Err(err) = w2g_db::SyncDatabase::open_existing(db_path) {
+                if let Err(err) = w2g_db::SyncDatabase::open_existing_for_upgrade(db_path) {
                     log_warn(
                         "desktop.window",
                         Some("state_db_migrate_failed"),

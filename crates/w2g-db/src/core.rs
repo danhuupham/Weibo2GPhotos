@@ -337,15 +337,24 @@ fn has_sqlite_magic(path: &Path) -> bool {
 impl SyncDatabase {
     /// Open or create the SQLite state database at `db_path`.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
-        Self::open_mode(db_path.as_ref(), true)
+        Self::open_mode(db_path.as_ref(), true, true)
     }
 
-    /// Open an existing state database, never creating a missing file.
+    /// Open an existing state database at the current schema, never creating
+    /// or migrating the file.
     pub fn open_existing(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
-        Self::open_mode(db_path.as_ref(), false)
+        Self::open_mode(db_path.as_ref(), false, false)
     }
 
-    fn open_mode(path: &Path, allow_create: bool) -> Result<Self, DbError> {
+    /// Open an existing database and upgrade it when it is one version behind.
+    ///
+    /// Only call this while holding the database run lock: callers that merely
+    /// read or finish a job must use [`Self::open_existing`].
+    pub fn open_existing_for_upgrade(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
+        Self::open_mode(db_path.as_ref(), false, true)
+    }
+
+    fn open_mode(path: &Path, allow_create: bool, upgrade: bool) -> Result<Self, DbError> {
         let path = path.to_path_buf();
         if allow_create
             && let Some(parent) = path.parent()
@@ -381,7 +390,11 @@ impl SyncDatabase {
             open_writer_existing(&path)?
         };
         if existed_non_empty {
-            migrate_to_current(&mut conn, &path)?;
+            if upgrade {
+                migrate_to_current(&mut conn, &path)?;
+            } else {
+                verify_sqlite_schema(&conn, &path, "build")?;
+            }
             ensure_indexes(&conn)?;
         } else {
             // One transaction: a crash before COMMIT leaves no stamped,

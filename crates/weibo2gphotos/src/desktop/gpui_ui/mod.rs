@@ -1149,7 +1149,7 @@ mod interaction_tests {
                 started_at: "2026-12-23 10:00:00".to_owned(),
                 finished_at: "2026-12-23 10:01:00".to_owned(),
                 summary: "Trashed 2 of 2 matched items".to_owned(),
-                error: None,
+                error: Some("provider said 403 at /private/path".to_owned()),
                 scope: None,
                 phase: None,
                 processed: Some(2),
@@ -1177,6 +1177,28 @@ mod interaction_tests {
             cx.debug_bounds("history-run-job-1").is_some(),
             "list the persisted job run"
         );
+        assert!(
+            cx.debug_bounds("history-error-text-job-1").is_none(),
+            "raw diagnostics stay collapsed"
+        );
+        click(cx, "history-error-job-1");
+        assert!(
+            cx.debug_bounds("history-error-text-job-1").is_some(),
+            "the disclosure shows the full error"
+        );
+
+        // Rows keep typed data and translate at paint, so a language switch
+        // re-renders them instead of showing the cached strings.
+        let _locale = locale::lock_component_locale_for_test();
+        cx.update(|window, app| {
+            let mut style = preferences::Style::current(app);
+            style.language = preferences::Language::Vi;
+            app.set_global(style.clone());
+            theme::update(app, style, window.appearance());
+        });
+        studio.update(cx, |_, cx| cx.notify());
+        let tree = screen(cx).expect("repaint the History page");
+        assert!(tree.contains("Đã hoàn tất"), "tree: {tree}");
     }
 
     #[gpui::test]

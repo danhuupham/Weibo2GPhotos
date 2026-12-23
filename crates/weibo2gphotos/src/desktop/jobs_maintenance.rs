@@ -1201,7 +1201,7 @@ impl JobRunner {
         let outcome = if dry_run {
             ReadOnlyDb::open(&self.db_path)?.preview_reset_account(uid, mode)?
         } else {
-            SyncDatabase::open(&self.db_path)?.reset_account(uid, mode, false)?
+            SyncDatabase::open_existing(&self.db_path)?.reset_account(uid, mode, false)?
         };
         Ok(format_dry_or_live(
             dry_run,

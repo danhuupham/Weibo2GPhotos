@@ -381,6 +381,7 @@ pub(super) struct ActiveJobState {
     pub(super) id: u64,
     pub(super) kind: JobKind,
     pub(super) started_at: String,
+    pub(super) started_utc: String,
     pub(super) stop_requested: bool,
     pub(super) dry_run: bool,
     scope: Option<String>,
@@ -756,7 +757,13 @@ impl JobRunner {
         };
         let id = state.next_job_id;
         state.next_job_id += 1;
-        let started_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        // One instant for both stamps so display and persistence agree.
+        let now = Utc::now();
+        let started_at = now
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let started_utc = now.format("%Y-%m-%d %H:%M:%S").to_string();
         let shutdown = Arc::new(GracefulShutdown::new());
         let progress = Arc::new(Mutex::new(JobProgressDto {
             phase: JobPhase::Queued,
@@ -768,6 +775,7 @@ impl JobRunner {
             id,
             kind,
             started_at: started_at.clone(),
+            started_utc,
             stop_requested: false,
             dry_run,
             scope,
@@ -875,6 +883,7 @@ impl JobRunner {
         started_at: String,
         res: Result<JobCompletion, DesktopJobError>,
     ) {
+        let finished_utc = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let finished_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let (summary, error, details, interrupted) = match res {
             Ok(JobCompletion { summary, details }) => (summary, None, details, false),
@@ -910,6 +919,7 @@ impl JobRunner {
             self.auth.invalidate();
         }
         let mut dry_run = false;
+        let mut started_utc = None;
         if let Ok(mut state) = self.state.lock() {
             let progress = state
                 .sync_job
@@ -921,10 +931,12 @@ impl JobRunner {
                         job.progress_snapshot(false).phase,
                         job.scope.clone(),
                         job.dry_run,
+                        job.started_utc.clone(),
                     )
                 });
-            if let Some((phase, scope, is_dry_run)) = progress {
+            if let Some((phase, scope, is_dry_run, job_started_utc)) = progress {
                 dry_run = is_dry_run;
+                started_utc = Some(job_started_utc);
                 outcome.scope = scope;
                 let kind = outcome.outcome_kind();
                 outcome
@@ -943,17 +955,61 @@ impl JobRunner {
             state.last_outcome = Some(outcome.clone());
         }
         // Live syncs are already recorded in `sync_runs`; previews are not.
-        // A sync that fails before `start_sync_run` (DB open, face filter) is
-        // visible in Activity but not here: threading the sync run id through
-        // the outcome is the upgrade path.
+        // A sync that fails before `start_sync_run` is recorded by
+        // `persist_preflight_sync_failure` at the failure site, except when the
+        // database itself cannot open (nowhere to write).
         if kind != JobKind::Sync || dry_run {
-            self.persist_job_history(&outcome, dry_run);
+            self.persist_job_history(&outcome, dry_run, started_utc.as_deref(), &finished_utc);
         }
         (self.notify_ui)();
     }
 
+    /// Record a sync failure that happened before `start_sync_run` created its
+    /// audit row. The regular finish path skips audited syncs.
+    pub(super) fn persist_preflight_sync_failure(
+        &self,
+        id: u64,
+        err: &DesktopJobError,
+        started_at: String,
+    ) {
+        let details = err.details();
+        let err_msg = err.to_string();
+        let interrupted = details.map(|value| value.kind) == Some(JobOutcomeKind::Cancelled);
+        let outcome = LastJobOutcomeDto {
+            id,
+            kind: JobKind::Sync,
+            ok: false,
+            interrupted,
+            started_at,
+            finished_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            summary: err_msg.clone(),
+            error: (!interrupted).then_some(err_msg),
+            details,
+            scope: None,
+        };
+        let started_utc = self.active_started_utc(id);
+        let finished_utc = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        self.persist_job_history(&outcome, false, started_utc.as_deref(), &finished_utc);
+    }
+
+    fn active_started_utc(&self, id: u64) -> Option<String> {
+        let state = self.state.lock().ok()?;
+        state
+            .sync_job
+            .iter()
+            .chain(state.maint_jobs.values())
+            .find(|job| job.id == id)
+            .map(|job| job.started_utc.clone())
+    }
+
     /// Append the finished job to the bounded History log; never fails the job.
-    fn persist_job_history(&self, outcome: &LastJobOutcomeDto, dry_run: bool) {
+    fn persist_job_history(
+        &self,
+        outcome: &LastJobOutcomeDto,
+        dry_run: bool,
+        started_utc: Option<&str>,
+        finished_utc: &str,
+    ) {
         if !self.db_path.is_file() {
             return;
         }
@@ -966,8 +1022,9 @@ impl JobRunner {
             ok: outcome.ok,
             interrupted: outcome.interrupted,
             dry_run,
-            started_at: local_stamp_to_utc(&outcome.started_at),
-            finished_at: local_stamp_to_utc(&outcome.finished_at),
+            started_at: started_utc
+                .map_or_else(|| local_stamp_to_utc(&outcome.started_at), str::to_owned),
+            finished_at: finished_utc.to_owned(),
             summary: outcome.summary.clone(),
             error: outcome.error.clone(),
             scope: outcome.scope.clone(),
@@ -1544,6 +1601,59 @@ mod tests {
             "history must not create a deleted database"
         );
         assert!(runner.snapshot_for_app_state().last_outcome.is_some());
+    }
+
+    #[test]
+    fn finished_job_stores_the_reserved_utc_instant_verbatim() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        w2g_db::SyncDatabase::open(&runner.db_path)
+            .expect("open the fixture database")
+            .close();
+        let slot = runner
+            .reserve_slot(
+                JobSlotTarget::Maint {
+                    lane: MaintLane::CheckDb,
+                    kind: JobKind::CheckDb,
+                },
+                false,
+            )
+            .expect("reserve the maintenance slot");
+        let started_utc = {
+            let state = runner.state.lock().expect("lock job state");
+            state
+                .maint_jobs
+                .values()
+                .next()
+                .expect("the reserved job")
+                .started_utc
+                .clone()
+        };
+        // A sentinel no local->UTC conversion can produce, so the assertion
+        // below fails if the verbatim path regresses (even on UTC hosts).
+        let sentinel = "2000-01-01 00:00:00";
+        let mut state = runner.state.lock().expect("lock job state");
+        state
+            .maint_jobs
+            .values_mut()
+            .next()
+            .expect("the reserved job")
+            .started_utc = sentinel.to_owned();
+        drop(state);
+        let release =
+            start_held_fixture(&runner, slot, JobKind::CheckDb, JobPhase::CheckDb, || {
+                Ok("done".to_owned().into())
+            });
+        release.send(()).expect("release the fixture job");
+        runner.drain_worker_blocking();
+
+        let db = w2g_db::SyncDatabase::open(&runner.db_path).expect("reopen the database");
+        let rows = db.job_runs.recent(10).expect("read history");
+        assert_eq!(rows.len(), 1);
+        // The exact instant reserved for the job is stored, not a DST guess
+        // reconstructed from the local display stamp.
+        assert_ne!(started_utc, sentinel);
+        assert_eq!(rows[0].started_at, sentinel);
     }
 
     #[test]
