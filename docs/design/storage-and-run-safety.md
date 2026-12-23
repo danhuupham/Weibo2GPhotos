@@ -310,6 +310,50 @@ maintenance follows `classify_and_lock_maint_job` in
   `DbError::NotFound`, and Desktop Studio read helpers return empty payloads
   without creating a database file.
 
+#### Rollback to a previous build
+
+1. Before upgrading, keep the previous executable and a private backup. Stop
+   active jobs, quit Studio and stop scheduled or service-managed starts.
+   Verify no Studio, CLI sync, watcher or maintenance process uses the actual
+   database or config paths. Copy the stopped app home, including
+   `config.toml`, Studio preferences, `state.sqlite3` and any SQLite WAL/SHM
+   sidecars. If `--db` or `--config` selects files elsewhere, or the files are
+   symlinks, also back up their resolved physical files and database sidecars,
+   not just the links. Keep credential stores and backups private.
+2. Verify the backup before upgrading: make a separate copy, point the previous
+   executable at that copy and run `check-db`, `album list` and `stats` to
+   confirm integrity and expected counts. If using `--db` or `--config`,
+   explicitly point them to the copied files. Upgrade the original home with
+   the new build only after verification; keep the backup and previous
+   executable until the new build passes its release checks.
+3. To roll back, stop the new build and keep its upgraded files intact. Copy
+   the pre-upgrade backup to a separate restored home and use the previous
+   executable with `--home`. Point any explicit `--db` or `--config` paths
+   at the restored physical copies, never the upgraded files or a symlink
+   back to them. Repeat the integrity and count checks before opening Studio
+   or running sync. The previous executable must not open or alter the upgraded
+   database.
+4. A database rollback does not reverse Google Photos operations. Keep
+   automatic sync, Watch and scheduled Archive/Trash stopped until you account
+   for uploads, bindings and cleanup actions after the backup. Reconcile any
+   differences before resuming live work; old local history can otherwise
+   cause duplicate uploads or outdated cleanup scope.
+
+For the v20 → v21 transition, the offline
+[`check-schema-rollback.sh`](../../.github/scripts/check-schema-rollback.sh)
+fixture runs on Linux with Bash and Python 3:
+
+```sh
+bash .github/scripts/check-schema-rollback.sh /path/to/v20/weibo2gphotos /path/to/v21/weibo2gphotos
+```
+
+It creates a temporary home with two synthetic albums and three UIDs using the
+old build, verifies a copy of the stopped-home backup, upgrades only the live
+fixture with `rebuild-indexes`, checks that the old build refuses both read
+and write access to v21, and verifies integrity, album configuration, statistics
+and settings after restoring the backup to another temporary home. This does
+not exercise a native window, photo uploads or remote mutations.
+
 **Consequences.**
 
 - A stale lock file on disk does not block a run, because only a live holder
