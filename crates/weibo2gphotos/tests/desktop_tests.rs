@@ -20,7 +20,7 @@ use weibo2gphotos::desktop::ipc_server::{AppBackend, IpcServer};
 use weibo2gphotos::desktop::runtime::{DesktopRuntime, TrayVisualState};
 use weibo2gphotos::desktop::types::{
     AlbumConfigDto, AlbumDeleteReq, AlbumOverrides, AlbumUpsertReq, BackendErrorKind,
-    CredentialsUpdateReq, JobKind, JobStartReq, LastJobOutcomeDto, SyncStartReq,
+    CredentialsUpdateReq, JobKind, JobPhase, JobStartReq, LastJobOutcomeDto, SyncStartReq,
 };
 use weibo2gphotos::platform::lock::{
     GPHOTOS_MAINT_RESOURCE, ProcessLock, resolve_gphotos_maint_lock_path,
@@ -385,6 +385,91 @@ fn test_desktop_runtime_and_loopback_ipc_end_to_end() {
     app_lock.release();
     server.shutdown();
     runtime.shutdown_blocking();
+}
+
+/// Runtime-level proof, not a native title-bar or tray-menu interaction.
+#[test]
+fn quit_drains_an_active_vacuum_and_preserves_local_state() {
+    let _log_guard = w2g_core::lock_mutex(&LOG_TEST_LOCK);
+    let dir = TempDir::new().unwrap();
+    let home = dir.path();
+    let db_path = home.join("state.sqlite3");
+    let db = SyncDatabase::open(&db_path).unwrap();
+    db.discovery
+        .set_user_screen_name("10001", "Fixture")
+        .unwrap();
+    db.close();
+
+    let runtime = DesktopRuntime::with_credential_store(
+        home.to_owned(),
+        home.join("config.toml"),
+        db_path.clone(),
+        Arc::new(MemoryCredentialStore::new()),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    // Reserve SQLite's writer on the disposable database without modifying it. Readers
+    // still work, but a real VACUUM cannot finish before we roll back.
+    let mut blocker = rusqlite::Connection::open(&db_path).unwrap();
+    let transaction = blocker
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert!(runtime.start_job_sync(JobStartReq::Vacuum).unwrap().ok);
+    let wait_for_job = |phase| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(job) = runtime.app_state_sync().maintenance_job
+                && job.kind == JobKind::Vacuum
+                && job.progress.phase == phase
+                && job.stop_requested == (phase == JobPhase::Stopping)
+            {
+                break job.id;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing Vacuum phase={phase:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let id = wait_for_job(JobPhase::Vacuum);
+    let lock = ProcessLock::new(home.join(".weibo2gphotos.lock"));
+    assert!(lock.probe());
+    assert!(runtime.quit().unwrap().ok);
+    assert!(runtime.quit_requested());
+    assert!(!runtime.quit_requested());
+
+    let (drained, done) = std::sync::mpsc::channel();
+    let worker_runtime = runtime.clone();
+    let shutdown = std::thread::spawn(move || {
+        worker_runtime.shutdown_blocking();
+        drained.send(()).unwrap();
+    });
+    assert_eq!(wait_for_job(JobPhase::Stopping), id);
+    assert_eq!(
+        done.recv_timeout(Duration::from_millis(100)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "shutdown returned with the blocked VACUUM still running"
+    );
+    transaction.rollback().unwrap();
+    done.recv_timeout(Duration::from_secs(5)).unwrap();
+    shutdown.join().unwrap();
+
+    let state = runtime.app_state_sync();
+    assert!(state.maintenance_job.is_none());
+    let outcome = state.last_outcome.expect("completed maintenance worker");
+    assert_eq!((outcome.id, outcome.kind), (id, JobKind::Vacuum));
+    assert!(outcome.ok);
+    assert!(!lock.probe(), "the worker must release its run lock");
+    let reopened = SyncDatabase::open(&db_path).unwrap();
+    assert_eq!(
+        reopened
+            .discovery
+            .get_user_state("10001")
+            .unwrap()
+            .screen_name,
+        "Fixture"
+    );
 }
 
 #[test]
