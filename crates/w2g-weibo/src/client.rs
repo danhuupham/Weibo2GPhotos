@@ -1084,7 +1084,7 @@ impl WeiboClient {
 }
 
 /// Read a response body with a hard size cap instead of unbounded `text()`.
-fn read_capped_text(resp: &mut Response, endpoint: &str) -> Result<String, WeiboError> {
+pub(crate) fn read_capped_text(resp: &mut Response, endpoint: &str) -> Result<String, WeiboError> {
     let mut buf = Vec::new();
     resp.by_ref()
         .take((MAX_WEIBO_TEXT_BYTES as u64) + 1)
@@ -1100,7 +1100,7 @@ fn read_capped_text(resp: &mut Response, endpoint: &str) -> Result<String, Weibo
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn handle_response(resp: &mut Response, endpoint: &str) -> Result<String, WeiboError> {
+pub(crate) fn handle_response(resp: &mut Response, endpoint: &str) -> Result<String, WeiboError> {
     let status = resp.status();
     let retry_after = extract_retry_after_from_headers(resp.headers());
 

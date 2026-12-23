@@ -1200,20 +1200,24 @@ mod tests {
     }
 
     #[test]
-    fn fast_feed_gap_free_checks_only_dirty_and_unfollowed_without_touching_clean_timestamps() {
+    fn fast_feed_checks_saved_cursors_dirty_and_unfollowed_without_touching_clean_timestamps() {
         let dir = TempDir::new().unwrap();
         let now = chrono::Utc::now().timestamp();
         let clean_ts = now - 300;
-        let uids: Vec<String> = (1..=10).map(|i| format!("u{i:02}")).collect();
+        let uids: Vec<String> = (1..=11).map(|i| format!("u{i:02}")).collect();
         let seeded = seed_completed_uids(dir.path(), &uids, clean_ts, (now - 3600) as f64);
         let db = Arc::clone(&seeded.db);
 
         db.discovery
+            .record_discovery_page("u02", &["known_u02"], &[], Some("resume"), true, &[])
+            .unwrap();
+        assert!(!should_skip_fresh_uid(&db, "u02", true, None, now));
+        db.discovery
             .set_feed_watermark(110_001_000_000_001, 5_000_000, now - 1000)
             .unwrap();
 
-        // u10 is NOT followed, u01..=u09 ARE followed.
-        let weibo = Arc::new(MockFeedWeibo::new(true, uids[..9].iter().cloned()));
+        // Only u11 is unfollowed.
+        let weibo = Arc::new(MockFeedWeibo::new(true, uids[..10].iter().cloned()));
         weibo.feed_pages.lock().unwrap().insert(
             None,
             FeedTimelinePage {
@@ -1279,7 +1283,7 @@ mod tests {
         post_batch.close(Duration::from_secs(5));
 
         let wall_called = weibo.wall_uids_called.lock().unwrap().clone();
-        assert_eq!(wall_called, vec!["u03".to_owned(), "u10".to_owned()]);
+        assert_eq!(wall_called, ["u02", "u03", "u11"]);
         // Clean followed UID (u01) skipped by feed must keep original last_checked_ts.
         assert_eq!(
             db.discovery.get_user_state("u01").unwrap().last_checked_ts,

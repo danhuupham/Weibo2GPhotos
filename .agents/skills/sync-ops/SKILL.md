@@ -59,7 +59,7 @@ Use the intended application home. Omit `--minimized` for a visible window. Once
 - `--uids "<uid1>,<uid2>"` limits discovery and queued uploads to those accounts. A live sync can still upload previously queued photos from the selected accounts. Configure and bind the target local album before a live run; an unconfigured target is preview-only.
 - A live run verifies the [saved Google album ID](../../../README.md#bind-a-google-photos-destination) when that album first has work and reuses the result for the run. An unbound or unreadable album is blocked while other albums continue. Do not bind or replace a destination from a title alone.
 - [Startup repairs](../../../docs/design/uploading-and-albums.md#post-batch-background-work) respect the selected album and account scope. Only the separately enabled `[safety].trash_displaced_duplicates` permits sync to move displaced duplicates to Trash; existing queued work stays pending when it is off.
-- `--wall-pages N` caps image-wall pages per account (`0` means unlimited). A live sync can still upload previously queued photos.
+- `--wall-pages N` caps image-wall pages per account (`0` means unlimited). A saved cursor on an indexed account resumes incremental discovery and stops at the known-post limit. A live sync can still upload previously queued photos.
 - `--dry-run` leaves Google Photos unchanged. Discovery can still save [pending photos and page cursors](../../../docs/design/storage-and-run-safety.md#the-queue) for future runs.
 
 Report the Desktop Studio IPC status, log path (`logs/weibo2gphotos.log`), and any forwarded flags. On non-zero exit (conflict if a job or external lock is active, or startup/IPC failure), report the exact message and exit code.

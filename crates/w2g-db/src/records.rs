@@ -23,6 +23,14 @@ pub struct UserState {
     pub full_synced_at: Option<String>,
 }
 
+impl UserState {
+    /// Only a finished wall walk can be skipped or marked fully synced.
+    #[must_use]
+    pub const fn discovery_finished(&self) -> bool {
+        self.discovery_completed && self.discovery_cursor.is_none()
+    }
+}
+
 /// Lossless chronological feed watermark stored in `META_TABLE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FeedWatermark {

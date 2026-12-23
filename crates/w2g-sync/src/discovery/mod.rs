@@ -122,13 +122,15 @@ pub fn open_discovery_state(
     screen_name: &str,
 ) -> Result<DiscoveryState, SyncError> {
     let user_state = db.discovery.get_user_state(uid)?;
-    let (seen_post_ids, seen_pids, resume_cursor) = if user_state.discovery_completed {
-        (HashSet::new(), HashSet::new(), None)
+    // A capped backfill can have a cursor, a prior wall check and uploaded batches.
+    let initial_discovery_completed =
+        user_state.discovery_completed || user_state.full_sync_completed;
+    let (seen_post_ids, seen_pids) = if initial_discovery_completed {
+        (HashSet::new(), HashSet::new())
     } else {
         (
             db.discovery.get_known_post_ids(uid)?,
             db.discovery.get_known_pids(uid)?,
-            user_state.discovery_cursor,
         )
     };
     Ok(DiscoveryState {
@@ -140,8 +142,8 @@ pub fn open_discovery_state(
         },
         seen_post_ids,
         seen_pids,
-        initial_discovery_completed: user_state.discovery_completed,
-        resume_cursor,
+        initial_discovery_completed,
+        resume_cursor: user_state.discovery_cursor,
         total_pages_fetched: 0,
         total_new_posts: 0,
         total_new_photos: 0,
@@ -424,7 +426,9 @@ fn hydrate_wall_page(
                 photos.extend(unseen);
             }
             Err(err @ SyncError::LoginRequired(_)) => {
-                flush_page_failures(env, &progress.uid, &page_failures);
+                if !progress.initial_discovery_completed {
+                    flush_page_failures(env, &progress.uid, &page_failures);
+                }
                 return Err(err);
             }
             Err(SyncError::Interrupted(_)) => {
@@ -572,14 +576,18 @@ pub fn discover_pages(
         }
 
         let hydrated = hydrate_wall_page(env, progress, stats, &page)?;
+        if progress.is_interrupted() && progress.initial_discovery_completed {
+            // Retrying failures from a partial page could create a false known streak on replay.
+            progress.next_cursor = cursor;
+            break;
+        }
         progress.total_new_posts += hydrated.post_ids.len();
         progress.total_new_photos += hydrated.photos.len();
 
         if hydrated.hit_known {
             progress.status = DiscoveryStatus::HitKnownPost;
             progress.next_cursor = None;
-            let completed = progress.initial_discovery_completed || page.next_cursor.is_none();
-            commit_hydrated_page(env, &progress.uid, &hydrated, None, completed)?;
+            commit_hydrated_page(env, &progress.uid, &hydrated, None, true)?;
             break;
         }
 
@@ -591,7 +599,13 @@ pub fn discover_pages(
             page.next_cursor.as_deref()
         };
         progress.next_cursor = persisted_cursor.map(str::to_owned);
-        commit_hydrated_page(env, &progress.uid, &hydrated, persisted_cursor, completed)?;
+        commit_hydrated_page(
+            env,
+            &progress.uid,
+            &hydrated,
+            persisted_cursor,
+            progress.initial_discovery_completed || completed,
+        )?;
 
         if completed {
             progress.status = DiscoveryStatus::Exhausted;

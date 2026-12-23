@@ -155,7 +155,9 @@ press Enter to inspect its saved destination. Escape closes the details.
 #### Settings
 
 **Connections** checks status without fetching account data from either
-service. Windows uses the OS keyring for editing credentials. Linux shows
+service. Windows uses the OS keyring for editing credentials and offers
+**Sign in with QR…** ([`weibo_qr.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/weibo_qr.rs))
+to establish an isolated personal Weibo session directly in the keyring. Linux shows
 [read-only mounted credentials](../../README.md#set-up-linux-sync).
 **Sync & schedules** offers recurring jobs. On Windows, **Startup and window**
 contains the tray and login options. **Advanced** shows local file paths.

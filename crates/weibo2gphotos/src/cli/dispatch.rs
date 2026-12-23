@@ -38,7 +38,9 @@ use crate::cli::album_shards::{
     cmd_album_prune_shells, cmd_album_remove_items, cmd_album_repair_shards, cmd_album_shards,
     cmd_album_split,
 };
-use crate::cli::auth::{cmd_auth_clear, cmd_auth_set_with_reader, cmd_auth_status};
+use crate::cli::auth::{
+    cmd_auth_clear, cmd_auth_qr_login, cmd_auth_set_with_reader, cmd_auth_status,
+};
 use crate::cli::commands::{
     AlbumSetParams, SetCoversParams, cmd_album_list, cmd_album_remove, cmd_album_set, cmd_find_uid,
     cmd_set_covers, cmd_set_sort_order, cmd_sino_vietnamese, cmd_weibo_follow,
@@ -1280,6 +1282,12 @@ fn dispatch_auth_command(
         }
         AuthSubcommand::Clear(args) => {
             cmd_auth_clear(store.as_ref(), args.target, io.format, io.out)
+        }
+        AuthSubcommand::QrLogin(_) => {
+            let shutdown = Arc::new(GracefulShutdown::new());
+            let _signal_guard = install_signal_handler(&shutdown);
+            let stop = shutdown.stop_event.clone();
+            cmd_auth_qr_login(store.as_ref(), &stop, io.format, io.out, io.err)
         }
     }
 }

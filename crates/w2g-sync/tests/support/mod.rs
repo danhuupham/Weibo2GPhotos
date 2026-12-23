@@ -76,6 +76,7 @@ pub(crate) struct MockWeibo {
     pub(crate) users: Mutex<HashMap<String, Result<User, WeiboError>>>,
     pub(crate) wall_calls: AtomicUsize,
     pub(crate) detail_calls: AtomicUsize,
+    pub(crate) stop_after_details: Option<(usize, StopEvent)>,
 }
 
 impl WeiboClientOps for MockWeibo {
@@ -104,7 +105,12 @@ impl WeiboClientOps for MockWeibo {
     }
 
     fn get_post_detail(&self, post_id: &str) -> Result<Post, WeiboError> {
-        self.detail_calls.fetch_add(1, Ordering::SeqCst);
+        let count = self.detail_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some((limit, stop)) = &self.stop_after_details
+            && count == *limit
+        {
+            stop.set();
+        }
         let guard = self.posts.lock().expect("mock posts mutex");
         guard
             .get(post_id)
