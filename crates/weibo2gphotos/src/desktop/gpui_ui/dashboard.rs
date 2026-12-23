@@ -941,6 +941,7 @@ fn library_setup(entity: &Entity<DashboardPane>) -> Stateful<Div> {
                     }),
             ).child({
                 Button::new("setup-connections").outline().label(tr("Check connections"))
+                    .debug_selector(|| "dashboard-check-connections".to_owned())
                     .on_click(move |_, _, cx| setup.update(cx, |_, cx| cx.emit(StudioRoute::Connections)))
             }),
         )
