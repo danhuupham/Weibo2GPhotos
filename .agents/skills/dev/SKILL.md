@@ -87,6 +87,10 @@ Request independent review for consequential or ambiguous changes.
    [`crates/w2g-db/src/lib.rs`](../../../crates/w2g-db/src/lib.rs) and add
    offline `TempDir` tests in
    [`db_tests.rs`](../../../crates/w2g-db/tests/db_tests.rs).
+4. Hold the DB run lock for `SyncDatabase::open` and
+   `open_existing_for_upgrade` on shared libraries. Use `open_existing` for
+   writes that must never create or upgrade the file. Test migration and
+   lock contention with a temporary library from `w2g_db::demo::create_v20`.
 
 ### 4. Change the native GPUI Desktop Studio UI or IPC
 

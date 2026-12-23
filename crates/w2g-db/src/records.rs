@@ -388,6 +388,52 @@ pub struct SyncRunRecord {
     pub error_message: Option<String>,
 }
 
+/// One finished Studio job appended to `job_runs`.
+///
+/// `kind`, `outcome` and `phase` are canonical `snake_case` strings owned by the
+/// desktop layer; a missing count stays `None` instead of zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewJobRun {
+    pub kind: String,
+    pub outcome: String,
+    pub ok: bool,
+    pub interrupted: bool,
+    pub dry_run: bool,
+    pub started_at: String,
+    pub finished_at: String,
+    pub summary: String,
+    pub error: Option<String>,
+    pub scope: Option<String>,
+    pub phase: Option<String>,
+    pub processed: Option<i64>,
+    pub skipped: Option<i64>,
+    pub failed: Option<i64>,
+    pub matched: Option<i64>,
+    pub remaining: Option<i64>,
+}
+
+/// Persisted `job_runs` row read back by the History views.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobRunRecord {
+    pub job_run_id: i64,
+    pub kind: String,
+    pub outcome: String,
+    pub ok: bool,
+    pub interrupted: bool,
+    pub dry_run: bool,
+    pub started_at: String,
+    pub finished_at: String,
+    pub summary: String,
+    pub error: Option<String>,
+    pub scope: Option<String>,
+    pub phase: Option<String>,
+    pub processed: Option<i64>,
+    pub skipped: Option<i64>,
+    pub failed: Option<i64>,
+    pub matched: Option<i64>,
+    pub remaining: Option<i64>,
+}
+
 /// Failure group returned by `RunsStore::get_top_failures`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopFailure {

@@ -26,12 +26,12 @@ indexed scans.
 ### Schema
 
 - This build opens and creates the current schema (`SCHEMA_VERSION` stamped as
-  `PRAGMA user_version`). See [the schema gate](#the-schema-gate) for
-  incompatible files.
+  `PRAGMA user_version`). Only the immediately preceding version can be
+  upgraded. See [the schema gate](#the-schema-gate).
 - Table definitions, keys, and indexes live in
   [`schema.rs`](../../crates/w2g-db/src/schema.rs). All tables are `STRICT`;
   natural-key tables (`meta`, `albums`, `album_shards`, `album_covers`, `users`,
-  `posts`, `photos`) are also `WITHOUT ROWID`, while `sync_runs` and
+  `posts`, `photos`) are also `WITHOUT ROWID`, while `sync_runs`, `job_runs` and
   `album_repair_jobs` are `STRICT` only. `album_shards` and `album_covers` are
   keyed `(album_num, start_year)`; in `album_covers` only,
   `start_year = i32::MIN` names the primary album (shards reject that sentinel
@@ -82,11 +82,11 @@ indexed scans.
   multi-UID batches, retryable failures, post status updates, and any new album
   record in one transaction.
 - Shard routing looks up posts by `idx_photos_dedup` and `idx_photos_media`,
-  scoped to one logical album. The first writable open builds missing indexes
-  without changing the schema version.
+  scoped to one logical album. A writable open of the current schema builds
+  missing indexes without changing the schema version.
 - Bookkeeping columns (`created_at`, `updated_at`, `discovered_at`,
-  `sync_runs.started_at`) hold naive UTC SQL strings. `parse_utc_datetime` reads
-  every naive stamp as UTC.
+  `sync_runs.started_at`, `job_runs.started_at` and `job_runs.finished_at`) hold
+  naive UTC SQL strings. `parse_utc_datetime` reads every naive stamp as UTC.
 - `processed_at` and `uploaded_at` hold offset-aware machine-local RFC 3339.
   `posted_at` and `taken_at` keep the offset Weibo sent; sortable instants also
   live in the derived millisecond columns.
@@ -149,7 +149,7 @@ indexed scans.
 | Key | Default | Effect |
 | :--- | :--- | :--- |
 | `DEFAULT_DB_FILENAME` | `"state.sqlite3"` | Active SQLite database file name. |
-| `SCHEMA_VERSION` | `20` | Active schema version (stamped as `PRAGMA user_version`); opens strictly on this version. |
+| `SCHEMA_VERSION` | `21` | Active schema version (stamped as `PRAGMA user_version`); upgrades one version behind, rejects newer. |
 | `BUSY_TIMEOUT` | `30s` | Writer-contention budget per connection; short writers wait out the sync batch. |
 
 ### Integrity checks and maintenance
@@ -208,14 +208,14 @@ accounts without an album or missing albums.
   [`metadata.rs`](../../crates/w2g-db/src/metadata.rs),
   [`discovery.rs`](../../crates/w2g-db/src/discovery.rs),
   [`photos.rs`](../../crates/w2g-db/src/photos.rs),
-  [`runs.rs`](../../crates/w2g-db/src/runs.rs), and
+  [`runs.rs`](../../crates/w2g-db/src/runs.rs),
+  [`job_runs.rs`](../../crates/w2g-db/src/job_runs.rs), and
   [`repair_jobs.rs`](../../crates/w2g-db/src/repair_jobs.rs).
 
 ## Run safety
 
-**Decision.** Take an OS advisory lock before opening the database for pipeline
-runs, and refuse any non-current-schema database on either writable or read-only
-handles.
+**Decision.** Take the OS run lock before a pipeline run or schema upgrade.
+Read-only handles and `SyncDatabase::open_existing` require the current schema.
 
 **Context.** Two overlapping runs would duplicate uploads and interleave writes
 to the same rows. A mismatched database would fail later in the middle of a
@@ -289,11 +289,18 @@ maintenance follows `classify_and_lock_maint_job` in
 ### The schema gate
 
 - Database opens on both writable and read-only handles verify
-  `PRAGMA user_version == SCHEMA_VERSION` and the required tables before serving
-  reads or writes.
-- Only a new database receives the table definitions. Both readers and writers
-  reject incompatible versions and missing tables, including
-  `album_repair_jobs`. Opening an existing database never migrates its tables.
+  `PRAGMA user_version` and the required tables before serving reads or writes.
+- Back up `state.sqlite3` before upgrading. The upgrade is one-way. A previous
+  binary will refuse the migrated file.
+- Under the run lock, `SyncDatabase::open` and `open_existing_for_upgrade`
+  can upgrade the previous schema. The migration, required-table checks,
+  missing-index repair and version stamp share one transaction. A failure rolls
+  back the whole step. Other non-current versions are rejected. Only `open`
+  can create a file.
+- Start Desktop Studio or run `weibo2gphotos rebuild-indexes` to upgrade.
+  If another process holds the lock at startup, Studio can retry on the next
+  sync. Sync (including `--dry-run`) upgrades before loading configured albums.
+  Discovery resets, scheduler probes and History writes never upgrade the file.
 - A current-schema database with missing indexes can be repaired in place with
   `weibo2gphotos rebuild-indexes`, which recreates missing indexes, then runs
   `REINDEX` and `ANALYZE`; data rows are never rewritten by it.

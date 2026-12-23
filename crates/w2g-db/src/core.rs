@@ -18,6 +18,7 @@ use crate::album_shards::effective_photo_year;
 use crate::albums::AlbumsStore;
 use crate::discovery::{DiscoveryStore, reset_account_discovery_tx, wipe_account_tx};
 use crate::error::{DbError, lock_db_mutex};
+use crate::job_runs::JobRunsStore;
 use crate::metadata::MetadataStore;
 use crate::photos::PhotosStore;
 use crate::queries::{self, PhotoDetail};
@@ -27,8 +28,8 @@ use crate::repair_jobs::RepairJobsStore;
 use crate::rows::{get_album_by_num, get_photo, get_user};
 use crate::runs::RunsStore;
 use crate::schema::{
-    META_NEXT_ALBUM_NUM, META_NEXT_RUN_ID, create_fresh, ensure_indexes, open_reader, open_writer,
-    schema_version_message, verify_sqlite_schema,
+    META_NEXT_ALBUM_NUM, META_NEXT_RUN_ID, create_fresh, ensure_indexes, migrate_to_current,
+    open_reader, open_writer, open_writer_existing, verify_sqlite_schema,
 };
 use crate::tx_mutations::set_meta_i64;
 
@@ -319,6 +320,7 @@ pub struct SyncDatabase {
     pub discovery: DiscoveryStore,
     pub photos: PhotosStore,
     pub runs: RunsStore,
+    pub job_runs: JobRunsStore,
     pub repair_jobs: RepairJobsStore,
 }
 
@@ -333,10 +335,30 @@ fn has_sqlite_magic(path: &Path) -> bool {
 }
 
 impl SyncDatabase {
-    /// Open or create the SQLite state database at `db_path`.
+    /// Open or create the SQLite state database at `db_path`. Hold the run
+    /// lock for shared files, as this may upgrade the previous schema.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
-        let path = db_path.as_ref().to_path_buf();
-        if let Some(parent) = path.parent()
+        Self::open_mode(db_path.as_ref(), true, true)
+    }
+
+    /// Open an existing state database at the current schema, never creating
+    /// or migrating the file.
+    pub fn open_existing(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
+        Self::open_mode(db_path.as_ref(), false, false)
+    }
+
+    /// Open an existing database and upgrade it when it is one version behind.
+    ///
+    /// Only call this while holding the database run lock: callers that merely
+    /// read or finish a job must use [`Self::open_existing`].
+    pub fn open_existing_for_upgrade(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
+        Self::open_mode(db_path.as_ref(), false, true)
+    }
+
+    fn open_mode(path: &Path, allow_create: bool, upgrade: bool) -> Result<Self, DbError> {
+        let path = path.to_path_buf();
+        if allow_create
+            && let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent)?;
@@ -351,16 +373,30 @@ impl SyncDatabase {
             )));
         }
         let existed_non_empty = existing_meta.is_some_and(|meta| meta.len() > 0);
+        if !allow_create && !existed_non_empty {
+            return Err(DbError::NotFound(path.display().to_string()));
+        }
         if existed_non_empty && !has_sqlite_magic(&path) {
-            return Err(DbError::SchemaVersion(schema_version_message(
-                &path, 0, "build",
+            return Err(DbError::SchemaVersion(format!(
+                "{} is not a SQLite database; move it aside or restore a backup.",
+                path.display()
             )));
         }
 
-        let mut conn = open_writer(&path)?;
+        // Existing-only mode opens without CREATE, so a file removed after the
+        // check above is reported as missing instead of being recreated.
+        let mut conn = if allow_create {
+            open_writer(&path)?
+        } else {
+            open_writer_existing(&path)?
+        };
         if existed_non_empty {
-            verify_sqlite_schema(&conn, &path, "build")?;
-            ensure_indexes(&conn)?;
+            if upgrade {
+                migrate_to_current(&mut conn, &path)?;
+            } else {
+                verify_sqlite_schema(&conn, &path, "build")?;
+                ensure_indexes(&conn)?;
+            }
         } else {
             // One transaction: a crash before COMMIT leaves no stamped,
             // half-built database; the next open simply retries creation.
@@ -371,17 +407,6 @@ impl SyncDatabase {
             tx.commit()?;
         }
         Ok(Self::from_connection(path, conn))
-    }
-
-    /// Open an existing state database, never creating a missing file.
-    pub fn open_existing(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
-        let path = db_path.as_ref();
-        // TOCTOU note: if the file disappears between this check and `open`, `open` recreates it.
-        // Callers that need a stronger guarantee must serialize against external deletion.
-        if !path.is_file() {
-            return Err(DbError::NotFound(path.display().to_string()));
-        }
-        Self::open(path)
     }
 
     /// Open `db_path`, rebuild all SQLite indexes in place, and close the handle.
@@ -404,6 +429,7 @@ impl SyncDatabase {
             discovery: DiscoveryStore::new(Arc::clone(&handle)),
             photos: PhotosStore::new(Arc::clone(&handle)),
             runs: RunsStore::new(Arc::clone(&handle)),
+            job_runs: JobRunsStore::new(Arc::clone(&handle)),
             repair_jobs: RepairJobsStore::new(Arc::clone(&handle)),
             handle,
         }

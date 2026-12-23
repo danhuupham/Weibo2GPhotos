@@ -2464,7 +2464,7 @@ mod tests {
             studio.read_with(cx, |studio, _| {
                 assert_eq!(studio.page, Workspace::Dashboard);
             });
-            cx.simulate_keystrokes("3");
+            cx.simulate_keystrokes("4");
             studio.read_with(cx, |studio, _| {
                 assert_eq!(studio.page, Workspace::Photos);
             });
