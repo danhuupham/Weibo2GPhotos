@@ -1326,6 +1326,34 @@ mod interaction_tests {
 
         cx.simulate_keystrokes("1");
         cx.run_until_parked();
+        let connections = cx
+            .debug_bounds("dashboard-check-connections")
+            .expect("show the first-run connection check");
+        cx.simulate_click(connections.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Settings));
+        let appearance = cx
+            .debug_bounds("settings-Appearance")
+            .expect("another Settings section");
+        cx.simulate_click(appearance.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-connections-content").is_none());
+
+        cx.simulate_keystrokes("alt-1");
+        cx.run_until_parked();
+        let connections = cx
+            .debug_bounds("dashboard-check-connections")
+            .expect("show connection check again");
+        cx.simulate_click(connections.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Settings));
+        assert!(
+            cx.debug_bounds("settings-connections-content").is_some(),
+            "the Dashboard shortcut must open Connections, not the last Settings section"
+        );
+
+        cx.simulate_keystrokes("alt-1");
+        cx.run_until_parked();
         let setup = cx
             .debug_bounds("dashboard-open-album-library")
             .expect("show setup after returning to the Dashboard");
