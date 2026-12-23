@@ -208,7 +208,7 @@ if [[ $mode != ipc ]]; then
       kill -0 "$pid" && (( SECONDS < deadline )) || exit 1
       sleep 0.1
     done
-    phase="exercising Keep editing and explicit Discard with the $language catalog"
+    phase="exercising keyboard removal cancellation, Keep editing and Discard with the $language catalog"
     timeout 90 "${observe[@]}" "$pid" "$xid" "$home" "$language"
   else
     phase='requesting Close on the clean Studio window through Openbox'
@@ -233,10 +233,10 @@ pid=
 test ! -s "$home/.weibo2gphotos.app.lock"
 cmp -s -- "$home/config.before" "$home/config.toml"
 if [[ $mode == dirty-window-close ]]; then
-  phase='checking the disposable album list after Discard'
+  phase='checking the disposable album list after removal cancellation and Discard'
   timeout 10 "${app[@]}" album list --json >"$home/albums.after"
   cmp -s -- "$home/albums.before" "$home/albums.after"
   cmp -s -- "$home/preferences.before" "$home/studio-preferences.json"
-  mode+=" ($language, 960x560, 18px)"
+  mode+=" ($language, 960x560, 18px, keyboard profile removal cancellation)"
 fi
 echo "Native Studio smoke passed: mapped Studio, authenticated album status, $mode shutdown, and unchanged fixture config."

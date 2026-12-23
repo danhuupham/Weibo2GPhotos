@@ -153,8 +153,12 @@ it again.
 Open **Albums** → **Library** to search profiles by title, Han name or Weibo
 UID. Switching between **Cover**, **Profile** and **Name and UID tools** starts
 at the top of that view. In **Profile**, **Save profile** and **Revert** stay
-visible while the fields scroll. Use the top bar to refresh the library. In
-**Cover**, click or activate any square photo tile to save it as the local
+visible while the fields scroll. **Remove local profile…** names the saved
+profile and focuses **Cancel** by default. Escape or activating Cancel returns
+focus to the removal button when it is available, otherwise to the Albums pane.
+Leaving Profile or Albums dismisses the removal review.
+Use the top bar to refresh the library. In **Cover**, click or activate any
+square photo tile to save it as the local
 cover; standard desktop windows fit each page of candidates on one screen,
 showing **Next** only when a second page exists, resetting to page 1 when
 changing albums or year slots, and keeping a saved cover visible even when it
