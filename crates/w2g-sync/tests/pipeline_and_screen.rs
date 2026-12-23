@@ -343,11 +343,6 @@ mod tests {
         let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
         let weibo = MockWeibo::default();
 
-        let wall_item = |post_id: &str| ImageWallItem {
-            post_id: post_id.to_owned(),
-            pid_hint: None,
-        };
-
         weibo.wall_pages.lock().unwrap().insert(
             "100".to_owned(),
             vec![
@@ -434,11 +429,20 @@ mod tests {
         );
         assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 3);
 
-        weibo
-            .wall_pages
-            .lock()
-            .unwrap()
-            .insert("999".to_owned(), vec![(None, vec![wall_item("x1")], None)]);
+        db.discovery
+            .record_discovery_page("999", &["known"], &[], None, true, &[])
+            .unwrap();
+        db.discovery
+            .record_discovery_failures("999", &[("prior", "committed page")])
+            .unwrap();
+        weibo.wall_pages.lock().unwrap().insert(
+            "999".to_owned(),
+            vec![(None, vec![wall_item("restricted"), wall_item("x1")], None)],
+        );
+        weibo.posts.lock().unwrap().insert(
+            "restricted".to_owned(),
+            Err(WeiboError::visitor_restricted("unavailable")),
+        );
         weibo.posts.lock().unwrap().insert(
             "x1".to_owned(),
             Err(WeiboError::login_required("expired cookies")),
@@ -454,6 +458,10 @@ mod tests {
         };
         let err = discover_pages(&stop_env, &mut login_state, &mut stats, None, None).unwrap_err();
         assert!(matches!(err, SyncError::LoginRequired(_)));
+        assert_eq!(
+            db.discovery.get_discovery_failure_ids("999").unwrap(),
+            ["prior"]
+        );
     }
 
     #[test]
@@ -802,6 +810,193 @@ mod tests {
         assert!(disc_state.hit_known_post());
         assert!(disc_state.is_exhausted());
         assert_eq!(*committed.lock().unwrap(), vec![("100".to_owned(), 1usize)]);
+    }
+
+    fn wall_item(id: &str) -> ImageWallItem {
+        ImageWallItem {
+            post_id: id.to_owned(),
+            pid_hint: None,
+        }
+    }
+
+    fn wall_photo(id: &str) -> Post {
+        Post {
+            id: id.to_owned(),
+            pic_urls: vec![format!("https://wx1.sinaimg.cn/large/{id}.jpg")],
+            ..Post::default()
+        }
+    }
+
+    #[test]
+    fn interrupted_then_capped_catch_up_resumes_without_scanning_old_history() {
+        assert_interrupted_catch_up_replays_page(false);
+    }
+
+    #[test]
+    fn interrupted_catch_up_discards_detail_failures_before_retry_and_replay() {
+        assert_interrupted_catch_up_replays_page(true);
+    }
+
+    fn assert_interrupted_catch_up_replays_page(detail_fails: bool) {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let known = ["old1", "old2", "old3"];
+        db.discovery
+            .record_discovery_page("100", &known, &[], None, true, &[])
+            .unwrap();
+        let stop = StopEvent::new();
+        let weibo = MockWeibo {
+            stop_after_details: Some((3, stop.clone())),
+            ..MockWeibo::default()
+        };
+        weibo.wall_pages.lock().unwrap().insert(
+            "100".to_owned(),
+            vec![
+                (
+                    None,
+                    vec![
+                        wall_item("a"),
+                        wall_item("b"),
+                        wall_item("c"),
+                        wall_item("old1"),
+                    ],
+                    Some("next".to_owned()),
+                ),
+                (
+                    Some("next".to_owned()),
+                    vec![
+                        wall_item("new"),
+                        wall_item("old1"),
+                        wall_item("old2"),
+                        wall_item("old3"),
+                    ],
+                    Some("history".to_owned()),
+                ),
+            ],
+        );
+        for id in ["a", "b", "c"] {
+            let detail = if detail_fails {
+                Err(WeiboError::visitor_restricted("unavailable"))
+            } else {
+                Ok(wall_photo(id))
+            };
+            weibo.posts.lock().unwrap().insert(id.to_owned(), detail);
+        }
+        let env = DiscoveryEnv {
+            db: &db,
+            weibo: &weibo,
+            stop_event: Some(&stop),
+            on_page_committed: None,
+            sleep_enabled: false,
+        };
+        let before = db.discovery.get_user_state("100").unwrap();
+        let interrupted =
+            discover_uid(&env, "100", "", &mut SyncStats::default(), None, None).unwrap();
+        assert!(interrupted.is_interrupted());
+        assert_eq!(db.discovery.get_user_state("100").unwrap(), before);
+        assert!(!db.discovery.is_post_known("100", "a").unwrap());
+        assert_eq!(
+            db.discovery.get_discovery_failure_ids("100").unwrap(),
+            Vec::<String>::new()
+        );
+        stop.clear();
+        for id in ["a", "b", "c", "new"] {
+            weibo
+                .posts
+                .lock()
+                .unwrap()
+                .insert(id.to_owned(), Ok(wall_photo(id)));
+        }
+
+        let mut stats = SyncStats::default();
+        let first = discover_uid(&env, "100", "", &mut stats, None, Some(1)).unwrap();
+        assert!(!first.is_exhausted());
+        let saved = db.discovery.get_user_state("100").unwrap();
+        assert!(saved.discovery_completed);
+        assert_eq!(saved.discovery_cursor.as_deref(), Some("next"));
+        assert_eq!(saved.last_checked_ts, None);
+
+        let resumed = discover_uid(&env, "100", "", &mut stats, None, None).unwrap();
+        assert!(resumed.hit_known_post());
+        assert_eq!(resumed.total_new_photos, 1);
+        assert!(db.discovery.is_pid_known("100", "new").unwrap());
+        assert_eq!(stats.wall_pages, 2);
+        assert_eq!(
+            db.discovery.get_user_state("100").unwrap().discovery_cursor,
+            None
+        );
+    }
+
+    #[test]
+    fn capped_backfill_after_old_reset_reaches_unseen_history_past_known_posts() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let known = ["old1", "old2", "old3"];
+        db.discovery.mark_full_sync_completed("100").unwrap();
+        db.discovery
+            .record_discovery_page("100", &known, &[], Some("next"), false, &[])
+            .unwrap();
+        // A full-sync marker is sufficient even if an older page cap cleared the discovery flag.
+        assert!(
+            open_discovery_state(&db, "100", "")
+                .unwrap()
+                .initial_discovery_completed
+        );
+
+        db.discovery
+            .record_uid_wall_checked("100", 123, false)
+            .unwrap();
+        db.discovery.reset_account_discovery("100").unwrap();
+        assert_eq!(
+            db.discovery.get_user_state("100").unwrap().last_checked_ts,
+            None
+        );
+        // Older resets retained the check time; a subsequent capped backfill can upload a batch.
+        db.discovery
+            .record_uid_wall_checked("100", 123, false)
+            .unwrap();
+        db.discovery
+            .record_discovery_page("100", &known, &[], Some("next"), false, &[])
+            .unwrap();
+        db.photos
+            .record_batch_sync("100", 1, &known, &[], None, &[])
+            .unwrap();
+        let saved = db.discovery.get_user_state("100").unwrap();
+        assert!(!saved.discovery_completed && !saved.full_sync_completed);
+        assert_eq!(saved.last_checked_ts, Some(123));
+        assert!(saved.batches_synced > 0);
+
+        let weibo = MockWeibo::default();
+        weibo.wall_pages.lock().unwrap().insert(
+            "100".to_owned(),
+            vec![
+                (
+                    Some("next".to_owned()),
+                    known.into_iter().map(wall_item).collect(),
+                    Some("older".to_owned()),
+                ),
+                (Some("older".to_owned()), vec![wall_item("unseen")], None),
+            ],
+        );
+        weibo
+            .posts
+            .lock()
+            .unwrap()
+            .insert("unseen".to_owned(), Ok(wall_photo("unseen")));
+        let env = DiscoveryEnv {
+            db: &db,
+            weibo: &weibo,
+            stop_event: None,
+            on_page_committed: None,
+            sleep_enabled: false,
+        };
+        let state = discover_uid(&env, "100", "", &mut SyncStats::default(), None, None).unwrap();
+        assert!(state.is_exhausted() && !state.hit_known_post());
+        assert_eq!(state.total_pages_fetched, 2);
+        assert!(db.discovery.is_pid_known("100", "unseen").unwrap());
+        let saved = db.discovery.get_user_state("100").unwrap();
+        assert!(saved.discovery_completed);
+        assert_eq!(saved.discovery_cursor, None);
     }
 
     #[test]

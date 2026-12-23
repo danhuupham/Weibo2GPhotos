@@ -64,7 +64,7 @@ pub fn should_skip_fresh_uid(
     let Ok(user_state) = db.discovery.get_user_state(uid) else {
         return false;
     };
-    if !user_state.discovery_completed {
+    if !user_state.discovery_finished() {
         return false;
     }
     let Some(last_checked) = user_state.last_checked_ts else {
@@ -275,7 +275,7 @@ pub fn finish_uid(
     let discovery_failures = failures_res.map_or(0, |v| v.len());
 
     let full_sync_marked = CompletionCheck {
-        discovery_completed: user_state.discovery_completed,
+        discovery_completed: user_state.discovery_finished(),
         discovery_phase: track.discovery_phase,
         pending,
         in_flight_posts,
@@ -462,7 +462,7 @@ fn partition_discovery_tiers(ctx: &SyncRunContext) -> (Vec<usize>, Vec<usize>) {
             .db
             .discovery
             .get_user_state(&uid)
-            .is_ok_and(|u| u.discovery_completed);
+            .is_ok_and(|u| u.discovery_finished());
         if done {
             completed_tier.push(idx);
         } else {
