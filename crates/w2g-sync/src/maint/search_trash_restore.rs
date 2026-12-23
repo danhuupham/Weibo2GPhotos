@@ -480,12 +480,6 @@ struct RestoreTrashPrepared {
     label: String,
 }
 
-fn restore_interrupted(persisted: usize) -> MaintError {
-    MaintError::Interrupted(format!(
-        "Restore stopped; {persisted} database row(s) already restored."
-    ))
-}
-
 struct RestoreTrashPass<'a> {
     normalized: &'a [String],
 }
@@ -536,7 +530,7 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
     }
 
     fn on_stopped(&self, _prepared: &Self::Prepared) -> Result<Self::Summary, MaintError> {
-        Err(restore_interrupted(0))
+        Err(MaintError::RestoreStoppedBeforeApply)
     }
 
     fn execute(
@@ -548,11 +542,11 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
         let Some(bin_keys) = client
             .list_keys(|c, pause, stop| list_trash_dedup_keys(c, MAX_TRASH_PAGES, pause, stop))?
         else {
-            return Err(restore_interrupted(0));
+            return Err(MaintError::RestoreStoppedBeforeApply);
         };
         // A stopped bin walk may return keys from only the pages already seen.
         if client.stop_event.is_some_and(StopEvent::is_set) {
-            return Err(restore_interrupted(0));
+            return Err(MaintError::RestoreStoppedBeforeApply);
         }
 
         let to_restore: Vec<String> = prepared
@@ -577,9 +571,13 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
         let stop_event = client.stop_event;
         let client_ref = client.client()?;
         let mut updated = 0usize;
-        for chunk in to_restore.chunks(RESTORE_BATCH_SIZE) {
+        for (index, chunk) in to_restore.chunks(RESTORE_BATCH_SIZE).enumerate() {
             if stop_event.is_some_and(StopEvent::is_set) {
-                return Err(restore_interrupted(updated));
+                return Err(if index == 0 {
+                    MaintError::RestoreStoppedBeforeApply
+                } else {
+                    MaintError::RestoreApplyInterrupted { persisted: updated }
+                });
             }
             match restore_trash_batch(client_ref, chunk, sleep_enabled, stop_event) {
                 Ok(()) => match rw_db.photos.restore_trashed_by_dedup_keys_any_note(chunk) {
@@ -599,11 +597,14 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
                                 chunk.len()
                             ),
                         );
-                        return Err(MaintError::from(db_err));
+                        return Err(MaintError::from(db_err).incomplete_apply("Restore", updated));
                     }
                 },
-                Err(RpcError::Aborted(_)) => return Err(restore_interrupted(updated)),
-                Err(err) => return Err(err.into()),
+                Err(RpcError::Aborted(_)) => {
+                    // The RPC may have started. Zero persisted rows does not prove no remote changes.
+                    return Err(MaintError::RestoreApplyInterrupted { persisted: updated });
+                }
+                Err(err) => return Err(MaintError::from(err).incomplete_apply("Restore", updated)),
             }
         }
         log_info(

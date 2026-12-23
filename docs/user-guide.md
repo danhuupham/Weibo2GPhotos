@@ -67,11 +67,17 @@ appearance and language, not your installed font list.
 
 ## Review activity and recover photos
 
-Press **Ctrl+J** to see jobs and schedules from any workspace. Choose
-**Copy diagnostics** to copy a brief report about this installation and its
-jobs. The last job's error flag covers the job itself. Check **Issues** for
-individual photo failures even if the job finished. Review the text before
-sharing it. Studio sends nothing automatically.
+Press **Ctrl+J** from any workspace to see all current jobs, the last result and
+the next scheduled runs. A queued job has been accepted but has not started.
+A search that ends early is not the same as a completed scan with no matches.
+If a sync is interrupted, work it already completed is not rolled back. Check
+the reported counts and review the scope before making further changes. Studio
+omits unknown counts.
+
+For a sign-in problem, choose **Connections**. Choose **Copy diagnostics** to
+copy the app version, connection states, operation, phase, last outcome and
+known counts. The report excludes names, IDs, paths and raw provider messages.
+Review it before sharing. Studio does not send it anywhere.
 
 In **Issues**, expand a failure group and inspect the photo before choosing
 **Retry…**. Check both the Weibo UID and photo ID in the prompt. Confirming puts

@@ -15,6 +15,21 @@ pub enum MaintError {
     /// An authorized scheduled cleanup was stopped before its first scan or mutation.
     #[error("Scheduled cleanup stopped before scanning; no changes were made.")]
     ScheduledCleanupStoppedBeforeScan,
+    #[error("Restore stopped before applying; no photos were restored.")]
+    RestoreStoppedBeforeApply,
+    #[error("{0} stopped before applying; no changes were made.")]
+    StoppedBeforeApply(&'static str),
+    #[error("Restore stopped; {persisted} database row(s) already restored.")]
+    RestoreApplyInterrupted { persisted: usize },
+    #[error(
+        "{action} did not finish ({applied} changes confirmed locally). {source} Review the current scope before retrying."
+    )]
+    ApplyIncomplete {
+        action: &'static str,
+        applied: usize,
+        #[source]
+        source: Box<Self>,
+    },
     #[error("Database error: {0}")]
     Db(#[from] DbError),
     #[error("Media error: {0}")]
@@ -53,12 +68,23 @@ impl MaintError {
         }
     }
 
+    /// Preserve the original cause and the number confirmed before an apply became incomplete.
+    #[must_use]
+    pub fn incomplete_apply(self, action: &'static str, applied: usize) -> Self {
+        Self::ApplyIncomplete {
+            action,
+            applied,
+            source: Box::new(self),
+        }
+    }
+
     /// Return `true` when this error represents an expired Google Photos authentication session.
     #[must_use]
     pub fn is_google_auth_expired(&self) -> bool {
         matches!(self, Self::GoogleAuthExpired(_))
             || matches!(self, Self::GPhotos(err) if err.is_auth_failure())
-            || matches!(self, Self::ShardApply(err) if err.is_google_auth_expired())
+            || matches!(self, Self::ShardApply(err) | Self::ApplyIncomplete { source: err, .. }
+                if err.is_google_auth_expired())
     }
 }
 
