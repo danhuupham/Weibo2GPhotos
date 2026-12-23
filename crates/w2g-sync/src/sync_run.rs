@@ -504,6 +504,7 @@ pub fn run_sync_with_deps_options(
 }
 
 /// A successful pipeline can have stopped early; the state here is the one recorded in run history.
+#[derive(Debug)]
 pub struct SyncRunOutcome {
     pub stats: SyncStats,
     pub status: RunStatus,

@@ -21,8 +21,8 @@ use w2g_sync::sync_run::{
 
 use crate::app_ops::download_yunet_model;
 use crate::desktop::jobs::{
-    CachedFaceFilter, JobCompletion, JobRunner, JobSlotTarget, ReservedJobSlot, SpawnJobMeta,
-    WATCH_MAX_PENDING_ATTEMPTS, WatchSyncStart,
+    CachedFaceFilter, DesktopJobError, JobCompletion, JobRunner, JobSlotTarget, ReservedJobSlot,
+    SpawnJobMeta, WATCH_MAX_PENDING_ATTEMPTS, WatchSyncStart,
 };
 use crate::desktop::types::{
     ActionRespDto, BackendError, BackendErrorKind, JobKind, JobOutcomeCounts, JobOutcomeKind,

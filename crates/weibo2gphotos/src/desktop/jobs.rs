@@ -1308,7 +1308,7 @@ mod tests {
             let queued = runner.snapshot_for_app_state();
             let progress = &queued.active_jobs.last().unwrap().progress;
             assert_eq!(progress.phase, JobPhase::Queued);
-            assert!(progress.message.is_empty());
+            assert_eq!(progress.message, "");
             assert_eq!(
                 queued.maintenance_job.unwrap().progress.phase,
                 JobPhase::Starting
@@ -1348,7 +1348,7 @@ mod tests {
         }
         runner.drain_worker_blocking();
         let final_snapshot = runner.snapshot_for_app_state();
-        assert!(final_snapshot.active_jobs.is_empty());
+        assert_eq!(final_snapshot.active_jobs.as_slice(), &[]);
         let outcome = final_snapshot.last_outcome.unwrap();
         assert_eq!(outcome.outcome_kind(), JobOutcomeKind::Completed);
         assert!(slots.into_iter().any(|(_, kind, phase)| {

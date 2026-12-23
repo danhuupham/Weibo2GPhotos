@@ -20,7 +20,6 @@ mod tests {
     use w2g_gphotos::error::RpcError;
     use w2g_gphotos::rpc::client::{GPhotosClient, RpcBackend};
     use w2g_gphotos::rpc::protocol::{CommitItem, LibraryPage, ScottyTicket, UploadQuality};
-    use w2g_sync::maint::MaintError;
     use w2g_sync::maint::album_split::{
         RepairRunCtx, count_years, enqueue_drifted_album_repairs, inspect_album_shards,
         plan_album_split_ro, plan_year_ranges, repair_album_now, repair_shard_membership,
@@ -744,17 +743,17 @@ mod tests {
         assert!(
             matches!(
                 &partial,
-                Err(MaintError::RestoreApplyInterrupted { persisted: 50 })
+                Err(w2g_sync::maint::MaintError::RestoreApplyInterrupted { persisted: 50 })
             ),
             "{partial:?}"
         );
         assert!(matches!(
             before_listing,
-            Err(MaintError::RestoreStoppedBeforeApply)
+            Err(w2g_sync::maint::MaintError::RestoreStoppedBeforeApply)
         ));
         assert!(matches!(
             during_listing,
-            Err(MaintError::RestoreStoppedBeforeApply)
+            Err(w2g_sync::maint::MaintError::RestoreStoppedBeforeApply)
         ));
 
         // The fake bin remains stale and Stop fires again on the final successful batch.
@@ -1471,7 +1470,7 @@ mod tests {
         assert!(err.is_google_auth_expired());
         assert!(matches!(
             err,
-            MaintError::ApplyIncomplete { applied: 2, .. }
+            w2g_sync::maint::MaintError::ApplyIncomplete { applied: 2, .. }
         ));
 
         let db = w2g_db::ReadOnlyDb::open(&db_path).unwrap();
@@ -1580,7 +1579,9 @@ mod tests {
         );
         assert!(matches!(
             res,
-            Err(MaintError::StoppedBeforeApply("Cover update"))
+            Err(w2g_sync::maint::MaintError::StoppedBeforeApply(
+                "Cover update"
+            ))
         ));
         assert_eq!(backend.collection_pages.load(Ordering::SeqCst), 0);
         assert!(find_cover_pick(&db_path, "pid1").applied_cover_id.is_none());
@@ -3260,7 +3261,7 @@ mod tests {
         assert!(result.is_google_auth_expired());
         assert!(matches!(
             result,
-            MaintError::ApplyIncomplete { applied: 1, .. }
+            w2g_sync::maint::MaintError::ApplyIncomplete { applied: 1, .. }
         ));
         assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk1"]);
         assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 1);
@@ -7388,7 +7389,10 @@ mod tests {
             false,
         )
         .unwrap_err();
-        assert!(matches!(missing_err, MaintError::Db(DbError::NotFound(_))));
+        assert!(matches!(
+            missing_err,
+            w2g_sync::maint::MaintError::Db(DbError::NotFound(_))
+        ));
         assert!(!missing_db.exists());
     }
 
