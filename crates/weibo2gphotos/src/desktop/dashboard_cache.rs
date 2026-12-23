@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use w2g_core::lock_mutex;
+use w2g_core::paths::write_json_atomic;
 use w2g_db::queries::{
     AlbumRow, BacklogSummary, CaptionsSummary, DEFAULT_PER_PAGE, FailuresPayload, LiveSummary,
     MAX_PER_PAGE, OverviewPayload, OverviewSummary, PendingSummary, PhotoCursorDirection,
@@ -680,6 +682,56 @@ impl DashboardState {
     }
 }
 
+// Version 1 persisted recent runs, including their raw errors. Never reuse those entries.
+const OVERVIEW_CACHE_VERSION: u8 = 2;
+const MAX_OVERVIEW_CACHE_ENTRIES: usize = 8;
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct OverviewCacheFile {
+    version: u8,
+    /// One payload per chart window in minutes.
+    entries: BTreeMap<i64, OverviewPayload>,
+}
+
+fn read_overview_cache(path: &Path) -> OverviewCacheFile {
+    std::fs::read(path)
+        .ok()
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .filter(|file: &OverviewCacheFile| file.version == OVERVIEW_CACHE_VERSION)
+        .unwrap_or_default()
+}
+
+/// Last painted overview for this database and chart window, used as a placeholder
+/// until the fresh query finishes.
+#[must_use]
+pub fn cached_overview(
+    path: &Path,
+    db_path: &Path,
+    window_minutes: i64,
+) -> Option<Arc<OverviewPayload>> {
+    let payload = read_overview_cache(path).entries.remove(&window_minutes)?;
+    (payload.db_path == db_path.display().to_string()).then(|| Arc::new(payload))
+}
+
+/// Remember a freshly loaded overview so the next launch paints it before the query
+/// finishes. Failures are ignored: the cache is only a placeholder.
+pub fn remember_overview(path: &Path, payload: &OverviewPayload) {
+    static WRITES: Mutex<()> = Mutex::new(());
+    let _write = lock_mutex(&WRITES);
+    let window_minutes = payload.series.chart_window_minutes;
+    let mut file = read_overview_cache(path);
+    file.version = OVERVIEW_CACHE_VERSION;
+    if file.entries.len() >= MAX_OVERVIEW_CACHE_ENTRIES
+        && !file.entries.contains_key(&window_minutes)
+    {
+        file.entries.clear();
+    }
+    let mut placeholder = payload.clone();
+    placeholder.summary.recent_runs.clear();
+    file.entries.insert(window_minutes, placeholder);
+    let _ = write_json_atomic(path, &file);
+}
+
 fn empty_overview_payload(db_path: &Path, days: i64, hours: Option<i64>) -> OverviewPayload {
     let (keys, _fmt, step) = uploads_axis(days, hours);
     let window = upload_window_minutes(days, hours);
@@ -771,6 +823,129 @@ mod tests {
         cache.insert("v2".to_owned(), search_key("e"), key_list(1));
         assert!(cache.get("v", &search_key("c")).is_none());
         assert!(cache.get("v2", &search_key("e")).is_some());
+    }
+
+    fn fixture_payload(db_path: &Path, window_minutes: i64) -> OverviewPayload {
+        OverviewPayload {
+            summary: OverviewSummary {
+                photos_total: 3,
+                photos_by_status: BTreeMap::from([("uploaded".to_owned(), 3)]),
+                posts_total: 1,
+                posts_pending: 0,
+                albums_total: 1,
+                users_total: 1,
+                uploaded_bytes: 10,
+                favorites: 0,
+                pending: PendingSummary {
+                    stuck: 0,
+                    worst_attempts: 0,
+                },
+                live: LiveSummary {
+                    clips: 0,
+                    embedded: 0,
+                },
+                captions: CaptionsSummary {
+                    applied: 0,
+                    failed: 0,
+                    missing: 0,
+                },
+                backlog: BacklogSummary {
+                    rate_per_day: 0.0,
+                    eta_days: None,
+                },
+                recent_runs: Vec::new(),
+            },
+            series: UploadSeries {
+                uploads_per_day: vec![UploadBucket {
+                    day: "2026-12-23 10:00".to_owned(),
+                    count: 2,
+                    processed: 3,
+                }],
+                chart_step_minutes: 30,
+                chart_window_minutes: window_minutes,
+            },
+            db_path: db_path.display().to_string(),
+            db_size_bytes: Some(1024),
+        }
+    }
+
+    #[test]
+    fn overview_cache_round_trips_per_database_and_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("studio-dashboard-cache.json");
+        let db = dir.path().join("library.sqlite3");
+        let other = dir.path().join("other.sqlite3");
+        assert!(cached_overview(&cache, &db, 4320).is_none());
+
+        remember_overview(&cache, &fixture_payload(&db, 4320));
+        let hit = cached_overview(&cache, &db, 4320).expect("same database and window");
+        assert_eq!(hit.summary.photos_total, 3);
+        assert!(cached_overview(&cache, &db, 1440).is_none());
+        assert!(cached_overview(&cache, &other, 4320).is_none());
+
+        std::fs::write(&cache, b"not json").unwrap();
+        assert!(cached_overview(&cache, &db, 4320).is_none());
+        remember_overview(&cache, &fixture_payload(&db, 1440));
+        assert!(cached_overview(&cache, &db, 1440).is_some());
+    }
+
+    #[test]
+    fn overview_cache_never_persists_recent_runs_or_reuses_the_old_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("studio-dashboard-cache.json");
+        let db = dir.path().join("library.sqlite3");
+        let mut payload = fixture_payload(&db, 4320);
+        let canary = "synthetic private run error";
+        payload
+            .summary
+            .recent_runs
+            .push(w2g_db::queries::SyncRunRow {
+                run_id: 1,
+                started_at: "synthetic start".into(),
+                completed_at: None,
+                duration_sec: None,
+                mode: None,
+                status: None,
+                photos_discovered: 0,
+                photos_matched: 0,
+                photos_uploaded: 0,
+                photos_rejected: 0,
+                photos_failed: 1,
+                bytes_downloaded: 0,
+                error_message: Some(canary.into()),
+            });
+        let old = OverviewCacheFile {
+            version: 1,
+            entries: BTreeMap::from([(4320, payload.clone())]),
+        };
+        write_json_atomic(&cache, &old).unwrap();
+        assert!(cached_overview(&cache, &db, 4320).is_none());
+
+        payload.series.chart_window_minutes = 1440;
+        remember_overview(&cache, &payload);
+        let disk = std::fs::read_to_string(&cache).unwrap();
+        assert!(!disk.contains(canary));
+        assert_eq!(
+            payload.summary.recent_runs[0].error_message.as_deref(),
+            Some(canary)
+        );
+        assert!(cached_overview(&cache, &db, 4320).is_none());
+        let hit = cached_overview(&cache, &db, 1440).expect("new aggregate placeholder");
+        let mut expected = serde_json::to_value(&payload).unwrap();
+        expected["recent_runs"] = serde_json::json!([]);
+        assert_eq!(serde_json::to_value(&*hit).unwrap(), expected);
+    }
+
+    #[test]
+    fn overview_cache_keeps_the_entry_budget_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("studio-dashboard-cache.json");
+        let db = dir.path().join("library.sqlite3");
+        for window_minutes in 1..=9 {
+            remember_overview(&cache, &fixture_payload(&db, window_minutes));
+        }
+        assert!(cached_overview(&cache, &db, 9).is_some());
+        assert!(cached_overview(&cache, &db, 1).is_none());
     }
 
     #[test]

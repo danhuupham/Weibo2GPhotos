@@ -253,6 +253,11 @@ impl DesktopRuntime {
         self.inner.app_home.join("studio-preferences.json")
     }
 
+    #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+    pub(super) fn dashboard_cache_path(&self) -> PathBuf {
+        self.inner.app_home.join("studio-dashboard-cache.json")
+    }
+
     /// Use the shared detector without loading credentials or downloading a model while browsing.
     #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
     pub(super) fn preview_face_filter(
@@ -955,6 +960,7 @@ impl DesktopRuntime {
         AppStateDto {
             active_job: job_snap.active_job,
             maintenance_job: job_snap.maintenance_job,
+            active_jobs: job_snap.active_jobs,
             last_outcome: job_snap.last_outcome,
             external_lock_holder,
             db_exists,

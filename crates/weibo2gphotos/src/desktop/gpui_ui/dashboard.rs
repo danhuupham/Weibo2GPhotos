@@ -4,7 +4,6 @@ use crate::desktop::gpui_ui::locale::{message, tr};
 use std::cmp::Reverse;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use crate::desktop::gpui_ui::theme::{
     FontRole, Tone, card, empty_state, eyebrow, paint_scope, section_title, tone, with_role_font,
@@ -28,15 +27,16 @@ use gpui_component::{
     v_flex,
 };
 use w2g_core::net::sina_cdn::CdnClient;
-use w2g_db::queries::{OverviewPayload, OverviewSummary, UploadBucket};
+use w2g_db::queries::{OverviewPayload, OverviewSummary, UploadBucket, upload_window_minutes};
 
 use super::{
     StudioRoute, Workspace,
+    activity::{active_job_row, last_job_row},
     launcher::LauncherJob,
     notices::{NoticeEvent, NoticeLevel, NoticeSource},
     number,
 };
-use crate::desktop::dashboard_cache::DashboardState;
+use crate::desktop::dashboard_cache::{DashboardState, cached_overview, remember_overview};
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{
     ActiveJobDto, AppStateDto, ConnectionStatus, JobKind, SyncStartReq, SyncStopReq,
@@ -54,7 +54,6 @@ const RANGES: [(&str, i64, Option<i64>); 7] = [
     ("24D", 24, None),
     ("72D", 72, None),
 ];
-const DB_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const CHART_PLOT_HEIGHT: gpui::Pixels = px(196.);
 const PHOTO_STATUS_HEIGHT: gpui::Pixels = px(186.);
 const PHOTO_STATUS_ROW_HEIGHT: gpui::Pixels = px(31.);
@@ -115,7 +114,6 @@ pub(super) struct DashboardPane {
     overview_task: Option<Task<()>>,
     pending_overview: Option<bool>,
     overview_db_version: Option<String>,
-    last_overview_start: Option<Instant>,
     action_task: Option<Task<()>>,
     force_review: Option<ForceReview>,
     force_trigger: Option<ForceTrigger>,
@@ -149,7 +147,6 @@ impl DashboardPane {
             overview_task: None,
             pending_overview: None,
             overview_db_version: None,
-            last_overview_start: None,
             action_task: None,
             force_review: None,
             force_trigger: None,
@@ -172,6 +169,11 @@ impl DashboardPane {
             self.state_pending = true;
             return;
         }
+        if self.app.is_none() {
+            // The overview does not depend on the app snapshot, so do not make the
+            // first content wait for it.
+            self.load_overview(false, cx);
+        }
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move { runtime.app_state_sync() });
         self.state_task = Some(cx.spawn(async move |this, cx| {
@@ -181,16 +183,12 @@ impl DashboardPane {
     }
 
     fn apply_snapshot(&mut self, snapshot: AppStateDto, cx: &mut Context<'_, Self>) {
-        let initial = self.app.is_none();
         let outcome_changed = self
             .app
             .as_ref()
             .is_some_and(|previous| previous.last_outcome != snapshot.last_outcome);
         let db_changed = self.overview_db_version.as_deref() != Some(snapshot.db_version.as_str());
         let idle = snapshot.active_job.is_none() && snapshot.maintenance_job.is_none();
-        let due = self
-            .last_overview_start
-            .is_none_or(|last| last.elapsed() >= DB_REFRESH_INTERVAL);
         let abandoned_review = self
             .force_review
             .take_if(|review| !can_force(&snapshot, review.job_id));
@@ -209,7 +207,7 @@ impl DashboardPane {
         }
         self.app = Some(snapshot);
         self.state_task = None;
-        if initial || outcome_changed || (db_changed && (idle || due)) {
+        if overview_due(outcome_changed, db_changed, idle) {
             self.load_overview(outcome_changed, cx);
         }
         if std::mem::take(&mut self.state_pending) {
@@ -230,10 +228,15 @@ impl DashboardPane {
         }
         self.overview_error = None;
         self.overview_db_version = self.app.as_ref().map(|app| app.db_version.clone());
-        self.last_overview_start = Some(Instant::now());
         let range = self.range;
         let (_, days, hours) = range;
         let db = self.runtime.db_path().to_path_buf();
+        let cache_path = self.runtime.dashboard_cache_path();
+        if !force && self.overview.is_none() {
+            // Paint the previous payload instead of a skeleton; the fresh query
+            // below always replaces it.
+            self.overview = cached_overview(&cache_path, &db, upload_window_minutes(days, hours));
+        }
         let existing = self.cache.clone();
         let task = cx.background_spawn(async move {
             let cache = match existing {
@@ -247,6 +250,9 @@ impl DashboardPane {
                     let data: OverviewRead = cache
                         .overview_blocking(days, hours, force)
                         .map_err(|error| error.to_string());
+                    if let Ok(payload) = &data {
+                        remember_overview(&cache_path, payload);
+                    }
                     (Some(cache), data)
                 }
                 Err(error) => (None, Err(error)),
@@ -689,6 +695,13 @@ fn chart_control(
         .on_click(move |_, _, cx| action(cx))
 }
 
+/// Reload the overview after a job outcome, or once an idle snapshot shows the
+/// database changed - never while a job keeps rewriting it. The first load is
+/// started in parallel by `DashboardPane::refresh`.
+const fn overview_due(outcome_changed: bool, db_changed: bool, idle: bool) -> bool {
+    outcome_changed || (db_changed && idle)
+}
+
 impl Render for DashboardPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
@@ -922,8 +935,7 @@ fn library_setup(entity: &Entity<DashboardPane>) -> Stateful<Div> {
 }
 
 pub(super) fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
-    let (sync, maintenance) = active_jobs(app);
-    let mut output = card()
+    card()
         .gap_2()
         .id("dashboard-studio-activity")
         .child(
@@ -936,37 +948,10 @@ pub(super) fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
                 )
                 .child(section_title(tr("Studio activity"))),
         )
-        .text_sm();
-    for job in [sync, maintenance].into_iter().flatten() {
-        output = output.child(
-            div()
-                .child(format!(
-                    "{} · {}{}",
-                    tr(job.kind.display_label()),
-                    job_phase(job),
-                    if job.dry_run { tr(" · Preview") } else { "" },
-                ))
-                .child(job.progress.message.clone()),
-        );
-    }
-    if let Some(outcome) = &app.last_outcome {
-        output = output.child(
-            div()
-                .text_color(tone(if outcome.interrupted {
-                    Tone::Muted
-                } else if outcome.ok {
-                    Tone::Success
-                } else {
-                    Tone::Danger
-                }))
-                .child(message(
-                    "Last job · {} · {}",
-                    &[&tr(outcome.kind.display_label()), &outcome.summary],
-                ))
-                .children(outcome.error.clone()),
-        );
-    }
-    output.child(render_schedules(app, wide))
+        .text_sm()
+        .children(app.activity_jobs().map(active_job_row))
+        .children(app.last_outcome.as_ref().map(last_job_row))
+        .child(render_schedules(app, wide))
 }
 
 fn render_schedules(app: &AppStateDto, wide: bool) -> Stateful<Div> {
@@ -1638,6 +1623,15 @@ mod tests {
     }
 
     #[test]
+    fn overview_reloads_when_idle_but_not_during_a_job() {
+        assert!(overview_due(true, true, false));
+        assert!(overview_due(true, false, true));
+        assert!(overview_due(false, true, true));
+        assert!(!overview_due(false, true, false));
+        assert!(!overview_due(false, false, true));
+    }
+
+    #[test]
     fn stop_keeps_job_identity_and_is_graceful_by_default() {
         let request = stop_request(42, false);
         assert_eq!((request.force, request.job_id), (false, Some(42)));
@@ -1647,6 +1641,7 @@ mod tests {
 
     fn fixture_app() -> AppStateDto {
         AppStateDto {
+            active_jobs: Vec::new(),
             active_job: None,
             maintenance_job: None,
             last_outcome: None,
@@ -1674,6 +1669,7 @@ mod tests {
         let job = ActiveJobDto {
             id: 777,
             kind: JobKind::Vacuum,
+            scope: None,
             started_at: private.to_owned(),
             stop_requested: true,
             dry_run: false,
@@ -1692,23 +1688,25 @@ mod tests {
             kind: JobKind::Sync,
             ok: true,
             interrupted: false,
+            details: None,
+            scope: None,
             started_at: String::new(),
             finished_at: String::new(),
             summary: format!("Synced: 2 uploaded, 3 matched, 1 failed {private}"),
             error: None,
         });
         let report = diagnostics(&app);
-        assert!(report.contains("job-level error=false (individual photo results excluded)"));
+        assert!(report.contains("outcome=completed") && report.contains("job-level error=false"));
         assert!(!report.contains("success=") && !report.contains("uploaded"));
         assert_eq!(report.matches("Vacuum").count(), 1);
-        assert!(report.contains("stopping=true") && report.contains("failed=3"));
+        assert!(report.contains("stopping=true") && !report.contains("failed=3"));
         assert!(!report.contains(private) && !report.contains("777"));
 
         let last = app.last_outcome.as_mut().unwrap();
         last.ok = false;
         last.interrupted = true;
         let stopped = diagnostics(&app);
-        assert!(stopped.contains("job-level error=false") && stopped.contains("interrupted=true"));
+        assert!(stopped.contains("job-level error=false") && stopped.contains("outcome=cancelled"));
         assert!(!stopped.contains(private));
     }
 
@@ -1718,6 +1716,7 @@ mod tests {
         let mut job = ActiveJobDto {
             id: 42,
             kind: JobKind::Sync,
+            scope: None,
             started_at: String::new(),
             stop_requested: false,
             dry_run: false,
@@ -1896,6 +1895,7 @@ mod tests {
             app.active_job = Some(ActiveJobDto {
                 id: 42,
                 kind: JobKind::Sync,
+                scope: None,
                 started_at: String::new(),
                 stop_requested: true,
                 dry_run: false,
@@ -2697,6 +2697,8 @@ mod tests {
             kind: JobKind::Sync,
             ok: true,
             interrupted: false,
+            details: None,
+            scope: None,
             started_at: String::new(),
             finished_at: String::new(),
             summary: "12 uploaded, 0 failed".into(),

@@ -46,9 +46,11 @@ actions use the same runtime as the visible controls.
 
 Studio shows progress and exposes the stop actions for running jobs. The
 runtime owns graceful shutdown and rejects jobs blocked by other work.
-Activity uses the same job snapshot as the toolbar. Its diagnostics copy
-uses typed job and connection states, version, platform and counts. Keep
-raw errors, progress messages, paths, identifiers and names out of the report.
+Activity lists all accepted job lanes, not just the sync and maintenance
+summaries used by the toolbar. Dashboard and Activity share the same job rows,
+typed outcomes and known counts. Copy diagnostics from a whitelist of job and
+connection states, version, platform and counts; never include raw errors,
+progress messages, paths, identifiers or names.
 See [job lanes](operations.md#window-tray-and-job-lanes).
 
 ### Runtime and verification
@@ -75,6 +77,12 @@ filtered series. Average, peak and active slots reflect the visible series.
 under one day it shows hours or minutes, with a minimum of one minute.
 **Sync all albums** starts a full configured run regardless of the current
 workspace or photo filters.
+Studio keeps the last overview for each chart range in
+`studio-dashboard-cache.json` in the app home. It stores aggregate counts, chart
+buckets, and the database path and size, never individual run records or their
+errors. Studio paints that placeholder at launch and replaces it when the fresh
+query finishes. The overview is not reloaded while a sync or maintenance job is
+active; it refreshes once the job goes idle.
 On first run, **Open album library** opens the local profiles without starting
 a job. Before uploading, use **Albums** or the CLI to
 [bind a destination](../../README.md#bind-a-google-photos-destination) and

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, Local, NaiveDateTime, Utc};
 use rusqlite::{Connection, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use w2g_core::constants::PHOTO_PENDING;
 use w2g_core::models::PostStatus;
 
@@ -20,32 +20,32 @@ pub const RECENT_RUNS_LIMIT: usize = 50;
 
 const UPLOAD_SLOTS: i64 = 24;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PendingSummary {
     pub stuck: i64,
     pub worst_attempts: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct LiveSummary {
     pub clips: i64,
     pub embedded: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CaptionsSummary {
     pub applied: i64,
     pub failed: i64,
     pub missing: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BacklogSummary {
     pub rate_per_day: f64,
     pub eta_days: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SyncRunRow {
     pub run_id: i64,
     pub started_at: String,
@@ -62,7 +62,7 @@ pub struct SyncRunRow {
     pub error_message: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct OverviewSummary {
     pub photos_total: i64,
     pub photos_by_status: BTreeMap<String, i64>,
@@ -79,21 +79,21 @@ pub struct OverviewSummary {
     pub recent_runs: Vec<SyncRunRow>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct UploadBucket {
     pub day: String,
     pub count: i64,
     pub processed: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct UploadSeries {
     pub uploads_per_day: Vec<UploadBucket>,
     pub chart_step_minutes: i64,
     pub chart_window_minutes: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct OverviewPayload {
     #[serde(flatten)]
     pub summary: OverviewSummary,

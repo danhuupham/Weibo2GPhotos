@@ -1017,6 +1017,7 @@ mod tests {
         let active = ActiveJobDto {
             id: u64::try_from(run_id).unwrap(),
             kind: JobKind::Sync,
+            scope: None,
             started_at: String::new(),
             stop_requested: false,
             dry_run: false,
@@ -1152,6 +1153,7 @@ mod tests {
             app.active_job = Some(ActiveJobDto {
                 id: 99,
                 kind: JobKind::Sync,
+                scope: None,
                 started_at: String::new(),
                 stop_requested: false,
                 dry_run: false,

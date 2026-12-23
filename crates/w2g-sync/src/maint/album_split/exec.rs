@@ -1481,6 +1481,8 @@ pub fn enqueue_drifted_album_repairs(
 /// Outcome summary of one [`run_pending_repairs`] drain.
 #[derive(Debug, Default)]
 pub struct AlbumRepairSummary {
+    /// A requested stop prevented another claim attempt.
+    pub stopped: bool,
     pub processed: usize,
     pub completed: usize,
     pub plans: Vec<AlbumSplitPlan>,
@@ -1706,7 +1708,8 @@ fn process_one_repair(
 }
 
 /// Claim and process due repair jobs oldest-first, up to `max_jobs` claims.
-/// Auth expiry and shutdown propagate; per-album failures are recorded and skipped.
+/// A stop between claims is recorded in the summary. Fatal errors in an active repair
+/// propagate; per-album failures are recorded and skipped.
 pub fn run_pending_repairs(
     gp_client: &GPhotosClient,
     db: &SyncDatabase,
@@ -1718,6 +1721,7 @@ pub fn run_pending_repairs(
     let mut summary = AlbumRepairSummary::default();
     for _ in 0..max_jobs.max(1) {
         if stop_event.is_some_and(StopEvent::is_set) {
+            summary.stopped = true;
             break;
         }
         let Some(job) = db.repair_jobs.list_due(1)?.into_iter().next() else {
