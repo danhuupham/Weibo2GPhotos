@@ -415,7 +415,7 @@ impl Render for Launcher {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(tr("↑/↓ Navigate    ·    Enter Open or run    ·    Esc Close"))
-                            .child(tr("Alt+1–5 Workspaces    ·    Ctrl+J Activity    ·    Ctrl+R Refresh    ·    Ctrl+S Save"))
+                            .child(tr("Alt+1–6 Workspaces    ·    Ctrl+J Activity    ·    Ctrl+R Refresh    ·    Ctrl+S Save"))
                             .child(tr("hv: sends lookup text to HVDic (hvdic.thivien.net).")),
                     ),
             )

@@ -1,0 +1,719 @@
+//! Unified run history: sync runs from the audit log plus finished Studio jobs.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use chrono::Local;
+use gpui::{
+    App, Context, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px,
+};
+use gpui_component::{
+    ActiveTheme, IconName,
+    button::{Button, ButtonVariants},
+    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    h_flex,
+    scroll::ScrollableElement,
+    skeleton::Skeleton,
+    v_flex,
+};
+use w2g_core::datetime::parse_stored_datetime;
+use w2g_core::logging::log_warn;
+use w2g_core::models::RunStatus;
+use w2g_db::{DbError, JobRunRecord, ReadOnlyDb, SyncRunRecord};
+
+use super::locale::message;
+use super::theme::{FontRole, Tone, paint_scope, tone, with_role_font};
+use crate::desktop::runtime::DesktopRuntime;
+use crate::desktop::types::{JobKind, JobOutcomeKind, JobText};
+
+const REFRESH_DURING_JOB: Duration = Duration::from_secs(5);
+/// UI cap for the merged list; keep in step with `w2g_db::JOB_RUNS_RETENTION`.
+const HISTORY_LIMIT: usize = 500;
+
+#[derive(Default)]
+struct HistoryReport {
+    entries: Vec<HistoryEntry>,
+}
+
+/// Normalized row status; translated when the row is painted.
+#[derive(Clone, Copy)]
+enum HistoryStatus {
+    /// Sync run without a recorded completion (in flight, or left by a crash).
+    Unfinished,
+    Completed,
+    CompletedWithFailures,
+    Failed,
+    Interrupted,
+    Job(JobOutcomeKind),
+}
+
+/// Row summary; sync counts stay typed so the template is translated at paint.
+enum HistorySummary {
+    Sync {
+        uploaded: i64,
+        rejected: i64,
+        failed: i64,
+    },
+    Job(JobText),
+    Text(String),
+}
+
+/// One row of the merged history, normalized for display.
+struct HistoryEntry {
+    key: String,
+    kind: JobKind,
+    mode: Option<String>,
+    dry_run: bool,
+    scope: Option<String>,
+    status: HistoryStatus,
+    summary: HistorySummary,
+    counts: [Option<i64>; 5],
+    started_at: String,
+    duration: Option<String>,
+    error: Option<String>,
+}
+
+const COUNT_KEYS: [&str; 5] = [
+    "Processed: {}",
+    "Skipped: {}",
+    "Failed: {}",
+    "Matched: {}",
+    "Remaining: {}",
+];
+
+impl HistoryEntry {
+    fn from_sync(run: &SyncRunRecord) -> Self {
+        let status = match run.status {
+            None => HistoryStatus::Unfinished,
+            Some(RunStatus::Completed) if run.photos_failed > 0 => {
+                HistoryStatus::CompletedWithFailures
+            }
+            Some(RunStatus::Completed) => HistoryStatus::Completed,
+            Some(RunStatus::Failed) => HistoryStatus::Failed,
+            Some(RunStatus::Interrupted) => HistoryStatus::Interrupted,
+        };
+        Self {
+            key: format!("sync-{}", run.run_id),
+            kind: JobKind::Sync,
+            mode: run.mode.clone(),
+            dry_run: false,
+            scope: None,
+            status,
+            summary: HistorySummary::Sync {
+                uploaded: run.photos_uploaded,
+                rejected: run.photos_rejected,
+                failed: run.photos_failed,
+            },
+            counts: [None; 5],
+            started_at: run.started_at.clone(),
+            duration: run.duration_sec.map(|seconds| format!("{seconds:.1}s")),
+            error: run.error_message.clone(),
+        }
+    }
+
+    fn from_job(run: &JobRunRecord) -> Option<Self> {
+        let Some(kind) = JobKind::from_canonical(&run.kind) else {
+            log_warn(
+                "studio.history",
+                Some("unknown_job_kind"),
+                &[(
+                    "kind",
+                    w2g_core::logging::LogFieldValue::from(run.kind.as_str()),
+                )],
+                "Skipping a history row with an unknown job kind.",
+            );
+            return None;
+        };
+        let outcome = JobOutcomeKind::from_canonical(&run.outcome).unwrap_or(if run.ok {
+            JobOutcomeKind::Completed
+        } else if run.interrupted {
+            JobOutcomeKind::Interrupted
+        } else {
+            JobOutcomeKind::Failed
+        });
+        Some(Self {
+            key: format!("job-{}", run.job_run_id),
+            kind,
+            mode: None,
+            dry_run: run.dry_run,
+            scope: run.scope.clone(),
+            status: HistoryStatus::Job(outcome),
+            summary: serde_json::from_str(&run.summary).map_or_else(
+                |_| HistorySummary::Text(run.summary.clone()),
+                HistorySummary::Job,
+            ),
+            counts: [
+                run.processed,
+                run.skipped,
+                run.failed,
+                run.matched,
+                run.remaining,
+            ],
+            started_at: run.started_at.clone(),
+            duration: elapsed_seconds(&run.started_at, &run.finished_at)
+                .map(|seconds| format!("{seconds}s")),
+            error: run.error.clone(),
+        })
+    }
+
+    fn sort_key(&self) -> i64 {
+        parse_stored_datetime(&self.started_at).map_or(0, |stamp| stamp.timestamp_millis())
+    }
+
+    fn summary_text(&self) -> String {
+        match &self.summary {
+            HistorySummary::Sync {
+                uploaded,
+                rejected,
+                failed,
+            } => message(
+                "{} uploaded · {} filtered · {} errors",
+                &[
+                    &super::number(*uploaded),
+                    &super::number(*rejected),
+                    &super::number(*failed),
+                ],
+            ),
+            HistorySummary::Job(text) => text.render(super::tr),
+            HistorySummary::Text(text) => text.clone(),
+        }
+    }
+}
+
+fn presentation(status: HistoryStatus) -> (&'static str, Tone) {
+    match status {
+        HistoryStatus::Unfinished => (super::tr("Unfinished"), Tone::Warning),
+        HistoryStatus::Completed => (super::tr("Completed"), Tone::Success),
+        HistoryStatus::CompletedWithFailures => {
+            (super::tr("Completed with failed photos"), Tone::Warning)
+        }
+        HistoryStatus::Failed => (super::tr("Failed"), Tone::Danger),
+        HistoryStatus::Interrupted => (super::tr("Interrupted"), Tone::Warning),
+        HistoryStatus::Job(kind) => super::activity::outcome_presentation(kind),
+    }
+}
+
+/// Hide a summary that only repeats the error; raw diagnostics stay behind the
+/// explicit disclosure control.
+fn visible_summary<'a>(summary: &'a str, error: Option<&str>) -> Option<&'a str> {
+    (!summary.is_empty() && error != Some(summary)).then_some(summary)
+}
+
+fn merge_entries(sync: &[SyncRunRecord], jobs: &[JobRunRecord]) -> Vec<HistoryEntry> {
+    let mut entries = sync
+        .iter()
+        .map(HistoryEntry::from_sync)
+        .chain(jobs.iter().filter_map(HistoryEntry::from_job))
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.sort_key()));
+    entries.truncate(HISTORY_LIMIT);
+    entries
+}
+
+/// Decide whether a refresh must re-read the database. A failed read leaves
+/// the previous version cached, so the next refresh retries the same version.
+fn should_reload(
+    loaded_version: Option<&str>,
+    current_version: &str,
+    running: bool,
+    interval_elapsed: bool,
+) -> bool {
+    loaded_version != Some(current_version) && (!running || interval_elapsed)
+}
+
+impl HistoryReport {
+    fn read(path: &Path) -> Result<Self, DbError> {
+        if !path.is_file() {
+            return Ok(Self::default());
+        }
+        let library = ReadOnlyDb::open_for(path, "studio history")?;
+        Ok(Self {
+            entries: merge_entries(
+                &library.get_recent_runs(HISTORY_LIMIT)?,
+                &library.get_recent_job_runs(HISTORY_LIMIT)?,
+            ),
+        })
+    }
+}
+
+impl gpui::EventEmitter<super::StudioRoute> for HistoryPane {}
+
+pub(super) struct HistoryPane {
+    runtime: DesktopRuntime,
+    loaded_version: Option<String>,
+    last_read: Option<Instant>,
+    report: Option<HistoryReport>,
+    error: Option<String>,
+    task: Option<Task<()>>,
+    pending: bool,
+    filter: Option<JobKind>,
+    expanded_errors: HashSet<String>,
+}
+
+impl HistoryPane {
+    pub(super) fn new(runtime: DesktopRuntime, _: &mut Window, cx: &mut Context<'_, Self>) -> Self {
+        let mut pane = Self {
+            runtime,
+            loaded_version: None,
+            last_read: None,
+            report: None,
+            error: None,
+            task: None,
+            pending: false,
+            filter: None,
+            expanded_errors: HashSet::new(),
+        };
+        pane.refresh(cx);
+        pane
+    }
+
+    pub(super) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
+        if self.task.is_some() {
+            self.pending = true;
+            return;
+        }
+        let runtime = self.runtime.clone();
+        let loaded_version = self.loaded_version.clone();
+        let interval_elapsed = self
+            .last_read
+            .is_none_or(|read| read.elapsed() >= REFRESH_DURING_JOB);
+        let task = cx.background_spawn(async move {
+            let app = runtime.app_state_sync();
+            let running = app.active_job.is_some() || app.maintenance_job.is_some();
+            let reload = should_reload(
+                loaded_version.as_deref(),
+                &app.db_version,
+                running,
+                interval_elapsed,
+            );
+            let report = reload.then(|| HistoryReport::read(runtime.db_path()));
+            (app, report)
+        });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let (app, report) = task.await;
+            let _ = this.update(cx, |pane, cx| pane.update_report(&app, report, cx));
+        }));
+    }
+
+    fn update_report(
+        &mut self,
+        app: &crate::desktop::types::AppStateDto,
+        report: Option<Result<HistoryReport, DbError>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(report) = report {
+            match report {
+                Ok(report) => {
+                    // Cache only success: a failed read must retry on the next
+                    // refresh even while the database version is unchanged.
+                    self.loaded_version = Some(app.db_version.clone());
+                    self.last_read = Some(Instant::now());
+                    let keys = report
+                        .entries
+                        .iter()
+                        .map(|entry| entry.key.clone())
+                        .collect::<HashSet<_>>();
+                    self.expanded_errors.retain(|key| keys.contains(key));
+                    if let Some(filter) = self.filter
+                        && !report.entries.iter().any(|entry| entry.kind == filter)
+                    {
+                        self.filter = None;
+                    }
+                    self.report = Some(report);
+                    self.error = None;
+                }
+                Err(error) => self.error = Some(error.to_string()),
+            }
+        }
+        self.task = None;
+        if std::mem::take(&mut self.pending) {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    fn entry_row(
+        &self,
+        entry: &HistoryEntry,
+        entity: &Entity<Self>,
+        cx: &App,
+    ) -> gpui::Stateful<Div> {
+        let open = self.expanded_errors.contains(&entry.key);
+        let (status, color) = presentation(entry.status);
+        let time = match &entry.duration {
+            Some(duration) => format!("{} · {duration}", local_db_stamp(&entry.started_at)),
+            None => local_db_stamp(&entry.started_at),
+        };
+        let summary = entry.summary_text();
+        let counts = entry
+            .counts
+            .into_iter()
+            .zip(COUNT_KEYS)
+            .filter_map(|(value, key)| value.map(|value| message(key, &[&super::number(value)])))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let mut row =
+            with_role_font(v_flex(), FontRole::Data)
+                .id(format!("history-run-{}", entry.key))
+                .debug_selector({
+                    let key = entry.key.clone();
+                    move || format!("history-run-{key}")
+                })
+                .gap_1()
+                .pt_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(super::tr(entry.kind.display_label())),
+                        )
+                        .children(
+                            entry.mode.as_ref().map(|mode| {
+                                note(mode.clone()).text_color(cx.theme().muted_foreground)
+                            }),
+                        )
+                        .when(entry.dry_run, |row| {
+                            row.child(
+                                note(super::tr("Dry run")).text_color(cx.theme().muted_foreground),
+                            )
+                        })
+                        .children(entry.scope.as_ref().map(|scope| {
+                            note(scope.clone()).text_color(cx.theme().muted_foreground)
+                        }))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id(format!("history-status-{}", entry.key))
+                                .role(Role::Status)
+                                .aria_label(status)
+                                .text_sm()
+                                .text_color(tone(color))
+                                .child(status),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(visible_summary(&summary, entry.error.as_deref()).map(
+                            |summary| {
+                                note(gpui::Text::new("summary".into(), summary.to_owned().into()))
+                            },
+                        ))
+                        .child(div().flex_1())
+                        .child(note(time).text_color(cx.theme().muted_foreground)),
+                );
+        if !counts.is_empty() {
+            row = row.child(note(counts).text_color(cx.theme().muted_foreground));
+        }
+        if let Some(error) = &entry.error {
+            let entity = entity.clone();
+            let toggle_key = entry.key.clone();
+            let button_key = entry.key.clone();
+            row = row.child(
+                h_flex().child(
+                    Button::new(format!("history-error-{}", entry.key))
+                        .ghost()
+                        .debug_selector(move || format!("history-error-{button_key}"))
+                        .aria_expanded(open)
+                        .label(if open {
+                            super::tr("Hide error details")
+                        } else {
+                            super::tr("Show error details")
+                        })
+                        .icon(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .on_click(move |_, _, cx| {
+                            entity.update(cx, |pane, cx| {
+                                toggle(&mut pane.expanded_errors, toggle_key.clone());
+                                cx.notify();
+                            });
+                        }),
+                ),
+            );
+            if open {
+                // Raw diagnostics appear only after the explicit disclosure.
+                let text_key = entry.key.clone();
+                row = row.child(
+                    div()
+                        .debug_selector(move || format!("history-error-text-{text_key}"))
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_sm()
+                        .text_color(cx.theme().foreground)
+                        .child(error.clone()),
+                );
+            }
+        }
+        row
+    }
+
+    fn filter_row(&self, entries: &[HistoryEntry], entity: &Entity<Self>) -> Option<Div> {
+        let mut kinds = entries.iter().map(|entry| entry.kind).collect::<Vec<_>>();
+        kinds.sort_by_key(|kind| kind.display_label());
+        kinds.dedup_by_key(|kind| kind.as_str());
+        if kinds.len() < 2 {
+            return None;
+        }
+        let chip = |label: &'static str, value: Option<JobKind>, entity: &Entity<Self>| {
+            let selected = self.filter == value;
+            let entity = entity.clone();
+            let button = Button::new(format!(
+                "history-filter-{}",
+                value.map_or("all", JobKind::as_str)
+            ))
+            .label(label);
+            let button = if selected {
+                button.secondary()
+            } else {
+                button.ghost()
+            };
+            button.on_click(move |_, _, cx| {
+                entity.update(cx, |pane, cx| {
+                    pane.filter = value;
+                    cx.notify();
+                });
+            })
+        };
+        Some(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(chip(super::tr("All"), None, entity))
+                .children(
+                    kinds
+                        .into_iter()
+                        .map(|kind| chip(super::tr(kind.display_label()), Some(kind), entity)),
+                ),
+        )
+    }
+
+    fn list(&self, entity: &Entity<Self>, cx: &App) -> Div {
+        let surface = v_flex()
+            .w_full()
+            .bg(cx.theme().group_box)
+            .text_color(cx.theme().group_box_foreground)
+            .p_4()
+            .gap_3()
+            .rounded(cx.theme().radius);
+        match &self.report {
+            None if self.error.is_some() => surface.child(empty_state(
+                super::tr("History is unavailable"),
+                super::tr("Use Refresh in the toolbar to read the library again."),
+            )),
+            None => surface.child(placeholder("history-loading", cx)),
+            Some(report) if report.entries.is_empty() => surface.child(empty_state(
+                super::tr("No history yet"),
+                super::tr("Completed syncs and Studio jobs will appear here."),
+            )),
+            Some(report) => {
+                let visible = report
+                    .entries
+                    .iter()
+                    .filter(|entry| self.filter.is_none_or(|kind| entry.kind == kind));
+                let rows = v_flex()
+                    .w_full()
+                    .gap_3()
+                    .pr_3()
+                    .children(visible.map(|entry| self.entry_row(entry, entity, cx)));
+                surface.child(rows)
+            }
+        }
+    }
+}
+
+impl Render for HistoryPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _palette = paint_scope(cx);
+        let entity = cx.entity();
+        let filters = self
+            .report
+            .as_ref()
+            .and_then(|report| self.filter_row(&report.entries, &entity));
+        let error = self.error.as_ref().map(|error| {
+            div()
+                .id("history-error-banner")
+                .role(Role::Status)
+                .text_color(tone(Tone::Danger))
+                .child(error.clone())
+        });
+        div()
+            .id("history-page")
+            .debug_selector(|| "history-page".into())
+            .size_full()
+            .min_h_0()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .overflow_y_scrollbar()
+            .child(
+                v_flex()
+                    .id("history-content")
+                    .gap_4()
+                    .px_5()
+                    .pt_1()
+                    .pb_5()
+                    .child(
+                        with_role_font(div(), FontRole::Headings)
+                            .id("history-heading")
+                            .role(Role::Heading)
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(super::tr("Run history")),
+                    )
+                    .children(error)
+                    .children(filters)
+                    .child(self.list(&entity, cx)),
+            )
+            .into_any_element()
+    }
+}
+
+fn placeholder(id: &'static str, cx: &App) -> gpui::Stateful<Div> {
+    v_flex()
+        .id(id)
+        .role(Role::Status)
+        .w_full()
+        .gap_2()
+        .child(Skeleton::new().h(px(30.)).rounded_md())
+        .child(
+            div()
+                .w_full()
+                .h(px(30.))
+                .rounded_md()
+                .bg(cx.theme().skeleton),
+        )
+}
+
+fn empty_state(heading: &'static str, detail: &'static str) -> Empty {
+    Empty::new().header(
+        EmptyHeader::new()
+            .title(EmptyTitle::new().child(heading))
+            .description(EmptyDescription::new().child(detail)),
+    )
+}
+
+fn note(text: impl IntoElement) -> Div {
+    div().text_sm().child(text)
+}
+
+fn toggle<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, value: T) {
+    if !set.remove(&value) {
+        set.insert(value);
+    }
+}
+
+fn local_db_stamp(raw: &str) -> String {
+    parse_stored_datetime(raw).map_or_else(
+        || raw.to_owned(),
+        |stamp| {
+            stamp
+                .with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        },
+    )
+}
+
+/// Whole seconds between two stored UTC stamps, if both parse.
+fn elapsed_seconds(started: &str, finished: &str) -> Option<u64> {
+    let start = parse_stored_datetime(started)?;
+    let end = parse_stored_datetime(finished)?;
+    let millis = end.signed_duration_since(start).num_milliseconds();
+    u64::try_from(millis).ok().map(|millis| millis / 1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sync_run(run_id: i64, started_at: &str) -> SyncRunRecord {
+        SyncRunRecord {
+            run_id,
+            started_at: started_at.to_owned(),
+            completed_at: None,
+            duration_sec: None,
+            mode: Some("watch".to_owned()),
+            status: Some(RunStatus::Completed),
+            batches_synced: 0,
+            wall_pages: 0,
+            photos_discovered: 0,
+            photos_matched: 0,
+            photos_uploaded: 1,
+            photos_rejected: 0,
+            photos_failed: 0,
+            error_message: None,
+        }
+    }
+
+    fn job_run(id: i64, kind: &str, started_at: &str) -> JobRunRecord {
+        JobRunRecord {
+            job_run_id: id,
+            kind: kind.to_owned(),
+            outcome: "completed".to_owned(),
+            ok: true,
+            interrupted: false,
+            dry_run: false,
+            started_at: started_at.to_owned(),
+            finished_at: started_at.to_owned(),
+            summary: "done".to_owned(),
+            error: None,
+            scope: None,
+            phase: None,
+            processed: None,
+            skipped: None,
+            failed: None,
+            matched: None,
+            remaining: None,
+        }
+    }
+
+    #[test]
+    fn merged_history_is_newest_first_and_skips_unknown_kinds() {
+        let sync = vec![
+            sync_run(1, "2026-12-23 10:00:00"),
+            sync_run(2, "2026-12-23 12:00:00"),
+        ];
+        let jobs = vec![
+            job_run(1, "search_and_trash", "2026-12-23 11:00:00"),
+            job_run(2, "future_kind", "2026-12-23 13:00:00"),
+        ];
+        let entries = merge_entries(&sync, &jobs);
+        let keys = entries
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(keys, ["sync-2", "job-1", "sync-1"]);
+    }
+
+    #[test]
+    fn a_summary_that_repeats_the_error_stays_collapsed() {
+        let diagnostic = "provider said 403 with a private path";
+        assert_eq!(visible_summary(diagnostic, Some(diagnostic)), None);
+        assert_eq!(
+            visible_summary("Trashed 2 items", Some(diagnostic)),
+            Some("Trashed 2 items")
+        );
+        assert_eq!(visible_summary("done", None), Some("done"));
+    }
+
+    #[test]
+    fn a_failed_read_is_retried_for_the_same_database_version() {
+        // The failed read leaves the previous version cached...
+        assert!(should_reload(Some("v1"), "v2", false, false));
+        // ...while a version that was read successfully is not read again.
+        assert!(!should_reload(Some("v2"), "v2", false, false));
+        // During a job, the interval throttles retries instead of dropping them.
+        assert!(!should_reload(Some("v1"), "v2", true, false));
+        assert!(should_reload(Some("v1"), "v2", true, true));
+        assert!(should_reload(None, "v1", false, false));
+    }
+}

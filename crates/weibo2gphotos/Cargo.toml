@@ -97,6 +97,7 @@ winresource.workspace = true
 [dev-dependencies]
 insta.workspace = true
 rusqlite.workspace = true
+w2g-db = { path = "../w2g-db", features = ["demo"] }
 
 [lints]
 workspace = true

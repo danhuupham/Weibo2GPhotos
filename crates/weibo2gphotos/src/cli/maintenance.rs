@@ -435,7 +435,7 @@ pub fn cmd_reset_account(
         }
         previews
     } else {
-        let db = SyncDatabase::open(db_path)?;
+        let db = SyncDatabase::open_existing(db_path)?;
         // Validates every UID up front and commits all resets in one transaction.
         db.reset_accounts(&uids, mode, false)?
     };

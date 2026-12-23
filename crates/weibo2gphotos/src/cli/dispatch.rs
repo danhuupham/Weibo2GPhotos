@@ -567,6 +567,7 @@ fn handle_sync(
 
     #[cfg(windows)]
     if sync.background {
+        crate::app_ops::upgrade_state_for_startup(&paths.db_path, &paths.app_home)?;
         let configured_albums = load_configured_albums_for_settings(&paths.db_path)?;
         let _settings = load_settings_with_albums(&load_args, &paths.app_home, &configured_albums)?;
         return handle_sync_background(paths, sync, io);
@@ -575,7 +576,7 @@ fn handle_sync(
     with_job_logging_and_signals(&paths.app_home, "sync", |shutdown| {
         let lock_path = resolve_lock_path_with_root(&paths.db_path, &paths.app_home);
         with_lock(ProcessLock::new(&lock_path), io, |io| {
-            let configured_albums = load_configured_albums_for_settings(&paths.db_path)?;
+            let configured_albums = crate::app_ops::load_sync_albums(&paths.db_path)?;
             let settings =
                 load_settings_with_albums(&load_args, &paths.app_home, &configured_albums)?;
             let db = Arc::new(SyncDatabase::open(&settings.db_path)?);
@@ -1400,6 +1401,51 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    #[test]
+    fn sync_upgrades_before_loading_albums_and_discovery_cannot_upgrade_under_contention() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("state.sqlite3");
+        w2g_db::demo::create_v20(&path).unwrap();
+        let run = |args: &[&str]| {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = crate::cli::run_with_args_io_and_sync(
+                ["weibo2gphotos", "--home", home.path().to_str().unwrap()]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+                &mut out,
+                &mut err,
+                |settings, db, _, _, _| {
+                    assert_eq!(settings.albums[0].0, "Alpine light");
+                    assert_eq!(db.job_runs.recent(1).unwrap(), []);
+                    Ok(SyncStats::default())
+                },
+            );
+            (code, String::from_utf8(out).unwrap())
+        };
+        let lock = crate::platform::lock::acquire_run_lock_for_db(&path, home.path()).unwrap();
+        let sync = ["sync", "--dry-run", "--album", "Alpine light", "--json"];
+        assert_eq!(run(&sync).0, 2);
+        let (code, message) = run(&[
+            "reset-account",
+            "--mode",
+            "discovery",
+            "--uid",
+            "7000001",
+            "--json",
+        ]);
+        assert_eq!(code, 1, "{message}");
+        assert!(message.contains("schema v20"), "{message}");
+        assert_eq!(w2g_db::read_user_version(&path), Some(20));
+        drop(lock);
+        let (code, message) = run(&sync);
+        assert_eq!(code, 0, "{message}");
+        assert_eq!(
+            w2g_db::read_user_version(&path),
+            Some(w2g_core::constants::SCHEMA_VERSION)
+        );
+    }
 
     #[test]
     fn sync_toon_reports_success_and_preserves_large_counters() {

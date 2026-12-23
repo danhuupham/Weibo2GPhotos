@@ -3820,7 +3820,7 @@ mod tests {
             .read_with(cx, |kit, _| StudioRoot::entity(kit))
             .expect("mount Studio");
         cx.run_until_parked();
-        cx.simulate_keystrokes("5");
+        cx.simulate_keystrokes("6");
         cx.run_until_parked();
         let search = cx
             .debug_bounds("settings-search")
@@ -4710,7 +4710,7 @@ mod tests {
                     studio.change_style(style, window, cx);
                 });
             });
-            cx.simulate_keystrokes("5");
+            cx.simulate_keystrokes("6");
             redraw(cx);
             Some((studio, cx, temp))
         }
@@ -4761,7 +4761,7 @@ mod tests {
             });
             assert_notice(cx, CREDENTIALS.0, SAVED, false)?;
 
-            cx.simulate_keystrokes("5");
+            cx.simulate_keystrokes("6");
             assert_notice(cx, SCHEDULE.0, EARLY, true)?;
             assert_notice(cx, CREDENTIALS.0, SAVED, true)?;
             assert!(!tree(cx)?.contains(CANARY));
@@ -4770,7 +4770,7 @@ mod tests {
 
             cx.simulate_keystrokes("1");
             assert_notice(cx, CREDENTIALS.0, SAVED, false)?;
-            cx.simulate_keystrokes("5");
+            cx.simulate_keystrokes("6");
             assert_notice(cx, SCHEDULE.0, EARLY, false)?;
             assert_notice(cx, CREDENTIALS.0, SAVED, true)?;
             // Keep the same completion; no keyring request or backend success message is replayed.
@@ -5363,7 +5363,7 @@ mod tests {
                     studio.change_style(style, window, cx);
                 });
             });
-            cx.simulate_keystrokes("5");
+            cx.simulate_keystrokes("6");
             redraw(cx);
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             pane.update(cx, |pane, cx| {

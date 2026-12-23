@@ -244,6 +244,7 @@ fn watch_run(
             "watch run needs a valid personal WEIBO_COOKIE and configured GP_AUTH_DATA; see auth status".to_owned(),
         ));
     }
+    crate::app_ops::upgrade_state_for_startup(ctx.db_path, ctx.app_home)?;
     let db = ReadOnlyDb::open(ctx.db_path)?;
     require_watch_albums(
         &db.list_configured_albums()?
