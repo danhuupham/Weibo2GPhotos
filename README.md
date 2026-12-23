@@ -290,9 +290,10 @@ Use the launcher for shortcuts and [Windows startup](docs/design/operations.md#w
 ### Command line
 
 [Bind the destination](#bind-a-google-photos-destination) and
-[preview the album](#preview-one-album) first. During live sync, the app checks
-saved destinations before sending an album's uploads. A missing or unreadable
-binding blocks that album; sync does not silently pick another ID by title.
+[preview the album](#preview-one-album) first. During live sync, the app checks a
+saved destination when that album first has uploads and reuses the result for
+the run. A missing or unreadable binding blocks that album; sync does not
+silently pick another ID by title.
 
 `--album` limits discovery, new uploads, and
 [startup repairs](docs/design/uploading-and-albums.md#post-batch-background-work)
@@ -369,10 +370,10 @@ time to the post, add descriptions and qualifying favorites, and retry pending
 metadata edits on tracked items. Switching modes does not revisit old uploads
 or consume pending caption/favorite work while in preserve mode. It does not
 disable Motion Photo muxing, deduplication or other library policies and is
-not a byte-for-byte archival guarantee. A scoped curate run (including a
-run that skips unverified album destinations) leaves new caption and favorite
-edits pending. A later curate run can apply them; a later scoped run checks
-that every tracked owner of each item is in scope.
+not a byte-for-byte archival guarantee. A scoped curate run leaves new caption
+and favorite edits pending, as does an item whose album destination cannot be
+verified. A later curate run can apply them; a later scoped run checks that
+every tracked owner of each item is in scope.
 
 ## Headless Linux (x86_64)
 

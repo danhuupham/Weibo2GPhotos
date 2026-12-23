@@ -294,6 +294,7 @@ pub(crate) struct MockRpcBackend {
     pub(crate) fixed_media_key: Mutex<Option<String>>,
     pub(crate) created_albums: Mutex<Vec<(String, String)>>,
     pub(crate) inaccessible_album_ids: Mutex<HashSet<String>>,
+    pub(crate) collection_error: Mutex<Option<RpcError>>,
     pub(crate) checked_album_ids: Mutex<Vec<String>>,
     pub(crate) stage_upload_calls: AtomicUsize,
     pub(crate) added_to_album: Mutex<Vec<(String, Vec<String>)>>,
@@ -518,6 +519,10 @@ impl RpcBackend for MockRpcBackend {
             .lock()
             .unwrap()
             .push(album_id.to_owned());
+        let collection_error = self.collection_error.lock().unwrap().clone();
+        if let Some(err) = collection_error {
+            return Err(err);
+        }
         if self
             .inaccessible_album_ids
             .lock()

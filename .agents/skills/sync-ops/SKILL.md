@@ -57,7 +57,7 @@ Use the intended application home. Omit `--minimized` for a visible window. Once
 
 - `--album "Name"` selects a configured album. With `--uids`, it names the destination (default `Weibo Photos`). Only a matching configured name supplies [album overrides](../../../docs/design/configuration-and-profiles.md#resolution-and-cli-management).
 - `--uids "<uid1>,<uid2>"` limits discovery and queued uploads to those accounts. A live sync can still upload previously queued photos from the selected accounts. Configure and bind the target local album before a live run; an unconfigured target is preview-only.
-- A live run uses the [verified saved Google album ID](../../../README.md#bind-a-google-photos-destination) for each destination. An unbound or unreadable album is blocked. Do not bind or replace a destination from a title alone.
+- A live run verifies the [saved Google album ID](../../../README.md#bind-a-google-photos-destination) when that album first has work and reuses the result for the run. An unbound or unreadable album is blocked while other albums continue. Do not bind or replace a destination from a title alone.
 - [Startup repairs](../../../docs/design/uploading-and-albums.md#post-batch-background-work) respect the selected album and account scope. Only the separately enabled `[safety].trash_displaced_duplicates` permits sync to move displaced duplicates to Trash; existing queued work stays pending when it is off.
 - `--wall-pages N` caps image-wall pages per account (`0` means unlimited). A live sync can still upload previously queued photos.
 - `--dry-run` leaves Google Photos unchanged. Discovery can still save [pending photos and page cursors](../../../docs/design/storage-and-run-safety.md#the-queue) for future runs.

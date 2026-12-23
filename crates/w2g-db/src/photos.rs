@@ -738,6 +738,52 @@ impl PhotosStore {
         })
     }
 
+    /// Return every album that tracks one of `keys` or a media-key alias of it.
+    pub fn dedup_key_owner_albums(&self, keys: &HashSet<&str>) -> Result<HashSet<String>, DbError> {
+        if keys.is_empty() {
+            return Ok(HashSet::new());
+        }
+        self.handle.with_read(|conn| {
+            let mut albums = HashSet::new();
+            let mut media_keys = HashSet::new();
+            let mut stmt = conn.prepare(
+                "SELECT a.name, p.media_key FROM photos p \
+                 LEFT JOIN users u ON u.uid = p.uid LEFT JOIN albums a ON a.album_num = u.album_num \
+                 WHERE p.dedup_key = ?1",
+            )?;
+            for key in keys {
+                let mut rows = stmt.query(params![key])?;
+                while let Some(row) = rows.next()? {
+                    if let Some(name) = row.get::<_, Option<String>>(0)? {
+                        albums.insert(name);
+                    }
+                    if let Some(media_key) = row.get::<_, Option<String>>(1)?
+                        && !media_key.is_empty()
+                    {
+                        media_keys.insert(media_key);
+                    }
+                }
+            }
+            if media_keys.is_empty() {
+                return Ok(albums);
+            }
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT a.name FROM photos p \
+                 LEFT JOIN users u ON u.uid = p.uid LEFT JOIN albums a ON a.album_num = u.album_num \
+                 WHERE p.media_key = ?1",
+            )?;
+            for media_key in media_keys {
+                let mut rows = stmt.query(params![media_key])?;
+                while let Some(row) = rows.next()? {
+                    if let Some(name) = row.get::<_, Option<String>>(0)? {
+                        albums.insert(name);
+                    }
+                }
+            }
+            Ok(albums)
+        })
+    }
+
     fn filter_dedup_keys_by_owner(
         &self,
         keys: &HashSet<&str>,

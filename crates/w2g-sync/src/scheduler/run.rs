@@ -196,6 +196,8 @@ pub struct SchedulerConfig {
     pub skip_discovery: bool,
     pub pending_attempts_by_uid: Option<PendingAttemptsByUid>,
     pub on_bridge_ready: Option<Arc<dyn Fn(ActiveSyncBridge) + Send + Sync>>,
+    /// Destination failures collected while albums are verified on demand.
+    pub blocked_destinations: Arc<Mutex<Vec<String>>>,
 }
 
 impl fmt::Debug for SchedulerConfig {
@@ -529,6 +531,7 @@ pub fn sync_all_albums_discovery_first(cfg: SchedulerConfig) -> (SyncStats, Resu
         initial_discovery,
     });
     ctx_raw.pending_attempts_by_uid = cfg.pending_attempts_by_uid;
+    ctx_raw.set_blocked_destinations(Arc::clone(&cfg.blocked_destinations));
     let bridge_gate =
         (!cfg.dry_run && !cfg.scoped_run && !cfg.skip_discovery && cfg.on_bridge_ready.is_some())
             .then(|| {

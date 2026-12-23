@@ -405,6 +405,19 @@ impl AlbumsStore {
         self.handle.with_read(uid_to_album_map_tx)
     }
 
+    /// Return the album that owns `uid`, including an unconfigured runtime album.
+    pub fn album_name_for_uid(&self, uid: &str) -> Result<Option<String>, DbError> {
+        self.handle.with_read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT a.name FROM users u JOIN albums a ON a.album_num = u.album_num \
+                 WHERE u.uid = ?1",
+            )?;
+            let mut rows = stmt.query(params![uid])?;
+            let name = rows.next()?.map(|row| row.get(0)).transpose()?;
+            Ok(name)
+        })
+    }
+
     /// Resolve the current album name for an `album_num` (repair jobs store the
     /// name at enqueue time; renames since then must not strand the job).
     pub fn album_name_for_num(&self, album_num: u32) -> Result<Option<String>, DbError> {

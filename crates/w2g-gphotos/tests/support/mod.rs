@@ -2,7 +2,7 @@
 
 #![expect(dead_code, reason = "shared integration test support module")]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -102,6 +102,9 @@ pub(crate) struct MockRpcBackend {
     pub(crate) upload_calls: AtomicUsize,
     pub(crate) commit_uploads_calls: AtomicUsize,
     pub(crate) commit_upload_calls: AtomicUsize,
+    pub(crate) collection_calls: AtomicUsize,
+    pub(crate) collection_delay_ms: AtomicUsize,
+    pub(crate) inaccessible_album_ids: Mutex<HashSet<String>>,
     pub(crate) committed_captions: Mutex<Vec<(String, Option<String>)>>,
     pub(crate) create_album_calls: Mutex<Vec<(String, Vec<String>)>>,
     pub(crate) add_media_calls: Mutex<Vec<(String, Vec<String>)>>,
@@ -213,6 +216,32 @@ impl RpcBackend for MockRpcBackend {
 
     fn get_library_page_init(&self, _resume_token: &str) -> Result<LibraryPage, RpcError> {
         pop_or_ok(&self.library_pages, LibraryPage::default())
+    }
+
+    fn get_collection_page(
+        &self,
+        album_id: &str,
+        _page_token: &str,
+    ) -> Result<serde_json::Value, RpcError> {
+        self.collection_calls.fetch_add(1, Ordering::SeqCst);
+        let delay = self.collection_delay_ms.load(Ordering::SeqCst);
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay as u64));
+        }
+        if self
+            .inaccessible_album_ids
+            .lock()
+            .unwrap()
+            .contains(album_id)
+        {
+            return Err(RpcError::HttpStatus {
+                status: 404,
+                url: String::new(),
+                body: String::new(),
+                retry_after: None,
+            });
+        }
+        Ok(serde_json::json!([null, []]))
     }
 
     fn set_item_caption(&self, dedup_key: &str, caption: &str) -> Result<(), RpcError> {

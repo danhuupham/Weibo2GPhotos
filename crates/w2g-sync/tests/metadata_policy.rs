@@ -382,17 +382,14 @@ mod tests {
         let backend = Arc::new(MockRpcBackend::default());
         let media = Arc::new(MockMedia::default());
         let shared_key = seed_scoped_reuse(&db, &media, &backend);
-        let mut scoped = full.clone();
         if partial_preflight {
-            let id = db.albums.get_album_id("Outside").unwrap().unwrap();
-            backend.inaccessible_album_ids.lock().unwrap().insert(id);
-            let err = run(&scoped, &db, &media, &backend).unwrap_err();
-            assert!(err.to_string().contains("Outside"), "{err}");
-        } else {
-            scoped.scoped = true;
-            scoped.albums.retain(|(album, _)| album == "Selected");
-            assert_eq!(run(&scoped, &db, &media, &backend).unwrap().uploaded, 2);
+            exercise_partial_preflight(&full, &db, &media, &backend);
+            return;
         }
+        let mut scoped = full.clone();
+        scoped.scoped = true;
+        scoped.albums.retain(|(album, _)| album == "Selected");
+        assert_eq!(run(&scoped, &db, &media, &backend).unwrap().uploaded, 2);
 
         let reuse = db.query_photo_detail("200", "reuse").unwrap().unwrap();
         assert_eq!(reuse.item.status, "uploaded");
@@ -439,6 +436,32 @@ mod tests {
         );
     }
 
+    fn exercise_partial_preflight(
+        full: &Settings,
+        db: &Arc<SyncDatabase>,
+        media: &Arc<MockMedia>,
+        backend: &Arc<MockRpcBackend>,
+    ) {
+        let id = db.albums.get_album_id("Outside").unwrap().unwrap();
+        backend
+            .inaccessible_album_ids
+            .lock()
+            .unwrap()
+            .insert(id.clone());
+        // Outside has no pending upload, so lazy verification only contacts it for
+        // its startup caption and cannot make the run scoped or defer Selected.
+        assert_eq!(run(full, db, media, backend).unwrap().uploaded, 2);
+        // The inaccessible destination is checked for its pending startup
+        // caption, but failing that check must not defer Selected's metadata.
+        assert!(backend.checked_album_ids.lock().unwrap().contains(&id));
+        let reuse = db.query_photo_detail("200", "reuse").unwrap().unwrap();
+        assert_eq!(reuse.item.caption_status, CaptionStatus::Applied.as_str());
+        assert_eq!(reuse.item.is_favorite, 1);
+        let fresh = db.query_photo_detail("200", "fresh").unwrap().unwrap();
+        assert_eq!(fresh.item.caption_status, CaptionStatus::Applied.as_str());
+        assert_eq!(fresh.item.is_favorite, 1);
+    }
+
     fn assert_full_run_resumes_shared_metadata(
         full: &Settings,
         db: &Arc<SyncDatabase>,
@@ -474,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn blocked_destination_also_defers_new_metadata_without_losing_shared_backlog() {
+    fn inaccessible_destination_does_not_defer_healthy_metadata() {
         exercise_scoped_curation(true);
     }
 }

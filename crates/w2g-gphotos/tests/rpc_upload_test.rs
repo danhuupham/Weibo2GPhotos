@@ -7,7 +7,7 @@ mod support;
 mod tests {
     use std::collections::HashSet;
     use std::sync::atomic::Ordering;
-    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::sync::{Arc, Barrier, Mutex, MutexGuard};
 
     use tempfile::tempdir;
     use w2g_core::logging::{LoggerInitOptions, setup_logging, shutdown_logging};
@@ -410,6 +410,165 @@ mod tests {
             db.get_album_id("Album A").unwrap().as_deref(),
             Some("changed_id")
         );
+    }
+
+    #[test]
+    fn lazy_destination_verification_is_cached_and_rejects_changed_ids() {
+        let backend = MockRpcBackend::new();
+        let client =
+            Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false);
+        let _bindings = client.begin_album_bindings().unwrap();
+
+        client
+            .ensure_album_destination("Album A", None, "verified_id", None)
+            .unwrap();
+        client
+            .ensure_album_destination("Album A", None, "verified_id", None)
+            .unwrap();
+        assert_eq!(backend.collection_calls.load(Ordering::SeqCst), 1);
+
+        let err = client
+            .ensure_album_destination("Album A", None, "changed_id", None)
+            .unwrap_err();
+        assert!(matches!(err, RpcError::AlbumBindingBlocked(_)), "{err:?}");
+        assert_eq!(backend.collection_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn failed_destination_verification_is_cached_only_for_the_run() {
+        let backend = MockRpcBackend::new();
+        backend
+            .inaccessible_album_ids
+            .lock()
+            .unwrap()
+            .insert("missing_id".to_owned());
+        let client =
+            Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false);
+        {
+            let _bindings = client.begin_album_bindings().unwrap();
+            for _ in 0..2 {
+                assert!(
+                    client
+                        .ensure_album_destination("Album A", None, "missing_id", None)
+                        .is_err()
+                );
+            }
+        }
+        assert_eq!(backend.collection_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            client
+                .ensure_album_destination("Album A", None, "missing_id", None)
+                .is_err()
+        );
+        assert_eq!(backend.collection_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn concurrent_destination_verification_runs_once() {
+        let backend = MockRpcBackend::new();
+        backend.collection_delay_ms.store(200, Ordering::SeqCst);
+        let client = Arc::new(
+            Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false),
+        );
+        let _bindings = client.begin_album_bindings().unwrap();
+        let barrier = Arc::new(Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let client = Arc::clone(&client);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    client.ensure_album_destination("Album A", None, "shared_id", None)
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
+        assert_eq!(backend.collection_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn concurrent_destination_verification_failure_runs_once() {
+        let backend = MockRpcBackend::new();
+        backend.collection_delay_ms.store(200, Ordering::SeqCst);
+        backend
+            .inaccessible_album_ids
+            .lock()
+            .unwrap()
+            .insert("missing_id".to_owned());
+        let client = Arc::new(
+            Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false),
+        );
+        let _bindings = client.begin_album_bindings().unwrap();
+        let barrier = Arc::new(Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let client = Arc::clone(&client);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    client.ensure_album_destination("Album A", None, "missing_id", None)
+                })
+            })
+            .collect();
+        for handle in handles {
+            assert!(handle.join().unwrap().is_err());
+        }
+        assert_eq!(backend.collection_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn waiting_destination_verification_returns_when_stopped() {
+        let backend = MockRpcBackend::new();
+        backend.collection_delay_ms.store(1000, Ordering::SeqCst);
+        let client = Arc::new(
+            Client::with_backend("androidId=123", backend.as_backend()).with_retry_sleeps(false),
+        );
+        let _bindings = client.begin_album_bindings().unwrap();
+
+        let leader = {
+            let client = Arc::clone(&client);
+            std::thread::spawn(move || {
+                client.ensure_album_destination("Album A", None, "shared_id", None)
+            })
+        };
+        while backend.collection_calls.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+
+        let stop = StopEvent::new();
+        let waiter_stop = stop.clone();
+        let waiter_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter = {
+            let client = Arc::clone(&client);
+            let waiter_started = Arc::clone(&waiter_started);
+            std::thread::spawn(move || {
+                waiter_started.store(true, Ordering::SeqCst);
+                let started = std::time::Instant::now();
+                let result = client.ensure_album_destination(
+                    "Album A",
+                    None,
+                    "shared_id",
+                    Some(&waiter_stop),
+                );
+                (result, started.elapsed())
+            })
+        };
+        while !waiter_started.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        stop.set();
+
+        let (result, elapsed) = waiter.join().unwrap();
+        assert!(matches!(result, Err(RpcError::Aborted(_))), "{result:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(800),
+            "waiter took {elapsed:?}"
+        );
+        leader.join().unwrap().unwrap();
+        assert_eq!(backend.collection_calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

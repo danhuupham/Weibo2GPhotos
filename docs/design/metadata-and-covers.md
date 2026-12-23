@@ -185,10 +185,11 @@ Cover scoring, the Cover Sheet and square JPEG covers still use center crops.
 caption/favorite writes, and their startup repair, including when the upload
 reuses an existing Google Photos item. Local source metadata and pending repair
 state remain. `"curate"` (the default when omitted) applies the behavior below.
-Scoped runs, including partial runs with blocked destinations, still normalize
-JPEG time in curate mode but omit inline and immediate caption and favorite
-writes. A new attachment may reuse a library item also tracked outside the
-scope. Their caption and favorite work stays pending for a future curate run.
+Scoped runs still normalize JPEG time in curate mode but omit inline and
+immediate caption and favorite writes. A destination that fails verification is
+skipped without making the whole run scoped, so other albums keep their normal
+metadata behavior. A new attachment may reuse a library item also tracked outside
+the scope. Their caption and favorite work stays pending for a future curate run.
 Scoped startup only edits pending items if all their tracked owners are in scope.
 
 **Decision.** Set native Google Photos descriptions directly in the Stage 2 commit RPC (`COMMIT_UPLOAD` field `20`, sent for single and batch commits) for every fresh commit with a non-empty caption, and run fallback captions and favorites asynchronously after each batch commit. Only the `caption_applied` bookkeeping is gated by `force_upload` (`!check_remote_duplicates`).
@@ -208,6 +209,7 @@ Scoped startup only edits pending items if all their tracked owners are in scope
 - When `Candidate.caption` is populated (`Some(...)`) and `force_upload` is enabled (`!check_remote_duplicates`), `commit_batch` records `photos.caption_status = 'applied'` and sets `caption_applied = true` on `MetadataEntry`, skipping `get_post_metadata`, `set_caption`, and `count_pending_captions` completely.
 - When `check_remote_duplicates` is enabled (`force_upload = false`) or `Candidate.caption` is `None` (`caption_applied = false`), `PostBatchWorker` (`w2g-metadata`) or inline `apply_metadata_entries` falls back to `set_caption` RPCs alongside qualifying favorites (`favorite_min_score`).
 - `sync_run::run_sync` runs startup metadata repair (`sync_missing_metadata` with deferred backlog), performing bounded `backfill_dedup_keys` repair synchronously and handing pending captions and favorites (`StartupMetadataBacklog`) to `PostBatchWorker` to drain in `STARTUP_CAPTION_SLICE` slices between live batches (slice size: [Post-batch background work](./uploading-and-albums.md#post-batch-background-work)).
+- Each startup backlog slice first verifies the destination album of its items, reusing the run's on-demand verification cache. Items whose album cannot be verified, or whose library item is also tracked by such an album, are skipped for the run and stay pending in `state.sqlite3`.
 
 ### Durability, repair, and favorites
 
