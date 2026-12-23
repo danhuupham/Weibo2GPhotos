@@ -171,7 +171,9 @@ readable entries does not prove that a source has no photos, and the totals are
 not an upload estimate. Preview uses the usual Weibo session, including normal
 session refresh. The CLI dry run still performs discovery and can save pending
 items. **Profile** can verify and link an existing Google Photos ID to an
-unbound primary slot after confirmation. Use the
+unbound primary slot after confirmation. Refresh keeps the destination field,
+draft text and focus for the same unbound profile; Review destination becomes
+available again when the local reads finish. Use the
 [binding CLI](../../README.md#bind-a-google-photos-destination) for discovery,
 creation and replacement.
 
