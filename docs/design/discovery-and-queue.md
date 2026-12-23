@@ -32,9 +32,11 @@ The scheduler still processes pending rows.
 A page cap or interruption preserves the account's indexed history. The cursor
 tracks unfinished pages independently so the next run can reach unseen posts
 below the first page. An interrupted catch-up retries the unfinished page from
-the previous checkpoint. Only fully read pages contribute new known posts.
-If an earlier run cleared the flag, a full-sync marker or a saved cursor with
-both a previous wall check and synced batches identifies indexed history.
+the previous checkpoint. A stop or expired login discards uncommitted posts and
+detail failures from that catch-up page; failures from committed pages are still retried.
+Only a discovery or full-sync completion marker proves the history was indexed.
+Without either marker, resume from the saved cursor and scan to the end, even
+when the account has a previous wall check and uploaded batches.
 An explicit discovery reset clears the wall check and starts a full walk from page 1.
 
 **Completion requires more than finishing discovery.** `discovery_completed` can be true

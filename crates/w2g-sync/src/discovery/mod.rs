@@ -122,12 +122,9 @@ pub fn open_discovery_state(
     screen_name: &str,
 ) -> Result<DiscoveryState, SyncError> {
     let user_state = db.discovery.get_user_state(uid)?;
-    // Earlier caps cleared the flag. Old explicit resets also zeroed the batch count.
-    let initial_discovery_completed = user_state.discovery_completed
-        || user_state.full_sync_completed
-        || (user_state.discovery_cursor.is_some()
-            && user_state.last_checked_ts.is_some()
-            && user_state.batches_synced > 0);
+    // A capped backfill can have a cursor, a prior wall check and uploaded batches.
+    let initial_discovery_completed =
+        user_state.discovery_completed || user_state.full_sync_completed;
     let (seen_post_ids, seen_pids) = if initial_discovery_completed {
         (HashSet::new(), HashSet::new())
     } else {
@@ -429,7 +426,9 @@ fn hydrate_wall_page(
                 photos.extend(unseen);
             }
             Err(err @ SyncError::LoginRequired(_)) => {
-                flush_page_failures(env, &progress.uid, &page_failures);
+                if !progress.initial_discovery_completed {
+                    flush_page_failures(env, &progress.uid, &page_failures);
+                }
                 return Err(err);
             }
             Err(SyncError::Interrupted(_)) => {
@@ -578,8 +577,7 @@ pub fn discover_pages(
 
         let hydrated = hydrate_wall_page(env, progress, stats, &page)?;
         if progress.is_interrupted() && progress.initial_discovery_completed {
-            // Publishing half a page could turn it into a false known streak on replay.
-            flush_page_failures(env, &progress.uid, &hydrated.failures);
+            // Retrying failures from a partial page could create a false known streak on replay.
             progress.next_cursor = cursor;
             break;
         }
