@@ -15,7 +15,7 @@ use gpui_component::{
 
 use crate::desktop::gpui_ui::{
     preferences::{Language, Style},
-    theme::{FontRole, paint_scope, role_font_in},
+    theme::{FontRole, numeric_font_in, paint_scope, role_font_in},
 };
 
 use super::{
@@ -65,6 +65,13 @@ impl StatusColumn {
         }
     }
 
+    fn numeric(self) -> bool {
+        matches!(
+            self,
+            Self::Accounts | Self::Uploaded | Self::Pending | Self::Posts | Self::Covers
+        )
+    }
+
     fn kit(self, scale: f32) -> Column {
         let (key, title, width) = self.spec();
         let mut padding = Edges::all(px(4.));
@@ -74,10 +81,7 @@ impl StatusColumn {
         let column = Column::new(key, title)
             .width(px((width * scale).floor()))
             .paddings(padding);
-        if matches!(
-            self,
-            Self::Accounts | Self::Uploaded | Self::Pending | Self::Posts | Self::Covers
-        ) {
+        if self.numeric() {
             column.text_right()
         } else {
             column
@@ -149,7 +153,8 @@ impl StatusColumn {
         )
         .w_full()
         .min_w_0()
-        .text_sm();
+        .text_sm()
+        .when(self.numeric(), |cell| numeric_font_in(cell, cx));
         match self {
             Self::Album => cell
                 .flex()
@@ -374,6 +379,49 @@ pub(super) fn with_tooltip(cell: Stateful<Div>, message: String) -> Stateful<Div
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    fn numeric_cells_request_tabular_digits_without_changing_text_cells(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::desktop::gpui_ui::{preferences::Typeface, theme};
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let mut style = Style::default();
+            style.set_font_override(FontRole::Data, Some(Typeface::Serif));
+            theme::update(cx, style, gpui::WindowAppearance::Dark);
+            let _palette = paint_scope(cx);
+            let row = AlbumStatus {
+                name: "Synthetic album".into(),
+                han: Some("漢字".into()),
+                accounts: vec![],
+                uploaded: 111,
+                pending: 888,
+                posts: 99,
+                discovery: Discovery::NotStarted,
+                cursor: String::new(),
+                last_full_sync: None,
+                covers: (1, 2),
+                overrides: false,
+            };
+            for (column, numeric) in COLUMNS
+                .into_iter()
+                .zip([false, true, true, true, true, false, false, true, false])
+            {
+                let mut cell = column.cell(&row, cx);
+                let text = cell.text_style();
+                assert_eq!(text.font_family.as_deref(), Some("IBM Plex Serif"));
+                let tabular = text.font_features.as_ref().is_some_and(|features| {
+                    features
+                        .tag_value_list()
+                        .iter()
+                        .any(|(tag, value)| tag == "tnum" && *value == 1)
+                });
+                assert_eq!(tabular, numeric);
+            }
+        });
+    }
 
     #[test]
     fn sync_date_keeps_fractional_seconds_in_the_tooltip() {
