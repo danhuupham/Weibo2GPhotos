@@ -40,7 +40,8 @@ jobs:
       # Keep the offline model and runtime identical to the headless CI job.
       - name: Install ONNX Runtime CPU library
         run: |
-          python3 -m pip install --no-deps --target "$RUNNER_TEMP/w2g-ort" onnxruntime==1.31.0
+          /usr/bin/python3 -m pip install --require-hashes --only-binary=:all: --no-deps \
+            --target "$RUNNER_TEMP/w2g-ort" -r .github/requirements/onnxruntime-linux-x86_64.txt
           test -r "$RUNNER_TEMP/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0"
           echo "ORT_DYLIB_PATH=$RUNNER_TEMP/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0" >> "$GITHUB_ENV"
       - name: Fetch and verify pinned YuNet model
