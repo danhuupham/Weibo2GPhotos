@@ -16,13 +16,13 @@ use w2g_db::queries::{
 };
 use w2g_db::runs::{FinishSyncRunParams, UpdateSyncRunProgressParams};
 use w2g_db::{
-    CoverPickStatus, DISPLACED_TRASH_PENDING_PREFIX, DbError, FeedWatermark, PendingPhoto,
-    PendingUpload, PhotoFailureParams, PhotoRecord, PostRecord, ReadOnlyDb, ReadOnlyPool,
-    SyncDatabase, UploadCheckpoint, UploadedMediaRow, db_version_token, read_user_version,
-    require_current_schema,
+    CoverPickStatus, DISPLACED_TRASH_PENDING_PREFIX, DbError, FeedWatermark, JOB_RUNS_RETENTION,
+    NewJobRun, PendingPhoto, PendingUpload, PhotoFailureParams, PhotoRecord, PostRecord,
+    ReadOnlyDb, ReadOnlyPool, SyncDatabase, UploadCheckpoint, UploadedMediaRow, db_version_token,
+    read_user_version, require_current_schema,
 };
 
-const ALL_TABLES: [&str; 9] = [
+const ALL_TABLES: [&str; 10] = [
     "meta",
     "albums",
     "album_shards",
@@ -32,6 +32,7 @@ const ALL_TABLES: [&str; 9] = [
     "photos",
     "sync_runs",
     "album_repair_jobs",
+    "job_runs",
 ];
 
 fn create_custom_sqlite(
@@ -140,7 +141,7 @@ fn assert_incompatible_schema_gates(dir: &Path) {
     let v16 = dir.join("v16.sqlite3");
     create_custom_sqlite(&v16, Some(16), &ALL_TABLES).unwrap();
     assert!(
-        matches!(SyncDatabase::open(&v16), Err(DbError::SchemaVersion(msg)) if msg.contains("Archive or delete"))
+        matches!(SyncDatabase::open(&v16), Err(DbError::SchemaVersion(msg)) if msg.contains("supported backup"))
     );
     assert!(matches!(
         ReadOnlyDb::open(&v16),
@@ -202,6 +203,122 @@ fn assert_missing_and_corrupt_schema_gates(dir: &Path) {
         !missing_db.exists(),
         "read-only open must never create file"
     );
+}
+
+fn sample_job_run(summary: &str) -> NewJobRun {
+    NewJobRun {
+        kind: "search_and_trash".to_owned(),
+        outcome: "completed".to_owned(),
+        ok: true,
+        interrupted: false,
+        dry_run: false,
+        started_at: "2026-12-23 10:00:00".to_owned(),
+        finished_at: "2026-12-23 10:01:00".to_owned(),
+        summary: summary.to_owned(),
+        error: None,
+        scope: None,
+        phase: None,
+        processed: Some(2),
+        skipped: None,
+        failed: Some(0),
+        matched: Some(2),
+        remaining: None,
+    }
+}
+
+#[test]
+fn test_previous_schema_version_migrates_in_place() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("state.sqlite3");
+    let db = SyncDatabase::open(&db_path).unwrap();
+    let run_id = db.runs.start_sync_run(Some("sync")).unwrap();
+    db.runs
+        .finish_sync_run(&FinishSyncRunParams::completed(run_id))
+        .unwrap();
+    db.close();
+
+    // Rewind to exactly the previous schema: drop the new table, restore the
+    // old stamp. Existing rows must survive the migration.
+    let conn = SqliteConnection::open(&db_path).unwrap();
+    conn.execute_batch(&format!(
+        "DROP TABLE job_runs; DROP INDEX idx_users_album; PRAGMA user_version = {};",
+        SCHEMA_VERSION - 1
+    ))
+    .unwrap();
+    drop(conn);
+    assert_eq!(read_user_version(&db_path), Some(SCHEMA_VERSION - 1));
+
+    // Read-only opens never migrate; they explain how to upgrade.
+    match ReadOnlyDb::open(&db_path) {
+        Err(DbError::SchemaVersion(msg)) => {
+            assert!(msg.contains("Desktop Studio"), "unexpected message: {msg}");
+        }
+        other => panic!("expected schema error, got {other:?}"),
+    }
+
+    // A plain writer open of an existing file must not migrate either: only
+    // the explicitly locked upgrade path may change the schema.
+    assert!(matches!(
+        SyncDatabase::open_existing(&db_path),
+        Err(DbError::SchemaVersion(_))
+    ));
+    assert_eq!(read_user_version(&db_path), Some(SCHEMA_VERSION - 1));
+
+    // The upgrade path migrates in place and repairs missing indexes.
+    let db = SyncDatabase::open_existing_for_upgrade(&db_path).unwrap();
+    assert_eq!(read_user_version(&db_path), Some(SCHEMA_VERSION));
+    assert!(sqlite_index_exists(
+        &raw_sqlite(&db_path),
+        "idx_users_album"
+    ));
+    assert_eq!(db.runs.get_recent_runs(10).unwrap().len(), 1);
+    db.job_runs.insert(&sample_job_run("first")).unwrap();
+    db.close();
+
+    // The migrated table is complete enough to read through both facades.
+    let ro = ReadOnlyDb::open(&db_path).unwrap();
+    let rows = ro.get_recent_job_runs(10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "search_and_trash");
+    assert_eq!(rows[0].processed, Some(2));
+    assert_eq!(rows[0].skipped, None);
+    drop(ro);
+
+    // Reopening an already-current database is a no-op.
+    let db = SyncDatabase::open(&db_path).unwrap();
+    assert_eq!(db.job_runs.recent(10).unwrap().len(), 1);
+}
+
+#[test]
+fn failed_schema_verification_rolls_back_the_entire_upgrade() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    SyncDatabase::open(&path).unwrap().close();
+    let conn = SqliteConnection::open(&path).unwrap();
+    conn.execute_batch("DROP TABLE job_runs; DROP TABLE users; PRAGMA user_version = 20;")
+        .unwrap();
+
+    assert!(matches!(
+        SyncDatabase::open_existing_for_upgrade(&path),
+        Err(DbError::SchemaVersion(msg)) if msg.contains("users")
+    ));
+    assert_eq!(read_user_version(&path), Some(20));
+    assert!(!conn.table_exists(None, "job_runs").unwrap());
+}
+
+#[test]
+fn test_job_runs_history_is_bounded() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap();
+    for i in 0..JOB_RUNS_RETENTION + 2 {
+        db.job_runs
+            .insert(&sample_job_run(&format!("run {i}")))
+            .unwrap();
+    }
+    let rows = db.job_runs.recent(usize::MAX).unwrap();
+    assert_eq!(i64::try_from(rows.len()).unwrap(), JOB_RUNS_RETENTION);
+    assert_eq!(rows[0].summary, format!("run {}", JOB_RUNS_RETENTION + 1));
+    assert_eq!(rows.last().unwrap().summary, format!("run {}", 2));
 }
 
 #[test]

@@ -13,11 +13,11 @@ use crate::desktop::types::{
     JobOutcomeText, JobPhase, JobProgressDto, JobText, LastJobOutcomeDto, LiveWatchState,
     LiveWatchStatusDto,
 };
-use chrono::Local;
+use chrono::{Local, Utc};
 use w2g_core::config::Settings;
 use w2g_core::logging::{LogFieldValue, log_warn};
 use w2g_core::shutdown::GracefulShutdown;
-use w2g_db::DbError;
+use w2g_db::{DbError, NewJobRun, SyncDatabase};
 use w2g_gphotos::error::{GPhotosError, RpcError, google_http_status};
 use w2g_sync::SyncError;
 use w2g_sync::discovery::watch::WatchCommitOutcome;
@@ -373,6 +373,7 @@ pub(super) struct ActiveJobState {
     pub(super) id: u64,
     pub(super) kind: JobKind,
     pub(super) started_at: String,
+    pub(super) started_utc: String,
     pub(super) stop_requested: bool,
     pub(super) dry_run: bool,
     scope: Option<String>,
@@ -748,7 +749,13 @@ impl JobRunner {
         };
         let id = state.next_job_id;
         state.next_job_id += 1;
-        let started_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        // One instant for both stamps so display and persistence agree.
+        let now = Utc::now();
+        let started_at = now
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let started_utc = now.format("%Y-%m-%d %H:%M:%S").to_string();
         let shutdown = Arc::new(GracefulShutdown::new());
         let progress = Arc::new(Mutex::new(JobProgressDto {
             phase: JobPhase::Queued,
@@ -760,6 +767,7 @@ impl JobRunner {
             id,
             kind,
             started_at: started_at.clone(),
+            started_utc,
             stop_requested: false,
             dry_run,
             scope,
@@ -867,7 +875,11 @@ impl JobRunner {
         started_at: String,
         res: Result<JobCompletion, DesktopJobError>,
     ) {
-        let finished_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let finished = Utc::now();
+        let finished_at = finished
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
         let (summary, local_summary, error, details, interrupted) = match res {
             Ok(job) => (job.summary, job.local_summary, None, job.details, false),
             Err(err) => {
@@ -903,15 +915,21 @@ impl JobRunner {
         if kind == JobKind::Sync || outcome.is_failure() {
             self.auth.invalidate();
         }
-        if let Ok(mut state) = self.state.lock() {
-            let progress = state
+        let history = {
+            let mut history = None;
+            let mut state = w2g_core::lock_mutex(&self.state);
+            if let Some(job) = state
                 .sync_job
                 .iter()
                 .chain(state.maint_jobs.values())
                 .find(|job| job.id == id)
-                .map(|job| (job.progress_snapshot(false).phase, job.scope.clone()));
-            if let Some((phase, scope)) = progress {
-                outcome.scope = scope;
+            {
+                let phase = job.progress_snapshot(false).phase;
+                outcome.scope.clone_from(&job.scope);
+                // Scheduled cleanup shares a lane even when only Archive ran.
+                if kind == JobKind::SearchAndTrash && phase == JobPhase::ArchiveToTrash {
+                    outcome.kind = JobKind::ArchiveToTrash;
+                }
                 let kind = outcome.outcome_kind();
                 outcome
                     .details
@@ -921,14 +939,82 @@ impl JobRunner {
                         phase: None,
                     })
                     .phase = Some(phase);
+                // A committed sync row already owns this result, including failures.
+                if job
+                    .activity
+                    .as_ref()
+                    .and_then(|a| a.snapshot().run_id)
+                    .is_none()
+                {
+                    history = Some((job.dry_run, job.started_utc.clone()));
+                }
             }
             if state.sync_job.as_ref().is_some_and(|j| j.id == id) {
                 state.sync_job = None;
             }
             state.maint_jobs.retain(|_, j| j.id != id);
-            state.last_outcome = Some(outcome);
+            state.last_outcome = Some(outcome.clone());
+            history
+        };
+        if let Some((dry_run, started_utc)) = history {
+            self.persist_job_history(&outcome, dry_run, started_utc, finished);
         }
         (self.notify_ui)();
+    }
+
+    /// Append the finished job to the bounded History log; never fails the job.
+    fn persist_job_history(
+        &self,
+        outcome: &LastJobOutcomeDto,
+        dry_run: bool,
+        started_utc: String,
+        finished: chrono::DateTime<Utc>,
+    ) {
+        if !self.db_path.is_file() {
+            return;
+        }
+        let details = outcome.details;
+        let counts = details.map_or(JobOutcomeCounts::default(), |value| value.counts);
+        let saturate = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        let run = NewJobRun {
+            kind: outcome.kind.as_str().to_owned(),
+            outcome: outcome.outcome_kind().as_str().to_owned(),
+            ok: outcome.ok,
+            interrupted: outcome.interrupted,
+            dry_run,
+            started_at: started_utc,
+            finished_at: finished.format("%Y-%m-%d %H:%M:%S").to_string(),
+            summary: if outcome.error.is_some() {
+                String::new()
+            } else {
+                outcome
+                    .local_summary
+                    .as_ref()
+                    .and_then(|text| serde_json::to_string(text).ok())
+                    .unwrap_or_else(|| outcome.summary.clone())
+            },
+            error: outcome.error.clone(),
+            scope: outcome.scope.clone(),
+            phase: details
+                .and_then(|value| value.phase)
+                .map(JobPhase::as_str)
+                .map(str::to_owned),
+            processed: counts.processed.map(saturate),
+            skipped: counts.skipped.map(saturate),
+            failed: counts.failed.map(saturate),
+            matched: counts.matched.map(saturate),
+            remaining: counts.remaining.map(saturate),
+        };
+        let result = SyncDatabase::open_existing(&self.db_path)
+            .and_then(|db| db.job_runs.insert(&run).map(|_| ()));
+        if let Err(err) = result {
+            log_warn(
+                "desktop.jobs",
+                Some("job_history_write_failed"),
+                &[("kind", LogFieldValue::from(run.kind.as_str()))],
+                &err.to_string(),
+            );
+        }
     }
 
     fn report_job_failure(&self, id: u64, kind: JobKind, reason: &'static str) {
@@ -1421,6 +1507,203 @@ mod tests {
         );
         assert_eq!(outcome.details.unwrap().counts.processed, None);
         assert!(outcome.is_failure());
+    }
+
+    #[test]
+    fn scheduled_archive_keeps_its_kind_counts_and_localized_summary() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let db = SyncDatabase::open(&runner.db_path).unwrap();
+        let slot = runner
+            .reserve_slot(
+                JobSlotTarget::Maint {
+                    lane: MaintLane::GphotosSearch,
+                    kind: JobKind::SearchAndTrash,
+                },
+                false,
+            )
+            .unwrap();
+        let release = start_held_fixture(
+            &runner,
+            slot,
+            JobKind::SearchAndTrash,
+            JobPhase::ArchiveToTrash,
+            || {
+                Ok(JobCompletion::with_text(
+                    JobText::new(
+                        "Trashed {} of {} uploaded Archive item(s) ({} total remote)",
+                        ["2".into(), "2".into(), "5".into()],
+                    ),
+                    JobOutcomeKind::Completed,
+                    JobOutcomeCounts {
+                        processed: Some(2),
+                        matched: Some(2),
+                        ..Default::default()
+                    },
+                ))
+            },
+        );
+        release.send(()).unwrap();
+        runner.drain_worker_blocking();
+        let rows = db.job_runs.recent(10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, "archive_to_trash");
+        assert_eq!(rows[0].processed, Some(2));
+        assert_eq!(rows[0].skipped, None);
+        let text: JobText = serde_json::from_str(&rows[0].summary).unwrap();
+        assert_eq!(
+            text.english(),
+            "Trashed 2 of 2 uploaded Archive item(s) (5 total remote)"
+        );
+    }
+
+    #[test]
+    fn sync_history_preserves_scoped_preflight_failures_and_never_duplicates_audited_runs() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let db = SyncDatabase::open(&runner.db_path).unwrap();
+        for (preview, audited) in [(false, false), (true, false), (false, true)] {
+            let activity = RunActivity::new();
+            let slot = runner
+                .reserve_slot_with_scope(
+                    JobSlotTarget::Sync {
+                        batch_progress: BatchProgress::new(),
+                        activity: activity.clone(),
+                    },
+                    preview,
+                    Some("Fixture".into()),
+                )
+                .unwrap();
+            if audited {
+                activity.set_run_id(Some(db.runs.start_sync_run(Some("sync")).unwrap()));
+            }
+            let release =
+                start_held_fixture(&runner, slot, JobKind::Sync, JobPhase::Starting, || {
+                    Err(DesktopJobError::Message("fixture failure".into()))
+                });
+            release.send(()).unwrap();
+            runner.drain_worker_blocking();
+        }
+        let rows = db.job_runs.recent(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].dry_run);
+        assert!(!rows[1].dry_run);
+        assert_eq!(rows[1].scope.as_deref(), Some("Fixture"));
+        assert_eq!(rows[1].phase.as_deref(), Some("starting"));
+        assert_eq!(rows[1].error.as_deref(), Some("fixture failure"));
+        assert_eq!(rows[1].summary, "");
+    }
+
+    #[test]
+    fn busy_library_defers_upgrade_until_the_next_locked_sync() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        w2g_db::demo::create_v20(&runner.db_path).unwrap();
+        let lock = runner.config.acquire_run_lock().unwrap();
+        assert!(matches!(
+            crate::app_ops::upgrade_state_for_startup(&runner.db_path, dir.path()),
+            Err(crate::error::AppError::Lock(_))
+        ));
+        assert!(!runner.has_due_repairs());
+        runner
+            .start_job(crate::desktop::types::JobStartReq::CheckDb)
+            .unwrap();
+        runner.drain_worker_blocking();
+        assert_eq!(w2g_db::read_user_version(&runner.db_path), Some(20));
+        drop(lock);
+
+        let request = SyncStartReq {
+            album: Some("Alpine light".into()),
+            dry_run: true,
+            wall_pages: Some(1),
+            uids: None,
+        };
+        // Force a source mismatch after loading albums so no worker starts.
+        let err = runner.start_sync_checked(&request, Some(&[])).unwrap_err();
+        assert!(err.message.contains("saved sources changed"), "{err:?}");
+        assert_eq!(
+            w2g_db::read_user_version(&runner.db_path),
+            Some(w2g_core::constants::SCHEMA_VERSION)
+        );
+    }
+
+    #[test]
+    fn finished_job_never_resurrects_a_missing_database() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        let slot = runner
+            .reserve_slot(
+                JobSlotTarget::Maint {
+                    lane: MaintLane::ExclusiveDb,
+                    kind: JobKind::Vacuum,
+                },
+                false,
+            )
+            .unwrap();
+        runner.finish_job_slot(
+            slot.id,
+            JobKind::Vacuum,
+            slot.started_at,
+            Ok("done".to_owned().into()),
+        );
+        assert!(
+            !runner.db_path.exists(),
+            "history must not create a deleted database"
+        );
+        assert!(runner.snapshot_for_app_state().last_outcome.is_some());
+    }
+
+    #[test]
+    fn finished_job_stores_the_reserved_utc_instant_verbatim() {
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        w2g_db::SyncDatabase::open(&runner.db_path)
+            .expect("open the fixture database")
+            .close();
+        let slot = runner
+            .reserve_slot(
+                JobSlotTarget::Maint {
+                    lane: MaintLane::CheckDb,
+                    kind: JobKind::CheckDb,
+                },
+                false,
+            )
+            .expect("reserve the maintenance slot");
+        let started_utc = {
+            let state = runner.state.lock().expect("lock job state");
+            state
+                .maint_jobs
+                .values()
+                .next()
+                .expect("the reserved job")
+                .started_utc
+                .clone()
+        };
+        // A sentinel no local->UTC conversion can produce, so the assertion
+        // below fails if the verbatim path regresses (even on UTC hosts).
+        let sentinel = "2000-01-01 00:00:00";
+        let mut state = runner.state.lock().expect("lock job state");
+        state
+            .maint_jobs
+            .values_mut()
+            .next()
+            .expect("the reserved job")
+            .started_utc = sentinel.to_owned();
+        drop(state);
+        let release =
+            start_held_fixture(&runner, slot, JobKind::CheckDb, JobPhase::CheckDb, || {
+                Ok("done".to_owned().into())
+            });
+        release.send(()).expect("release the fixture job");
+        runner.drain_worker_blocking();
+
+        let db = w2g_db::SyncDatabase::open(&runner.db_path).expect("reopen the database");
+        let rows = db.job_runs.recent(10).expect("read history");
+        assert_eq!(rows.len(), 1);
+        // The exact instant reserved for the job is stored, not a DST guess
+        // reconstructed from the local display stamp.
+        assert_ne!(started_utc, sentinel);
+        assert_eq!(rows[0].started_at, sentinel);
     }
 
     #[test]

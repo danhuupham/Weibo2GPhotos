@@ -726,7 +726,7 @@ impl JobRunner {
         if !self.db_path.is_file() {
             return false;
         }
-        match SyncDatabase::open(&self.db_path) {
+        match SyncDatabase::open_existing(&self.db_path) {
             Ok(db) => db.repair_jobs.list_due(1).is_ok_and(|due| !due.is_empty()),
             Err(_) => false,
         }
@@ -1247,7 +1247,7 @@ impl JobRunner {
         let outcome = if dry_run {
             ReadOnlyDb::open(&self.db_path)?.preview_reset_account(uid, mode)?
         } else {
-            SyncDatabase::open(&self.db_path)?.reset_account(uid, mode, false)?
+            SyncDatabase::open_existing(&self.db_path)?.reset_account(uid, mode, false)?
         };
         let key = match (dry_run, outcome.mode) {
             (true, ResetMode::Discovery) => "[dry-run] Preview reset Discovery for {} ({})",

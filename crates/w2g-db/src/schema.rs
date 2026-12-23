@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use w2g_core::text::vietnamese_fold;
 
 use crate::error::DbError;
@@ -25,7 +25,7 @@ pub(crate) const META_FEED_WATERMARK_ID: &str = "feed_watermark_id";
 pub(crate) const META_FEED_WATERMARK_TS: &str = "feed_watermark_ts";
 
 /// Tables every valid state database must contain.
-pub(crate) const REQUIRED_TABLES: [&str; 9] = [
+pub(crate) const REQUIRED_TABLES: [&str; 10] = [
     "meta",
     "albums",
     "album_shards",
@@ -35,6 +35,7 @@ pub(crate) const REQUIRED_TABLES: [&str; 9] = [
     "photos",
     "sync_runs",
     "album_repair_jobs",
+    "job_runs",
 ];
 
 /// Busy timeout applied to every connection (sync writer, readers, short writers).
@@ -81,6 +82,23 @@ pub(crate) fn open_writer(db_path: &Path) -> Result<Connection, DbError> {
     Ok(conn)
 }
 
+/// Open a read-write connection to an existing database; never creates the file.
+pub(crate) fn open_writer_existing(db_path: &Path) -> Result<Connection, DbError> {
+    let conn =
+        Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|err| {
+            match err {
+                rusqlite::Error::SqliteFailure(code, _)
+                    if code.code == rusqlite::ErrorCode::CannotOpen =>
+                {
+                    DbError::NotFound(db_path.display().to_string())
+                }
+                err => err.into(),
+            }
+        })?;
+    apply_pragmas(&conn, true)?;
+    Ok(conn)
+}
+
 /// Open a strictly read-only connection. Missing files are never created.
 pub(crate) fn open_reader(db_path: &Path) -> Result<Connection, DbError> {
     if !db_path.is_file() {
@@ -109,9 +127,14 @@ pub fn read_user_version(db_path: &Path) -> Option<i32> {
 pub fn schema_version_message(db_path: &Path, version: i32, actor: &str) -> String {
     let hint = if version > SCHEMA_VERSION {
         "Use a newer build of Weibo2GPhotos to read it.".to_owned()
+    } else if version == SCHEMA_VERSION - 1 {
+        format!(
+            "Back up the database, then open Desktop Studio or run rebuild-indexes to upgrade it to v{SCHEMA_VERSION}."
+        )
     } else {
         format!(
-            "This {actor} opens schema v{SCHEMA_VERSION} only. Archive or delete this one, then run again."
+            "Only v{} can be upgraded. Keep this file and restore a supported backup.",
+            SCHEMA_VERSION - 1
         )
     };
     format!(
@@ -120,18 +143,8 @@ pub fn schema_version_message(db_path: &Path, version: i32, actor: &str) -> Stri
     )
 }
 
-/// Verify `PRAGMA user_version` and required tables on an open connection.
-pub(crate) fn verify_sqlite_schema(
-    conn: &Connection,
-    db_path: &Path,
-    actor: &str,
-) -> Result<(), DbError> {
-    let version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
-    if version != SCHEMA_VERSION {
-        return Err(DbError::SchemaVersion(schema_version_message(
-            db_path, version, actor,
-        )));
-    }
+/// Verify that every required table exists on an open connection.
+pub(crate) fn verify_required_tables(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let present = {
         let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
         stmt.query_map([], |row| row.get::<_, String>(0))?
@@ -154,9 +167,78 @@ pub(crate) fn verify_sqlite_schema(
     Ok(())
 }
 
+/// Verify `PRAGMA user_version` and required tables on an open connection.
+pub(crate) fn verify_sqlite_schema(
+    conn: &Connection,
+    db_path: &Path,
+    actor: &str,
+) -> Result<(), DbError> {
+    let version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    if version != SCHEMA_VERSION {
+        return Err(DbError::SchemaVersion(schema_version_message(
+            db_path, version, actor,
+        )));
+    }
+    verify_required_tables(conn, db_path)
+}
+
+/// Apply one forward migration step for a database at `from`.
+///
+/// Callers must ensure `from` is exactly the previous version.
+/// Add one arm per released schema version and never renumber existing arms.
+pub(crate) fn migrate_step(conn: &Connection, from: i32) -> Result<(), DbError> {
+    match from {
+        // v20 -> v21: bounded Studio job history.
+        20 => exec_batch(conn, JOB_RUNS_TABLE_SQL),
+        _ => Err(DbError::SchemaVersion(format!(
+            "No migration step from schema v{from}; open it with the release that supports that version first."
+        ))),
+    }
+}
+
+/// Upgrade an existing database that is exactly one version behind.
+///
+/// The version is re-read inside the write transaction, so a concurrent
+/// upgrader that already committed is a no-op instead of a duplicate DDL
+/// error. The version stamp is written only after the required tables are
+/// verified and missing indexes repaired, so a failed step rolls back to
+/// the previous version. An already-current database only needs these checks
+/// and index healing.
+pub(crate) fn migrate_to_current(conn: &mut Connection, db_path: &Path) -> Result<(), DbError> {
+    let version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    if version == SCHEMA_VERSION {
+        verify_sqlite_schema(conn, db_path, "build")?;
+        return ensure_indexes(conn);
+    }
+    if version != SCHEMA_VERSION - 1 {
+        return Err(DbError::SchemaVersion(schema_version_message(
+            db_path, version, "build",
+        )));
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current: i32 = tx.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    if current != SCHEMA_VERSION {
+        if current != SCHEMA_VERSION - 1 {
+            return Err(DbError::SchemaVersion(schema_version_message(
+                db_path, current, "build",
+            )));
+        }
+        migrate_step(&tx, current)?;
+    }
+    verify_required_tables(&tx, db_path)?;
+    ensure_indexes(&tx)?;
+    if current != SCHEMA_VERSION {
+        tx.pragma_update(None, "user_version", SQLITE_USER_VERSION)
+            .map_err(sql_err)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Create all primary tables (no secondary indexes) and stamp the schema version.
 pub(crate) fn create_tables(conn: &Connection) -> Result<(), DbError> {
     exec_batch(conn, TABLE_SQL)?;
+    exec_batch(conn, JOB_RUNS_TABLE_SQL)?;
     conn.pragma_update(None, "user_version", SQLITE_USER_VERSION)
         .map_err(sql_err)?;
     Ok(())
@@ -400,6 +482,30 @@ CREATE VIEW uploaded_photos AS SELECT * FROM photos WHERE status = 'uploaded';
 CREATE VIEW pending_posts AS SELECT * FROM posts WHERE status = 'pending';
 ";
 
+/// `job_runs` DDL shared by fresh creation and the forward migration, so the
+/// migrated table cannot drift from the current definition.
+pub(crate) const JOB_RUNS_TABLE_SQL: &str = "
+CREATE TABLE job_runs (
+    job_run_id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
+    interrupted INTEGER NOT NULL DEFAULT 0 CHECK (interrupted IN (0, 1)),
+    dry_run INTEGER NOT NULL DEFAULT 0 CHECK (dry_run IN (0, 1)),
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    scope TEXT,
+    phase TEXT,
+    processed INTEGER,
+    skipped INTEGER,
+    failed INTEGER,
+    matched INTEGER,
+    remaining INTEGER
+) STRICT;
+";
+
 pub(crate) const INDEX_SQL: &str = "
 CREATE INDEX IF NOT EXISTS idx_users_album ON users (album_num, uid_rank, uid);
 CREATE INDEX IF NOT EXISTS idx_posts_uid_status_posted ON posts (uid, status, posted_ts DESC, post_id);
@@ -430,3 +536,70 @@ CREATE INDEX IF NOT EXISTS idx_photos_uploaded_cover ON photos (final_bytes, cap
 CREATE INDEX IF NOT EXISTS idx_photos_live_url ON photos (uid) WHERE live_video_url IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_repair_jobs_album ON album_repair_jobs (album_num);
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_index_repair_rolls_back_upgrade() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("upgrade.sqlite3");
+        crate::SyncDatabase::open(&path).unwrap().close();
+        let mut conn = open_writer_existing(&path).unwrap();
+        conn.execute_batch(
+            "DROP INDEX idx_repair_jobs_album;
+             WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM ids WHERE i < 6000)
+             INSERT INTO album_repair_jobs (album_num) SELECT i FROM ids;
+             DROP TABLE job_runs;
+             PRAGMA user_version = 20;",
+        )
+        .unwrap();
+
+        // The dropped table leaves room for its recreation, but not the populated index.
+        let original_indexes = index_count(&conn).unwrap();
+        let page_count: i64 = conn
+            .pragma_query_value(None, "page_count", |row| row.get(0))
+            .unwrap();
+        let max_pages: i64 = conn
+            .pragma_query_value(None, "max_page_count", |row| row.get(0))
+            .unwrap();
+        conn.pragma_update(None, "max_page_count", page_count + 1)
+            .unwrap();
+
+        let result = migrate_to_current(&mut conn, &path);
+        assert!(
+            matches!(&result, Err(DbError::Sqlite(err)) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)),
+            "{result:?}"
+        );
+        assert_eq!(read_user_version(&path), Some(20));
+        let reader = open_reader(&path).unwrap();
+        assert!(!reader.table_exists(None, "job_runs").unwrap());
+        assert_eq!(index_count(&reader).unwrap(), original_indexes);
+        let count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM album_repair_jobs", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 6000);
+        let integrity: String = reader
+            .pragma_query_value(None, "integrity_check", |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        drop(reader);
+
+        conn.pragma_update(None, "max_page_count", max_pages)
+            .unwrap();
+        migrate_to_current(&mut conn, &path).unwrap();
+        assert_eq!(read_user_version(&path), Some(SQLITE_USER_VERSION));
+        assert!(conn.table_exists(None, "job_runs").unwrap());
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM album_repair_jobs INDEXED BY idx_repair_jobs_album",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 6000);
+    }
+}

@@ -143,6 +143,10 @@ impl RunActivity {
         Self(NotifiedCell::with_notifier(on_change))
     }
 
+    pub fn set_run_id(&self, run_id: Option<i64>) {
+        self.0.update(|guard| guard.snap.run_id = run_id);
+    }
+
     pub fn start_discovery(&self, total_uids: usize) {
         self.0.update(|guard| {
             guard.snap.total_uids = total_uids;

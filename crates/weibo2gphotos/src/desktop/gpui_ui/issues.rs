@@ -24,7 +24,7 @@ use w2g_db::queries::overview::RECENT_RUNS_LIMIT;
 use w2g_db::{DbError, FailureClass, FailuresPayload, ReadOnlyDb, SyncRunRecord};
 
 use super::{
-    StudioRoute,
+    StudioRoute, Workspace,
     theme::{FontRole, Tone, paint_scope, tone, with_role_font},
 };
 use crate::desktop::runtime::DesktopRuntime;
@@ -390,10 +390,24 @@ impl IssuesPane {
     }
 
     fn sync_history(&self, wide: bool, entity: &Entity<Self>, cx: &App) -> gpui::Stateful<Div> {
-        let title = div()
+        let open_history = {
+            let entity = entity.clone();
+            Button::new("issues-open-history")
+                .ghost()
+                .icon(IconName::ChevronRight)
+                .label(tr("View all history"))
+                .on_click(move |_, _, cx| {
+                    entity.update(cx, |_, cx| {
+                        cx.emit(StudioRoute::Workspace(Workspace::History));
+                    });
+                })
+        };
+        let title = h_flex()
+            .justify_between()
             .text_color(cx.theme().muted_foreground)
             .line_height(gpui::relative(1.25))
-            .child(section_heading(tr("Sync history")));
+            .child(section_heading(tr("Sync history")))
+            .child(open_history);
         let mut surface = v_flex()
             .w_full()
             .bg(cx.theme().group_box)

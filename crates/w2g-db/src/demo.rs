@@ -58,6 +58,20 @@ const TITLES: [&str; 20] = [
 
 /// Create a new library at an absolute path. A fixed anchor reproduces dates.
 pub fn create(path: &Path, scenario: Scenario, anchor: DateTime<Utc>) -> Result<(), DbError> {
+    create_library(path, scenario, anchor, false)
+}
+
+/// Create an isolated pre-History library for host upgrade and lock tests.
+pub fn create_v20(path: &Path) -> Result<(), DbError> {
+    create_library(path, Scenario::Normal, Utc::now(), true)
+}
+
+fn create_library(
+    path: &Path,
+    scenario: Scenario,
+    anchor: DateTime<Utc>,
+    v20: bool,
+) -> Result<(), DbError> {
     // SQLite can reinterpret relative names such as file:library as database URIs.
     if !path.is_absolute() {
         return Err(std::io::Error::new(
@@ -82,6 +96,9 @@ pub fn create(path: &Path, scenario: Scenario, anchor: DateTime<Utc>) -> Result<
     set_meta_i64(&tx, META_NEXT_RUN_ID, runs + 1)?;
     // Bulk-load before indexing so the large library never needs a Rust collection of all photos.
     schema::create_indexes(&tx)?;
+    if v20 {
+        tx.execute_batch("DROP TABLE job_runs; PRAGMA user_version = 20;")?;
+    }
     tx.commit()?;
     Ok(())
 }

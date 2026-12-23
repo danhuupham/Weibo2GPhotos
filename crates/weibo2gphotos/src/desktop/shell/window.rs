@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::Root;
 use rand::Rng;
-use w2g_core::logging::{log_error, log_info};
+use w2g_core::logging::{log_error, log_info, log_warn};
 
 use crate::desktop::gpui_ui::StudioRoot;
 use crate::desktop::ipc::{
@@ -413,6 +413,14 @@ pub(crate) fn run_desktop_app(
         wake: wake_tx,
         show: Arc::new(AtomicBool::new(false)),
     };
+    if let Err(err) = crate::app_ops::upgrade_state_for_startup(db_path, app_home) {
+        log_warn(
+            "desktop.window",
+            Some("state_db_migrate_failed"),
+            &[],
+            &err.to_string(),
+        );
+    }
     let runtime = DesktopRuntime::new(
         app_home.to_path_buf(),
         config_path.to_path_buf(),

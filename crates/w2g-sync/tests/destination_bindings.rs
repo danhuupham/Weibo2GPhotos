@@ -63,6 +63,7 @@ mod tests {
             backend,
             Arc::new(GracefulShutdown::new()),
         )
+        .0
     }
 
     fn run_with_shutdown(
@@ -71,8 +72,9 @@ mod tests {
         media: &Arc<MockMedia>,
         backend: &Arc<MockRpcBackend>,
         shutdown: Arc<GracefulShutdown>,
-    ) -> Result<SyncStats, SyncError> {
-        run_sync_with_deps_options(
+    ) -> (Result<SyncStats, SyncError>, Option<i64>) {
+        let activity = w2g_sync::progress::counters::RunActivity::new();
+        let result = run_sync_with_deps_options(
             settings,
             SyncDeps {
                 db: Arc::clone(db),
@@ -83,7 +85,7 @@ mod tests {
                 shutdown,
                 report_interval_secs: None,
                 batch_progress: None,
-                activity: None,
+                activity: Some(activity.clone()),
             },
             None,
             true,
@@ -92,7 +94,8 @@ mod tests {
                 skip_discovery: true,
                 ..Default::default()
             },
-        )
+        );
+        (result, activity.snapshot().run_id)
     }
 
     fn bind_all_albums(db: &SyncDatabase, settings: &Settings) {
@@ -469,9 +472,16 @@ mod tests {
             status_code: Some(401),
         });
 
-        let err = run(&settings, &db, &media, &backend).unwrap_err();
-
+        let (result, run_id) = run_with_shutdown(
+            &settings,
+            &db,
+            &media,
+            &backend,
+            Arc::new(GracefulShutdown::new()),
+        );
+        let err = result.unwrap_err();
         assert!(err.is_google_auth_expired(), "{err}");
+        assert_eq!(run_id, Some(db.runs.get_recent_runs(1).unwrap()[0].run_id));
         assert_eq!(backend.stage_upload_calls.load(Ordering::SeqCst), 0);
         let detail = db
             .query_photo_detail("expired_uid", "expired_pic")
@@ -492,8 +502,15 @@ mod tests {
         seed_pending(&db, &media, "dry_uid", "dry_pic", 41);
         let backend = Arc::new(MockRpcBackend::default());
 
-        run(&settings, &db, &media, &backend).unwrap();
-
+        let (result, run_id) = run_with_shutdown(
+            &settings,
+            &db,
+            &media,
+            &backend,
+            Arc::new(GracefulShutdown::new()),
+        );
+        result.unwrap();
+        assert_eq!(run_id, None);
         assert_eq!(checked_ids(&backend), Vec::<String>::new());
         assert_eq!(backend.stage_upload_calls.load(Ordering::SeqCst), 0);
     }
