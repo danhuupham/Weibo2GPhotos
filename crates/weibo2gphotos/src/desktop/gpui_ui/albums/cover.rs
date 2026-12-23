@@ -1139,11 +1139,8 @@ impl AlbumsPane {
             })
             .when_some(self.covers.notice.as_ref(), |body, notice| body.child(notice.line()))
             .when_some(self.notice.as_ref(), |body, notice| {
-                let (color, label) = match notice {
-                    Ok(label) => (Tone::Success, label),
-                    Err(label) => (Tone::Danger, label),
-                };
-                body.child(cover_feedback_line("cover-album-notice", color, label.clone()))
+                let (color, label) = super::album_notice_label(notice);
+                body.child(cover_feedback_line("cover-album-notice", color, label))
             })
             .when_some(cached_error, |body, error| {
                 body.child(cover_feedback_line(
@@ -1978,26 +1975,35 @@ mod tests {
         assert_eq!(cover_geometry(&albums, cx)?, before, "keyboard cancel");
         assert_eq!(w2g_db::db_version_token(&db_path), db_token);
 
+        check_cover_dispatch_outcomes(&albums, cx, &before)?;
+        assert_eq!(w2g_db::db_version_token(&db_path), db_token);
+
+        check_cached_cover_warning(&albums, cx, &before)?;
+        Some(())
+    }
+
+    fn check_cover_dispatch_outcomes(
+        albums: &gpui::Entity<AlbumsPane>,
+        cx: &mut VisualTestContext,
+        before: &CoverGeometry,
+    ) -> Option<()> {
         let failure = "Synthetic maintenance lock is held. ".repeat(24);
-        check_cover_dispatch_geometry(&albums, cx, &before, false, Err(failure))?;
+        check_cover_dispatch_geometry(albums, cx, before, false, Err(failure))?;
         albums.update(cx, |pane, cx| {
             pane.covers.focus_error = Some("Synthetic candidate read error. ".repeat(24));
             cx.notify();
         });
         cx.run_until_parked();
-        assert_eq!(cover_geometry(&albums, cx)?, before, "cached read failure");
+        assert_eq!(&cover_geometry(albums, cx)?, before, "cached read failure");
         for dry_run in [true, false] {
             check_cover_dispatch_geometry(
-                &albums,
+                albums,
                 cx,
-                &before,
+                before,
                 dry_run,
                 Ok("Started Apply Covers".into()),
             )?;
         }
-        assert_eq!(w2g_db::db_version_token(&db_path), db_token);
-
-        check_cached_cover_warning(&albums, cx, &before)?;
         Some(())
     }
 
@@ -3439,7 +3445,9 @@ mod tests {
             pane.covers.thumbnail_stub = Some(Arc::new(|pid| {
                 (pid != "fit-pid-40").then(|| border_fixture(24, 24))
             }));
-            pane.notice = Some(Ok("Picked a cover locally for Strip fit.".to_owned()));
+            pane.notice = Some(Ok(super::super::AlbumReceipt::Label(
+                "Primary destination saved. Preview before uploading.",
+            )));
             pane.refresh(cx);
         });
         cx.run_until_parked();

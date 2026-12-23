@@ -61,16 +61,58 @@ pub(super) struct AlbumDraft {
     pub(super) aspect_ratios: String,
 }
 
-fn parse_opt_float_field(raw: &str, key: &str, name: &str) -> Result<Option<f64>, String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AlbumProblem {
+    Label(&'static str),
+    InvalidUids(String),
+    InvalidNumber {
+        field: &'static str,
+        cause: String,
+    },
+    InvalidSetting(String),
+    InvalidAspect {
+        item: String,
+        album: String,
+        cause: String,
+    },
+    Verbatim(String),
+}
+
+impl AlbumProblem {
+    pub(super) fn text(&self) -> String {
+        match self {
+            Self::Label(key) => tr(key).to_owned(),
+            Self::InvalidUids(cause) => message("Invalid Weibo UID list: {}", &[cause]),
+            Self::InvalidNumber { field, cause } => {
+                message("'{}' must be a valid number: {}", &[field, cause])
+            }
+            Self::InvalidSetting(cause) => message("Invalid album setting: {}", &[cause]),
+            Self::InvalidAspect { item, album, cause } => message(
+                "Invalid aspect ratio '{}' for album '{}': {}.",
+                &[item, album, cause],
+            ),
+            Self::Verbatim(detail) => detail.clone(),
+        }
+    }
+}
+
+fn parse_opt_float_field(
+    raw: &str,
+    key: &'static str,
+    name: &str,
+) -> Result<Option<f64>, AlbumProblem> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
-    let val: f64 = trimmed
-        .parse()
-        .map_err(|err| message("'{}' must be a valid number: {}", &[&key, &err]))?;
+    let val = trimmed
+        .parse::<f64>()
+        .map_err(|err| AlbumProblem::InvalidNumber {
+            field: key,
+            cause: err.to_string(),
+        })?;
     validate_float(key, val, &format!("for album '{name}'"))
-        .map_err(|err| message("Invalid album setting: {}", &[&err]))?;
+        .map_err(|err| AlbumProblem::InvalidSetting(err.to_string()))?;
     Ok(Some(val))
 }
 
@@ -119,15 +161,15 @@ impl AlbumDraft {
         }
     }
 
-    pub(super) fn to_upsert_req(&self) -> Result<AlbumUpsertReq, String> {
+    pub(super) fn to_upsert_req(&self) -> Result<AlbumUpsertReq, AlbumProblem> {
         let name = self.name.trim();
         if name.is_empty() {
-            return Err(tr("Album name must not be empty.").to_owned());
+            return Err(AlbumProblem::Label("Album name must not be empty."));
         }
         let uids = parse_uid_list_str(&self.uids_text)
-            .map_err(|err| message("Invalid Weibo UID list: {}", &[&err]))?;
+            .map_err(|err| AlbumProblem::InvalidUids(err.to_string()))?;
         if uids.is_empty() {
-            return Err(tr("At least one Weibo UID is required.").to_owned());
+            return Err(AlbumProblem::Label("At least one Weibo UID is required."));
         }
         let fc = parse_opt_float_field(&self.face_confidence, "face_confidence_threshold", name)?;
         let fr = parse_opt_float_field(&self.min_face_ratio, "min_face_ratio", name)?;
@@ -143,14 +185,15 @@ impl AlbumDraft {
         } else {
             let parsed = normalize_aspect_ratio_list(&[ratios_trimmed.to_owned()]);
             if parsed.is_empty() {
-                return Err(tr("Aspect ratios override yielded no valid entries.").to_owned());
+                return Err(AlbumProblem::Label(
+                    "Aspect ratios override yielded no valid entries.",
+                ));
             }
             for item in &parsed {
-                parse_aspect_ratio_item(item).map_err(|reason| {
-                    message(
-                        "Invalid aspect ratio '{}' for album '{}': {}.",
-                        &[&item, &name, &reason],
-                    )
+                parse_aspect_ratio_item(item).map_err(|cause| AlbumProblem::InvalidAspect {
+                    item: item.clone(),
+                    album: name.to_owned(),
+                    cause,
                 })?;
             }
             Some(parsed)
@@ -212,7 +255,7 @@ mod tests {
         let edited = draft.to_upsert_req().expect("append a valid source");
         assert_eq!(edited.uids, ["123456", "654321", "100001"]);
         draft.face_confidence = "1.5".to_owned();
-        let error = draft.to_upsert_req().unwrap_err();
+        let error = draft.to_upsert_req().unwrap_err().text();
         assert!(error.contains("face_confidence_threshold") && error.contains("between 0 and 1"));
         assert_eq!(error.matches(draft.name.as_str()).count(), 1);
         draft.face_confidence = "n/a".to_owned();
@@ -220,11 +263,12 @@ mod tests {
             draft
                 .to_upsert_req()
                 .unwrap_err()
+                .text()
                 .contains("must be a valid number")
         );
         draft.face_confidence.clear();
         draft.aspect_ratios = "{}:x".to_owned();
-        let ratio_error = draft.to_upsert_req().unwrap_err();
+        let ratio_error = draft.to_upsert_req().unwrap_err().text();
         assert!(ratio_error.contains("Ảnh sự kiện mới") && ratio_error.contains("{}:x"));
     }
 

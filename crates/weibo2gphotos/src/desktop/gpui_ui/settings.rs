@@ -4278,24 +4278,7 @@ mod tests {
             assert!(tree(cx)?.contains("Thay đổi dọn dẹp chưa lưu."));
             assert!(cx.update(|window, _| focus.is_focused(window)));
 
-            let save = if cfg!(target_os = "macos") {
-                "cmd-s"
-            } else {
-                "ctrl-s"
-            };
-            cx.simulate_keystrokes(save);
-            redraw(cx);
-            assert_eq!(schedule_anchors(cx)?, geometry);
-            let invalid = tree(cx)?;
-            assert!(invalid.contains("Khoảng dọn dẹp phải là số nguyên."));
-            assert!(!invalid.contains("must be a whole number"));
-            let archive_warning = cx.update(|_, app| {
-                let _palette = paint_scope(app);
-                tr(ARCHIVE_WARNING)
-            });
-            assert!(invalid.contains(archive_warning));
-            assert!(cx.update(|window, _| focus.is_focused(window)));
-
+            check_invalid_cleanup_hours(cx, &geometry, &focus)?;
             check_watch_feedback_layout(&pane, cx, &geometry)?;
             assert!(cx.update(|window, _| focus.is_focused(window)));
             check_schedule_status_keyboard(&pane, cx)?;
@@ -4309,6 +4292,31 @@ mod tests {
             );
             assert!(!temp.path().join("config.toml").exists());
             assert!(!temp.path().join("state.sqlite3").exists());
+            Some(())
+        }
+
+        fn check_invalid_cleanup_hours(
+            cx: &mut VisualTestContext,
+            geometry: &[gpui::Bounds<Pixels>; 8],
+            focus: &gpui::FocusHandle,
+        ) -> Option<()> {
+            let save = if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            };
+            cx.simulate_keystrokes(save);
+            redraw(cx);
+            assert_eq!(&schedule_anchors(cx)?, geometry);
+            let invalid = tree(cx)?;
+            assert!(invalid.contains("Khoảng dọn dẹp phải là số nguyên."));
+            assert!(!invalid.contains("must be a whole number"));
+            let archive_warning = cx.update(|_, app| {
+                let _palette = paint_scope(app);
+                tr(ARCHIVE_WARNING)
+            });
+            assert!(invalid.contains(archive_warning));
+            assert!(cx.update(|window, _| focus.is_focused(window)));
             Some(())
         }
 

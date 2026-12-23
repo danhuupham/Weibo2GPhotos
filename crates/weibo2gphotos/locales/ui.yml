@@ -1,6 +1,14 @@
 # GPUI Component translations extended into `gpui_component` via `rust_i18n::extend!`.
-# Application-owned Studio strings live in per-locale catalogs beside this file (e.g. `vi.yml`).
+# Named application templates use stable keys; source-key translations live in e.g. `vi.yml`.
 _version: 2
+app:
+  photos:
+    action_receipt:
+      en: "%{action}: %{applied} applied, %{skipped} skipped, %{failed} failed"
+      vi: "%{action}: đã áp dụng %{applied}, bỏ qua %{skipped}, lỗi %{failed}"
+    cover_apply_failed:
+      en: "Cover picked for %{album}; apply could not start: %{detail}"
+      vi: "Đã chọn ảnh bìa cho %{album}; không thể bắt đầu áp dụng: %{detail}"
 gpui_component:
   Attachment:
     Remove:

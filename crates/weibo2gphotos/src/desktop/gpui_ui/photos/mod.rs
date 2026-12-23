@@ -129,7 +129,7 @@ impl CoverPickResult {
             ),
             Self::Applying(album) => message("Cover picked for {}; applying", &[album]),
             Self::ApplyFailed { album, detail } => rust_i18n::t!(
-                "Cover picked for %{album}; apply could not start: %{detail}",
+                "app.photos.cover_apply_failed",
                 locale = language().locale_id(),
                 album = album,
                 detail = detail
@@ -2644,6 +2644,10 @@ mod gpui_tests {
         use gpui::{px, size};
         use image::{Frame, Rgba, RgbaImage};
 
+        // These are user/provider values, not templates: interpolation must not rescan them.
+        const ALBUM_CANARY: &str = "Đặng %{detail} {}";
+        const PROVIDER_CANARY: &str = "sample %{album}";
+
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         let db_path = temp.path().join("empty.sqlite3");
         drop(w2g_db::SyncDatabase::open(&db_path).expect("create empty db"));
@@ -2730,8 +2734,8 @@ mod gpui_tests {
             pane.loupe.detail = Some(detail);
             // One completed asynchronous result, painted in both locales.
             pane.loupe.cover_result = Some(CoverPickResult::ApplyFailed {
-                album: "Đặng %{detail} {}".to_owned(),
-                detail: "sample %{album}".to_owned(),
+                album: ALBUM_CANARY.to_owned(),
+                detail: PROVIDER_CANARY.to_owned(),
             });
             cx.notify();
         });
@@ -2741,16 +2745,20 @@ mod gpui_tests {
             assert!(values.contains(&expected), "{values:?}");
             let (cover, caption) = if language == Language::Vi {
                 (
-                    "Đã chọn ảnh bìa cho Đặng %{detail} {}; không thể bắt đầu áp dụng: sample %{album}",
+                    format!(
+                        "Đã chọn ảnh bìa cho {ALBUM_CANARY}; không thể bắt đầu áp dụng: {PROVIDER_CANARY}"
+                    ),
                     "Chú thích: Đã áp dụng (1 lần thử)",
                 )
             } else {
                 (
-                    "Cover picked for Đặng %{detail} {}; apply could not start: sample %{album}",
+                    format!(
+                        "Cover picked for {ALBUM_CANARY}; apply could not start: {PROVIDER_CANARY}"
+                    ),
                     "Caption: Applied (1 attempt)",
                 )
             };
-            assert!(values.iter().any(|value| value == cover), "{values:?}");
+            assert!(values.contains(&cover), "{values:?}");
             assert!(values.iter().any(|value| value == caption), "{values:?}");
         }
 

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::theme::language;
 
+const APP_NAMESPACE_PREFIX: &str = "app.";
 const COMPONENT_NAMESPACE_PREFIX: &str = "gpui_component.";
 
 static COMPONENT_EXTENDED: Once = Once::new();
@@ -126,7 +127,9 @@ bundled_languages! {
 impl Language {
     /// Look up a Studio-owned key without changing the active interface language.
     pub(in crate::desktop) fn translate(self, key: &str) -> &str {
-        if matches!(self, Self::System | Self::En) || key.starts_with(COMPONENT_NAMESPACE_PREFIX) {
+        if key.starts_with(COMPONENT_NAMESPACE_PREFIX)
+            || (matches!(self, Self::System | Self::En) && !key.starts_with(APP_NAMESPACE_PREFIX))
+        {
             return key;
         }
         match rust_i18n::t!(key, locale = self.locale_id()) {
@@ -201,16 +204,30 @@ mod tests {
         None
     }
 
-    fn assert_catalogs_have(key: &str, path: &Path) {
+    fn check_catalogs(key: &str, path: &Path) -> Result<(), String> {
         let backend = crate::_rust_i18n_backend();
+        let english = if key.starts_with(APP_NAMESPACE_PREFIX) {
+            backend
+                .translate("en", key)
+                .ok_or_else(|| format!("{} missing English template for {key:?}", path.display()))?
+        } else {
+            Cow::Borrowed(key)
+        };
+        let names = named_parameters(&english)
+            .ok_or_else(|| format!("invalid English template for {key:?}"))?;
         for language in catalog_languages() {
             let locale = language.locale_id();
-            assert!(
-                backend.translate(locale, key).is_some(),
-                "{} missing {key:?} in locale {locale:?}",
-                path.display()
-            );
+            let translation = backend.translate(locale, key).ok_or_else(|| {
+                format!("{} missing {key:?} in locale {locale:?}", path.display())
+            })?;
+            let actual = named_parameters(&translation);
+            if actual.as_ref() != Some(&names) {
+                return Err(format!(
+                    "{locale}: {key:?}: expected parameters {names:?}, found {actual:?}"
+                ));
+            }
         }
+        Ok(())
     }
 
     fn literal_studio_messages(source: &str) -> impl Iterator<Item = &str> {
@@ -219,6 +236,7 @@ mod tests {
             "message(",
             "rust_i18n::t!(",
             "language.translate(",
+            "AlbumProblem::Label(",
             "JobText::new(",
             "JobText::from(",
             "JobText::compose(",
@@ -254,6 +272,7 @@ mod tests {
             message.push_str(" • ");
             shown_message("not a translation");
             shownmessage("not a translation either");
+            AlbumProblem::Label("Album name must not be empty.");
             JobText::from("Stopping sync...");
             JobText::compose("{}; {}", parts);
         "#;
@@ -264,6 +283,7 @@ mod tests {
                 "Album Status",
                 "Last job · {} · {}",
                 "Next check: {}",
+                "Album name must not be empty.",
                 "Stopping sync...",
             ]
         );
@@ -286,7 +306,7 @@ mod tests {
             } else if path.extension().is_some_and(|ext| ext == "rs") {
                 let source = std::fs::read_to_string(&path).unwrap();
                 for key in literal_studio_messages(&source) {
-                    assert_catalogs_have(key, &path);
+                    assert_eq!(check_catalogs(key, &path), Ok(()));
                 }
             }
         }
@@ -309,6 +329,19 @@ mod tests {
         }
         names.sort_unstable();
         Some(names)
+    }
+
+    #[test]
+    fn named_template_falls_back_to_english_for_an_unbundled_locale() {
+        assert_eq!(
+            rust_i18n::t!(
+                "app.photos.cover_apply_failed",
+                locale = "zz",
+                album = "example",
+                detail = "offline"
+            ),
+            "Cover picked for example; apply could not start: offline"
+        );
     }
 
     #[test]

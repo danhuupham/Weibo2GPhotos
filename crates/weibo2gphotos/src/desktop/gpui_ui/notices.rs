@@ -151,7 +151,7 @@ impl NoticeText {
                     }
                 } else {
                     rust_i18n::t!(
-                        "%{action}: %{applied} applied, %{skipped} skipped, %{failed} failed",
+                        "app.photos.action_receipt",
                         locale = language().locale_id(),
                         action = tr(kind.display_label()),
                         applied = applied,
