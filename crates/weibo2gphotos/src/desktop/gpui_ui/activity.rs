@@ -682,7 +682,10 @@ mod gpui_tests {
             "clipboard must contain all lanes exactly once, no unknown counts or private data"
         );
 
-        check_terminal_states(&dashboard, cx);
+        assert!(
+            check_terminal_states(&dashboard, cx).is_some(),
+            "Activity must render every terminal state and its Copy diagnostics control"
+        );
         click_activity(cx, "activity-route-Kết nối").expect("Connections navigation");
         assert!(!studio.read_with(cx, |studio, _| studio.activity_open));
         assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Settings));
@@ -696,7 +699,7 @@ mod gpui_tests {
     fn check_terminal_states(
         dashboard: &Entity<super::super::DashboardPane>,
         cx: &mut VisualTestContext,
-    ) {
+    ) -> Option<()> {
         for (kind, label) in [
             (JobOutcomeKind::Completed, "Đã hoàn tất"),
             (
@@ -726,10 +729,10 @@ mod gpui_tests {
                 cx.notify();
             });
             cx.run_until_parked();
-            let tree = activity_tree(cx).expect("render result");
+            let tree = activity_tree(cx)?;
             assert!(tree.contains(label) && tree.contains("Không có tác vụ đang chạy"));
             if kind == JobOutcomeKind::Interrupted {
-                click_activity(cx, "copy-diagnostics").expect("copy stopped Sync diagnostics");
+                click_activity(cx, "copy-diagnostics")?;
                 let clipboard =
                     cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
                 assert_eq!(
@@ -753,11 +756,12 @@ mod gpui_tests {
                 cx.notify();
             });
             cx.run_until_parked();
-            let tree = activity_tree(cx).expect("render diagnostic detail");
+            let tree = activity_tree(cx)?;
             assert!(tree.contains(PRIVATE));
             assert_eq!(cx.debug_bounds("activity-last-error").is_some(), visible);
             assert_eq!(tree.contains("Distinct synthetic detail"), visible);
         }
+        Some(())
     }
 
     fn concurrent_activity_fixture() -> AppStateDto {
