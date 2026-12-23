@@ -2398,37 +2398,7 @@ mod gpui_tests {
         ])?;
         let before = runtime.get_config_sync();
         let observed = runtime.clone();
-        let window = cx
-            .update(|cx| {
-                cx.open_window(gpui::WindowOptions::default(), |window, cx| {
-                    cx.new(|cx| AlbumsPane::new(runtime, window, cx))
-                })
-            })
-            .await?;
-        let mut cx = VisualTestContext::from_window(window.into(), cx);
-        cx.simulate_resize(gpui::size(px(960.), px(560.)));
-        cx.run_until_parked();
-        window.update(&mut cx, |pane, window, cx| {
-            pane.show_album("Synthetic profile".to_owned(), cx);
-            pane.stage = Stage::Profile;
-            window.activate_window();
-            cx.notify();
-        })?;
-        cx.run_until_parked();
-
-        // Focus the real footer control without activating it by mouse.
-        let bounds = cx
-            .debug_bounds("remove-profile")
-            .ok_or("Remove local profile is not rendered")?;
-        let outside = gpui::point(px(2.), px(2.));
-        let modifiers = gpui::Modifiers::none();
-        cx.simulate_mouse_move(bounds.center(), None, modifiers);
-        cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Left, modifiers);
-        cx.simulate_mouse_move(outside, Some(gpui::MouseButton::Left), modifiers);
-        cx.simulate_mouse_up(outside, gpui::MouseButton::Left, modifiers);
-        let opener = cx
-            .update(|window, app| window.focused(app))
-            .ok_or("Remove local profile did not receive focus")?;
+        let (window, mut cx, opener) = focus_remove_profile(runtime, cx).await?;
         assert!(window.read_with(&cx, |pane, _| pane.confirmation.is_none())?);
 
         for dismissal in ["escape", "enter"] {
@@ -2456,7 +2426,7 @@ mod gpui_tests {
 
         // An open preview review must not be replaced by the disabled Remove control.
         window.update(&mut cx, |pane, window, cx| {
-            pane.preview_focus.focus(window, cx)
+            pane.preview_focus.focus(window, cx);
         })?;
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
@@ -2542,6 +2512,51 @@ mod gpui_tests {
             .collect::<Vec<_>>();
         assert_eq!(observed.get_config_sync().albums, expected);
         Ok(())
+    }
+
+    async fn focus_remove_profile(
+        runtime: DesktopRuntime,
+        cx: &mut TestAppContext,
+    ) -> Result<
+        (
+            gpui::WindowHandle<AlbumsPane>,
+            VisualTestContext,
+            gpui::FocusHandle,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let window = cx
+            .update(|cx| {
+                cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                    cx.new(|cx| AlbumsPane::new(runtime, window, cx))
+                })
+            })
+            .await?;
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(px(960.), px(560.)));
+        cx.run_until_parked();
+        window.update(&mut cx, |pane, window, cx| {
+            pane.show_album("Synthetic profile".to_owned(), cx);
+            pane.stage = Stage::Profile;
+            window.activate_window();
+            cx.notify();
+        })?;
+        cx.run_until_parked();
+
+        // Focus the real footer control without activating it by mouse.
+        let bounds = cx
+            .debug_bounds("remove-profile")
+            .ok_or("Remove local profile is not rendered")?;
+        let outside = gpui::point(px(2.), px(2.));
+        let modifiers = gpui::Modifiers::none();
+        cx.simulate_mouse_move(bounds.center(), None, modifiers);
+        cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(outside, Some(gpui::MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(outside, gpui::MouseButton::Left, modifiers);
+        let opener = cx
+            .update(|window, app| window.focused(app))
+            .ok_or("Remove local profile did not receive focus")?;
+        Ok((window, cx, opener))
     }
 
     #[gpui::test]
