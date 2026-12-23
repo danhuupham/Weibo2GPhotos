@@ -1,0 +1,6 @@
+# Coverage is a report, not a pull request gate.
+coverage:
+  status:
+    project: false
+    patch: false
+comment: false
