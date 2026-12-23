@@ -304,3 +304,35 @@ navigation, keyboard shortcuts and confirmation. The
 owns GPUI startup and shutdown. The
 [desktop runtime](../../crates/weibo2gphotos/src/desktop/runtime/mod.rs) owns
 shared operations and the authenticated IPC backend.
+
+
+### Synthetic first-use and recovery checks
+
+The offline acceptance tests use a fresh temporary database, synthetic source
+IDs and generated JPEGs. No account or existing library is needed.
+
+- The Studio [workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs)
+  exercise the first-run connection and album-library links without starting a
+  job or creating a library. The [album preview tests](../../crates/weibo2gphotos/src/desktop/runtime/album_preview.rs)
+  inventory a saved profile's first page without staging photos, reading another
+  source, or creating a sync record.
+- The [first-sync recovery test](../../crates/w2g-sync/tests/first_sync_recovery.rs)
+  saves two profiles, verifies and binds only the chosen destination with a
+  mock provider, and runs a one-page sync through the production runner. It then
+  cancels an Archive review, archives and unarchives one uploaded item,
+  applies a reviewed Trash selection without affecting its unselected peer,
+  and checks both a failed restore request and an accepted retry. The peer's
+  library state and the other unbound profile remain unchanged. An accepted
+  restore batch is not independent confirmation from Google Photos.
+- The existing [photo workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/photos/mod.rs)
+  check selections on other pages, Cancel, and the restore receipt.
+
+Run the portable service regression and, on a Studio-capable test build, the
+Studio tests:
+
+```sh
+cargo test --locked -p w2g-sync --test first_sync_recovery
+cargo test --locked -p weibo2gphotos --features gpui-studio,gpui-ui-test --lib
+```
+
+These are synthetic acceptance checks, not live provider verification.

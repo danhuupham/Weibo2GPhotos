@@ -1,0 +1,22 @@
+[package]
+name = "w2g-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+w2g-core = { path = "../crates/w2g-core" }
+
+[[bin]]
+name = "album_shard_title"
+path = "fuzz_targets/album_shard_title.rs"
+test = false
+doc = false
+bench = false
+
+# Keep the fuzzing engine and nightly toolchain out of production builds.
+[workspace]
