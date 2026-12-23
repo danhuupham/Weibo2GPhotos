@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive the real X11 dirty-close guard in a disposable, credential-free home."""
+"""Drive the localized X11 dirty-close guard in a disposable home."""
 
 import importlib
 import os
@@ -17,11 +17,22 @@ GLib = importlib.import_module("gi.repository.GLib")
 
 DRAFT = b"09:41, 20:27"
 SEED = b"08:30"
-SCHEDULE = (Atspi.Role.TOGGLE_BUTTON, "Sync & schedules")
-FIELD = (Atspi.Role.ENTRY, "Daily sync times")
-DIALOG = (Atspi.Role.DIALOG, "Discard unsaved changes?")
-KEEP = (Atspi.Role.PUSH_BUTTON, "Keep editing")
-DISCARD = (Atspi.Role.PUSH_BUTTON, "Discard changes and close")
+LABELS = {
+    "en": (
+        "Sync & schedules",
+        "Daily sync times",
+        "Discard unsaved changes?",
+        "Keep editing",
+        "Discard changes and close",
+    ),
+    "vi": (
+        "Đồng bộ và lịch chạy",
+        "Giờ đồng bộ mỗi ngày",
+        "Bỏ thay đổi chưa lưu?",
+        "Tiếp tục sửa",
+        "Bỏ thay đổi và đóng",
+    ),
+}
 
 
 def command(*args, data=None):
@@ -37,11 +48,19 @@ def command(*args, data=None):
 
 
 class DirtyClose:
-    def __init__(self, pid, xid, home):
+    def __init__(self, pid, xid, home, language):
         self.pid = pid
         self.xid = xid
         self.config = home / "config.toml"
         self.original = (home / "config.before").read_bytes()
+        self.preferences = home / "studio-preferences.json"
+        self.original_preferences = (home / "preferences.before").read_bytes()
+        schedule, field, dialog, keep, discard = LABELS[language]
+        self.schedule = (Atspi.Role.TOGGLE_BUTTON, schedule)
+        self.field = (Atspi.Role.ENTRY, field)
+        self.dialog = (Atspi.Role.DIALOG, dialog)
+        self.keep = (Atspi.Role.PUSH_BUTTON, keep)
+        self.discard = (Atspi.Role.PUSH_BUTTON, discard)
 
     def state(self):
         # Reset traversal after views are swapped, rather than holding stale accessible nodes.
@@ -108,7 +127,7 @@ class DirtyClose:
         raise RuntimeError(f"Tab did not reach {target[1]}")
 
     def read_times(self, expected):
-        self.wait("focus on daily sync times", lambda focus, _: focus == FIELD)
+        self.wait("focus on daily sync times", lambda focus, _: focus == self.field)
         # This Input exposes its name but not AT-SPI text ranges. Read its actual
         # non-secret text through a real Copy on this private Xvfb clipboard.
         sentinel = b"before copying fixture times"
@@ -127,21 +146,24 @@ class DirtyClose:
     def unchanged(self):
         if self.config.read_bytes() != self.original:
             raise RuntimeError("dirty Settings draft changed the fixture config")
+        if self.preferences.read_bytes() != self.original_preferences:
+            raise RuntimeError("dirty Settings draft changed the fixture appearance")
 
     def close_prompt(self):
         command("wmctrl", "-i", "-c", self.xid)
         self.wait(
-            "close dialog with Keep editing focused",
-            lambda focus, shown: DIALOG in shown and focus == KEEP,
+            "localized close dialog with both actions and Keep editing focused",
+            lambda focus, shown: {self.dialog, self.keep, self.discard} <= shown
+            and focus == self.keep,
         )
         self.unchanged()
 
     def run(self):
         command("xdotool", "windowactivate", "--sync", str(int(self.xid, 16)))
         self.keys("alt+5")
-        self.tab_to(SCHEDULE)
+        self.tab_to(self.schedule)
         self.keys("Return")
-        self.tab_to(FIELD)
+        self.tab_to(self.field)
         self.read_times(SEED)
         self.keys("ctrl+a")
         command("xdotool", "type", "--clearmodifiers", DRAFT.decode("ascii"))
@@ -150,7 +172,7 @@ class DirtyClose:
         self.keys("Return")
         self.wait(
             "Keep editing to restore the field",
-            lambda focus, shown: DIALOG not in shown and focus == FIELD,
+            lambda focus, shown: self.dialog not in shown and focus == self.field,
         )
         self.read_times(DRAFT)
         self.unchanged()
@@ -158,16 +180,16 @@ class DirtyClose:
         self.keys("Tab")
         self.wait(
             "explicit Discard to receive focus",
-            lambda focus, shown: DIALOG in shown and focus == DISCARD,
+            lambda focus, shown: self.dialog in shown and focus == self.discard,
         )
         self.keys("Return")
 
 
 def main():
-    pid, xid, home = sys.argv[1:]
+    pid, xid, home, language = sys.argv[1:]
     Atspi.init()
     Atspi.set_timeout(1500, 3000)
-    DirtyClose(int(pid), xid, Path(home)).run()
+    DirtyClose(int(pid), xid, Path(home), language).run()
 
 
 if __name__ == "__main__":

@@ -12,14 +12,20 @@ case $mode in
     bus_home=$(mktemp -d)
     trap 'rm -rf -- "$bus_home"' EXIT
     mkdir -m 700 -- "$bus_home/runtime"
-    env -u AT_SPI_BUS_ADDRESS HOME="$bus_home" XDG_CONFIG_HOME="$bus_home" \
-      XDG_RUNTIME_DIR="$bus_home/runtime" GSETTINGS_BACKEND=memory \
-      dbus-run-session -- bash "${BASH_SOURCE[0]}" "$binary" dirty-window-close-on-private-bus
+    # Exercise both shipped catalogs with the same native build. A fresh
+    # app instance and private bus keep the focus and locale state independent.
+    for language in en vi; do
+      env -u AT_SPI_BUS_ADDRESS HOME="$bus_home" XDG_CONFIG_HOME="$bus_home" \
+        XDG_RUNTIME_DIR="$bus_home/runtime" GSETTINGS_BACKEND=memory \
+        dbus-run-session -- bash "${BASH_SOURCE[0]}" "$binary" dirty-window-close-on-private-bus "$language"
+    done
     exit
     ;;
   dirty-window-close-on-private-bus)
     test "${GSETTINGS_BACKEND:-}" = memory
     test "${XDG_RUNTIME_DIR:-}" = "$HOME/runtime"
+    language=${3:?expected en or vi}
+    [[ $language == en || $language == vi ]]
     mode=dirty-window-close
     ;;
   *) echo 'Expected ipc, window-close, or dirty-window-close.' >&2; exit 2 ;;
@@ -94,6 +100,9 @@ phase='seeding a local album'
 printf '[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n' >"$home/config.toml"
 if [[ $mode == dirty-window-close ]]; then
   printf 'auto_sync_times = ["08:30"]\n' >>"$home/config.toml"
+  printf '{"version":4,"theme":"dark","palette":"classic","language":"%s","font":"sans","size":18,"compact":false,"contrast":false,"reduce_motion":true}\n' \
+    "$language" >"$home/studio-preferences.json"
+  cp -- "$home/studio-preferences.json" "$home/preferences.before"
 fi
 app+=(--home "$home")
 timeout 10 "${app[@]}" album set --name 'Synthetic Studio smoke' --uids 123456 --json >/dev/null
@@ -139,8 +148,16 @@ if [[ $mode != ipc ]]; then
     sleep 0.1
   done
   if [[ $mode == dirty-window-close ]]; then
-    phase='exercising Keep editing and explicit Discard on a dirty Settings window'
-    timeout 90 "${observe[@]}" "$pid" "$xid" "$home"
+    phase="resizing the $language fixture to its compact X11 client size"
+    timeout 5 wmctrl -i -r "$xid" -e 0,-1,-1,960,560
+    deadline=$((SECONDS + 10))
+    until geometry=$(timeout 2 xdotool getwindowgeometry --shell "$window") &&
+      grep -Fxq 'WIDTH=960' <<<"$geometry" && grep -Fxq 'HEIGHT=560' <<<"$geometry"; do
+      kill -0 "$pid" && (( SECONDS < deadline )) || exit 1
+      sleep 0.1
+    done
+    phase="exercising Keep editing and explicit Discard with the $language catalog"
+    timeout 90 "${observe[@]}" "$pid" "$xid" "$home" "$language"
   else
     phase='requesting Close on the clean Studio window through Openbox'
     # Request a normal close; destroying the X window would bypass Studio.
@@ -167,5 +184,7 @@ if [[ $mode == dirty-window-close ]]; then
   phase='checking the disposable album list after Discard'
   timeout 10 "${app[@]}" album list --json >"$home/albums.after"
   cmp -s -- "$home/albums.before" "$home/albums.after"
+  cmp -s -- "$home/preferences.before" "$home/studio-preferences.json"
+  mode+=" ($language, 960x560, 18px)"
 fi
 echo "Native Studio smoke passed: mapped Studio, authenticated album status, $mode shutdown, and unchanged fixture config."

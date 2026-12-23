@@ -17,7 +17,9 @@ use w2g_core::text::vietnamese_fold;
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 use crate::desktop::runtime::{AlbumPreview, DesktopRuntime};
-use crate::desktop::types::{AlbumConfigDto, AlbumDeleteReq, ConfigViewDto, SyncStartReq};
+use crate::desktop::types::{
+    AlbumConfigDto, AlbumDeleteReq, BackendError, BackendErrorKind, ConfigViewDto, SyncStartReq,
+};
 
 use super::input::{Input, InputChanged};
 use super::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, StudioRoute, content_viewport, number};
@@ -27,7 +29,7 @@ mod draft;
 mod lookups;
 
 use cover::CoverSheet;
-use draft::{AlbumDraft, TriBool};
+use draft::{AlbumDraft, AlbumProblem, TriBool};
 use lookups::LookupTools;
 
 const ROSTER_WIDTH: f32 = 236.;
@@ -147,9 +149,25 @@ impl Field {
     }
 }
 
-type StartScopedSync = Arc<dyn Fn(SyncStartReq, &[String]) -> Result<String, String> + Send + Sync>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AlbumReceipt {
+    Label(&'static str),
+    Preview { name: String, report: AlbumPreview },
+}
 
-type PreviewResult = Result<AlbumPreview, String>;
+impl AlbumReceipt {
+    fn text(&self) -> String {
+        match self {
+            Self::Label(key) => tr(key).to_owned(),
+            Self::Preview { name, report } => preview_summary(name, *report),
+        }
+    }
+}
+
+type StartScopedSync =
+    Arc<dyn Fn(SyncStartReq, &[String]) -> Result<(), BackendError> + Send + Sync>;
+
+type PreviewResult = Result<AlbumPreview, BackendError>;
 type PreviewAlbum = Arc<
     dyn Fn(
             String,
@@ -183,7 +201,7 @@ pub(crate) struct AlbumsPane {
     retry_cover_focus: gpui::FocusHandle,
     pane_focus: gpui::FocusHandle,
     destination: gpui::Entity<Input>,
-    notice: Option<Result<String, String>>,
+    notice: Option<Result<AlbumReceipt, AlbumProblem>>,
     config_error: Option<String>,
     search: gpui::Entity<Input>,
     fields: [gpui::Entity<Input>; 8],
@@ -211,12 +229,7 @@ impl AlbumsPane {
         let sync_runtime = runtime.clone();
         Self::with_sync_starter(
             runtime,
-            Arc::new(move |req, sources| {
-                sync_runtime
-                    .start_album_sync(&req, sources)
-                    .map(|response| response.message)
-                    .map_err(|error| error.message)
-            }),
+            Arc::new(move |req, sources| sync_runtime.start_album_sync(&req, sources).map(|_| ())),
             cx,
         )
     }
@@ -260,11 +273,7 @@ impl AlbumsPane {
             sync_starting: false,
             preview: Arc::new(move |name, sources, stop, cx| {
                 let runtime = preview_runtime.clone();
-                cx.background_spawn(async move {
-                    runtime
-                        .preview_album(&name, &sources, &stop)
-                        .map_err(|e| e.message)
-                })
+                cx.background_spawn(async move { runtime.preview_album(&name, &sources, &stop) })
             }),
             preview_cancel: None,
             albums: Vec::new(),
@@ -340,7 +349,7 @@ impl AlbumsPane {
                 pane.set_roster(view, None, cx);
                 match covers {
                     Ok(covers) => pane.covers.roster = covers,
-                    Err(err) => pane.notice = Some(Err(err)),
+                    Err(err) => pane.notice = Some(Err(AlbumProblem::Verbatim(err))),
                 }
                 pane.load_covers(cx);
                 cx.notify();
@@ -476,10 +485,10 @@ impl AlbumsPane {
                     Ok(view) => {
                         pane.revert(cx);
                         pane.set_roster(view, Some(name), cx);
-                        pane.notice = Some(Ok(tr("Saved local album profile.").to_owned()));
+                        pane.notice = Some(Ok(AlbumReceipt::Label("Saved local album profile.")));
                         pane.refresh(cx);
                     }
-                    Err(err) => pane.notice = Some(Err(err.message)),
+                    Err(err) => pane.notice = Some(Err(AlbumProblem::Verbatim(err.message))),
                 }
                 cx.notify();
             });
@@ -500,13 +509,12 @@ impl AlbumsPane {
                     Ok(view) => {
                         pane.revert(cx);
                         pane.set_roster(view, None, cx);
-                        pane.notice = Some(Ok(tr(
+                        pane.notice = Some(Ok(AlbumReceipt::Label(
                             "Removed local profile. Google Photos was not changed.",
-                        )
-                        .to_owned()));
+                        )));
                         pane.refresh(cx);
                     }
-                    Err(err) => pane.notice = Some(Err(err.message)),
+                    Err(err) => pane.notice = Some(Err(AlbumProblem::Verbatim(err.message))),
                 }
                 cx.notify();
             });
@@ -650,9 +658,15 @@ impl AlbumsPane {
                         .update(cx, |input, cx| input.set_text("", cx));
                     pane.load_covers(cx);
                 }
-                pane.notice = Some(result.map(|()| {
-                    tr("Primary destination saved. Preview before uploading.").to_owned()
-                }));
+                pane.notice = Some(
+                    result
+                        .map(|()| {
+                            AlbumReceipt::Label(
+                                "Primary destination saved. Preview before uploading.",
+                            )
+                        })
+                        .map_err(AlbumProblem::Verbatim),
+                );
                 cx.notify();
             });
         })
@@ -667,7 +681,7 @@ impl AlbumsPane {
             return;
         };
         if let Err(error) = scoped_sync_request(name) {
-            self.notice = Some(Err(error.to_owned()));
+            self.notice = Some(Err(AlbumProblem::Label(error)));
         } else {
             self.review_id = self.review_id.wrapping_add(1);
             self.confirmation = Some(Confirmation::Preview {
@@ -714,8 +728,8 @@ impl AlbumsPane {
                 {
                     pane.notice = Some(
                         result
-                            .map(|report| preview_summary(&name, report))
-                            .map_err(|err| tr(&err).to_owned()),
+                            .map(|report| AlbumReceipt::Preview { name, report })
+                            .map_err(album_command_error),
                     );
                 }
                 cx.notify();
@@ -735,7 +749,7 @@ impl AlbumsPane {
         let request = match scoped_sync_request(name) {
             Ok(req) => req,
             Err(error) => {
-                self.notice = Some(Err(error.to_owned()));
+                self.notice = Some(Err(AlbumProblem::Label(error)));
                 cx.notify();
                 return;
             }
@@ -751,7 +765,11 @@ impl AlbumsPane {
             let result = task.await;
             let _result = this.update(cx, |pane, cx| {
                 pane.sync_starting = false;
-                pane.notice = Some(result.map_err(|err| tr(&err).to_owned()));
+                pane.notice = Some(
+                    result
+                        .map(|()| AlbumReceipt::Label("Sync started"))
+                        .map_err(album_command_error),
+                );
                 cx.notify();
             });
         })
@@ -1242,7 +1260,7 @@ impl AlbumsPane {
                     cx,
                     |pane, cx| {
                         pane.cancel_preview();
-                        pane.notice = Some(Ok(tr("Preview cancelled.").to_owned()));
+                        pane.notice = Some(Ok(AlbumReceipt::Label("Preview cancelled.")));
                         cx.notify();
                     },
                 )
@@ -1516,12 +1534,17 @@ impl Render for AlbumsPane {
                     })
                     .when_some(
                         self.notice.as_ref().filter(|_| self.stage != Stage::Covers),
-                        |this, text| {
-                            let (color, label) = match text {
-                                Ok(label) => (Tone::Success, label),
-                                Err(label) => (Tone::Danger, label),
-                            };
-                            this.child(div().text_sm().text_color(tone(color)).child(label.clone()))
+                        |this, notice| {
+                            let (color, label) = album_notice_label(notice);
+                            this.child(
+                                div()
+                                    .id("album-profile-notice")
+                                    .role(Role::Status)
+                                    .aria_label(label.clone())
+                                    .text_sm()
+                                    .text_color(tone(color))
+                                    .child(label),
+                            )
                         },
                     )
                     .child(
@@ -1824,14 +1847,51 @@ fn scoped_sync_request(saved_name: &str) -> Result<SyncStartReq, &'static str> {
     // The shared sync resolver treats its album input as a comma-separated
     // list. A literal comma (or discarded whitespace) cannot name this exact profile.
     if saved_name.is_empty() || saved_name.contains(',') || saved_name != saved_name.trim() {
-        return Err(tr(
+        return Err(
             "This exact saved title cannot be used for a single-album sync. No sync was started.",
-        ));
+        );
     }
     Ok(SyncStartReq {
         album: Some(saved_name.to_owned()),
         ..SyncStartReq::default()
     })
+}
+
+/// Only these typed Preview/Sync outcomes are Studio-owned messages. Do not
+/// translate raw diagnostics (including ones whose text happens to be a catalog key).
+fn album_command_error(error: BackendError) -> AlbumProblem {
+    use BackendErrorKind::{Conflict, Unavailable};
+    const LABELS: &[(BackendErrorKind, &str)] = &[
+        (
+            Conflict,
+            "The saved sources changed. Refresh the album and review it again.",
+        ),
+        (Conflict, "Preview cancelled."),
+        (Unavailable, "Preview cancelled."),
+        (Unavailable, "Unavailable in the offline Studio demo."),
+        (
+            Unavailable,
+            "Check your Weibo connection and try the preview again.",
+        ),
+        (
+            Unavailable,
+            "Could not read the Weibo wall. No preview results are available.",
+        ),
+    ];
+    match LABELS
+        .iter()
+        .find(|(kind, key)| *kind == error.kind && *key == error.message)
+    {
+        Some((_, key)) => AlbumProblem::Label(key),
+        None => AlbumProblem::Verbatim(error.message),
+    }
+}
+
+fn album_notice_label(notice: &Result<AlbumReceipt, AlbumProblem>) -> (Tone, String) {
+    match notice {
+        Ok(receipt) => (Tone::Success, receipt.text()),
+        Err(problem) => (Tone::Danger, problem.text()),
+    }
 }
 
 fn matches_query(album: &AlbumConfigDto, folded_query: &str) -> bool {
@@ -2116,7 +2176,7 @@ mod gpui_tests {
                 uids_text: uid.to_owned(),
                 ..AlbumDraft::default()
             };
-            runtime.upsert_album_sync(draft.to_upsert_req()?)?;
+            runtime.upsert_album_sync(draft.to_upsert_req().map_err(|problem| problem.text())?)?;
         }
         Ok((tmp, runtime))
     }
@@ -2145,9 +2205,9 @@ mod gpui_tests {
                 req.album.as_deref(),
                 req.uids.as_deref(),
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| BackendError::internal(error.to_string()))?;
             w2g_core::lock_mutex(&seen).push((req, outcome));
-            Ok("Synthetic scoped job".to_owned())
+            Ok(())
         });
         let previews = Arc::new(std::sync::Mutex::new(Vec::new()));
         let reads = Arc::clone(&previews);
@@ -2201,7 +2261,7 @@ mod gpui_tests {
             w2g_core::lock_mutex(&received).is_empty(),
             "preview must not dispatch sync"
         );
-        assert!(window.read_with(&cx, |pane, _| matches!(&pane.notice, Some(Ok(summary)) if summary.contains("Ảnh") && summary.contains('3')))?);
+        assert!(window.read_with(&cx, |pane, _| matches!(&pane.notice, Some(Ok(AlbumReceipt::Preview { name, report })) if name == "Ảnh" && report.new_ids == 3))?);
         click_album_action(&mut cx, "sync-selected-album")?;
         let seen = w2g_core::lock_mutex(&received);
         assert_eq!(
@@ -2307,7 +2367,7 @@ mod gpui_tests {
                             runtime,
                             Arc::new(move |_, _| {
                                 record_sync.store(true, Ordering::Relaxed);
-                                Err("preview must not dispatch sync".to_owned())
+                                Err(BackendError::internal("preview must not dispatch sync"))
                             }),
                             cx,
                         );
@@ -2315,12 +2375,16 @@ mod gpui_tests {
                             let wait = wait.clone();
                             let finished = finished.clone();
                             cx.background_spawn(async move {
-                                wait.recv()
-                                    .await
-                                    .map_err(|e| format!("release synthetic first page: {e}"))?;
-                                finished
-                                    .try_send(stop.is_set())
-                                    .map_err(|e| format!("record preview cancellation: {e}"))?;
+                                wait.recv().await.map_err(|e| {
+                                    BackendError::internal(format!(
+                                        "release synthetic first page: {e}"
+                                    ))
+                                })?;
+                                finished.try_send(stop.is_set()).map_err(|e| {
+                                    BackendError::internal(format!(
+                                        "record preview cancellation: {e}"
+                                    ))
+                                })?;
                                 Ok(AlbumPreview {
                                     new_ids: 3,
                                     ..AlbumPreview::default()
@@ -2336,7 +2400,7 @@ mod gpui_tests {
         cx.run_until_parked();
         window.update(&mut cx, |pane, _, cx| {
             pane.show_album("Fixture".to_owned(), cx);
-            pane.notice = Some(Ok("Prior result".to_owned()));
+            pane.notice = Some(Ok(AlbumReceipt::Label("Saved local album profile.")));
         })?;
         click_album_action(&mut cx, "preview-selected-album")?;
         click_album_action(&mut cx, "album-confirm")?;
@@ -2349,7 +2413,7 @@ mod gpui_tests {
         assert!(cx.debug_bounds("cancel-album-preview").is_none());
         assert_eq!(
             window.read_with(&cx, |pane, _| pane.notice.clone())?,
-            Some(Ok(tr("Preview cancelled.").to_owned())),
+            Some(Ok(AlbumReceipt::Label("Preview cancelled."))),
         );
         assert!(cx.debug_bounds("preview-selected-album").is_some());
         assert!(
@@ -2370,6 +2434,135 @@ mod gpui_tests {
         cx.simulate_click(target.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_album_receipt(
+        cx: &mut VisualTestContext,
+        language: crate::desktop::gpui_ui::preferences::Language,
+        expected: &str,
+    ) {
+        use crate::desktop::gpui_ui::{preferences::Style, theme};
+        let rendered: Result<bool, &str> = cx.update(|window, app| {
+            let mut style = Style::current(app);
+            style.language = language;
+            theme::update(app, style, window.appearance());
+            window.refresh();
+            window.draw(app).clear(app);
+            let tree = window
+                .debug_a11y_tree_json()
+                .ok_or("profile was not rendered")?;
+            let tree: serde_json::Value =
+                serde_json::from_str(&tree).map_err(|_parse_error| "invalid tree")?;
+            let nodes = tree["nodes"].as_object().ok_or("missing nodes")?;
+            Ok(nodes
+                .values()
+                .any(|node| node["aria"]["role"] == "Status" && node["aria"]["label"] == expected))
+        });
+        assert_eq!(rendered, Ok(true), "missing rendered receipt: {expected}");
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn draft_validation_receipt_relabels_without_saving_again(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::preferences::{Language, Style};
+        use crate::desktop::gpui_ui::theme;
+
+        cx.update(gpui_component::init);
+        let (_home, runtime) =
+            preview_test_runtime(&[("Existing", "123456")]).expect("offline fixture");
+        let (albums, cx) = cx.add_window_view(|window, app| {
+            let mut style = Style::current(app);
+            style.language = Language::En;
+            theme::update(app, style, window.appearance());
+            AlbumsPane::new(runtime, window, app)
+        });
+        cx.simulate_resize(gpui::size(px(1280.), px(1200.)));
+        cx.simulate_accessibility_activation();
+        click_album_action(cx, "add-album").expect("new profile");
+        click_album_action(cx, "save-profile").expect("validate blank name");
+        check_album_receipt(cx, Language::En, "Album name must not be empty.");
+        check_album_receipt(cx, Language::Vi, "Tên album không được để trống.");
+
+        albums.update(cx, |pane, cx| {
+            pane.set_field(Field::Name, "Ảnh {} Mới", cx);
+            pane.set_field(Field::Uids, "654321", cx);
+            pane.set_field(Field::Aspects, "{}:x", cx);
+        });
+        click_album_action(cx, "save-profile").expect("validate invalid aspect ratio");
+        let cause = w2g_core::config_profiles::parse_aspect_ratio_item("{}:x").unwrap_err();
+        check_album_receipt(
+            cx,
+            Language::Vi,
+            &format!("Tỷ lệ khung hình '{{}}:x' của album 'Ảnh {{}} Mới' không hợp lệ: {cause}."),
+        );
+        check_album_receipt(
+            cx,
+            Language::En,
+            &format!("Invalid aspect ratio '{{}}:x' for album 'Ảnh {{}} Mới': {cause}."),
+        );
+        assert!(albums.read_with(cx, |pane, _| pane.creating && !pane.writing));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn saved_album_and_raw_command_failures_survive_language_changes(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::preferences::Language;
+
+        cx.update(gpui_component::init);
+        let (_home, runtime) =
+            preview_test_runtime(&[("Existing", "123456")]).expect("offline fixture");
+        let (albums, cx) = cx.add_window_view(|window, app| AlbumsPane::new(runtime, window, app));
+        cx.simulate_resize(gpui::size(px(1280.), px(1200.)));
+        cx.simulate_accessibility_activation();
+        click_album_action(cx, "add-album").expect("new profile");
+        albums.update(cx, |pane, cx| {
+            pane.set_field(Field::Name, "Ảnh {} Mới", cx);
+            pane.set_field(Field::Uids, "654321", cx);
+        });
+        click_album_action(cx, "save-profile").expect("save the valid local profile");
+        check_album_receipt(cx, Language::En, "Saved local album profile.");
+        check_album_receipt(cx, Language::Vi, "Đã lưu hồ sơ album trên máy.");
+
+        albums.update(cx, |pane, _| {
+            pane.preview = Arc::new(|_, _, _, cx| {
+                cx.background_spawn(async {
+                    Ok(AlbumPreview {
+                        new_ids: 2,
+                        unknown: 1,
+                        ..AlbumPreview::default()
+                    })
+                })
+            });
+        });
+        click_album_action(cx, "preview-selected-album").expect("review the saved profile");
+        click_album_action(cx, "album-confirm").expect("inventory once");
+        check_album_receipt(
+            cx,
+            Language::En,
+            "“Ảnh {} Mới” · Untracked: 2 · Tracked for this source: 0 · Tracked for another source: 0 · Entries without a photo ID: 1. Counts are per source, before screening.",
+        );
+        check_album_receipt(
+            cx,
+            Language::Vi,
+            "“Ảnh {} Mới” · Chưa ghi nhận: 2 · Đã ghi nhận ở nguồn này: 0 · Đã ghi nhận ở nguồn khác: 0 · Mục không có ID ảnh: 1. Số lượng được tính riêng theo nguồn, trước khi sàng lọc.",
+        );
+
+        albums.update(cx, |pane, _| {
+            // A raw diagnostic could have exactly the same bytes as an app-owned receipt.
+            pane.preview = Arc::new(|_, _, _, cx| {
+                cx.background_spawn(async { Err(BackendError::internal("Preview cancelled.")) })
+            });
+            pane.start_sync =
+                Arc::new(|_, _| Err(BackendError::unavailable("Saved local album profile.")));
+        });
+        click_album_action(cx, "preview-selected-album").expect("review saved profile");
+        click_album_action(cx, "album-confirm").expect("preview starts once");
+        check_album_receipt(cx, Language::Vi, "Preview cancelled.");
+        check_album_receipt(cx, Language::En, "Preview cancelled.");
+        click_album_action(cx, "sync-selected-album").expect("request scoped sync once");
+        check_album_receipt(cx, Language::Vi, "Saved local album profile.");
+        check_album_receipt(cx, Language::En, "Saved local album profile.");
     }
 
     #[gpui::test]
@@ -2436,7 +2629,7 @@ mod gpui_tests {
             assert!(!pane.writing && pane.creating && pane.is_dirty());
             assert_eq!(pane.draft.uids_text, "1000000002");
             assert!(
-                matches!(&pane.notice, Some(Err(message)) if message.contains("already exists"))
+                matches!(&pane.notice, Some(Err(AlbumProblem::Verbatim(message))) if message.contains("already exists"))
             );
         })?;
         assert_eq!(db.albums.list_configured_albums()?, vec![original]);
@@ -2477,7 +2670,7 @@ mod gpui_tests {
                 uids_text: uid.to_owned(),
                 ..AlbumDraft::default()
             };
-            runtime.upsert_album_sync(draft.to_upsert_req()?)?;
+            runtime.upsert_album_sync(draft.to_upsert_req().map_err(|problem| problem.text())?)?;
         }
         let window = cx
             .update(|cx| {

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::theme::language;
 
+const APP_NAMESPACE_PREFIX: &str = "app.";
 const COMPONENT_NAMESPACE_PREFIX: &str = "gpui_component.";
 
 static COMPONENT_EXTENDED: Once = Once::new();
@@ -89,7 +90,7 @@ macro_rules! bundled_languages {
     ($($variant:ident($id:literal, $name:literal)),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, Eq, PartialEq)]
         #[serde(rename_all = "lowercase")]
-        pub(super) enum Language {
+        pub(in crate::desktop) enum Language {
             #[default]
             System,
             En,
@@ -125,8 +126,10 @@ bundled_languages! {
 
 impl Language {
     /// Look up a Studio-owned key without changing the active interface language.
-    pub(super) fn translate(self, key: &str) -> &str {
-        if matches!(self, Self::System | Self::En) || key.starts_with(COMPONENT_NAMESPACE_PREFIX) {
+    pub(in crate::desktop) fn translate(self, key: &str) -> &str {
+        if key.starts_with(COMPONENT_NAMESPACE_PREFIX)
+            || (matches!(self, Self::System | Self::En) && !key.starts_with(APP_NAMESPACE_PREFIX))
+        {
             return key;
         }
         match rust_i18n::t!(key, locale = self.locale_id()) {
@@ -143,13 +146,7 @@ pub(super) fn tr(key: &str) -> &str {
 
 /// Substitute values once, so braces or translated words in an album name stay literal.
 pub(super) fn message(key: &'static str, values: &[&dyn Display]) -> String {
-    let mut parts = tr(key).split("{}");
-    let mut out = parts.next().unwrap_or_default().to_owned();
-    for (value, suffix) in values.iter().zip(parts) {
-        out.push_str(&value.to_string());
-        out.push_str(suffix);
-    }
-    out
+    crate::desktop::types::interpolate_message(tr(key), values)
 }
 
 #[cfg(test)]
@@ -207,20 +204,45 @@ mod tests {
         None
     }
 
-    fn assert_catalogs_have(key: &str, path: &Path) {
+    fn check_catalogs(key: &str, path: &Path) -> Result<(), String> {
         let backend = crate::_rust_i18n_backend();
+        let english = if key.starts_with(APP_NAMESPACE_PREFIX) {
+            backend
+                .translate("en", key)
+                .ok_or_else(|| format!("{} missing English template for {key:?}", path.display()))?
+        } else {
+            Cow::Borrowed(key)
+        };
+        let names = named_parameters(&english)
+            .ok_or_else(|| format!("invalid English template for {key:?}"))?;
         for language in catalog_languages() {
             let locale = language.locale_id();
-            assert!(
-                backend.translate(locale, key).is_some(),
-                "{} missing {key:?} in locale {locale:?}",
-                path.display()
-            );
+            let translation = backend.translate(locale, key).ok_or_else(|| {
+                format!("{} missing {key:?} in locale {locale:?}", path.display())
+            })?;
+            let actual = named_parameters(&translation);
+            if actual.as_ref() != Some(&names) {
+                return Err(format!(
+                    "{locale}: {key:?}: expected parameters {names:?}, found {actual:?}"
+                ));
+            }
         }
+        Ok(())
     }
 
     fn literal_studio_messages(source: &str) -> impl Iterator<Item = &str> {
-        ["tr(", "message("].into_iter().flat_map(move |call| {
+        [
+            "tr(",
+            "message(",
+            "rust_i18n::t!(",
+            "language.translate(",
+            "AlbumProblem::Label(",
+            "JobText::new(",
+            "JobText::from(",
+            "JobText::compose(",
+        ]
+        .into_iter()
+        .flat_map(move |call| {
             source.match_indices(call).filter_map(move |(offset, _)| {
                 let (before, rest) = source.split_at(offset);
                 // Match a full call name, not a suffix like the one in push_str.
@@ -234,7 +256,9 @@ mod tests {
                 let (_, arg) = rest.split_at(call.len());
                 let literal = arg.trim_start().strip_prefix('"')?;
                 let (key, _) = literal.split_once('"').unwrap();
-                Some(key)
+                // Compound job templates may only join already localized pieces with punctuation.
+                (!call.starts_with("JobText::") || key.chars().any(char::is_alphabetic))
+                    .then_some(key)
             })
         })
     }
@@ -248,6 +272,9 @@ mod tests {
             message.push_str(" • ");
             shown_message("not a translation");
             shownmessage("not a translation either");
+            AlbumProblem::Label("Album name must not be empty.");
+            JobText::from("Stopping sync...");
+            JobText::compose("{}; {}", parts);
         "#;
         assert_eq!(
             literal_studio_messages(source).collect::<Vec<_>>(),
@@ -255,33 +282,83 @@ mod tests {
                 "Close",
                 "Album Status",
                 "Last job · {} · {}",
-                "Next check: {}"
+                "Next check: {}",
+                "Album name must not be empty.",
+                "Stopping sync...",
             ]
         );
     }
 
     #[test]
     fn bundled_catalogs_cover_literal_studio_messages() {
-        let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop/gpui_ui")];
-        while let Some(dir) = dirs.pop() {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    let source = std::fs::read_to_string(&path).unwrap();
-                    for key in literal_studio_messages(&source) {
-                        assert_catalogs_have(key, &path);
-                    }
+        let desktop = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop");
+        let mut paths = ["gpui_ui", "shell", "jobs_sync.rs", "jobs_maintenance.rs"]
+            .into_iter()
+            .map(|name| desktop.join(name))
+            .collect::<Vec<_>>();
+        while let Some(path) = paths.pop() {
+            if path.is_dir() {
+                paths.extend(
+                    std::fs::read_dir(path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path()),
+                );
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                for key in literal_studio_messages(&source) {
+                    assert_eq!(check_catalogs(key, &path), Ok(()));
                 }
             }
         }
+    }
+
+    // The rust-i18n macro substitutes named values in a single pass. Translators
+    // may reorder them, but must not lose or rename them.
+    fn named_parameters(template: &str) -> Option<Vec<&str>> {
+        let mut names = Vec::new();
+        for part in template.split("%{").skip(1) {
+            let (name, _) = part.split_once('}')?;
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
+            {
+                return None;
+            }
+            names.push(name);
+        }
+        names.sort_unstable();
+        Some(names)
+    }
+
+    #[test]
+    fn named_template_falls_back_to_english_for_an_unbundled_locale() {
+        assert_eq!(
+            rust_i18n::t!(
+                "app.photos.cover_apply_failed",
+                locale = "zz",
+                album = "example",
+                detail = "offline"
+            ),
+            "Cover picked for example; apply could not start: offline"
+        );
+    }
+
+    #[test]
+    fn named_arguments_can_move_without_changing_their_identity() {
+        assert_eq!(
+            named_parameters("%{album}: %{detail}"),
+            named_parameters("%{detail}: %{album}")
+        );
+        assert_ne!(named_parameters("%{album}"), named_parameters("%{detail}"));
+        assert!(named_parameters("%{unfinished").is_none());
     }
 
     #[test]
     fn catalog_keys_are_unique_and_preserve_placeholders() {
         let locales_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
         let available = rust_i18n::available_locales!();
+        let mut first_catalog = None;
         for language in catalog_languages() {
             let locale = language.locale_id();
             assert!(
@@ -296,7 +373,7 @@ mod tests {
             let mut seen = HashSet::with_capacity(entries.len());
             for (key, text) in &entries {
                 assert!(
-                    seen.insert(key.as_str()),
+                    seen.insert(key.clone()),
                     "duplicate key {key:?} in {}",
                     path.display()
                 );
@@ -310,7 +387,19 @@ mod tests {
                     text.matches("{}").count(),
                     "{key}"
                 );
+                let names = named_parameters(key);
+                assert!(names.is_some(), "invalid placeholders in {key:?}");
+                assert_eq!(
+                    names,
+                    named_parameters(text),
+                    "named placeholders for {key:?}"
+                );
                 assert_eq!(language.translate(key), text.as_str(), "{key:?}");
+            }
+            if let Some(expected) = &first_catalog {
+                assert_eq!(&seen, expected, "missing or extra keys in {locale}");
+            } else {
+                first_catalog = Some(seen);
             }
         }
         assert_eq!(

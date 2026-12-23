@@ -51,13 +51,40 @@ impl FocusedCovers {
 #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 type ThumbnailStub = Arc<dyn Fn(&str) -> Option<Arc<RenderImage>> + Send + Sync>;
 
+enum CoverNotice {
+    Picked(String),
+    AlbumRequired,
+    PreviewStarted,
+    UpdateStarted,
+    Failure(String),
+}
+
+impl CoverNotice {
+    fn line(&self) -> Stateful<Div> {
+        let (color, text) = match self {
+            Self::Picked(title) => (
+                Tone::Success,
+                message("Picked a cover locally for {}.", &[title]),
+            ),
+            Self::AlbumRequired => (
+                Tone::Danger,
+                tr("Select a loaded album before applying its covers.").to_owned(),
+            ),
+            Self::PreviewStarted => (Tone::Success, tr("Cover preview started.").to_owned()),
+            Self::UpdateStarted => (Tone::Success, tr("Cover update started.").to_owned()),
+            Self::Failure(detail) => (Tone::Danger, detail.clone()),
+        };
+        cover_feedback_line("cover-job-notice", color, text)
+    }
+}
+
 pub(super) struct CoverSheet {
     pub(super) roster: PickerAlbumsPayload,
     dashboard: DashboardState,
     focused: FocusedCovers,
     focus_name: Option<String>,
     focus_error: Option<String>,
-    notice: Option<Result<String, String>>,
+    notice: Option<CoverNotice>,
     feedback_scroll: gpui::ScrollHandle,
     generation: u64,
     target: Option<i32>,
@@ -167,7 +194,7 @@ impl AlbumsPane {
             .set_offset(gpui::Point::default());
     }
 
-    fn set_cover_notice(&mut self, result: Result<String, String>) {
+    fn set_cover_notice(&mut self, result: CoverNotice) {
         self.clear_cover_notice();
         self.covers.notice = Some(result);
     }
@@ -415,13 +442,10 @@ impl AlbumsPane {
                         {
                             pane.advance_cover(cx);
                         }
-                        pane.set_cover_notice(Ok(message(
-                            "Picked a cover locally for {}.",
-                            &[&target.title],
-                        )));
+                        pane.set_cover_notice(CoverNotice::Picked(target.title));
                         pane.load_covers(cx);
                     }
-                    Err(error) => pane.set_cover_notice(Err(error.to_string())),
+                    Err(error) => pane.set_cover_notice(CoverNotice::Failure(error.to_string())),
                 }
                 cx.notify();
             });
@@ -477,9 +501,7 @@ impl AlbumsPane {
             let (Some(name), Some(album_num)) =
                 (self.selected.clone(), self.covers.focused.album_num)
             else {
-                self.set_cover_notice(Err(
-                    tr("Select a loaded album before applying its covers.").to_owned()
-                ));
+                self.set_cover_notice(CoverNotice::AlbumRequired);
                 cx.notify();
                 return;
             };
@@ -547,7 +569,12 @@ impl AlbumsPane {
             let _result = this.update(cx, |pane, cx| {
                 pane.covers.applying = false;
                 if !scoped || selected_at_start == pane.selected {
-                    pane.set_cover_notice(result);
+                    // Acceptance starts the job; it does not mean a remote cover changed.
+                    pane.set_cover_notice(match result {
+                        Ok(_) if dry_run => CoverNotice::PreviewStarted,
+                        Ok(_) => CoverNotice::UpdateStarted,
+                        Err(detail) => CoverNotice::Failure(detail),
+                    });
                 }
                 cx.notify();
             });
@@ -1110,22 +1137,11 @@ impl AlbumsPane {
                 }
                 cx.stop_propagation();
             })
-            .children(
-                [
-                    ("cover-job-notice", self.covers.notice.as_ref()),
-                    ("cover-album-notice", self.notice.as_ref()),
-                ]
-                .into_iter()
-                .filter_map(|(id, notice)| {
-                    notice.map(|notice| {
-                        let (color, label) = match notice {
-                            Ok(label) => (Tone::Success, label),
-                            Err(label) => (Tone::Danger, label),
-                        };
-                        cover_feedback_line(id, color, label.clone())
-                    })
-                }),
-            )
+            .when_some(self.covers.notice.as_ref(), |body, notice| body.child(notice.line()))
+            .when_some(self.notice.as_ref(), |body, notice| {
+                let (color, label) = super::album_notice_label(notice);
+                body.child(cover_feedback_line("cover-album-notice", color, label))
+            })
             .when_some(cached_error, |body, error| {
                 body.child(cover_feedback_line(
                     "cover-cached-error",
@@ -1378,7 +1394,6 @@ impl AlbumsPane {
             && !self.covers.applying
             && !self.covers.loading
             && cell.media_key.as_ref().is_some_and(|key| !key.is_empty());
-        let state = if picked { "local pick" } else { "pick locally" };
         let cell_num = cell.cell;
         // Key by target slot + photo identity so advancing shards/albums or replacing
         // cells drops stale pointer/keyboard state rather than activating another photo.
@@ -1395,7 +1410,11 @@ impl AlbumsPane {
             .debug_selector(move || format!("cover-candidate-{cell_num}"))
             .when(!reviewing, |tile| {
                 tile.role(Role::Button)
-                    .aria_label(message("Cover candidate {}: {}", &[&cell_num, &state]))
+                    .aria_label(if picked {
+                        message("Cover candidate {}: local pick", &[&cell_num])
+                    } else {
+                        message("Cover candidate {}: pick locally", &[&cell_num])
+                    })
                     .aria_toggled(picked.into())
             })
             .relative()
@@ -1956,23 +1975,35 @@ mod tests {
         assert_eq!(cover_geometry(&albums, cx)?, before, "keyboard cancel");
         assert_eq!(w2g_db::db_version_token(&db_path), db_token);
 
+        check_cover_dispatch_outcomes(&albums, cx, &before)?;
+        assert_eq!(w2g_db::db_version_token(&db_path), db_token);
+
+        check_cached_cover_warning(&albums, cx, &before)?;
+        Some(())
+    }
+
+    fn check_cover_dispatch_outcomes(
+        albums: &gpui::Entity<AlbumsPane>,
+        cx: &mut VisualTestContext,
+        before: &CoverGeometry,
+    ) -> Option<()> {
         let failure = "Synthetic maintenance lock is held. ".repeat(24);
-        check_cover_dispatch_geometry(&albums, cx, &before, Err(failure))?;
+        check_cover_dispatch_geometry(albums, cx, before, false, Err(failure))?;
         albums.update(cx, |pane, cx| {
             pane.covers.focus_error = Some("Synthetic candidate read error. ".repeat(24));
             cx.notify();
         });
         cx.run_until_parked();
-        assert_eq!(cover_geometry(&albums, cx)?, before, "cached read failure");
-        check_cover_dispatch_geometry(
-            &albums,
-            cx,
-            &before,
-            Ok("Fixture dispatch accepted".into()),
-        )?;
-        assert_eq!(w2g_db::db_version_token(&db_path), db_token);
-
-        check_cached_cover_warning(&albums, cx, &before)?;
+        assert_eq!(&cover_geometry(albums, cx)?, before, "cached read failure");
+        for dry_run in [true, false] {
+            check_cover_dispatch_geometry(
+                albums,
+                cx,
+                before,
+                dry_run,
+                Ok("Started Apply Covers".into()),
+            )?;
+        }
         Some(())
     }
 
@@ -2112,16 +2143,22 @@ mod tests {
         albums: &gpui::Entity<AlbumsPane>,
         cx: &mut VisualTestContext,
         before: &CoverGeometry,
+        dry_run: bool,
         result: Result<String, String>,
     ) -> Option<()> {
-        let failed = result.is_err();
-        let expected_message = result.as_ref().unwrap_or_else(|text| text).clone();
+        let diagnostic = result.as_ref().err().cloned();
+        let failed = diagnostic.is_some();
         let cached_warning = cx.debug_bounds("cover-cached-error").is_some();
         let apply = albums.read_with(cx, |pane, _| pane.apply_cover_focus.clone());
         let (send, receive) = async_channel::bounded(1);
         albums.update(cx, |pane, _| pane.covers.job_result = Some(receive));
-        click_cover_control(cx, "apply-covers");
-        click_cover_control(cx, "album-confirm");
+        if dry_run {
+            click_cover_control(cx, "preview-covers");
+            assert!(cx.debug_bounds("album-confirm").is_none());
+        } else {
+            click_cover_control(cx, "apply-covers");
+            click_cover_control(cx, "album-confirm");
+        }
         assert!(albums.read_with(cx, |pane, _| pane.covers.applying));
         assert!(
             !cx.update(|window, _| apply.is_focused(window)),
@@ -2147,9 +2184,41 @@ mod tests {
         assert_eq!(&cover_geometry(albums, cx)?, before, "settled result");
         let scroll = albums.read_with(cx, |pane, _| pane.covers.feedback_scroll.clone());
         let viewport = check_cover_feedback_bounds(cx, &scroll, failed, cached_warning)?;
-        check_cover_feedback_announcement(cx, &expected_message)?;
+        check_cover_receipt_languages(cx, dry_run, diagnostic.as_deref())?;
         if failed {
             check_cover_feedback_scroll(albums, cx, before, &scroll, viewport)?;
+        }
+        Some(())
+    }
+
+    fn check_cover_receipt_languages(
+        cx: &mut VisualTestContext,
+        dry_run: bool,
+        diagnostic: Option<&str>,
+    ) -> Option<()> {
+        use crate::desktop::gpui_ui::preferences::{Language, Style};
+        use crate::desktop::gpui_ui::theme;
+
+        let original = cx.update(|_, app| Style::current(app).language);
+        let other = if original == Language::Vi {
+            Language::En
+        } else {
+            Language::Vi
+        };
+        for language in [original, other, original] {
+            cx.update(|window, app| {
+                let mut style = Style::current(app);
+                style.language = language;
+                theme::update(app, style, window.appearance());
+            });
+            draw_album_frame(cx);
+            let expected = diagnostic.unwrap_or(match (dry_run, language == Language::Vi) {
+                (true, false) => "Cover preview started.",
+                (false, false) => "Cover update started.",
+                (true, true) => "Đã bắt đầu xem trước ảnh bìa.",
+                (false, true) => "Đã bắt đầu cập nhật ảnh bìa.",
+            });
+            check_cover_feedback_announcement(cx, expected)?;
         }
         Some(())
     }
@@ -3376,7 +3445,9 @@ mod tests {
             pane.covers.thumbnail_stub = Some(Arc::new(|pid| {
                 (pid != "fit-pid-40").then(|| border_fixture(24, 24))
             }));
-            pane.notice = Some(Ok("Picked a cover locally for Strip fit.".to_owned()));
+            pane.notice = Some(Ok(super::super::AlbumReceipt::Label(
+                "Primary destination saved. Preview before uploading.",
+            )));
             pane.refresh(cx);
         });
         cx.run_until_parked();

@@ -49,6 +49,29 @@ use self::{
     settings::SettingsPane,
 };
 
+#[cfg(windows)]
+pub(super) use locale::Language as TrayLanguage;
+
+#[cfg(windows)]
+pub(super) fn tray_language(cx: &App) -> TrayLanguage {
+    cx.try_global::<preferences::Style>()
+        .map_or(TrayLanguage::System, |style| style.language)
+        .resolved()
+}
+
+// Preference previews, Apply and Cancel can all change the language while every job is idle.
+#[cfg(windows)]
+pub(super) fn observe_tray_language(cx: &mut App, notify: impl Fn() + 'static) -> Subscription {
+    let mut previous = tray_language(cx);
+    cx.observe_global::<preferences::Style>(move |cx| {
+        let next = tray_language(cx);
+        if next != previous {
+            previous = next;
+            notify();
+        }
+    })
+}
+
 const STUDIO_RAIL_WIDTH: f32 = 196.;
 const COMPACT_RAIL_BREAKPOINT: f32 = 1100.;
 
@@ -2216,5 +2239,34 @@ mod interaction_tests {
             Arc::new(|| {}),
             Arc::new(|| {}),
         )
+    }
+}
+
+#[cfg(all(windows, test, feature = "gpui-ui-test", debug_assertions))]
+#[gpui::test]
+fn tray_wakes_on_an_idle_language_change_and_revert(cx: &mut gpui::TestAppContext) {
+    use std::cell::Cell;
+
+    let wake_count = Rc::new(Cell::new(0));
+    let _subscription = cx.update(|cx| {
+        let mut style = preferences::Style::current(cx);
+        style.language = TrayLanguage::En;
+        cx.set_global(style);
+        let wakes = Rc::clone(&wake_count);
+        observe_tray_language(cx, move || wakes.set(wakes.get() + 1))
+    });
+    for (language, expected) in [
+        (TrayLanguage::En, 0),
+        (TrayLanguage::Vi, 1),
+        (TrayLanguage::Vi, 1),
+        (TrayLanguage::En, 2),
+    ] {
+        cx.update(|cx| {
+            let mut style = preferences::Style::current(cx);
+            style.language = language;
+            cx.set_global(style);
+        });
+        cx.run_until_parked();
+        assert_eq!(wake_count.get(), expected);
     }
 }

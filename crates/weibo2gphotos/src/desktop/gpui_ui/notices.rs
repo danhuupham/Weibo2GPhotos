@@ -12,8 +12,8 @@ use gpui_component::{
 
 use super::{
     Workspace,
-    locale::tr,
-    theme::{Tone, card, paint_scope, tone},
+    locale::{message, tr},
+    theme::{Tone, card, language, paint_scope, tone},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,15 +66,114 @@ impl NoticeLevel {
     }
 }
 
+/// Successful Studio commands need no provider prose or job IDs on the toast.
+#[derive(Clone, Copy)]
+pub(super) enum SyncAck {
+    Started,
+    FinishingBatch,
+    StoppingMaintenance,
+    ForceRequested,
+}
+
+impl SyncAck {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Started => tr("Sync started"),
+            Self::FinishingBatch => tr("Graceful stop requested (completing in-flight batch)"),
+            Self::StoppingMaintenance => tr("Stop requested for maintenance job"),
+            Self::ForceRequested => tr("Force stop requested"),
+        }
+    }
+}
+
 pub(super) enum NoticeEvent {
-    Show(NoticeSource, NoticeLevel, String),
+    Show(NoticeSource, NoticeLevel, NoticeText),
     Clear(NoticeSource),
+}
+
+#[derive(Clone)]
+pub(super) enum NoticeText {
+    Verbatim(String),
+    Label(&'static str),
+    CredentialSaved(&'static str),
+    CredentialCleared(&'static str),
+    SyncAccepted(SyncAck),
+    PhotoAction {
+        kind: w2g_sync::maint::photo_actions::PhotoActionKind,
+        applied: usize,
+        skipped: usize,
+        failed: usize,
+        detail: Option<String>,
+    },
+}
+
+impl From<&str> for NoticeText {
+    fn from(text: &str) -> Self {
+        Self::Verbatim(text.to_owned())
+    }
+}
+
+impl From<String> for NoticeText {
+    fn from(text: String) -> Self {
+        Self::Verbatim(text)
+    }
+}
+
+impl NoticeText {
+    fn text(&self) -> String {
+        match self {
+            Self::Verbatim(text) => text.clone(),
+            Self::Label(key) => tr(key).to_owned(),
+            Self::CredentialSaved(service) => message("Saved {} credential.", &[service]),
+            Self::CredentialCleared(service) => {
+                message("Cleared {} credential from this computer.", &[service])
+            }
+            Self::SyncAccepted(ack) => ack.label().to_owned(),
+            Self::PhotoAction {
+                kind,
+                applied,
+                skipped,
+                failed,
+                detail,
+            } => {
+                use w2g_sync::maint::photo_actions::PhotoActionKind;
+                let mut text = if *kind == PhotoActionKind::Restore {
+                    if *applied == 0 {
+                        message(
+                            "No restore request was confirmed. {} skipped, {} failed.",
+                            &[skipped, failed],
+                        )
+                    } else {
+                        message(
+                            "Google Photos accepted restore batches without confirming individual photos. Selected entries: {} in accepted batches; {} skipped; {} failed.",
+                            &[applied, skipped, failed],
+                        )
+                    }
+                } else {
+                    rust_i18n::t!(
+                        "app.photos.action_receipt",
+                        locale = language().locale_id(),
+                        action = tr(kind.display_label()),
+                        applied = applied,
+                        skipped = skipped,
+                        failed = failed
+                    )
+                    .into_owned()
+                };
+                if let Some(detail) = detail {
+                    text.push_str(" • ");
+                    text.push_str(detail);
+                }
+                text
+            }
+        }
+    }
 }
 
 struct Notice {
     source: NoticeSource,
     level: NoticeLevel,
-    message: String,
+    message: NoticeText,
     id: u64,
 }
 
@@ -102,23 +201,25 @@ impl Notices {
     }
 
     pub(super) fn update(&mut self, event: &NoticeEvent) {
-        match event {
-            NoticeEvent::Show(source, level, message) => {
+        let (source, level, message) = match event {
+            NoticeEvent::Show(source, level, text) => (*source, *level, text.clone()),
+            NoticeEvent::Clear(source) => {
                 self.dismiss(*source);
-                self.next_id = self.next_id.wrapping_add(1);
-                self.active.insert(
-                    0,
-                    Notice {
-                        source: *source,
-                        level: *level,
-                        message: message.clone(),
-                        id: self.next_id,
-                    },
-                );
-                self.scroll.set_offset(gpui::Point::default());
+                return;
             }
-            NoticeEvent::Clear(source) => self.dismiss(*source),
-        }
+        };
+        self.dismiss(source);
+        self.next_id = self.next_id.wrapping_add(1);
+        self.active.insert(
+            0,
+            Notice {
+                source,
+                level,
+                message,
+                id: self.next_id,
+            },
+        );
+        self.scroll.set_offset(gpui::Point::default());
     }
 
     fn dismiss(&mut self, source: NoticeSource) {
@@ -235,6 +336,7 @@ impl Notice {
         let source = self.source;
         let key = source.id();
         let (icon, color) = self.level.style();
+        let message = gpui::SharedString::from(self.message.text());
         card()
             .id(("studio-notice", self.id))
             .debug_selector(move || format!("studio-notice-{key}"))
@@ -251,11 +353,11 @@ impl Notice {
                             .id("message")
                             .debug_selector(move || format!("studio-notice-message-{key}"))
                             .role(Role::Status)
-                            .aria_label(self.message.clone())
+                            .aria_label(message.clone())
                             .flex_1()
                             .min_w_0()
                             .text_sm()
-                            .child(self.message.clone()),
+                            .child(message),
                     )
                     .child(
                         Button::new(("dismiss-studio-notice", self.id))
@@ -288,6 +390,52 @@ impl Notice {
 mod tests {
     use super::*;
 
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[gpui::test]
+    fn accepted_sync_updates_its_visible_language_without_repeating_the_command(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{
+            locale,
+            preferences::{Language, Style},
+            theme,
+        };
+        let _guard = locale::lock_component_locale_for_test();
+        cx.update(gpui_component::init);
+        let (notices, cx) = cx.add_window_view(|_, _| Notices::default());
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        notices.update(cx, |notices, cx| {
+            notices.update(&NoticeEvent::Show(
+                NoticeSource::Sync,
+                NoticeLevel::Success,
+                NoticeText::SyncAccepted(SyncAck::FinishingBatch),
+            ));
+            cx.notify();
+        });
+        for (language, label) in [
+            (
+                Language::En,
+                "Graceful stop requested (completing in-flight batch)",
+            ),
+            (
+                Language::Vi,
+                "Đã yêu cầu dừng đồng bộ sau khi hoàn tất lô hiện tại",
+            ),
+        ] {
+            let tree = cx.update(|window, app| {
+                let mut style = Style::current(app);
+                style.language = language;
+                theme::update(app, style, window.appearance());
+                window.refresh();
+                window.draw(app).clear(app);
+                window.debug_a11y_tree_json()
+            });
+            assert!(tree.is_some_and(|tree| tree.contains(label)), "{label}");
+        }
+        notices.read_with(cx, |notices, _| assert_eq!(notices.active.len(), 1));
+    }
+
     #[test]
     fn newest_notice_replaces_only_its_source_and_dismissals_are_independent() {
         let mut notices = Notices::default();
@@ -305,7 +453,7 @@ mod tests {
             notices
                 .active
                 .iter()
-                .map(|n| n.message.as_str())
+                .map(|n| n.message.text())
                 .collect::<Vec<_>>(),
             ["Skipped photo", "Started"]
         );
@@ -320,7 +468,7 @@ mod tests {
             notices
                 .active
                 .iter()
-                .map(|n| n.message.as_str())
+                .map(|n| n.message.text())
                 .collect::<Vec<_>>(),
             ["Could not stop", "Skipped photo"]
         );
