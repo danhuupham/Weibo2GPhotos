@@ -929,18 +929,23 @@ impl JobRunner {
             dry_run,
             || {
                 format!(
-                    "Validated sort order for {} album(s); {failed} missing or failed.",
+                    "Validated sort order for {} album(s)",
                     summary.targets.len()
                 )
             },
             || {
                 format!(
-                    "Updated sort order for {} of {} album(s); {failed} missing or failed.",
+                    "Updated sort order for {} of {} album(s)",
                     summary.updated.len(),
                     summary.targets.len()
                 )
             },
         );
+        let message = if failed == 0 {
+            message
+        } else {
+            format!("{message}; {failed} missing or failed.")
+        };
         cleanup_result(message, kind, counts)
     }
 
