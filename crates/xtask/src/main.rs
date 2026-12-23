@@ -220,7 +220,7 @@ impl GateStep {
     fn deny(offline: bool) -> Self {
         let mut args = vec!["check", "--hide-inclusion-graph"];
         if offline {
-            args.push("--offline");
+            args.insert(0, "--offline");
         }
         Self {
             name: "deny",
@@ -836,10 +836,14 @@ mod tests {
         assert!(
             matches!(&step.kind, GateStepKind::Cargo { args, .. } if args.first().is_some_and(|a| *a == "test"))
         );
+        let deny = with_nextest.iter().find(|s| s.name == "deny").unwrap();
+        assert!(
+            matches!(&deny.kind, GateStepKind::Program { args, .. } if args == &["check", "--hide-inclusion-graph"])
+        );
         let offline_steps = build_gate_steps_with(GateMode::Full, true, true);
         let deny = offline_steps.iter().find(|s| s.name == "deny").unwrap();
         assert!(
-            matches!(&deny.kind, GateStepKind::Program { args, .. } if args.contains(&"--offline"))
+            matches!(&deny.kind, GateStepKind::Program { args, .. } if args == &["--offline", "check", "--hide-inclusion-graph"])
         );
     }
 }
