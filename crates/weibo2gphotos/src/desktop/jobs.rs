@@ -997,6 +997,7 @@ impl JobRunner {
             started_at,
             finished_at: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             summary: err_msg.clone(),
+            local_summary: None,
             error: (!interrupted).then_some(err_msg),
             details,
             scope: None,
@@ -1561,15 +1562,19 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let runner = make_test_runner(dir.path());
         w2g_db::SyncDatabase::open(&runner.db_path).unwrap().close();
-        let completion = JobCompletion::with_counts(
-            "Trashed 2 of 2 matched items".to_owned(),
-            JobOutcomeKind::Completed,
-            JobOutcomeCounts {
-                processed: Some(2),
-                matched: Some(2),
-                ..JobOutcomeCounts::default()
-            },
-        );
+        let completion = JobCompletion {
+            summary: "Trashed 2 of 2 matched items".to_owned(),
+            local_summary: None,
+            details: Some(JobOutcomeDetails {
+                kind: JobOutcomeKind::Completed,
+                counts: JobOutcomeCounts {
+                    processed: Some(2),
+                    matched: Some(2),
+                    ..JobOutcomeCounts::default()
+                },
+                phase: None,
+            }),
+        };
         runner.finish_job_slot(
             7,
             JobKind::SearchAndTrash,
