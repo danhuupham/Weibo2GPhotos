@@ -2376,13 +2376,15 @@ mod tests {
     #[test]
     fn active_sync_bridge_rejects_after_shutdown_stop_without_committing() {
         use std::sync::Arc;
+        use std::sync::atomic::Ordering;
 
+        use w2g_core::models::RunStatus;
         use w2g_core::shutdown::GracefulShutdown;
         use w2g_sync::discovery::candidates::post_record_from_post;
         use w2g_sync::discovery::watch::HydratedWatchPost;
         use w2g_sync::ports::WeiboClientOps;
         use w2g_sync::sync_run::{
-            ActiveSyncBridge, SyncDeps, SyncRunOptions, run_sync_with_deps_options,
+            ActiveSyncBridge, SyncDeps, SyncRunOptions, run_sync_with_deps_outcome,
         };
 
         use crate::support::MockRpcBackend;
@@ -2434,7 +2436,7 @@ mod tests {
         let face_filter = Arc::new(MockFaceAnalyzer::default());
         let weibo_ops: Arc<dyn WeiboClientOps> = weibo;
         crate::support::bind_test_destinations(&settings, &db);
-        run_sync_with_deps_options(
+        let outcome = run_sync_with_deps_outcome(
             &settings,
             SyncDeps {
                 db,
@@ -2459,6 +2461,9 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(outcome.status, RunStatus::Interrupted);
+        assert_eq!(outcome.stats.uploaded, 0);
+        assert_eq!(backend.stage_upload_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

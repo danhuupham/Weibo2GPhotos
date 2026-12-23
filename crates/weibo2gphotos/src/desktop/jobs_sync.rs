@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use w2g_core::config::Settings;
 use w2g_core::logging::set_log_job;
+use w2g_core::models::RunStatus;
 use w2g_db::watch_rechecks::WatchRecheck;
 use w2g_db::{DbError, PendingAttempts, PendingAttemptsByUid, ReadOnlyDb, SyncDatabase};
 use w2g_sync::SyncError;
@@ -14,17 +15,18 @@ use w2g_sync::models::SyncStats;
 use w2g_sync::ports::FaceAnalyzer;
 use w2g_sync::progress::counters::{BatchProgress, RunActivity};
 use w2g_sync::sync_run::{
-    ActiveSyncBridge, ModelDownloader, SyncRunOptions, build_face_filter, run_sync_with_options,
+    ActiveSyncBridge, ModelDownloader, SyncRunOptions, SyncRunOutcome, build_face_filter,
+    run_sync_with_outcome,
 };
 
 use crate::app_ops::download_yunet_model;
 use crate::desktop::jobs::{
-    CachedFaceFilter, JobRunner, JobSlotTarget, ReservedJobSlot, SpawnJobMeta,
-    WATCH_MAX_PENDING_ATTEMPTS, WatchSyncStart,
+    CachedFaceFilter, DesktopJobError, JobCompletion, JobRunner, JobSlotTarget, ReservedJobSlot,
+    SpawnJobMeta, WATCH_MAX_PENDING_ATTEMPTS, WatchSyncStart,
 };
 use crate::desktop::types::{
-    ActionRespDto, BackendError, BackendErrorKind, JobKind, JobPhase, JobProgressDto, SyncStartReq,
-    SyncStopReq,
+    ActionRespDto, BackendError, BackendErrorKind, JobKind, JobOutcomeCounts, JobOutcomeKind,
+    JobPhase, JobProgressDto, SyncStartReq, SyncStopReq,
 };
 use crate::platform::lock::ProcessLock;
 
@@ -42,6 +44,42 @@ fn sync_summary(stats: &SyncStats, dry_run: bool) -> String {
     } else {
         format!("Synced: {uploaded} uploaded, {matched} matched, {failed} failed")
     }
+}
+
+fn sync_completion(
+    summary: String,
+    outcome: &SyncRunOutcome,
+    dry_run: bool,
+) -> Result<JobCompletion, DesktopJobError> {
+    let stats = &outcome.stats;
+    let counts = JobOutcomeCounts {
+        processed: (!dry_run).then_some(stats.uploaded),
+        skipped: Some(stats.rejected()),
+        failed: Some(stats.failed),
+        matched: Some(stats.matched),
+        remaining: None,
+    };
+    if outcome.status == RunStatus::Interrupted {
+        let summary = if dry_run {
+            "Sync preview interrupted.".to_owned()
+        } else {
+            format!(
+                "Sync interrupted: {} uploads confirmed, {} matched, {} failed. Earlier changes may have applied.",
+                stats.uploaded, stats.matched, stats.failed
+            )
+        };
+        return Err(DesktopJobError::outcome(
+            summary,
+            JobOutcomeKind::Interrupted,
+            counts,
+        ));
+    }
+    let kind = if stats.failed > 0 {
+        JobOutcomeKind::CompletedWithPhotoFailures
+    } else {
+        JobOutcomeKind::Completed
+    };
+    Ok(JobCompletion::with_counts(summary, kind, counts))
 }
 
 struct SyncLogJobGuard;
@@ -210,7 +248,7 @@ impl JobRunner {
                 let _job_log = SyncLogJobGuard::enter();
                 let face_filter_override =
                     runner.get_or_build_face_filter(&scoped_settings, download_yunet_model)?;
-                let stats = run_sync_with_options(
+                let outcome = run_sync_with_outcome(
                     &scoped_settings,
                     runner.auth.credential_store(),
                     db,
@@ -228,10 +266,12 @@ impl JobRunner {
                         face_filter_override,
                     },
                 )?;
-                Ok(format!(
+                let stats = &outcome.stats;
+                let summary = format!(
                     "Watch synced: {} uploaded, {} matched, {} failed",
                     stats.uploaded, stats.matched, stats.failed
-                ))
+                );
+                sync_completion(summary, &outcome, false)
             },
         )
     }
@@ -302,6 +342,11 @@ impl JobRunner {
             ));
         }
 
+        let scope = match (req.album.as_deref(), req.uids.as_deref()) {
+            (Some(album), Some(uids)) => Some(format!("{album} ({uids})")),
+            (Some(scope), None) | (None, Some(scope)) => Some(scope.to_owned()),
+            (None, None) => None,
+        };
         let batch_progress = BatchProgress::with_notifier(Arc::clone(&self.notify_progress));
         let activity = RunActivity::with_notifier(Arc::clone(&self.notify_progress));
         let ReservedJobSlot {
@@ -310,12 +355,13 @@ impl JobRunner {
             shutdown,
             spawn_guard,
             ..
-        } = match self.reserve_slot(
+        } = match self.reserve_slot_with_scope(
             JobSlotTarget::Sync {
                 batch_progress: batch_progress.clone(),
                 activity: activity.clone(),
             },
             req.dry_run,
+            scope,
         ) {
             Ok(slot) => slot,
             Err(err) => {
@@ -351,7 +397,7 @@ impl JobRunner {
                         });
                     cb
                 });
-                let stats = run_sync_with_options(
+                let outcome = run_sync_with_outcome(
                     &settings,
                     runner.auth.credential_store(),
                     Arc::clone(&db),
@@ -369,7 +415,11 @@ impl JobRunner {
                         face_filter_override,
                     },
                 )?;
-                Ok(sync_summary(&stats, settings.dry_run))
+                sync_completion(
+                    sync_summary(&outcome.stats, settings.dry_run),
+                    &outcome,
+                    settings.dry_run,
+                )
             },
         )?;
 
@@ -474,6 +524,27 @@ pub(super) fn sync_progress_from_trackers(
             }
         }
     }
+}
+
+#[test]
+fn stopped_sync_keeps_confirmed_counts_and_does_not_report_success() {
+    let stats = SyncStats {
+        uploaded: 2,
+        failed: 1,
+        ..SyncStats::default()
+    };
+    let outcome = SyncRunOutcome {
+        status: RunStatus::Interrupted,
+        stats,
+    };
+    let result = sync_completion("not a completed run".to_owned(), &outcome, false);
+    let Err(DesktopJobError::Outcome { summary, details }) = result else {
+        panic!("the stopped sync must not report successful completion");
+    };
+    assert_eq!(details.kind, JobOutcomeKind::Interrupted);
+    assert_eq!(details.counts.processed, Some(2));
+    assert_eq!(details.counts.failed, Some(1));
+    assert!(summary.contains("Earlier changes may have applied"));
 }
 
 #[test]
