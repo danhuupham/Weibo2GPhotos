@@ -178,6 +178,8 @@ creation and replacement.
 In **Album Status**, the columns expand with the window. Use the left and
 right arrow keys to scroll when the columns no longer fit. Select a row and
 press Enter to inspect its saved destination. Escape closes the details.
+Refreshing the selected album keeps its last saved destination visible until
+the new read completes.
 
 #### Settings
 
