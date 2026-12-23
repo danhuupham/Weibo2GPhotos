@@ -219,6 +219,47 @@ mod tests {
         }
     }
 
+    fn literal_studio_messages(source: &str) -> impl Iterator<Item = &str> {
+        ["tr(", "message("].into_iter().flat_map(move |call| {
+            source.match_indices(call).filter_map(move |(offset, _)| {
+                let (before, rest) = source.split_at(offset);
+                // Match a full call name, not a suffix like the one in push_str.
+                if before
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '"' | '_'))
+                {
+                    return None;
+                }
+                let (_, arg) = rest.split_at(call.len());
+                let literal = arg.trim_start().strip_prefix('"')?;
+                let (key, _) = literal.split_once('"').unwrap();
+                Some(key)
+            })
+        })
+    }
+
+    #[test]
+    fn literal_scanner_recognizes_whole_call_names_only() {
+        let source = r#"tr("Close");
+            locale::tr("Album Status");
+            locale::message("Last job · {} · {}", values);
+            message("Next check: {}", values);
+            message.push_str(" • ");
+            shown_message("not a translation");
+            shownmessage("not a translation either");
+        "#;
+        assert_eq!(
+            literal_studio_messages(source).collect::<Vec<_>>(),
+            [
+                "Close",
+                "Album Status",
+                "Last job · {} · {}",
+                "Next check: {}"
+            ]
+        );
+    }
+
     #[test]
     fn bundled_catalogs_cover_literal_studio_messages() {
         let mut dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop/gpui_ui")];
@@ -229,18 +270,8 @@ mod tests {
                     dirs.push(path);
                 } else if path.extension().is_some_and(|ext| ext == "rs") {
                     let source = std::fs::read_to_string(&path).unwrap();
-                    for call in ["tr(", "message("] {
-                        for (offset, _) in source.match_indices(call) {
-                            let (before, rest) = source.split_at(offset);
-                            if before.ends_with(['"', '_']) {
-                                continue;
-                            }
-                            let (_, arg) = rest.split_at(call.len());
-                            if let Some(literal) = arg.trim_start().strip_prefix('"') {
-                                let (key, _) = literal.split_once('"').unwrap();
-                                assert_catalogs_have(key, &path);
-                            }
-                        }
+                    for key in literal_studio_messages(&source) {
+                        assert_catalogs_have(key, &path);
                     }
                 }
             }

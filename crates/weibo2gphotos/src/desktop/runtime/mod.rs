@@ -1036,7 +1036,7 @@ mod tests {
     ) {
         let home = tempfile::tempdir().unwrap();
         let config = home.path().join("config.toml");
-        std::fs::write(&config, "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n[search_trash]\nkeywords = [\"poster\"]\n").unwrap();
+        std::fs::write(&config, "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n[search_trash.keywords]\nposter = \"all\"\n").unwrap();
         let runtime = DesktopRuntime::new(
             home.path().to_path_buf(),
             config.clone(),
@@ -1208,9 +1208,13 @@ mod tests {
         };
         let mut config = SearchTrashConfig {
             scheduled_cleanup: ScheduledCleanup::Both,
-            allow_all_albums: true,
+            scheduled_search_allow_all_albums: true,
             scheduled_archive_allow_all_albums: true,
-            keywords: vec!["fixture".to_owned()],
+            keywords: [(
+                "fixture".to_owned(),
+                w2g_core::config_profiles::KeywordScope::All,
+            )]
+            .into(),
             include_albums: Some(Vec::new()),
             ..SearchTrashConfig::default()
         };

@@ -7,7 +7,10 @@ mod view;
 #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 mod loupe_tests;
 
-use crate::desktop::gpui_ui::locale::tr;
+use crate::desktop::gpui_ui::{
+    locale::{message, tr},
+    theme::paint_scope,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -965,14 +968,32 @@ impl PhotosPane {
                     (_, true, _) | (_, _, 1..) => NoticeLevel::Warning,
                     _ => NoticeLevel::Success,
                 };
-                let message = format!(
-                    "{}: {} applied, {} skipped, {} failed{}",
-                    kind.display_label(),
-                    summary.applied,
-                    summary.skipped,
-                    summary.failed,
-                    detail.map_or_else(String::new, |error| format!(" • {error}"))
-                );
+                let mut message = if kind == PhotoActionKind::Restore {
+                    let _palette = paint_scope(cx);
+                    if summary.applied == 0 {
+                        message(
+                            "No restore request was confirmed. {} skipped, {} failed.",
+                            &[&summary.skipped, &summary.failed],
+                        )
+                    } else {
+                        message(
+                            "Google Photos accepted restore batches without confirming individual photos. Selected entries: {} in accepted batches; {} skipped; {} failed.",
+                            &[&summary.applied, &summary.skipped, &summary.failed],
+                        )
+                    }
+                } else {
+                    format!(
+                        "{}: {} applied, {} skipped, {} failed",
+                        kind.display_label(),
+                        summary.applied,
+                        summary.skipped,
+                        summary.failed,
+                    )
+                };
+                if let Some(error) = detail {
+                    message.push_str(" • ");
+                    message.push_str(error);
+                }
                 (level, message)
             }
             Err(error) => (NoticeLevel::Error, error),
@@ -2149,6 +2170,156 @@ mod gpui_tests {
         Some(())
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn selected_restore_notice_distinguishes_request_acceptance_from_photo_confirmation(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::desktop::gpui_ui::{
+            StudioRoot, StudioRoute, Workspace, locale,
+            preferences::{Language, Style},
+            theme,
+        };
+        use gpui::{px, size};
+
+        let _locale = locale::lock_component_locale_for_test();
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let db_path = temp.path().join("state.sqlite3");
+        w2g_db::SyncDatabase::open(&db_path)
+            .expect("create an empty photo catalog")
+            .close();
+        let version = w2g_db::db_version_token(&db_path);
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path.clone(),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.simulate_accessibility_activation();
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("mount Studio inside Kit");
+        cx.update(|window, app| {
+            studio.update(app, |studio, cx| {
+                studio.navigate(StudioRoute::PhotosStatus("trashed".into()), window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let pane = studio.read_with(cx, |studio, _| {
+            assert_eq!(studio.page, Workspace::Photos);
+            studio.photos.clone().expect("open the Photos trash view")
+        });
+
+        for (language, action, accepted_entries, expected) in [
+            (
+                Language::En,
+                PhotoActionKind::Restore,
+                2,
+                "Google Photos accepted restore batches without confirming individual photos. Selected entries: 2 in accepted batches; 1 skipped; 1 failed.",
+            ),
+            (
+                Language::Vi,
+                PhotoActionKind::Restore,
+                0,
+                "Chưa có yêu cầu khôi phục nào được xác nhận. Bỏ qua 1, lỗi 1.",
+            ),
+            (
+                Language::Vi,
+                PhotoActionKind::Restore,
+                2,
+                "Google Photos đã tiếp nhận yêu cầu khôi phục theo lô nhưng chưa xác nhận từng ảnh. Trong các mục đã chọn: 2 thuộc lô đã tiếp nhận, 1 bị bỏ qua, 1 gặp lỗi.",
+            ),
+            (
+                Language::En,
+                PhotoActionKind::Archive,
+                1,
+                "Archive: 1 applied, 1 skipped, 1 failed",
+            ),
+        ] {
+            cx.update(|window, app| {
+                let mut style = Style::current(app);
+                style.language = language;
+                theme::update(app, style, window.appearance());
+            });
+            let summary = synthetic_restore_summary(action, accepted_entries);
+            pane.update(cx, |pane, cx| {
+                pane.run_action(action, cx, move |_, _| Ok(summary));
+            });
+            cx.run_until_parked();
+            let tree = cx
+                .update(|window, app| {
+                    window.refresh();
+                    window.draw(app).clear(app);
+                    window.debug_a11y_tree_json()
+                })
+                .expect("capture the rendered Photos notice");
+            assert!(cx.debug_bounds("studio-notice-message-photos").is_some());
+            assert!(
+                tree.contains(&format!("{expected} • Synthetic batch failure")),
+                "{tree}"
+            );
+        }
+
+        assert_eq!(w2g_db::db_version_token(&db_path), version);
+    }
+
+    #[cfg(debug_assertions)]
+    fn synthetic_restore_summary(
+        action: PhotoActionKind,
+        accepted_entries: usize,
+    ) -> PhotoActionSummary {
+        use w2g_sync::maint::photo_actions::PhotoActionItemResult;
+
+        let items = [
+            ("local-1", PhotoActionOutcome::Applied, None),
+            ("local-2", PhotoActionOutcome::Applied, None),
+            (
+                "skipped",
+                PhotoActionOutcome::Skipped,
+                Some("Synthetic skip"),
+            ),
+            (
+                "failed",
+                PhotoActionOutcome::Failed,
+                Some("Synthetic batch failure"),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .filter(|(offset, (_, outcome, _))| {
+            *offset < accepted_entries || *outcome != PhotoActionOutcome::Applied
+        })
+        .map(|(_, (pid, outcome, reason))| PhotoActionItemResult {
+            uid: Some("fixture-account".to_owned()),
+            pid: Some(pid.to_owned()),
+            post_id: None,
+            album: None,
+            previous_status: None,
+            status: None,
+            dedup_key: (outcome == PhotoActionOutcome::Applied)
+                .then(|| "fixture-shared-remote-key".to_owned()),
+            outcome,
+            reason: reason.map(str::to_owned),
+        })
+        .collect::<Vec<_>>();
+        PhotoActionSummary {
+            action,
+            dry_run: false,
+            note: None,
+            requested: items.len(),
+            eligible: items.len() - 1,
+            applied: accepted_entries,
+            skipped: 1,
+            failed: 1,
+            items,
+        }
+    }
+
     #[gpui::test]
     fn cleanup_review_excludes_other_pages_and_escape_leaves_selection_unmodified(
         cx: &mut TestAppContext,
@@ -2396,6 +2567,12 @@ mod gpui_tests {
     pub(super) fn make_cleanup_fixture(
         path: &std::path::Path,
     ) -> Result<PhotoItem, Box<dyn std::error::Error>> {
+        make_cleanup_detail_fixture(path).map(|detail| detail.item)
+    }
+
+    fn make_cleanup_detail_fixture(
+        path: &std::path::Path,
+    ) -> Result<PhotoDetail, Box<dyn std::error::Error>> {
         use w2g_core::config_profiles::AlbumEntry;
         use w2g_core::models::PhotoStatus;
         use w2g_db::records::{PhotoRecord, PostRecord};
@@ -2419,21 +2596,49 @@ mod gpui_tests {
         let detail = w2g_db::ReadOnlyDb::open(path)?
             .query_photo_detail("100", "current-page")?
             .ok_or("missing current-page fixture photo")?;
-        Ok(detail.item)
+        Ok(detail)
+    }
+
+    fn photo_text_values(
+        cx: &mut gpui::VisualTestContext,
+        language: crate::desktop::gpui_ui::preferences::Language,
+    ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+        use crate::desktop::gpui_ui::{preferences::Style, theme};
+
+        let text = cx
+            .update(|window, app| {
+                let mut style = Style::current(app);
+                style.language = language;
+                theme::update(app, style, window.appearance());
+                window.refresh();
+                window.draw(app).clear(app);
+                window.debug_a11y_tree_json()
+            })
+            .ok_or("render Photos accessibility tree")?;
+        let tree: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|err| format!("parse accessibility tree: {err}"))?;
+        let nodes = tree["nodes"].as_object().ok_or("accessibility node map")?;
+        Ok(nodes
+            .values()
+            .filter_map(|node| node["aria"]["value"].as_str().map(str::to_owned))
+            .collect())
     }
 
     #[gpui::test]
-    fn photos_grid_assigns_unique_accessibility_ids_for_same_pid_across_uids(
-        cx: &mut TestAppContext,
-    ) {
+    fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::{locale, preferences::Language};
         use gpui::{px, size};
         use image::{Frame, Rgba, RgbaImage};
 
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         let db_path = temp.path().join("empty.sqlite3");
         drop(w2g_db::SyncDatabase::open(&db_path).expect("create empty db"));
-        let fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3"))
-            .expect("seed the grid photo");
+        let mut detail = make_cleanup_detail_fixture(&temp.path().join("fixture.sqlite3"))
+            .expect("seed an offline photo");
+        detail.item.pid = "shared-pid".to_owned();
+        detail.item.album_name = Some("Album Alpha".to_owned());
+        detail.item.status = "no_face".to_owned();
+        detail.screen_name = None;
         let runtime = DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
@@ -2442,6 +2647,7 @@ mod gpui_tests {
             Arc::new(|| {}),
             Arc::new(|| {}),
         );
+        let _locale = locale::lock_component_locale_for_test();
         cx.update(gpui_component::init);
         let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
         cx.simulate_resize(size(px(1440.), px(900.)));
@@ -2449,14 +2655,11 @@ mod gpui_tests {
         cx.run_until_parked();
 
         pane.update(cx, |pane, cx| {
-            let mut first = fixture.clone();
-            first.uid = "100".to_owned();
-            first.pid = "shared-pid".to_owned();
-            first.album_name = Some("Album Alpha".to_owned());
-            let mut second = fixture.clone();
+            let first = detail.item.clone();
+            let mut second = first.clone();
             second.uid = "200".to_owned();
-            second.pid = "shared-pid".to_owned();
             second.album_name = Some("Album Beta".to_owned());
+            second.status = "future_status".to_owned();
             for item in [&first, &second] {
                 let image = RgbaImage::from_pixel(32, 32, Rgba([60, 90, 130, 255]));
                 pane.thumbnails.insert(
@@ -2475,23 +2678,55 @@ mod gpui_tests {
         });
         cx.run_until_parked();
 
-        let text = cx.update(|window, _| {
-            window
-                .debug_a11y_tree_json()
-                .expect("render accessibility tree with two tiles sharing a PID")
+        let languages = [
+            (Language::En, "No face · "),
+            (Language::Vi, "Không thấy khuôn mặt · "),
+        ];
+        for (language, known) in languages {
+            let values = photo_text_values(cx, language).expect("read rendered Photos tile text");
+            assert!(
+                values.iter().any(|value| value == "Album Alpha"),
+                "{values:?}"
+            );
+            assert!(
+                values.iter().any(|value| value == "Album Beta"),
+                "{values:?}"
+            );
+            assert!(
+                values.iter().any(|value| value.starts_with(known)),
+                "{values:?}"
+            );
+            assert!(
+                values
+                    .iter()
+                    .any(|value| value.starts_with("future status · ")),
+                "{values:?}"
+            );
+            assert!(
+                !values.iter().any(|value| value.starts_with("no face · ")),
+                "{values:?}"
+            );
+        }
+
+        // Render the loaded Loupe without starting a network preview.
+        pane.update(cx, |pane, cx| {
+            pane.loupe.target = Some(photo_key(&detail.item));
+            pane.loupe.detail = Some(detail);
+            cx.notify();
         });
-        let tree: serde_json::Value = serde_json::from_str(&text).expect("parse a11y tree");
-        let nodes = tree["nodes"].as_object().expect("a11y node map");
-        let has_value =
-            |expected: &str| nodes.values().any(|node| node["aria"]["value"] == expected);
-        assert!(
-            has_value("Album Alpha"),
-            "missing first tile title in {text}"
-        );
-        assert!(
-            has_value("Album Beta"),
-            "missing second tile title in {text}"
-        );
+        for (language, known) in languages {
+            let values = photo_text_values(cx, language).expect("read rendered Loupe text");
+            let expected = format!("{known}Album Alpha · 100");
+            assert!(values.contains(&expected), "{values:?}");
+        }
+
+        pane.read_with(cx, |pane, _| {
+            let items = pane.page_items();
+            assert_eq!(
+                (items[0].status.as_str(), items[1].status.as_str()),
+                ("no_face", "future_status")
+            );
+        });
     }
 
     #[gpui::test]

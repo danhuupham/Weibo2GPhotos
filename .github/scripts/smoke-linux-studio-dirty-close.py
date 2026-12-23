@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Drive the real X11 dirty-close guard in a disposable, credential-free home."""
+
+import importlib
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import gi
+
+gi.require_version("Atspi", "2.0")
+Atspi = importlib.import_module("gi.repository.Atspi")
+GLib = importlib.import_module("gi.repository.GLib")
+
+
+DRAFT = b"09:41, 20:27"
+SEED = b"08:30"
+SCHEDULE = (Atspi.Role.TOGGLE_BUTTON, "Sync & schedules")
+FIELD = (Atspi.Role.ENTRY, "Daily sync times")
+DIALOG = (Atspi.Role.DIALOG, "Discard unsaved changes?")
+KEEP = (Atspi.Role.PUSH_BUTTON, "Keep editing")
+DISCARD = (Atspi.Role.PUSH_BUTTON, "Discard changes and close")
+
+
+def command(*args, data=None):
+    return subprocess.run(
+        args,
+        input=data,
+        # xclip's writer forks and would keep an inherited output pipe open.
+        stdout=subprocess.PIPE if data is None else subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=True,
+        timeout=5,
+    ).stdout
+
+
+class DirtyClose:
+    def __init__(self, pid, xid, home):
+        self.pid = pid
+        self.xid = xid
+        self.config = home / "config.toml"
+        self.original = (home / "config.before").read_bytes()
+
+    def state(self):
+        # Reset traversal after views are swapped, rather than holding stale accessible nodes.
+        desktop = Atspi.get_desktop(0)
+        if desktop is None:
+            return None
+        desktop.clear_cache()
+        for i in range(desktop.get_child_count()):
+            app = desktop.get_child_at_index(i)
+            if app and app.get_process_id() == self.pid:
+                break
+        else:
+            return None
+
+        visible = set()
+        focused = None
+        stack = [app]
+        while stack:
+            node = stack.pop()
+            states = node.get_state_set()
+            if states.contains(Atspi.StateType.DEFUNCT):
+                continue
+            label = (node.get_role(), node.get_name())
+            visible.add(label)
+            if states.contains(Atspi.StateType.FOCUSED):
+                focused = label
+            stack.extend(
+                child
+                for i in range(node.get_child_count())
+                if (child := node.get_child_at_index(i)) is not None
+            )
+        return focused, visible
+
+    def wait(self, description, predicate):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            os.kill(self.pid, 0)
+            try:
+                state = self.state()
+                if state and predicate(*state):
+                    return state
+            except GLib.Error:
+                # A renderer/frame transition can retire an AT-SPI node mid-traversal.
+                pass
+            time.sleep(0.1)
+        raise RuntimeError(f"did not observe {description}")
+
+    def keys(self, *keys):
+        if int(command("xdotool", "getactivewindow")) != int(self.xid, 16):
+            raise RuntimeError("Studio is not the foreground X11 window")
+        command("xdotool", "key", "--clearmodifiers", *keys)
+
+    def tab_to(self, target):
+        focus, _ = self.wait(f"{target[1]} to mount", lambda _, shown: target in shown)
+        for _ in range(48):
+            if focus == target:
+                return
+            previous = focus
+            self.keys("Tab")
+            focus, _ = self.wait(
+                "keyboard focus to advance",
+                lambda current, _: current is not None and current != previous,
+            )
+        raise RuntimeError(f"Tab did not reach {target[1]}")
+
+    def read_times(self, expected):
+        self.wait("focus on daily sync times", lambda focus, _: focus == FIELD)
+        # This Input exposes its name but not AT-SPI text ranges. Read its actual
+        # non-secret text through a real Copy on this private Xvfb clipboard.
+        sentinel = b"before copying fixture times"
+        clipboard = ("xclip", "-selection", "clipboard")
+        command(*clipboard, "-in", data=sentinel)
+        if command(*clipboard, "-out") != sentinel:
+            raise RuntimeError("could not prime the isolated X11 clipboard")
+        self.keys("ctrl+a", "ctrl+c")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if command(*clipboard, "-out") == expected:
+                return
+            time.sleep(0.1)
+        raise RuntimeError("copied schedule text did not match the fixture")
+
+    def unchanged(self):
+        if self.config.read_bytes() != self.original:
+            raise RuntimeError("dirty Settings draft changed the fixture config")
+
+    def close_prompt(self):
+        command("wmctrl", "-i", "-c", self.xid)
+        self.wait(
+            "close dialog with Keep editing focused",
+            lambda focus, shown: DIALOG in shown and focus == KEEP,
+        )
+        self.unchanged()
+
+    def run(self):
+        command("xdotool", "windowactivate", "--sync", str(int(self.xid, 16)))
+        self.keys("alt+5")
+        self.tab_to(SCHEDULE)
+        self.keys("Return")
+        self.tab_to(FIELD)
+        self.read_times(SEED)
+        self.keys("ctrl+a")
+        command("xdotool", "type", "--clearmodifiers", DRAFT.decode("ascii"))
+        self.read_times(DRAFT)
+        self.close_prompt()
+        self.keys("Return")
+        self.wait(
+            "Keep editing to restore the field",
+            lambda focus, shown: DIALOG not in shown and focus == FIELD,
+        )
+        self.read_times(DRAFT)
+        self.unchanged()
+        self.close_prompt()
+        self.keys("Tab")
+        self.wait(
+            "explicit Discard to receive focus",
+            lambda focus, shown: DIALOG in shown and focus == DISCARD,
+        )
+        self.keys("Return")
+
+
+def main():
+    pid, xid, home = sys.argv[1:]
+    Atspi.init()
+    Atspi.set_timeout(1500, 3000)
+    DirtyClose(int(pid), xid, Path(home)).run()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError, subprocess.SubprocessError, GLib.Error) as error:
+        raise SystemExit(f"Native dirty Settings close: {error}") from None

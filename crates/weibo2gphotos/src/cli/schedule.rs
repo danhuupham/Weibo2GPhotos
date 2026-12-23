@@ -573,7 +573,7 @@ mod tests {
         assert!(json["schedule"]["cleanup_scope"]["allowed_mode"].is_null());
 
         // Applying persists scheduled_cleanup and text show reports mode and source counts.
-        std::fs::write(&config, "[search_trash]\nkeywords = [\"poster\"]\n").unwrap();
+        std::fs::write(&config, "[search_trash.keywords]\nposter = \"all\"\n").unwrap();
         let apply_args = ScheduleArgs {
             action: ScheduleAction::Set(ScheduleSetArgs {
                 sync: None,
@@ -608,6 +608,6 @@ mod tests {
         let saved = load_config_doc(&config).unwrap().search_trash;
         assert_eq!(saved.scheduled_cleanup, ScheduledCleanup::Both);
         assert!(saved.scheduled_archive_allow_all_albums);
-        assert!(!saved.allow_all_albums);
+        assert!(!saved.scheduled_search_allow_all_albums);
     }
 }

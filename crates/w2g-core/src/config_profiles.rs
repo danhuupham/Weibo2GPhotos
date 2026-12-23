@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use chrono::NaiveTime;
+use indexmap::IndexMap;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -57,7 +58,7 @@ pub enum ConfigError {
         source: toml::de::Error,
     },
     #[error("Cannot serialize config.toml: {0}")]
-    TomlSerialize(#[from] toml::ser::Error),
+    TomlSerialize(#[from] toml_edit::ser::Error),
     #[error("{0}")]
     Validation(String),
 }
@@ -359,33 +360,46 @@ pub struct SearchScopeSummary {
     pub restricted_albums: bool,
 }
 
+/// Each keyword uses the shared search scope or narrows it with album lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum KeywordScope {
+    All,
+    #[serde(untagged)]
+    Filtered {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        except: Vec<String>,
+    },
+}
+
 /// `[search_trash]` Google Photos cleanup sources, album filters, and scheduled cleanup mode.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SearchTrashConfig {
-    pub collections: Vec<String>,
-    pub keywords: Vec<String>,
-    /// Let scheduled Search run sources that have no include list. Manual Search is unaffected.
-    pub allow_all_albums: bool,
     pub scheduled_cleanup: ScheduledCleanup,
+    /// Let scheduled Search run sources that have no include list. Manual Search is unaffected.
+    pub scheduled_search_allow_all_albums: bool,
     /// Confirm that the scheduled Archive pass spans all tracked albums.
     pub scheduled_archive_allow_all_albums: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub include_albums: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exclude_albums: Vec<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub keyword_includes: BTreeMap<String, Vec<String>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub keyword_excludes: BTreeMap<String, Vec<String>>,
+    pub collections: Vec<String>,
+    /// Search order matters when the shared RPC budget runs low.
+    pub keywords: IndexMap<String, KeywordScope>,
 }
 
 impl SearchTrashConfig {
-    /// Resolve `(included_albums, excluded_albums)` for `keyword` by combining pass-wide and per-keyword rules.
+    /// Intersect includes and combine exclusions from the shared and per-query album filters.
     #[must_use]
     pub fn effective_keyword_albums(&self, keyword: &str) -> (Option<Vec<String>>, Vec<String>) {
-        let kw_inc = keyword_scope(&self.keyword_includes, keyword);
-        let included = match (&self.include_albums, kw_inc) {
+        let Some(KeywordScope::Filtered { only, except }) = self.keywords.get(keyword) else {
+            return self.effective_collection_albums();
+        };
+        let included = match (&self.include_albums, only) {
             (global, None) => global.clone(),
             (None, Some(list)) => Some(list.clone()),
             (Some(global), Some(list)) => {
@@ -401,11 +415,7 @@ impl SearchTrashConfig {
         };
         let mut excluded = Vec::new();
         let mut seen = HashSet::new();
-        for album in self.exclude_albums.iter().chain(
-            keyword_scope(&self.keyword_excludes, keyword)
-                .into_iter()
-                .flatten(),
-        ) {
+        for album in self.exclude_albums.iter().chain(except) {
             if seen.insert(album.as_str()) {
                 excluded.push(album.clone());
             }
@@ -441,7 +451,7 @@ impl SearchTrashConfig {
         included: Option<&[String]>,
         excluded: &[String],
     ) -> bool {
-        (included.is_some() || self.allow_all_albums)
+        (included.is_some() || self.scheduled_search_allow_all_albums)
             && Self::scope_has_eligible_albums(included, excluded)
     }
 
@@ -478,13 +488,8 @@ impl SearchTrashConfig {
             }
         }
 
-        let mut seen_keywords = HashSet::new();
-        for raw_kw in &self.keywords {
-            let trimmed = raw_kw.trim();
-            if trimmed.is_empty() || !seen_keywords.insert(trimmed) {
-                continue;
-            }
-            let (inc, exc) = self.effective_keyword_albums(trimmed);
+        for keyword in self.keywords.keys() {
+            let (inc, exc) = self.effective_keyword_albums(keyword);
             count_source(inc.as_deref(), &exc);
         }
 
@@ -517,16 +522,6 @@ impl SearchTrashConfig {
             (false, false) => None,
         }
     }
-}
-
-fn keyword_scope<'a>(
-    rules: &'a BTreeMap<String, Vec<String>>,
-    keyword: &str,
-) -> Option<&'a Vec<String>> {
-    rules
-        .iter()
-        .rev()
-        .find_map(|(key, scope)| (key.trim() == keyword.trim()).then_some(scope))
 }
 
 /// Validate a 24-hour `HH:MM` clock string (`00:00`..=`23:59`).
@@ -741,12 +736,7 @@ impl AlbumConfig {
 pub struct ValidatedConfig {
     pub aspect_ratios: Vec<String>,
     pub phash_same_uid_overrides: BTreeMap<String, u32>,
-    pub search_keywords: Vec<String>,
-    pub search_include_albums: Option<Vec<String>>,
-    pub search_exclude_albums: Vec<String>,
-    pub search_keyword_includes: BTreeMap<String, Vec<String>>,
-    pub search_keyword_excludes: BTreeMap<String, Vec<String>>,
-    pub search_collections: Vec<String>,
+    pub search_trash: SearchTrashConfig,
 }
 
 /// Render names as a comma-separated list of single-quoted strings.
@@ -1258,82 +1248,45 @@ fn dedup_trimmed_strings(raw_items: &[String]) -> Vec<String> {
     out
 }
 
-fn validate_keyword_album_map(
-    field_label: &str,
-    raw_map: &BTreeMap<String, Vec<String>>,
-    kw_seen: &HashSet<String>,
-    keep_empty: bool,
-) -> Result<BTreeMap<String, Vec<String>>, ConfigError> {
-    let mut normalized = BTreeMap::new();
-    for (raw_kw, albums) in raw_map {
-        let kw_name = raw_kw.trim();
-        let kept = dedup_trimmed_strings(albums);
-        if !kw_name.is_empty() && (keep_empty || !kept.is_empty()) {
-            normalized.insert(kw_name.to_owned(), kept);
-        }
-    }
-
-    let mut unknown_keywords: Vec<&str> = normalized
-        .keys()
-        .map(String::as_str)
-        .filter(|kw| !kw_seen.contains(*kw))
-        .collect();
-    unknown_keywords.sort_unstable();
-    if !unknown_keywords.is_empty() {
-        let names = quoted_names(unknown_keywords);
-        return Err(ConfigError::Validation(format!(
-            "{field_label} names keyword(s) {names} not in 'search_trash.keywords'."
-        )));
-    }
-
-    Ok(normalized)
-}
-
-struct ValidatedSearchTrash {
-    keywords: Vec<String>,
-    include_albums: Option<Vec<String>>,
-    exclude_albums: Vec<String>,
-    keyword_includes: BTreeMap<String, Vec<String>>,
-    keyword_excludes: BTreeMap<String, Vec<String>>,
-    collections: Vec<String>,
-}
-
 fn validate_search_trash_section(
-    doc: &ConfigDocument,
-) -> Result<ValidatedSearchTrash, ConfigError> {
-    let search_keywords = dedup_trimmed_strings(&doc.search_trash.keywords);
-    for kw in &search_keywords {
-        if has_unquoted_minus_token(kw) {
+    search: &SearchTrashConfig,
+) -> Result<SearchTrashConfig, ConfigError> {
+    let mut keywords = IndexMap::new();
+    for (raw, scope) in &search.keywords {
+        let query = raw.trim();
+        if query.is_empty() || query.chars().any(char::is_control) {
+            return Err(ConfigError::Validation(
+                "Each search_trash keyword must be a non-empty, single-line query.".to_owned(),
+            ));
+        }
+        if has_unquoted_minus_token(query) {
             return Err(ConfigError::Validation(format!(
-                "search_trash.keywords entry '{kw}' contains an unquoted '-term' negation, which triggers HTTP 500 on Google Photos; use exclude_albums or keyword_excludes instead."
+                "search_trash keyword '{query}' contains an unquoted '-term' negation, which triggers HTTP 500 on Google Photos. Use an 'except' album list instead."
+            )));
+        }
+        let scope = match scope {
+            KeywordScope::All => KeywordScope::All,
+            KeywordScope::Filtered { only, except } => {
+                let only = only.as_deref().map(dedup_trimmed_strings);
+                let except = dedup_trimmed_strings(except);
+                if only.is_none() && except.is_empty() {
+                    return Err(ConfigError::Validation(format!(
+                        "Set 'only' or list albums in 'except' for '{query}'. Use 'all' for the shared search scope."
+                    )));
+                }
+                KeywordScope::Filtered { only, except }
+            }
+        };
+        if keywords.insert(query.to_owned(), scope).is_some() {
+            return Err(ConfigError::Validation(format!(
+                "Duplicate search_trash keyword '{query}' after trimming whitespace. Define each query once."
             )));
         }
     }
-    let kw_seen: HashSet<String> = search_keywords.iter().cloned().collect();
-
-    let include_albums = doc
-        .search_trash
-        .include_albums
-        .as_deref()
-        .map(dedup_trimmed_strings);
-    let exclude_albums = dedup_trimmed_strings(&doc.search_trash.exclude_albums);
-
-    let keyword_includes = validate_keyword_album_map(
-        "search_trash.keyword_includes",
-        &doc.search_trash.keyword_includes,
-        &kw_seen,
-        true,
-    )?;
-    let keyword_excludes = validate_keyword_album_map(
-        "search_trash.keyword_excludes",
-        &doc.search_trash.keyword_excludes,
-        &kw_seen,
-        false,
-    )?;
 
     let mut search_collections = Vec::new();
     let mut col_seen = HashSet::new();
-    for raw_col in &doc.search_trash.collections {
+    for raw_col in &search.collections {
         if !raw_col.trim().is_empty() {
             let normalized = normalize_collection_entry(raw_col)?;
             let dedup_key = if normalized.starts_with(DOCUMENTS_PREFIX) {
@@ -1347,13 +1300,14 @@ fn validate_search_trash_section(
         }
     }
 
-    Ok(ValidatedSearchTrash {
-        keywords: search_keywords,
-        include_albums,
-        exclude_albums,
-        keyword_includes,
-        keyword_excludes,
+    Ok(SearchTrashConfig {
+        scheduled_cleanup: search.scheduled_cleanup,
+        scheduled_search_allow_all_albums: search.scheduled_search_allow_all_albums,
+        scheduled_archive_allow_all_albums: search.scheduled_archive_allow_all_albums,
+        include_albums: search.include_albums.as_deref().map(dedup_trimmed_strings),
+        exclude_albums: dedup_trimmed_strings(&search.exclude_albums),
         collections: search_collections,
+        keywords,
     })
 }
 
@@ -1361,17 +1315,10 @@ fn validate_search_trash_section(
 pub fn validate_config_doc(doc: &ConfigDocument) -> Result<ValidatedConfig, ConfigError> {
     let aspect_ratios = validate_scalar_and_desktop_settings(doc)?;
     let phash_same_uid_overrides = validate_phash_section(doc)?;
-    let search_trash = validate_search_trash_section(doc)?;
-
     Ok(ValidatedConfig {
         aspect_ratios,
         phash_same_uid_overrides,
-        search_keywords: search_trash.keywords,
-        search_include_albums: search_trash.include_albums,
-        search_exclude_albums: search_trash.exclude_albums,
-        search_keyword_includes: search_trash.keyword_includes,
-        search_keyword_excludes: search_trash.keyword_excludes,
-        search_collections: search_trash.collections,
+        search_trash: validate_search_trash_section(&doc.search_trash)?,
     })
 }
 

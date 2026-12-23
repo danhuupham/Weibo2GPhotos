@@ -79,10 +79,10 @@ the existing curation behavior. Nothing requires changing how you name albums.
 
 One safety default changes: ordinary sync will not move displaced duplicates
 to Trash without an explicit setting. Older queued moves stay pending.
-A previously enabled cleanup clock keeps its saved times, authorized Search
-sources and any explicit Archive opt-in. An upgrade does not turn on previously
-unscoped Search sources. Review the [cleanup mode and scope](docs/design/operations.md#scheduled-jobs)
-before authorizing anything more.
+
+Set each [search query and its album scope](docs/design/configuration-and-profiles.md#trash-targets-and-scoping)
+in `[search_trash.keywords]`. Run `weibo2gphotos schedule show` to verify the
+[cleanup mode and scope](docs/design/operations.md#scheduled-jobs).
 
 ### Build
 

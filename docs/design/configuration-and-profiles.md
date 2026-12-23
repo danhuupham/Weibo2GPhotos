@@ -96,7 +96,7 @@ edit it intentionally and preview with `search-and-trash --dry-run` first.
 
 ## Search-based trash
 
-**Decision.** Trash every Google Photos item matched by `[search_trash].keywords` or `[search_trash].collections` in one bulk pass that reads Google and writes Google.
+**Decision.** Search Google Photos by keyword or utility collection. Move matching uploads to Trash only when their tracked owners satisfy the source’s album filters.
 
 **Context.** Google Photos detects OCR text and visual labels server-side that no local filter can infer, and utility collections hold saved queries that cannot be emptied in bulk from the web UI.
 
@@ -111,7 +111,7 @@ live pass before it changes state.
 | `search-and-trash --dry-run` | `GP_AUTH_DATA` (Google Photos search) and existing `state.sqlite3` (read-only) | None |
 | `restore-trash --dry-run` | Existing `state.sqlite3` (read-only); no `GP_AUTH_DATA` | None |
 
-`search-and-trash --dry-run` opens an existing `state.sqlite3` strictly read-only (`DbAccess::open_existing` via `ReadOnlyDb`) for uploaded-item matching (`uploaded_notes_for_dedup_keys`) and album filtering (`dedup_keys_for_albums`), while still querying Google Photos search. `restore-trash --dry-run` reads only `state.sqlite3` and requires no `GP_AUTH_DATA`.
+`search-and-trash --dry-run` opens an existing `state.sqlite3` strictly read-only (`DbAccess::open_existing` via `ReadOnlyDb`) for uploaded-item matching (`uploaded_notes_for_dedup_keys`) and album filtering (`dedup_keys_owned_by_albums`), while still querying Google Photos search. `restore-trash --dry-run` reads only `state.sqlite3` and requires no `GP_AUTH_DATA`.
 
 ### Keyword and collection search
 
@@ -144,20 +144,39 @@ are documented separately. If quota runs out before required reads finish,
 
 ### Trash targets and scoping
 
-- Configured targets come from `[search_trash].collections` and `[search_trash].keywords` in `config.toml`. Unquoted `-term` negation tokens in `keywords` abort config validation because `PhotosSearchItems` rejects them with `HTTP 500` ([Search query schema](../reference/gphotos-rpc.md#search-query-schema-and-server-behavior)).
-- `[search_trash].include_albums` restricts both keywords and utility collections to uploaded `dedup_key` values belonging to the listed albums in `state.sqlite3`. `[search_trash].exclude_albums` skips uploaded `dedup_key` values belonging to the listed albums across all keywords and collections.
-- `[search_trash].keyword_includes` intersects with `include_albums` for one keyword, while `[search_trash].keyword_excludes` unions with `exclude_albums` for that keyword. Keywords or collections whose intersected include list becomes empty are skipped before making `PhotosSearchItems` calls; an exclude-all scope with no include list still walks and filters by dedup key.
+Put shared filters and utility collections in `[search_trash]`. Under
+`[search_trash.keywords]`, put each query on the left and its album scope on
+the right. Search reads the queries in file order.
+
+```toml
+[search_trash]
+exclude_albums = ["Keep"]
+collections = ["Screenshots & recordings"]
+
+[search_trash.keywords]
+"poster"  = "all"
+"cartoon" = { except = ["Family"] }
+'"MENU"'  = { only = ["Travel", "Food"] }
+```
+
+- `"all"` uses the shared filters. In this example, both `poster` and the collection skip `Keep`.
+- `except` adds exclusions for this query. Here `cartoon` skips both `Family` and `Keep`.
+- `only` narrows the search to the listed albums. The inner double quotes in `'"MENU"'` request an exact phrase. If a shared `include_albums` list exists, an album must appear in both lists.
+- A rule can combine `only` and `except`. Exclusions win. An empty `only = []` skips the query before any search request. An exclusion alone still requires a search.
+- Use unique, nonblank queries. Unquoted `-term` tokens fail validation because [Google Photos rejects negation](../reference/gphotos-rpc.md#search-query-schema-and-server-behavior).
+
+#### Search runs and scheduled cleanup
+
 - CLI `--album <ALBUM>` and `--exclude-album <ALBUM>` on `search-and-trash` and `search-and-archive` override `include_albums` and extend `exclude_albums` for a single pass without modifying `config.toml`.
-- Album scoping resolves membership in `state.sqlite3` via the users→photos join (`dedup_keys_for_albums`) because `PhotosSearchItems` cannot combine `collection_predicate` (`16`) with text or entity predicates ([Search query schema](../reference/gphotos-rpc.md#search-query-schema-and-server-behavior)).
+- Album scoping resolves membership in `state.sqlite3` via the users→photos join (`dedup_keys_owned_by_albums`) because `PhotosSearchItems` cannot combine `collection_predicate` (`16`) with text or entity predicates ([Search query schema](../reference/gphotos-rpc.md#search-query-schema-and-server-behavior)).
 - `--dry-run` reports observed uploaded matches without changing Google Photos items or `state.sqlite3`. Check the [scan status](#search-completion-and-safe-retry) before interpreting the count.
 - For a scoped Search & Trash or Search & Archive, every tracked owner of the library item must satisfy the same search source's album filters. Copies shared with an out-of-scope album, including aliases known only by media key, are skipped.
 - Live `search-and-trash` and `search-and-archive` take the DB run lock before `.gphotos_maint.lock` in the CLI and Studio. Sync and Watch using that DB cannot change ownership between target selection and the remote write. Preview takes neither lock.
-- [Scheduled cleanup](operations.md#scheduled-jobs) defaults to `search_and_trash`. Unlike an explicit manual pass, it skips any Search source without an effective include list unless `allow_all_albums = true`. A previously scoped configuration keeps its scope on upgrade. For example, a `poster` rule limited to Album A does not authorize a second, unscoped `menu` rule.
-- The Archive schedule requires mode `archive_to_trash` or `both` and separate consent for its library-wide scope (`scheduled_archive_allow_all_albums = true`). Previous explicit opt-ins remain valid; configs with false or omitted consent can still load but do not schedule Archive.
+- [Scheduled cleanup](operations.md#scheduled-jobs) defaults to `search_and_trash`. Unlike an explicit manual pass, it skips any Search source without an effective include list unless `scheduled_search_allow_all_albums = true`. For example, a `poster` rule limited to Album A does not authorize a second, unscoped `menu` rule.
+- The Archive schedule requires mode `archive_to_trash` or `both` and separate consent for its library-wide scope (`scheduled_archive_allow_all_albums = true`). A false or omitted consent flag keeps scheduled Archive off.
 
 An explicit `include_albums = []` matches nothing for Search, even with
-`allow_all_albums = true`. An explicit per-keyword include list takes precedence
-for that keyword, and still intersects with any pass-wide include list.
+`scheduled_search_allow_all_albums = true`. A keyword with an `only` list can run on schedule without broad consent. An `except` list alone cannot grant that permission.
 
 ### Search completion and safe retry
 
@@ -218,14 +237,13 @@ A hard Search error or a stop request prevents that sweep.
 | Key | Default | Effect |
 | :--- | :--- | :--- |
 | `search_trash.collections` | `[]` | Utility collection names (e.g. `"Identity"`, `"Screenshots & recordings"`) or `/documents/` URLs to search for matching uploads. |
-| `search_trash.keywords` | `[]` | Free-text Google Photos searches whose matches get trashed (`"phrase"` for exact phrase; unquoted `-term` rejected). |
+| `search_trash.keywords` | `{}` | Each [query and its album scope](#trash-targets-and-scoping) in search order. |
 | `search_trash.include_albums` | Omitted | Explicit empty lists match nothing. Without an effective include list, manual Search covers all tracked albums subject to exclusions; scheduled Search requires separate consent. |
-| `search_trash.allow_all_albums` | `false` | Lets scheduled Search run sources without an effective include list. Existing include and exclude filters still apply. |
+| `search_trash.scheduled_search_allow_all_albums` | `false` | Lets scheduled Search run sources without an effective include list. Existing include and exclude filters still apply. |
 | `search_trash.scheduled_cleanup` | `search_and_trash` | Selects Search only (`search_and_trash`), Archive only (`archive_to_trash`), or `both` on the scheduled cleanup clock. |
 | `search_trash.scheduled_archive_allow_all_albums` | `false` | Separately authorizes the all-albums Archive pass when the cleanup mode includes Archive. |
 | `search_trash.exclude_albums` | `[]` | Pass-wide album blocklist whose uploaded photos are skipped across all keywords and collections. |
-| `search_trash.keyword_includes` | `{}` | Maps a keyword to album names eligible for that keyword (intersected with `include_albums`). An explicit empty entry disables its search. |
-| `search_trash.keyword_excludes` | `{}` | Maps a keyword to album names skipped for that keyword (unioned with `exclude_albums`). |
+
 See [Google Photos RPC limits](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set)
 for paging, request budget and batch sizes. The entry points are
 [`search_trash.rs`](../../crates/w2g-sync/src/maint/search_trash.rs) and

@@ -11,6 +11,7 @@ mod tests {
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use w2g_core::config::{LoadSettingsArgs, Settings, load_settings_with_albums_and_store};
+    use w2g_core::config_profiles::KeywordScope;
     use w2g_core::credentials::MemoryCredentialStore;
     use w2g_core::models::PhotoStatus;
     use w2g_core::shutdown::StopEvent;
@@ -76,6 +77,7 @@ mod tests {
         fail_cover_album: Mutex<Option<String>>,
         fail_restore_on_call: Mutex<Option<usize>>,
         fail_trash_calls: Mutex<bool>,
+        trash_calls: AtomicUsize,
         restore_calls: AtomicUsize,
         collection_pages: AtomicUsize,
         cover_collection_reads: Mutex<Vec<String>>,
@@ -86,6 +88,8 @@ mod tests {
         stop_bin_listing: Mutex<Option<Arc<StopEvent>>>,
         stop_after_restore: Option<Arc<StopEvent>>,
         archive_keys: Mutex<Vec<String>>,
+        archive_calls: AtomicUsize,
+        scripted_archive_pages: Mutex<std::collections::VecDeque<Value>>,
         stop_after_archive_list: Mutex<Option<Arc<StopEvent>>>,
         proto_search_dk: Mutex<Option<String>>,
         stop_after_trash: Mutex<Option<Arc<StopEvent>>>,
@@ -130,6 +134,7 @@ mod tests {
             Ok(())
         }
         fn move_remote_media_to_trash(&self, dedup_keys: &[String]) -> Result<(), RpcError> {
+            self.trash_calls.fetch_add(1, Ordering::Relaxed);
             if *self.fail_trash_calls.lock().unwrap() {
                 return Err(RpcError::Other("simulated trash batch error".to_owned()));
             }
@@ -211,8 +216,13 @@ mod tests {
             Ok(())
         }
         fn get_user_archive_page(&self, _: Option<&str>, _: usize) -> Result<Value, RpcError> {
+            self.archive_calls.fetch_add(1, Ordering::Relaxed);
             if let Some(stop) = self.stop_after_archive_list.lock().unwrap().as_ref() {
                 stop.set();
+            }
+            let scripted = self.scripted_archive_pages.lock().unwrap().pop_front();
+            if let Some(page) = scripted {
+                return Ok(page);
             }
             let arch = self.archive_keys.lock().unwrap();
             if arch.is_empty() {
@@ -496,7 +506,7 @@ mod tests {
                 .unwrap();
         assert_eq!(empty_trash.sources_checked, 0);
 
-        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         let trashed_sum =
             search_and_trash_pass_with_sleep(&settings, &db_path, Some(&gp), false, None, false)
                 .unwrap();
@@ -1574,7 +1584,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.app_home = dir.path().to_path_buf();
-        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         let db_path = db.db_path.clone();
 
         // pid1 is matched by search "poster"; pid2 was manually archived by user in Google Photos UI.
@@ -1735,7 +1745,8 @@ mod tests {
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<MockFeMaintenanceBackend>::clone(&backend);
         let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
 
-        // Pre-set StopEvent exits cleanly without flagging batch failure.
+        // Stopping before the first page is not a completed empty scan or a failed batch.
+        let db_before = w2g_db::db_version_token(&db_path);
         let stopped = StopEvent::new();
         stopped.set();
         let stop_sum = archive_to_trash_pass_with_sleep(
@@ -1747,8 +1758,15 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(stop_sum.trashed, 0);
-        assert!(!stop_sum.has_failures());
+        assert!(stop_sum.scan_stopped && stop_sum.has_failures());
+        assert_eq!(stop_sum.archived_remote, 0);
+        assert_archive_trash_counts(&stop_sum, 0, 0, 0);
+        assert_eq!(stop_sum.not_completed, None, "no Archive plan was made");
+        assert_eq!(backend.archive_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(backend.trash_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(w2g_db::db_version_token(&db_path), db_before);
+        let ro = w2g_db::ReadOnlyDb::open(&db_path).unwrap();
+        assert!(ro.has_uploaded_dedup_key("dk-arch").unwrap());
 
         // Failed remote trash batch sets `failed > 0` and leaves rows `uploaded`.
         *backend.fail_trash_calls.lock().unwrap() = true;
@@ -1763,8 +1781,10 @@ mod tests {
         .unwrap();
         assert_eq!(fail_sum.trashed, 0);
         assert_eq!(fail_sum.failed, 1);
-        assert!(fail_sum.has_failures());
+        assert!(!fail_sum.scan_stopped && fail_sum.has_failures());
+        assert!(backend.trash_calls.load(Ordering::Relaxed) > 0);
         assert!(backend.trashed.lock().unwrap().is_empty());
+        assert!(ro.has_uploaded_dedup_key("dk-arch").unwrap());
     }
 
     #[test]
@@ -1988,7 +2008,7 @@ mod tests {
         seed_restore_provenance_fixture(&db);
         let literal_keyword = format!("{}, collection:Distraction", "genuine label ".repeat(40));
         let collection = "Screenshots & recordings";
-        settings.search_trash.keywords = vec![literal_keyword.clone()];
+        settings.search_trash.keywords = [(literal_keyword.clone(), KeywordScope::All)].into();
         settings.search_trash.collections = vec![collection.to_owned()];
         let backend = Arc::new(MockFeMaintenanceBackend {
             bin_keys: Mutex::new(vec![
@@ -2598,7 +2618,7 @@ mod tests {
         for archive in [false, true] {
             let dir = TempDir::new().unwrap();
             let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-            settings.search_trash.keywords = vec!["poster".to_owned()];
+            settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
             let keys = (0..51).map(bulk_search_key).collect::<Vec<_>>();
             for key in &keys {
                 record_budget_fixture(&db, key, key);
@@ -2714,7 +2734,7 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
         record_budget_fixture(&db, "unrelated", "fixture-key-outside-results");
         let (backend, client) = budget_fixture_backend();
@@ -2800,7 +2820,7 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         settings.search_trash.collections = vec!["Missing fixture collection".to_owned()];
         record_budget_fixture(&db, "tracked", "dk-a");
         let (backend, client) = budget_fixture_backend();
@@ -2836,7 +2856,7 @@ mod tests {
     fn invalid_required_search_reply_never_applies_observed_matches() {
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         record_budget_fixture(&db, "tracked", "dk-a");
         for (case, expected) in [
             (KeywordFixture::TimeoutAfterFirst, "fixture timeout"),
@@ -2868,7 +2888,7 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         record_budget_fixture(&db, "tracked", "dk-a");
         let (backend, client) = search_fixture_backend(KeywordFixture::RepeatedCursor);
         let run = |settings: &Settings, dry_run| {
@@ -2908,7 +2928,7 @@ mod tests {
         ] {
             let dir = TempDir::new().unwrap();
             let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-            settings.search_trash.keywords = vec!["poster".to_owned()];
+            settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
             settings.search_trash.include_albums = Some(vec!["FixtureAlbum".to_owned()]);
             record_budget_fixture(&db, "first", "dk-a");
             record_budget_fixture(&db, "later", "dk-b");
@@ -2954,7 +2974,7 @@ mod tests {
         // both keyword and collection provenance for overlapping items.
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         settings.search_trash.collections = vec![
             "Screenshots & recordings".to_owned(),
             "Fixture Docs".to_owned(),
@@ -3034,7 +3054,7 @@ mod tests {
         // `Stalled` and applies zero mutations.
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         settings.search_trash.collections = vec![
             "Screenshots & recordings".to_owned(),
             "Fixture Docs".to_owned(),
@@ -3092,7 +3112,7 @@ mod tests {
 
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         settings.search_trash.collections = vec![
             "Screenshots & recordings".to_owned(),
             "Fixture Docs".to_owned(),
@@ -3155,8 +3175,8 @@ mod tests {
             let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
             settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
             settings.search_trash.scheduled_archive_allow_all_albums = true;
-            settings.search_trash.allow_all_albums = true;
-            settings.search_trash.keywords = vec!["poster".to_owned()];
+            settings.search_trash.scheduled_search_allow_all_albums = true;
+            settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
             record_budget_fixture(&db, "keyword", "dk1");
             record_budget_fixture(&db, "archive", "fixture-archive-only");
             set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - available);
@@ -3228,13 +3248,16 @@ mod tests {
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<MultiItemSearchBackend>::clone(&backend);
         let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
 
-        // 1. Disjoint `include_albums = ["AlbA"]` and `keyword_includes["couple"] = ["AlbC"]` makes 0 RPC calls.
-        settings.search_trash.keywords = vec!["couple".to_owned()];
+        // 1. Disjoint shared and keyword include lists make zero RPC calls.
         settings.search_trash.include_albums = Some(vec!["AlbA".to_owned()]);
-        settings
-            .search_trash
-            .keyword_includes
-            .insert("couple".to_owned(), vec!["AlbC".to_owned()]);
+        settings.search_trash.keywords = [(
+            "couple".to_owned(),
+            KeywordScope::Filtered {
+                only: Some(vec!["AlbC".to_owned()]),
+                except: vec![],
+            },
+        )]
+        .into();
         let pruned =
             search_and_trash_pass_with_sleep(&settings, &db_path, Some(&gp), true, None, false)
                 .unwrap();
@@ -3243,8 +3266,7 @@ mod tests {
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 0);
 
         // 2. Pass-wide `include_albums = ["AlbA", "AlbB"]` + `exclude_albums = ["AlbB"]` applies to both keywords and collections.
-        settings.search_trash.keyword_includes.clear();
-        settings.search_trash.keywords = vec!["poster".to_owned()];
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
         settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
         settings.search_trash.include_albums = Some(vec!["AlbA".to_owned(), "AlbB".to_owned()]);
         settings.search_trash.exclude_albums = vec!["AlbB".to_owned()];
@@ -3288,7 +3310,7 @@ mod tests {
         for archive in [false, true] {
             let dir = TempDir::new().unwrap();
             let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-            settings.search_trash.keywords = vec!["poster".to_owned()];
+            settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
             settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
             if archive {
                 settings.search_trash.exclude_albums = vec!["AlbB".to_owned()];
@@ -3487,7 +3509,7 @@ mod tests {
         let db_path = dir.path().join("state.sqlite3");
         let mut settings = Settings::with_defaults(Vec::new(), db_path.clone());
         settings.app_home = dir.path().to_path_buf();
-        settings.search_trash.keywords = vec![r#""MENU""#.to_owned()];
+        settings.search_trash.keywords = [(r#""MENU""#.to_owned(), KeywordScope::All)].into();
         settings.search_trash.include_albums = Some(Vec::new());
         let backend = Arc::new(PaginatedAutoTrashBackend::default());
         let rpc: Arc<dyn RpcBackend> = Arc::<PaginatedAutoTrashBackend>::clone(&backend);
@@ -3543,18 +3565,18 @@ mod tests {
         let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
 
         // Unscoped keyword deepens past page 1 with leftover budget, finding `dk-target` on page 2.
-        settings.search_trash.keywords = vec!["\"MENU\"".to_owned()];
+        settings.search_trash.keywords = [("\"MENU\"".to_owned(), KeywordScope::All)].into();
         let unscoped =
             search_and_trash_pass_with_sleep(&settings, &db_path, Some(&gp), true, None, false)
                 .unwrap();
         assert_eq!(unscoped.matched, 2);
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 3);
 
-        // Scoped via `keyword_includes` walks page 2 (`SCOPED_KEYWORD_MAX_PAGES = 5`), finding `dk-target`.
-        settings
-            .search_trash
-            .keyword_includes
-            .insert("\"MENU\"".to_owned(), vec!["AlbTarget".to_owned()]);
+        // A keyword with an `only` list walks page 2 and finds `dk-target`.
+        settings.search_trash.keywords["\"MENU\""] = KeywordScope::Filtered {
+            only: Some(vec!["AlbTarget".to_owned()]),
+            except: vec![],
+        };
         let scoped_inc =
             search_and_trash_pass_with_sleep(&settings, &db_path, Some(&gp), true, None, false)
                 .unwrap();
@@ -3563,8 +3585,8 @@ mod tests {
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
 
         // An explicit empty include list disables scheduled Search even with broad opt-in.
-        settings.search_trash.allow_all_albums = true;
-        settings.search_trash.keyword_includes.clear();
+        settings.search_trash.scheduled_search_allow_all_albums = true;
+        settings.search_trash.keywords["\"MENU\""] = KeywordScope::All;
         settings.search_trash.include_albums = Some(Vec::new());
         let empty =
             auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
@@ -3574,10 +3596,10 @@ mod tests {
 
         // With explicit broad opt-in and no include list, Search still honors keyword exclusions.
         settings.search_trash.include_albums = None;
-        settings
-            .search_trash
-            .keyword_excludes
-            .insert("\"MENU\"".to_owned(), vec!["AlbProtected".to_owned()]);
+        settings.search_trash.keywords["\"MENU\""] = KeywordScope::Filtered {
+            only: None,
+            except: vec!["AlbProtected".to_owned()],
+        };
         let auto_sum =
             auto_trash_pass_with_sleep(&settings, &db_path, Some(&gp), None, false).unwrap();
         assert_eq!(auto_sum.search.matched, 1);
@@ -3605,7 +3627,7 @@ mod tests {
     }
 
     #[test]
-    fn upgraded_config_keeps_next_scheduled_search_scoped_until_explicit_opt_in() {
+    fn scheduled_search_keeps_unscoped_keywords_off_until_explicit_opt_in() {
         let dir = TempDir::new().unwrap();
         let (_, db) = temp_settings_and_db(dir.path(), vec![]);
         let config = dir.path().join("config.toml");
@@ -3641,8 +3663,8 @@ mod tests {
             std::fs::write(
                 &config,
                 format!(
-                    "[desktop]\nauto_trash_enabled = true\n[search_trash]\nkeywords = [\"poster\", \"menu\"]\n{consent}\
-                     [search_trash.keyword_includes]\nposter = [\"Album A\"]"
+                    "[desktop]\nauto_trash_enabled = true\n[search_trash]\n{consent}\
+                     [search_trash.keywords]\nposter = {{ only = [\"Album A\"] }}\nmenu = \"all\""
                 ),
             )
             .unwrap();
@@ -3671,7 +3693,7 @@ mod tests {
         );
 
         // A separately opted-in, reloaded configuration can include the unfiltered keyword.
-        assert_eq!(run("allow_all_albums = true\n"), (2, 1, 2));
+        assert_eq!(run("scheduled_search_allow_all_albums = true\n"), (2, 1, 2));
         assert_eq!(
             backend.trashed.lock().unwrap().as_slice(),
             &["dk-target", "dk-excl"]
@@ -3707,7 +3729,7 @@ mod tests {
         });
         let rpc: Arc<dyn RpcBackend> = Arc::<PaginatedAutoTrashBackend>::clone(&backend);
         let gp = GPhotosClient::with_backend("auth=mock", rpc);
-        settings.search_trash.keywords = vec!["\"MENU\"".to_owned()];
+        settings.search_trash.keywords = [("\"MENU\"".to_owned(), KeywordScope::All)].into();
         settings.search_trash.include_albums = Some(vec!["AlbTarget".to_owned()]);
         settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
         settings.search_trash.scheduled_archive_allow_all_albums = true;
@@ -3751,6 +3773,60 @@ mod tests {
             backend.trashed.lock().unwrap().as_slice(),
             &["dk-target", "dk-arch"]
         );
+    }
+
+    #[test]
+    fn stopped_archive_listing_is_not_a_successful_empty_scan() {
+        use w2g_core::config_profiles::ScheduledCleanup;
+
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        settings.search_trash.scheduled_cleanup = ScheduledCleanup::ArchiveToTrash;
+        settings.search_trash.scheduled_archive_allow_all_albums = true;
+        record_budget_fixture(&db, "archive-tracked", "archive-page-two");
+        let stop = Arc::new(StopEvent::new());
+        let backend = Arc::new(MockFeMaintenanceBackend {
+            scripted_archive_pages: Mutex::new(
+                [
+                    json!([[], "archive-page-two"]),
+                    json!([[["id-arch", null, null, "archive-page-two"]], null]),
+                ]
+                .into(),
+            ),
+            stop_after_archive_list: Mutex::new(Some(Arc::clone(&stop))),
+            ..MockFeMaintenanceBackend::default()
+        });
+        let gp = mock_gp_client(&backend);
+        let run = || {
+            auto_trash_pass_with_sleep(&settings, &db.db_path, Some(&gp), Some(&stop), false)
+                .unwrap()
+        };
+
+        let stopped = run();
+        assert!(stop.is_set());
+        assert!(stopped.archive.scan_stopped && stopped.has_failures());
+        assert_eq!(stopped.archive.not_completed, None, "no plan was made");
+        assert_eq!(backend.scripted_archive_pages.lock().unwrap().len(), 1);
+        assert!(backend.trashed.lock().unwrap().is_empty());
+        assert!(
+            db.read_view()
+                .has_uploaded_dedup_key("archive-page-two")
+                .unwrap()
+        );
+        let stopped_json = serde_json::to_value(&stopped.archive).unwrap();
+        assert_eq!(stopped_json["scan_stopped"], true);
+
+        // The same stop on a terminal empty page does not leave an unread page.
+        *backend.scripted_archive_pages.lock().unwrap() = [json!([[], null])].into();
+        stop.clear();
+        let complete = run();
+        assert!(stop.is_set());
+        assert!(!complete.archive.scan_stopped && !complete.has_failures());
+        assert_archive_trash_counts(&complete.archive, 0, 0, 0);
+        assert!(backend.scripted_archive_pages.lock().unwrap().is_empty());
+        assert!(backend.trashed.lock().unwrap().is_empty());
+        let complete_json = serde_json::to_value(&complete.archive).unwrap();
+        assert!(complete_json.get("scan_stopped").is_none());
     }
 
     #[test]

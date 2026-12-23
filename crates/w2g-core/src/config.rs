@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 use crate::config_profiles::{
     AlbumConfig, AlbumEntry, ConfigDocument, ConfigError, DiscoveryConfig, FavoritesConfig,
-    MetadataMode, PhashConfig, RuntimeConfig, SafetyConfig, ScreeningConfig, SearchTrashConfig,
-    parse_csv_values, parse_uid_list_str, validate_album_entry, validate_config_doc,
+    KeywordScope, MetadataMode, PhashConfig, RuntimeConfig, SafetyConfig, ScreeningConfig,
+    SearchTrashConfig, parse_csv_values, parse_uid_list_str, validate_album_entry,
+    validate_config_doc,
 };
 use crate::constants::{DEFAULT_PHOTOS_PER_BATCH, DEFAULT_PIPELINE_DEPTH};
 use crate::credentials::{
@@ -215,8 +216,42 @@ pub fn load_config_doc(path: &Path) -> Result<ConfigDocument, ConfigError> {
 
 /// Serialize a [`ConfigDocument`] to a formatted TOML string with header documentation.
 pub fn render_config_toml(doc: &ConfigDocument) -> Result<String, ConfigError> {
-    let body = toml::to_string(doc)?;
+    let mut body = toml_edit::ser::to_document(doc)?;
+    // Expand sections and their subtables, keeping each keyword's scope on the same line.
+    for (_, item) in body.iter_mut() {
+        if let Some(section) = item.as_inline_table_mut() {
+            let mut table = std::mem::take(section).into_table();
+            for (name, field) in table.iter_mut() {
+                if let Some(child) = field.as_inline_table_mut() {
+                    if name == "keywords" {
+                        wrap_keyword_album_lists(child);
+                    }
+                    *field = toml_edit::Item::Table(std::mem::take(child).into_table());
+                }
+            }
+            *item = toml_edit::Item::Table(table);
+        }
+    }
     Ok(format!("{CONFIG_TOML_HEADER}{body}"))
+}
+
+fn wrap_keyword_album_lists(keywords: &mut toml_edit::InlineTable) {
+    for (_, scope) in keywords.iter_mut() {
+        let Some(filters) = scope.as_inline_table_mut() else {
+            continue;
+        };
+        for (_, filter) in filters.iter_mut() {
+            if let Some(albums) = filter.as_array_mut()
+                && albums.to_string().len() > 80
+            {
+                for album in albums.iter_mut() {
+                    album.decor_mut().set_prefix("\n    ");
+                }
+                albums.set_trailing_comma(true);
+                albums.set_trailing("\n");
+            }
+        }
+    }
 }
 
 /// Validate and atomically write a [`ConfigDocument`] to `path` via a sibling temp file and rename.
@@ -224,7 +259,18 @@ pub fn save_config_doc(path: &Path, doc: &ConfigDocument) -> Result<(), ConfigEr
     validate_config_doc(doc)?;
     let rendered = render_config_toml(doc)?;
     // Re-parse rendered TOML as an additional round-trip guard before replacing the file.
-    parse_config_doc_str(&rendered)?;
+    let parsed = parse_config_doc_str(&rendered)?;
+    if parsed != *doc
+        || !parsed
+            .search_trash
+            .keywords
+            .keys()
+            .eq(doc.search_trash.keywords.keys())
+    {
+        return Err(ConfigError::Validation(
+            "Saving would change settings or keyword order.".to_owned(),
+        ));
+    }
 
     write_bytes_atomic(path, rendered.as_bytes()).map_err(|source| ConfigError::Io {
         path: path.to_path_buf(),
@@ -235,7 +281,7 @@ pub fn save_config_doc(path: &Path, doc: &ConfigDocument) -> Result<(), ConfigEr
 fn rename_album_in_list(list: &mut Vec<String>, old_name: &str, new_name: &str) {
     let mut seen = HashSet::new();
     for item in list.iter_mut() {
-        if item == old_name {
+        if item.trim() == old_name {
             item.clone_from(&new_name.to_owned());
         }
     }
@@ -247,20 +293,27 @@ fn rename_album_in_search_trash(st: &mut SearchTrashConfig, old_name: &str, new_
         rename_album_in_list(albums, old_name, new_name);
     }
     rename_album_in_list(&mut st.exclude_albums, old_name, new_name);
-    for albums in st.keyword_includes.values_mut() {
-        rename_album_in_list(albums, old_name, new_name);
-    }
-    for albums in st.keyword_excludes.values_mut() {
-        rename_album_in_list(albums, old_name, new_name);
+    for scope in st.keywords.values_mut() {
+        if let KeywordScope::Filtered { only, except } = scope {
+            if let Some(albums) = only {
+                rename_album_in_list(albums, old_name, new_name);
+            }
+            rename_album_in_list(except, old_name, new_name);
+        }
     }
 }
 
 fn remove_album_from_search_trash(st: &mut SearchTrashConfig, target: &str) {
     if let Some(albums) = &mut st.include_albums {
-        albums.retain(|a| a != target);
+        albums.retain(|a| a.trim() != target);
     }
-    for albums in st.keyword_includes.values_mut() {
-        albums.retain(|a| a != target);
+    for scope in st.keywords.values_mut() {
+        if let KeywordScope::Filtered {
+            only: Some(albums), ..
+        } = scope
+        {
+            albums.retain(|a| a.trim() != target);
+        }
     }
     // Removing an album from sync keeps its tracked uploads. Keep explicit exclusions.
 }
@@ -537,18 +590,6 @@ pub fn load_settings_with_albums_and_store(
         cross_uid_threshold: doc.phash.cross_uid_threshold,
         same_uid_overrides: validated.phash_same_uid_overrides,
     };
-    let search_trash = SearchTrashConfig {
-        allow_all_albums: doc.search_trash.allow_all_albums,
-        scheduled_cleanup: doc.search_trash.scheduled_cleanup,
-        scheduled_archive_allow_all_albums: doc.search_trash.scheduled_archive_allow_all_albums,
-        collections: validated.search_collections,
-        keywords: validated.search_keywords,
-        include_albums: validated.search_include_albums,
-        exclude_albums: validated.search_exclude_albums,
-        keyword_includes: validated.search_keyword_includes,
-        keyword_excludes: validated.search_keyword_excludes,
-    };
-
     Ok(Settings {
         albums: albums_map,
         app_home: project_root.to_path_buf(),
@@ -568,7 +609,7 @@ pub fn load_settings_with_albums_and_store(
         favorites: doc.favorites,
         metadata_mode: doc.metadata.mode,
         safety: doc.safety,
-        search_trash,
+        search_trash: validated.search_trash,
         album_configs,
     })
 }

@@ -122,16 +122,21 @@ mod tests {
 
     #[test]
     fn search_trash_sync_tracks_album_renames_and_removals() {
-        use std::collections::BTreeMap;
-        use w2g_core::config_profiles::SearchTrashConfig;
+        use w2g_core::config_profiles::{KeywordScope, SearchTrashConfig};
 
         let dir = tempfile::TempDir::new().unwrap();
         let config_path = dir.path().join("config.toml");
         let doc = ConfigDocument {
             search_trash: SearchTrashConfig {
                 include_albums: Some(vec!["Old".to_owned(), "Keep".to_owned()]),
-                keywords: vec!["kw".to_owned()],
-                keyword_includes: BTreeMap::from([("kw".to_owned(), vec!["Old".to_owned()])]),
+                keywords: [(
+                    "kw".to_owned(),
+                    KeywordScope::Filtered {
+                        only: Some(vec!["Old".to_owned()]),
+                        except: vec![],
+                    },
+                )]
+                .into(),
                 ..SearchTrashConfig::default()
             },
             ..ConfigDocument::default()
@@ -157,8 +162,11 @@ mod tests {
             vec!["New".to_owned(), "Keep".to_owned()]
         );
         assert_eq!(
-            synced.search_trash.keyword_includes["kw"],
-            vec!["New".to_owned()]
+            synced.search_trash.keywords["kw"],
+            KeywordScope::Filtered {
+                only: Some(vec!["New".to_owned()]),
+                except: vec![]
+            }
         );
 
         // A failed removal leaves the config untouched.
@@ -180,8 +188,11 @@ mod tests {
             vec!["Keep".to_owned()]
         );
         assert_eq!(
-            synced.search_trash.keyword_includes["kw"],
-            Vec::<String>::new()
+            synced.search_trash.keywords["kw"],
+            KeywordScope::Filtered {
+                only: Some(vec![]),
+                except: vec![]
+            }
         );
     }
 }
