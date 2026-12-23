@@ -146,12 +146,84 @@ impl fmt::Display for JobPhase {
     }
 }
 
+/// Opaque, non-serialized Studio presentation attached to a public job error.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct JobOutcomeText(pub(super) Box<JobText>);
+
+/// Producer-owned Studio copy. Arguments are data, never translation keys or format strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct JobText {
+    key: &'static str,
+    args: JobTextArgs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JobTextArgs {
+    Literal(Box<[String]>),
+    // Only explicit app-owned messages can be composed; provider text never becomes a key.
+    Messages(Box<[JobText]>),
+}
+
+impl JobText {
+    pub(super) fn new<const N: usize>(key: &'static str, values: [String; N]) -> Self {
+        Self {
+            key,
+            args: JobTextArgs::Literal(Box::new(values)),
+        }
+    }
+
+    pub(super) fn compose<const N: usize>(key: &'static str, parts: [Self; N]) -> Self {
+        Self {
+            key,
+            args: JobTextArgs::Messages(Box::new(parts)),
+        }
+    }
+
+    pub(super) fn english(&self) -> String {
+        self.render(|key| key)
+    }
+
+    pub(super) fn render(&self, lookup: fn(&'static str) -> &'static str) -> String {
+        let template = lookup(self.key);
+        match &self.args {
+            JobTextArgs::Literal(values) => interpolate_message(template, values.iter()),
+            JobTextArgs::Messages(parts) => {
+                interpolate_message(template, parts.iter().map(|part| part.render(lookup)))
+            }
+        }
+    }
+}
+
+impl From<&'static str> for JobText {
+    fn from(key: &'static str) -> Self {
+        Self::new(key, [])
+    }
+}
+
+// Substitute once. Braces in an argument, such as an album title, stay literal.
+pub(super) fn interpolate_message(
+    template: &str,
+    values: impl IntoIterator<Item = impl fmt::Display>,
+) -> String {
+    let mut parts = template.split("{}");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for (value, suffix) in values.into_iter().zip(parts) {
+        out.push_str(&value.to_string());
+        out.push_str(suffix);
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct JobProgressDto {
     #[serde(default)]
     pub phase: JobPhase,
     #[serde(default)]
     pub message: String,
+    /// Local presentation only. IPC retains the original English message.
+    #[serde(skip)]
+    pub(crate) local_text: Option<JobText>,
     #[serde(default)]
     pub album: Option<String>,
     #[serde(default)]
@@ -160,6 +232,14 @@ pub struct JobProgressDto {
     pub photos_rejected: u64,
     #[serde(default)]
     pub photos_failed: u64,
+}
+
+impl JobProgressDto {
+    pub(super) fn set_text(&mut self, text: impl Into<JobText>) {
+        let text = text.into();
+        self.message = text.english();
+        self.local_text = Some(text);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,6 +356,9 @@ pub struct LastJobOutcomeDto {
     pub started_at: String,
     pub finished_at: String,
     pub summary: String,
+    /// Local presentation only; do not serialize arguments into diagnostics or IPC.
+    #[serde(skip)]
+    pub(crate) local_summary: Option<Box<JobText>>,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

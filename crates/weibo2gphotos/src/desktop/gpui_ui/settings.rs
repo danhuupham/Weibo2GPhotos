@@ -26,12 +26,12 @@ use w2g_core::shutdown::StopEvent;
 
 use super::appearance::Choice;
 use super::input::{Input, InputChanged};
-use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, Notices};
+use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, Notices};
 use super::preferences::{Edit, FontCatalog, Language, Style, Typeface};
 use super::theme::Preference;
 use super::weibo_qr::{
-    DialogAction, LiveWeiboQrDriver, QrDialogPhase, QrSignInDriver, QrSignInFlow, QrStepUpdate,
-    render_qr_dialog, run_qr_signin_worker,
+    DialogAction, LiveWeiboQrDriver, QrDialogPhase, QrFailure, QrSignInDriver, QrSignInFlow,
+    QrStepUpdate, render_qr_dialog, run_qr_signin_worker,
 };
 use crate::desktop::{
     config_service::{CLEANUP_SETTINGS_CHANGED, validate_schedule_req},
@@ -655,12 +655,31 @@ fn timer_values(dto: &ScheduleDto) -> [String; 5] {
     ]
 }
 
+#[derive(Debug)]
+enum ScheduleProblem {
+    Label(&'static str),
+    Invalid(String),
+    Backend(String),
+}
+
+impl ScheduleProblem {
+    fn display(&self) -> String {
+        match self {
+            Self::Label(key) => tr(key).to_owned(),
+            Self::Invalid(cause) => {
+                message("Check schedule times (HH:MM) and intervals: {}", &[cause])
+            }
+            Self::Backend(cause) => cause.clone(),
+        }
+    }
+}
+
 fn timer_req(
     flags: ScheduleFlags,
     cleanup_change: Option<CleanupScheduleChange>,
     run_at_login: Option<bool>,
     text: [impl AsRef<str>; 5],
-) -> Result<ScheduleUpdateReq, String> {
+) -> Result<ScheduleUpdateReq, ScheduleProblem> {
     let [
         watch_minutes,
         sync_times,
@@ -668,11 +687,11 @@ fn timer_req(
         cleanup_times,
         cleanup_hours,
     ] = text;
-    let number = |value: &str, name: &str| {
+    let number = |value: &str, error: &'static str| {
         value
             .trim()
             .parse::<u32>()
-            .map_err(|_parse_error| format!("{name} must be a whole number."))
+            .map_err(|_parse_error| ScheduleProblem::Label(error))
     };
     let times = |value: &str| {
         value
@@ -685,17 +704,28 @@ fn timer_req(
     let raw = ScheduleUpdateReq {
         auto_sync_enabled: flags.sync,
         auto_sync_times: times(sync_times.as_ref()),
-        auto_sync_interval_hours: number(sync_hours.as_ref(), "Sync interval")?,
+        auto_sync_interval_hours: number(
+            sync_hours.as_ref(),
+            "Sync interval must be a whole number.",
+        )?,
         auto_trash_enabled: flags.cleanup,
         auto_trash_times: times(cleanup_times.as_ref()),
-        auto_trash_interval_hours: number(cleanup_hours.as_ref(), "Cleanup interval")?,
+        auto_trash_interval_hours: number(
+            cleanup_hours.as_ref(),
+            "Cleanup interval must be a whole number.",
+        )?,
         cleanup_change,
         live_watch_enabled: flags.watch,
-        live_watch_interval_minutes: number(watch_minutes.as_ref(), "Watch interval")?,
+        live_watch_interval_minutes: number(
+            watch_minutes.as_ref(),
+            "Watch interval must be a whole number.",
+        )?,
         run_at_login,
         close_to_tray: flags.close_to_tray,
     };
-    validate_schedule_req(&raw).map(|(_, normalized)| normalized)
+    validate_schedule_req(&raw)
+        .map(|(_, normalized)| normalized)
+        .map_err(ScheduleProblem::Invalid)
 }
 
 #[derive(Clone, Copy)]
@@ -917,7 +947,15 @@ fn cleanup_search_state(scope: &CleanupScopeDto, archive_allowed: bool) -> (Stri
         };
         (text.to_owned(), true)
     } else if scope.restricted_albums && scope.unrestricted_search_sources > 0 {
-        (
+        let text = if scope.unrestricted_search_sources == 1 {
+            message(
+                "{} of {} search sources active; 1 spans all tracked albums and the other active sources are filtered.",
+                &[
+                    &scope.active_search_sources,
+                    &scope.configured_search_sources,
+                ],
+            )
+        } else {
             message(
                 "{} of {} search sources active; {} span all tracked albums and the other active sources are filtered.",
                 &[
@@ -925,9 +963,9 @@ fn cleanup_search_state(scope: &CleanupScopeDto, archive_allowed: bool) -> (Stri
                     &scope.configured_search_sources,
                     &scope.unrestricted_search_sources,
                 ],
-            ),
-            true,
-        )
+            )
+        };
+        (text, true)
     } else if scope.skipped_search_sources > 0 {
         (
             message(
@@ -956,6 +994,28 @@ fn cleanup_search_state(scope: &CleanupScopeDto, archive_allowed: bool) -> (Stri
             ),
         };
         (text, false)
+    }
+}
+
+fn watch_check_summary(status: &LiveWatchStatusDto) -> String {
+    let last = status
+        .last_check_at
+        .as_deref()
+        .map_or_else(|| tr("Pending").to_owned(), display_stamp);
+    let next = status
+        .next_check_at
+        .as_deref()
+        .map_or_else(|| "—".to_owned(), display_stamp);
+    if status.total_new_posts == 1 {
+        message(
+            "Last {} · Next {} · 1 new post this session",
+            &[&last, &next],
+        )
+    } else {
+        message(
+            "Last {} · Next {} · {} new posts this session",
+            &[&last, &next, &status.total_new_posts],
+        )
     }
 }
 
@@ -1039,7 +1099,7 @@ pub(crate) struct SettingsPane {
     cleanup_mode_language: Language,
     schedule_dirty: bool,
     saving_schedule: bool,
-    schedule_error: Option<String>,
+    schedule_error: Option<ScheduleProblem>,
     form_scroll: gpui::ScrollHandle,
     schedule_status_scroll: gpui::ScrollHandle,
     schedule_status_focus: gpui::FocusHandle,
@@ -1444,7 +1504,7 @@ impl SettingsPane {
             .then_some(self.cleanup_mode_choice)
     }
 
-    fn schedule_request(&self, cx: &App) -> Result<ScheduleUpdateReq, String> {
+    fn schedule_request(&self, cx: &App) -> Result<ScheduleUpdateReq, ScheduleProblem> {
         let mode = self.cleanup_mode_edit();
         let enabled =
             (self.flags.cleanup != self.cleanup_saved.enabled).then_some(self.flags.cleanup);
@@ -1508,11 +1568,11 @@ impl SettingsPane {
                     }
                     Err(err) if err.kind == BackendErrorKind::Conflict
                         && err.message == CLEANUP_SETTINGS_CHANGED => {
-                        this.schedule_error = Some(tr(
+                        this.schedule_error = Some(ScheduleProblem::Label(
                             "Saved cleanup settings changed. Revert the draft, then choose the cleanup settings again.",
-                        ).to_owned());
+                        ));
                     }
-                    Err(err) => this.schedule_error = Some(err.message),
+                    Err(err) => this.schedule_error = Some(ScheduleProblem::Backend(err.message)),
                 }
                 this.refresh_dirty(cx);
                 this.refresh(cx);
@@ -1783,7 +1843,7 @@ impl SettingsPane {
                 let _ = self.set_qr_phase(
                     generation,
                     dialog_id,
-                    QrDialogPhase::Failed(err.message),
+                    QrDialogPhase::Failed(QrFailure::Detail(err.message)),
                     window,
                     cx,
                 );
@@ -1818,7 +1878,7 @@ impl SettingsPane {
             let baseline = match rt_start.snapshot_weibo_credential_baseline() {
                 Ok(baseline) => baseline,
                 Err(err) => {
-                    let _ = tx.send_blocking(QrStepUpdate::Failed(err.message));
+                    let _ = tx.send_blocking(QrStepUpdate::Failed(QrFailure::Detail(err.message)));
                     return;
                 }
             };
@@ -2170,14 +2230,7 @@ impl SettingsPane {
             Some(status) if status.enabled || self.flags.watch => {
                 lines.push(tr(status.state.display_label()).to_owned());
                 if status.enabled && status.last_error.is_none() {
-                    lines.push(message(
-                        "Last {} · Next {} · {} new posts this session",
-                        &[
-                            &display_stamp(status.last_check_at.as_deref().unwrap_or("pending")),
-                            &display_stamp(status.next_check_at.as_deref().unwrap_or("—")),
-                            &status.total_new_posts,
-                        ],
-                    ));
+                    lines.push(watch_check_summary(status));
                 }
             }
             Some(_) => lines.push(tr("Live Feed Watch · Off").to_owned()),
@@ -2385,7 +2438,7 @@ impl SettingsPane {
 
     fn schedule_actions(&self, cleanup_unsaved: bool, cx: &Context<'_, Self>) -> Div {
         let (status, color) = if let Some(error) = &self.schedule_error {
-            (error.clone(), Tone::Warning)
+            (error.display(), Tone::Warning)
         } else if self.saving_schedule {
             (tr("Saving…").to_owned(), Tone::Muted)
         } else if cleanup_unsaved {
@@ -3060,28 +3113,23 @@ fn clear_notice(source: NoticeSource, cx: &mut Context<'_, SettingsPane>) {
 }
 
 fn show_notice(source: NoticeSource, key: &'static str, cx: &mut Context<'_, SettingsPane>) {
-    let _palette = paint_scope(cx);
     cx.emit(NoticeEvent::Show(
         source,
         NoticeLevel::Success,
-        tr(key).to_owned(),
+        NoticeText::Label(key),
     ));
 }
 
 fn show_credential_success(edit: CredentialEdit, cx: &mut Context<'_, SettingsPane>) {
-    let _palette = paint_scope(cx);
-    // The backend's success summary can include an account email or cookie field names.
-    let text = match edit {
-        CredentialEdit::Save(service) => message("Saved {} credential.", &[&service.name()]),
-        CredentialEdit::Clear(service) => message(
-            "Cleared {} credential from this computer.",
-            &[&service.name()],
-        ),
+    // Never keep a provider's credential payload or identifying account details in a receipt.
+    let receipt = match edit {
+        CredentialEdit::Save(service) => NoticeText::CredentialSaved(service.name()),
+        CredentialEdit::Clear(service) => NoticeText::CredentialCleared(service.name()),
     };
     cx.emit(NoticeEvent::Show(
         NoticeSource::Credentials,
         NoticeLevel::Success,
-        text,
+        receipt,
     ));
 }
 
@@ -3281,6 +3329,10 @@ mod tests {
         );
         assert!(mixed.state.contains("5 span all tracked albums"));
         assert!(mixed.state_warning);
+        let scope = app.schedule.cleanup_scope.as_mut().unwrap();
+        scope.unrestricted_search_sources = 1;
+        let (one, warning) = cleanup_search_state(scope, false);
+        assert!(one.contains("1 spans all tracked albums") && warning);
 
         if let Some(scope) = &mut app.schedule.cleanup_scope {
             scope.configured_mode = ScheduledCleanup::ArchiveToTrash;
@@ -3316,6 +3368,24 @@ mod tests {
     }
 
     #[test]
+    fn watch_summary_distinguishes_one_new_post_and_never_truncates_a_label_as_a_timestamp() {
+        let mut watch = fixture().live_watch;
+        watch.last_check_at = None;
+        for (count, expected) in [
+            (0, "0 new posts"),
+            (1, "1 new post this"),
+            (2, "2 new posts"),
+        ] {
+            watch.total_new_posts = count;
+            let text = watch_check_summary(&watch);
+            assert!(
+                text.contains(expected) && text.contains("Pending"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn schedule_validation_and_hidden_tray_values_are_preserved() {
         let flags = ScheduleFlags {
             cleanup: true,
@@ -3327,8 +3397,22 @@ mod tests {
         assert_eq!(req.auto_trash_times, ["03:00"]);
         assert_eq!(req.cleanup_change, None);
         assert!(req.close_to_tray);
-        assert!(timer_req(flags, None, None, ["five", "", "0", "03:00", "6"]).is_err());
-        assert!(timer_req(flags, None, None, ["5", "", "0", "25:00", "6"]).is_err());
+        for (field, label) in [
+            (0, "Watch interval"),
+            (2, "Sync interval"),
+            (4, "Cleanup interval"),
+        ] {
+            let mut draft = ["5", "", "0", "03:00", "6"];
+            draft[field] = "not an integer";
+            assert_eq!(
+                timer_req(flags, None, None, draft).unwrap_err().display(),
+                format!("{label} must be a whole number.")
+            );
+        }
+        let invalid = timer_req(flags, None, None, ["5", "", "0", "25:00", "6"])
+            .unwrap_err()
+            .display();
+        assert!(invalid.contains("HH:MM") && invalid.contains("25:00"));
     }
 
     #[test]
@@ -4194,23 +4278,7 @@ mod tests {
             assert!(tree(cx)?.contains("Thay đổi dọn dẹp chưa lưu."));
             assert!(cx.update(|window, _| focus.is_focused(window)));
 
-            let save = if cfg!(target_os = "macos") {
-                "cmd-s"
-            } else {
-                "ctrl-s"
-            };
-            cx.simulate_keystrokes(save);
-            redraw(cx);
-            assert_eq!(schedule_anchors(cx)?, geometry);
-            let invalid = tree(cx)?;
-            assert!(invalid.contains("Cleanup interval must be a whole number."));
-            let archive_warning = cx.update(|_, app| {
-                let _palette = paint_scope(app);
-                tr(ARCHIVE_WARNING)
-            });
-            assert!(invalid.contains(archive_warning));
-            assert!(cx.update(|window, _| focus.is_focused(window)));
-
+            check_invalid_cleanup_hours(cx, &geometry, &focus)?;
             check_watch_feedback_layout(&pane, cx, &geometry)?;
             assert!(cx.update(|window, _| focus.is_focused(window)));
             check_schedule_status_keyboard(&pane, cx)?;
@@ -4224,6 +4292,31 @@ mod tests {
             );
             assert!(!temp.path().join("config.toml").exists());
             assert!(!temp.path().join("state.sqlite3").exists());
+            Some(())
+        }
+
+        fn check_invalid_cleanup_hours(
+            cx: &mut VisualTestContext,
+            geometry: &[gpui::Bounds<Pixels>; 8],
+            focus: &gpui::FocusHandle,
+        ) -> Option<()> {
+            let save = if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            };
+            cx.simulate_keystrokes(save);
+            redraw(cx);
+            assert_eq!(&schedule_anchors(cx)?, geometry);
+            let invalid = tree(cx)?;
+            assert!(invalid.contains("Khoảng dọn dẹp phải là số nguyên."));
+            assert!(!invalid.contains("must be a whole number"));
+            let archive_warning = cx.update(|_, app| {
+                let _palette = paint_scope(app);
+                tr(ARCHIVE_WARNING)
+            });
+            assert!(invalid.contains(archive_warning));
+            assert!(cx.update(|window, _| focus.is_focused(window)));
             Some(())
         }
 
@@ -4284,7 +4377,9 @@ mod tests {
                     )
                 });
             pane.update(cx, |pane, cx| {
-                pane.schedule_error = Some("Dữ liệu thử: lịch phải dùng số nguyên. ".repeat(20));
+                pane.schedule_error = Some(ScheduleProblem::Backend(
+                    "Dữ liệu thử: lịch phải dùng số nguyên. ".repeat(20),
+                ));
                 pane.schedule_status_scroll.set_offset(Point::default());
                 pane.watch_status_scroll.set_offset(Point::default());
                 cx.notify();
@@ -4677,7 +4772,23 @@ mod tests {
             assert_notice(cx, CREDENTIALS.0, SAVED, false)?;
             cx.simulate_keystrokes("6");
             assert_notice(cx, SCHEDULE.0, EARLY, false)?;
-            assert_notice(cx, CREDENTIALS.0, SAVED, true)
+            assert_notice(cx, CREDENTIALS.0, SAVED, true)?;
+            // Keep the same completion; no keyring request or backend success message is replayed.
+            cx.update(|window, app| {
+                studio.update(app, |studio, cx| {
+                    let mut style = Style::current(cx);
+                    style.language = Language::Vi;
+                    studio.change_style(style, window, cx);
+                });
+            });
+            assert_notice(
+                cx,
+                CREDENTIALS.0,
+                "Đã lưu thông tin đăng nhập Google Photos.",
+                true,
+            )?;
+            assert!(!tree(cx)?.contains(CANARY));
+            Some(())
         }
 
         fn check_rejected_schedule(cx: &mut TestAppContext) -> Option<()> {
@@ -4715,8 +4826,8 @@ mod tests {
             assert_notice(cx, WATCH.0, WATCH_SENT, true)?;
             assert!(pane.read_with(cx, |pane, _| {
                 pane.schedule_error
-                    .as_deref()
-                    .is_some_and(|error| error.contains("must be a whole number"))
+                    .as_ref()
+                    .is_some_and(|error| error.display().contains("must be a whole number"))
             }));
             assert!(!temp.path().join("config.toml").exists());
             Some(())

@@ -6,7 +6,8 @@ use super::{
 };
 use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::types::{
-    ActiveJobDto, AppStateDto, JobKind, JobOutcomeCounts, JobOutcomeKind, LastJobOutcomeDto,
+    ActiveJobDto, AppStateDto, JobKind, JobOutcomeCounts, JobOutcomeKind, JobText,
+    LastJobOutcomeDto,
 };
 use gpui::{ClipboardItem, Context, Div, Role, Window, div, prelude::*, px};
 use gpui_component::{
@@ -280,13 +281,22 @@ pub(super) fn active_job_row(job: &ActiveJobDto) -> gpui::Stateful<Div> {
         .when_some(p.uid.as_ref(), |row, uid| {
             row.child(message("Weibo UID: {}", &[uid]))
         })
-        .when(!p.message.is_empty(), |row| row.child(p.message.clone()))
+        .when(!p.message.is_empty(), |row| {
+            row.child(gpui::Text::new(
+                "progress-message".into(),
+                local_job_text(&p.message, p.local_text.as_ref()).into(),
+            ))
+        })
         .when(job.kind == JobKind::Sync, |row| {
             row.child(message(
                 "Rejected {} · Failed {}",
                 &[&p.photos_rejected, &p.photos_failed],
             ))
         })
+}
+
+fn local_job_text(raw: &str, text: Option<&JobText>) -> String {
+    text.map_or_else(|| raw.to_owned(), |text| text.render(tr))
 }
 
 fn scope_label(scope: &str) -> gpui::Text {
@@ -357,7 +367,7 @@ pub(super) fn last_job_row(last: &LastJobOutcomeDto) -> gpui::Stateful<Div> {
         .when(!last.summary.trim().is_empty(), |row| {
             row.child(gpui::Text::new(
                 "summary".into(),
-                last.summary.clone().into(),
+                local_job_text(&last.summary, last.local_summary.as_deref()).into(),
             ))
         })
         .when_some(
@@ -679,6 +689,7 @@ mod gpui_tests {
             "clipboard must contain all lanes exactly once, no unknown counts or private data"
         );
 
+        check_producer_copy(&dashboard, cx).expect("localized job details");
         assert!(
             check_terminal_states(&dashboard, cx).is_some(),
             "Activity must render every terminal state and its Copy diagnostics control"
@@ -691,6 +702,47 @@ mod gpui_tests {
             0,
             "inspection cannot start a job"
         );
+    }
+
+    fn check_producer_copy(
+        dashboard: &Entity<super::super::DashboardPane>,
+        cx: &mut VisualTestContext,
+    ) -> Option<()> {
+        let mut app = concurrent_activity_fixture();
+        app.active_jobs[0]
+            .progress
+            .set_text("Preparing and staging next batch...");
+        let mut last = fake_outcome(
+            JobOutcomeKind::CompletedWithPhotoFailures,
+            JobOutcomeCounts::default(),
+        );
+        let text = JobText::new(
+            "Synced: {} uploaded, {} matched, {} failed",
+            ["2".into(), "4".into(), "1".into()],
+        );
+        last.summary = text.english();
+        last.local_summary = Some(Box::new(text));
+        // This looks like another Studio label, but is provider-supplied evidence.
+        last.error = Some("Preparing and staging next batch...".to_owned());
+        app.last_outcome = Some(last);
+        let expected_clipboard = diagnostics(&app);
+        dashboard.update(cx, |pane, cx| {
+            pane.app = Some(app);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = activity_tree(cx)?;
+        assert!(tree.contains("Đang chuẩn bị lô tiếp theo…"));
+        assert!(tree.contains("Đã đồng bộ: 2 ảnh đã tải lên, 4 ảnh khớp, 1 ảnh lỗi"));
+        assert!(
+            tree.contains("Preparing and staging next batch..."),
+            "an untagged provider detail must remain verbatim"
+        );
+        assert!(!tree.contains("Synced: 2 uploaded"));
+        click_activity(cx, "copy-diagnostics")?;
+        let clipboard = cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(clipboard.as_deref(), Some(expected_clipboard.as_str()));
+        Some(())
     }
 
     fn check_terminal_states(
@@ -829,6 +881,7 @@ mod gpui_tests {
             started_at: PRIVATE.into(),
             finished_at: PRIVATE.into(),
             summary: PRIVATE.into(),
+            local_summary: None,
             error: matches!(
                 kind,
                 JobOutcomeKind::Failed

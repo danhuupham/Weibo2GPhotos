@@ -7,6 +7,7 @@ use image::imageops::FilterType;
 use muda::{CheckMenuItem, Menu, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon as TrayIconImage, TrayIcon, TrayIconBuilder};
 
+use crate::desktop::gpui_ui::TrayLanguage;
 use crate::desktop::runtime::{TrayStatusSnapshot, TrayVisualState};
 use crate::platform::assets::W2G_LOGO_PNG;
 
@@ -107,21 +108,37 @@ pub(crate) fn build_tray_icon(state: TrayVisualState) -> Result<TrayIconImage, D
     )?)
 }
 
-const fn tooltip_for_state(state: TrayVisualState) -> &'static str {
-    match state {
-        TrayVisualState::Idle => "Weibo2GPhotos Studio - Idle",
-        TrayVisualState::Watching => "Weibo2GPhotos Studio - Live Watch Active",
-        TrayVisualState::Running => "Weibo2GPhotos Studio - Sync / Job Running",
-        TrayVisualState::Stopping => "Weibo2GPhotos Studio - Stopping...",
-        TrayVisualState::Error => "Weibo2GPhotos Studio - Last Job / Watch Error",
-    }
+struct TrayText {
+    open: &'static str,
+    start: &'static str,
+    stop: &'static str,
+    watch: &'static str,
+    login: &'static str,
+    quit: &'static str,
+    tooltip: &'static str,
 }
 
-const fn quit_label(any_job_active: bool) -> &'static str {
-    if any_job_active {
-        "Quit Weibo2GPhotos (stops active job)"
-    } else {
-        "Quit Weibo2GPhotos"
+impl TrayText {
+    fn new(language: TrayLanguage, visual: TrayVisualState, any_job_active: bool) -> Self {
+        Self {
+            open: language.translate("Open Weibo2GPhotos"),
+            start: language.translate("Start Sync"),
+            stop: language.translate("Stop Sync (Finish Batch)"),
+            watch: language.translate("Live Feed Watch"),
+            login: language.translate("Launch at Windows Login"),
+            quit: language.translate(if any_job_active {
+                "Quit Weibo2GPhotos (stops active job)"
+            } else {
+                "Quit Weibo2GPhotos"
+            }),
+            tooltip: language.translate(match visual {
+                TrayVisualState::Idle => "Weibo2GPhotos Studio - Idle",
+                TrayVisualState::Watching => "Weibo2GPhotos Studio - Live Watch Active",
+                TrayVisualState::Running => "Weibo2GPhotos Studio - Sync / Job Running",
+                TrayVisualState::Stopping => "Weibo2GPhotos Studio - Stopping...",
+                TrayVisualState::Error => "Weibo2GPhotos Studio - Last Job / Watch Error",
+            }),
+        }
     }
 }
 
@@ -129,30 +146,35 @@ const fn quit_label(any_job_active: bool) -> &'static str {
 pub(crate) struct TrayController {
     tray: TrayIcon,
     actions: HashMap<MenuId, TrayAction>,
+    item_open: MenuItem,
     item_start_sync: MenuItem,
     item_stop_graceful: MenuItem,
     item_live_watch: CheckMenuItem,
     item_run_at_login: CheckMenuItem,
     item_quit: MenuItem,
     last_snapshot: TrayStatusSnapshot,
+    language: TrayLanguage,
 }
 
 impl TrayController {
     /// Construct and register the system tray icon and context menu.
-    pub(crate) fn new(initial: &TrayStatusSnapshot) -> Result<Self, DesktopUiError> {
+    pub(super) fn new(
+        initial: &TrayStatusSnapshot,
+        language: TrayLanguage,
+    ) -> Result<Self, DesktopUiError> {
         let menu = Menu::new();
-        let item_open = MenuItem::new("Open Weibo2GPhotos", true, None);
-        let item_start_sync = MenuItem::new("Start Sync", !initial.sync_active, None);
+        let text = TrayText::new(language, initial.visual, initial.any_job_active);
+        let item_open = MenuItem::new(text.open, true, None);
+        let item_start_sync = MenuItem::new(text.start, !initial.sync_active, None);
         let item_stop_graceful = MenuItem::new(
-            "Stop Sync (Finish Batch)",
+            text.stop,
             initial.any_job_active && !initial.stop_requested,
             None,
         );
         let item_live_watch =
-            CheckMenuItem::new("Live Feed Watch", true, initial.live_watch_enabled, None);
-        let item_run_at_login =
-            CheckMenuItem::new("Launch at Windows Login", true, initial.run_at_login, None);
-        let item_quit = MenuItem::new(quit_label(initial.any_job_active), true, None);
+            CheckMenuItem::new(text.watch, true, initial.live_watch_enabled, None);
+        let item_run_at_login = CheckMenuItem::new(text.login, true, initial.run_at_login, None);
+        let item_quit = MenuItem::new(text.quit, true, None);
 
         let sep1 = PredefinedMenuItem::separator();
         let sep2 = PredefinedMenuItem::separator();
@@ -181,7 +203,7 @@ impl TrayController {
         let icon = build_tray_icon(initial.visual)?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip(tooltip_for_state(initial.visual))
+            .with_tooltip(text.tooltip)
             .with_icon(icon)
             .with_menu_on_left_click(false)
             .build()?;
@@ -189,12 +211,14 @@ impl TrayController {
         Ok(Self {
             tray,
             actions,
+            item_open,
             item_start_sync,
             item_stop_graceful,
             item_live_watch,
             item_run_at_login,
             item_quit,
             last_snapshot: initial.clone(),
+            language,
         })
     }
 
@@ -205,23 +229,36 @@ impl TrayController {
     }
 
     /// Synchronize menu item states, tooltip, and tray icon badge with `snap`.
-    pub(crate) fn update(&mut self, snap: &TrayStatusSnapshot) {
-        if *snap == self.last_snapshot {
+    pub(super) fn update(&mut self, snap: &TrayStatusSnapshot, language: TrayLanguage) {
+        let language_changed = self.language != language;
+        if !language_changed && *snap == self.last_snapshot {
             return;
+        }
+        let text = TrayText::new(language, snap.visual, snap.any_job_active);
+        if language_changed {
+            self.item_open.set_text(text.open);
+            self.item_start_sync.set_text(text.start);
+            self.item_stop_graceful.set_text(text.stop);
+            self.item_live_watch.set_text(text.watch);
+            self.item_run_at_login.set_text(text.login);
         }
         self.item_start_sync.set_enabled(!snap.sync_active);
         self.item_stop_graceful
             .set_enabled(snap.any_job_active && !snap.stop_requested);
         self.item_live_watch.set_checked(snap.live_watch_enabled);
         self.item_run_at_login.set_checked(snap.run_at_login);
-        self.item_quit.set_text(quit_label(snap.any_job_active));
-
-        if snap.visual != self.last_snapshot.visual {
-            if let Ok(icon) = build_tray_icon(snap.visual) {
-                let _ = self.tray.set_icon(Some(icon));
-            }
-            let _ = self.tray.set_tooltip(Some(tooltip_for_state(snap.visual)));
+        if language_changed || snap.any_job_active != self.last_snapshot.any_job_active {
+            self.item_quit.set_text(text.quit);
         }
+
+        let visual_changed = snap.visual != self.last_snapshot.visual;
+        if visual_changed && let Ok(icon) = build_tray_icon(snap.visual) {
+            let _ = self.tray.set_icon(Some(icon));
+        }
+        if language_changed || visual_changed {
+            let _ = self.tray.set_tooltip(Some(text.tooltip));
+        }
+        self.language = language;
         self.last_snapshot = snap.clone();
     }
 }
@@ -229,6 +266,36 @@ impl TrayController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_uses_the_selected_catalog_for_every_menu_item_and_status() {
+        let en = TrayText::new(TrayLanguage::En, TrayVisualState::Idle, false);
+        let vi = TrayText::new(TrayLanguage::Vi, TrayVisualState::Idle, false);
+        for (translated, english) in [
+            (vi.open, en.open),
+            (vi.start, en.start),
+            (vi.stop, en.stop),
+            (vi.watch, en.watch),
+            (vi.login, en.login),
+            (vi.quit, en.quit),
+        ] {
+            assert_ne!(translated, english, "{english}");
+        }
+        assert_eq!(vi.open, "Mở Weibo2GPhotos");
+        for state in [
+            TrayVisualState::Idle,
+            TrayVisualState::Watching,
+            TrayVisualState::Running,
+            TrayVisualState::Stopping,
+            TrayVisualState::Error,
+        ] {
+            let active = TrayText::new(TrayLanguage::Vi, state, true);
+            let english = TrayText::new(TrayLanguage::En, state, true);
+            assert_ne!(active.tooltip, english.tooltip, "{}", english.tooltip);
+            assert_ne!(active.quit, english.quit);
+            assert_ne!(active.quit, vi.quit);
+        }
+    }
 
     #[test]
     fn test_tray_icon_rendering() {

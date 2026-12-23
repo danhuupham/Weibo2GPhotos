@@ -26,31 +26,38 @@ use crate::desktop::jobs::{
 };
 use crate::desktop::types::{
     ActionRespDto, BackendError, BackendErrorKind, JobKind, JobOutcomeCounts, JobOutcomeKind,
-    JobPhase, JobProgressDto, SyncStartReq, SyncStopReq,
+    JobPhase, JobProgressDto, JobText, SyncStartReq, SyncStopReq,
 };
 use crate::platform::lock::ProcessLock;
 
-fn sync_summary(stats: &SyncStats, dry_run: bool) -> String {
-    let SyncStats {
-        uploaded,
-        matched,
-        failed,
-        ..
-    } = stats;
-    if dry_run {
-        format!(
-            "Preview: {uploaded} would upload, {matched} matched, {failed} failed. No photos uploaded."
-        )
-    } else {
-        format!("Synced: {uploaded} uploaded, {matched} matched, {failed} failed")
-    }
+#[derive(Clone, Copy)]
+enum SyncMode {
+    Live,
+    Preview,
+    Watch,
+}
+
+fn sync_summary(stats: &SyncStats, mode: SyncMode) -> JobText {
+    let key = match mode {
+        SyncMode::Preview => "Preview: {} would upload, {} matched, {} failed. No photos uploaded.",
+        SyncMode::Watch => "Watch synced: {} uploaded, {} matched, {} failed",
+        SyncMode::Live => "Synced: {} uploaded, {} matched, {} failed",
+    };
+    JobText::new(
+        key,
+        [
+            stats.uploaded.to_string(),
+            stats.matched.to_string(),
+            stats.failed.to_string(),
+        ],
+    )
 }
 
 fn sync_completion(
-    summary: String,
     outcome: &SyncRunOutcome,
-    dry_run: bool,
+    mode: SyncMode,
 ) -> Result<JobCompletion, DesktopJobError> {
+    let dry_run = matches!(mode, SyncMode::Preview);
     let stats = &outcome.stats;
     let counts = JobOutcomeCounts {
         processed: (!dry_run).then_some(stats.uploaded),
@@ -60,16 +67,20 @@ fn sync_completion(
         remaining: None,
     };
     if outcome.status == RunStatus::Interrupted {
-        let summary = if dry_run {
-            "Sync preview interrupted.".to_owned()
+        let text = if dry_run {
+            JobText::from("Sync preview interrupted.")
         } else {
-            format!(
+            JobText::new(
                 "Sync interrupted: {} uploads confirmed, {} matched, {} failed. Earlier changes may have applied.",
-                stats.uploaded, stats.matched, stats.failed
+                [
+                    stats.uploaded.to_string(),
+                    stats.matched.to_string(),
+                    stats.failed.to_string(),
+                ],
             )
         };
         return Err(DesktopJobError::outcome(
-            summary,
+            text,
             JobOutcomeKind::Interrupted,
             counts,
         ));
@@ -79,7 +90,11 @@ fn sync_completion(
     } else {
         JobOutcomeKind::Completed
     };
-    Ok(JobCompletion::with_counts(summary, kind, counts))
+    Ok(JobCompletion::with_text(
+        sync_summary(stats, mode),
+        kind,
+        counts,
+    ))
 }
 
 /// Decide whether a failed sync attempt needs a History row because it never
@@ -344,12 +359,7 @@ impl JobRunner {
                     audit_before,
                     false,
                 )?;
-                let stats = &outcome.stats;
-                let summary = format!(
-                    "Watch synced: {} uploaded, {} matched, {} failed",
-                    stats.uploaded, stats.matched, stats.failed
-                );
-                sync_completion(summary, &outcome, false)
+                sync_completion(&outcome, SyncMode::Watch)
             },
         )
     }
@@ -512,9 +522,12 @@ impl JobRunner {
                     settings.dry_run,
                 )?;
                 sync_completion(
-                    sync_summary(&outcome.stats, settings.dry_run),
                     &outcome,
-                    settings.dry_run,
+                    if settings.dry_run {
+                        SyncMode::Preview
+                    } else {
+                        SyncMode::Live
+                    },
                 )
             },
         )?;
@@ -597,7 +610,10 @@ pub(super) fn sync_progress_from_trackers(
             progress.phase = JobPhase::Uploading;
         }
         progress.album = Some(b.album.clone());
-        progress.message = format!("{} — batch #{} ({} photo(s))", b.album, b.number, b.total);
+        progress.set_text(JobText::new(
+            "{} — batch #{} ({} photo(s))",
+            [b.album, b.number.to_string(), b.total.to_string()],
+        ));
         return;
     }
     if let Some(act) = act {
@@ -606,17 +622,17 @@ pub(super) fn sync_progress_from_trackers(
                 progress.phase = JobPhase::Discovering;
             }
             progress.album = None;
-            progress.message = format!(
+            progress.set_text(JobText::new(
                 "Discovering Weibo walls ({} / {} account(s))",
-                act.done_uids, act.total_uids
-            );
+                [act.done_uids.to_string(), act.total_uids.to_string()],
+            ));
         } else if act.total_uids > 0 && was_starting {
             progress.album = None;
             if stop_requested {
-                "Stopping sync...".clone_into(&mut progress.message);
+                progress.set_text("Stopping sync...");
             } else {
                 progress.phase = JobPhase::Uploading;
-                "Preparing and staging next batch...".clone_into(&mut progress.message);
+                progress.set_text("Preparing and staging next batch...");
             }
         }
     }
@@ -633,8 +649,11 @@ fn stopped_sync_keeps_confirmed_counts_and_does_not_report_success() {
         status: RunStatus::Interrupted,
         stats,
     };
-    let result = sync_completion("not a completed run".to_owned(), &outcome, false);
-    let Err(DesktopJobError::Outcome { summary, details }) = result else {
+    let result = sync_completion(&outcome, SyncMode::Live);
+    let Err(DesktopJobError::Outcome {
+        summary, details, ..
+    }) = result
+    else {
         panic!("the stopped sync must not report successful completion");
     };
     assert_eq!(details.kind, JobOutcomeKind::Interrupted);
@@ -651,14 +670,47 @@ fn preview_summary_distinguishes_candidates_from_actual_uploads() {
         failed: 1,
         ..Default::default()
     };
+    let preview = sync_summary(&stats, SyncMode::Preview);
+    let live = sync_summary(&stats, SyncMode::Live);
     assert_eq!(
-        sync_summary(&stats, true),
+        preview.english(),
         "Preview: 2 would upload, 3 matched, 1 failed. No photos uploaded."
     );
+    assert_eq!(live.english(), "Synced: 2 uploaded, 3 matched, 1 failed");
+}
+
+#[test]
+fn sync_progress_keeps_user_values_literal_and_wire_messages_in_english() {
+    let batch = BatchProgress::new();
+    let activity = RunActivity::new();
+    let mut progress = JobProgressDto::default();
+    activity.start_discovery(4);
+    activity.mark_uid_discovered();
+    sync_progress_from_trackers(&mut progress, None, Some(&activity), false);
     assert_eq!(
-        sync_summary(&stats, false),
-        "Synced: 2 uploaded, 3 matched, 1 failed"
+        progress.message,
+        "Discovering Weibo walls (1 / 4 account(s))"
     );
+    let album = "{} Synthetic / {sample}";
+    batch.begin(album, 3, 7);
+    sync_progress_from_trackers(&mut progress, Some(&batch), Some(&activity), false);
+    let local = progress
+        .local_text
+        .as_ref()
+        .expect("local expression from active batch");
+    assert_eq!(
+        local.render(|_| "{} — lô số {} ({} ảnh)"),
+        "{} Synthetic / {sample} — lô số 3 (7 ảnh)"
+    );
+    let wire = serde_json::to_value(&progress).expect("progress IPC");
+    assert_eq!(
+        wire["message"],
+        "{} Synthetic / {sample} — batch #3 (7 photo(s))"
+    );
+    assert!(wire.get("local_text").is_none());
+    let decoded: JobProgressDto = serde_json::from_value(wire).expect("read ordinary IPC");
+    assert!(decoded.local_text.is_none());
+    assert_eq!(decoded.message, progress.message);
 }
 
 #[cfg(test)]

@@ -20,12 +20,28 @@ use w2g_core::shutdown::StopEvent;
 use w2g_weibo::models::WeiboError;
 use w2g_weibo::qr_login::{DEFAULT_QR_POLL_INTERVAL, QrLoginResult, QrPollOutcome, WeiboQrSession};
 
-use super::locale::tr;
+use super::locale::{message, tr};
 use super::theme::{Tone, tone};
 
 const QR_MAX_EDGE: u32 = 512;
 const QR_DISPLAY_SIZE: f32 = 180.;
 const QR_FRAME_SIZE: f32 = 204.;
+
+/// Keep provider messages intact and localize the Studio decode message only when drawn.
+#[derive(Clone)]
+pub(super) enum QrFailure {
+    Decode(String),
+    Detail(String),
+}
+
+impl QrFailure {
+    fn display(&self) -> String {
+        match self {
+            Self::Decode(cause) => message("Could not decode Weibo QR image: {}", &[cause]),
+            Self::Detail(detail) => detail.clone(),
+        }
+    }
+}
 
 /// Active visual phase of the Weibo QR sign-in modal.
 #[derive(Clone)]
@@ -35,7 +51,7 @@ pub(super) enum QrDialogPhase {
     Scanned(Arc<RenderImage>),
     Saving,
     Expired,
-    Failed(String),
+    Failed(QrFailure),
 }
 
 /// Active QR sign-in session abstraction so UI integration tests can drive every state offline.
@@ -88,20 +104,17 @@ impl Drop for QrSignInFlow {
 }
 
 /// Decode bounded Weibo QR PNG/JPEG/WebP bytes into a GPUI `RenderImage` (BGRA pixel order).
-pub(super) fn decode_qr_image(bytes: &[u8]) -> Result<Arc<RenderImage>, String> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|err| format!("Could not decode Weibo QR image: {err}"))?;
+fn decode_qr_image(bytes: &[u8]) -> image::ImageResult<Arc<RenderImage>> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(2048);
     limits.max_image_height = Some(2048);
     limits.max_alloc = Some(16 * 1024 * 1024);
     reader.limits(limits.clone());
-    let decode_err = |err| format!("Could not decode Weibo QR image: {err}");
-    let mut decoder = reader.into_decoder().map_err(decode_err)?;
-    limits.reserve(decoder.total_bytes()).map_err(decode_err)?;
-    decoder.set_limits(limits).map_err(decode_err)?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(decode_err)?;
+    let mut decoder = reader.into_decoder()?;
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let mut image = DynamicImage::from_decoder(decoder)?;
     if image.width() > QR_MAX_EDGE || image.height() > QR_MAX_EDGE {
         image = image.resize(
             QR_MAX_EDGE,
@@ -122,7 +135,7 @@ pub(super) enum QrStepUpdate {
     Scanned(Arc<RenderImage>),
     Expired,
     Confirmed(QrLoginResult, CredentialBaseline),
-    Failed(String),
+    Failed(QrFailure),
     Aborted,
 }
 
@@ -140,14 +153,14 @@ pub(super) fn run_qr_signin_worker(
             return;
         }
         Err(err) => {
-            let _ = tx.send_blocking(QrStepUpdate::Failed(err.to_string()));
+            let _ = tx.send_blocking(QrStepUpdate::Failed(QrFailure::Detail(err.to_string())));
             return;
         }
     };
     let qr_image = match decode_qr_image(session.qr_image_bytes()) {
         Ok(img) => img,
         Err(err) => {
-            let _ = tx.send_blocking(QrStepUpdate::Failed(err));
+            let _ = tx.send_blocking(QrStepUpdate::Failed(QrFailure::Decode(err.to_string())));
             return;
         }
     };
@@ -195,7 +208,7 @@ pub(super) fn run_qr_signin_worker(
                 return;
             }
             Err(err) => {
-                let _ = tx.send_blocking(QrStepUpdate::Failed(err.to_string()));
+                let _ = tx.send_blocking(QrStepUpdate::Failed(QrFailure::Detail(err.to_string())));
                 return;
             }
         }
@@ -242,7 +255,7 @@ pub(super) fn render_qr_dialog(
             tr("QR code expired. Select Refresh QR for a new code.").to_owned(),
             Tone::Warning,
         ),
-        QrDialogPhase::Failed(err) => (err.clone(), Tone::Danger),
+        QrDialogPhase::Failed(err) => (err.display(), Tone::Danger),
     };
 
     let frame = render_qr_frame(phase, cx);
@@ -377,4 +390,38 @@ fn render_qr_frame(phase: &QrDialogPhase, cx: &App) -> gpui::Stateful<Div> {
                     .text_color(tone(Tone::Danger)),
             ),
     }
+}
+
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+#[gpui::test]
+fn pending_decode_failure_uses_display_language_without_translating_its_cause(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::desktop::gpui_ui::{
+        StudioRoot, locale,
+        preferences::{Language, Style},
+        theme,
+    };
+
+    let _guard = locale::lock_component_locale_for_test();
+    let cause = match decode_qr_image(b"synthetic invalid image") {
+        Err(err) => err.to_string(),
+        Ok(_) => panic!("invalid image decoded"),
+    };
+    let failure = QrFailure::Decode(cause.clone());
+    let opaque = QrFailure::Detail("Pending".to_owned());
+    cx.update(|cx| {
+        StudioRoot::init_kit(cx);
+        for (language, label) in [
+            (Language::En, "Could not decode Weibo QR image"),
+            (Language::Vi, "Không thể đọc ảnh mã QR Weibo"),
+        ] {
+            let mut style = Style::current(cx);
+            style.language = language;
+            theme::update(cx, style, gpui::WindowAppearance::Dark);
+            let _scope = theme::paint_scope(cx);
+            assert_eq!(failure.display(), format!("{label}: {cause}"));
+            assert_eq!(opaque.display(), "Pending");
+        }
+    });
 }

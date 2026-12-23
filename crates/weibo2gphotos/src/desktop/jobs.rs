@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use crate::desktop::types::{
     ActiveJobDto, BackendError, JobKind, JobOutcomeCounts, JobOutcomeDetails, JobOutcomeKind,
-    JobPhase, JobProgressDto, LastJobOutcomeDto, LiveWatchState, LiveWatchStatusDto,
+    JobOutcomeText, JobPhase, JobProgressDto, JobText, LastJobOutcomeDto, LiveWatchState,
+    LiveWatchStatusDto,
 };
 use chrono::{Local, TimeZone, Utc};
 use w2g_core::config::Settings;
@@ -117,6 +118,7 @@ pub enum DesktopJobError {
     #[error("{summary}")]
     Outcome {
         summary: String,
+        local_summary: JobOutcomeText,
         details: JobOutcomeDetails,
     },
     #[error("Database error: {0}")]
@@ -154,9 +156,10 @@ pub(crate) struct JobFailure {
 }
 
 impl DesktopJobError {
-    pub(super) fn outcome(summary: String, kind: JobOutcomeKind, counts: JobOutcomeCounts) -> Self {
+    pub(super) fn outcome(text: JobText, kind: JobOutcomeKind, counts: JobOutcomeCounts) -> Self {
         Self::Outcome {
-            summary,
+            summary: text.english(),
+            local_summary: JobOutcomeText(Box::new(text)),
             details: JobOutcomeDetails {
                 kind,
                 counts,
@@ -263,17 +266,15 @@ impl DesktopJobError {
 
 pub(super) struct JobCompletion {
     summary: String,
+    local_summary: Option<Box<JobText>>,
     details: Option<JobOutcomeDetails>,
 }
 
 impl JobCompletion {
-    pub(super) const fn with_counts(
-        summary: String,
-        kind: JobOutcomeKind,
-        counts: JobOutcomeCounts,
-    ) -> Self {
+    pub(super) fn with_text(text: JobText, kind: JobOutcomeKind, counts: JobOutcomeCounts) -> Self {
         Self {
-            summary,
+            summary: text.english(),
+            local_summary: Some(Box::new(text)),
             details: Some(JobOutcomeDetails {
                 kind,
                 counts,
@@ -283,10 +284,21 @@ impl JobCompletion {
     }
 }
 
+impl From<JobText> for JobCompletion {
+    fn from(text: JobText) -> Self {
+        Self {
+            summary: text.english(),
+            local_summary: Some(Box::new(text)),
+            details: None,
+        }
+    }
+}
+
 impl From<String> for JobCompletion {
     fn from(summary: String) -> Self {
         Self {
             summary,
+            local_summary: None,
             details: None,
         }
     }
@@ -885,22 +897,23 @@ impl JobRunner {
     ) {
         let finished_utc = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let finished_at = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        let (summary, error, details, interrupted) = match res {
-            Ok(JobCompletion { summary, details }) => (summary, None, details, false),
+        let (summary, local_summary, error, details, interrupted) = match res {
+            Ok(job) => (job.summary, job.local_summary, None, job.details, false),
             Err(err) => {
                 let details = err.details();
                 let err_msg = err.to_string();
                 let outcome_kind = details.map(|value| value.kind);
-                if outcome_kind == Some(JobOutcomeKind::Cancelled) {
-                    (err_msg, None, details, true)
-                } else {
-                    if outcome_kind != Some(JobOutcomeKind::Interrupted) {
-                        self.report_job_failure(id, kind, err.foreground_reason());
-                    }
-                    // Older readers may treat stopped work as failed, but must not assume
-                    // that an interrupted sync made no changes.
-                    (err_msg.clone(), Some(err_msg), details, false)
+                let cancelled = outcome_kind == Some(JobOutcomeKind::Cancelled);
+                if !cancelled && outcome_kind != Some(JobOutcomeKind::Interrupted) {
+                    self.report_job_failure(id, kind, err.foreground_reason());
                 }
+                let local_summary = match err {
+                    DesktopJobError::Outcome { local_summary, .. } => Some(local_summary.0),
+                    _ => None,
+                };
+                let error = (!cancelled).then(|| err_msg.clone());
+                // Older readers must not assume an interrupted sync made no changes.
+                (err_msg, local_summary, error, details, cancelled)
             }
         };
         let mut outcome = LastJobOutcomeDto {
@@ -911,6 +924,7 @@ impl JobRunner {
             started_at,
             finished_at,
             summary,
+            local_summary,
             error,
             details,
             scope: None,

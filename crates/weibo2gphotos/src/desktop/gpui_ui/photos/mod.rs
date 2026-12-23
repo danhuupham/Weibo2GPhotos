@@ -9,7 +9,7 @@ mod loupe_tests;
 
 use crate::desktop::gpui_ui::{
     locale::{message, tr},
-    theme::paint_scope,
+    theme::language,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -31,7 +31,7 @@ use w2g_sync::maint::photo_actions::{
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
 use super::input::{Input, InputChanged};
-use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, Notices};
+use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, Notices};
 use super::thumbnails::{cdn_fetcher, load_thumbnail};
 use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::runtime::DesktopRuntime;
@@ -101,6 +101,45 @@ struct CleanupReview {
     scroll: ScrollHandle,
 }
 
+/// Keep the result semantic until paint: a worker has no window locale, and the
+/// user can change languages while the result is still visible.
+enum CoverPickResult {
+    Moved,
+    NoDestination(String),
+    NoMatch(String),
+    Applying(String),
+    ApplyFailed { album: String, detail: String },
+    PickFailed(String),
+}
+
+impl CoverPickResult {
+    fn text(&self) -> String {
+        match self {
+            Self::Moved => {
+                tr("The photo moved to another album. No remote cover change was started.")
+                    .to_owned()
+            }
+            Self::NoDestination(album) => message(
+                "Cover picked for {}; no Google Photos destination was saved when opened.",
+                &[album],
+            ),
+            Self::NoMatch(album) => message(
+                "Cover picked for {}; the photo has no saved Google Photos match key.",
+                &[album],
+            ),
+            Self::Applying(album) => message("Cover picked for {}; applying", &[album]),
+            Self::ApplyFailed { album, detail } => rust_i18n::t!(
+                "app.photos.cover_apply_failed",
+                locale = language().locale_id(),
+                album = album,
+                detail = detail
+            )
+            .into_owned(),
+            Self::PickFailed(detail) => message("Could not pick this cover: {}", &[detail]),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Loupe {
     target: Option<PhotoKey>,
@@ -108,7 +147,7 @@ struct Loupe {
     cover_slot: Option<CoverSlotSnapshot>,
     preview: Option<ThumbResult>,
     error: Option<String>,
-    cover_result: Option<String>,
+    cover_result: Option<CoverPickResult>,
     cover_busy: bool,
     version: u64,
 }
@@ -759,21 +798,20 @@ impl PhotosPane {
         let (uid, pid) = photo_key(&detail.item);
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move {
-            let (target, _) = runtime
-                .picker()
-                .pick_cover_target_if_current_blocking(&uid, &pid, expected_slot.key)
-                .map_err(|err| err.to_string())?;
+            let target = match runtime.picker().pick_cover_target_if_current_blocking(
+                &uid,
+                &pid,
+                expected_slot.key,
+            ) {
+                Ok((target, _)) => target,
+                Err(error) => return CoverPickResult::PickFailed(error.to_string()),
+            };
             if target.logical_album != expected_album {
-                return Ok(tr(
-                    "The photo moved to another album. No remote cover change was started.",
-                )
-                .to_owned());
+                return CoverPickResult::Moved;
             }
             let album = target.title;
             if expected_slot.album_id.trim().is_empty() {
-                return Ok(format!(
-                    "Cover picked for {album}; no Google Photos destination was saved when opened."
-                ));
+                return CoverPickResult::NoDestination(album);
             }
             if target
                 .record
@@ -781,9 +819,7 @@ impl PhotosPane {
                 .as_deref()
                 .is_none_or(|key| key.trim().is_empty())
             {
-                return Ok(format!(
-                    "Cover picked for {album}; the photo has no saved Google Photos match key."
-                ));
+                return CoverPickResult::NoMatch(album);
             }
             let scope = ExactCoverScope::Pinned {
                 name: target.logical_album,
@@ -792,20 +828,20 @@ impl PhotosPane {
                 pick: Box::new(target.record),
             };
             let apply = runtime.start_exact_cover_job(scope, false, false);
-            Ok::<_, String>(match apply {
-                Ok(_) => format!("Cover picked for {album}; applying"),
-                Err(err) => format!(
-                    "Cover picked for {album}; apply could not start: {}",
-                    err.message
-                ),
-            })
+            match apply {
+                Ok(_) => CoverPickResult::Applying(album),
+                Err(err) => CoverPickResult::ApplyFailed {
+                    album,
+                    detail: err.message,
+                },
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.loupe.version == version {
                     this.loupe.cover_busy = false;
-                    this.loupe.cover_result = Some(result.unwrap_or_else(|err| err));
+                    this.loupe.cover_result = Some(result);
                     cx.notify();
                 }
             });
@@ -968,35 +1004,16 @@ impl PhotosPane {
                     (_, true, _) | (_, _, 1..) => NoticeLevel::Warning,
                     _ => NoticeLevel::Success,
                 };
-                let mut message = if kind == PhotoActionKind::Restore {
-                    let _palette = paint_scope(cx);
-                    if summary.applied == 0 {
-                        message(
-                            "No restore request was confirmed. {} skipped, {} failed.",
-                            &[&summary.skipped, &summary.failed],
-                        )
-                    } else {
-                        message(
-                            "Google Photos accepted restore batches without confirming individual photos. Selected entries: {} in accepted batches; {} skipped; {} failed.",
-                            &[&summary.applied, &summary.skipped, &summary.failed],
-                        )
-                    }
-                } else {
-                    format!(
-                        "{}: {} applied, {} skipped, {} failed",
-                        kind.display_label(),
-                        summary.applied,
-                        summary.skipped,
-                        summary.failed,
-                    )
+                let receipt = NoticeText::PhotoAction {
+                    kind,
+                    applied: summary.applied,
+                    skipped: summary.skipped,
+                    failed: summary.failed,
+                    detail: detail.map(str::to_owned),
                 };
-                if let Some(error) = detail {
-                    message.push_str(" • ");
-                    message.push_str(error);
-                }
-                (level, message)
+                (level, receipt)
             }
-            Err(error) => (NoticeLevel::Error, error),
+            Err(error) => (NoticeLevel::Error, error.into()),
         };
         cx.emit(NoticeEvent::Show(NoticeSource::Photos, level, message));
         self.load(true, cx);
@@ -1946,7 +1963,9 @@ mod gpui_tests {
             cx.emit(NoticeEvent::Show(
                 NoticeSource::Photos,
                 NoticeLevel::Warning,
-                "Ảnh chưa được chuyển vì thao tác dọn dẹp cần kiểm tra lại. ".repeat(8),
+                "Ảnh chưa được chuyển vì thao tác dọn dẹp cần kiểm tra lại. "
+                    .repeat(8)
+                    .into(),
             ));
         });
         cx.run_until_parked();
@@ -2049,7 +2068,7 @@ mod gpui_tests {
             cx.emit(NoticeEvent::Show(
                 NoticeSource::Photos,
                 NoticeLevel::Success,
-                "Photos checked and updated.".to_owned(),
+                "Photos checked and updated.".into(),
             ));
             cx.notify();
             result
@@ -2108,7 +2127,8 @@ mod gpui_tests {
                 NoticeSource::Photos,
                 NoticeLevel::Warning,
                 "Photo review found an item that needs a closer look before changing the library. "
-                    .repeat(24),
+                    .repeat(24)
+                    .into(),
             ));
             cx.notify();
             Some(pane.body_scroll.clone())
@@ -2215,54 +2235,48 @@ mod gpui_tests {
             studio.photos.clone().expect("open the Photos trash view")
         });
 
-        for (language, action, accepted_entries, expected) in [
+        for (action, accepted_entries, english, vietnamese) in [
             (
-                Language::En,
                 PhotoActionKind::Restore,
                 2,
                 "Google Photos accepted restore batches without confirming individual photos. Selected entries: 2 in accepted batches; 1 skipped; 1 failed.",
-            ),
-            (
-                Language::Vi,
-                PhotoActionKind::Restore,
-                0,
-                "Chưa có yêu cầu khôi phục nào được xác nhận. Bỏ qua 1, lỗi 1.",
-            ),
-            (
-                Language::Vi,
-                PhotoActionKind::Restore,
-                2,
                 "Google Photos đã tiếp nhận yêu cầu khôi phục theo lô nhưng chưa xác nhận từng ảnh. Trong các mục đã chọn: 2 thuộc lô đã tiếp nhận, 1 bị bỏ qua, 1 gặp lỗi.",
             ),
             (
-                Language::En,
+                PhotoActionKind::Restore,
+                0,
+                "No restore request was confirmed. 1 skipped, 1 failed.",
+                "Chưa có yêu cầu khôi phục nào được xác nhận. Bỏ qua 1, lỗi 1.",
+            ),
+            (
                 PhotoActionKind::Archive,
                 1,
                 "Archive: 1 applied, 1 skipped, 1 failed",
+                "Lưu trữ: đã áp dụng 1, bỏ qua 1, lỗi 1",
             ),
         ] {
-            cx.update(|window, app| {
-                let mut style = Style::current(app);
-                style.language = language;
-                theme::update(app, style, window.appearance());
-            });
             let summary = synthetic_restore_summary(action, accepted_entries);
             pane.update(cx, |pane, cx| {
                 pane.run_action(action, cx, move |_, _| Ok(summary));
             });
             cx.run_until_parked();
-            let tree = cx
-                .update(|window, app| {
-                    window.refresh();
-                    window.draw(app).clear(app);
-                    window.debug_a11y_tree_json()
-                })
-                .expect("capture the rendered Photos notice");
-            assert!(cx.debug_bounds("studio-notice-message-photos").is_some());
-            assert!(
-                tree.contains(&format!("{expected} • Synthetic batch failure")),
-                "{tree}"
-            );
+            for (language, expected) in [(Language::En, english), (Language::Vi, vietnamese)] {
+                let tree = cx
+                    .update(|window, app| {
+                        let mut style = Style::current(app);
+                        style.language = language;
+                        theme::update(app, style, window.appearance());
+                        window.refresh();
+                        window.draw(app).clear(app);
+                        window.debug_a11y_tree_json()
+                    })
+                    .expect("capture the same retained Photos receipt after changing language");
+                assert!(cx.debug_bounds("studio-notice-message-photos").is_some());
+                assert!(
+                    tree.contains(&format!("{expected} • Synthetic batch failure")),
+                    "{tree}"
+                );
+            }
         }
 
         assert_eq!(w2g_db::db_version_token(&db_path), version);
@@ -2630,6 +2644,10 @@ mod gpui_tests {
         use gpui::{px, size};
         use image::{Frame, Rgba, RgbaImage};
 
+        // These are user/provider values, not templates: interpolation must not rescan them.
+        const ALBUM_CANARY: &str = "Đặng %{detail} {}";
+        const PROVIDER_CANARY: &str = "sample %{album}";
+
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         let db_path = temp.path().join("empty.sqlite3");
         drop(w2g_db::SyncDatabase::open(&db_path).expect("create empty db"));
@@ -2639,6 +2657,8 @@ mod gpui_tests {
         detail.item.album_name = Some("Album Alpha".to_owned());
         detail.item.status = "no_face".to_owned();
         detail.screen_name = None;
+        detail.item.caption_status = "applied".to_owned();
+        detail.caption_attempts = 1;
         let runtime = DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
@@ -2712,12 +2732,34 @@ mod gpui_tests {
         pane.update(cx, |pane, cx| {
             pane.loupe.target = Some(photo_key(&detail.item));
             pane.loupe.detail = Some(detail);
+            // One completed asynchronous result, painted in both locales.
+            pane.loupe.cover_result = Some(CoverPickResult::ApplyFailed {
+                album: ALBUM_CANARY.to_owned(),
+                detail: PROVIDER_CANARY.to_owned(),
+            });
             cx.notify();
         });
         for (language, known) in languages {
             let values = photo_text_values(cx, language).expect("read rendered Loupe text");
             let expected = format!("{known}Album Alpha · 100");
             assert!(values.contains(&expected), "{values:?}");
+            let (cover, caption) = if language == Language::Vi {
+                (
+                    format!(
+                        "Đã chọn ảnh bìa cho {ALBUM_CANARY}; không thể bắt đầu áp dụng: {PROVIDER_CANARY}"
+                    ),
+                    "Chú thích: Đã áp dụng (1 lần thử)",
+                )
+            } else {
+                (
+                    format!(
+                        "Cover picked for {ALBUM_CANARY}; apply could not start: {PROVIDER_CANARY}"
+                    ),
+                    "Caption: Applied (1 attempt)",
+                )
+            };
+            assert!(values.contains(&cover), "{values:?}");
+            assert!(values.iter().any(|value| value == caption), "{values:?}");
         }
 
         pane.read_with(cx, |pane, _| {
