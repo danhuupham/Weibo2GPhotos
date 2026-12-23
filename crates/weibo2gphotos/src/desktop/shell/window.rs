@@ -1,18 +1,21 @@
 //! GPUI native window host and platform lifecycle for Desktop Studio.
 
 use std::cell::{Cell, RefCell};
+use std::io::Read;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{
-    App, AppContext, Bounds, Entity, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, px,
-    size,
+    App, AppContext, Bounds, Context, Entity, Pixels, QuitMode, Size, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, px, size,
 };
 use gpui_component::Root;
 use rand::Rng;
+use serde::{Deserialize, Serialize};
 use w2g_core::logging::{log_error, log_info, log_warn};
+use w2g_core::paths::write_json_atomic;
 
 use crate::desktop::gpui_ui::StudioRoot;
 use crate::desktop::ipc::{
@@ -28,6 +31,107 @@ use super::tray::{TrayAction, TrayController};
 use crate::desktop::gpui_ui::{observe_tray_language, tray_language};
 
 const WINDOW_TITLE: &str = "Weibo2GPhotos Studio";
+const MIN_WINDOW_SIZE: Size<Pixels> = size(px(960.), px(560.));
+const MAX_WINDOW_DIMENSION: f32 = 8192.;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RememberedSize {
+    width: f32,
+    height: f32,
+}
+
+impl RememberedSize {
+    fn validated(self) -> Option<Self> {
+        ((f32::from(MIN_WINDOW_SIZE.width)..=MAX_WINDOW_DIMENSION).contains(&self.width)
+            && (f32::from(MIN_WINDOW_SIZE.height)..=MAX_WINDOW_DIMENSION).contains(&self.height))
+        .then_some(self)
+    }
+
+    fn read(path: &Path) -> Option<Self> {
+        const MAX_BYTES: usize = 256;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() > MAX_BYTES {
+            return None;
+        }
+        serde_json::from_slice::<Self>(&bytes).ok()?.validated()
+    }
+
+    fn bounds(self, cx: &App) -> WindowBounds {
+        WindowBounds::centered(None, size(px(self.width), px(self.height)), cx)
+    }
+
+    fn from_bounds(bounds: WindowBounds) -> Option<Self> {
+        let WindowBounds::Windowed(bounds) = bounds else {
+            return None;
+        };
+        Self {
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+        }
+        .validated()
+    }
+
+    fn save(path: &Path, latest: Option<Self>) {
+        if let Some(size) = latest
+            && let Err(error) = write_json_atomic(path, &size)
+        {
+            log_warn(
+                "desktop.window",
+                Some("studio_window_size_failed"),
+                &[],
+                &error.to_string(),
+            );
+        }
+    }
+}
+
+#[derive(Default)]
+struct SizeObservation {
+    latest: Cell<Option<RememberedSize>>,
+    pending: Cell<bool>,
+}
+
+impl SizeObservation {
+    fn schedule(self: &Rc<Self>, window: &Window) {
+        if self.pending.replace(true) {
+            return;
+        }
+        // X11 reports geometry and maximized/fullscreen state in separate events.
+        // Sample current bounds and state together after the queued events, not in ConfigureNotify.
+        let observed = Rc::clone(self);
+        window.on_next_frame(move |window, _| observed.sample(window));
+    }
+
+    fn sample(&self, window: &Window) {
+        self.pending.set(false);
+        if window.is_visible()
+            && !window.is_maximized()
+            && !window.is_fullscreen()
+            && let Some(normal) = RememberedSize::from_bounds(window.window_bounds())
+        {
+            self.latest.set(Some(normal));
+        }
+    }
+
+    fn observe(self: Rc<Self>, window: &mut Window, cx: &Context<'_, Root>) {
+        let resizing = Rc::clone(&self);
+        cx.observe_window_bounds(window, move |_, window, _| resizing.schedule(window))
+            .detach();
+        // On restore, native visibility can be reported after resize.
+        cx.observe_window_visibility(window, move |_, visibility, window, _| {
+            if visibility.is_visible() {
+                self.schedule(window);
+            }
+        })
+        .detach();
+    }
+}
 
 fn generate_session_token() -> String {
     use std::fmt::Write as _;
@@ -104,7 +208,7 @@ pub(crate) fn window_options(cx: &App, minimized: bool) -> WindowOptions {
             size(px(1600.), px(900.)),
             cx,
         ))),
-        window_min_size: Some(size(px(960.), px(560.))),
+        window_min_size: Some(MIN_WINDOW_SIZE),
         titlebar: Some(TitlebarOptions {
             title: Some(WINDOW_TITLE.into()),
             ..Default::default()
@@ -118,7 +222,7 @@ pub(crate) fn window_options(cx: &App, minimized: bool) -> WindowOptions {
 }
 
 #[cfg(windows)]
-fn set_window_visible(window: &gpui::Window, visible: bool) -> bool {
+fn set_window_visible(window: &Window, visible: bool) -> bool {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_RESTORE, ShowWindow};
@@ -139,7 +243,7 @@ fn set_window_visible(window: &gpui::Window, visible: bool) -> bool {
     true
 }
 
-fn show_window(window: &gpui::Window) {
+fn show_window(window: &Window) {
     #[cfg(windows)]
     set_window_visible(window, true);
     window.activate_window();
@@ -236,17 +340,27 @@ impl NativeLaunch {
         let started = Rc::new(Cell::new(false));
         let window_started = Rc::clone(&started);
         let install_preferences = StudioRoot::load_preferences(&self.runtime);
+        let size_path = self.runtime.window_size_path();
+        let saved_size = RememberedSize::read(&size_path);
+        let latest_size = Rc::new(SizeObservation::default());
+        let observed_size = Rc::clone(&latest_size);
         gpui_platform::application()
             .with_assets(gpui_kit_assets::Assets)
             .with_quit_mode(QuitMode::LastWindowClosed)
             .run(move |cx: &mut App| {
                 StudioRoot::init_kit(cx);
                 install_preferences(cx);
-                let options = window_options(cx, self.minimized);
+                let mut options = window_options(cx, self.minimized);
+                if let Some(saved_size) = saved_size {
+                    options.window_bounds = Some(saved_size.bounds(cx));
+                }
                 let runtime = self.runtime.clone();
                 let initially_visible = !self.minimized;
                 let opening = cx.open_window(options, move |window, cx| {
-                    cx.new(|cx| StudioRoot::in_kit(runtime, initially_visible, window, cx))
+                    cx.new(|cx| {
+                        observed_size.observe(window, cx);
+                        StudioRoot::in_kit(runtime, initially_visible, window, cx)
+                    })
                 });
                 cx.spawn(async move |cx| {
                     let opening = opening
@@ -293,6 +407,10 @@ impl NativeLaunch {
                 })
                 .detach();
             });
+        if started.get() {
+            // Only persist the last normal visible size, once the window loop has exited.
+            RememberedSize::save(&size_path, latest_size.latest.get());
+        }
         started.get()
     }
 
@@ -480,4 +598,158 @@ pub(crate) fn run_desktop_app(
     server.shutdown();
     lock.borrow_mut().release();
     i32::from(!opened)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_file_accepts_only_bounded_dimensions_and_no_other_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("studio-window-size.json");
+        assert_eq!(RememberedSize::read(&path), None);
+        RememberedSize::save(&path, None);
+        assert!(!path.exists());
+        for invalid in [
+            r#"{"width":959,"height":560}"#,
+            r#"{"width":960,"height":559}"#,
+            r#"{"width":8193,"height":900}"#,
+            r#"{"width":1600,"height":8193}"#,
+            r#"{"width":-200,"height":900}"#,
+            r#"{"width":1600,"height":900,"album":"synthetic"}"#,
+            "{",
+        ] {
+            std::fs::write(&path, invalid).unwrap();
+            assert_eq!(RememberedSize::read(&path), None, "{invalid}");
+            RememberedSize::save(&path, None);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+        }
+        for expected in [
+            RememberedSize {
+                width: 960.,
+                height: 560.,
+            },
+            RememberedSize {
+                width: 8192.,
+                height: 8192.,
+            },
+        ] {
+            RememberedSize::save(&path, Some(expected));
+            assert_eq!(RememberedSize::read(&path), Some(expected));
+        }
+        let mut oversized = std::fs::read(&path).unwrap();
+        oversized.resize(257, b' ');
+        std::fs::write(&path, oversized).unwrap();
+        assert_eq!(RememberedSize::read(&path), None);
+    }
+
+    #[test]
+    fn maximized_and_fullscreen_bounds_are_not_normal_size() {
+        let bounds = Bounds::new(gpui::point(px(500.), px(200.)), size(px(1400.), px(800.)));
+        assert_eq!(
+            RememberedSize::from_bounds(WindowBounds::Windowed(bounds)),
+            Some(RememberedSize {
+                width: 1400.,
+                height: 800.
+            })
+        );
+        assert_eq!(
+            RememberedSize::from_bounds(WindowBounds::Maximized(bounds)),
+            None
+        );
+        assert_eq!(
+            RememberedSize::from_bounds(WindowBounds::Fullscreen(bounds)),
+            None
+        );
+    }
+
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    fn samples_only_stable_visible_normal_bounds(cx: &mut gpui::TestAppContext) {
+        use gpui::WindowVisibility;
+        use w2g_core::credentials::MemoryCredentialStore;
+
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            temp.path().join("state.sqlite3"),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let path = runtime.window_size_path();
+        let latest = Rc::new(SizeObservation::default());
+        let observed = Rc::clone(&latest);
+        cx.update(StudioRoot::init_kit);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            observed.observe(window, cx);
+            StudioRoot::in_kit(runtime, false, window, cx)
+        });
+        let expected = RememberedSize {
+            width: 1200.,
+            height: 700.,
+        };
+        cx.simulate_resize(size(px(expected.width), px(expected.height)));
+        assert!(latest.pending.get());
+        assert_eq!(latest.latest.get(), None);
+        cx.update(|window, app| {
+            assert!(window.simulate_next_frame(app) > 0);
+        });
+        cx.run_until_parked();
+        assert_eq!(latest.latest.get(), Some(expected));
+        assert!(!path.exists(), "resize must not write to disk");
+
+        // Geometry can arrive before the fullscreen state notification.
+        cx.simulate_resize(size(px(1500.), px(800.)));
+        assert!(latest.pending.get());
+        assert_eq!(latest.latest.get(), Some(expected));
+        cx.update(|window, app| {
+            window.toggle_fullscreen();
+            assert!(window.is_fullscreen());
+            assert!(window.simulate_next_frame(app) > 0);
+            window.toggle_fullscreen();
+        });
+        cx.run_until_parked();
+        assert_eq!(latest.latest.get(), Some(expected));
+
+        cx.simulate_visibility_change(WindowVisibility::Hidden);
+        cx.run_until_parked();
+        cx.simulate_resize(size(px(1500.), px(800.)));
+        cx.update(|window, app| {
+            assert!(window.simulate_next_frame(app) > 0);
+        });
+        cx.run_until_parked();
+        assert_eq!(latest.latest.get(), Some(expected));
+
+        RememberedSize::save(&path, latest.latest.get());
+        let saved = RememberedSize::read(&path).expect("restore the last visible size");
+        assert_eq!(saved, expected);
+        cx.update(|_, app| {
+            let requested = size(px(expected.width), px(expected.height));
+            let restored = saved.bounds(app).get_bounds();
+            let display = app
+                .primary_display()
+                .expect("test display")
+                .visible_bounds();
+            assert_eq!(restored.size, requested.min(&display.size));
+            assert_eq!(restored.center(), display.center());
+        });
+        assert!(!temp.path().join("studio-preferences.json").exists());
+
+        // Windows can deliver a restored resize before it reports visibility.
+        cx.simulate_visibility_change(WindowVisibility::Visible);
+        assert!(latest.pending.get());
+        cx.update(|window, app| {
+            assert!(window.simulate_next_frame(app) > 0);
+        });
+        assert_eq!(
+            latest.latest.get(),
+            Some(RememberedSize {
+                width: 1500.,
+                height: 800.
+            })
+        );
+    }
 }
