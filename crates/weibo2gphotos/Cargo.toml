@@ -96,6 +96,7 @@ winresource.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+rusqlite.workspace = true
 
 [lints]
 workspace = true

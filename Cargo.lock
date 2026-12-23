@@ -8253,6 +8253,7 @@ dependencies = [
  "rand 0.10.5",
  "raw-window-handle",
  "reqwest 0.13.5",
+ "rusqlite",
  "rust-i18n",
  "serde",
  "serde_json",
