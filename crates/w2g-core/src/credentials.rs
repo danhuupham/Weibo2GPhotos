@@ -190,9 +190,12 @@ pub trait CredentialStore: Send + Sync + fmt::Debug {
         CredentialSource::Keyring
     }
 
-    /// Per-store monotonic mutation counter for `key` (0 if untracked by this adapter).
-    fn key_revision(&self, _key: CredentialKey) -> u64 {
-        0
+    /// Read the mutation counter for a conditional save; untracked backends cannot start one.
+    fn key_revision(&self, key: CredentialKey) -> Result<u64, CredentialError> {
+        Err(CredentialError::Backend {
+            key: key.env_var(),
+            detail: "credential revisions are unavailable".to_owned(),
+        })
     }
 }
 
@@ -280,8 +283,8 @@ impl CredentialStore for MemoryCredentialStore {
         "In-memory keyring"
     }
 
-    fn key_revision(&self, key: CredentialKey) -> u64 {
-        lock_mutex(&self.state).revisions[key.index()]
+    fn key_revision(&self, key: CredentialKey) -> Result<u64, CredentialError> {
+        Ok(lock_mutex(&self.state).revisions[key.index()])
     }
 }
 
@@ -404,7 +407,7 @@ pub fn snapshot_credential_baseline(
     Ok(CredentialBaseline {
         key,
         value,
-        revision: store.key_revision(key),
+        revision: store.key_revision(key)?,
     })
 }
 
@@ -425,7 +428,7 @@ pub fn save_credential_if_unchanged(
     if stop_event.is_some_and(StopEvent::is_set) {
         return Ok(ConditionalSaveOutcome::Canceled);
     }
-    if baseline.key != key || store.key_revision(key) != baseline.revision {
+    if baseline.key != key || store.key_revision(key)? != baseline.revision {
         return Ok(ConditionalSaveOutcome::Stale);
     }
     let current = store.get(key)?.filter(|v| !v.is_empty());
@@ -667,7 +670,7 @@ mod tests {
                 self.inner.backend_label()
             }
 
-            fn key_revision(&self, key: CredentialKey) -> u64 {
+            fn key_revision(&self, key: CredentialKey) -> Result<u64, CredentialError> {
                 self.inner.key_revision(key)
             }
         }

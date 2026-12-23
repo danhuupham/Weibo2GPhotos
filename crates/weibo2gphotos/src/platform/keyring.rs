@@ -7,7 +7,6 @@
 use std::fmt;
 use std::fs::File;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use keyring_core::{CredentialStore as KeyringCoreStore, Entry, Error as KeyringError};
@@ -22,7 +21,6 @@ pub struct OsKeyringStore {
     store: Arc<KeyringCoreStore>,
     write_lock: Option<PathBuf>,
     io_lock: Mutex<()>,
-    revisions: [AtomicU64; 2],
     backend_label: &'static str,
 }
 
@@ -64,6 +62,13 @@ fn format_keyring_error(err: &KeyringError) -> String {
     }
 }
 
+fn keyring_error(key: CredentialKey, error: &KeyringError) -> CredentialError {
+    CredentialError::Backend {
+        key: key.env_var(),
+        detail: format_keyring_error(error),
+    }
+}
+
 impl OsKeyringStore {
     /// Construct an adapter backed by the host OS native credential manager.
     pub fn new_native() -> Result<Self, CredentialError> {
@@ -82,25 +87,51 @@ impl OsKeyringStore {
             store,
             write_lock: None,
             io_lock: Mutex::new(()),
-            revisions: [AtomicU64::new(0), AtomicU64::new(0)],
             backend_label,
         }
     }
 
-    const fn key_index(key: CredentialKey) -> usize {
-        match key {
-            CredentialKey::GpAuthData => 0,
-            CredentialKey::WeiboCookie => 1,
+    fn entry_for(&self, key: CredentialKey) -> Result<Entry, CredentialError> {
+        self.named_entry(key, key.account_name())
+    }
+
+    fn revision_entry(&self, key: CredentialKey) -> Result<Entry, CredentialError> {
+        self.named_entry(key, &format!("{}.revision", key.account_name()))
+    }
+
+    fn named_entry(&self, key: CredentialKey, account: &str) -> Result<Entry, CredentialError> {
+        Entry::new_in_store(&self.store, KEYRING_SERVICE, account)
+            .map_err(|e| keyring_error(key, &e))
+    }
+
+    fn read_revision(entry: &Entry, key: CredentialKey) -> Result<u64, CredentialError> {
+        match entry.get_secret() {
+            Ok(bytes) => bytes
+                .as_slice()
+                .try_into()
+                .map(u64::from_le_bytes)
+                .map_err(|e| CredentialError::Backend {
+                    key: key.env_var(),
+                    detail: format!("invalid keyring revision: {e}"),
+                }),
+            Err(KeyringError::NoEntry) => Ok(0),
+            Err(err) => Err(keyring_error(key, &err)),
         }
     }
 
-    fn entry_for(&self, key: CredentialKey) -> Result<Entry, CredentialError> {
-        Entry::new_in_store(&self.store, KEYRING_SERVICE, key.account_name()).map_err(|e| {
-            CredentialError::Backend {
+    // Called under the shared write lock. Invalidate older attempts before touching the secret,
+    // so even a failed write or interrupted Clear cannot make an older attempt valid again.
+    fn advance_revision(&self, key: CredentialKey) -> Result<(), CredentialError> {
+        let entry = self.revision_entry(key)?;
+        let next = Self::read_revision(&entry, key)?
+            .checked_add(1)
+            .ok_or_else(|| CredentialError::Backend {
                 key: key.env_var(),
-                detail: format_keyring_error(&e),
-            }
-        })
+                detail: "keyring revision exhausted".to_owned(),
+            })?;
+        entry
+            .set_secret(&next.to_le_bytes())
+            .map_err(|e| keyring_error(key, &e))
     }
 }
 
@@ -137,10 +168,7 @@ impl CredentialStore for OsKeyringStore {
                 Ok((!text.is_empty()).then_some(text))
             }
             Err(KeyringError::NoEntry) => Ok(None),
-            Err(err) => Err(CredentialError::Backend {
-                key: key.env_var(),
-                detail: format_keyring_error(&err),
-            }),
+            Err(err) => Err(keyring_error(key, &err)),
         }
     }
 
@@ -148,28 +176,19 @@ impl CredentialStore for OsKeyringStore {
         validate_secret_size(key, value)?;
         let _guard = lock_mutex(&self.io_lock);
         let entry = self.entry_for(key)?;
+        self.advance_revision(key)?;
         entry
             .set_secret(value.as_bytes())
-            .map_err(|e| CredentialError::Backend {
-                key: key.env_var(),
-                detail: format_keyring_error(&e),
-            })?;
-        self.revisions[Self::key_index(key)].fetch_add(1, Ordering::AcqRel);
-        Ok(())
+            .map_err(|e| keyring_error(key, &e))
     }
 
     fn delete(&self, key: CredentialKey) -> Result<(), CredentialError> {
         let _guard = lock_mutex(&self.io_lock);
         let entry = self.entry_for(key)?;
+        self.advance_revision(key)?;
         match entry.delete_credential() {
-            Ok(()) | Err(KeyringError::NoEntry) => {
-                self.revisions[Self::key_index(key)].fetch_add(1, Ordering::AcqRel);
-                Ok(())
-            }
-            Err(err) => Err(CredentialError::Backend {
-                key: key.env_var(),
-                detail: format_keyring_error(&err),
-            }),
+            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
+            Err(err) => Err(keyring_error(key, &err)),
         }
     }
 
@@ -177,8 +196,9 @@ impl CredentialStore for OsKeyringStore {
         self.backend_label
     }
 
-    fn key_revision(&self, key: CredentialKey) -> u64 {
-        self.revisions[Self::key_index(key)].load(Ordering::Acquire)
+    fn key_revision(&self, key: CredentialKey) -> Result<u64, CredentialError> {
+        let _guard = lock_mutex(&self.io_lock);
+        Self::read_revision(&self.revision_entry(key)?, key)
     }
 }
 
@@ -241,7 +261,10 @@ pub fn install_os_keyring_store() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use w2g_core::credentials::MAX_KEYRING_SECRET_BYTES;
+    use w2g_core::credentials::{
+        ConditionalSaveOutcome, MAX_KEYRING_SECRET_BYTES, delete_credential_from,
+        save_credential_if_unchanged, save_credential_to, snapshot_credential_baseline,
+    };
 
     #[test]
     fn separate_keyring_handles_serialize_writes_without_storing_data() {
@@ -262,6 +285,57 @@ mod tests {
     }
 
     #[test]
+    fn another_adapter_can_clear_an_empty_login_and_supersede_pending_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend: Arc<KeyringCoreStore> = keyring_core::mock::Store::new().unwrap();
+        let make_adapter = || {
+            let mut adapter = OsKeyringStore::from_store(Arc::clone(&backend), "Mock");
+            adapter.write_lock = Some(dir.path().join("keyring.lock"));
+            adapter
+        };
+        let studio = make_adapter();
+        let cli = make_adapter();
+        let key = CredentialKey::WeiboCookie;
+        for replace_first in [false, true] {
+            let pending = snapshot_credential_baseline(&studio, key).unwrap();
+            if replace_first {
+                save_credential_to(&cli, key, "manual-login").unwrap();
+            }
+            delete_credential_from(&cli, key).unwrap();
+            assert_eq!(
+                save_credential_if_unchanged(&studio, key, &pending, "late-login", None).unwrap(),
+                ConditionalSaveOutcome::Stale
+            );
+            assert_eq!(cli.get(key).unwrap(), None);
+        }
+
+        let fresh = snapshot_credential_baseline(&studio, key).unwrap();
+        save_credential_to(&cli, CredentialKey::GpAuthData, "unrelated").unwrap();
+        assert_eq!(
+            save_credential_if_unchanged(&studio, key, &fresh, "new-login", None).unwrap(),
+            ConditionalSaveOutcome::Saved
+        );
+        assert_eq!(cli.get(key).unwrap().as_deref(), Some("new-login"));
+    }
+
+    #[test]
+    fn invalid_revision_never_changes_the_stored_credential() {
+        let backend = keyring_core::mock::Store::new().unwrap();
+        let adapter = OsKeyringStore::from_store(backend, "Mock");
+        let key = CredentialKey::WeiboCookie;
+        save_credential_to(&adapter, key, "original-login").unwrap();
+        let pending = snapshot_credential_baseline(&adapter, key).unwrap();
+        let marker = adapter.revision_entry(key).unwrap();
+        marker.set_secret(b"invalid").unwrap();
+        assert!(snapshot_credential_baseline(&adapter, key).is_err());
+        assert!(save_credential_if_unchanged(&adapter, key, &pending, "late-login", None).is_err());
+        assert!(delete_credential_from(&adapter, key).is_err());
+        marker.set_secret(&u64::MAX.to_le_bytes()).unwrap();
+        assert!(save_credential_to(&adapter, key, "replacement").is_err());
+        assert_eq!(adapter.get(key).unwrap().as_deref(), Some("original-login"));
+    }
+
+    #[test]
     fn os_keyring_adapter_roundtrips_utf8_secrets_against_keyring_core_mock_store() {
         let mock_store = keyring_core::mock::Store::new().unwrap();
         let adapter = OsKeyringStore::from_store(mock_store, "Mock Keyring");
@@ -271,16 +345,16 @@ mod tests {
         assert_eq!(adapter.get(CredentialKey::WeiboCookie).unwrap(), None);
 
         // Idempotent delete when entry does not exist still advances that key's revision only.
-        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie), 0);
-        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData), 0);
+        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie).unwrap(), 0);
+        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData).unwrap(), 0);
         adapter.delete(CredentialKey::WeiboCookie).unwrap();
-        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie), 1);
-        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData), 0);
+        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie).unwrap(), 1);
+        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData).unwrap(), 0);
 
         adapter
             .set(CredentialKey::WeiboCookie, "SUB=_2A25tok; SUBP=0033xyz")
             .unwrap();
-        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie), 2);
+        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie).unwrap(), 2);
         assert_eq!(
             adapter.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
             Some("SUB=_2A25tok; SUBP=0033xyz")
@@ -289,8 +363,8 @@ mod tests {
         // Full 2560-byte UTF-8 payload fits cleanly under set_secret.
         let exact_max = "a".repeat(MAX_KEYRING_SECRET_BYTES);
         adapter.set(CredentialKey::GpAuthData, &exact_max).unwrap();
-        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData), 1);
-        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie), 2);
+        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData).unwrap(), 1);
+        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie).unwrap(), 2);
         assert_eq!(
             adapter.get(CredentialKey::GpAuthData).unwrap().as_deref(),
             Some(exact_max.as_str())
@@ -302,10 +376,10 @@ mod tests {
             .set(CredentialKey::GpAuthData, &oversized)
             .expect_err("oversized secret must fail");
         assert!(!err.to_string().contains("SecretToken"));
-        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData), 1);
+        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData).unwrap(), 1);
 
         adapter.delete(CredentialKey::WeiboCookie).unwrap();
-        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie), 3);
+        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie).unwrap(), 3);
         assert_eq!(adapter.get(CredentialKey::WeiboCookie).unwrap(), None);
     }
 }

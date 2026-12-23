@@ -430,11 +430,13 @@ pub(crate) fn cmd_auth_qr_login(
     let qr_bytes = session.qr_image_bytes().to_vec();
     cmd_auth_qr_login_loop(
         store,
-        &baseline,
-        &qr_bytes,
-        stop,
-        DEFAULT_QR_POLL_INTERVAL,
-        DEFAULT_QR_TIMEOUT,
+        QrLoginAttempt {
+            baseline: &baseline,
+            qr_image_bytes: &qr_bytes,
+            stop,
+            poll_interval: DEFAULT_QR_POLL_INTERVAL,
+            timeout: DEFAULT_QR_TIMEOUT,
+        },
         || session.poll(Some(stop)),
         format,
         out,
@@ -442,17 +444,18 @@ pub(crate) fn cmd_auth_qr_login(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "private testable seam injecting baseline, QR image, stop event, timing, poll callback, and output streams"
-)]
-fn cmd_auth_qr_login_loop(
-    store: &dyn CredentialStore,
-    baseline: &CredentialBaseline,
-    qr_image_bytes: &[u8],
-    stop: &StopEvent,
+#[derive(Clone, Copy)]
+struct QrLoginAttempt<'a> {
+    baseline: &'a CredentialBaseline,
+    qr_image_bytes: &'a [u8],
+    stop: &'a StopEvent,
     poll_interval: Duration,
     timeout: Duration,
+}
+
+fn cmd_auth_qr_login_loop(
+    store: &dyn CredentialStore,
+    attempt: QrLoginAttempt<'_>,
     mut poll_once: impl FnMut() -> Result<QrPollOutcome, w2g_weibo::models::WeiboError>,
     format: Option<OutputFormat>,
     out: &mut dyn Write,
@@ -464,7 +467,7 @@ fn cmd_auth_qr_login_loop(
             store.backend_label()
         )));
     }
-    let qr_art = render_qr_png_for_terminal(qr_image_bytes)?;
+    let qr_art = render_qr_png_for_terminal(attempt.qr_image_bytes)?;
     writeln!(
         err,
         "Open the Weibo mobile app and scan this QR code to sign in (Ctrl+C to cancel):\n"
@@ -473,10 +476,10 @@ fn cmd_auth_qr_login_loop(
     writeln!(err, "\nWaiting for scan...")?;
     let _ = err.flush();
 
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + attempt.timeout;
     let mut announced_scanned = false;
     let result = loop {
-        if stop.is_set() {
+        if attempt.stop.is_set() {
             return Err(AppError::Weibo(w2g_weibo::models::WeiboError::aborted(
                 "Weibo QR sign-in canceled.",
             )));
@@ -504,14 +507,14 @@ fn cmd_auth_qr_login_loop(
             }
             QrPollOutcome::Confirmed(result) => break result,
         }
-        if stop.wait_timeout(poll_interval) {
+        if attempt.stop.wait_timeout(attempt.poll_interval) {
             return Err(AppError::Weibo(w2g_weibo::models::WeiboError::aborted(
                 "Weibo QR sign-in canceled.",
             )));
         }
     };
 
-    if stop.is_set() {
+    if attempt.stop.is_set() {
         return Err(AppError::Weibo(w2g_weibo::models::WeiboError::aborted(
             "Weibo QR sign-in canceled.",
         )));
@@ -524,9 +527,9 @@ fn cmd_auth_qr_login_loop(
     match save_credential_if_unchanged(
         store,
         CredentialKey::WeiboCookie,
-        baseline,
+        attempt.baseline,
         result.serialized(),
-        Some(stop),
+        Some(attempt.stop),
     )? {
         ConditionalSaveOutcome::Saved => {}
         ConditionalSaveOutcome::Stale => {
@@ -805,11 +808,7 @@ mod tests {
         let mut poll_idx = 0_usize;
         let code = cmd_auth_qr_login_loop(
             &store,
-            &baseline,
-            &png_bytes,
-            &stop,
-            Duration::from_millis(1),
-            Duration::from_secs(5),
+            qr_attempt(&baseline, &png_bytes, &stop),
             || {
                 let current = poll_idx;
                 poll_idx += 1;
@@ -847,11 +846,7 @@ mod tests {
         let baseline2 = snapshot_credential_baseline(&store, CredentialKey::WeiboCookie).unwrap();
         let exp = cmd_auth_qr_login_loop(
             &store,
-            &baseline2,
-            &png_bytes,
-            &stop,
-            Duration::from_millis(1),
-            Duration::from_secs(5),
+            qr_attempt(&baseline2, &png_bytes, &stop),
             || Ok(QrPollOutcome::Expired),
             None,
             &mut out2,
@@ -974,11 +969,7 @@ mod tests {
         stop.set();
         let cancel_err = cmd_auth_qr_login_loop(
             &store,
-            &baseline,
-            &png,
-            &stop,
-            Duration::from_millis(1),
-            Duration::from_secs(5),
+            qr_attempt(&baseline, &png, &stop),
             || Ok(QrPollOutcome::Waiting),
             None,
             &mut out,
@@ -986,6 +977,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(cancel_err.to_string().contains("canceled"), "{cancel_err}");
+    }
+
+    fn qr_attempt<'a>(
+        baseline: &'a CredentialBaseline,
+        qr_image_bytes: &'a [u8],
+        stop: &'a StopEvent,
+    ) -> QrLoginAttempt<'a> {
+        QrLoginAttempt {
+            baseline,
+            qr_image_bytes,
+            stop,
+            poll_interval: Duration::from_millis(1),
+            timeout: Duration::from_secs(5),
+        }
     }
 
     fn sample_qr_png_and_cookie() -> (Vec<u8>, String) {
@@ -1022,11 +1027,7 @@ mod tests {
         let mut err = Vec::new();
         let clear_err = cmd_auth_qr_login_loop(
             &store,
-            &clear_baseline,
-            &png,
-            &stop,
-            Duration::from_millis(1),
-            Duration::from_secs(5),
+            qr_attempt(&clear_baseline, &png, &stop),
             || {
                 delete_credential_from(&store, CredentialKey::WeiboCookie).unwrap();
                 Ok(QrPollOutcome::Confirmed(QrLoginResult::from_parts(
@@ -1050,11 +1051,7 @@ mod tests {
         err.clear();
         let replace_err = cmd_auth_qr_login_loop(
             &store,
-            &replace_baseline,
-            &png,
-            &stop,
-            Duration::from_millis(1),
-            Duration::from_secs(5),
+            qr_attempt(&replace_baseline, &png, &stop),
             || {
                 save_credential_to(&store, CredentialKey::WeiboCookie, newer).unwrap();
                 Ok(QrPollOutcome::Confirmed(QrLoginResult::from_parts(
@@ -1093,11 +1090,7 @@ mod tests {
         let mut err = Vec::new();
         let cancel_err = cmd_auth_qr_login_loop(
             &store,
-            &cancel_baseline,
-            &png,
-            &stop,
-            Duration::from_millis(1),
-            Duration::from_secs(5),
+            qr_attempt(&cancel_baseline, &png, &stop),
             || {
                 stop.set();
                 Ok(QrPollOutcome::Confirmed(QrLoginResult::from_parts(
@@ -1125,11 +1118,7 @@ mod tests {
         err.clear();
         let code = cmd_auth_qr_login_loop(
             &store,
-            &switch_baseline,
-            &png,
-            &fresh_stop,
-            Duration::from_millis(1),
-            Duration::from_secs(5),
+            qr_attempt(&switch_baseline, &png, &fresh_stop),
             || {
                 Ok(QrPollOutcome::Confirmed(QrLoginResult::from_parts(
                     qr_serialized.clone(),
