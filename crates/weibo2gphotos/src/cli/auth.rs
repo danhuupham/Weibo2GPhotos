@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use image::{ImageDecoder, ImageReader, Limits};
 use serde::Serialize;
 use w2g_core::credentials::{
-    CredentialKey, CredentialSource, CredentialStore, ResolvedCredential, delete_credential_from,
-    save_credential_to,
+    ConditionalSaveOutcome, CredentialBaseline, CredentialKey, CredentialSource, CredentialStore,
+    ResolvedCredential, delete_credential_from, save_credential_if_unchanged, save_credential_to,
+    snapshot_credential_baseline,
 };
 use w2g_core::shutdown::StopEvent;
 use w2g_gphotos::auth::normalize_gp_auth_data;
@@ -419,10 +420,17 @@ pub(crate) fn cmd_auth_qr_login(
             store.backend_label()
         )));
     }
+    if stop.is_set() {
+        return Err(AppError::Weibo(w2g_weibo::models::WeiboError::aborted(
+            "Weibo QR sign-in canceled.",
+        )));
+    }
+    let baseline = snapshot_credential_baseline(store, CredentialKey::WeiboCookie)?;
     let session = WeiboQrSession::start(Some(stop))?;
     let qr_bytes = session.qr_image_bytes().to_vec();
     cmd_auth_qr_login_loop(
         store,
+        &baseline,
         &qr_bytes,
         stop,
         DEFAULT_QR_POLL_INTERVAL,
@@ -434,8 +442,13 @@ pub(crate) fn cmd_auth_qr_login(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "private testable seam injecting baseline, QR image, stop event, timing, poll callback, and output streams"
+)]
 fn cmd_auth_qr_login_loop(
     store: &dyn CredentialStore,
+    baseline: &CredentialBaseline,
     qr_image_bytes: &[u8],
     stop: &StopEvent,
     poll_interval: Duration,
@@ -498,12 +511,36 @@ fn cmd_auth_qr_login_loop(
         }
     };
 
+    if stop.is_set() {
+        return Err(AppError::Weibo(w2g_weibo::models::WeiboError::aborted(
+            "Weibo QR sign-in canceled.",
+        )));
+    }
     let cookies = personal_cookies(&ResolvedCredential {
         source: CredentialSource::Keyring,
         value: Some(result.serialized().to_owned()),
     })
     .map_err(|e| AppError::InvalidInput(e.to_string()))?;
-    save_credential_to(store, CredentialKey::WeiboCookie, result.serialized())?;
+    match save_credential_if_unchanged(
+        store,
+        CredentialKey::WeiboCookie,
+        baseline,
+        result.serialized(),
+        Some(stop),
+    )? {
+        ConditionalSaveOutcome::Saved => {}
+        ConditionalSaveOutcome::Stale => {
+            return Err(AppError::InvalidInput(
+                "Weibo credentials changed while QR sign-in was in progress. The pending QR sign-in was discarded."
+                    .to_owned(),
+            ));
+        }
+        ConditionalSaveOutcome::Canceled => {
+            return Err(AppError::Weibo(w2g_weibo::models::WeiboError::aborted(
+                "Weibo QR sign-in canceled.",
+            )));
+        }
+    }
     if let Some(login) = personal_login_id(&cookies) {
         login.set_rejected(false);
     }
@@ -764,9 +801,11 @@ mod tests {
         ])
         .to_string();
 
+        let baseline = snapshot_credential_baseline(&store, CredentialKey::WeiboCookie).unwrap();
         let mut poll_idx = 0_usize;
         let code = cmd_auth_qr_login_loop(
             &store,
+            &baseline,
             &png_bytes,
             &stop,
             Duration::from_millis(1),
@@ -805,8 +844,10 @@ mod tests {
 
         let mut out2 = Vec::new();
         let mut err2 = Vec::new();
+        let baseline2 = snapshot_credential_baseline(&store, CredentialKey::WeiboCookie).unwrap();
         let exp = cmd_auth_qr_login_loop(
             &store,
+            &baseline2,
             &png_bytes,
             &stop,
             Duration::from_millis(1),
@@ -929,9 +970,11 @@ mod tests {
             .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let store = MemoryCredentialStore::new();
+        let baseline = snapshot_credential_baseline(&store, CredentialKey::WeiboCookie).unwrap();
         stop.set();
         let cancel_err = cmd_auth_qr_login_loop(
             &store,
+            &baseline,
             &png,
             &stop,
             Duration::from_millis(1),
@@ -943,5 +986,165 @@ mod tests {
         )
         .unwrap_err();
         assert!(cancel_err.to_string().contains("canceled"), "{cancel_err}");
+    }
+
+    fn sample_qr_png_and_cookie() -> (Vec<u8>, String) {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(24, 24, image::Rgba([0, 0, 0, 255]))
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let serialized = serde_json::json!([
+            {
+                "name": "SUB",
+                "value": "_2A25CliQrNewSession",
+                "domain": ".weibo.com",
+                "path": "/",
+                "expires": 4_102_444_800.0,
+                "secure": true,
+                "httpOnly": true
+            }
+        ])
+        .to_string();
+        (png, serialized)
+    }
+
+    #[test]
+    fn auth_cli_qr_login_discards_stale_result_on_clear_and_replace() {
+        use w2g_weibo::qr_login::QrLoginResult;
+
+        let (png, qr_serialized) = sample_qr_png_and_cookie();
+        let store = MemoryCredentialStore::new();
+        save_credential_to(&store, CredentialKey::WeiboCookie, "SUB=_2A25Old").unwrap();
+        let clear_baseline =
+            snapshot_credential_baseline(&store, CredentialKey::WeiboCookie).unwrap();
+        let stop = StopEvent::new();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let clear_err = cmd_auth_qr_login_loop(
+            &store,
+            &clear_baseline,
+            &png,
+            &stop,
+            Duration::from_millis(1),
+            Duration::from_secs(5),
+            || {
+                delete_credential_from(&store, CredentialKey::WeiboCookie).unwrap();
+                Ok(QrPollOutcome::Confirmed(QrLoginResult::from_parts(
+                    qr_serialized.clone(),
+                    vec!["SUB".to_owned()],
+                )))
+            },
+            Some(OutputFormat::Json),
+            &mut out,
+            &mut err,
+        )
+        .unwrap_err();
+        assert!(clear_err.to_string().contains("discarded"), "{clear_err}");
+        assert!(out.is_empty(), "stale QR must not write success JSON");
+        assert_eq!(store.get(CredentialKey::WeiboCookie).unwrap(), None);
+
+        let replace_baseline =
+            snapshot_credential_baseline(&store, CredentialKey::WeiboCookie).unwrap();
+        let newer = "SUB=_2A25NewerManualLogin";
+        out.clear();
+        err.clear();
+        let replace_err = cmd_auth_qr_login_loop(
+            &store,
+            &replace_baseline,
+            &png,
+            &stop,
+            Duration::from_millis(1),
+            Duration::from_secs(5),
+            || {
+                save_credential_to(&store, CredentialKey::WeiboCookie, newer).unwrap();
+                Ok(QrPollOutcome::Confirmed(QrLoginResult::from_parts(
+                    qr_serialized.clone(),
+                    vec!["SUB".to_owned()],
+                )))
+            },
+            Some(OutputFormat::Json),
+            &mut out,
+            &mut err,
+        )
+        .unwrap_err();
+        assert!(
+            replace_err.to_string().contains("discarded"),
+            "{replace_err}"
+        );
+        assert!(out.is_empty(), "stale QR must not write success JSON");
+        assert_eq!(
+            store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+            Some(newer)
+        );
+    }
+
+    #[test]
+    fn auth_cli_qr_login_honors_post_confirm_cancel_and_allows_account_switch() {
+        use w2g_weibo::qr_login::QrLoginResult;
+
+        let (png, qr_serialized) = sample_qr_png_and_cookie();
+        let store = MemoryCredentialStore::new();
+        let newer = "SUB=_2A25ExistingManualAccount";
+        save_credential_to(&store, CredentialKey::WeiboCookie, newer).unwrap();
+        let cancel_baseline =
+            snapshot_credential_baseline(&store, CredentialKey::WeiboCookie).unwrap();
+        let stop = StopEvent::new();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let cancel_err = cmd_auth_qr_login_loop(
+            &store,
+            &cancel_baseline,
+            &png,
+            &stop,
+            Duration::from_millis(1),
+            Duration::from_secs(5),
+            || {
+                stop.set();
+                Ok(QrPollOutcome::Confirmed(QrLoginResult::from_parts(
+                    qr_serialized.clone(),
+                    vec!["SUB".to_owned()],
+                )))
+            },
+            Some(OutputFormat::Json),
+            &mut out,
+            &mut err,
+        )
+        .unwrap_err();
+        assert!(cancel_err.to_string().contains("canceled"), "{cancel_err}");
+        assert!(out.is_empty(), "canceled QR must not write success JSON");
+        assert_eq!(
+            store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+            Some(newer)
+        );
+
+        // Deliberate switch to a new account succeeds when baseline stays unchanged.
+        let fresh_stop = StopEvent::new();
+        let switch_baseline =
+            snapshot_credential_baseline(&store, CredentialKey::WeiboCookie).unwrap();
+        out.clear();
+        err.clear();
+        let code = cmd_auth_qr_login_loop(
+            &store,
+            &switch_baseline,
+            &png,
+            &fresh_stop,
+            Duration::from_millis(1),
+            Duration::from_secs(5),
+            || {
+                Ok(QrPollOutcome::Confirmed(QrLoginResult::from_parts(
+                    qr_serialized.clone(),
+                    vec!["SUB".to_owned()],
+                )))
+            },
+            Some(OutputFormat::Json),
+            &mut out,
+            &mut err,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(
+            store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+            Some(qr_serialized.as_str())
+        );
     }
 }

@@ -78,6 +78,9 @@ explicitly injected credentials never receive write-back.
 
 Studio and the CLI serialize keyring writes using an empty lock file in
 `%LOCALAPPDATA%` so an old session cannot overwrite a manual change.
+QR sign-in also checks the credential state captured when that attempt started
+under the same write lock and discards stale results if a Clear or replacement
+occurred while sign-in was pending.
 The app makes no extra requests to keep a session alive. A known expired `SUB`
 stops new requests. Weibo may also reject a session earlier.
 

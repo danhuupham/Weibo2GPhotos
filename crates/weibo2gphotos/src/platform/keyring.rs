@@ -7,6 +7,7 @@
 use std::fmt;
 use std::fs::File;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use keyring_core::{CredentialStore as KeyringCoreStore, Entry, Error as KeyringError};
@@ -21,6 +22,7 @@ pub struct OsKeyringStore {
     store: Arc<KeyringCoreStore>,
     write_lock: Option<PathBuf>,
     io_lock: Mutex<()>,
+    revisions: [AtomicU64; 2],
     backend_label: &'static str,
 }
 
@@ -80,7 +82,15 @@ impl OsKeyringStore {
             store,
             write_lock: None,
             io_lock: Mutex::new(()),
+            revisions: [AtomicU64::new(0), AtomicU64::new(0)],
             backend_label,
+        }
+    }
+
+    const fn key_index(key: CredentialKey) -> usize {
+        match key {
+            CredentialKey::GpAuthData => 0,
+            CredentialKey::WeiboCookie => 1,
         }
     }
 
@@ -143,14 +153,19 @@ impl CredentialStore for OsKeyringStore {
             .map_err(|e| CredentialError::Backend {
                 key: key.env_var(),
                 detail: format_keyring_error(&e),
-            })
+            })?;
+        self.revisions[Self::key_index(key)].fetch_add(1, Ordering::AcqRel);
+        Ok(())
     }
 
     fn delete(&self, key: CredentialKey) -> Result<(), CredentialError> {
         let _guard = lock_mutex(&self.io_lock);
         let entry = self.entry_for(key)?;
         match entry.delete_credential() {
-            Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
+            Ok(()) | Err(KeyringError::NoEntry) => {
+                self.revisions[Self::key_index(key)].fetch_add(1, Ordering::AcqRel);
+                Ok(())
+            }
             Err(err) => Err(CredentialError::Backend {
                 key: key.env_var(),
                 detail: format_keyring_error(&err),
@@ -160,6 +175,10 @@ impl CredentialStore for OsKeyringStore {
 
     fn backend_label(&self) -> &'static str {
         self.backend_label
+    }
+
+    fn key_revision(&self, key: CredentialKey) -> u64 {
+        self.revisions[Self::key_index(key)].load(Ordering::Acquire)
     }
 }
 
@@ -251,12 +270,17 @@ mod tests {
         assert_eq!(adapter.get(CredentialKey::GpAuthData).unwrap(), None);
         assert_eq!(adapter.get(CredentialKey::WeiboCookie).unwrap(), None);
 
-        // Idempotent delete when entry does not exist.
+        // Idempotent delete when entry does not exist still advances that key's revision only.
+        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie), 0);
+        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData), 0);
         adapter.delete(CredentialKey::WeiboCookie).unwrap();
+        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie), 1);
+        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData), 0);
 
         adapter
             .set(CredentialKey::WeiboCookie, "SUB=_2A25tok; SUBP=0033xyz")
             .unwrap();
+        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie), 2);
         assert_eq!(
             adapter.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
             Some("SUB=_2A25tok; SUBP=0033xyz")
@@ -265,19 +289,23 @@ mod tests {
         // Full 2560-byte UTF-8 payload fits cleanly under set_secret.
         let exact_max = "a".repeat(MAX_KEYRING_SECRET_BYTES);
         adapter.set(CredentialKey::GpAuthData, &exact_max).unwrap();
+        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData), 1);
+        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie), 2);
         assert_eq!(
             adapter.get(CredentialKey::GpAuthData).unwrap().as_deref(),
             Some(exact_max.as_str())
         );
 
-        // Exceeding the limit fails without echoing secret bytes.
+        // Exceeding the limit fails without echoing secret bytes or advancing revision.
         let oversized = format!("SecretToken_{}", "b".repeat(MAX_KEYRING_SECRET_BYTES));
         let err = adapter
             .set(CredentialKey::GpAuthData, &oversized)
             .expect_err("oversized secret must fail");
         assert!(!err.to_string().contains("SecretToken"));
+        assert_eq!(adapter.key_revision(CredentialKey::GpAuthData), 1);
 
         adapter.delete(CredentialKey::WeiboCookie).unwrap();
+        assert_eq!(adapter.key_revision(CredentialKey::WeiboCookie), 3);
         assert_eq!(adapter.get(CredentialKey::WeiboCookie).unwrap(), None);
     }
 }

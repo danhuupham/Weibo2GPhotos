@@ -15,6 +15,7 @@ use gpui_component::{
     v_flex,
 };
 use image::{DynamicImage, Frame, ImageDecoder, ImageReader, Limits};
+use w2g_core::credentials::CredentialBaseline;
 use w2g_core::shutdown::StopEvent;
 use w2g_weibo::models::WeiboError;
 use w2g_weibo::qr_login::{DEFAULT_QR_POLL_INTERVAL, QrLoginResult, QrPollOutcome, WeiboQrSession};
@@ -120,7 +121,7 @@ pub(super) enum QrStepUpdate {
     Waiting(Arc<RenderImage>),
     Scanned(Arc<RenderImage>),
     Expired,
-    Confirmed(QrLoginResult),
+    Confirmed(QrLoginResult, CredentialBaseline),
     Failed(String),
     Aborted,
 }
@@ -129,6 +130,7 @@ pub(super) enum QrStepUpdate {
 pub(super) fn run_qr_signin_worker(
     driver: &dyn QrSignInDriver,
     stop: &StopEvent,
+    baseline: CredentialBaseline,
     tx: &async_channel::Sender<QrStepUpdate>,
 ) {
     let session = match driver.start(stop) {
@@ -181,7 +183,11 @@ pub(super) fn run_qr_signin_worker(
                 return;
             }
             Ok(QrPollOutcome::Confirmed(result)) => {
-                let _ = tx.send_blocking(QrStepUpdate::Confirmed(result));
+                if stop.is_set() {
+                    let _ = tx.send_blocking(QrStepUpdate::Aborted);
+                } else {
+                    let _ = tx.send_blocking(QrStepUpdate::Confirmed(result, baseline));
+                }
                 return;
             }
             Err(err) if err.is_aborted() => {

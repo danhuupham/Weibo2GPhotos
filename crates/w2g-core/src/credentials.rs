@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::lock_mutex;
+use crate::shutdown::StopEvent;
 
 /// OS keyring service namespace shared by Desktop Studio and the CLI.
 pub const KEYRING_SERVICE: &str = "Weibo2GPhotos";
@@ -55,6 +56,13 @@ impl CredentialKey {
     #[must_use]
     pub const fn account_name(self) -> &'static str {
         self.env_var()
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::GpAuthData => 0,
+            Self::WeiboCookie => 1,
+        }
     }
 }
 
@@ -181,6 +189,11 @@ pub trait CredentialStore: Send + Sync + fmt::Debug {
     fn source(&self) -> CredentialSource {
         CredentialSource::Keyring
     }
+
+    /// Per-store monotonic mutation counter for `key` (0 if untracked by this adapter).
+    fn key_revision(&self, _key: CredentialKey) -> u64 {
+        0
+    }
 }
 
 /// Safe default store used when the host binary has not installed an OS keyring adapter
@@ -214,15 +227,21 @@ impl CredentialStore for NullCredentialStore {
     }
 }
 
+#[derive(Default)]
+struct MemoryStoreState {
+    entries: HashMap<CredentialKey, String>,
+    revisions: [u64; 2],
+}
+
 /// Thread-safe in-memory [`CredentialStore`] for offline tests.
 #[derive(Default)]
 pub struct MemoryCredentialStore {
-    entries: Mutex<HashMap<CredentialKey, String>>,
+    state: Mutex<MemoryStoreState>,
 }
 
 impl fmt::Debug for MemoryCredentialStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let count = lock_mutex(&self.entries).len();
+        let count = lock_mutex(&self.state).entries.len();
         f.debug_struct("MemoryCredentialStore")
             .field("entry_count", &count)
             .finish()
@@ -239,22 +258,30 @@ impl MemoryCredentialStore {
 
 impl CredentialStore for MemoryCredentialStore {
     fn get(&self, key: CredentialKey) -> Result<Option<String>, CredentialError> {
-        Ok(lock_mutex(&self.entries).get(&key).cloned())
+        Ok(lock_mutex(&self.state).entries.get(&key).cloned())
     }
 
     fn set(&self, key: CredentialKey, value: &str) -> Result<(), CredentialError> {
         validate_secret_size(key, value)?;
-        lock_mutex(&self.entries).insert(key, value.to_owned());
+        let mut state = lock_mutex(&self.state);
+        state.entries.insert(key, value.to_owned());
+        state.revisions[key.index()] = state.revisions[key.index()].wrapping_add(1);
         Ok(())
     }
 
     fn delete(&self, key: CredentialKey) -> Result<(), CredentialError> {
-        lock_mutex(&self.entries).remove(&key);
+        let mut state = lock_mutex(&self.state);
+        state.entries.remove(&key);
+        state.revisions[key.index()] = state.revisions[key.index()].wrapping_add(1);
         Ok(())
     }
 
     fn backend_label(&self) -> &'static str {
         "In-memory keyring"
+    }
+
+    fn key_revision(&self, key: CredentialKey) -> u64 {
+        lock_mutex(&self.state).revisions[key.index()]
     }
 }
 
@@ -335,6 +362,84 @@ pub fn save_credential_to(
     }
     bump_credential_generation();
     Ok(())
+}
+
+/// Secret-redacted snapshot of a credential entry captured when a multi-step sign-in starts.
+#[derive(Clone)]
+pub struct CredentialBaseline {
+    key: CredentialKey,
+    value: Option<String>,
+    revision: u64,
+}
+
+impl fmt::Debug for CredentialBaseline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialBaseline")
+            .field("key", &self.key)
+            .field("has_value", &self.value.is_some())
+            .field("revision", &self.revision)
+            .finish()
+    }
+}
+
+/// Result of a conditional credential commit checked under the shared write lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConditionalSaveOutcome {
+    /// Baseline still matched and the new value was written.
+    Saved,
+    /// The stored credential changed since the baseline was captured; write skipped.
+    Stale,
+    /// A stop request arrived before persistence completed; write skipped.
+    Canceled,
+}
+
+/// Capture the current state of `key` in `store` under the shared write lock.
+pub fn snapshot_credential_baseline(
+    store: &dyn CredentialStore,
+    key: CredentialKey,
+) -> Result<CredentialBaseline, CredentialError> {
+    let _guard = lock_mutex(&CREDENTIAL_WRITE);
+    let _file = store.lock_writes()?;
+    let value = store.get(key)?.filter(|v| !v.is_empty());
+    Ok(CredentialBaseline {
+        key,
+        value,
+        revision: store.key_revision(key),
+    })
+}
+
+/// Save `value` for `key` only if `store` still matches `baseline` under the shared write lock
+/// and `stop_event` has not been set.
+pub fn save_credential_if_unchanged(
+    store: &dyn CredentialStore,
+    key: CredentialKey,
+    baseline: &CredentialBaseline,
+    value: &str,
+    stop_event: Option<&StopEvent>,
+) -> Result<ConditionalSaveOutcome, CredentialError> {
+    if stop_event.is_some_and(StopEvent::is_set) {
+        return Ok(ConditionalSaveOutcome::Canceled);
+    }
+    let _guard = lock_mutex(&CREDENTIAL_WRITE);
+    let _file = store.lock_writes()?;
+    if stop_event.is_some_and(StopEvent::is_set) {
+        return Ok(ConditionalSaveOutcome::Canceled);
+    }
+    if baseline.key != key || store.key_revision(key) != baseline.revision {
+        return Ok(ConditionalSaveOutcome::Stale);
+    }
+    let current = store.get(key)?.filter(|v| !v.is_empty());
+    if current != baseline.value {
+        return Ok(ConditionalSaveOutcome::Stale);
+    }
+    if value.is_empty() {
+        store.delete(key)?;
+    } else {
+        validate_secret_size(key, value)?;
+        store.set(key, value)?;
+    }
+    bump_credential_generation();
+    Ok(ConditionalSaveOutcome::Saved)
 }
 
 /// Save a server rotation only while the original entry is still current.
@@ -433,5 +538,166 @@ mod tests {
         let dbg = format!("{resolved:?}");
         assert!(!dbg.contains("top-secret-token"), "{dbg}");
         assert!(dbg.contains("has_value: true"), "{dbg}");
+    }
+
+    #[test]
+    fn conditional_save_rejects_clear_replace_aba_and_cancellation() {
+        let store = MemoryCredentialStore::new();
+        save_credential_to(&store, CredentialKey::WeiboCookie, "SUB=_2A25Initial").unwrap();
+        let baseline = snapshot_credential_baseline(&store, CredentialKey::WeiboCookie).unwrap();
+        assert!(!format!("{baseline:?}").contains("_2A25Initial"));
+
+        // Unrelated Google Photos updates must not invalidate a Weibo baseline.
+        save_credential_to(&store, CredentialKey::GpAuthData, "Email=test@example.com").unwrap();
+        let stop = StopEvent::new();
+        stop.set();
+        assert_eq!(
+            save_credential_if_unchanged(
+                &store,
+                CredentialKey::WeiboCookie,
+                &baseline,
+                "SUB=_2A25Canceled",
+                Some(&stop),
+            )
+            .unwrap(),
+            ConditionalSaveOutcome::Canceled
+        );
+        assert_eq!(
+            store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+            Some("SUB=_2A25Initial")
+        );
+
+        // Clear during pending sign-in marks baseline stale.
+        delete_credential_from(&store, CredentialKey::WeiboCookie).unwrap();
+        assert_eq!(
+            save_credential_if_unchanged(
+                &store,
+                CredentialKey::WeiboCookie,
+                &baseline,
+                "SUB=_2A25StaleAfterClear",
+                None,
+            )
+            .unwrap(),
+            ConditionalSaveOutcome::Stale
+        );
+        assert_eq!(store.get(CredentialKey::WeiboCookie).unwrap(), None);
+
+        // Replace during pending sign-in marks baseline stale.
+        let empty_baseline =
+            snapshot_credential_baseline(&store, CredentialKey::WeiboCookie).unwrap();
+        save_credential_to(&store, CredentialKey::WeiboCookie, "SUB=_2A25ManualNew").unwrap();
+        assert_eq!(
+            save_credential_if_unchanged(
+                &store,
+                CredentialKey::WeiboCookie,
+                &empty_baseline,
+                "SUB=_2A25StaleAfterReplace",
+                None,
+            )
+            .unwrap(),
+            ConditionalSaveOutcome::Stale
+        );
+        assert_eq!(
+            store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+            Some("SUB=_2A25ManualNew")
+        );
+
+        // Same-store ABA (Replace then Clear back to empty) is also rejected via key_revision.
+        delete_credential_from(&store, CredentialKey::WeiboCookie).unwrap();
+        assert_eq!(
+            save_credential_if_unchanged(
+                &store,
+                CredentialKey::WeiboCookie,
+                &empty_baseline,
+                "SUB=_2A25StaleAfterAba",
+                None,
+            )
+            .unwrap(),
+            ConditionalSaveOutcome::Stale
+        );
+        assert_eq!(store.get(CredentialKey::WeiboCookie).unwrap(), None);
+
+        // Fresh baseline commits cleanly when unchanged (including switching accounts).
+        save_credential_to(&store, CredentialKey::WeiboCookie, "SUB=_2A25AccountA").unwrap();
+        let fresh = snapshot_credential_baseline(&store, CredentialKey::WeiboCookie).unwrap();
+        assert_eq!(
+            save_credential_if_unchanged(
+                &store,
+                CredentialKey::WeiboCookie,
+                &fresh,
+                "SUB=_2A25AccountB",
+                None,
+            )
+            .unwrap(),
+            ConditionalSaveOutcome::Saved
+        );
+        assert_eq!(
+            store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+            Some("SUB=_2A25AccountB")
+        );
+    }
+
+    #[test]
+    fn conditional_save_honors_cancellation_arriving_while_acquiring_write_lock() {
+        #[derive(Debug)]
+        struct CancelOnLockStore {
+            inner: MemoryCredentialStore,
+            stop: StopEvent,
+        }
+
+        impl CredentialStore for CancelOnLockStore {
+            fn lock_writes(&self) -> Result<Option<std::fs::File>, CredentialError> {
+                self.stop.set();
+                Ok(None)
+            }
+
+            fn get(&self, key: CredentialKey) -> Result<Option<String>, CredentialError> {
+                self.inner.get(key)
+            }
+
+            fn set(&self, key: CredentialKey, value: &str) -> Result<(), CredentialError> {
+                self.inner.set(key, value)
+            }
+
+            fn delete(&self, key: CredentialKey) -> Result<(), CredentialError> {
+                self.inner.delete(key)
+            }
+
+            fn backend_label(&self) -> &'static str {
+                self.inner.backend_label()
+            }
+
+            fn key_revision(&self, key: CredentialKey) -> u64 {
+                self.inner.key_revision(key)
+            }
+        }
+
+        let stop = StopEvent::new();
+        let store = CancelOnLockStore {
+            inner: MemoryCredentialStore::new(),
+            stop: stop.clone(),
+        };
+        store
+            .set(CredentialKey::WeiboCookie, "SUB=_2A25Initial")
+            .unwrap();
+        let baseline =
+            snapshot_credential_baseline(&store.inner, CredentialKey::WeiboCookie).unwrap();
+        assert!(!stop.is_set());
+        assert_eq!(
+            save_credential_if_unchanged(
+                &store,
+                CredentialKey::WeiboCookie,
+                &baseline,
+                "SUB=_2A25CanceledUnderLock",
+                Some(&stop),
+            )
+            .unwrap(),
+            ConditionalSaveOutcome::Canceled
+        );
+        assert!(stop.is_set());
+        assert_eq!(
+            store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+            Some("SUB=_2A25Initial")
+        );
     }
 }

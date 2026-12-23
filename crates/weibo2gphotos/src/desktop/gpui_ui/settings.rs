@@ -1787,6 +1787,7 @@ impl SettingsPane {
                     window,
                     cx,
                 );
+                self.refresh(cx);
             }
         }
     }
@@ -1804,11 +1805,24 @@ impl SettingsPane {
         let generation = self.qr_generation;
         let stop_event = StopEvent::new();
         let stop_bg = stop_event.clone();
+        let stop_save = stop_event.clone();
         let driver = Arc::clone(&self.qr_driver);
+        let rt_start = self.runtime.clone();
         let (tx, rx) = async_channel::unbounded::<QrStepUpdate>();
 
         cx.background_spawn(async move {
-            run_qr_signin_worker(driver.as_ref(), &stop_bg, &tx);
+            if stop_bg.is_set() {
+                let _ = tx.send_blocking(QrStepUpdate::Aborted);
+                return;
+            }
+            let baseline = match rt_start.snapshot_weibo_credential_baseline() {
+                Ok(baseline) => baseline,
+                Err(err) => {
+                    let _ = tx.send_blocking(QrStepUpdate::Failed(err.message));
+                    return;
+                }
+            };
+            run_qr_signin_worker(driver.as_ref(), &stop_bg, baseline, &tx);
         })
         .detach();
 
@@ -1838,32 +1852,18 @@ impl SettingsPane {
                             );
                         });
                     }
-                    QrStepUpdate::Expired => {
+                    QrStepUpdate::Expired | QrStepUpdate::Failed(_) => {
+                        let terminal = match update {
+                            QrStepUpdate::Failed(msg) => QrDialogPhase::Failed(msg),
+                            _ => QrDialogPhase::Expired,
+                        };
                         let _ = view.update_in(cx, |this, window, cx| {
-                            let _ = this.set_qr_phase(
-                                generation,
-                                dialog_id,
-                                QrDialogPhase::Expired,
-                                window,
-                                cx,
-                            );
-                        });
-                        break;
-                    }
-                    QrStepUpdate::Failed(msg) => {
-                        let _ = view.update_in(cx, |this, window, cx| {
-                            let _ = this.set_qr_phase(
-                                generation,
-                                dialog_id,
-                                QrDialogPhase::Failed(msg),
-                                window,
-                                cx,
-                            );
+                            let _ = this.set_qr_phase(generation, dialog_id, terminal, window, cx);
                         });
                         break;
                     }
                     QrStepUpdate::Aborted => break,
-                    QrStepUpdate::Confirmed(result) => {
+                    QrStepUpdate::Confirmed(result, baseline) => {
                         let active = view
                             .update_in(cx, |this, window, cx| {
                                 this.set_qr_phase(
@@ -1875,13 +1875,20 @@ impl SettingsPane {
                                 )
                             })
                             .unwrap_or(false);
-                        if !active {
+                        if !active || stop_save.is_set() {
                             break;
                         }
                         let rt = runtime.clone();
+                        let stop_bg_save = stop_save.clone();
                         let saved = cx
                             .background_executor()
-                            .spawn(async move { rt.save_weibo_qr_session_sync(&result) })
+                            .spawn(async move {
+                                rt.save_weibo_qr_session_sync(
+                                    &result,
+                                    &baseline,
+                                    Some(&stop_bg_save),
+                                )
+                            })
                             .await;
                         let _ = view.update_in(cx, |this, window, cx| {
                             this.finish_qr_save(generation, dialog_id, saved, window, cx);
@@ -5038,6 +5045,75 @@ mod tests {
                     Duration::ZERO
                 }
             }
+
+            struct MutatingSession {
+                png: Vec<u8>,
+                serialized: String,
+                store: std::sync::Arc<w2g_core::credentials::MemoryCredentialStore>,
+                attempt: usize,
+                manual_replacement: String,
+            }
+
+            impl QrSessionHandle for MutatingSession {
+                fn qr_image_bytes(&self) -> &[u8] {
+                    &self.png
+                }
+
+                fn poll(&self, _stop_event: &StopEvent) -> Result<QrPollOutcome, WeiboError> {
+                    use w2g_core::credentials::{
+                        CredentialKey, delete_credential_from, save_credential_to,
+                    };
+
+                    match self.attempt {
+                        0 => {
+                            let _ = delete_credential_from(
+                                self.store.as_ref(),
+                                CredentialKey::WeiboCookie,
+                            );
+                        }
+                        1 => {
+                            let _ = save_credential_to(
+                                self.store.as_ref(),
+                                CredentialKey::WeiboCookie,
+                                &self.manual_replacement,
+                            );
+                        }
+                        _ => {}
+                    }
+                    Ok(QrPollOutcome::Confirmed(QrLoginResult::from_parts(
+                        self.serialized.clone(),
+                        vec!["SUB".to_owned()],
+                    )))
+                }
+            }
+
+            pub(super) struct MutatingDriver {
+                pub(super) png: Vec<u8>,
+                pub(super) serialized: String,
+                pub(super) store: std::sync::Arc<w2g_core::credentials::MemoryCredentialStore>,
+                pub(super) manual_replacement: String,
+                pub(super) starts: AtomicUsize,
+            }
+
+            impl QrSignInDriver for MutatingDriver {
+                fn start(
+                    &self,
+                    _stop_event: &StopEvent,
+                ) -> Result<Box<dyn QrSessionHandle>, WeiboError> {
+                    let attempt = self.starts.fetch_add(1, Ordering::SeqCst);
+                    Ok(Box::new(MutatingSession {
+                        png: self.png.clone(),
+                        serialized: self.serialized.clone(),
+                        store: std::sync::Arc::clone(&self.store),
+                        attempt,
+                        manual_replacement: self.manual_replacement.clone(),
+                    }))
+                }
+
+                fn poll_interval(&self) -> Duration {
+                    Duration::ZERO
+                }
+            }
         }
 
         #[cfg(windows)]
@@ -5138,6 +5214,21 @@ mod tests {
             &'a mut VisualTestContext,
             tempfile::TempDir,
         )> {
+            let cloned = Arc::clone(driver);
+            let injected: Arc<dyn QrSignInDriver> = cloned;
+            mount_qr_settings_pane_with(cx, store, injected)
+        }
+
+        #[cfg(windows)]
+        fn mount_qr_settings_pane_with(
+            cx: &mut TestAppContext,
+            store: Arc<MemoryCredentialStore>,
+            injected: Arc<dyn QrSignInDriver>,
+        ) -> Option<(
+            Entity<SettingsPane>,
+            &mut VisualTestContext,
+            tempfile::TempDir,
+        )> {
             let temp = tempfile::tempdir().ok()?;
             let runtime = DesktopRuntime::with_credential_store(
                 temp.path().to_path_buf(),
@@ -5164,8 +5255,6 @@ mod tests {
             cx.simulate_keystrokes("5");
             redraw(cx);
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            let cloned = Arc::clone(driver);
-            let injected: Arc<dyn QrSignInDriver> = cloned;
             pane.update(cx, |pane, cx| {
                 pane.qr_driver = injected;
                 cx.notify();
@@ -5199,6 +5288,97 @@ mod tests {
             assert!(active_stop.is_set());
             assert!(pane.read_with(cx, |pane, _| pane.qr_signin.is_none()));
             assert!(cx.update(|window, _| trigger_focus.is_focused(window)));
+            Some(())
+        }
+
+        #[cfg(windows)]
+        #[gpui::test]
+        fn weibo_qr_signin_discards_stale_session_after_concurrent_clear_and_replace(
+            cx: &mut TestAppContext,
+        ) {
+            assert_eq!(
+                check_weibo_qr_signin_stale_clear_and_replace(cx),
+                Some(()),
+                "concurrent Clear or Replace must prevent a pending Studio QR sign-in from overwriting credentials"
+            );
+        }
+
+        #[cfg(windows)]
+        fn check_weibo_qr_signin_stale_clear_and_replace(cx: &mut TestAppContext) -> Option<()> {
+            use std::io::Cursor;
+            use std::sync::atomic::AtomicUsize;
+
+            use image::{ImageFormat, Rgba, RgbaImage};
+            use w2g_core::credentials::{CredentialKey, CredentialStore, save_credential_to};
+
+            let mut png = Vec::new();
+            RgbaImage::from_pixel(24, 24, Rgba([0, 0, 0, 255]))
+                .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+                .ok()?;
+            let qr_cookie = serde_json::json!([
+                {
+                    "name": "SUB",
+                    "value": "_2A25StudioQrStaleTest",
+                    "domain": ".weibo.com",
+                    "path": "/",
+                    "expires": 4_102_444_800.0,
+                    "secure": true,
+                    "httpOnly": true
+                }
+            ])
+            .to_string();
+            let manual_cookie = "SUB=_2A25ManualDuringPendingQr".to_owned();
+            let store = Arc::new(MemoryCredentialStore::default());
+            save_credential_to(store.as_ref(), CredentialKey::WeiboCookie, "SUB=_2A25Old").ok()?;
+
+            let driver: Arc<dyn QrSignInDriver> = Arc::new(qr_test_driver::MutatingDriver {
+                png,
+                serialized: qr_cookie.clone(),
+                store: Arc::clone(&store),
+                manual_replacement: manual_cookie.clone(),
+                starts: AtomicUsize::new(0),
+            });
+            let (pane, cx, _temp) = mount_qr_settings_pane_with(cx, Arc::clone(&store), driver)?;
+
+            // Attempt 0: Cleared while pending -> stale QR discarded, keyring stays empty, no success notice.
+            click(cx, "weibo-qr-signin")?;
+            assert!(cx.debug_bounds("weibo-qr-failed-frame").is_some());
+            assert!(tree(cx)?.contains("discarded"));
+            assert_notice(cx, CREDENTIALS.0, "Signed in to Weibo via QR.", false)?;
+            assert_eq!(store.get(CredentialKey::WeiboCookie).ok()?, None);
+            assert_eq!(
+                pane.read_with(cx, |pane, _| pane
+                    .app
+                    .as_ref()
+                    .map(|app| app.auth.weibo_status)),
+                Some(ConnectionStatus::Visitor)
+            );
+
+            // Attempt 1: Replaced while pending -> stale QR discarded, manual cookie preserved.
+            click(cx, "weibo-qr-refresh")?;
+            assert!(cx.debug_bounds("weibo-qr-failed-frame").is_some());
+            assert!(tree(cx)?.contains("discarded"));
+            assert_notice(cx, CREDENTIALS.0, "Signed in to Weibo via QR.", false)?;
+            assert_eq!(
+                store.get(CredentialKey::WeiboCookie).ok()?.as_deref(),
+                Some(manual_cookie.as_str())
+            );
+            assert_eq!(
+                pane.read_with(cx, |pane, _| pane
+                    .app
+                    .as_ref()
+                    .map(|app| app.auth.weibo_status)),
+                Some(ConnectionStatus::Configured)
+            );
+
+            // Attempt 2: Retry with unchanged baseline -> commits new QR session cleanly.
+            click(cx, "weibo-qr-refresh")?;
+            assert!(cx.debug_bounds("weibo-qr-dialog-body").is_none());
+            assert_notice(cx, CREDENTIALS.0, "Signed in to Weibo via QR.", true)?;
+            assert_eq!(
+                store.get(CredentialKey::WeiboCookie).ok()?.as_deref(),
+                Some(qr_cookie.as_str())
+            );
             Some(())
         }
     }
