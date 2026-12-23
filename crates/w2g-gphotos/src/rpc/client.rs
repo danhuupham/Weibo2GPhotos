@@ -134,14 +134,16 @@ fn album_id_in_catalog(
 pub type VerifiedAlbumBindings = HashMap<(String, Option<i32>), String>;
 
 type AlbumBindingKey = (String, Option<i32>);
-type AlbumVerificationKey = (String, Option<i32>, String);
+/// Each slot pins its first ID before the network request. An empty result is an active flight.
+struct AlbumSlot {
+    id: String,
+    result: Option<Result<(), RpcError>>,
+}
 
-/// Run-scoped destination verification: cached successes and failures plus single-flight keys.
 #[derive(Default)]
 struct AlbumBindingRun {
-    verified: VerifiedAlbumBindings,
-    in_flight: HashSet<AlbumVerificationKey>,
-    failed: HashMap<AlbumVerificationKey, RpcError>,
+    generation: Arc<()>,
+    slots: HashMap<AlbumBindingKey, AlbumSlot>,
 }
 
 /// Holds a live run's attachment guard until its workers finish.
@@ -157,21 +159,46 @@ impl Drop for AlbumBindingGuard<'_> {
     }
 }
 
-/// Removes a single-flight key even when verification panics.
+/// Wake waiters even if the verifier panics; never publish into a later run.
 struct AlbumVerificationFlight<'a> {
     client: &'a Client,
-    key: AlbumVerificationKey,
+    generation: Arc<()>,
+    binding: AlbumBindingKey,
+    settled: bool,
+}
+
+impl AlbumVerificationFlight<'_> {
+    fn finish(mut self, result: Result<(), RpcError>) -> Result<(), RpcError> {
+        self.settled = true;
+        self.publish(result)
+    }
+
+    fn publish(&self, result: Result<(), RpcError>) -> Result<(), RpcError> {
+        let mut state = w2g_core::lock_mutex(&self.client.verified_album_bindings);
+        let slot = state
+            .as_mut()
+            .filter(|run| Arc::ptr_eq(&run.generation, &self.generation))
+            .and_then(|run| run.slots.get_mut(&self.binding))
+            .ok_or_else(binding_run_ended)?;
+        slot.result = Some(result.clone());
+        drop(state);
+        self.client.album_binding_cv.notify_all();
+        result
+    }
 }
 
 impl Drop for AlbumVerificationFlight<'_> {
     fn drop(&mut self) {
-        let mut state = w2g_core::lock_mutex(&self.client.verified_album_bindings);
-        if let Some(run) = state.as_mut() {
-            run.in_flight.remove(&self.key);
+        if !self.settled {
+            let _ = self.publish(Err(RpcError::Aborted(
+                "Destination verification did not finish.".to_owned(),
+            )));
         }
-        drop(state);
-        self.client.album_binding_cv.notify_all();
     }
+}
+
+fn binding_run_ended() -> RpcError {
+    RpcError::Aborted("The destination verification run ended.".to_owned())
 }
 
 impl Client {
@@ -350,7 +377,18 @@ impl Client {
             ));
         }
         *current = Some(AlbumBindingRun {
-            verified: bindings,
+            slots: bindings
+                .into_iter()
+                .map(|(key, id)| {
+                    (
+                        key,
+                        AlbumSlot {
+                            id,
+                            result: Some(Ok(())),
+                        },
+                    )
+                })
+                .collect(),
             ..AlbumBindingRun::default()
         });
         Ok(AlbumBindingGuard(self))
@@ -373,69 +411,73 @@ impl Client {
         album_id: &str,
         stop_event: Option<&StopEvent>,
     ) -> Result<(), RpcError> {
+        self.ensure_album_destination_until(local_album, shard_start, album_id, || {
+            stop_event.is_some_and(StopEvent::is_set)
+        })
+    }
+
+    /// Like [`Self::ensure_album_destination`], with cancellation from the caller's run and worker.
+    pub fn ensure_album_destination_until(
+        &self,
+        local_album: &str,
+        shard_start: Option<i32>,
+        album_id: &str,
+        stopped: impl Fn() -> bool,
+    ) -> Result<(), RpcError> {
         if album_id.trim().is_empty() {
             return Err(RpcError::AlbumBindingBlocked(
                 "The Google Photos album ID is empty.".to_owned(),
             ));
         }
         let binding: AlbumBindingKey = (local_album.to_owned(), shard_start);
+        let mut state = w2g_core::lock_mutex(&self.verified_album_bindings);
+        let Some(initial) = state.as_ref() else {
+            drop(state);
+            return self.verify_album_destination(album_id);
+        };
+        let generation = Arc::clone(&initial.generation);
         loop {
-            let mut state = w2g_core::lock_mutex(&self.verified_album_bindings);
-            let Some(run) = state.as_mut() else {
-                drop(state);
-                return self.verify_album_destination(album_id);
-            };
-            if let Some(known) = run.verified.get(&binding) {
-                if known == album_id {
-                    return Ok(());
+            if stopped() {
+                return Err(RpcError::Aborted(
+                    "Stopped during Google Photos destination checks.".to_owned(),
+                ));
+            }
+            let run = state
+                .as_mut()
+                .filter(|run| Arc::ptr_eq(&run.generation, &generation))
+                .ok_or_else(binding_run_ended)?;
+            if let Some(slot) = run.slots.get(&binding) {
+                if slot.id != album_id {
+                    return Err(RpcError::AlbumBindingBlocked(format!(
+                        "The Google Photos binding for {local_album:?} changed from {:?} to {album_id:?} after this run started. Start a new sync to use the current binding.",
+                        slot.id
+                    )));
                 }
-                return Err(RpcError::AlbumBindingBlocked(format!(
-                    "The Google Photos binding for {local_album:?} changed from {known:?} to {album_id:?} after this run started. Start a new sync to use the current binding."
-                )));
-            }
-            let verification: AlbumVerificationKey =
-                (binding.0.clone(), binding.1, album_id.to_owned());
-            if let Some(err) = run.failed.get(&verification) {
-                return Err(err.clone());
-            }
-            if run.in_flight.contains(&verification) {
-                let (next, _) = w2g_core::wait_condvar_timeout(
+                if let Some(result) = &slot.result {
+                    return result.clone();
+                }
+                (state, _) = w2g_core::wait_condvar_timeout(
                     &self.album_binding_cv,
                     state,
                     Duration::from_millis(200),
                 );
-                drop(next);
-                if stop_event.is_some_and(StopEvent::is_set) {
-                    return Err(RpcError::Aborted(
-                        "Stopped during Google Photos destination checks.".to_owned(),
-                    ));
-                }
                 continue;
             }
-            run.in_flight.insert(verification.clone());
+            run.slots.insert(
+                binding.clone(),
+                AlbumSlot {
+                    id: album_id.to_owned(),
+                    result: None,
+                },
+            );
             drop(state);
-
             let flight = AlbumVerificationFlight {
                 client: self,
-                key: verification.clone(),
+                generation,
+                binding,
+                settled: false,
             };
-            let result = self.verify_album_destination(album_id);
-            {
-                let mut state = w2g_core::lock_mutex(&self.verified_album_bindings);
-                if let Some(run) = state.as_mut() {
-                    match &result {
-                        Ok(()) => {
-                            run.verified.insert(binding, album_id.to_owned());
-                            run.failed.remove(&verification);
-                        }
-                        Err(err) => {
-                            run.failed.insert(verification, err.clone());
-                        }
-                    }
-                }
-            }
-            drop(flight);
-            return result;
+            return flight.finish(self.verify_album_destination(album_id));
         }
     }
 
@@ -455,9 +497,10 @@ impl Client {
             )));
         };
         match run
-            .verified
+            .slots
             .get(&(local_album.to_owned(), shard_start))
-            .map(String::as_str)
+            .filter(|slot| matches!(slot.result, Some(Ok(()))))
+            .map(|slot| slot.id.as_str())
         {
             Some(verified) if verified == album_id => Ok(()),
             Some(_) => Err(RpcError::AlbumBindingBlocked(format!(

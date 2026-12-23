@@ -1041,7 +1041,72 @@ mod tests {
     }
 
     #[test]
-    fn trash_displaced_targets_clears_pending_note_when_dedup_key_is_still_uploaded() {
+    fn live_retirement_keeps_other_album_alias_pending_but_trashes_the_unshared_item() {
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+        for (uid, album, pid, media, key) in [
+            ("100", "Selected", "old", "shared-media", "selected-key"),
+            ("200", "Outside", "alias", "shared-media", "outside-key"),
+            ("100", "Selected", "solo", "solo-media", "solo-key"),
+        ] {
+            let photo = make_uploaded_record(pid, pid, media, key, None, None);
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    &[pid],
+                    &[photo],
+                    Some(album),
+                    &[PostRecord::new(pid)],
+                )
+                .unwrap();
+        }
+        let pending = format!("{DISPLACED_TRASH_PENDING_PREFIX}Outside replacement");
+        db.photos
+            .mark_replaced_batch(&[("200", "alias")], &pending)
+            .unwrap();
+        let backend = Arc::new(MockMobileBackend::default());
+        let gp = MockMobileBackend::client(Arc::clone(&backend));
+        let _guard = gp.begin_album_bindings().unwrap();
+        gp.ensure_album_destination("Selected", None, "selected-id", None)
+            .unwrap();
+        let displaced = [
+            ("old", "selected-key", "shared-media"),
+            ("solo", "solo-key", "solo-media"),
+        ]
+        .map(|(pid, key, media)| DisplacedPhoto {
+            uid: "100".to_owned(),
+            pid: pid.to_owned(),
+            dedup_key: key.to_owned(),
+            media_key: media.to_owned(),
+        });
+
+        retire_displaced_items(&gp, &db, &displaced, "Selected", None, None, None, true).unwrap();
+        assert_eq!(
+            backend.trashed_keys.lock().unwrap().as_slice(),
+            &["solo-key"]
+        );
+        let pending: HashSet<_> = db
+            .photos
+            .pending_displaced_trash_targets()
+            .unwrap()
+            .into_iter()
+            .map(|(_, _, key)| key)
+            .collect();
+        assert_eq!(
+            pending,
+            HashSet::from(["selected-key".to_owned(), "outside-key".to_owned()])
+        );
+    }
+
+    #[test]
+    fn displaced_trash_keeps_uploaded_dedup_and_media_aliases() {
+        for key in [Some("dk_shared"), Some("other-dedup"), None] {
+            assert_uploaded_alias_prevents_trash(key);
+        }
+    }
+
+    fn assert_uploaded_alias_prevents_trash(active_key: Option<&str>) {
         let dir = TempDir::new().unwrap();
         let (_settings, db) = temp_settings_and_db(
             dir.path(),
@@ -1060,14 +1125,9 @@ mod tests {
                 &[PostRecord::new("old_post")],
             )
             .unwrap();
-        let active_rec = make_uploaded_record(
-            "active_p",
-            "active_post",
-            "MK_SHARED",
-            "dk_shared",
-            None,
-            None,
-        );
+        let mut active_rec =
+            make_uploaded_record("active_p", "active_post", "MK_SHARED", "", None, None);
+        active_rec.dedup_key = active_key.map(str::to_owned);
         db.photos
             .record_batch_sync(
                 "100",

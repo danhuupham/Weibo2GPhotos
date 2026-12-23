@@ -554,6 +554,10 @@ pub fn run_sync_with_deps_options(
 
     let (default_filters, profile_filters) = build_run_filters(settings);
 
+    // A local binding failure leaves the group roster incomplete. Advancing its
+    // global watermark would discard feed entries for the omitted accounts.
+    let mut feed_discovery = FeedDiscoveryConfig::from_discovery_config(&settings.discovery);
+    feed_discovery.enabled &= destinations.blocked.is_empty();
     let (stats, sched_res) = sync_all_albums_discovery_first(SchedulerConfig {
         albums: destinations.albums,
         db: Arc::clone(&deps.db),
@@ -570,7 +574,7 @@ pub fn run_sync_with_deps_options(
         activity,
         max_wall_pages,
         scoped_run: settings.scoped,
-        feed_discovery: FeedDiscoveryConfig::from_discovery_config(&settings.discovery),
+        feed_discovery,
         force_upload,
         trash_displaced_duplicates: settings.safety.trash_displaced_duplicates,
         dry_run: settings.dry_run,

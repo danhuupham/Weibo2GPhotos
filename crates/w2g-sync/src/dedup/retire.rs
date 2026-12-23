@@ -167,7 +167,7 @@ pub fn trash_displaced_targets(
         if item.dedup_key.is_empty() || !seen_keys.insert(item.dedup_key.clone()) {
             continue;
         }
-        if db.photos.has_uploaded_dedup_key(&item.dedup_key)? {
+        if db.photos.has_uploaded_library_item(&item.dedup_key)? {
             shared_keys.push(item.dedup_key.clone());
         } else {
             unique_targets.push(item);
@@ -246,6 +246,14 @@ pub fn retire_displaced_items(
         return Ok(());
     }
 
+    if gp_client.has_album_binding_run() {
+        let keys = trash_targets.iter().map(|t| t.dedup_key.as_str()).collect();
+        let owned = db.photos.dedup_keys_owned_by_album(&keys, album_name)?;
+        trash_targets.retain(|t| owned.contains(&t.dedup_key));
+        if trash_targets.is_empty() {
+            return Ok(());
+        }
+    }
     let context = format!("displaced in {album_name}");
     let note = format!("Displaced in {album_name}");
     if let Some(worker) = post_batch {

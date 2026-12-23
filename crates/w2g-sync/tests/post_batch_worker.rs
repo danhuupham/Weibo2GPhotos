@@ -334,6 +334,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn close_during_startup_verification_never_starts_a_late_mutation() {
+        let dir = TempDir::new().unwrap();
+        let (settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![
+                ("Blocked".to_owned(), vec!["100".to_owned()]),
+                ("Healthy".to_owned(), vec!["200".to_owned()]),
+                ("Idle".to_owned(), vec!["300".to_owned()]),
+            ],
+        );
+        let backlog = seed_gated_backlog(&settings, &db);
+        let pending = db.photos.pending_displaced_trash_targets().unwrap();
+        let backend = Arc::new(MockMobileBackend::default());
+        let gp = MockMobileBackend::client(Arc::clone(&backend));
+        let _guard = gp.begin_album_bindings().unwrap();
+        let (entered, release) = backend.pause_next_collection();
+        let worker = PostBatchWorker::start_with_options(
+            Arc::clone(&gp),
+            Arc::clone(&db),
+            None,
+            None,
+            1,
+            Some(backlog),
+        );
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        // The first read is still blocked when close times out and detaches.
+        worker.close(Duration::ZERO);
+        release.send(()).unwrap();
+        worker.close(Duration::from_secs(5));
+        assert_eq!(backend.checked_album_ids.lock().unwrap().len(), 1);
+        assert_eq!(*backend.trashed_keys.lock().unwrap(), Vec::<String>::new());
+        assert_eq!(
+            *backend.favorited_keys.lock().unwrap(),
+            Vec::<(String, bool)>::new()
+        );
+        assert_eq!(
+            db.photos.pending_displaced_trash_targets().unwrap(),
+            pending
+        );
+    }
+
     fn seed_gated_backlog(
         settings: &w2g_core::config::Settings,
         db: &Arc<w2g_db::SyncDatabase>,

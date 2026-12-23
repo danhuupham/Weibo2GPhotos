@@ -149,7 +149,7 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 - The lookup matches the SHA-1 of the uploaded bytes, so a photo whose bytes changed since the upload is not recognized as the same photo.
 - The guard protects against a lost database, not against a changed encoding.
 - A photo recognized instead of uploaded keeps the same dedup key, because the key comes from the same bytes.
-- Its caption and favorite flag are applied exactly as for a fresh upload.
+- Its caption and favorite follow the same owner checks as a fresh upload.
 
 **Tuning.**
 
@@ -171,9 +171,9 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 
 ## Post-batch background work
 
-**Decision.** Set native Google Photos descriptions during Stage 2 commit (`COMMIT_UPLOAD` field `20`, sent for single and batch commits) for every freshly uploaded item with a non-empty caption (see [Captions and favorites](./metadata-and-covers.md#captions-and-favorites) for the `caption_applied` bookkeeping), and run fallback captions (for dedup matches or missing fields), album favorites, startup backlog slices, and displaced-photo remote trash on a background thread (`PostBatchWorker`) so the upload loop never waits for Google Photos.
+**Decision.** Run live caption, favorite, startup repair and displaced-photo Trash work on the background `PostBatchWorker`. Guarded uploads do not send a caption with the commit: once the returned media key is known, owner checks distinguish fresh items from library aliases. See [Captions and favorites](./metadata-and-covers.md#captions-and-favorites).
 
-**Context.** Upload is the bottleneck of a live run. Encoding descriptions directly in the Stage 2 commit RPC eliminates post-batch `set_caption` RPCs and redundant `get_post_metadata` / `count_pending_captions` lookups completely, while offloading favorites, rare fallback captions, startup backlog repair, and displaced-copy trash keeps batch commits unobstructed.
+**Context.** Captions and favorites change the library item, not just the album attachment. The worker keeps these requests off the upload loop; shared work remains in SQLite until all its tracked owners can be verified.
 
 ### Threads and stop bounds
 
@@ -199,7 +199,7 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 
 **Consequences.**
 
-- Normal forced uploads perform zero post-batch caption RPCs and zero pending-caption DB checks while still applying favorites and displaced-copy trash asynchronously off the upload loop.
+- A guarded forced upload may use one post-attachment caption request so a commit cannot overwrite an unverified library alias. Empty captions need no write; neither captions nor favorites are applied to a deferred shared item.
 
 **Where it lives.**
 

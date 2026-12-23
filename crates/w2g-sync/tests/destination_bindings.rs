@@ -11,7 +11,7 @@ mod tests {
 
     use crate::support::{
         MockFaceAnalyzer, MockMedia, MockRpcBackend, MockWeibo, make_patterned_jpeg,
-        temp_settings_and_db,
+        make_uploaded_record, temp_settings_and_db,
     };
     use tempfile::TempDir;
     use w2g_core::config::Settings;
@@ -302,6 +302,68 @@ mod tests {
                 .any(|(key, _)| key == "DK_HEALTHY"),
             "healthy album metadata repair must still run"
         );
+    }
+
+    #[test]
+    fn maintenance_only_block_is_reported_without_losing_work_or_blocking_healthy_peers() {
+        let dir = TempDir::new().unwrap();
+        let (settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![
+                ("Healthy".to_owned(), vec!["100".to_owned()]),
+                ("Missing".to_owned(), vec!["200".to_owned()]),
+            ],
+        );
+        bind_all_albums(&db, &settings);
+        for (uid, album, pid, key) in [
+            ("100", "Healthy", "p1", "dk1"),
+            ("200", "Missing", "p2", "dk2"),
+        ] {
+            let post_id = format!("post_{pid}");
+            let mut post = PostRecord::new(&post_id);
+            post.content = Some(format!("Caption for {pid}"));
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    std::slice::from_ref(&post_id),
+                    &[make_uploaded_record(pid, &post_id, pid, key, None, None)],
+                    Some(album),
+                    &[post],
+                )
+                .unwrap();
+        }
+        let backend = Arc::new(MockRpcBackend::default());
+        backend
+            .inaccessible_album_ids
+            .lock()
+            .unwrap()
+            .insert("dest-Missing".to_owned());
+        let media = Arc::new(MockMedia::default());
+        let err = run(&settings, &db, &media, &backend).unwrap_err();
+        assert!(err.to_string().contains("Missing"), "{err}");
+        assert_eq!(backend.stage_upload_calls.load(Ordering::SeqCst), 0);
+        let sent: Vec<_> = backend
+            .captioned_items
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect();
+        assert_eq!(sent, ["dk1"]);
+        assert_eq!(db.metadata.count_photos_needing_caption().unwrap(), 1);
+
+        backend.inaccessible_album_ids.lock().unwrap().clear();
+        run(&settings, &db, &media, &backend).unwrap();
+        let sent: Vec<_> = backend
+            .captioned_items
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect();
+        assert_eq!(sent, ["dk1", "dk2"]);
+        assert_eq!(db.metadata.count_photos_needing_caption().unwrap(), 0);
     }
 
     #[test]

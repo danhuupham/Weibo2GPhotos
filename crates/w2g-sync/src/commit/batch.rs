@@ -205,12 +205,36 @@ fn dispatch_uid_metadata(
         }
     }
 
-    let metadata_photos = metadata_entries(
+    let mut metadata_photos = metadata_entries(
         uid_matched,
         &uploaded_filenames,
         &dedup_keys_by_filename,
         &applied_caption_pids,
     );
+    // Other albums have not necessarily been verified. Their shared captions
+    // and favorites remain durable for the owner-checked startup pass.
+    if committer.gp_client.has_album_binding_run() {
+        let keys = metadata_photos
+            .iter()
+            .map(|e| e.dedup_key.as_str())
+            .collect();
+        match committer
+            .db
+            .photos
+            .dedup_keys_owned_by_album(&keys, input.album_name)
+        {
+            Ok(owned) => metadata_photos.retain(|e| owned.contains(&e.dedup_key)),
+            Err(err) => {
+                log_warn(
+                    "commit.batch",
+                    None,
+                    &[],
+                    &format!("Deferring metadata: cannot check library owners: {err}"),
+                );
+                return committed_uploaded;
+            }
+        }
+    }
     if let Some(worker) = committer.post_batch {
         if !metadata_photos.is_empty() {
             worker.submit_metadata(

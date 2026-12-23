@@ -11,7 +11,8 @@ use w2g_gphotos::metadata::captions::CAPTION_WORKERS;
 use w2g_gphotos::metadata::favorites::apply_favorite_rows;
 use w2g_gphotos::rpc::client::GPhotosClient;
 
-use crate::album_bindings::ensure_album_verified;
+use super::{SharedControl, WorkerConfig, is_stopping};
+use crate::album_bindings::ensure_album_verified_until;
 use crate::commit::caption_format::{CaptionEntry, apply_captions_for_photos};
 use crate::commit::metadata::DbMetadataStore;
 use crate::dedup::retire::{TrashTarget, trash_displaced_targets};
@@ -139,13 +140,9 @@ impl StartupDrainState {
     ///
     /// Successful checks are shared with the sync's on-demand verifier. Without an
     /// installed run guard (legacy callers and dry runs) no extra remote check happens.
-    fn gate_destinations(
-        &mut self,
-        gp_client: &GPhotosClient,
-        db: &SyncDatabase,
-        stop_event: Option<&StopEvent>,
-    ) -> GateOutcome {
-        if !gp_client.has_album_binding_run() {
+    fn gate_destinations(&mut self, cfg: &WorkerConfig, shared: &SharedControl) -> GateOutcome {
+        let db = &cfg.db;
+        if !cfg.gp_client.has_album_binding_run() {
             return GateOutcome::Ready;
         }
         let mut uid_albums = match db.albums.uid_to_album_map() {
@@ -229,7 +226,7 @@ impl StartupDrainState {
             ),
         }
 
-        let gate = Self::gate_albums(gp_client, db, stop_event, albums);
+        let gate = Self::gate_albums(cfg, shared, albums);
         match &gate {
             DestinationGate::Auth(err) => return GateOutcome::Auth(err.clone()),
             DestinationGate::Stopped => return GateOutcome::Stopped,
@@ -290,19 +287,18 @@ impl StartupDrainState {
     }
 
     fn gate_albums(
-        gp_client: &GPhotosClient,
-        db: &SyncDatabase,
-        stop_event: Option<&StopEvent>,
+        cfg: &WorkerConfig,
+        shared: &SharedControl,
         albums: impl IntoIterator<Item = String>,
     ) -> DestinationGate {
-        let fallback = StopEvent::new();
-        let stop = stop_event.unwrap_or(&fallback);
         let mut pending: Vec<String> = albums.into_iter().collect();
         pending.sort();
         pending.dedup();
         let mut verified = HashSet::new();
         for album in pending {
-            match ensure_album_verified(db, gp_client, &album, stop) {
+            match ensure_album_verified_until(&cfg.db, &cfg.gp_client, &album, || {
+                shared.should_abort() || is_stopping(cfg)
+            }) {
                 Ok(()) => {
                     verified.insert(album);
                 }
@@ -319,6 +315,7 @@ impl StartupDrainState {
                             "Skipping startup maintenance for '{album}': its Google Photos destination could not be verified: {err}"
                         ),
                     );
+                    w2g_core::lock_mutex(&shared.blocked_destinations).push(err.to_string());
                 }
             }
         }
@@ -388,15 +385,13 @@ impl StartupDrainState {
     }
 
     /// Execute one bounded backlog slice, returning `true` if a fatal auth error was hit.
-    pub(crate) fn step(
-        &mut self,
-        gp_client: &GPhotosClient,
-        db: &SyncDatabase,
-        stop_event: Option<&StopEvent>,
-        mut on_auth_error: impl FnMut(RpcError),
-    ) -> bool {
+    pub(super) fn step(&mut self, cfg: &WorkerConfig, shared: &SharedControl) -> bool {
+        let gp_client = &cfg.gp_client;
+        let db = &cfg.db;
+        let stop_event = cfg.stop_event.as_ref().or(cfg.force_event.as_ref());
+        let mut on_auth_error = |err| shared.record_auth_error(cfg, &err);
         if !self.destinations_gated {
-            match self.gate_destinations(gp_client, db, stop_event) {
+            match self.gate_destinations(cfg, shared) {
                 GateOutcome::Ready => self.destinations_gated = true,
                 GateOutcome::Auth(err) => {
                     on_auth_error(err);
@@ -407,6 +402,11 @@ impl StartupDrainState {
             }
         }
 
+        // A slow read can finish after close() times out. Do not start a write
+        // or mark a row applied when the coordinator no longer owns the work.
+        if shared.should_abort() || is_stopping(cfg) {
+            return false;
+        }
         if !self.displaced_trash.is_empty() {
             let targets = std::mem::take(&mut self.displaced_trash);
             let total = targets.len();

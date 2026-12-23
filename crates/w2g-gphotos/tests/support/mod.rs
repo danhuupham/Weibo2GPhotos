@@ -84,6 +84,8 @@ pub(crate) fn ok_resp(url: &str, body: Vec<u8>) -> HttpResponse {
     }
 }
 
+type CollectionPause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
 #[derive(Default)]
 pub(crate) struct MockRpcBackend {
     pub(crate) upload_results: Mutex<Vec<Result<ScottyTicket, RpcError>>>,
@@ -103,6 +105,7 @@ pub(crate) struct MockRpcBackend {
     pub(crate) commit_uploads_calls: AtomicUsize,
     pub(crate) commit_upload_calls: AtomicUsize,
     pub(crate) collection_calls: AtomicUsize,
+    collection_pause: Mutex<Option<CollectionPause>>,
     pub(crate) collection_delay_ms: AtomicUsize,
     pub(crate) inaccessible_album_ids: Mutex<HashSet<String>>,
     pub(crate) committed_captions: Mutex<Vec<(String, Option<String>)>>,
@@ -115,6 +118,15 @@ pub(crate) struct MockRpcBackend {
 }
 
 impl MockRpcBackend {
+    pub(crate) fn pause_next_collection(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, observed) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        *self.collection_pause.lock().unwrap() = Some((entered, resume));
+        (observed, release)
+    }
+
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
@@ -224,6 +236,11 @@ impl RpcBackend for MockRpcBackend {
         _page_token: &str,
     ) -> Result<serde_json::Value, RpcError> {
         self.collection_calls.fetch_add(1, Ordering::SeqCst);
+        let pause = self.collection_pause.lock().unwrap().take();
+        if let Some((entered, resume)) = pause {
+            let _ = entered.send(());
+            let _ = resume.recv_timeout(Duration::from_secs(10));
+        }
         let delay = self.collection_delay_ms.load(Ordering::SeqCst);
         if delay > 0 {
             std::thread::sleep(Duration::from_millis(delay as u64));

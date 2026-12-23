@@ -319,7 +319,7 @@ fn run_stage1_upload_worker(
         let Some(slot_guard) = slot_gate.acquire(&ctx.balancer, &ctx.abort) else {
             break;
         };
-        let Some(item) = ready_pool.pop_for_upload(&ctx.abort) else {
+        let Some(mut item) = ready_pool.pop_for_upload(&ctx.abort) else {
             drop(slot_guard);
             break;
         };
@@ -329,6 +329,11 @@ fn run_stage1_upload_worker(
             break;
         }
 
+        // Even a forced upload may resolve to a library item owned by another
+        // album. Wait for its returned media key before writing a caption.
+        if ctx.gp_client.has_album_binding_run() {
+            item.result.cand.caption = None;
+        }
         let in_flight_guard = slot_gate.enter_in_flight(ctx);
         let outcome = if needs_upload_recovery(ctx, item.resolved_uid(), &item.result.cand.pid) {
             StagedItemOutcome::AttachPending

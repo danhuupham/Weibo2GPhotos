@@ -464,6 +464,55 @@ mod tests {
     }
 
     #[test]
+    fn changing_a_binding_during_its_first_probe_never_verifies_the_replacement() {
+        let backend = MockRpcBackend::new();
+        let client = Client::with_backend("mock", backend.as_backend()).with_retry_sleeps(false);
+        let _guard = client.begin_album_bindings().unwrap();
+        let (entered, release) = backend.pause_next_collection();
+        std::thread::scope(|scope| {
+            let original =
+                scope.spawn(|| client.ensure_album_destination("A", None, "original", None));
+            entered
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            let changed = client.ensure_album_destination("A", None, "replacement", None);
+            release.send(()).unwrap();
+            original.join().unwrap().unwrap();
+            assert!(
+                matches!(changed, Err(RpcError::AlbumBindingBlocked(_))),
+                "{changed:?}"
+            );
+        });
+        assert_eq!(backend.collection_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn late_verification_cannot_publish_into_the_next_run() {
+        let backend = MockRpcBackend::new();
+        let client = Client::with_backend("mock", backend.as_backend()).with_retry_sleeps(false);
+        let old_guard = client.begin_album_bindings().unwrap();
+        let (entered, release) = backend.pause_next_collection();
+        std::thread::scope(|scope| {
+            let old = scope.spawn(|| client.ensure_album_destination("A", None, "original", None));
+            entered
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            drop(old_guard);
+            let _new_guard = client.begin_album_bindings().unwrap();
+            client
+                .ensure_album_destination("A", None, "replacement", None)
+                .unwrap();
+            release.send(()).unwrap();
+            let stale = old.join().unwrap();
+            assert!(matches!(stale, Err(RpcError::Aborted(_))), "{stale:?}");
+            client
+                .ensure_album_destination("A", None, "replacement", None)
+                .unwrap();
+            assert_eq!(backend.collection_calls.load(Ordering::SeqCst), 2);
+        });
+    }
+
+    #[test]
     fn concurrent_destination_verification_runs_once() {
         let backend = MockRpcBackend::new();
         backend.collection_delay_ms.store(200, Ordering::SeqCst);

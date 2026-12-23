@@ -79,6 +79,7 @@ struct SharedControl {
     abort: AtomicBool,
     auth_failed: AtomicBool,
     auth_error: Mutex<Option<RpcError>>,
+    blocked_destinations: Mutex<Vec<String>>,
     pending_count: AtomicUsize,
 }
 
@@ -582,6 +583,7 @@ impl PostBatchWorker {
             abort: AtomicBool::new(false),
             auth_failed: AtomicBool::new(false),
             auth_error: Mutex::new(None),
+            blocked_destinations: Mutex::default(),
             pending_count: AtomicUsize::new(0),
         });
 
@@ -684,6 +686,11 @@ impl PostBatchWorker {
     #[must_use]
     pub fn auth_error(&self) -> Option<RpcError> {
         lock_mutex(&self.shared.auth_error).clone()
+    }
+
+    /// Take maintenance-only destination failures for the final sync outcome.
+    pub(crate) fn take_blocked_destinations(&self) -> Vec<String> {
+        std::mem::take(&mut *lock_mutex(&self.shared.blocked_destinations))
     }
 
     /// Return the number of pending or queued jobs.
@@ -880,12 +887,7 @@ fn run_metadata_coordinator(
                 && startup_state.has_pending()
                 && !stopping
             {
-                if startup_state.step(
-                    &cfg.gp_client,
-                    &cfg.db,
-                    cfg.stop_event.as_ref().or(cfg.force_event.as_ref()),
-                    |err| shared.record_auth_error(cfg, &err),
-                ) {
+                if startup_state.step(cfg, shared) {
                     break;
                 }
                 continue;
@@ -1021,6 +1023,7 @@ mod tests {
             abort: AtomicBool::new(false),
             auth_failed: AtomicBool::new(false),
             auth_error: Mutex::new(None),
+            blocked_destinations: Mutex::default(),
             pending_count: AtomicUsize::new(1),
         };
         let (completion_tx, completion_rx) = unbounded::<PoolCompletion>();

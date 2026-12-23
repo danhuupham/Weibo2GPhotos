@@ -129,14 +129,24 @@ pub(crate) fn ensure_album_verified(
     name: &str,
     stop: &StopEvent,
 ) -> Result<(), SyncError> {
+    ensure_album_verified_until(db, client, name, || stop.is_set())
+}
+
+/// Verify a backlog destination until either sync or its worker is stopped.
+pub(crate) fn ensure_album_verified_until(
+    db: &SyncDatabase,
+    client: &GPhotosClient,
+    name: &str,
+    stopped: impl Fn() -> bool,
+) -> Result<(), SyncError> {
     for (year, id) in saved_album_ids(db, name)? {
-        if stop.is_set() {
+        if stopped() {
             return Err(SyncError::Interrupted(
                 "Stopped during Google Photos destination checks.".to_owned(),
             ));
         }
         validate_local_id(db, name, year, &id)?;
-        match client.ensure_album_destination(name, year, &id, Some(stop)) {
+        match client.ensure_album_destination_until(name, year, &id, &stopped) {
             Ok(()) => {}
             Err(err) if is_auth_failure(&err) => return Err(SyncError::from_gphotos(err)),
             Err(RpcError::Aborted(message)) => return Err(SyncError::Interrupted(message)),

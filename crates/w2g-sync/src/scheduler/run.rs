@@ -301,6 +301,9 @@ fn shutdown_and_finalize(
         METADATA_JOIN_TIMEOUT
     };
     post_batch.close(post_batch_timeout);
+    for message in post_batch.take_blocked_destinations() {
+        ctx.record_blocked_destination(message);
+    }
     if commit_err.is_none()
         && let Some(err) = post_batch.auth_error()
     {
