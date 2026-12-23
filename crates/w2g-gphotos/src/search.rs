@@ -38,9 +38,6 @@ pub const DEFAULT_COLLECTION_MAX_PAGES: usize = 1;
 /// Extra continuation pages per keyword result class fetched with leftover
 /// search budget after the configured per-keyword caps complete.
 pub const DEEPEN_MAX_EXTRA_PAGES: usize = 10;
-/// Consecutive truly empty collection pages skipped before blocking the walk
-/// when an advancing cursor remains; `1` allows one bounded continuation page.
-pub const MAX_EMPTY_COLLECTION_PAGES: usize = 1;
 pub const SEARCH_KEYWORD_GAP_SEC: f64 = 5.0;
 pub const SEARCH_PAGE_GAP_SEC: f64 = 2.0;
 pub const DEDUP_KEY_FIELD: usize = 3;
@@ -959,41 +956,70 @@ fn deepen_keywords(
 pub fn collect_keyword_dedup_keys<F>(
     client: &Client,
     keywords: &[String],
-    mut options: SearchOptions<'_>,
+    options: SearchOptions<'_>,
     mut on_result: F,
 ) -> Result<SearchWalkReport, RpcError>
 where
     F: FnMut(String, Vec<String>),
 {
+    collect_search_dedup_keys(client, keywords, &[], options, |_, label, keys| {
+        on_result(label, keys);
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchSourceKind {
+    Keyword,
+    Collection,
+}
+
+/// Read required keyword and collection pages before spending spare quota on keywords.
+/// Emit keywords first to preserve the source order of overlapping matches.
+pub fn collect_search_dedup_keys(
+    client: &Client,
+    keywords: &[String],
+    collections: &[String],
+    mut options: SearchOptions<'_>,
+    mut on_result: impl FnMut(SearchSourceKind, String, Vec<String>),
+) -> Result<SearchWalkReport, RpcError> {
     let mut states: Vec<KeywordWalkState> = Vec::new();
+    let mut collection_results = Vec::new();
     let required = walk_keywords_guaranteed(client, keywords, &mut options, &mut states);
     let pages_read = states
         .iter()
         .flat_map(|state| &state.cursors)
         .map(|class| class.pages_fetched)
         .sum();
-    let result = match required {
-        Ok(blocked) => {
-            let report = SearchWalkReport {
-                pages_read,
-                blocked,
-                ..SearchWalkReport::default()
-            };
-            if blocked.is_none()
-                && options.budget.is_some()
-                && budget_has_room(&mut options.budget).is_none()
-            {
-                deepen_keywords(client, &mut states, &mut options).map(|()| report)
-            } else {
-                Ok(report)
-            }
+    let result = required.and_then(|blocked| {
+        let mut report = SearchWalkReport {
+            pages_read,
+            blocked,
+            ..SearchWalkReport::default()
+        };
+        if blocked.is_none() && !collections.is_empty() {
+            report.merge(collect_collection_dedup_keys(
+                client,
+                collections,
+                SearchOptions {
+                    max_pages: DEFAULT_COLLECTION_MAX_PAGES,
+                    budget: options.budget.as_deref_mut(),
+                    ..options
+                },
+                |label, keys| collection_results.push((label, keys)),
+            )?);
         }
-        Err(err) => Err(err),
-    };
+        if report.blocked.is_none() && report.unavailable_collections.is_empty() {
+            deepen_keywords(client, &mut states, &mut options)?;
+        }
+        Ok(report)
+    });
     for state in states {
         if state.emit && state.cursors.iter().any(|class| class.pages_fetched != 0) {
-            on_result(state.keyword, state.keys);
+            on_result(SearchSourceKind::Keyword, state.keyword, state.keys);
         }
+    }
+    for (label, keys) in collection_results {
+        on_result(SearchSourceKind::Collection, label, keys);
     }
     result
 }
@@ -1043,7 +1069,6 @@ fn walk_collection_url(
     let mut keys = Vec::new();
     let mut token: Option<String> = None;
     let mut non_empty_pages = 0usize;
-    let mut empty_pages = 0usize;
 
     let mut report = SearchWalkReport::default();
     while non_empty_pages < max_pages {
@@ -1051,7 +1076,18 @@ fn walk_collection_url(
             report.blocked = Some(SearchWalkBlock::Stopped);
             break;
         }
-        if (non_empty_pages > 0 || empty_pages > 0)
+        // Bound a stream of fresh empty pages even if the rolling quota refills.
+        if report.pages_read >= SEARCH_RPC_LIMIT {
+            log_warn(
+                "mobile.search",
+                Some("collection_budget_exhausted"),
+                &[("collection", LogFieldValue::from(hint.as_str()))],
+                &format!("Collection {hint} still has a cursor after {SEARCH_RPC_LIMIT} pages."),
+            );
+            report.blocked = Some(SearchWalkBlock::Budget);
+            break;
+        }
+        if report.pages_read > 0
             && options.sleep_enabled
             && sleep_with_stop(SEARCH_PAGE_GAP_SEC, options.stop_event)
         {
@@ -1093,13 +1129,9 @@ fn walk_collection_url(
 
         report.pages_read += 1;
         let (page_keys, next_tok) = decode_proto_search_page(&body)?;
-        let item_count = page_keys.len();
-        keys.extend(page_keys.into_iter().filter(|key| seen.insert(key.clone())));
-        if item_count == 0 {
-            empty_pages += 1;
-        } else {
+        if !page_keys.is_empty() {
             non_empty_pages += 1;
-            empty_pages = 0;
+            keys.extend(page_keys.into_iter().filter(|key| seen.insert(key.clone())));
         }
         token = next_tok;
 
@@ -1115,22 +1147,6 @@ fn walk_collection_url(
                 Some("collection_repeated_token"),
                 &[("collection", LogFieldValue::from(hint.as_str()))],
                 &format!("The collection {hint} repeated a page token; stopping."),
-            );
-            break;
-        }
-        if empty_pages > MAX_EMPTY_COLLECTION_PAGES {
-            report.blocked = Some(SearchWalkBlock::Stalled);
-            log_warn(
-                "mobile.search",
-                Some("collection_empty_page_limit"),
-                &[
-                    ("collection", LogFieldValue::from(hint.as_str())),
-                    ("empty_pages", LogFieldValue::from(empty_pages)),
-                    ("non_empty_pages", LogFieldValue::from(non_empty_pages)),
-                ],
-                &format!(
-                    "The collection {hint} returned {empty_pages} consecutive empty page(s) with an advancing cursor; stopping after {non_empty_pages} non-empty page(s)."
-                ),
             );
             break;
         }
