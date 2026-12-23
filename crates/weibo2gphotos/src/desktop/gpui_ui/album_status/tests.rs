@@ -231,14 +231,17 @@ async fn switching_or_closing_drops_pending_destination_reads(cx: &mut TestAppCo
     window
         .update(&mut cx, |pane, window, cx| {
             pane.open_details(cx);
-            assert_eq!(pane.detail, Detail::Loading);
+            assert_eq!(pane.detail, Detail::Ready(SavedDestination::Unbound));
+            assert!(pane.pending_details.is_some());
             pane.dismiss_details(window, cx);
+            assert!(pane.pending_details.is_none());
         })
         .unwrap();
     cx.run_until_parked();
     view.read_with(&cx, |pane, app| {
         assert_eq!(pane.table.read(app).selected_row(), Some(1));
         assert_eq!(pane.detail, Detail::Closed);
+        assert!(pane.pending_details.is_none());
     });
 }
 
@@ -610,6 +613,98 @@ async fn album_status_only_uses_a_roster_skeleton_before_rows_arrive(cx: &mut Te
         assert_eq!(pane.table.read(app).selected_row(), Some(2));
         assert_eq!(pane.scroll.0.borrow().base_handle.offset(), offset);
     });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn populated_destination_stays_visible_through_every_refresh_task(cx: &mut TestAppContext) {
+    let clock = cx.background_executor.clone();
+    let fixture = Arc::new(Fixture::default());
+    let reader = Arc::clone(&fixture);
+    let window = open_status_window(cx, reader, false)
+        .await
+        .expect("open Album Status fixture");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.simulate_accessibility_activation();
+    cx.simulate_keystrokes("f5");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    let view = window.root(&mut cx).expect("Album Status pane");
+    let mut previous = SavedDestination::Unbound;
+    assert!(view.read_with(&cx, |pane, _| pane.detail == Detail::Ready(previous)));
+
+    for (width, height, next) in [
+        (960., 560., SavedDestination::Saved { shard_count: 1 }),
+        (1440., 900., SavedDestination::Unbound),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        let scroll_bounds =
+            view.read_with(&cx, |pane, _| pane.scroll.0.borrow().base_handle.bounds());
+        cx.simulate_event(ScrollEvent {
+            position: scroll_bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-(ROW_H * 18. + 9.)))),
+            ..Default::default()
+        });
+        draw_status_frame(&mut cx);
+        let offset = view.read_with(&cx, |pane, _| pane.scroll.0.borrow().base_handle.offset());
+        assert!(offset.y < px(0.));
+        let roster = cx.debug_bounds("album-status-roster").expect("roster");
+        let header = cx
+            .debug_bounds("status-destination-header")
+            .expect("saved destination header");
+        let reads = fixture.binding_reads.load(Ordering::Relaxed);
+        fixture
+            .binding_saved
+            .store(next != SavedDestination::Unbound, Ordering::Relaxed);
+        press_and_draw_before_loading_completes(&mut cx, "f5").expect("refresh via F5");
+
+        let mut saw_destination_read = false;
+        // Paint after each runnable task, including the interval between the roster
+        // replacement and delivery of its destination read. Draining the executor
+        // in one call would skip precisely that interval.
+        for _ in 0..256 {
+            assert_eq!(cx.debug_bounds("album-status-roster"), Some(roster));
+            assert_eq!(cx.debug_bounds("status-destination-header"), Some(header));
+            assert!(cx.debug_bounds("status-destination-message").is_some());
+            assert!(cx.debug_bounds("status-destination-loading").is_none());
+            let (loading, ready) = view.read_with(&cx, |pane, app| {
+                assert_eq!(pane.value.rows[pane.selected].name, fixture_name(1));
+                assert_eq!(pane.table.read(app).selected_row(), Some(1));
+                assert_eq!(pane.scroll.0.borrow().base_handle.offset(), offset);
+                assert!(
+                    pane.detail == Detail::Ready(previous) || pane.detail == Detail::Ready(next),
+                    "loaded binding disappeared: {:?}",
+                    pane.detail
+                );
+                (pane.loading, pane.detail == Detail::Ready(next))
+            });
+            if !loading && ready {
+                break;
+            }
+            if !loading {
+                saw_destination_read = true;
+                assert!(has_loading_status(
+                    &mut cx,
+                    "Reading the saved destination…"
+                ));
+            }
+            assert!(clock.tick(), "refresh work must still be runnable");
+            draw_status_frame(&mut cx);
+        }
+        assert!(
+            saw_destination_read,
+            "inspect the second read before it settles"
+        );
+        assert!(view.read_with(&cx, |pane, _| !pane.loading
+            && pane.detail == Detail::Ready(next)));
+        assert_eq!(fixture.binding_reads.load(Ordering::Relaxed), reads + 1);
+        assert!(!has_loading_status(
+            &mut cx,
+            "Reading the saved destination…"
+        ));
+        cx.run_until_parked();
+        previous = next;
+    }
 }
 
 #[cfg(debug_assertions)]

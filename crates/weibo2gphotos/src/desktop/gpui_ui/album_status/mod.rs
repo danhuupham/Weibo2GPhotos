@@ -193,7 +193,9 @@ impl AlbumStatusPane {
         self.selected = retained.unwrap_or_default();
         self.value = snapshot;
         if self.detail != Detail::Closed {
-            self.close_details();
+            // The album is still selected. Cancel the old request, not its
+            // last successful result, while reading the refreshed binding.
+            self.pending_details = None;
             self.open_details(cx);
         }
         self.table.update(cx, |table, cx| {
@@ -294,10 +296,12 @@ impl AlbumStatusPane {
         let Some(row) = self.value.rows.get(self.selected) else {
             return;
         };
-        if self.detail == Detail::Loading {
+        if self.pending_details.is_some() {
             return;
         }
-        self.detail = Detail::Loading;
+        if !matches!(self.detail, Detail::Ready(_)) {
+            self.detail = Detail::Loading;
+        }
         cx.notify();
         let album = row.name.clone();
         let name = album.clone();
@@ -314,6 +318,7 @@ impl AlbumStatusPane {
                     .get(screen.selected)
                     .is_some_and(|row| row.name == name)
                 {
+                    screen.pending_details = None;
                     screen.detail = match result {
                         Ok(details) => Detail::Ready(details),
                         Err(err) => Detail::Error(err),
@@ -460,7 +465,6 @@ impl AlbumStatusPane {
             Detail::Error(err) => Some(message("Could not read the destination: {}", &[&err])),
         };
         // The body has the same height before and after a local destination read.
-        let pending = detail_text.is_none();
         let detail_body = div()
             .id("status-destination-body")
             .role(Role::Status)
@@ -468,8 +472,11 @@ impl AlbumStatusPane {
             .flex()
             .items_center()
             .min_w_0()
-            .when(pending, |body| {
-                body.aria_label(tr("Reading the saved destination…")).child(
+            .when(self.pending_details.is_some(), |body| {
+                body.aria_label(tr("Reading the saved destination…"))
+            })
+            .when(detail_text.is_none(), |body| {
+                body.child(
                     div()
                         .id("status-destination-loading")
                         .debug_selector(|| "status-destination-loading".to_owned())
