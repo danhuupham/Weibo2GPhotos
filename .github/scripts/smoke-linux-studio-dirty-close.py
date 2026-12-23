@@ -17,6 +17,23 @@ GLib = importlib.import_module("gi.repository.GLib")
 
 DRAFT = b"09:41, 20:27"
 SEED = b"08:30"
+ALBUM = "Synthetic Studio smoke"
+PROFILE_LABELS = {
+    "en": (
+        "Profile",
+        "Remove local profile…",
+        f"Remove local profile “{ALBUM}”? Uploaded history and Google Photos items stay unchanged.",
+        "Cancel",
+        "Remove local profile",
+    ),
+    "vi": (
+        "Hồ sơ",
+        "Xóa hồ sơ trên máy…",
+        f"Xóa hồ sơ “{ALBUM}” trên máy? Lịch sử tải lên và ảnh trên Google Photos vẫn giữ nguyên.",
+        "Hủy",
+        "Xóa hồ sơ trên máy",
+    ),
+}
 LABELS = {
     "en": (
         "Sync & schedules",
@@ -61,6 +78,12 @@ class DirtyClose:
         self.dialog = (Atspi.Role.DIALOG, dialog)
         self.keep = (Atspi.Role.PUSH_BUTTON, keep)
         self.discard = (Atspi.Role.PUSH_BUTTON, discard)
+        profile, opener, review, cancel, remove = PROFILE_LABELS[language]
+        self.profile = (Atspi.Role.PAGE_TAB, profile)
+        self.remove_opener = (Atspi.Role.PUSH_BUTTON, opener)
+        self.remove_review = (Atspi.Role.DIALOG, review)
+        self.remove_cancel = (Atspi.Role.PUSH_BUTTON, cancel)
+        self.remove_commit = (Atspi.Role.PUSH_BUTTON, remove)
 
     def state(self):
         # Reset traversal after views are swapped, rather than holding stale accessible nodes.
@@ -158,8 +181,52 @@ class DirtyClose:
         )
         self.unchanged()
 
+    def cancel_profile_removal(self):
+        self.keys("alt+5")
+        self.tab_to(self.profile)
+        self.keys("Return")
+        self.tab_to(self.remove_opener)
+        heading = (Atspi.Role.HEADING, ALBUM)
+        for dismissal in ("Escape", "Return"):
+            self.keys("Return")
+            self.wait(
+                "scoped local removal review with Cancel focused",
+                lambda focus, shown: {
+                    heading, self.remove_review, self.remove_cancel, self.remove_commit
+                } <= shown and focus == self.remove_cancel,
+            )
+            self.unchanged()
+            self.keys(dismissal)
+            self.wait(
+                "removal review to close and restore focus to its opener",
+                lambda focus, shown: self.remove_review not in shown
+                and heading in shown and focus == self.remove_opener,
+            )
+            self.unchanged()
+
+        # A review left behind by keyboard navigation must not reappear.
+        self.keys("Return")
+        self.wait(
+            "removal review reopened",
+            lambda focus, shown: self.remove_review in shown and focus == self.remove_cancel,
+        )
+        self.keys("alt+6")
+        self.wait(
+            "Settings to replace the review",
+            lambda _, shown: self.schedule in shown and self.remove_review not in shown,
+        )
+        self.keys("alt+5")
+        self.wait(
+            "Album profile to return without a stale review",
+            lambda _, shown: heading in shown and self.remove_opener in shown
+            and self.remove_review not in shown,
+        )
+        self.tab_to(self.remove_opener)
+        self.unchanged()
+
     def run(self):
         command("xdotool", "windowactivate", "--sync", str(int(self.xid, 16)))
+        self.cancel_profile_removal()
         self.keys("alt+6")
         self.tab_to(self.schedule)
         self.keys("Return")
@@ -196,4 +263,4 @@ if __name__ == "__main__":
     try:
         main()
     except (RuntimeError, OSError, subprocess.SubprocessError, GLib.Error) as error:
-        raise SystemExit(f"Native dirty Settings close: {error}") from None
+        raise SystemExit(f"Native keyboard and dirty Settings close: {error}") from None
