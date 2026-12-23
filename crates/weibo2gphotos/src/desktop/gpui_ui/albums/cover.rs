@@ -703,10 +703,19 @@ impl AlbumsPane {
             current.and_then(|album| self.render_current_cover_pill(album, visible, cx));
         let show_hint = current_cover.is_none() && (!compact || pagination.is_none());
         div()
+            .relative()
             .w_full()
             .flex()
             .flex_col()
             .gap_2()
+            .when(
+                (self.loading || self.covers.loading) && self.covers.focused.album_num.is_some(),
+                |body| body.child(
+                    album_read_status("cover-refresh-loading", tr("Loading cover candidates…"))
+                        .absolute()
+                        .size_1(),
+                ),
+            )
             .child(
                 div()
                     .flex()
@@ -743,7 +752,7 @@ impl AlbumsPane {
             )
             .child(if let Some(album) = gallery {
                 self.render_cover_grid(album, visible, available, cx)
-            } else if self.covers.loading && !self.creating && self.selected.is_some() {
+            } else if self.reading_first_binding() && !self.creating && self.selected.is_some() {
                 cover_grid_placeholder(available, cx)
             } else {
                 self.render_cover_empty()
@@ -2890,6 +2899,169 @@ mod tests {
             window.refresh();
             window.draw(cx).clear(cx);
         });
+    }
+
+    // Sample both actual reads (roster, then focused candidates) instead of
+    // draining the executor before the loading and retained state can be drawn.
+    fn check_cover_refresh_interval(
+        albums: &gpui::Entity<AlbumsPane>,
+        cx: &mut VisualTestContext,
+        clock: &gpui::BackgroundExecutor,
+        mut check: impl FnMut(&mut VisualTestContext),
+    ) {
+        let generation_before = albums.read_with(cx, |pane, _| pane.covers.generation);
+        albums.update(cx, AlbumsPane::refresh);
+        draw_album_frame(cx);
+        let mut saw_roster_read = false;
+        let mut saw_candidate_read = false;
+        for _ in 0..256 {
+            check(cx);
+            let (roster_pending, candidates_pending) =
+                albums.read_with(cx, |pane, _| (pane.loading, pane.covers.loading));
+            saw_roster_read |= roster_pending;
+            saw_candidate_read |= candidates_pending;
+            assert_eq!(
+                cx.debug_bounds("cover-refresh-loading").is_some(),
+                roster_pending || candidates_pending,
+            );
+            if !roster_pending && !candidates_pending {
+                break;
+            }
+            assert!(clock.tick(), "refresh task must still be runnable");
+            draw_album_frame(cx);
+        }
+        assert!(saw_roster_read && saw_candidate_read, "sample both reads");
+        albums.read_with(cx, |pane, _| {
+            assert!(!pane.loading && !pane.covers.loading, "refresh settled");
+            assert_eq!(pane.covers.generation, generation_before + 1);
+            assert!(pane.covers.focus_error.is_none());
+        });
+        cx.run_until_parked();
+        check(cx);
+    }
+
+    #[gpui::test]
+    fn settled_empty_cover_sheet_stays_visible_through_refresh(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::preferences::{Language, Style};
+        cx.update(|app| {
+            let mut style = Style::current(app);
+            style.language = Language::En;
+            style.reduce_motion = true;
+            app.set_global(style);
+        });
+        let clock = cx.executor();
+        let (_home, db_path, albums, cx) =
+            open_cover_fixture(cx, &[("Empty fixture", "222222")]).expect("open empty Cover");
+        cx.simulate_accessibility_activation();
+        let db_token = w2g_db::db_version_token(&db_path);
+        for (width, height) in [(960., 560.), (1440., 900.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let target = cx.debug_bounds("cover-target-0").expect("known Main slot");
+            let scope = cx.debug_bounds("cover-this-album").expect("scope selector");
+            let stage = cx.debug_bounds("album-stage-content").expect("cover stage");
+            check_cover_refresh_interval(&albums, cx, &clock, |cx| {
+                assert_eq!(cx.debug_bounds("cover-target-0"), Some(target));
+                assert_eq!(cx.debug_bounds("cover-this-album"), Some(scope));
+                assert_eq!(cx.debug_bounds("album-stage-content"), Some(stage));
+                assert!(
+                    cx.debug_bounds("cover-candidates-loading").is_none(),
+                    "settled empty gallery must not become a first-load skeleton"
+                );
+                let tree = cx
+                    .update(|window, _| window.debug_a11y_tree_json())
+                    .expect("accessibility tree for Cover");
+                let tree: serde_json::Value = serde_json::from_str(&tree).expect("parse tree");
+                let nodes = tree["nodes"].as_object().expect("accessibility nodes");
+                let empty_id = format!("{:?}", ElementId::from("album-cover-status"));
+                assert!(
+                    nodes.values().any(|node| {
+                        node["element_id"] == empty_id && node["aria"]["role"] == "Status"
+                    }),
+                    "retain the settled empty card"
+                );
+                let refresh_id = format!("{:?}", ElementId::from("cover-refresh-loading"));
+                assert_eq!(
+                    nodes.values().any(|node| {
+                        node["element_id"] == refresh_id
+                            && node["aria"]["role"] == "Status"
+                            && node["aria"]["label"] == "Loading cover candidates…"
+                    }),
+                    albums.read_with(cx, |pane, _| pane.loading || pane.covers.loading),
+                    "announce the read without a skeleton"
+                );
+                albums.read_with(cx, |pane, _| {
+                    assert_eq!(pane.selected.as_deref(), Some("Empty fixture"));
+                    assert!(
+                        pane.covers
+                            .current()
+                            .is_some_and(|album| album.cells.is_empty())
+                    );
+                });
+            });
+        }
+        assert_eq!(w2g_db::db_version_token(&db_path), db_token);
+    }
+
+    #[gpui::test]
+    fn loaded_cover_sheet_retains_second_page_through_refresh(cx: &mut TestAppContext) {
+        const ALBUM: &str = "Cover refresh fixture";
+        let clock = cx.executor();
+        let (_home, db_path, albums, cx) =
+            open_cover_fixture(cx, &[(ALBUM, "222222")]).expect("open Cover");
+        seed_cover_sheet_candidates(&db_path, ALBUM, &albums, cx).expect("seed local candidates");
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("open fixture database");
+        db.albums
+            .set_cover_pick("222222", "cover-pid-01")
+            .expect("seed saved cover");
+        drop(db);
+        albums.update(cx, AlbumsPane::refresh);
+        cx.run_until_parked();
+        click_cover_control(cx, "cover-page-next");
+        let db_token = w2g_db::db_version_token(&db_path);
+
+        for (width, height, must_scroll) in [(960., 560., true), (1440., 900., false)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let scroll = albums.read_with(cx, |pane, _| pane.stage_scroll.clone());
+            scroll.set_offset(point(px(0.), -scroll.max_offset().y.min(px(12.))));
+            draw_album_frame(cx);
+            let before = cover_geometry(&albums, cx).expect("loaded second-page geometry");
+            assert_eq!(before.2, 1);
+            if must_scroll {
+                assert!(before.1.y < px(0.), "compact scroll fixture");
+            }
+            let thumbnail_generation = albums.read_with(cx, |pane, _| pane.covers.tile_generation);
+            let saved_cover = cx.debug_bounds("cover-jump-saved").expect("off-page cover");
+            check_cover_refresh_interval(&albums, cx, &clock, |cx| {
+                assert_eq!(cover_geometry(&albums, cx).as_ref(), Some(&before));
+                assert_eq!(cx.debug_bounds("cover-jump-saved"), Some(saved_cover));
+                assert!(cx.debug_bounds("cover-candidates-loading").is_none());
+                assert!(cx.debug_bounds("cover-thumbnails-loading").is_none());
+                albums.read_with(cx, |pane, _| {
+                    assert_eq!(pane.selected.as_deref(), Some(ALBUM));
+                    assert_eq!(pane.covers.tile_generation, thumbnail_generation);
+                    let current = pane.covers.current().expect("retain target");
+                    assert_eq!(
+                        current.cover_cell.as_ref().map(|cell| cell.pid.as_str()),
+                        Some("cover-pid-01")
+                    );
+                    let (_, _, visible) = pane.covers.page_slice(current);
+                    assert_eq!(visible.len(), COVER_PAGE_SIZE);
+                    assert_eq!(
+                        visible.first().map(|cell| cell.pid.as_str()),
+                        Some("cover-pid-19")
+                    );
+                    assert!(visible.iter().all(|cell| {
+                        pane.covers
+                            .thumbnails
+                            .get(&cell.pid)
+                            .is_some_and(Option::is_some)
+                    }));
+                });
+            });
+        }
+        assert_eq!(w2g_db::db_version_token(&db_path), db_token);
     }
 
     #[gpui::test]
