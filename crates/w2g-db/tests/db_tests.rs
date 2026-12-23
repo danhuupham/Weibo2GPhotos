@@ -241,7 +241,7 @@ fn test_previous_schema_version_migrates_in_place() {
     // old stamp. Existing rows must survive the migration.
     let conn = SqliteConnection::open(&db_path).unwrap();
     conn.execute_batch(&format!(
-        "DROP TABLE job_runs; PRAGMA user_version = {};",
+        "DROP TABLE job_runs; DROP INDEX idx_users_album; PRAGMA user_version = {};",
         SCHEMA_VERSION - 1
     ))
     .unwrap();
@@ -264,9 +264,13 @@ fn test_previous_schema_version_migrates_in_place() {
     ));
     assert_eq!(read_user_version(&db_path), Some(SCHEMA_VERSION - 1));
 
-    // The upgrade path migrates in place.
+    // The upgrade path migrates in place and repairs missing indexes.
     let db = SyncDatabase::open_existing_for_upgrade(&db_path).unwrap();
     assert_eq!(read_user_version(&db_path), Some(SCHEMA_VERSION));
+    assert!(sqlite_index_exists(
+        &raw_sqlite(&db_path),
+        "idx_users_album"
+    ));
     assert_eq!(db.runs.get_recent_runs(10).unwrap().len(), 1);
     db.job_runs.insert(&sample_job_run("first")).unwrap();
     db.close();

@@ -395,8 +395,8 @@ impl SyncDatabase {
                 migrate_to_current(&mut conn, &path)?;
             } else {
                 verify_sqlite_schema(&conn, &path, "build")?;
+                ensure_indexes(&conn)?;
             }
-            ensure_indexes(&conn)?;
         } else {
             // One transaction: a crash before COMMIT leaves no stamped,
             // half-built database; the next open simply retries creation.

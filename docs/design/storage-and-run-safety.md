@@ -82,8 +82,8 @@ indexed scans.
   multi-UID batches, retryable failures, post status updates, and any new album
   record in one transaction.
 - Shard routing looks up posts by `idx_photos_dedup` and `idx_photos_media`,
-  scoped to one logical album. The first writable open builds missing indexes
-  without changing the schema version.
+  scoped to one logical album. A writable open of the current schema builds
+  missing indexes without changing the schema version.
 - Bookkeeping columns (`created_at`, `updated_at`, `discovered_at`,
   `sync_runs.started_at`, `job_runs.started_at` and `job_runs.finished_at`) hold
   naive UTC SQL strings. `parse_utc_datetime` reads every naive stamp as UTC.
@@ -293,9 +293,10 @@ maintenance follows `classify_and_lock_maint_job` in
 - Back up `state.sqlite3` before upgrading. The upgrade is one-way. A previous
   binary will refuse the migrated file.
 - Under the run lock, `SyncDatabase::open` and `open_existing_for_upgrade`
-  can upgrade the previous schema. The migration, required-table checks and
-  version stamp share one transaction. A failure rolls back the whole step.
-  Other non-current versions are rejected. Only `open` can create a file.
+  can upgrade the previous schema. The migration, required-table checks,
+  missing-index repair and version stamp share one transaction. A failure rolls
+  back the whole step. Other non-current versions are rejected. Only `open`
+  can create a file.
 - Start Desktop Studio or run `weibo2gphotos rebuild-indexes` to upgrade.
   If another process holds the lock at startup, Studio can retry on the next
   sync. Sync (including `--dry-run`) upgrades before loading configured albums.

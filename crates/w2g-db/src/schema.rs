@@ -201,37 +201,38 @@ pub(crate) fn migrate_step(conn: &Connection, from: i32) -> Result<(), DbError> 
 /// The version is re-read inside the write transaction, so a concurrent
 /// upgrader that already committed is a no-op instead of a duplicate DDL
 /// error. The version stamp is written only after the required tables are
-/// verified, so a failed step rolls back to the previous version.
+/// verified and missing indexes repaired, so a failed step rolls back to
+/// the previous version. An already-current database only needs these checks
+/// and index healing.
 pub(crate) fn migrate_to_current(conn: &mut Connection, db_path: &Path) -> Result<(), DbError> {
     let version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
     if version == SCHEMA_VERSION {
-        return verify_sqlite_schema(conn, db_path, "build");
+        verify_sqlite_schema(conn, db_path, "build")?;
+        return ensure_indexes(conn);
     }
-    if !(SCHEMA_VERSION - 1..=SCHEMA_VERSION).contains(&version) {
+    if version != SCHEMA_VERSION - 1 {
         return Err(DbError::SchemaVersion(schema_version_message(
             db_path, version, "build",
         )));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current: i32 = tx.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
-    if current > SCHEMA_VERSION {
-        return Err(DbError::SchemaVersion(schema_version_message(
-            db_path, current, "build",
-        )));
-    }
-    if current < SCHEMA_VERSION {
+    if current != SCHEMA_VERSION {
         if current != SCHEMA_VERSION - 1 {
             return Err(DbError::SchemaVersion(schema_version_message(
                 db_path, current, "build",
             )));
         }
         migrate_step(&tx, current)?;
-        verify_required_tables(&tx, db_path)?;
+    }
+    verify_required_tables(&tx, db_path)?;
+    ensure_indexes(&tx)?;
+    if current != SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SQLITE_USER_VERSION)
             .map_err(sql_err)?;
     }
     tx.commit()?;
-    verify_sqlite_schema(conn, db_path, "build")
+    Ok(())
 }
 
 /// Create all primary tables (no secondary indexes) and stamp the schema version.
@@ -535,3 +536,70 @@ CREATE INDEX IF NOT EXISTS idx_photos_uploaded_cover ON photos (final_bytes, cap
 CREATE INDEX IF NOT EXISTS idx_photos_live_url ON photos (uid) WHERE live_video_url IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_repair_jobs_album ON album_repair_jobs (album_num);
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_index_repair_rolls_back_upgrade() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("upgrade.sqlite3");
+        crate::SyncDatabase::open(&path).unwrap().close();
+        let mut conn = open_writer_existing(&path).unwrap();
+        conn.execute_batch(
+            "DROP INDEX idx_repair_jobs_album;
+             WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM ids WHERE i < 6000)
+             INSERT INTO album_repair_jobs (album_num) SELECT i FROM ids;
+             DROP TABLE job_runs;
+             PRAGMA user_version = 20;",
+        )
+        .unwrap();
+
+        // The dropped table leaves room for its recreation, but not the populated index.
+        let original_indexes = index_count(&conn).unwrap();
+        let page_count: i64 = conn
+            .pragma_query_value(None, "page_count", |row| row.get(0))
+            .unwrap();
+        let max_pages: i64 = conn
+            .pragma_query_value(None, "max_page_count", |row| row.get(0))
+            .unwrap();
+        conn.pragma_update(None, "max_page_count", page_count + 1)
+            .unwrap();
+
+        let result = migrate_to_current(&mut conn, &path);
+        assert!(
+            matches!(&result, Err(DbError::Sqlite(err)) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)),
+            "{result:?}"
+        );
+        assert_eq!(read_user_version(&path), Some(20));
+        let reader = open_reader(&path).unwrap();
+        assert!(!reader.table_exists(None, "job_runs").unwrap());
+        assert_eq!(index_count(&reader).unwrap(), original_indexes);
+        let count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM album_repair_jobs", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 6000);
+        let integrity: String = reader
+            .pragma_query_value(None, "integrity_check", |row| row.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok");
+        drop(reader);
+
+        conn.pragma_update(None, "max_page_count", max_pages)
+            .unwrap();
+        migrate_to_current(&mut conn, &path).unwrap();
+        assert_eq!(read_user_version(&path), Some(SQLITE_USER_VERSION));
+        assert!(conn.table_exists(None, "job_runs").unwrap());
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM album_repair_jobs INDEXED BY idx_repair_jobs_album",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 6000);
+    }
+}
