@@ -3,7 +3,7 @@
 pub use crate::sina_cdn::DESKTOP_USER_AGENT;
 
 /// State database schema version opened and created by this build.
-pub const SCHEMA_VERSION: i32 = 20;
+pub const SCHEMA_VERSION: i32 = 21;
 
 /// Screening algorithm version stored on processed photo rows.
 pub const SCREEN_VERSION: i32 = 1;

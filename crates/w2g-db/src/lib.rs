@@ -15,6 +15,7 @@ pub mod core;
 pub mod demo;
 pub mod discovery;
 pub mod error;
+pub mod job_runs;
 pub mod metadata;
 mod photo_cleanup;
 pub mod photos;
@@ -34,6 +35,7 @@ pub use albums::AlbumsStore;
 pub use core::{ResetAccountOutcome, ResetMode, SyncDatabase};
 pub use discovery::{DiscoveryStore, PendingAttempts, PendingAttemptsByUid};
 pub use error::DbError;
+pub use job_runs::{JOB_RUNS_RETENTION, JobRunsStore};
 pub use metadata::MetadataStore;
 pub use photo_cleanup::{PhotoCleanupRow, canonical_cleanup_key};
 pub use photos::{
@@ -53,9 +55,9 @@ pub use readonly::{DbAccess, ReadOnlyDb, ReadOnlyPool, db_version_token, require
 pub use records::{
     AccountSummary, AlbumCoverRecord, AlbumPendingPost, AlbumShardRecord, AlbumUploadedItem,
     CaptionPhotoRow, CoverCandidate, CoverPickStatus, DbStats, FavoritePhotoRow, FeedWatermark,
-    MissingDedupPhotoRow, PendingPhoto, PhotoRecord, PostMetadataRow, PostRecord, ProgressCounters,
-    SyncRunRecord, TopFailure, UidBatchCommit, UploadedMediaRow, UploadedPhotoMatch, UserState,
-    WipeResult,
+    JobRunRecord, MissingDedupPhotoRow, NewJobRun, PendingPhoto, PhotoRecord, PostMetadataRow,
+    PostRecord, ProgressCounters, SyncRunRecord, TopFailure, UidBatchCommit, UploadedMediaRow,
+    UploadedPhotoMatch, UserState, WipeResult,
 };
 pub use repair_jobs::{AlbumRepairJob, REPAIR_LEASE_SECS, RepairJobsStore, RepairJournal};
 pub use runs::{FinishSyncRunParams, RunsStore, UpdateSyncRunProgressParams};

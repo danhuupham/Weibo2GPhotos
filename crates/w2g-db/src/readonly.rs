@@ -36,8 +36,8 @@ use crate::queries::{
 };
 use crate::records::{
     AccountSummary, AlbumCoverRecord, AlbumShardRecord, AlbumUploadedItem, CoverCandidate,
-    CoverSlotSnapshot, DbStats, FeedWatermark, ProgressCounters, SyncRunRecord, TopFailure,
-    UploadedMediaRow,
+    CoverSlotSnapshot, DbStats, FeedWatermark, JobRunRecord, ProgressCounters, SyncRunRecord,
+    TopFailure, UploadedMediaRow,
 };
 use crate::runs::RunsStore;
 use crate::schema::{open_reader, verify_sqlite_schema};
@@ -395,6 +395,11 @@ impl ReadOnlyDb {
     /// Return the most recent sync-run audit rows, newest first.
     pub fn get_recent_runs(&self, limit: usize) -> Result<Vec<SyncRunRecord>, DbError> {
         self.runs.get_recent_runs(limit)
+    }
+
+    /// Return the most recent Studio job history rows, newest first.
+    pub fn get_recent_job_runs(&self, limit: usize) -> Result<Vec<JobRunRecord>, DbError> {
+        self.with_read(|conn| crate::job_runs::recent_job_runs(conn, limit))
     }
 
     /// Return the most frequent retrying and terminal photo failures.

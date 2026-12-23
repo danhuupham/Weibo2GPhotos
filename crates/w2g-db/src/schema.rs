@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use w2g_core::text::vietnamese_fold;
 
 use crate::error::DbError;
@@ -25,7 +25,7 @@ pub(crate) const META_FEED_WATERMARK_ID: &str = "feed_watermark_id";
 pub(crate) const META_FEED_WATERMARK_TS: &str = "feed_watermark_ts";
 
 /// Tables every valid state database must contain.
-pub(crate) const REQUIRED_TABLES: [&str; 9] = [
+pub(crate) const REQUIRED_TABLES: [&str; 10] = [
     "meta",
     "albums",
     "album_shards",
@@ -35,6 +35,7 @@ pub(crate) const REQUIRED_TABLES: [&str; 9] = [
     "photos",
     "sync_runs",
     "album_repair_jobs",
+    "job_runs",
 ];
 
 /// Busy timeout applied to every connection (sync writer, readers, short writers).
@@ -109,9 +110,14 @@ pub fn read_user_version(db_path: &Path) -> Option<i32> {
 pub fn schema_version_message(db_path: &Path, version: i32, actor: &str) -> String {
     let hint = if version > SCHEMA_VERSION {
         "Use a newer build of Weibo2GPhotos to read it.".to_owned()
+    } else if version == SCHEMA_VERSION - 1 {
+        format!(
+            "Open Desktop Studio or run any write command once to upgrade it to v{SCHEMA_VERSION}."
+        )
     } else {
         format!(
-            "This {actor} opens schema v{SCHEMA_VERSION} only. Archive or delete this one, then run again."
+            "Only v{} upgrades directly. Open it once with the previous release, then retry.",
+            SCHEMA_VERSION - 1
         )
     };
     format!(
@@ -120,18 +126,8 @@ pub fn schema_version_message(db_path: &Path, version: i32, actor: &str) -> Stri
     )
 }
 
-/// Verify `PRAGMA user_version` and required tables on an open connection.
-pub(crate) fn verify_sqlite_schema(
-    conn: &Connection,
-    db_path: &Path,
-    actor: &str,
-) -> Result<(), DbError> {
-    let version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
-    if version != SCHEMA_VERSION {
-        return Err(DbError::SchemaVersion(schema_version_message(
-            db_path, version, actor,
-        )));
-    }
+/// Verify that every required table exists on an open connection.
+pub(crate) fn verify_required_tables(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let present = {
         let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
         stmt.query_map([], |row| row.get::<_, String>(0))?
@@ -154,9 +150,78 @@ pub(crate) fn verify_sqlite_schema(
     Ok(())
 }
 
+/// Verify `PRAGMA user_version` and required tables on an open connection.
+pub(crate) fn verify_sqlite_schema(
+    conn: &Connection,
+    db_path: &Path,
+    actor: &str,
+) -> Result<(), DbError> {
+    let version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    if version != SCHEMA_VERSION {
+        return Err(DbError::SchemaVersion(schema_version_message(
+            db_path, version, actor,
+        )));
+    }
+    verify_required_tables(conn, db_path)
+}
+
+/// Apply one forward migration step for a database at `from`.
+///
+/// Callers must ensure `from` is exactly the previous version; older
+/// databases upgrade through an intermediate release. Add one arm per
+/// released schema version and never renumber existing arms.
+pub(crate) fn migrate_step(conn: &Connection, from: i32) -> Result<(), DbError> {
+    match from {
+        // v20 -> v21: bounded Studio job history.
+        20 => exec_batch(conn, JOB_RUNS_TABLE_SQL),
+        _ => Err(DbError::SchemaVersion(format!(
+            "No migration step from schema v{from}; open it with the release that supports that version first."
+        ))),
+    }
+}
+
+/// Upgrade an existing database that is exactly one version behind.
+///
+/// The version is re-read inside the write transaction, so a concurrent
+/// upgrader that already committed is a no-op instead of a duplicate DDL
+/// error. The version stamp is written only after the required tables are
+/// verified, so a failed step rolls back to the previous version.
+pub(crate) fn migrate_to_current(conn: &mut Connection, db_path: &Path) -> Result<(), DbError> {
+    let version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    if version == SCHEMA_VERSION {
+        return verify_sqlite_schema(conn, db_path, "build");
+    }
+    if !(SCHEMA_VERSION - 1..=SCHEMA_VERSION).contains(&version) {
+        return Err(DbError::SchemaVersion(schema_version_message(
+            db_path, version, "build",
+        )));
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current: i32 = tx.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    if current > SCHEMA_VERSION {
+        return Err(DbError::SchemaVersion(schema_version_message(
+            db_path, current, "build",
+        )));
+    }
+    if current < SCHEMA_VERSION {
+        if current != SCHEMA_VERSION - 1 {
+            return Err(DbError::SchemaVersion(schema_version_message(
+                db_path, current, "build",
+            )));
+        }
+        migrate_step(&tx, current)?;
+        verify_required_tables(&tx, db_path)?;
+        tx.pragma_update(None, "user_version", SQLITE_USER_VERSION)
+            .map_err(sql_err)?;
+    }
+    tx.commit()?;
+    verify_sqlite_schema(conn, db_path, "build")
+}
+
 /// Create all primary tables (no secondary indexes) and stamp the schema version.
 pub(crate) fn create_tables(conn: &Connection) -> Result<(), DbError> {
     exec_batch(conn, TABLE_SQL)?;
+    exec_batch(conn, JOB_RUNS_TABLE_SQL)?;
     conn.pragma_update(None, "user_version", SQLITE_USER_VERSION)
         .map_err(sql_err)?;
     Ok(())
@@ -398,6 +463,30 @@ CREATE TABLE album_repair_jobs (
 CREATE VIEW pending_photos AS SELECT * FROM photos WHERE status = 'pending';
 CREATE VIEW uploaded_photos AS SELECT * FROM photos WHERE status = 'uploaded';
 CREATE VIEW pending_posts AS SELECT * FROM posts WHERE status = 'pending';
+";
+
+/// `job_runs` DDL shared by fresh creation and the forward migration, so the
+/// migrated table cannot drift from the current definition.
+pub(crate) const JOB_RUNS_TABLE_SQL: &str = "
+CREATE TABLE job_runs (
+    job_run_id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
+    interrupted INTEGER NOT NULL DEFAULT 0 CHECK (interrupted IN (0, 1)),
+    dry_run INTEGER NOT NULL DEFAULT 0 CHECK (dry_run IN (0, 1)),
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    error TEXT,
+    scope TEXT,
+    phase TEXT,
+    processed INTEGER,
+    skipped INTEGER,
+    failed INTEGER,
+    matched INTEGER,
+    remaining INTEGER
+) STRICT;
 ";
 
 pub(crate) const INDEX_SQL: &str = "

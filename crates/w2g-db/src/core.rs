@@ -18,6 +18,7 @@ use crate::album_shards::effective_photo_year;
 use crate::albums::AlbumsStore;
 use crate::discovery::{DiscoveryStore, reset_account_discovery_tx, wipe_account_tx};
 use crate::error::{DbError, lock_db_mutex};
+use crate::job_runs::JobRunsStore;
 use crate::metadata::MetadataStore;
 use crate::photos::PhotosStore;
 use crate::queries::{self, PhotoDetail};
@@ -27,8 +28,8 @@ use crate::repair_jobs::RepairJobsStore;
 use crate::rows::{get_album_by_num, get_photo, get_user};
 use crate::runs::RunsStore;
 use crate::schema::{
-    META_NEXT_ALBUM_NUM, META_NEXT_RUN_ID, create_fresh, ensure_indexes, open_reader, open_writer,
-    schema_version_message, verify_sqlite_schema,
+    META_NEXT_ALBUM_NUM, META_NEXT_RUN_ID, create_fresh, ensure_indexes, migrate_to_current,
+    open_reader, open_writer, verify_sqlite_schema,
 };
 use crate::tx_mutations::set_meta_i64;
 
@@ -319,6 +320,7 @@ pub struct SyncDatabase {
     pub discovery: DiscoveryStore,
     pub photos: PhotosStore,
     pub runs: RunsStore,
+    pub job_runs: JobRunsStore,
     pub repair_jobs: RepairJobsStore,
 }
 
@@ -352,14 +354,15 @@ impl SyncDatabase {
         }
         let existed_non_empty = existing_meta.is_some_and(|meta| meta.len() > 0);
         if existed_non_empty && !has_sqlite_magic(&path) {
-            return Err(DbError::SchemaVersion(schema_version_message(
-                &path, 0, "build",
+            return Err(DbError::SchemaVersion(format!(
+                "{} is not a SQLite database; move it aside or restore a backup.",
+                path.display()
             )));
         }
 
         let mut conn = open_writer(&path)?;
         if existed_non_empty {
-            verify_sqlite_schema(&conn, &path, "build")?;
+            migrate_to_current(&mut conn, &path)?;
             ensure_indexes(&conn)?;
         } else {
             // One transaction: a crash before COMMIT leaves no stamped,
@@ -404,6 +407,7 @@ impl SyncDatabase {
             discovery: DiscoveryStore::new(Arc::clone(&handle)),
             photos: PhotosStore::new(Arc::clone(&handle)),
             runs: RunsStore::new(Arc::clone(&handle)),
+            job_runs: JobRunsStore::new(Arc::clone(&handle)),
             repair_jobs: RepairJobsStore::new(Arc::clone(&handle)),
             handle,
         }
