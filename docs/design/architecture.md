@@ -203,8 +203,9 @@ or the pre-push commit to verify additions and edits to allowlisted Markdown.
 Unknown diffs, deletions, renames, and manual runs take the full path. Docs-only
 runs always check Markdown and fixture data; PRs skip binary builds and tests.
 Other PRs and manual runs use the full gate, the Linux CLI job and a separate
-Linux Studio job that runs Clippy and smoke-tests the native app under Xvfb with
-software Vulkan. Windows runs the GPUI interaction tests with synthetic state.
+Linux Studio job that checks dependency licenses, runs Clippy and smoke-tests
+the native app under Xvfb with software Vulkan. Windows runs the GPUI
+interaction tests with synthetic state.
 The release job checks the release profile on full PRs and builds on manual
 runs. Windows interaction tests use a test window, not the native tray/login
 startup path. The Linux smoke checks X11, not Wayland or macOS.
@@ -252,3 +253,12 @@ for `w2g-core`, Markdown and fixture checks, and dependency checks
 (`cargo-machete` and [`cargo-deny`](../../deny.toml)).
 Use `CARGO_NET_OFFLINE=true` to keep the dependency check offline when its
 inputs are already cached.
+
+The default dependency gate audits Windows MSVC. Linux Studio CI selects the
+Linux x86_64 target with the `gpui-studio` feature and uses the same license
+policy. The approved exception for `tiny-keccak` 2.0.2 is version-specific:
+X11 support depends on `zed-xim`, which enables `ahash`'s compile-time RNG
+through `const-random` and `const-random-macro`. No compatible released update
+removes this CC0-1.0 dependency ([#65](https://github.com/danhuupham/Weibo2GPhotos/issues/65)).
+CC0-1.0 is not globally allowed. The exception is unused in the Windows and
+Linux headless graphs; keep the target-specific warning visible.
