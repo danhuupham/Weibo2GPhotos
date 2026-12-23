@@ -89,6 +89,15 @@ line still triggers full CI if changed or missing. See the
 [quality gate](docs/design/architecture.md#quality-gate) for the hosted checks
 and packaged Linux CLI.
 
+[OpenSSF Scorecard](.github/workflows/scorecard.yml) publishes a supply-chain
+report on pushes to `main` and once a week.
+[Rust coverage](.github/workflows/coverage.yml)
+runs the headless Linux tests weekly or on demand from `main` and sends only
+the LCOV line-coverage report to Codecov. The repository must be enabled in
+the [Codecov GitHub App](https://github.com/apps/codecov); the upload uses a
+short-lived GitHub identity token, not a stored secret. Neither workflow
+runs on pull requests or adds a merge gate.
+
 After CI finishes, open **Artifacts** on the pull request and select
 `ci-report`. The [publisher](.github/workflows/pr-artifacts.yml) links each job
 from the completed attempt and records the PR head commit. It skips reports when
