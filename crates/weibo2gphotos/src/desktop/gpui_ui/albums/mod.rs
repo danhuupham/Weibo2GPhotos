@@ -178,6 +178,7 @@ pub(crate) struct AlbumsPane {
     confirmation: Option<Confirmation>,
     review_id: u64,
     cancel_focus: gpui::FocusHandle,
+    preview_focus: gpui::FocusHandle,
     apply_cover_focus: gpui::FocusHandle,
     retry_cover_focus: gpui::FocusHandle,
     pane_focus: gpui::FocusHandle,
@@ -277,6 +278,7 @@ impl AlbumsPane {
             confirmation: None,
             review_id: 0,
             cancel_focus: cx.focus_handle().tab_stop(true),
+            preview_focus: cx.focus_handle().tab_stop(true),
             apply_cover_focus: cx.focus_handle().tab_stop(true),
             retry_cover_focus: cx.focus_handle().tab_stop(true),
             pane_focus: cx.focus_handle(),
@@ -537,10 +539,10 @@ impl AlbumsPane {
     }
 
     fn cancel_return_focus(&self) -> ReviewReturnFocus {
-        if matches!(self.confirmation, Some(Confirmation::ApplyCovers { .. })) {
-            ReviewReturnFocus::ApplyCovers
-        } else {
-            ReviewReturnFocus::Pane
+        match self.confirmation {
+            Some(Confirmation::Preview { .. }) => ReviewReturnFocus::PreviewSync,
+            Some(Confirmation::ApplyCovers { .. }) => ReviewReturnFocus::ApplyCovers,
+            _ => ReviewReturnFocus::Pane,
         }
     }
 
@@ -550,14 +552,16 @@ impl AlbumsPane {
         window: &mut Window,
         cx: &mut gpui::App,
     ) {
-        if matches!(target, ReviewReturnFocus::ApplyCovers)
-            && self.stage == Stage::Covers
-            && self.cover_scope_ready()
-        {
-            self.apply_cover_focus.focus(window, cx);
-        } else {
-            self.pane_focus.focus(window, cx);
-        }
+        let focus = match target {
+            ReviewReturnFocus::PreviewSync if self.can_review_preview() => &self.preview_focus,
+            ReviewReturnFocus::ApplyCovers
+                if self.stage == Stage::Covers && self.cover_scope_ready() =>
+            {
+                &self.apply_cover_focus
+            }
+            _ => &self.pane_focus,
+        };
+        focus.focus(window, cx);
     }
 
     fn answer_rendered(
@@ -619,6 +623,10 @@ impl AlbumsPane {
                 .selected
                 .as_deref()
                 .is_some_and(|name| self.albums.iter().any(|album| album.name == name))
+    }
+
+    fn can_review_preview(&self) -> bool {
+        self.can_start_selected_sync() && self.confirmation.is_none()
     }
 
     fn bind_destination(
@@ -1219,6 +1227,7 @@ impl AlbumsPane {
 
     fn render_album_tools(&self, cx: &mut Context<'_, Self>) -> Div {
         let has_selection = self.selected.is_some() && !self.creating;
+        let preview_enabled = self.can_review_preview();
         div()
             .flex()
             .flex_wrap()
@@ -1242,11 +1251,14 @@ impl AlbumsPane {
                 button(
                     "preview-selected-album",
                     tr("Preview sync…"),
-                    self.can_start_selected_sync() && self.confirmation.is_none(),
+                    preview_enabled,
                     false,
                     cx,
                     Self::review_preview,
                 )
+                .when(preview_enabled, |button| {
+                    button.track_focus(&self.preview_focus)
+                })
                 .debug_selector(|| "preview-selected-album".into())
             })
             .child(
@@ -1635,6 +1647,7 @@ impl ButtonLook {
 #[derive(Clone, Copy)]
 enum ReviewReturnFocus {
     Pane,
+    PreviewSync,
     ApplyCovers,
 }
 
@@ -2175,17 +2188,7 @@ mod gpui_tests {
             pane.show_album("Ảnh".to_owned(), cx);
             pane.set_field(Field::Name, "Archive", cx);
         })?;
-        click_album_action(&mut cx, "preview-selected-album")?;
-        assert!(w2g_core::lock_mutex(&received).is_empty());
-        window.update(&mut cx, |pane, window, _| {
-            assert!(pane.cancel_focus.is_focused(window));
-        })?;
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("album-confirm").is_none());
-        assert!(w2g_core::lock_mutex(&previews).is_empty());
-        click_album_action(&mut cx, "preview-selected-album")?;
-        click_album_action(&mut cx, "album-confirm-cancel")?;
+        exercise_preview_review_cancel(window, &mut cx)?;
         assert!(w2g_core::lock_mutex(&received).is_empty());
         assert!(w2g_core::lock_mutex(&previews).is_empty());
         click_album_action(&mut cx, "preview-selected-album")?;
@@ -2214,6 +2217,69 @@ mod gpui_tests {
             )]
         );
         Ok(())
+    }
+
+    fn exercise_preview_review_cancel(
+        window: gpui::WindowHandle<AlbumsPane>,
+        cx: &mut VisualTestContext,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        cx.run_until_parked();
+        window.update(cx, |pane, window, cx| {
+            window.activate_window();
+            pane.preview_focus.focus(window, cx);
+        })?;
+        cx.run_until_parked();
+        for dismissal in ["escape", "enter"] {
+            // The second Enter reopens the review using only the restored focus.
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            let reviewing = window.update(cx, |pane, window, _| {
+                matches!(pane.confirmation, Some(Confirmation::Preview { .. }))
+                    && pane.cancel_focus.is_focused(window)
+            })?;
+            if !reviewing {
+                return Err("Preview review did not open with Cancel focused".into());
+            }
+            cx.simulate_keystrokes(dismissal);
+            cx.run_until_parked();
+            let restored = window.update(cx, |pane, window, _| {
+                pane.confirmation.is_none() && pane.preview_focus.is_focused(window)
+            })?;
+            if !restored {
+                return Err(format!("{dismissal} did not restore focus to Preview sync").into());
+            }
+        }
+
+        // A configuration error can arrive while the review is open. The old
+        // opener then becomes disabled and must not get focus.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let reviewing = window.update(cx, |pane, window, cx| {
+            let reviewing = matches!(pane.confirmation, Some(Confirmation::Preview { .. }))
+                && pane.cancel_focus.is_focused(window);
+            pane.config_error = Some("Offline fixture configuration error".to_owned());
+            cx.notify();
+            reviewing
+        })?;
+        if !reviewing {
+            return Err("Preview review did not open before the configuration changed".into());
+        }
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let fell_back = window.update(cx, |pane, window, cx| {
+            let fell_back = pane.confirmation.is_none()
+                && pane.pane_focus.is_focused(window)
+                && !pane.preview_focus.is_focused(window);
+            pane.config_error = None;
+            cx.notify();
+            fell_back
+        })?;
+        if fell_back {
+            Ok(())
+        } else {
+            Err("Cancel did not fall back to the Albums pane with disabled Preview sync".into())
+        }
     }
 
     #[gpui::test]
