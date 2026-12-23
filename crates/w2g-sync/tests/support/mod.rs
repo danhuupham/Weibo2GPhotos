@@ -314,6 +314,9 @@ pub(crate) struct MockRpcBackend {
     pub(crate) removed_items: Mutex<Vec<String>>,
     pub(crate) reordered_albums: Mutex<Vec<(String, bool)>>,
     pub(crate) trashed_keys: Mutex<Vec<String>>,
+    pub(crate) restored_keys: Mutex<Vec<String>>,
+    pub(crate) archived_keys: Mutex<Vec<(Vec<String>, bool)>>,
+    pub(crate) restore_error: Mutex<Option<String>>,
     pub(crate) captioned_items: Mutex<Vec<(String, String)>>,
     pub(crate) committed_items: Mutex<Vec<(String, Option<String>)>>,
     pub(crate) favorited_keys: Mutex<Vec<(String, bool)>>,
@@ -609,6 +612,25 @@ impl RpcBackend for MockRpcBackend {
             .lock()
             .expect("trash mutex")
             .extend(dedup_keys.iter().cloned());
+        Ok(())
+    }
+
+    fn restore_remote_media_from_trash(&self, dedup_keys: &[String]) -> Result<(), RpcError> {
+        if let Some(message) = self.restore_error.lock().unwrap().as_ref() {
+            return Err(RpcError::Other(message.clone()));
+        }
+        self.restored_keys
+            .lock()
+            .unwrap()
+            .extend(dedup_keys.iter().cloned());
+        Ok(())
+    }
+
+    fn set_archived(&self, dedup_keys: &[String], is_archived: bool) -> Result<(), RpcError> {
+        self.archived_keys
+            .lock()
+            .unwrap()
+            .push((dedup_keys.to_vec(), is_archived));
         Ok(())
     }
 
