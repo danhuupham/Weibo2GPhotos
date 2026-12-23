@@ -70,6 +70,11 @@ pub(super) fn watch_status(scenario: Scenario) -> LiveWatchStatusDto {
     }
 }
 
+/// Check shaping in a native Studio window without any database or accounts.
+pub fn check_typography(family: String) -> Result<(), Box<dyn Error>> {
+    super::gpui_ui::check_native_typography(family)
+}
+
 /// Launch the real GPUI workspaces in a private, disposable app home.
 pub fn run(scenario: Scenario, viewport: (f32, f32), check: bool) -> Result<(), Box<dyn Error>> {
     let home = tempfile::Builder::new().prefix("w2g-demo-").tempdir()?;

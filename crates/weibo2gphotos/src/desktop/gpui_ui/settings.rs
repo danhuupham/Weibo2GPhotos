@@ -2020,7 +2020,8 @@ impl SettingsPane {
         } else {
             message("{} · Credential readiness checked locally", &[&backend])
         };
-        let mut content = section_card(IconName::Network, tr("Connections"), &subtitle);
+        let mut content = section_card(IconName::Network, tr("Connections"), &subtitle)
+            .debug_selector(|| "settings-connections-content".to_owned());
         if self.credentials.is_none() && !self.runtime.is_demo() {
             content = content.child(note(tr(READ_ONLY)));
         }

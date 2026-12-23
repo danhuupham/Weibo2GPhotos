@@ -106,6 +106,15 @@ Check the commit before relying on the results. If the tab is missing, enable
 [Pull Request Artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts)
 under **Feature preview** in your GitHub profile menu.
 
+## Album shard property fuzzing
+
+The [weekly fuzz job](.github/workflows/fuzz.yml) checks that generated
+album shard names preserve their parent and year range with synthetic
+labels. It needs no account and is not a release gate. From a Linux checkout,
+run the two shell steps in that workflow to use the same pinned tools and
+60-second budget as CI. Generated inputs stay in the ignored `fuzz/corpus/`
+directory; only synthetic seeds belong in `fuzz/seeds/`.
+
 ## Offline Studio demo
 
 Run these commands from the checkout on a
