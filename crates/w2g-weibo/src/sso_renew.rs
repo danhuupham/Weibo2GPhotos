@@ -1,6 +1,6 @@
 //! Silent Sina SSO renewal (`login.sina.com.cn/sso/login.php` -> `passport.weibo.com/wbsso/login`)
-//! for personal Weibo sessions backed by a long-lived `.sina.com.cn` `SCF` cookie and a verified
-//! Weibo account UID.
+//! for personal Weibo sessions backed by Sina's rolling `.login.sina.com.cn` `ALC` auto-login
+//! credential and a verified Weibo account UID.
 
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -9,12 +9,12 @@ use regex::Regex;
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, HeaderValue, LOCATION, REFERER, USER_AGENT};
 use reqwest::redirect::Policy;
+use serde_json::Value;
 use url::Url;
 use w2g_core::shutdown::StopEvent;
 use w2g_core::sina_cdn::DESKTOP_USER_AGENT;
 
-use crate::client::{DEFAULT_WEIBO_BASE_URL, decode_json_body, handle_response, read_capped_text};
-use crate::feed::{parse_all_groups_response, verified_account_uid_from_groups};
+use crate::client::{DEFAULT_WEIBO_BASE_URL, handle_response, read_capped_text};
 use crate::models::WeiboError;
 use crate::personal_session::{
     is_runtime_weibo_cookie, is_sso_renewal_cookie, is_valid_account_uid,
@@ -22,7 +22,7 @@ use crate::personal_session::{
 use crate::session::{
     StorageCookie, WeiboCookieJar, current_epoch_seconds, has_sina_sso_renewal_at,
     is_allowed_personal_cookie, is_cookie_expired, is_sina_sso_domain, is_valid_auth_cookie_value,
-    is_weibo_personal_domain,
+    is_weibo_personal_domain, personal_domain_scope,
 };
 
 /// Default Sina SSO gateway endpoint used by `weibo.com` to silently re-issue expired `SUB` cookies.
@@ -40,8 +40,6 @@ const ALLOWED_PRODUCTION_SSO_HOSTS: [&str; 3] =
     ["login.sina.com.cn", "passport.weibo.com", "weibo.com"];
 const HTML_ACCEPT_VALUE: HeaderValue =
     HeaderValue::from_static("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-const JSON_ACCEPT_VALUE: HeaderValue =
-    HeaderValue::from_static("application/json, text/plain, */*");
 
 static LOCATION_REPLACE_RE: LazyLock<Regex> = LazyLock::new(|| {
     w2g_core::compile_regex(r#"location\.replace\(\s*(?:"([^"]+)"|'([^']+)')\s*\)"#)
@@ -67,14 +65,208 @@ pub(crate) struct TestSsoEndpoints {
 
 #[derive(Debug, Clone)]
 pub(crate) struct SsoRenewalResult {
-    /// Verified numeric Weibo account UID confirmed via first-party `allGroups`.
+    /// Verified numeric Weibo account UID confirmed via first-party `weibo.com` `window.$CONFIG`
+    /// (and any explicit Sina SSO `uid` / `userinfo.uniqueid` returned during the ticket exchange).
     pub(crate) account_uid: String,
-    /// Essential `.weibo.com` and `.sina.com.cn` cookies to persist in the OS keyring.
+    /// Essential `.weibo.com`, `.login.sina.com.cn`, and `.sina.com.cn` cookies to persist.
     pub(crate) persistent_cookies: Vec<StorageCookie>,
     /// Runtime `.weibo.com` session cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) for `cookie_jar`.
     pub(crate) runtime_jar_cookies: Vec<StorageCookie>,
-    /// Renewal-only cookies (`.sina.com.cn` cookies plus `.weibo.com` `SCF`/`ALF`).
+    /// Renewal-only cookies (`.login.sina.com.cn`, `.sina.com.cn`, and `.weibo.com` `SCF`/`ALF`).
     pub(crate) sso_cookies: Vec<StorageCookie>,
+}
+
+fn json_uid_value(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            is_valid_account_uid(trimmed).then(|| trimmed.to_owned())
+        }
+        Value::Number(n) => {
+            let num = n.as_u64()?;
+            let s = num.to_string();
+            is_valid_account_uid(&s).then_some(s)
+        }
+        _ => None,
+    }
+}
+
+fn extract_balanced_json_object(input: &str) -> Option<&str> {
+    if !input.starts_with('{') {
+        return None;
+    }
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, ch) in input.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return input.get(..=idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Extract the authenticated numeric Weibo account UID from `GET https://weibo.com/` desktop SPA
+/// bootstrap HTML (`window.$CONFIG = { "uid": ..., "user": { "id": ..., "idstr": "..." } }`).
+///
+/// Scans direct `window.$CONFIG = { ... }` assignments (ignoring property writes like
+/// `window.$CONFIG.meta = ...` and earlier mentions such as `window.$CONFIG = window.$CONFIG || {}`).
+/// Requires both top-level `uid` and `user.idstr` to be valid non-zero numeric UIDs that agree
+/// (and also agree with `user.id` when present). Visitor/unauthenticated, malformed, or
+/// conflicting pages return `None`.
+#[must_use]
+pub(crate) fn parse_desktop_config_account_uid(html: &str) -> Option<String> {
+    let marker = "window.$CONFIG";
+    let mut found_uid: Option<String> = None;
+
+    for (start, _) in html.match_indices(marker) {
+        if start > 0
+            && let Some(prev) = html
+                .get(..start)
+                .and_then(|prefix| prefix.chars().next_back())
+            && (prev.is_ascii_alphanumeric() || matches!(prev, '_' | '$' | '.'))
+        {
+            continue;
+        }
+        let Some(after_marker) = html.get(start + marker.len()..) else {
+            continue;
+        };
+        let after_ws = after_marker.trim_start();
+        let Some(after_eq) = after_ws.strip_prefix('=') else {
+            continue;
+        };
+        if after_eq.starts_with('=') {
+            continue;
+        }
+        let rhs = after_eq.trim_start();
+        if !rhs.starts_with('{') {
+            continue;
+        }
+        let json_slice = extract_balanced_json_object(rhs)?;
+        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(json_slice) else {
+            return None;
+        };
+        if obj.is_empty() {
+            continue;
+        }
+        let top_uid = json_uid_value(obj.get("uid")?)?;
+        let user = obj.get("user")?.as_object()?;
+        let user_idstr = json_uid_value(user.get("idstr")?)?;
+        if user_idstr != top_uid {
+            return None;
+        }
+        if let Some(user_id_val) = user.get("id") {
+            let user_id = json_uid_value(user_id_val)?;
+            if user_id != top_uid {
+                return None;
+            }
+        }
+        match &found_uid {
+            None => found_uid = Some(top_uid),
+            Some(prev) if prev != &top_uid => return None,
+            Some(_) => {}
+        }
+    }
+
+    found_uid
+}
+
+fn validate_sso_hop_json_object(
+    obj: &serde_json::Map<String, Value>,
+    expected_account_uid: &str,
+) -> Result<(), WeiboError> {
+    if let Some(retcode) = obj.get("retcode") {
+        let ok = match retcode {
+            Value::Number(n) => n.as_i64() == Some(0),
+            Value::String(s) => s.trim() == "0",
+            _ => false,
+        };
+        if !ok {
+            return Err(WeiboError::login_required(
+                "Sina SSO renewal rejected by SSO gateway",
+            ));
+        }
+    }
+    if obj.get("result").and_then(Value::as_bool) == Some(false) {
+        return Err(WeiboError::login_required(
+            "Sina SSO ticket exchange returned result=false",
+        ));
+    }
+    if let Some(uid_val) = obj.get("uid") {
+        let Some(uid) = json_uid_value(uid_val) else {
+            return Err(WeiboError::login_required(
+                "Sina SSO renewal returned an invalid account identifier",
+            ));
+        };
+        if uid != expected_account_uid {
+            return Err(WeiboError::login_required(
+                "Sina SSO renewal returned a different Weibo account; keeping existing login unchanged",
+            ));
+        }
+    }
+    if let Some(uniqueid_val) = obj.get("userinfo").and_then(|u| u.get("uniqueid")) {
+        let Some(uniqueid) = json_uid_value(uniqueid_val) else {
+            return Err(WeiboError::login_required(
+                "Sina SSO ticket exchange returned an invalid account identifier",
+            ));
+        };
+        if uniqueid != expected_account_uid {
+            return Err(WeiboError::login_required(
+                "Sina SSO renewal returned a different Weibo account; keeping existing login unchanged",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_sso_hop_json_identity(body: &str, expected_account_uid: &str) -> Result<(), WeiboError> {
+    let trimmed = body.trim();
+    if trimmed.starts_with('{')
+        && let Some(json_slice) = extract_balanced_json_object(trimmed)
+        && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(json_slice)
+    {
+        validate_sso_hop_json_object(&obj, expected_account_uid)?;
+    }
+
+    for (open, _) in body.match_indices('(') {
+        let Some(after_open) = body.get(open + 1..).map(str::trim_start) else {
+            continue;
+        };
+        if !after_open.starts_with('{') {
+            continue;
+        }
+        let Some(json_slice) = extract_balanced_json_object(after_open) else {
+            continue;
+        };
+        if !after_open
+            .get(json_slice.len()..)
+            .is_some_and(|rest| rest.trim_start().starts_with(')'))
+        {
+            continue;
+        }
+        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(json_slice) {
+            validate_sso_hop_json_object(&obj, expected_account_uid)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -303,24 +495,24 @@ fn seed_temp_jar(
     temp_jar
 }
 
-fn preserve_existing_scf(
+fn preserve_existing_sso_tokens(
     persistent: &mut Vec<StorageCookie>,
     existing_sso: &[StorageCookie],
     now_epoch: f64,
 ) {
     for existing in existing_sso {
-        if existing.name != "SCF"
+        if !matches!(existing.name.as_str(), "ALC" | "SVB" | "SCF")
             || is_cookie_expired(existing, now_epoch)
             || !is_allowed_personal_cookie(existing)
         {
             continue;
         }
-        let same_scope_present = persistent.iter().any(|c| {
-            c.name == "SCF"
-                && ((is_weibo_personal_domain(&existing.domain)
-                    && is_weibo_personal_domain(&c.domain))
-                    || (is_sina_sso_domain(&existing.domain) && is_sina_sso_domain(&c.domain)))
-        });
+        let Some(scope) = personal_domain_scope(&existing.domain) else {
+            continue;
+        };
+        let same_scope_present = persistent
+            .iter()
+            .any(|c| c.name == existing.name && personal_domain_scope(&c.domain) == Some(scope));
         if !same_scope_present {
             persistent.push(existing.clone());
         }
@@ -336,6 +528,8 @@ fn collect_refreshed_cookies(
 ) -> Result<SsoRenewalResult, WeiboError> {
     let mut persistent: Vec<StorageCookie> = Vec::new();
     let mut runtime_jar_cookies: Vec<StorageCookie> = Vec::new();
+    #[cfg(test)]
+    let mut loopback_login_overrides: Vec<StorageCookie> = Vec::new();
 
     #[cfg(test)]
     let test_hosts = test_endpoints
@@ -356,6 +550,15 @@ fn collect_refreshed_cookies(
         }
         #[cfg(test)]
         if let Some((ref weibo_host, _, ref sso_host)) = test_hosts {
+            if cookie.domain.eq_ignore_ascii_case(sso_host)
+                && crate::session::ESSENTIAL_SINA_LOGIN_COOKIE_NAMES.contains(&cookie.name.as_str())
+            {
+                ".login.sina.com.cn".clone_into(&mut cookie.domain);
+                "/".clone_into(&mut cookie.path);
+                cookie.secure = true;
+                loopback_login_overrides.push(cookie);
+                continue;
+            }
             if cookie.domain.eq_ignore_ascii_case(weibo_host) {
                 if crate::session::ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&cookie.name.as_str()) {
                     let mut canonical = cookie.clone();
@@ -389,7 +592,15 @@ fn collect_refreshed_cookies(
         }
     }
 
-    preserve_existing_scf(&mut persistent, existing_sso, now_epoch);
+    #[cfg(test)]
+    for override_cookie in loopback_login_overrides {
+        persistent.retain(|c| {
+            !(c.name == override_cookie.name && crate::session::is_sina_login_domain(&c.domain))
+        });
+        persistent.push(override_cookie);
+    }
+
+    preserve_existing_sso_tokens(&mut persistent, existing_sso, now_epoch);
 
     let has_sub = persistent
         .iter()
@@ -430,7 +641,8 @@ fn collect_refreshed_cookies(
     })
 }
 
-/// Verify in the isolated renewal jar that the newly minted `SUB` belongs to `expected_account_uid`.
+/// Verify in the isolated renewal jar that the newly minted `SUB` belongs to `expected_account_uid`
+/// via `GET https://weibo.com/` (`window.$CONFIG.uid` and `window.$CONFIG.user.idstr`).
 fn verify_renewed_account_identity(
     http: &Client,
     weibo_base_url: &str,
@@ -442,19 +654,12 @@ fn verify_renewed_account_identity(
             "Sina SSO renewal aborted by stop request",
         ));
     }
-    let base = weibo_base_url.trim_end_matches('/');
-    let url = format!("{base}/ajax/feed/allGroups");
-    let referer = format!("{base}/mygroups");
+    let url = format!("{}/", weibo_base_url.trim_end_matches('/'));
     let mut resp = http
         .get(&url)
-        .query(&[("is_new_segment", "1"), ("fetch_hot", "1")])
         .header(USER_AGENT, HeaderValue::from_static(DESKTOP_USER_AGENT))
-        .header(ACCEPT, JSON_ACCEPT_VALUE)
-        .header(REFERER, referer.as_str())
-        .header(
-            "X-Requested-With",
-            HeaderValue::from_static("XMLHttpRequest"),
-        )
+        .header(ACCEPT, HTML_ACCEPT_VALUE)
+        .header(REFERER, url.as_str())
         .send()
         .map_err(|e| {
             let clean = e.without_url();
@@ -469,9 +674,7 @@ fn verify_renewed_account_identity(
         ));
     }
     let body = handle_response(&mut resp, "SSO account verification")?;
-    let payload = decode_json_body(&body, "SSO account verification")?;
-    let groups = parse_all_groups_response(&payload)?;
-    let Some(renewed_uid) = verified_account_uid_from_groups(&groups) else {
+    let Some(renewed_uid) = parse_desktop_config_account_uid(&body) else {
         return Err(WeiboError::login_required(
             "Sina SSO renewal could not establish a verified Weibo account identity",
         ));
@@ -511,6 +714,7 @@ fn follow_sso_hops(
     http: &Client,
     temp_jar: &WeiboCookieJar,
     weibo_base_url: &str,
+    expected_account_uid: &str,
     mut current_url: Url,
     stop_event: Option<&StopEvent>,
     #[cfg(test)] test_endpoints: Option<&TestSsoEndpoints>,
@@ -590,6 +794,7 @@ fn follow_sso_hops(
         }
 
         let body = read_capped_text(&mut resp, "Sina SSO renewal")?;
+        check_sso_hop_json_identity(&body, expected_account_uid)?;
         if let Some(next) = extract_html_redirect_url(&body, &current_url) {
             validate_hop(&next, false)?;
             current_url = next;
@@ -623,7 +828,7 @@ pub(crate) fn renew_personal_sso(
     let now_epoch = current_epoch_seconds();
     if !has_sina_sso_renewal_at(sso_cookies, now_epoch) {
         return Err(WeiboError::login_required(
-            "No unexpired Sina SSO SCF cookie available for silent renewal",
+            "No unexpired Sina SSO ALC cookie available for silent renewal",
         ));
     }
 
@@ -660,6 +865,7 @@ pub(crate) fn renew_personal_sso(
         &http,
         &temp_jar,
         weibo_base_url,
+        expected_account_uid,
         entry_url,
         stop_event,
         #[cfg(test)]
@@ -766,5 +972,85 @@ mod tests {
             let err = validate_production_sso_hop_url(u, false).expect_err(u.as_str());
             assert!(!err.is_login_required(), "url={}, err={err:?}", u.as_str());
         }
+    }
+
+    #[test]
+    fn parse_desktop_config_account_uid_requires_explicit_agreeing_fields() {
+        let valid_html = r#"<html><script>window.$CONFIG = {"serverTime":1700000000000,"uid":1000000001,"user":{"id":1000000001,"idstr":"1000000001","screen_name":"Demo \"User\" {brace}"}};</script></html>"#;
+        assert_eq!(
+            parse_desktop_config_account_uid(valid_html).as_deref(),
+            Some("1000000001")
+        );
+
+        let string_uid_html = r#"<html><script>window.$CONFIG={"uid":"1000000002","user":{"idstr":"1000000002"}};</script></html>"#;
+        assert_eq!(
+            parse_desktop_config_account_uid(string_uid_html).as_deref(),
+            Some("1000000002")
+        );
+
+        let earlier_mentions_html = r#"<html><script>if (window.$CONFIG) {} window.$CONFIG = window.$CONFIG || {}; window.$CONFIG = {};</script><script type="text/javascript">window.$CONFIG = {"uid":1000000001,"user":{"id":1000000001,"idstr":"1000000001"}};</script></html>"#;
+        assert_eq!(
+            parse_desktop_config_account_uid(earlier_mentions_html).as_deref(),
+            Some("1000000001")
+        );
+
+        let rejected_samples = [
+            // Missing window.$CONFIG (visitor page)
+            "<html><title>Sina Visitor System</title></html>",
+            // Property assignment or unrelated assignment after mention
+            r#"<script>window.$CONFIG.meta = {"uid":1000000001,"user":{"idstr":"1000000001"}};</script>"#,
+            r#"<script>var x = window.$CONFIG; var other = {"uid":1000000001,"user":{"idstr":"1000000001"}};</script>"#,
+            r#"<script>fake_window.$CONFIG = {"uid":1000000001,"user":{"idstr":"1000000001"}};</script>"#,
+            // Conflicting dual assignments
+            r#"<script>window.$CONFIG = {"uid":1000000001,"user":{"idstr":"1000000001"}}; window.$CONFIG = {"uid":1000000002,"user":{"idstr":"1000000002"}};</script>"#,
+            // Mismatched top-level uid vs user.idstr
+            r#"<script>window.$CONFIG = {"uid":1000000001,"user":{"id":1000000002,"idstr":"1000000002"}};</script>"#,
+            // Mismatched user.id vs user.idstr
+            r#"<script>window.$CONFIG = {"uid":1000000001,"user":{"id":1000000002,"idstr":"1000000001"}};</script>"#,
+            // Missing user.idstr
+            r#"<script>window.$CONFIG = {"uid":1000000001,"user":{}};</script>"#,
+            // Zero / non-numeric / overlong values
+            r#"<script>window.$CONFIG = {"uid":0,"user":{"idstr":"0"}};</script>"#,
+            r#"<script>window.$CONFIG = {"uid":"abc","user":{"idstr":"abc"}};</script>"#,
+            r#"<script>window.$CONFIG = {"uid":"111111111111111111111111111111111","user":{"idstr":"111111111111111111111111111111111"}};</script>"#,
+        ];
+        for (idx, sample) in rejected_samples.iter().enumerate() {
+            assert_eq!(
+                parse_desktop_config_account_uid(sample),
+                None,
+                "sample index {idx} must be rejected"
+            );
+        }
+
+        // SSO JSON/JSONP identity guard catches mismatched uniqueid/uid and non-zero retcode,
+        // including callbacks wrapped inside HTML scripts with other `(...)` calls.
+        assert!(
+            check_sso_hop_json_identity(
+                r#"{"result":true,"userinfo":{"uniqueid":"1000000001"}}"#,
+                "1000000001"
+            )
+            .is_ok()
+        );
+        assert!(
+            check_sso_hop_json_identity(
+                r#"<html><script>parent.sinaSSOController.feedBackUrlCallBack({"result":true,"userinfo":{"uniqueid":"1000000002"}}); location.replace("https://weibo.com/");</script></html>"#,
+                "1000000001"
+            )
+            .unwrap_err()
+            .is_login_required()
+        );
+        assert!(
+            check_sso_hop_json_identity(
+                r#"{"result":true,"userinfo":{"uniqueid":"1000000002"}}"#,
+                "1000000001"
+            )
+            .unwrap_err()
+            .is_login_required()
+        );
+        assert!(
+            check_sso_hop_json_identity(r#"{"retcode":"6102","reason":""}"#, "1000000001")
+                .unwrap_err()
+                .is_login_required()
+        );
     }
 }

@@ -22,7 +22,7 @@ reads personal `WEIBO_COOKIE` and `GP_AUTH_DATA` through its [credential backend
 
 ### Session modes
 
-`WeiboClient` selects the session from `WEIBO_COOKIE` in the host credential backend (Windows Credential Manager via [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), or an [owner-only mounted file on Linux](../../README.md#set-up-linux-sync)). The host binary installs the backend, so offline tests never touch live credentials. On Windows, saving via Studio or `weibo2gphotos auth set` accepts a bare `SUB` token, a `Cookie` header, a tab-separated browser DevTools Cookies table, or a JSON cookie array, and retains only the essential auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`, `SCF`, `ALF` on `weibo.com`/`.weibo.com`, plus optional `SCF`, `ALF`, `SUB`, `SUBP` on `.sina.com.cn` when imported from a multi-domain DevTools table or JSON array) as raw UTF-8 secret blobs within the 2,560-byte OS keyring limit.
+`WeiboClient` selects the session from `WEIBO_COOKIE` in the host credential backend (Windows Credential Manager via [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), or an [owner-only mounted file on Linux](../../README.md#set-up-linux-sync)). The host binary installs the backend, so offline tests never touch live credentials. On Windows, saving via Studio or `weibo2gphotos auth set` accepts a bare `SUB` token, a `Cookie` header, one or more tab-separated browser DevTools Cookies tables, or a JSON cookie array, and retains only the essential auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`, `SCF`, `ALF` on `weibo.com`/`.weibo.com`, plus optional `ALC`, `SVB` on `.login.sina.com.cn` and `SCF`, `ALF`, `SUB`, `SUBP` on `.sina.com.cn` when imported from multi-domain DevTools tables or a JSON array) as raw UTF-8 secret blobs within the 2,560-byte OS keyring limit.
 [`WeiboCookieJar`](../../crates/w2g-weibo/src/session.rs) marks imported and server-issued
 cookies as `Secure`. Use HTTPS for remote endpoints. The cookie store also accepts
 loopback HTTP for offline tests.
@@ -30,13 +30,13 @@ loopback HTTP for offline tests.
 | `WEIBO_COOKIE` | Mode | On login challenge |
 | :--- | :--- | :--- |
 | Empty or unset | Visitor | Refresh once; persistent blocks stay scoped to the post or UID. |
-| Valid `SUB`, `Cookie` header, DevTools table, or JSON array | Personal | Attempt silent Sina SSO renewal when the account UID is verified and `.sina.com.cn` `SCF` is available; if renewal fails, changes account, or is unavailable, abort discovery for the remaining UIDs. |
+| Valid `SUB`, `Cookie` header, DevTools table(s), or JSON array | Personal | Attempt silent Sina SSO renewal when the account UID is verified and `.login.sina.com.cn` `ALC` is available; if renewal fails, changes account, or is unavailable, abort discovery for the remaining UIDs. |
 | Malformed value | Startup error | Fail without echoing the token. |
 
 Mode variants and error types in [`session.rs`](../../crates/w2g-weibo/src/session.rs) and [`models.rs`](../../crates/w2g-weibo/src/models.rs):
 
 - **Visitor (`WeiboSessionMode::Visitor`).** Used when `WEIBO_COOKIE` is missing or empty; refreshes the Visitor session and retries once.
-- **Personal (`WeiboSessionMode::PersonalCookie`).** Accepts a bare `SUB` token, a quoted or unquoted `Cookie` header containing `SUB`, a tab-separated browser DevTools Cookies table, or a JSON cookie array (both Windows keyring imports and Linux mounted credential files); keeps renewal-only cookies (`.sina.com.cn` plus `.weibo.com` `SCF`/`ALF`) out of the normal `WeiboCookieJar`, attempts same-account silent Sina SSO renewal when a verified account UID and `.sina.com.cn` `SCF` are present, and raises `WeiboError::LoginRequired` when authentication still fails.
+- **Personal (`WeiboSessionMode::PersonalCookie`).** Accepts a bare `SUB` token, a quoted or unquoted `Cookie` header containing `SUB`, one or more tab-separated browser DevTools Cookies tables, or a JSON cookie array (both Windows keyring imports and Linux mounted credential files); keeps renewal-only cookies (`.login.sina.com.cn`, `.sina.com.cn`, and `.weibo.com` `SCF`/`ALF`) out of the normal `WeiboCookieJar`, attempts same-account silent Sina SSO renewal when a verified account UID and an unexpired `.login.sina.com.cn` `ALC` token are present, and raises `WeiboError::LoginRequired` when authentication still fails.
 
 Both modes recognize HTTP 401/403, `ok: -100` and `Sina Visitor System` HTML.
 Personal mode also treats login redirects as `WeiboError::LoginRequired`.
@@ -70,42 +70,48 @@ only. Update or remove Linux credential files at their source; `auth set` and
 
 For keyring sessions, [personal cookie handling](../../crates/w2g-weibo/src/personal_session.rs)
 saves persistent, root-path updates to essential `weibo.com` cookies from successful
-`https://weibo.com` JSON responses (`ok: 1`) without overwriting `.sina.com.cn` SSO cookies.
+`https://weibo.com` JSON responses (`ok: 1`) without overwriting `.login.sina.com.cn` or
+`.sina.com.cn` SSO cookies.
 It preserves the server's domain and expiry in the same keyring entry and checks that the
 stored entry still matches the one loaded by this client before writing. A failed save leaves
 the current session running. Session-only updates stay in memory. Mounted files and explicitly
 injected credentials never receive write-back.
 
 When Weibo rejects an expiring personal `SUB` (`ok: -100`, HTTP 401/403, or a login redirect)
-and the client holds both a verified account UID (bound during an active personal feed or
-follow session via `https://weibo.com/ajax/feed/allGroups` and persisted with keyring cookies)
-and an unexpired `.sina.com.cn` `SCF` token,
-[silent SSO renewal](../../crates/w2g-weibo/src/sso_renew.rs) calls
+and the client holds both a verified account UID (bound during an active personal session via
+`GET https://weibo.com/` `window.$CONFIG.uid` matching `window.$CONFIG.user.idstr`/`user.id`
+without redirects, and persisted with keyring cookies) and an unexpired `.login.sina.com.cn`
+`ALC` auto-login cookie (`.sina.com.cn` `SCF` alone is insufficient and Sina SSO rejects it
+with `retcode=6102`), [silent SSO renewal](../../crates/w2g-weibo/src/sso_renew.rs) calls
 `https://login.sina.com.cn/sso/login.php` and follows the bounded HTTPS ticket handoff
 (`passport.weibo.com` -> `weibo.com`) in an isolated temporary cookie jar (production builds
-enforce the HTTPS allowlist with no loopback override). Before adopting any renewed cookies,
-the temporary jar queries `https://weibo.com/ajax/feed/allGroups` and requires the renewed
-session's verified account UID to match the bound UID; missing or mismatched identity leaves
-the active jar and keyring untouched and requires explicit reauthentication.
+enforce the HTTPS allowlist with no loopback override). Any JSON/JSONP hop in the handoff that
+includes `uid` or `userinfo.uniqueid` must agree with the bound UID, and before adopting any
+renewed cookies, the temporary jar queries `GET https://weibo.com/` without following redirects
+and requires `window.$CONFIG` to confirm the exact same UID; missing or mismatched identity
+leaves the active jar and keyring untouched and requires explicit reauthentication.
 
 Renewals are serialized behind a single-flight mutex: concurrent callers share renewals,
 stale-credential aborts, auth rejections (rate-limited by `DEFAULT_SSO_RENEW_COOLDOWN`), and
 retryable transient failures (bounded by `DEFAULT_SSO_TRANSIENT_COOLDOWN` without marking the
-login rejected). For Windows keyring sessions, `rotate_credential_if_current` must confirm
-that the stored login has not been cleared or replaced before the client updates the active
-jar or retries the failed request; if the saved login changed in flight, the renewal is
-discarded without mutating the active jar, retrying the request, or rejecting the replacement
-login. For read-only Linux credential files, verified same-account renewals stay in memory
-while login rejections continue to target the backing file's `LoginId`. If Sina SSO rejects
-the renewal (for example `retcode=6102` or a sign-in redirect), the active jar and keyring
-stay unchanged and the client reports `WeiboError::LoginRequired`.
+login rejected). For Windows keyring sessions, the client verifies that the stored keyring
+entry is unchanged before outbound SSO hops, atomically writes the renewal via
+`rotate_credential_if_current`, re-verifies after persistence before adopting the renewed
+cookies into memory, and re-verifies again before retrying the failed request or sharing a
+cached `Renewed` outcome with waiting callers. If the saved login is cleared or replaced in any
+of those windows, the client clears its superseded in-memory cookie jar and renewal tokens,
+marks the renewal state stale, and aborts without retrying the old session or rejecting the
+replacement login. For read-only Linux credential files, verified same-account renewals stay in
+memory while login rejections continue to target the backing file's `LoginId`. If Sina SSO
+rejects the renewal (for example `retcode=6102` or a sign-in redirect), the active jar and
+keyring stay unchanged and the client reports `WeiboError::LoginRequired`.
 
 Studio and the CLI serialize keyring writes using an empty lock file in
 `%LOCALAPPDATA%` so an old session cannot overwrite a manual change.
 The app makes no background keepalive requests; silent SSO renewal runs only on demand when
 Weibo challenges the current `SUB`. A known expired `SUB` without both a bound account UID
-and a valid `.sina.com.cn` `SCF` stops new requests. Weibo may also revoke `SCF` or require
-interactive sign-in earlier.
+and a valid `.login.sina.com.cn` `ALC` stops new requests. Weibo may also revoke `ALC` or
+require interactive sign-in earlier.
 
 #### Visitor cache and refresh
 
@@ -124,7 +130,7 @@ interactive sign-in earlier.
 
 | Key | Default | Effect |
 | :--- | :--- | :--- |
-| `WEIBO_COOKIE` (host credential backend) | `""` (Visitor mode) | Optional personal `SUB` value, full `Cookie` header, or DevTools Cookies table (stored as essential `SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`, `SCF`, `ALF` plus optional `.sina.com.cn` SSO `SCF`, `ALF`, `SUB`, `SUBP`) for `weibo-follow`, Live Feed Watch and logged-in crawling |
+| `WEIBO_COOKIE` (host credential backend) | `""` (Visitor mode) | Optional personal `SUB` value, full `Cookie` header, or DevTools Cookies table(s) (stored as essential `SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`, `SCF`, `ALF` plus optional `.login.sina.com.cn` `ALC`, `SVB` and `.sina.com.cn` `SCF`, `ALF`, `SUB`, `SUBP`) for `weibo-follow`, Live Feed Watch and logged-in crawling |
 | `VISITOR_CACHE_TTL_SECS` | `31536000` (`365` d) | Lifetime of cached Visitor `SUB`/`SUBP` tokens in `.weibo_visitor_cache.json` |
 | `DEFAULT_VISITOR_REMINT_COOLDOWN` | `300` s | Minimum interval between automatic `genvisitor2` refreshes |
 | `DEFAULT_SSO_RENEW_COOLDOWN` | `300` s | Minimum interval between silent Sina SSO personal session renewal attempts after renewal or auth rejection |

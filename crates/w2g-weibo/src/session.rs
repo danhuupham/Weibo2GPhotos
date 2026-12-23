@@ -26,7 +26,13 @@ pub use crate::personal_session::{personal_cookies, personal_login_id};
 pub const ESSENTIAL_WEIBO_COOKIE_NAMES: [&str; 6] =
     ["SUB", "SUBP", "XSRF-TOKEN", "WBPSESS", "SCF", "ALF"];
 
-/// Essential Sina SSO cookies retained for `.sina.com.cn` to silently renew expiring Weibo sessions.
+/// Essential Sina SSO login-host cookies retained for `.login.sina.com.cn` / `login.sina.com.cn`.
+///
+/// `ALC` is Sina's rolling 30-day auto-login credential required by `login.sina.com.cn/sso/login.php`
+/// to silently issue a fresh Weibo SSO ticket; `SVB` is the companion browser token on that host.
+pub const ESSENTIAL_SINA_LOGIN_COOKIE_NAMES: [&str; 2] = ["ALC", "SVB"];
+
+/// Essential Sina SSO companion cookies retained for `.sina.com.cn`.
 pub const ESSENTIAL_SINA_SSO_COOKIE_NAMES: [&str; 4] = ["SCF", "ALF", "SUB", "SUBP"];
 
 /// Weibo desktop home URL used for CSRF cookie warm-up.
@@ -236,6 +242,10 @@ fn canonical_weibo_cookie_name(name: &str) -> String {
         "SCF".to_owned()
     } else if name.eq_ignore_ascii_case("ALF") {
         "ALF".to_owned()
+    } else if name.eq_ignore_ascii_case("ALC") {
+        "ALC".to_owned()
+    } else if name.eq_ignore_ascii_case("SVB") {
+        "SVB".to_owned()
     } else {
         name.to_owned()
     }
@@ -419,7 +429,7 @@ pub struct NormalizedWeiboCookie {
     pub kept_names: Vec<String>,
     /// Number of non-essential cookies stripped during normalization.
     pub dropped_count: usize,
-    /// Whether `.sina.com.cn` SSO credentials (`SCF`) were retained for silent session renewal.
+    /// Whether an unexpired `.login.sina.com.cn` `ALC` token was retained for silent SSO renewal.
     pub sso_auto_renew: bool,
 }
 
@@ -526,12 +536,15 @@ pub(crate) fn parse_devtools_tsv_cookies(raw: &str) -> Result<Vec<StorageCookie>
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PersonalDomainScope {
     Weibo,
+    SinaLogin,
     SinaSso,
 }
 
 pub(crate) fn personal_domain_scope(domain: &str) -> Option<PersonalDomainScope> {
     if is_weibo_personal_domain(domain) {
         Some(PersonalDomainScope::Weibo)
+    } else if is_sina_login_domain(domain) {
+        Some(PersonalDomainScope::SinaLogin)
     } else if is_sina_sso_domain(domain) {
         Some(PersonalDomainScope::SinaSso)
     } else {
@@ -548,14 +561,21 @@ pub(crate) fn sort_personal_cookies(cookies: &mut [StorageCookie]) {
                 .position(|&name| name == c.name)
                 .unwrap_or(usize::MAX),
         ),
-        Some(PersonalDomainScope::SinaSso) => (
+        Some(PersonalDomainScope::SinaLogin) => (
             1_u8,
+            ESSENTIAL_SINA_LOGIN_COOKIE_NAMES
+                .iter()
+                .position(|&name| name == c.name)
+                .unwrap_or(usize::MAX),
+        ),
+        Some(PersonalDomainScope::SinaSso) => (
+            2_u8,
             ESSENTIAL_SINA_SSO_COOKIE_NAMES
                 .iter()
                 .position(|&name| name == c.name)
                 .unwrap_or(usize::MAX),
         ),
-        None => (2_u8, usize::MAX),
+        None => (3_u8, usize::MAX),
     });
 }
 
@@ -579,6 +599,9 @@ pub(crate) fn filter_essential_cookie_records(
         let is_essential = match scope {
             PersonalDomainScope::Weibo => {
                 ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&cookie.name.as_str())
+            }
+            PersonalDomainScope::SinaLogin => {
+                ESSENTIAL_SINA_LOGIN_COOKIE_NAMES.contains(&cookie.name.as_str())
             }
             PersonalDomainScope::SinaSso => {
                 ESSENTIAL_SINA_SSO_COOKIE_NAMES.contains(&cookie.name.as_str())
@@ -912,10 +935,20 @@ pub fn is_weibo_personal_domain(domain: &str) -> bool {
     matches!(domain, "weibo.com" | ".weibo.com")
 }
 
-/// Return `true` when `domain` is a Sina SSO cookie domain (`.sina.com.cn`, `sina.com.cn`, or `login.sina.com.cn`).
+/// Return `true` when `domain` is Sina's SSO login host (`.login.sina.com.cn` or `login.sina.com.cn`).
+#[must_use]
+pub fn is_sina_login_domain(domain: &str) -> bool {
+    matches!(domain, ".login.sina.com.cn" | "login.sina.com.cn")
+}
+
+/// Return `true` when `domain` is a Sina SSO cookie domain (`.sina.com.cn`, `sina.com.cn`,
+/// `.login.sina.com.cn`, or `login.sina.com.cn`).
 #[must_use]
 pub fn is_sina_sso_domain(domain: &str) -> bool {
-    matches!(domain, ".sina.com.cn" | "sina.com.cn" | "login.sina.com.cn")
+    matches!(
+        domain,
+        ".sina.com.cn" | "sina.com.cn" | ".login.sina.com.cn" | "login.sina.com.cn"
+    )
 }
 
 pub(crate) fn is_allowed_personal_cookie(cookie: &StorageCookie) -> bool {
@@ -924,6 +957,9 @@ pub(crate) fn is_allowed_personal_cookie(cookie: &StorageCookie) -> bool {
         && match personal_domain_scope(&cookie.domain) {
             Some(PersonalDomainScope::Weibo) => {
                 ESSENTIAL_WEIBO_COOKIE_NAMES.contains(&cookie.name.as_str())
+            }
+            Some(PersonalDomainScope::SinaLogin) => {
+                ESSENTIAL_SINA_LOGIN_COOKIE_NAMES.contains(&cookie.name.as_str())
             }
             Some(PersonalDomainScope::SinaSso) => {
                 ESSENTIAL_SINA_SSO_COOKIE_NAMES.contains(&cookie.name.as_str())
@@ -936,7 +972,7 @@ pub(crate) fn is_cookie_expired(cookie: &StorageCookie, now_epoch: f64) -> bool 
     matches!(cookie.expires, Some(exp) if exp > 0.0 && exp <= now_epoch)
 }
 
-/// Return `true` when `cookies` include an unexpired Sina SSO `SCF` token for silent renewal.
+/// Return `true` when `cookies` include an unexpired Sina SSO `ALC` token on `login.sina.com.cn`.
 #[must_use]
 pub fn has_sina_sso_renewal(cookies: &[StorageCookie]) -> bool {
     has_sina_sso_renewal_at(cookies, current_epoch_seconds())
@@ -946,10 +982,10 @@ pub fn has_sina_sso_renewal(cookies: &[StorageCookie]) -> bool {
 #[must_use]
 pub fn has_sina_sso_renewal_at(cookies: &[StorageCookie], now_epoch: f64) -> bool {
     cookies.iter().any(|c| {
-        c.name == "SCF"
+        c.name == "ALC"
             && !c.value.is_empty()
             && !is_cookie_expired(c, now_epoch)
-            && is_sina_sso_domain(&c.domain)
+            && is_sina_login_domain(&c.domain)
     })
 }
 
@@ -1107,6 +1143,11 @@ impl WeiboCookieJar {
             .iter_any()
             .map(storage_cookie_from_store)
             .collect()
+    }
+
+    /// Clear all cookies in this jar (used when invalidating a superseded session).
+    pub(crate) fn clear(&self) {
+        *self.store_guard() = cookie_store::CookieStore::default();
     }
 
     /// Insert or replace a [`StorageCookie`], enforcing `Secure` even for imported cookies.

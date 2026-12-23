@@ -15,9 +15,10 @@ use crate::models::WeiboError;
 use crate::session::{
     ESSENTIAL_WEIBO_COOKIE_NAMES, StorageCookie, WeiboCookieJar, current_epoch_seconds,
     filter_essential_cookie_records, has_sina_sso_renewal_at, is_allowed_personal_cookie,
-    is_cookie_expired, is_devtools_cookie_table, is_sina_sso_domain, is_valid_auth_cookie_value,
-    is_weibo_personal_domain, parse_devtools_tsv_cookies, parse_weibo_cookie_str,
-    personal_domain_scope, sort_personal_cookies, storage_cookie_from_store,
+    is_cookie_expired, is_devtools_cookie_table, is_sina_login_domain, is_sina_sso_domain,
+    is_valid_auth_cookie_value, is_weibo_personal_domain, parse_devtools_tsv_cookies,
+    parse_weibo_cookie_str, personal_domain_scope, sort_personal_cookies,
+    storage_cookie_from_store,
 };
 
 pub(crate) const EXPIRED_HINT: &str =
@@ -218,8 +219,8 @@ pub fn personal_cookies(resolved: &ResolvedCredential) -> Result<Vec<StorageCook
     parse_personal_session(resolved).map(|session| session.cookies)
 }
 
-/// Only the `.weibo.com` `SUB` identifies the personal login (falling back to `.sina.com.cn` `SCF`
-/// only when a locally expired `SUB` is awaiting verified same-account SSO renewal).
+/// Only the `.weibo.com` `SUB` identifies the personal login (falling back to `.login.sina.com.cn`
+/// `ALC` only when a locally expired `SUB` is awaiting verified same-account SSO renewal).
 #[must_use]
 pub fn personal_login_id(cookies: &[StorageCookie]) -> Option<LoginId> {
     cookies
@@ -228,7 +229,7 @@ pub fn personal_login_id(cookies: &[StorageCookie]) -> Option<LoginId> {
         .or_else(|| {
             cookies
                 .iter()
-                .find(|c| c.name == "SCF" && is_sina_sso_domain(&c.domain))
+                .find(|c| c.name == "ALC" && is_sina_login_domain(&c.domain))
         })
         .map(|c| CredentialKey::WeiboCookie.login_id(&c.value))
 }
@@ -290,9 +291,10 @@ impl KeyringSession {
 
     /// Bind the verified Weibo account UID observed on an authenticated first-party response.
     ///
-    /// Never overwrites an already-bound different account UID. When `.sina.com.cn` SSO cookies
-    /// are present in a writable keyring entry, persists `account_uid` atomically so restarts can
-    /// verify same-account continuity before renewing an expired `SUB`.
+    /// Never overwrites an already-bound different account UID. When an unexpired
+    /// `.login.sina.com.cn` `ALC` renewal token is present in a writable keyring entry, persists
+    /// `account_uid` atomically so restarts can verify same-account continuity before renewing an
+    /// expired `SUB`.
     pub(crate) fn record_verified_account_uid(&self, uid: &str) {
         if !is_valid_account_uid(uid) {
             return;
@@ -837,6 +839,8 @@ mod tests {
         let initial = serde_json::to_string(&vec![
             test_cookie("SUB", "old_weibo_sub", ".weibo.com", Some(future)),
             test_cookie("SCF", "long_weibo_scf", ".weibo.com", Some(future)),
+            test_cookie("ALC", "old_login_alc", ".login.sina.com.cn", Some(future)),
+            test_cookie("SVB", "long_login_svb", ".login.sina.com.cn", Some(future)),
             test_cookie("SCF", "long_sina_scf", ".sina.com.cn", Some(future)),
             test_cookie("SUB", "old_sina_sub", ".sina.com.cn", Some(future)),
         ])
@@ -846,7 +850,7 @@ mod tests {
         assert_eq!(session.login_id(), Some(KEY.login_id("old_weibo_sub")));
         let jar = WeiboCookieJar::new();
 
-        // Passive weibo.com WBPSESS rotation must never drop or overwrite `.sina.com.cn` cookies.
+        // Passive weibo.com WBPSESS rotation must never drop or overwrite Sina SSO cookies.
         respond(
             &session,
             &jar,
@@ -855,6 +859,9 @@ mod tests {
             &["WBPSESS=rotated_sess; Path=/; Max-Age=86400; HttpOnly"],
         );
         let after_wbpsess = personal_cookies(&credential(store.as_ref())).unwrap();
+        assert!(after_wbpsess.iter().any(|c| {
+            c.name == "ALC" && c.domain == ".login.sina.com.cn" && c.value == "old_login_alc"
+        }));
         assert!(after_wbpsess.iter().any(|c| {
             c.name == "SCF" && c.domain == ".sina.com.cn" && c.value == "long_sina_scf"
         }));
@@ -889,11 +896,18 @@ mod tests {
             SsoPersistOutcome::Failed
         );
 
-        // Silent SSO renewal merges fresh `.weibo.com` + `.sina.com.cn` cookies while keeping SCF.
+        // Silent SSO renewal merges fresh `.weibo.com`, rotated `.login.sina.com.cn` ALC, and
+        // `.sina.com.cn` cookies while keeping SVB and SCF.
         assert_eq!(
             session.record_sso_renewal(
                 &[
                     test_cookie("SUB", "new_weibo_sub", ".weibo.com", Some(future)),
+                    test_cookie(
+                        "ALC",
+                        "rotated_login_alc",
+                        ".login.sina.com.cn",
+                        Some(future)
+                    ),
                     test_cookie("ALF", "1900000001", ".sina.com.cn", Some(future)),
                 ],
                 "1000000001",
@@ -907,6 +921,12 @@ mod tests {
             c.name == "SUB" && c.domain == ".weibo.com" && c.value == "new_weibo_sub"
         }));
         assert!(after_sso.cookies.iter().any(|c| {
+            c.name == "ALC" && c.domain == ".login.sina.com.cn" && c.value == "rotated_login_alc"
+        }));
+        assert!(after_sso.cookies.iter().any(|c| {
+            c.name == "SVB" && c.domain == ".login.sina.com.cn" && c.value == "long_login_svb"
+        }));
+        assert!(after_sso.cookies.iter().any(|c| {
             c.name == "SCF" && c.domain == ".sina.com.cn" && c.value == "long_sina_scf"
         }));
         assert!(
@@ -917,14 +937,14 @@ mod tests {
     }
 
     #[test]
-    fn expired_sub_loads_only_when_verified_account_uid_and_unexpired_sina_scf_are_present() {
+    fn expired_sub_loads_only_when_verified_account_uid_and_unexpired_sina_alc_are_present() {
         let future = current_epoch_seconds() + 86_400.0;
         let unverified = ResolvedCredential {
             source: CredentialSource::Keyring,
             value: Some(
                 serde_json::to_string(&vec![
                     test_cookie("SUB", "expired_sub", ".weibo.com", Some(1.0)),
-                    test_cookie("SCF", "valid_sina_scf", ".sina.com.cn", Some(future)),
+                    test_cookie("ALC", "valid_login_alc", ".login.sina.com.cn", Some(future)),
                 ])
                 .unwrap(),
             ),
@@ -936,7 +956,8 @@ mod tests {
             WeiboError::LoginRequired { expired: true, .. }
         ));
 
-        let verified = ResolvedCredential {
+        // `.sina.com.cn` SCF alone without `.login.sina.com.cn` ALC cannot renew an expired SUB.
+        let scf_only = ResolvedCredential {
             source: CredentialSource::Keyring,
             value: Some(
                 serde_json::to_string(&StoredPersonalSession {
@@ -949,11 +970,31 @@ mod tests {
                 .unwrap(),
             ),
         };
+        let err = personal_cookies(&scf_only)
+            .expect_err("expired SUB with SCF only and no ALC must require manual sign-in");
+        assert!(matches!(
+            err,
+            WeiboError::LoginRequired { expired: true, .. }
+        ));
+
+        let verified = ResolvedCredential {
+            source: CredentialSource::Keyring,
+            value: Some(
+                serde_json::to_string(&StoredPersonalSession {
+                    account_uid: Some("1000000001".to_owned()),
+                    cookies: vec![
+                        test_cookie("SUB", "expired_sub", ".weibo.com", Some(1.0)),
+                        test_cookie("ALC", "valid_login_alc", ".login.sina.com.cn", Some(future)),
+                    ],
+                })
+                .unwrap(),
+            ),
+        };
         let loaded =
-            parse_personal_session(&verified).expect("verified UID + Sina SCF allows load");
+            parse_personal_session(&verified).expect("verified UID + Sina ALC allows load");
         assert_eq!(loaded.account_uid.as_deref(), Some("1000000001"));
         assert_eq!(loaded.cookies.len(), 1);
-        assert_eq!(loaded.cookies[0].domain, ".sina.com.cn");
+        assert_eq!(loaded.cookies[0].domain, ".login.sina.com.cn");
 
         // Passive WBPSESS rotation while SUB is locally expired must never overwrite the keyring
         // with a SUB-less JSON payload.
@@ -978,6 +1019,7 @@ mod tests {
         let tsv = concat!(
             "\u{FEFF}Name\tValue\tDomain\tPath\tExpires / Max-Age\tSize\tHttpOnly\tSecure\n",
             "SUB\t_2A25LinuxSub\t.weibo.com\t/\t2037-01-01T00:00:00.000Z\t13\t✓\t✓\n",
+            "ALC\tALC-LinuxTestToken\t.login.sina.com.cn\t/\t2037-01-21T00:00:00.000Z\t18\t✓\t✓\n",
             "SCF\tLinuxSinaScf\t.sina.com.cn\t/\t2037-06-01T00:00:00.000Z\t12\t✓\t✓\n",
             "UOR\t,,example.invalid\t.weibo.com\t/\t2037-01-01T00:00:00.000Z\t17\t\t\n",
         );
@@ -986,11 +1028,16 @@ mod tests {
             value: Some(tsv.to_owned()),
         })
         .expect("mounted DevTools TSV table");
-        assert_eq!(from_tsv.len(), 2);
+        assert_eq!(from_tsv.len(), 3);
         assert!(
             from_tsv
                 .iter()
                 .any(|c| c.name == "SUB" && c.domain == ".weibo.com")
+        );
+        assert!(
+            from_tsv
+                .iter()
+                .any(|c| c.name == "ALC" && c.domain == ".login.sina.com.cn")
         );
         assert!(
             from_tsv
@@ -1000,7 +1047,7 @@ mod tests {
 
         let future = current_epoch_seconds() + 86_400.0;
         let bom_json = format!(
-            "\u{FEFF}[{{\"name\":\"SUB\",\"value\":\"_2A25JsonSub\",\"domain\":\".weibo.com\",\"expirationDate\":{future}}},{{\"name\":\"SCF\",\"value\":\"JsonSinaScf\",\"domain\":\".sina.com.cn\",\"expirationDate\":{future}}},{{\"name\":\"SINAGLOBAL\",\"value\":\"123.456\",\"domain\":\".weibo.com\"}}]"
+            "\u{FEFF}[{{\"name\":\"SUB\",\"value\":\"_2A25JsonSub\",\"domain\":\".weibo.com\",\"expirationDate\":{future}}},{{\"name\":\"ALC\",\"value\":\"ALC-JsonToken\",\"domain\":\".login.sina.com.cn\",\"expirationDate\":{future}}},{{\"name\":\"SINAGLOBAL\",\"value\":\"123.456\",\"domain\":\".weibo.com\"}}]"
         );
         let from_json = personal_cookies(&ResolvedCredential {
             source: CredentialSource::CredentialFile,
@@ -1017,7 +1064,12 @@ mod tests {
         let future = current_epoch_seconds() + 86_400.0;
         let initial = serde_json::to_string(&vec![
             test_cookie("SUB", "shared_sub", ".weibo.com", Some(future)),
-            test_cookie("SCF", "shared_sina_scf", ".sina.com.cn", Some(future)),
+            test_cookie(
+                "ALC",
+                "shared_login_alc",
+                ".login.sina.com.cn",
+                Some(future),
+            ),
         ])
         .unwrap();
         store.set(KEY, &initial).unwrap();

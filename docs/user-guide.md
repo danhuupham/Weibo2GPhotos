@@ -11,7 +11,7 @@
   status. Studio shows them read-only in **Connections**. Neither Studio nor
   `auth set`/`auth clear` can change the files.
 
-- **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On Windows, when you paste a browser `Cookie` header or the DevTools **Application → Cookies** table for `https://weibo.com` in **Settings** → **Connections**, Studio keeps only the essential Weibo (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`, `SCF`, `ALF`) and Sina SSO (`.sina.com.cn` `SCF`, `ALF`, `SUB`, `SUBP`) cookies in the keyring. Including the `.sina.com.cn` rows from the DevTools Cookies table enables silent SSO renewal when Weibo expires `SUB` after ~7 days.
+- **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On Windows, when you paste a browser `Cookie` header or the DevTools **Application → Cookies** table for `https://weibo.com` in **Settings** → **Connections**, Studio keeps only the essential Weibo (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`, `SCF`, `ALF`) and Sina SSO (`.login.sina.com.cn` `ALC`, `SVB` and `.sina.com.cn` `SCF`, `ALF`, `SUB`, `SUBP`) cookies in the keyring. To enable silent SSO renewal when Weibo expires `SUB` after ~7 days, paste both the `https://weibo.com` table and the `https://login.sina.com.cn/favicon.ico` table (which contains the rolling 30-day `.login.sina.com.cn` `ALC` cookie) together; `.sina.com.cn` `SCF` alone is not enough for renewal.
 - **Google Photos** — For uploads, supply `GP_AUTH_DATA` using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
 
 Studio and `weibo2gphotos auth status` on either platform [check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
@@ -73,21 +73,29 @@ on the items still being available in Google Photos.
 ### Weibo asks me to sign in again
 
 Weibo typically expires a personal `SUB` session after about 7 days. When you
-import the browser DevTools Cookies table (including `.sina.com.cn` `SCF` and
-`ALF`), the app binds the signed-in account during active personal feed or
-follow access and can [silently renew `SUB` for that same account through Sina
-SSO and save the update in the Windows keyring](design/operations.md#personal-cookie-updates).
+import the browser DevTools Cookies tables from both `https://weibo.com` and
+`https://login.sina.com.cn/favicon.ico` (including the rolling 30-day
+`.login.sina.com.cn` `ALC` cookie; `.sina.com.cn` `SCF` alone is not enough),
+the app verifies and binds the signed-in account during active personal access
+via `https://weibo.com/` and can [silently renew `SUB` for that same account
+through Sina SSO and save the update in the Windows keyring](design/operations.md#personal-cookie-updates).
 On Linux, renewed cookies stay in memory for the active process and the CLI
 never updates mounted credential files. If account identity cannot be verified,
-changes account, or Weibo revokes the long-lived SSO token or asks for
-interactive sign-in:
+changes account, or Weibo revokes `ALC` or asks for interactive sign-in:
 
 1. Sign in to `https://weibo.com` in your browser, open **F12 → Application →
    Cookies → `https://weibo.com`**, and copy all cookie rows (or copy the
    `Cookie` header if you do not need silent SSO renewal).
-2. On Windows, paste it into **Settings** → **Connections** and select
-   **Save Cookie**, or pipe it into `weibo2gphotos auth set weibo-cookie`.
-   On Linux, replace the mounted `WEIBO_COOKIE` file through the service that provides it.
+2. For silent SSO renewal, open `https://login.sina.com.cn/favicon.ico` in the
+   same signed-in browser (using `/favicon.ico` avoids a redirect to
+   `my.sina.com.cn`), open **F12 → Application → Cookies →
+   `https://login.sina.com.cn`**, and copy those rows too (specifically `ALC`
+   and `SVB`).
+3. On Windows, paste both tables together (one right after the other; repeated
+   header rows are skipped automatically) into **Settings** → **Connections**
+   and select **Save Cookie**, or pipe them into `weibo2gphotos auth set
+   weibo-cookie`. On Linux, replace the mounted `WEIBO_COOKIE` file through the
+   service that provides it.
 
 Retry the interrupted operation. For public posts, clear the Windows keyring
 entry or remove the Linux credential file to use Visitor mode.

@@ -38,12 +38,13 @@ pub use models::{
 };
 pub use parser::{clean_html_text, normalize_live_video_url, parse_post_str, parse_weibo_datetime};
 pub use session::{
-    DESKTOP_HOME_URL, ESSENTIAL_SINA_SSO_COOKIE_NAMES, ESSENTIAL_WEIBO_COOKIE_NAMES,
-    NormalizedWeiboCookie, StorageCookie, VISITOR_CACHE_FILENAME, VisitorCookieCache,
-    VisitorTokens, WeiboCookieJar, WeiboSessionMode, has_sina_sso_renewal, has_sina_sso_renewal_at,
-    is_sina_sso_domain, is_weibo_domain, is_weibo_personal_domain, load_visitor_cache,
-    normalize_weibo_cookie, parse_visitor_jsonp, parse_weibo_cookie_str,
-    resolve_visitor_cache_path, resolve_weibo_cookie_with_store, save_visitor_cache,
+    DESKTOP_HOME_URL, ESSENTIAL_SINA_LOGIN_COOKIE_NAMES, ESSENTIAL_SINA_SSO_COOKIE_NAMES,
+    ESSENTIAL_WEIBO_COOKIE_NAMES, NormalizedWeiboCookie, StorageCookie, VISITOR_CACHE_FILENAME,
+    VisitorCookieCache, VisitorTokens, WeiboCookieJar, WeiboSessionMode, has_sina_sso_renewal,
+    has_sina_sso_renewal_at, is_sina_login_domain, is_sina_sso_domain, is_weibo_domain,
+    is_weibo_personal_domain, load_visitor_cache, normalize_weibo_cookie, parse_visitor_jsonp,
+    parse_weibo_cookie_str, resolve_visitor_cache_path, resolve_weibo_cookie_with_store,
+    save_visitor_cache,
 };
 pub use shard_selector::{ShardFailureKind, SinaShardSelector};
 pub use user_parser::{

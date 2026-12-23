@@ -1259,6 +1259,9 @@ fn sample_devtools_cookie_table() -> &'static str {
         "EVIL\tignored\t.attacker.example\t/\t2037-08-01T00:00:00.000Z\t7\t\t✓\t\n",
         "WBPSESS\tSyntheticWbpsess==\tweibo.com\t/\t2037-02-01T00:00:00.000Z\t18\t✓\t✓\t\n",
         "XSRF-TOKEN\tSyntheticXsrf\tweibo.com\t/\tSession\t13\t\t✓\t\n",
+        "Name\tValue\tDomain\tPath\tExpires / Max-Age\tSize\tHttpOnly\tSecure\tSameSite\n",
+        "ALC\tALC-SyntheticLoginToken\t.login.sina.com.cn\t/\t2037-01-21T00:00:00.000Z\t23\t✓\t✓\tNone\n",
+        "SVB\t_2AkSyntheticSvbToken\t.login.sina.com.cn\t/\t2037-09-23T00:00:00.000Z\t21\t\t✓\t\n",
     )
 }
 
@@ -1285,18 +1288,26 @@ fn normalize_weibo_cookie_parses_devtools_table_and_json_with_sina_sso() {
     assert_eq!(norm.dropped_count, 3);
     assert!(norm.serialized.starts_with('['));
     assert!(!format!("{norm:?}").contains("SyntheticWeiboSub"));
-    assert!(!format!("{norm:?}").contains("SyntheticSinaScf"));
+    assert!(!format!("{norm:?}").contains("SyntheticLoginToken"));
 
     let resolved = ResolvedCredential {
         value: Some(norm.serialized.clone()),
         source: CredentialSource::Keyring,
     };
     let parsed = personal_cookies(&resolved).expect("round-trip stored JSON cookies");
-    assert_eq!(parsed.len(), 10);
+    assert_eq!(parsed.len(), 12);
     assert!(has_sina_sso_renewal(&parsed));
     assert!(parsed.iter().any(|c| {
         c.name == "SUB" && c.domain == ".weibo.com" && c.http_only && c.expires.is_some()
     }));
+    assert!(parsed.iter().any(|c| {
+        c.name == "ALC" && c.domain == ".login.sina.com.cn" && c.http_only && c.expires.is_some()
+    }));
+    assert!(
+        parsed.iter().any(|c| {
+            c.name == "SVB" && c.domain == ".login.sina.com.cn" && c.expires.is_some()
+        })
+    );
     assert!(parsed.iter().any(|c| {
         c.name == "SCF" && c.domain == ".sina.com.cn" && c.http_only && c.expires.is_some()
     }));
@@ -1305,6 +1316,16 @@ fn normalize_weibo_cookie_parses_devtools_table_and_json_with_sina_sso() {
             .iter()
             .any(|c| { c.name == "XSRF-TOKEN" && c.domain == "weibo.com" && c.expires.is_none() })
     );
+
+    // `.sina.com.cn` SCF alone without `.login.sina.com.cn` ALC does not enable SSO auto-renew.
+    let scf_only = concat!(
+        "SUB\t_2A25SyntheticWeiboSub\t.weibo.com\t/\t2037-12-01T00:00:00.000Z\t22\t✓\t✓\tNone\n",
+        "SCF\tSyntheticSinaScfToken.\t.sina.com.cn\t/\t2037-06-01T00:00:00.000Z\t22\t✓\t✓\tNone\n",
+    );
+    let scf_only_norm = normalize_weibo_cookie(scf_only)
+        .expect("parse SCF-only table")
+        .expect("non-empty SCF-only cookie");
+    assert!(!scf_only_norm.sso_auto_renew);
 
     // JSON array input also normalizes cleanly and drops non-essential entries.
     let from_json = normalize_weibo_cookie(&norm.serialized)

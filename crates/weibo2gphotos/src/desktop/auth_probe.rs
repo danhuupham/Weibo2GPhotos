@@ -408,7 +408,7 @@ mod tests {
         let credential = ResolvedCredential {
             source: CredentialSource::Keyring,
             value: Some(
-                r#"[{"name":"SUB","value":"weibo_sub","domain":".weibo.com"},{"name":"SUBP","value":"weibo_subp","domain":".weibo.com"},{"name":"SCF","value":"weibo_scf","domain":".weibo.com"},{"name":"SUB","value":"sina_sub","domain":".sina.com.cn"},{"name":"SCF","value":"sina_scf","domain":".sina.com.cn"}]"#
+                r#"[{"name":"SUB","value":"weibo_sub","domain":".weibo.com"},{"name":"SUBP","value":"weibo_subp","domain":".weibo.com"},{"name":"SCF","value":"weibo_scf","domain":".weibo.com"},{"name":"ALC","value":"login_alc","domain":".login.sina.com.cn"},{"name":"SUB","value":"sina_sub","domain":".sina.com.cn"},{"name":"SCF","value":"sina_scf","domain":".sina.com.cn"}]"#
                     .to_owned(),
             ),
         };
@@ -419,6 +419,7 @@ mod tests {
             "{detail}"
         );
         assert!(!detail.contains("weibo_sub"));
+        assert!(!detail.contains("login_alc"));
         assert!(!detail.contains("sina_scf"));
     }
 }

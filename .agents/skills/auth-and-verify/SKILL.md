@@ -72,9 +72,9 @@ Studio and `auth set` keep only the [required fields](../../../crates/w2g-gphoto
 
 Leave `WEIBO_COOKIE` unset for public access. The app [manages the visitor session](../../../docs/design/operations.md#visitor-cache-and-refresh) automatically.
 
-For a personal session, enter the `SUB` value, a full Weibo `Cookie` header, or the browser DevTools **Application → Cookies** table for `https://weibo.com` locally. Studio and `auth set` keep only the [essential Weibo and Sina SSO cookies](../../../docs/design/operations.md#session-modes). Never request or print cookie values in chat.
+For a personal session, enter the `SUB` value, a full Weibo `Cookie` header, or the browser DevTools **Application → Cookies** table for `https://weibo.com` (concatenated with the `https://login.sina.com.cn/favicon.ico` table when enabling silent SSO renewal) locally. Studio and `auth set` keep only the [essential Weibo and Sina SSO cookies](../../../docs/design/operations.md#session-modes). Never request or print cookie values in chat.
 
-Use the current login status and service response to assess expiry. When `.sina.com.cn` `SCF` is stored alongside the Weibo cookies and the account identity has been verified during an active personal session, [silent SSO renewal and automatic keyring updates](../../../docs/design/operations.md#personal-cookie-updates) can refresh an expiring `SUB` for that same account on demand. If identity cannot be verified or login is still required, ask the user to [replace the cookie locally](../../../docs/user-guide.md#weibo-asks-me-to-sign-in-again).
+Use the current login status and service response to assess expiry. When an unexpired `.login.sina.com.cn` `ALC` auto-login cookie is stored alongside the Weibo cookies (`.sina.com.cn` `SCF` alone is insufficient) and the account identity has been verified via `https://weibo.com/` (`window.$CONFIG`) during an active personal session, [silent SSO renewal and automatic keyring updates](../../../docs/design/operations.md#personal-cookie-updates) can refresh an expiring `SUB` for that same account on demand. If identity cannot be verified or login is still required, ask the user to [replace the cookie locally](../../../docs/user-guide.md#weibo-asks-me-to-sign-in-again).
 
 ## Check local configuration
 

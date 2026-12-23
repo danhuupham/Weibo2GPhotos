@@ -722,7 +722,7 @@ impl Service {
     fn note(self) -> &'static str {
         match self {
             Self::Weibo => tr(
-                "A personal cookie is required for Live Feed Watch and weibo-follow. Paste the browser DevTools Cookies table to enable silent SSO renewal.",
+                "A personal cookie is required for Live Feed Watch and weibo-follow. Paste the DevTools Cookies tables from weibo.com and login.sina.com.cn (ALC) for silent SSO renewal.",
             ),
             Self::GooglePhotos => tr(
                 "Required for uploads and maintenance. Only supported authentication fields are retained.",
@@ -4094,6 +4094,7 @@ mod tests {
         #[cfg(windows)]
         fn check_weibo_devtools_table_paste_and_save(cx: &mut TestAppContext) -> Option<()> {
             const WEIBO_SUB: &str = "_2A25SyntheticSettingsSub";
+            const LOGIN_ALC: &str = "ALC-SyntheticSettingsToken";
             const SINA_SCF: &str = "AkIlSyntheticSettingsScf";
             let (studio, cx, _temp) = compact_settings(cx, Language::En)?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
@@ -4102,6 +4103,7 @@ mod tests {
                 "Name\tValue\tDomain\tPath\tExpires / Max-Age\tSize\tHttpOnly\tSecure\r\n\
                  SUB\t{WEIBO_SUB}\t.weibo.com\t/\t2099-01-01T00:00:00.000Z\t25\t✓\t✓\r\n\
                  SUBP\t0033SyntheticSubp\t.weibo.com\t/\t2099-01-01T00:00:00.000Z\t17\t\t✓\r\n\
+                 ALC\t{LOGIN_ALC}\t.login.sina.com.cn\t/\t2099-01-01T00:00:00.000Z\t26\t✓\t✓\r\n\
                  SCF\t{SINA_SCF}\t.sina.com.cn\t/\t2099-01-01T00:00:00.000Z\t24\t✓\t✓\r\n\
                  UOR\t,,www.example.invalid\t.weibo.com\t/\t2099-01-01T00:00:00.000Z\t21\t\t"
             );
@@ -4137,6 +4139,7 @@ mod tests {
                 "Connections detail should report SSO auto-renew readiness"
             );
             assert!(!a11y.contains(WEIBO_SUB), "SUB leaked into a11y tree");
+            assert!(!a11y.contains(LOGIN_ALC), "ALC leaked into a11y tree");
             assert!(!a11y.contains(SINA_SCF), "SCF leaked into a11y tree");
             Some(())
         }

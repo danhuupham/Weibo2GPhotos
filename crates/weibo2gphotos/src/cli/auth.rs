@@ -465,6 +465,7 @@ mod tests {
         let mut out = Vec::new();
         let table = concat!(
             "SUB\t_2A25CliWeiboSub\t.weibo.com\t/\t2037-12-01T00:00:00.000Z\t16\t✓\t✓\tNone\n",
+            "ALC\tALC-CliLoginSecret\t.login.sina.com.cn\t/\t2037-01-21T00:00:00.000Z\t18\t✓\t✓\tNone\n",
             "SCF\tCliSinaScfSecret\t.sina.com.cn\t/\t2037-06-01T00:00:00.000Z\t16\t✓\t✓\tNone\n",
             "ALF\t1900000000\t.sina.com.cn\t/\t2037-01-01T00:00:00.000Z\t10\t\t✓\tNone\n",
             "UOR\t,,example.invalid\t.weibo.com\t/\t2037-08-01T00:00:00.000Z\t17\t\t\t\n",
@@ -481,6 +482,7 @@ mod tests {
         assert_eq!(code, 0);
         let txt = String::from_utf8(out).unwrap();
         assert!(!txt.contains("_2A25CliWeiboSub"));
+        assert!(!txt.contains("ALC-CliLoginSecret"));
         assert!(!txt.contains("CliSinaScfSecret"));
         let json: Value = serde_json::from_str(&txt).unwrap();
         assert_eq!(json["ok"], true);

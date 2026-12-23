@@ -107,7 +107,6 @@ impl WeiboClient {
             let Some((users, next_cursor, total_number)) = parse_follow_page(&payload) else {
                 break;
             };
-            self.try_bind_account_uid_once();
 
             let mut added = 0_usize;
             for raw_user in users {
