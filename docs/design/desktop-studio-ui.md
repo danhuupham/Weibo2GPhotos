@@ -235,10 +235,14 @@ Kit's i18n architecture (`rust_i18n::i18n!("locales", fallback = "en")`,
 as Studio keys in per-locale catalogs such as the
 [Vietnamese catalog](../../crates/weibo2gphotos/locales/vi.yml), and place GPUI
 Component overrides under the `gpui_component` namespace in
-[`locales/ui.yml`](../../crates/weibo2gphotos/locales/ui.yml). Preserve the
-order and count of `{}` placeholders in Studio messages and provide complete
-singular and plural phrases where the language needs them. To add a language,
-place `<id>.yml` beside `vi.yml`, add any needed `gpui_component` entries to
+[`locales/ui.yml`](../../crates/weibo2gphotos/locales/ui.yml). For new messages
+with multiple values, use rust-i18n's named `%{name}` parameters so a
+translation can reorder them. Keep existing `{}` slots in source order. Use
+whole singular/plural phrases or count-neutral labels, not sentence fragments.
+Workers should return data; resolve app-owned wording in the window's current
+language, and leave album names, IDs, and provider error details untouched.
+
+To add a language, place `<id>.yml` beside `vi.yml`, add any component entries to
 `locales/ui.yml`, and append one row to
 [`bundled_languages!`](../../crates/weibo2gphotos/src/desktop/gpui_ui/locale.rs)
 with its primary language ID and native display name. That row supplies the

@@ -24,6 +24,8 @@ use crate::platform::lock::{LockError, ProcessLock};
 
 #[cfg(windows)]
 use super::tray::{TrayAction, TrayController};
+#[cfg(windows)]
+use crate::desktop::gpui_ui::{observe_tray_language, tray_language};
 
 const WINDOW_TITLE: &str = "Weibo2GPhotos Studio";
 
@@ -320,9 +322,16 @@ impl NativeLaunch {
     ) {
         let _progress_wake = self.start_progress_wake(cx);
         #[cfg(windows)]
-        let (mut tray, menu_rx) = {
+        let (mut tray, menu_rx, _language_changes) = {
             let menu_rx = register_tray_events(self.signals.clone());
-            let tray = match TrayController::new(&self.runtime.tray_snapshot()) {
+            let signals = self.signals.clone();
+            let (language, changes) = cx.update(|app| {
+                (
+                    tray_language(app),
+                    observe_tray_language(app, move || signals.notify()),
+                )
+            });
+            let tray = match TrayController::new(&self.runtime.tray_snapshot(), language) {
                 Ok(tray) => Some(tray),
                 Err(err) => {
                     log_error(
@@ -345,7 +354,7 @@ impl NativeLaunch {
                     has_tray && runtime.should_close_to_tray() && set_window_visible(window, false)
                 });
             });
-            (tray, menu_rx)
+            (tray, menu_rx, changes)
         };
 
         while self.wake.recv().await.is_ok() {
@@ -360,7 +369,10 @@ impl NativeLaunch {
                         handle_tray_action(action, cx, &self.runtime, &self.signals);
                     }
                 }
-                tray.update(&self.runtime.tray_snapshot());
+                tray.update(
+                    &self.runtime.tray_snapshot(),
+                    cx.update(|app| tray_language(app)),
+                );
             }
             let show = self.signals.show.swap(false, Ordering::AcqRel);
             if window

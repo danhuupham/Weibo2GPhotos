@@ -631,17 +631,24 @@ fn loupe_busy_cover_keeps_escape_and_tab_without_applying_a_cover(cx: &mut TestA
 fn cleanup_preview_keeps_cancel_and_apply_still_in_compact_vietnamese_studio(
     cx: &mut TestAppContext,
 ) {
-    let result = check_compact_cleanup_preview(cx);
+    let result = check_compact_cleanup_preview(cx, super::super::preferences::Language::Vi);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[gpui::test]
+fn cleanup_preview_keeps_cancel_and_apply_still_in_compact_english_studio(cx: &mut TestAppContext) {
+    let result = check_compact_cleanup_preview(cx, super::super::preferences::Language::En);
     assert!(result.is_ok(), "{result:?}");
 }
 
 fn check_compact_cleanup_preview(
     cx: &mut TestAppContext,
+    language: super::super::preferences::Language,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use crate::desktop::gpui_ui::preferences::{Language, Style};
+    use crate::desktop::gpui_ui::preferences::Style;
     cx.update(|app| {
         let mut style = Style::current(app);
-        style.language = Language::Vi;
+        style.language = language;
         style.size = 18;
         style.reduce_motion = true;
         app.set_global(style);

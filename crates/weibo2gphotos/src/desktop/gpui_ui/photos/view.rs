@@ -1887,7 +1887,9 @@ impl PhotosPane {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .when_some(self.loupe.cover_result.clone(), ParentElement::child)
+                    .when_some(self.loupe.cover_result.as_ref(), |row, outcome| {
+                        row.child(gpui::text!(outcome.text()))
+                    })
                     .child(ledger_metadata(detail)),
             )
             .children(ledger_copy_rows(detail, &scroll.copies))
@@ -2106,7 +2108,15 @@ fn ledger_metadata(detail: &PhotoDetail) -> Div {
                 } else {
                     "{} ({} attempts)"
                 },
-                &[&p.caption_status, &detail.caption_attempts],
+                &[
+                    &match p.caption_status.as_str() {
+                        "" => tr("Pending"),
+                        "applied" => tr("Applied"),
+                        "failed" => tr("Failed"),
+                        unknown => unknown,
+                    },
+                    &detail.caption_attempts,
+                ],
             ),
         ),
         (
@@ -2114,11 +2124,20 @@ fn ledger_metadata(detail: &PhotoDetail) -> Div {
             detail.phash.clone().unwrap_or_else(|| none.to_owned()),
         ),
     ];
-    div().flex().flex_col().gap_1().children(
-        metadata
-            .into_iter()
-            .map(|(label, value)| div().child(format!("{label}: {value}"))),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(
+            metadata
+                .into_iter()
+                .enumerate()
+                .map(|(index, (label, value))| {
+                    div()
+                        .id(("loupe-metadata", index))
+                        .child(gpui::text!(format!("{label}: {value}")))
+                }),
+        )
 }
 
 fn ledger_copy_rows(

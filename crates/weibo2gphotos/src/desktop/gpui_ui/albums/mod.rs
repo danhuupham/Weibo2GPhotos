@@ -449,6 +449,7 @@ impl AlbumsPane {
         if self.writing || self.config_error.is_some() || (!self.is_dirty() && !self.creating) {
             return;
         }
+        let _palette = paint_scope(cx);
         let req = match self.draft.to_upsert_req() {
             Ok(req) => req,
             Err(error) => {

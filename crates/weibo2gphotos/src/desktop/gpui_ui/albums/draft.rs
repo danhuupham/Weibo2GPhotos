@@ -1,6 +1,6 @@
 //! Album form draft and validation, carried forward from the previous Studio editor.
 
-use crate::desktop::gpui_ui::locale::tr;
+use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::types::{AlbumConfigDto, AlbumOverrides, AlbumUpsertReq};
 use w2g_core::config_profiles::{
     normalize_aspect_ratio_list, parse_aspect_ratio_item, parse_uid_list_str, split_comma_tokens,
@@ -61,15 +61,16 @@ pub(super) struct AlbumDraft {
     pub(super) aspect_ratios: String,
 }
 
-fn parse_opt_float_field(raw: &str, key: &str, ctx: &str) -> Result<Option<f64>, String> {
+fn parse_opt_float_field(raw: &str, key: &str, name: &str) -> Result<Option<f64>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
     let val: f64 = trimmed
         .parse()
-        .map_err(|err| format!("'{key}' must be a valid number: {err}"))?;
-    validate_float(key, val, ctx).map_err(|e| e.to_string())?;
+        .map_err(|err| message("'{}' must be a valid number: {}", &[&key, &err]))?;
+    validate_float(key, val, &format!("for album '{name}'"))
+        .map_err(|err| message("Invalid album setting: {}", &[&err]))?;
     Ok(Some(val))
 }
 
@@ -123,19 +124,19 @@ impl AlbumDraft {
         if name.is_empty() {
             return Err(tr("Album name must not be empty.").to_owned());
         }
-        let uids = parse_uid_list_str(&self.uids_text).map_err(|e| e.to_string())?;
+        let uids = parse_uid_list_str(&self.uids_text)
+            .map_err(|err| message("Invalid Weibo UID list: {}", &[&err]))?;
         if uids.is_empty() {
             return Err(tr("At least one Weibo UID is required.").to_owned());
         }
-        let ctx = format!("for album '{name}'");
-        let fc = parse_opt_float_field(&self.face_confidence, "face_confidence_threshold", &ctx)?;
-        let fr = parse_opt_float_field(&self.min_face_ratio, "min_face_ratio", &ctx)?;
+        let fc = parse_opt_float_field(&self.face_confidence, "face_confidence_threshold", name)?;
+        let fr = parse_opt_float_field(&self.min_face_ratio, "min_face_ratio", name)?;
         let mfc = parse_opt_float_field(
             &self.multi_face_confidence,
             "multi_face_confidence_threshold",
-            &ctx,
+            name,
         )?;
-        let fscore = parse_opt_float_field(&self.favorite_min_score, "favorite_min_score", &ctx)?;
+        let fscore = parse_opt_float_field(&self.favorite_min_score, "favorite_min_score", name)?;
         let ratios_trimmed = self.aspect_ratios.trim();
         let aspect_ratios = if ratios_trimmed.is_empty() {
             None
@@ -146,7 +147,10 @@ impl AlbumDraft {
             }
             for item in &parsed {
                 parse_aspect_ratio_item(item).map_err(|reason| {
-                    format!("Invalid aspect ratio '{item}' for album '{name}': {reason}.")
+                    message(
+                        "Invalid aspect ratio '{}' for album '{}': {}.",
+                        &[&item, &name, &reason],
+                    )
                 })?;
             }
             Some(parsed)
@@ -208,7 +212,20 @@ mod tests {
         let edited = draft.to_upsert_req().expect("append a valid source");
         assert_eq!(edited.uids, ["123456", "654321", "100001"]);
         draft.face_confidence = "1.5".to_owned();
-        assert!(draft.to_upsert_req().is_err());
+        let error = draft.to_upsert_req().unwrap_err();
+        assert!(error.contains("face_confidence_threshold") && error.contains("between 0 and 1"));
+        assert_eq!(error.matches(draft.name.as_str()).count(), 1);
+        draft.face_confidence = "n/a".to_owned();
+        assert!(
+            draft
+                .to_upsert_req()
+                .unwrap_err()
+                .contains("must be a valid number")
+        );
+        draft.face_confidence.clear();
+        draft.aspect_ratios = "{}:x".to_owned();
+        let ratio_error = draft.to_upsert_req().unwrap_err();
+        assert!(ratio_error.contains("Ảnh sự kiện mới") && ratio_error.contains("{}:x"));
     }
 
     #[test]

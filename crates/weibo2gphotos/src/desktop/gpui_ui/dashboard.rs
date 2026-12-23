@@ -33,7 +33,7 @@ use super::{
     StudioRoute, Workspace,
     activity::{active_job_row, last_job_row},
     launcher::LauncherJob,
-    notices::{NoticeEvent, NoticeLevel, NoticeSource},
+    notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, SyncAck},
     number,
 };
 use crate::desktop::dashboard_cache::{DashboardState, cached_overview, remember_overview};
@@ -402,7 +402,7 @@ impl DashboardPane {
         }
         let job_action = match action {
             LauncherJob::FullSync => JobAction::Start,
-            LauncherJob::StopSync { job_id } => JobAction::Stop(job_id),
+            LauncherJob::StopSync { job_id } => JobAction::Stop(job_id, JobKind::Sync),
         };
         self.handle_job_action(job_action, cx);
     }
@@ -412,11 +412,18 @@ impl DashboardPane {
             return;
         }
         match action {
-            JobAction::Stop(id) => self.run_job(Some(stop_request(id, false)), cx),
             JobAction::Start => {
                 if self.app.as_ref().is_some_and(can_start) {
-                    self.run_job(None, cx);
+                    self.run_job(None, SyncAck::Started, cx);
                 }
+            }
+            JobAction::Stop(id, kind) => {
+                let ack = if kind == JobKind::Sync {
+                    SyncAck::FinishingBatch
+                } else {
+                    SyncAck::StoppingMaintenance
+                };
+                self.run_job(Some(stop_request(id, false)), ack, cx);
             }
         }
         cx.notify();
@@ -536,11 +543,11 @@ impl DashboardPane {
             return;
         };
         if self.action_task.is_none() && self.app.as_ref().is_some_and(|app| can_force(app, id)) {
-            self.run_job(Some(stop_request(id, true)), cx);
+            self.run_job(Some(stop_request(id, true)), SyncAck::ForceRequested, cx);
         }
     }
 
-    fn run_job(&mut self, stop: Option<SyncStopReq>, cx: &mut Context<'_, Self>) {
+    fn run_job(&mut self, stop: Option<SyncStopReq>, ack: SyncAck, cx: &mut Context<'_, Self>) {
         #[cfg(all(test, debug_assertions, feature = "gpui-ui-test"))]
         if let (Some(stop), Some(recorded)) = (&stop, &self.recorded_stops) {
             recorded.borrow_mut().push(stop.clone());
@@ -552,16 +559,21 @@ impl DashboardPane {
                 Some(req) => runtime.stop_sync_sync(&req),
                 None => runtime.start_sync_sync(&SyncStartReq::default()),
             };
-            response.map(|ok| ok.message).map_err(|error| error.message)
+            response.map(|_| ()).map_err(|error| error.message)
         });
         self.action_task = Some(cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |pane, cx| {
-                let (level, message) = match result {
-                    Ok(message) => (NoticeLevel::Success, message),
-                    Err(message) => (NoticeLevel::Error, message),
-                };
-                cx.emit(NoticeEvent::Show(NoticeSource::Sync, level, message));
+                cx.emit(match result {
+                    Ok(()) => NoticeEvent::Show(
+                        NoticeSource::Sync,
+                        NoticeLevel::Success,
+                        NoticeText::SyncAccepted(ack),
+                    ),
+                    Err(detail) => {
+                        NoticeEvent::Show(NoticeSource::Sync, NoticeLevel::Error, detail.into())
+                    }
+                });
                 pane.action_task = None;
                 pane.refresh(cx);
                 cx.notify();
@@ -573,7 +585,7 @@ impl DashboardPane {
 #[derive(Clone, Copy)]
 enum JobAction {
     Start,
-    Stop(u64),
+    Stop(u64, JobKind),
 }
 
 pub(super) fn job_phase(job: &ActiveJobDto) -> String {
@@ -666,7 +678,7 @@ fn stop_control(
             id,
             text,
             disabled || job.stop_requested,
-            JobAction::Stop(job.id),
+            JobAction::Stop(job.id, job.kind),
         )
     };
     h_flex()
@@ -1692,6 +1704,7 @@ mod tests {
             scope: None,
             started_at: String::new(),
             finished_at: String::new(),
+            local_summary: None,
             summary: format!("Synced: 2 uploaded, 3 matched, 1 failed {private}"),
             error: None,
         });
@@ -2701,6 +2714,7 @@ mod tests {
             scope: None,
             started_at: String::new(),
             finished_at: String::new(),
+            local_summary: None,
             summary: "12 uploaded, 0 failed".into(),
             error: None,
         });
