@@ -25,12 +25,15 @@ Never copy credentials into the repository or read/print secret values in shell 
 
 ## Configure on Windows
 
-- **Desktop Studio:** Open **Settings** → **Connections**, paste into the **Weibo** or **Google Photos** masked field, and select **Save Cookie** / **Save Token** (or **Clear** to delete the keyring entry).
+- **Desktop Studio:** Open **Settings** → **Connections**. For Weibo, choose **Sign in with QR…** to scan with the Weibo mobile app in an isolated session, or paste a cookie into the masked field and select **Save Cookie**. For Google Photos, paste into the masked field and select **Save Token** (or **Clear** to delete either keyring entry).
 - **Windows CLI (reads from stdin so secrets stay out of command arguments):**
 
 ```powershell
 # Inspect local credential status and source (never prints secrets)
 cargo run --release -p weibo2gphotos -- auth status --toon
+
+# Sign in to Weibo by scanning a QR code in the terminal (saves essential cookies to keyring)
+cargo run --release -p weibo2gphotos -- auth qr-login --toon
 
 # Save credentials from stdin (normalizes essential cookies / required fields)
 cargo run --release -p weibo2gphotos -- auth set gp-auth --toon
@@ -46,7 +49,7 @@ cargo run --release -p weibo2gphotos -- auth clear all --toon
 
 Mount already-authorized values as [owner-only files](../../../README.md#set-up-linux-sync)
 and run `weibo2gphotos auth status --toon`. Rotate or remove mounted files
-at their source, not with `auth set` or `auth clear`.
+at their source, not with `auth set`, `auth qr-login` or `auth clear`.
 
 ## `GP_AUTH_DATA` format
 
@@ -72,7 +75,7 @@ Studio and `auth set` keep only the [required fields](../../../crates/w2g-gphoto
 
 Leave `WEIBO_COOKIE` unset for public access. The app [manages the visitor session](../../../docs/design/operations.md#visitor-cache-and-refresh) automatically.
 
-For a personal session, enter the `SUB` value or the full Weibo `Cookie` header locally. Studio and `auth set` keep only the [essential cookies](../../../docs/design/operations.md#session-modes). Never request or print cookie values in chat.
+For a personal session on Windows, use **Sign in with QR…** in Studio or `weibo2gphotos auth qr-login` to establish an isolated session, or enter the `SUB` value or full Weibo `Cookie` header locally. Studio, `auth qr-login`, and `auth set` keep only the [essential cookies](../../../docs/design/operations.md#session-modes). Never request or print cookie values in chat.
 
 Use the current login status and service response to assess expiry. [Automatic keyring updates](../../../docs/design/operations.md#personal-cookie-updates) depend on Weibo issuing persistent cookies. If login is required, ask the user to [replace the cookie locally](../../../docs/user-guide.md#weibo-asks-me-to-sign-in-again).
 

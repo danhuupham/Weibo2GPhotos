@@ -183,7 +183,7 @@ impl Commands {
                 AlbumSubcommand::RemoveItems(args) => &args.output,
             },
             Self::Auth(cmd) => match &cmd.action {
-                AuthSubcommand::Status(args) => args,
+                AuthSubcommand::Status(args) | AuthSubcommand::QrLogin(args) => args,
                 AuthSubcommand::Set(args) => &args.output,
                 AuthSubcommand::Clear(args) => &args.output,
             },
@@ -805,6 +805,15 @@ pub enum AuthSubcommand {
         doc = "Remove stored credentials from the OS keyring."
     )]
     Clear(AuthClearArgs),
+    #[cfg_attr(
+        target_os = "linux",
+        doc = "Unavailable on Linux: update the read-only mounted credential file at its source."
+    )]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        doc = "Sign in to Weibo by scanning a QR code with the Weibo mobile app and save to the OS keyring."
+    )]
+    QrLogin(OutputArgs),
 }
 
 #[derive(Debug, Args)]

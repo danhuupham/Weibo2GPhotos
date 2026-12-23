@@ -11,8 +11,9 @@ use w2g_core::config::Settings;
 use w2g_core::config_profiles::ScreeningConfig;
 use w2g_core::config_profiles::SearchTrashConfig;
 use w2g_core::credentials::{
-    CredentialKey, CredentialStore, default_credential_store, delete_credential_from,
-    save_credential_to,
+    ConditionalSaveOutcome, CredentialBaseline, CredentialKey, CredentialStore,
+    default_credential_store, delete_credential_from, save_credential_if_unchanged,
+    save_credential_to, snapshot_credential_baseline,
 };
 use w2g_core::logging::{LoggerInitOptions, setup_logging, shutdown_logging};
 use w2g_core::pacing::sleep_with_stop;
@@ -34,7 +35,8 @@ use w2g_sync::ports::FaceAnalyzer;
 use w2g_sync::sync_run::FaceFilterError;
 use w2g_weibo::client::WeiboClient;
 use w2g_weibo::find_uid::{FindUidRequest, lookup_find_uid};
-use w2g_weibo::session::normalize_weibo_cookie;
+use w2g_weibo::qr_login::QrLoginResult;
+use w2g_weibo::session::{normalize_weibo_cookie, personal_cookies, personal_login_id};
 
 use crate::desktop::auth_probe::AuthProbe;
 use crate::desktop::config_service::{
@@ -614,6 +616,68 @@ impl DesktopRuntime {
             summary,
             updated_gp_auth: req.gp_auth_data.is_some(),
             updated_weibo_cookie: req.weibo_cookie.is_some(),
+        })
+    }
+
+    /// Snapshot the current Weibo keyring entry under the shared write lock before starting QR sign-in.
+    pub fn snapshot_weibo_credential_baseline(&self) -> Result<CredentialBaseline, BackendError> {
+        self.inner.config.require_live()?;
+        snapshot_credential_baseline(self.inner.credentials.as_ref(), CredentialKey::WeiboCookie)
+            .map_err(|e| BackendError::internal(e.to_string()))
+    }
+
+    /// Persist a verified Weibo QR sign-in session to the OS keyring only if the entry still
+    /// matches `baseline` under the shared write lock and `stop_event` has not been set.
+    pub fn save_weibo_qr_session_sync(
+        &self,
+        result: &QrLoginResult,
+        baseline: &CredentialBaseline,
+        stop_event: Option<&StopEvent>,
+    ) -> Result<CredentialsUpdateResp, BackendError> {
+        self.inner.config.require_live()?;
+        if stop_event.is_some_and(StopEvent::is_set) {
+            return Err(BackendError::unavailable("Weibo QR sign-in canceled."));
+        }
+        let store = self.inner.credentials.as_ref();
+        let cookies = personal_cookies(&w2g_core::credentials::ResolvedCredential {
+            source: w2g_core::credentials::CredentialSource::Keyring,
+            value: Some(result.serialized().to_owned()),
+        })
+        .map_err(|e| BackendError::bad_request(e.to_string()))?;
+        match save_credential_if_unchanged(
+            store,
+            CredentialKey::WeiboCookie,
+            baseline,
+            result.serialized(),
+            stop_event,
+        )
+        .map_err(|e| BackendError::internal(e.to_string()))?
+        {
+            ConditionalSaveOutcome::Saved => {}
+            ConditionalSaveOutcome::Stale => {
+                self.inner.auth.invalidate();
+                (self.inner.notify_ui)();
+                return Err(BackendError::conflict(
+                    "Weibo credentials changed while QR sign-in was in progress. The pending QR sign-in was discarded.",
+                ));
+            }
+            ConditionalSaveOutcome::Canceled => {
+                return Err(BackendError::unavailable("Weibo QR sign-in canceled."));
+            }
+        }
+        if let Some(login) = personal_login_id(&cookies) {
+            login.set_rejected(false);
+        }
+        self.inner.auth.invalidate();
+        self.inner.watcher.notify_credentials_changed();
+        (self.inner.notify_ui)();
+        let auth = self.inner.auth.check_cached();
+        let kept = result.kept_names().join(", ");
+        Ok(CredentialsUpdateResp {
+            auth,
+            summary: format!("Signed in to Weibo via QR ({kept})"),
+            updated_gp_auth: false,
+            updated_weibo_cookie: true,
         })
     }
 
@@ -1283,5 +1347,120 @@ mod tests {
                 .cleanup_scope
                 .is_none()
         );
+    }
+
+    #[test]
+    fn save_weibo_qr_session_clears_rejected_login_and_blocks_demo_mode() {
+        use w2g_core::credentials::{CredentialSource, MemoryCredentialStore, ResolvedCredential};
+
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryCredentialStore::default());
+        let cloned = Arc::clone(&store);
+        let runtime_store: Arc<dyn CredentialStore> = cloned;
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            temp.path().join("state.sqlite3"),
+            runtime_store,
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let serialized = serde_json::json!([
+            {
+                "name": "SUB",
+                "value": "_2A25RuntimeQrClearRejected",
+                "domain": ".weibo.com",
+                "path": "/",
+                "expires": 4_102_444_800.0,
+                "secure": true,
+                "httpOnly": true
+            }
+        ])
+        .to_string();
+        let cookies = personal_cookies(&ResolvedCredential {
+            source: CredentialSource::Keyring,
+            value: Some(serialized.clone()),
+        })
+        .unwrap();
+        let login = personal_login_id(&cookies).unwrap();
+        login.set_rejected(true);
+        assert!(login.is_rejected());
+
+        let baseline = runtime.snapshot_weibo_credential_baseline().unwrap();
+        let result = QrLoginResult::from_parts(serialized.clone(), vec!["SUB".to_owned()]);
+        let resp = runtime
+            .save_weibo_qr_session_sync(&result, &baseline, None)
+            .unwrap();
+        assert!(!login.is_rejected());
+        assert!(resp.updated_weibo_cookie);
+        assert_eq!(
+            resp.auth.weibo_status,
+            crate::desktop::types::ConnectionStatus::Configured
+        );
+
+        let invalid = QrLoginResult::from_parts("[]".to_owned(), Vec::new());
+        let baseline2 = runtime.snapshot_weibo_credential_baseline().unwrap();
+        assert!(
+            runtime
+                .save_weibo_qr_session_sync(&invalid, &baseline2, None)
+                .is_err()
+        );
+
+        // Concurrent Clear discards stale QR result without restoring old or QR cookies.
+        let before_clear = runtime.snapshot_weibo_credential_baseline().unwrap();
+        delete_credential_from(store.as_ref(), CredentialKey::WeiboCookie).unwrap();
+        let stale_after_clear = runtime
+            .save_weibo_qr_session_sync(&result, &before_clear, None)
+            .unwrap_err();
+        assert_eq!(stale_after_clear.kind, BackendErrorKind::Conflict);
+        assert_eq!(store.get(CredentialKey::WeiboCookie).unwrap(), None);
+
+        // Concurrent Replace discards stale QR result without overwriting newer login.
+        let before_replace = runtime.snapshot_weibo_credential_baseline().unwrap();
+        let manual = "SUB=_2A25ManualNewerLogin";
+        save_credential_to(store.as_ref(), CredentialKey::WeiboCookie, manual).unwrap();
+        let stale_after_replace = runtime
+            .save_weibo_qr_session_sync(&result, &before_replace, None)
+            .unwrap_err();
+        assert_eq!(stale_after_replace.kind, BackendErrorKind::Conflict);
+        assert_eq!(
+            store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+            Some(manual)
+        );
+
+        // Cancellation before persistence leaves stored credentials untouched.
+        let before_cancel = runtime.snapshot_weibo_credential_baseline().unwrap();
+        let stop = StopEvent::new();
+        stop.set();
+        let canceled = runtime
+            .save_weibo_qr_session_sync(&result, &before_cancel, Some(&stop))
+            .unwrap_err();
+        assert_eq!(canceled.kind, BackendErrorKind::Unavailable);
+        assert_eq!(
+            store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+            Some(manual)
+        );
+
+        // Fresh baseline commits deliberately switching from manual account to QR account.
+        let switch_baseline = runtime.snapshot_weibo_credential_baseline().unwrap();
+        let switched = runtime
+            .save_weibo_qr_session_sync(&result, &switch_baseline, None)
+            .unwrap();
+        assert!(switched.updated_weibo_cookie);
+        assert_eq!(
+            store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
+            Some(serialized.as_str())
+        );
+
+        #[cfg(feature = "studio-demo")]
+        {
+            let demo_runtime = DesktopRuntime::demo(temp.path(), w2g_db::demo::Scenario::Empty);
+            assert!(demo_runtime.snapshot_weibo_credential_baseline().is_err());
+            assert!(
+                demo_runtime
+                    .save_weibo_qr_session_sync(&result, &switch_baseline, None)
+                    .is_err()
+            );
+        }
     }
 }
