@@ -630,12 +630,20 @@ pub(crate) fn temp_settings_and_db(
     dir: &Path,
     albums: Vec<(String, Vec<String>)>,
 ) -> (Settings, Arc<SyncDatabase>) {
-    let db_path = dir.join("state.sqlite3");
-    let mut settings = Settings::with_defaults(albums, db_path.clone());
+    test_settings_and_db_at(dir, &dir.join("state.sqlite3"), albums)
+}
+
+/// Use the supplied SQLite path without changing any of the normal mock settings.
+pub(crate) fn test_settings_and_db_at(
+    dir: &Path,
+    db_path: &Path,
+    albums: Vec<(String, Vec<String>)>,
+) -> (Settings, Arc<SyncDatabase>) {
+    let mut settings = Settings::with_defaults(albums, db_path.to_path_buf());
     settings.app_home = dir.to_path_buf();
     "auth=mock".clone_into(&mut settings.gp_auth_data);
     settings.screening.enable_aspect_ratio_filter = false;
-    let db = Arc::new(SyncDatabase::open(&db_path).expect("open temp db"));
+    let db = Arc::new(SyncDatabase::open(db_path).expect("open temp db"));
     (settings, db)
 }
 
