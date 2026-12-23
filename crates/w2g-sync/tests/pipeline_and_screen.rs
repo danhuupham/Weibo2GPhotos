@@ -805,6 +805,136 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_then_capped_catch_up_resumes_without_scanning_old_history() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        let known = ["old1", "old2", "old3"];
+        db.discovery
+            .record_discovery_page("100", &known, &[], None, true, &[])
+            .unwrap();
+        let item = |id: &str| ImageWallItem {
+            post_id: id.to_owned(),
+            pid_hint: None,
+        };
+        let stop = StopEvent::new();
+        let weibo = MockWeibo {
+            stop_after_details: Some((3, stop.clone())),
+            ..MockWeibo::default()
+        };
+        weibo.wall_pages.lock().unwrap().insert(
+            "100".to_owned(),
+            vec![
+                (
+                    None,
+                    vec![item("a"), item("b"), item("c"), item("old1")],
+                    Some("next".to_owned()),
+                ),
+                (
+                    Some("next".to_owned()),
+                    vec![item("new"), item("old1"), item("old2"), item("old3")],
+                    Some("history".to_owned()),
+                ),
+            ],
+        );
+        for id in ["a", "b", "c", "new"] {
+            weibo.posts.lock().unwrap().insert(
+                id.to_owned(),
+                Ok(Post {
+                    id: id.to_owned(),
+                    pic_urls: vec![format!("https://wx1.sinaimg.cn/large/{id}.jpg")],
+                    ..Post::default()
+                }),
+            );
+        }
+        let env = DiscoveryEnv {
+            db: &db,
+            weibo: &weibo,
+            stop_event: Some(&stop),
+            on_page_committed: None,
+            sleep_enabled: false,
+        };
+        let before = db.discovery.get_user_state("100").unwrap();
+        let interrupted =
+            discover_uid(&env, "100", "", &mut SyncStats::default(), None, None).unwrap();
+        assert!(interrupted.is_interrupted());
+        assert_eq!(db.discovery.get_user_state("100").unwrap(), before);
+        assert!(!db.discovery.is_post_known("100", "a").unwrap());
+        stop.clear();
+
+        let mut stats = SyncStats::default();
+        let first = discover_uid(&env, "100", "", &mut stats, None, Some(1)).unwrap();
+        assert!(!first.is_exhausted());
+        let saved = db.discovery.get_user_state("100").unwrap();
+        assert!(saved.discovery_completed);
+        assert_eq!(saved.discovery_cursor.as_deref(), Some("next"));
+        assert_eq!(saved.last_checked_ts, None);
+
+        let resumed = discover_uid(&env, "100", "", &mut stats, None, None).unwrap();
+        assert!(resumed.hit_known_post());
+        assert_eq!(resumed.total_new_photos, 1);
+        assert_eq!(stats.wall_pages, 2);
+        assert_eq!(
+            db.discovery.get_user_state("100").unwrap().discovery_cursor,
+            None
+        );
+    }
+
+    #[test]
+    fn previously_checked_cursor_uses_incremental_discovery_until_explicit_reset() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        db.discovery.mark_full_sync_completed("100").unwrap();
+        db.discovery
+            .record_uid_wall_checked("100", 123, false)
+            .unwrap();
+        let partial_page = || {
+            db.discovery
+                .record_discovery_page("100", &["old"], &[], Some("next"), false, &[])
+                .unwrap();
+        };
+        partial_page();
+        let saved = open_discovery_state(&db, "100", "").unwrap();
+        assert!(saved.initial_discovery_completed);
+        assert_eq!(saved.resume_cursor.as_deref(), Some("next"));
+        assert!(saved.seen_post_ids.is_empty());
+
+        // A new pending photo clears full_sync_completed while the wall stays indexed.
+        let pending = w2g_db::records::PendingPhoto::new("pic", "new", None, 1, 1);
+        db.discovery
+            .add_pending("100", &["new"], &[pending], &[])
+            .unwrap();
+        db.photos
+            .record_batch_sync("100", 1, &["old"], &[], None, &[])
+            .unwrap();
+        assert!(
+            !db.discovery
+                .get_user_state("100")
+                .unwrap()
+                .full_sync_completed
+        );
+        assert!(
+            open_discovery_state(&db, "100", "")
+                .unwrap()
+                .initial_discovery_completed
+        );
+
+        db.discovery.reset_account_discovery("100").unwrap();
+        assert_eq!(
+            db.discovery.get_user_state("100").unwrap().last_checked_ts,
+            None
+        );
+        // Resets before this fix left the old check time on the row.
+        db.discovery
+            .record_uid_wall_checked("100", 123, false)
+            .unwrap();
+        partial_page();
+        let reset = open_discovery_state(&db, "100", "").unwrap();
+        assert!(!reset.initial_discovery_completed);
+        assert_eq!(reset.resume_cursor.as_deref(), Some("next"));
+        assert!(reset.seen_post_ids.contains("old"));
+    }
+
+    #[test]
     fn single_known_post_mid_page_does_not_hide_newer_unseen_posts() {
         let dir = TempDir::new().unwrap();
         let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);

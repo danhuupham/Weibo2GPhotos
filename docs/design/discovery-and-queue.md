@@ -16,10 +16,10 @@ The `users.discovery_completed` flag and `users.discovery_cursor` column determi
 
 | Account state | Start | How the walk proceeds |
 | :--- | :--- | :--- |
-| Incomplete (`false`) | Saved cursor | Skip known post IDs and continue. Save the cursor and pending rows in one transaction per completed page. |
-| Complete (`true`) | Page 1 | Stop at the consecutive known-post limit. Count distinct posts only. An unseen post resets the streak. |
+| Initial backfill | Saved cursor or page 1 | Skip known post IDs and continue to the end of the wall. |
+| Indexed history (`discovery_completed = true`) | Saved catch-up cursor or page 1 | Stop at the consecutive known-post limit. Count distinct posts only. An unseen post resets the streak. |
 
-- **Scheduling.** Backfill incomplete accounts first, rotating after `BACKFILL_SLICE_PAGES` pages per turn. Then catch up completed accounts.
+- **Scheduling.** Process initial backfills and saved cursors first, rotating after `BACKFILL_SLICE_PAGES` pages per turn. Only accounts with indexed history and no unfinished cursor qualify for feed or freshness skips.
 - **Lookups.** `DiscoveryStore::is_post_known` and `DiscoveryStore::is_pid_known` query `state.sqlite3` in O(log N) without loading full ID sets into memory.
 - **Quiet accounts.** `DiscoveryStore::record_uid_wall_checked` saves `last_checked_ts` and `empty_streak` on `StoredUser` in `users` so later runs can space out checks.
 
@@ -28,6 +28,14 @@ The `users.discovery_completed` flag and `users.discovery_cursor` column determi
 `--wall-pages N` (`Settings.max_wall_pages`) counts pages when fetched, per account and per run.
 At the limit, discovery finishes indexing the current page and saves the next cursor.
 The scheduler still processes pending rows.
+
+A page cap or interruption preserves the account's indexed history. The cursor
+tracks unfinished pages independently so the next run can reach unseen posts
+below the first page. An interrupted catch-up retries the unfinished page from
+the previous checkpoint. Only fully read pages contribute new known posts.
+If an earlier run cleared the flag, a full-sync marker or a saved cursor with
+both a previous wall check and synced batches identifies indexed history.
+An explicit discovery reset clears the wall check and starts a full walk from page 1.
 
 **Completion requires more than finishing discovery.** `discovery_completed` can be true
 while `full_sync_completed` remains false. Full completion requires all of the following.

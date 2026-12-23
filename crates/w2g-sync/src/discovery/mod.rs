@@ -122,13 +122,18 @@ pub fn open_discovery_state(
     screen_name: &str,
 ) -> Result<DiscoveryState, SyncError> {
     let user_state = db.discovery.get_user_state(uid)?;
-    let (seen_post_ids, seen_pids, resume_cursor) = if user_state.discovery_completed {
-        (HashSet::new(), HashSet::new(), None)
+    // Earlier caps cleared the flag. Old explicit resets also zeroed the batch count.
+    let initial_discovery_completed = user_state.discovery_completed
+        || user_state.full_sync_completed
+        || (user_state.discovery_cursor.is_some()
+            && user_state.last_checked_ts.is_some()
+            && user_state.batches_synced > 0);
+    let (seen_post_ids, seen_pids) = if initial_discovery_completed {
+        (HashSet::new(), HashSet::new())
     } else {
         (
             db.discovery.get_known_post_ids(uid)?,
             db.discovery.get_known_pids(uid)?,
-            user_state.discovery_cursor,
         )
     };
     Ok(DiscoveryState {
@@ -140,8 +145,8 @@ pub fn open_discovery_state(
         },
         seen_post_ids,
         seen_pids,
-        initial_discovery_completed: user_state.discovery_completed,
-        resume_cursor,
+        initial_discovery_completed,
+        resume_cursor: user_state.discovery_cursor,
         total_pages_fetched: 0,
         total_new_posts: 0,
         total_new_photos: 0,
@@ -572,14 +577,19 @@ pub fn discover_pages(
         }
 
         let hydrated = hydrate_wall_page(env, progress, stats, &page)?;
+        if progress.is_interrupted() && progress.initial_discovery_completed {
+            // Publishing half a page could turn it into a false known streak on replay.
+            flush_page_failures(env, &progress.uid, &hydrated.failures);
+            progress.next_cursor = cursor;
+            break;
+        }
         progress.total_new_posts += hydrated.post_ids.len();
         progress.total_new_photos += hydrated.photos.len();
 
         if hydrated.hit_known {
             progress.status = DiscoveryStatus::HitKnownPost;
             progress.next_cursor = None;
-            let completed = progress.initial_discovery_completed || page.next_cursor.is_none();
-            commit_hydrated_page(env, &progress.uid, &hydrated, None, completed)?;
+            commit_hydrated_page(env, &progress.uid, &hydrated, None, true)?;
             break;
         }
 
@@ -591,7 +601,13 @@ pub fn discover_pages(
             page.next_cursor.as_deref()
         };
         progress.next_cursor = persisted_cursor.map(str::to_owned);
-        commit_hydrated_page(env, &progress.uid, &hydrated, persisted_cursor, completed)?;
+        commit_hydrated_page(
+            env,
+            &progress.uid,
+            &hydrated,
+            persisted_cursor,
+            progress.initial_discovery_completed || completed,
+        )?;
 
         if completed {
             progress.status = DiscoveryStatus::Exhausted;

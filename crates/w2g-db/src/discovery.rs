@@ -599,7 +599,7 @@ impl DiscoveryStore {
         )
     }
 
-    /// Atomically store one indexed wall page, any unresolved post failures, and the next cursor.
+    /// Store a page atomically. An indexed wall can have a cursor for unfinished catch-up.
     pub fn record_discovery_page_with_failures(
         &self,
         uid: &str,
@@ -610,11 +610,7 @@ impl DiscoveryStore {
         completed: bool,
         posts: &[PostRecord],
     ) -> Result<usize, DbError> {
-        let cursor = if completed {
-            None
-        } else {
-            normalize_cursor(next_cursor)
-        };
+        let cursor = normalize_cursor(next_cursor);
 
         if post_ids.is_empty() && photos.is_empty() && posts.is_empty() && failures.is_empty() {
             let unchanged = self.handle.with_read(|conn| {
@@ -950,6 +946,8 @@ pub(crate) fn reset_account_discovery_tx(conn: &Connection, uid: &str) -> Result
     u.full_sync_completed = false;
     u.discovery_completed = false;
     u.discovery_cursor = None;
+    u.last_checked_ts = None;
+    u.empty_streak = 0;
     u.batches_synced = 0;
     u.updated_at = now_utc_sql();
     insert_user(conn, uid, &u)?;
