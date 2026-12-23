@@ -11,6 +11,8 @@ pub struct BatchSnapshot {
 /// Snapshot of account discovery progress and live run counters.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ActivitySnapshot {
+    /// Set once this attempt owns a committed row in `sync_runs`.
+    pub run_id: Option<i64>,
     pub total_uids: usize,
     pub done_uids: usize,
     pub discovering: bool,

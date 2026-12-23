@@ -246,7 +246,9 @@ impl ConfigService {
         maintenance: bool,
     ) -> Result<Settings, BackendError> {
         self.require_live()?;
-        let configured_albums = if self.db_path.is_file() {
+        let configured_albums = if !maintenance {
+            crate::app_ops::load_sync_albums(&self.db_path).map_err(db_err_to_backend)?
+        } else if self.db_path.is_file() {
             ReadOnlyDb::open(&self.db_path)
                 .and_then(|ro| ro.list_configured_albums())
                 .map_err(db_err_to_backend)?

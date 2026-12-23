@@ -525,6 +525,9 @@ pub fn run_sync_with_deps_outcome(
     } else {
         Some(deps.db.runs.start_sync_run(Some(trigger))?)
     };
+    if let Some(activity) = &deps.activity {
+        activity.set_run_id(run_id);
+    }
     set_log_run_id(run_id);
     let _log_run_guard = LogRunIdGuard;
     let (destinations, _binding_guard) = prepare_run_destinations(

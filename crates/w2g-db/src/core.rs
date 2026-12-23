@@ -335,7 +335,8 @@ fn has_sqlite_magic(path: &Path) -> bool {
 }
 
 impl SyncDatabase {
-    /// Open or create the SQLite state database at `db_path`.
+    /// Open or create the SQLite state database at `db_path`. Hold the run
+    /// lock for shared files, as this may upgrade the previous schema.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, DbError> {
         Self::open_mode(db_path.as_ref(), true, true)
     }

@@ -726,7 +726,7 @@ impl JobRunner {
         if !self.db_path.is_file() {
             return false;
         }
-        match SyncDatabase::open(&self.db_path) {
+        match SyncDatabase::open_existing(&self.db_path) {
             Ok(db) => db.repair_jobs.list_due(1).is_ok_and(|due| !due.is_empty()),
             Err(_) => false,
         }

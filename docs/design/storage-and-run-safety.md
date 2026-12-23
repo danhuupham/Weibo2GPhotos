@@ -26,8 +26,8 @@ indexed scans.
 ### Schema
 
 - This build opens and creates the current schema (`SCHEMA_VERSION` stamped as
-  `PRAGMA user_version`), upgrades a file that is exactly one version behind,
-  and rejects newer files. See [the schema gate](#the-schema-gate).
+  `PRAGMA user_version`). Only the immediately preceding version can be
+  upgraded. See [the schema gate](#the-schema-gate).
 - Table definitions, keys, and indexes live in
   [`schema.rs`](../../crates/w2g-db/src/schema.rs). All tables are `STRICT`;
   natural-key tables (`meta`, `albums`, `album_shards`, `album_covers`, `users`,
@@ -214,10 +214,8 @@ accounts without an album or missing albums.
 
 ## Run safety
 
-**Decision.** Take an OS advisory lock before opening the database for pipeline
-runs. Writable handles upgrade a file that is exactly one version behind and
-refuse other non-current schemas; read-only handles refuse every non-current
-schema.
+**Decision.** Take the OS run lock before a pipeline run or schema upgrade.
+Read-only handles and `SyncDatabase::open_existing` require the current schema.
 
 **Context.** Two overlapping runs would duplicate uploads and interleave writes
 to the same rows. A mismatched database would fail later in the middle of a
@@ -292,15 +290,16 @@ maintenance follows `classify_and_lock_maint_job` in
 
 - Database opens on both writable and read-only handles verify
   `PRAGMA user_version` and the required tables before serving reads or writes.
-- Only a new database receives the complete table definitions. A writable open
-  upgrades a file that is exactly one version behind inside one write
-  transaction: run the step, verify the required tables, then stamp the
-  version. A crash rolls the whole step back. Files further behind upgrade
-  through an intermediate release; newer files are rejected.
-- Read-only handles never migrate. On an older file they explain how to
-  upgrade it (open Desktop Studio or run any write command once).
-- Back up `state.sqlite3` before upgrading. The upgrade is one-way: a previous
-  binary will not open the migrated file.
+- Back up `state.sqlite3` before upgrading. The upgrade is one-way. A previous
+  binary will refuse the migrated file.
+- Under the run lock, `SyncDatabase::open` and `open_existing_for_upgrade`
+  can upgrade the previous schema. The migration, required-table checks and
+  version stamp share one transaction. A failure rolls back the whole step.
+  Other non-current versions are rejected. Only `open` can create a file.
+- Start Desktop Studio or run `weibo2gphotos rebuild-indexes` to upgrade.
+  If another process holds the lock at startup, Studio can retry on the next
+  sync. Sync (including `--dry-run`) upgrades before loading configured albums.
+  Discovery resets, scheduler probes and History writes never upgrade the file.
 - A current-schema database with missing indexes can be repaired in place with
   `weibo2gphotos rebuild-indexes`, which recreates missing indexes, then runs
   `REINDEX` and `ANALYZE`; data rows are never rewritten by it.

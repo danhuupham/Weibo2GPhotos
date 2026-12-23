@@ -25,7 +25,7 @@ use w2g_db::{DbError, JobRunRecord, ReadOnlyDb, SyncRunRecord};
 use super::locale::message;
 use super::theme::{FontRole, Tone, paint_scope, tone, with_role_font};
 use crate::desktop::runtime::DesktopRuntime;
-use crate::desktop::types::{JobKind, JobOutcomeKind};
+use crate::desktop::types::{JobKind, JobOutcomeKind, JobText};
 
 const REFRESH_DURING_JOB: Duration = Duration::from_secs(5);
 /// UI cap for the merged list; keep in step with `w2g_db::JOB_RUNS_RETENTION`.
@@ -55,6 +55,7 @@ enum HistorySummary {
         rejected: i64,
         failed: i64,
     },
+    Job(JobText),
     Text(String),
 }
 
@@ -138,7 +139,10 @@ impl HistoryEntry {
             dry_run: run.dry_run,
             scope: run.scope.clone(),
             status: HistoryStatus::Job(outcome),
-            summary: HistorySummary::Text(run.summary.clone()),
+            summary: serde_json::from_str(&run.summary).map_or_else(
+                |_| HistorySummary::Text(run.summary.clone()),
+                HistorySummary::Job,
+            ),
             counts: [
                 run.processed,
                 run.skipped,
@@ -171,6 +175,7 @@ impl HistoryEntry {
                     &super::number(*failed),
                 ],
             ),
+            HistorySummary::Job(text) => text.render(super::tr),
             HistorySummary::Text(text) => text.clone(),
         }
     }
@@ -192,7 +197,7 @@ fn presentation(status: HistoryStatus) -> (&'static str, Tone) {
 /// Hide a summary that only repeats the error; raw diagnostics stay behind the
 /// explicit disclosure control.
 fn visible_summary<'a>(summary: &'a str, error: Option<&str>) -> Option<&'a str> {
-    (error != Some(summary)).then_some(summary)
+    (!summary.is_empty() && error != Some(summary)).then_some(summary)
 }
 
 fn merge_entries(sync: &[SyncRunRecord], jobs: &[JobRunRecord]) -> Vec<HistoryEntry> {
@@ -396,10 +401,11 @@ impl HistoryPane {
                     h_flex()
                         .flex_wrap()
                         .gap_2()
-                        .children(
-                            visible_summary(&summary, entry.error.as_deref())
-                                .map(|summary| note(summary.to_owned())),
-                        )
+                        .children(visible_summary(&summary, entry.error.as_deref()).map(
+                            |summary| {
+                                note(gpui::Text::new("summary".into(), summary.to_owned().into()))
+                            },
+                        ))
                         .child(div().flex_1())
                         .child(note(time).text_color(cx.theme().muted_foreground)),
                 );

@@ -632,7 +632,9 @@ filter by status, inspect the source post or set an uploaded photo as the cover.
 ## State database
 
 > [!WARNING]
-> Keep a backup of `state.sqlite3`. Removing or archiving it loses the local
+> Back up `state.sqlite3` before opening Studio or starting a sync, including
+> a dry run, with a new release. A schema upgrade is one-way. Older builds
+> cannot open the upgraded file. Removing or archiving it loses the local
 > upload history and album IDs. The photos remain in Google Photos, so a fresh
 > sync can upload duplicates.
 

@@ -108,8 +108,10 @@ known counts, the local start time and duration. Sync runs
 keep their uploaded, filtered and error counts; Studio jobs show the counts
 reported by the job, where a missing count is unknown rather than zero. Filter
 chips narrow the list to one job kind. Expand **Show error details** to read a
-stored error. Only the newest rows are kept: the state database prunes Studio
-job rows on insert, and the page reads the most recent sync runs too.
+stored error. Translatable job summaries follow the current UI language.
+The database retains the newest 500 Studio jobs, including previews and sync
+jobs that fail before creating a sync record. Once a sync record exists, it
+supplies the only history row for that run.
 
 #### Photos
 

@@ -97,65 +97,6 @@ fn sync_completion(
     ))
 }
 
-/// Decide whether a failed sync attempt needs a History row because it never
-/// created its `sync_runs` audit row.
-fn needs_preflight_history(
-    audit_before: Option<i64>,
-    audit_after: Option<i64>,
-    dry_run: bool,
-) -> bool {
-    if dry_run {
-        return false;
-    }
-    match audit_after {
-        Some(after) => audit_before.is_some_and(|before| after == before),
-        // An unreadable audit id means the database is failing; attempt the
-        // row, which degrades to a logged warning if the database is gone.
-        None => true,
-    }
-}
-
-/// Record a sync failure that happened before `start_sync_run`.
-fn record_unaudited_sync_failure(
-    runner: &JobRunner,
-    db: &SyncDatabase,
-    job_id: u64,
-    started_at: &str,
-    audit_before: Option<i64>,
-    err: &DesktopJobError,
-    dry_run: bool,
-) {
-    let audit_after = db.runs.latest_run_id().ok();
-    if needs_preflight_history(audit_before, audit_after, dry_run) {
-        runner.persist_preflight_sync_failure(job_id, err, started_at.to_owned());
-    }
-}
-
-/// Convert a pre-audit sync error, recording it when no `sync_runs` row exists.
-fn preflight_sync_result<T>(
-    result: Result<T, SyncError>,
-    runner: &JobRunner,
-    db: &SyncDatabase,
-    job_id: u64,
-    started_at: &str,
-    audit_before: Option<i64>,
-    dry_run: bool,
-) -> Result<T, DesktopJobError> {
-    result.map_err(|err| {
-        let job_err: DesktopJobError = err.into();
-        record_unaudited_sync_failure(
-            runner,
-            db,
-            job_id,
-            started_at,
-            audit_before,
-            &job_err,
-            dry_run,
-        );
-        job_err
-    })
-}
-
 struct SyncLogJobGuard;
 
 impl SyncLogJobGuard {
@@ -307,7 +248,6 @@ impl JobRunner {
                 return Err(err);
             }
         };
-        let started_at_history = started_at.clone();
 
         self.spawn_job(
             SpawnJobMeta {
@@ -321,43 +261,25 @@ impl JobRunner {
             Some(lock),
             move |runner| {
                 let _job_log = SyncLogJobGuard::enter();
-                // Read before any preflight work: a failure before
-                // `start_sync_run` leaves no audit row and would be lost.
-                let audit_before = db.runs.latest_run_id().ok();
-                let face_filter_override = preflight_sync_result(
-                    runner.get_or_build_face_filter(&scoped_settings, download_yunet_model),
-                    runner,
-                    &db,
-                    job_id,
-                    &started_at_history,
-                    audit_before,
-                    false,
-                )?;
-                let outcome = preflight_sync_result(
-                    run_sync_with_outcome(
-                        &scoped_settings,
-                        runner.auth.credential_store(),
-                        Arc::clone(&db),
-                        Arc::clone(&shutdown),
-                        None,
-                        Some(batch_progress),
-                        Some(activity),
-                        download_yunet_model,
-                        SyncRunOptions {
-                            trigger_name: Some("watch"),
-                            skip_discovery: true,
-                            skip_startup_metadata: true,
-                            pending_attempts_by_uid: Some(attempts),
-                            on_bridge_ready: None,
-                            face_filter_override,
-                        },
-                    ),
-                    runner,
-                    &db,
-                    job_id,
-                    &started_at_history,
-                    audit_before,
-                    false,
+                let face_filter_override =
+                    runner.get_or_build_face_filter(&scoped_settings, download_yunet_model)?;
+                let outcome = run_sync_with_outcome(
+                    &scoped_settings,
+                    runner.auth.credential_store(),
+                    db,
+                    Arc::clone(&shutdown),
+                    None,
+                    Some(batch_progress),
+                    Some(activity),
+                    download_yunet_model,
+                    SyncRunOptions {
+                        trigger_name: Some("watch"),
+                        skip_discovery: true,
+                        skip_startup_metadata: true,
+                        pending_attempts_by_uid: Some(attempts),
+                        on_bridge_ready: None,
+                        face_filter_override,
+                    },
                 )?;
                 sync_completion(&outcome, SyncMode::Watch)
             },
@@ -404,14 +326,6 @@ impl JobRunner {
         req: &SyncStartReq,
     ) -> Result<ActionRespDto, BackendError> {
         self.start_sync_checked(req, None)
-    }
-
-    /// Callback that publishes the active sync bridge for the running job.
-    fn bridge_ready_callback(self: &Arc<Self>) -> Arc<dyn Fn(ActiveSyncBridge) + Send + Sync> {
-        let runner = Arc::clone(self);
-        Arc::new(move |bridge: ActiveSyncBridge| {
-            *w2g_core::lock_mutex(&runner.active_sync_bridge) = Some(bridge);
-        })
     }
 
     pub(super) fn start_sync_checked(
@@ -465,9 +379,8 @@ impl JobRunner {
                 return Err(err);
             }
         };
-        let started_at_history = started_at.clone();
-        let bridge_runner = Arc::clone(self);
 
+        let bridge_runner = Arc::clone(self);
         self.spawn_job(
             SpawnJobMeta {
                 thread_name: "w2g-desktop-sync",
@@ -482,44 +395,35 @@ impl JobRunner {
                 let _job_log = SyncLogJobGuard::enter();
                 let _bridge_guard = BridgeSlotGuard(runner);
                 let db = Arc::new(SyncDatabase::open(&settings.db_path)?);
-                // Read before preflight: a failure before start_sync_run leaves no audit row.
-                let audit_before = db.runs.latest_run_id().ok();
-                let face_filter_override = preflight_sync_result(
-                    runner.get_or_build_face_filter(&settings, download_yunet_model),
-                    runner,
-                    &db,
-                    job_id,
-                    &started_at_history,
-                    audit_before,
-                    settings.dry_run,
-                )?;
-                let on_bridge_ready = (!settings.scoped && !settings.dry_run)
-                    .then(|| bridge_runner.bridge_ready_callback());
-                let outcome = preflight_sync_result(
-                    run_sync_with_outcome(
-                        &settings,
-                        runner.auth.credential_store(),
-                        Arc::clone(&db),
-                        Arc::clone(&shutdown),
-                        (settings.max_wall_pages > 0).then_some(u64::from(settings.max_wall_pages)),
-                        Some(batch_progress),
-                        Some(activity),
-                        download_yunet_model,
-                        SyncRunOptions {
-                            trigger_name: None,
-                            skip_discovery: false,
-                            skip_startup_metadata: false,
-                            pending_attempts_by_uid: None,
-                            on_bridge_ready,
-                            face_filter_override,
-                        },
-                    ),
-                    runner,
-                    &db,
-                    job_id,
-                    &started_at_history,
-                    audit_before,
-                    settings.dry_run,
+                let wall_pages =
+                    (settings.max_wall_pages > 0).then_some(u64::from(settings.max_wall_pages));
+                let face_filter_override =
+                    runner.get_or_build_face_filter(&settings, download_yunet_model)?;
+                let on_bridge_ready = (!settings.scoped && !settings.dry_run).then(|| {
+                    let br = Arc::clone(&bridge_runner);
+                    let cb: Arc<dyn Fn(ActiveSyncBridge) + Send + Sync> =
+                        Arc::new(move |bridge: ActiveSyncBridge| {
+                            *w2g_core::lock_mutex(&br.active_sync_bridge) = Some(bridge);
+                        });
+                    cb
+                });
+                let outcome = run_sync_with_outcome(
+                    &settings,
+                    runner.auth.credential_store(),
+                    Arc::clone(&db),
+                    Arc::clone(&shutdown),
+                    wall_pages,
+                    Some(batch_progress),
+                    Some(activity),
+                    download_yunet_model,
+                    SyncRunOptions {
+                        trigger_name: None,
+                        skip_discovery: false,
+                        skip_startup_metadata: false,
+                        pending_attempts_by_uid: None,
+                        on_bridge_ready,
+                        face_filter_override,
+                    },
                 )?;
                 sync_completion(
                     &outcome,
@@ -711,23 +615,4 @@ fn sync_progress_keeps_user_values_literal_and_wire_messages_in_english() {
     let decoded: JobProgressDto = serde_json::from_value(wire).expect("read ordinary IPC");
     assert!(decoded.local_text.is_none());
     assert_eq!(decoded.message, progress.message);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::needs_preflight_history;
-
-    #[test]
-    fn preflight_history_only_covers_syncs_without_an_audit_row() {
-        // A run row appeared: sync_runs already owns this failure.
-        assert!(!needs_preflight_history(Some(7), Some(8), false));
-        // No row appeared: the failure would otherwise be lost.
-        assert!(needs_preflight_history(Some(7), Some(7), false));
-        // Dry runs never create a row and are recorded by the finish path.
-        assert!(!needs_preflight_history(Some(7), Some(7), true));
-        // An unreadable before id is the safe direction: do not fabricate.
-        assert!(!needs_preflight_history(None, Some(7), false));
-        // An unreadable after id attempts the row; a dead DB logs only.
-        assert!(needs_preflight_history(Some(7), None, false));
-    }
 }

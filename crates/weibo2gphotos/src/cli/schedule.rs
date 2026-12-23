@@ -343,6 +343,7 @@ fn run_schedule(
     validate_config_doc(&doc)?;
     let duplicate_trash_at_start = doc.safety.trash_displaced_duplicates;
     let _lock = lock_foreground_app(db_path, ForegroundMode::Scheduler)?;
+    crate::app_ops::upgrade_state_for_startup(db_path, app_home)?;
     let shutdown = Arc::new(GracefulShutdown::new());
     let _signal = install_signal_handler(&shutdown);
     let runtime = DesktopRuntime::new(

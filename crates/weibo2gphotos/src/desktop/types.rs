@@ -1,5 +1,6 @@
 //! Typed DTOs and backend error definitions for Desktop Studio UI and loopback IPC.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -152,13 +153,13 @@ impl fmt::Display for JobPhase {
 pub struct JobOutcomeText(pub(super) Box<JobText>);
 
 /// Producer-owned Studio copy. Arguments are data, never translation keys or format strings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct JobText {
-    key: &'static str,
+    key: Cow<'static, str>,
     args: JobTextArgs,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum JobTextArgs {
     Literal(Box<[String]>),
     // Only explicit app-owned messages can be composed; provider text never becomes a key.
@@ -168,14 +169,14 @@ enum JobTextArgs {
 impl JobText {
     pub(super) fn new<const N: usize>(key: &'static str, values: [String; N]) -> Self {
         Self {
-            key,
+            key: Cow::Borrowed(key),
             args: JobTextArgs::Literal(Box::new(values)),
         }
     }
 
     pub(super) fn compose<const N: usize>(key: &'static str, parts: [Self; N]) -> Self {
         Self {
-            key,
+            key: Cow::Borrowed(key),
             args: JobTextArgs::Messages(Box::new(parts)),
         }
     }
@@ -184,8 +185,8 @@ impl JobText {
         self.render(|key| key)
     }
 
-    pub(super) fn render(&self, lookup: fn(&'static str) -> &'static str) -> String {
-        let template = lookup(self.key);
+    pub(super) fn render(&self, lookup: fn(&str) -> &str) -> String {
+        let template = lookup(&self.key);
         match &self.args {
             JobTextArgs::Literal(values) => interpolate_message(template, values.iter()),
             JobTextArgs::Messages(parts) => {

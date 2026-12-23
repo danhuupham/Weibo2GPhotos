@@ -141,7 +141,7 @@ fn assert_incompatible_schema_gates(dir: &Path) {
     let v16 = dir.join("v16.sqlite3");
     create_custom_sqlite(&v16, Some(16), &ALL_TABLES).unwrap();
     assert!(
-        matches!(SyncDatabase::open(&v16), Err(DbError::SchemaVersion(msg)) if msg.contains("previous release"))
+        matches!(SyncDatabase::open(&v16), Err(DbError::SchemaVersion(msg)) if msg.contains("supported backup"))
     );
     assert!(matches!(
         ReadOnlyDb::open(&v16),
@@ -286,6 +286,23 @@ fn test_previous_schema_version_migrates_in_place() {
 }
 
 #[test]
+fn failed_schema_verification_rolls_back_the_entire_upgrade() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    SyncDatabase::open(&path).unwrap().close();
+    let conn = SqliteConnection::open(&path).unwrap();
+    conn.execute_batch("DROP TABLE job_runs; DROP TABLE users; PRAGMA user_version = 20;")
+        .unwrap();
+
+    assert!(matches!(
+        SyncDatabase::open_existing_for_upgrade(&path),
+        Err(DbError::SchemaVersion(msg)) if msg.contains("users")
+    ));
+    assert_eq!(read_user_version(&path), Some(20));
+    assert!(!conn.table_exists(None, "job_runs").unwrap());
+}
+
+#[test]
 fn test_job_runs_history_is_bounded() {
     let dir = TempDir::new().unwrap();
     let db = SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap();
@@ -298,15 +315,6 @@ fn test_job_runs_history_is_bounded() {
     assert_eq!(i64::try_from(rows.len()).unwrap(), JOB_RUNS_RETENTION);
     assert_eq!(rows[0].summary, format!("run {}", JOB_RUNS_RETENTION + 1));
     assert_eq!(rows.last().unwrap().summary, format!("run {}", 2));
-}
-
-#[test]
-fn test_latest_run_id_tracks_the_newest_sync_run() {
-    let dir = TempDir::new().unwrap();
-    let db = SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap();
-    assert_eq!(db.runs.latest_run_id().unwrap(), 0);
-    let run_id = db.runs.start_sync_run(Some("sync")).unwrap();
-    assert_eq!(db.runs.latest_run_id().unwrap(), run_id);
 }
 
 #[test]

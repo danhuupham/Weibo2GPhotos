@@ -161,12 +161,6 @@ impl RunsStore {
         })
     }
 
-    /// Highest recorded sync-run id, or 0 when no run has been recorded.
-    pub fn latest_run_id(&self) -> Result<i64, DbError> {
-        self.handle
-            .with_read(|conn| scalar(conn, "SELECT COALESCE(MAX(run_id), 0) FROM sync_runs"))
-    }
-
     /// Return summary statistics of synchronized entities.
     pub fn get_stats(&self) -> Result<DbStats, DbError> {
         self.handle.with_read(|conn| {

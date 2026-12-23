@@ -1171,7 +1171,11 @@ mod interaction_tests {
                 dry_run: false,
                 started_at: "2026-12-23 10:00:00".to_owned(),
                 finished_at: "2026-12-23 10:01:00".to_owned(),
-                summary: "Trashed 2 of 2 matched items".to_owned(),
+                summary: serde_json::to_string(&crate::desktop::types::JobText::new(
+                    "Trashed {} of {} matched item(s)",
+                    ["2".into(), "2".into()],
+                ))
+                .expect("encode a Studio receipt"),
                 error: Some("provider said 403 at /private/path".to_owned()),
                 scope: None,
                 phase: None,
@@ -1222,6 +1226,7 @@ mod interaction_tests {
         studio.update(cx, |_, cx| cx.notify());
         let tree = screen(cx).expect("repaint the History page");
         assert!(tree.contains("Đã hoàn tất"), "tree: {tree}");
+        assert!(tree.contains("Đã chuyển vào thùng rác 2 trong 2 mục khớp"));
     }
 
     #[gpui::test]

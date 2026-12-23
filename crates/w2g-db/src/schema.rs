@@ -129,11 +129,11 @@ pub fn schema_version_message(db_path: &Path, version: i32, actor: &str) -> Stri
         "Use a newer build of Weibo2GPhotos to read it.".to_owned()
     } else if version == SCHEMA_VERSION - 1 {
         format!(
-            "Open Desktop Studio or run any write command once to upgrade it to v{SCHEMA_VERSION}."
+            "Back up the database, then open Desktop Studio or run rebuild-indexes to upgrade it to v{SCHEMA_VERSION}."
         )
     } else {
         format!(
-            "Only v{} upgrades directly. Open it once with the previous release, then retry.",
+            "Only v{} can be upgraded. Keep this file and restore a supported backup.",
             SCHEMA_VERSION - 1
         )
     };
@@ -184,9 +184,8 @@ pub(crate) fn verify_sqlite_schema(
 
 /// Apply one forward migration step for a database at `from`.
 ///
-/// Callers must ensure `from` is exactly the previous version; older
-/// databases upgrade through an intermediate release. Add one arm per
-/// released schema version and never renumber existing arms.
+/// Callers must ensure `from` is exactly the previous version.
+/// Add one arm per released schema version and never renumber existing arms.
 pub(crate) fn migrate_step(conn: &Connection, from: i32) -> Result<(), DbError> {
     match from {
         // v20 -> v21: bounded Studio job history.
