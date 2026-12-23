@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use w2g_core::config::Settings;
 use w2g_core::constants::ALBUM_SPLIT_THRESHOLD;
@@ -516,8 +516,7 @@ pub fn run_sync_with_deps_options(
         run_id,
         started_at,
     )?;
-    let filtered_destinations = !destinations.blocked.is_empty();
-    let effective_scoped = settings.scoped || filtered_destinations;
+    let blocked_destinations = Arc::new(Mutex::new(Vec::new()));
     let batch_progress = deps.batch_progress.clone().unwrap_or_default();
     let activity = deps.activity.clone().unwrap_or_default();
     let reporter = deps.report_interval_secs.map(|interval| {
@@ -531,7 +530,7 @@ pub fn run_sync_with_deps_options(
         r
     });
 
-    let startup_metadata = if options.skip_startup_metadata || filtered_destinations {
+    let startup_metadata = if options.skip_startup_metadata {
         None
     } else {
         match prepare_startup_metadata(settings, &deps) {
@@ -555,6 +554,10 @@ pub fn run_sync_with_deps_options(
 
     let (default_filters, profile_filters) = build_run_filters(settings);
 
+    // A local binding failure leaves the group roster incomplete. Advancing its
+    // global watermark would discard feed entries for the omitted accounts.
+    let mut feed_discovery = FeedDiscoveryConfig::from_discovery_config(&settings.discovery);
+    feed_discovery.enabled &= destinations.blocked.is_empty();
     let (stats, sched_res) = sync_all_albums_discovery_first(SchedulerConfig {
         albums: destinations.albums,
         db: Arc::clone(&deps.db),
@@ -570,8 +573,8 @@ pub fn run_sync_with_deps_options(
         batch_progress,
         activity,
         max_wall_pages,
-        scoped_run: effective_scoped,
-        feed_discovery: FeedDiscoveryConfig::from_discovery_config(&settings.discovery),
+        scoped_run: settings.scoped,
+        feed_discovery,
         force_upload,
         trash_displaced_duplicates: settings.safety.trash_displaced_duplicates,
         dry_run: settings.dry_run,
@@ -581,23 +584,31 @@ pub fn run_sync_with_deps_options(
         skip_discovery: options.skip_discovery,
         pending_attempts_by_uid: options.pending_attempts_by_uid,
         on_bridge_ready: options.on_bridge_ready,
+        blocked_destinations: Arc::clone(&blocked_destinations),
     });
 
     if let Some(ref rep) = reporter {
         rep.stop();
     }
 
+    let mut blocked = destinations.blocked;
+    blocked.extend(std::mem::take(&mut *w2g_core::lock_mutex(
+        &blocked_destinations,
+    )));
+    blocked.sort();
+    blocked.dedup();
+
     if sched_res.is_ok()
         && !settings.dry_run
-        && !effective_scoped
+        && !settings.scoped
+        && blocked.is_empty()
         && !deps.shutdown.stop_event.is_set()
         && !options.skip_discovery
     {
         rebalance_shards_best_effort(&deps.db, &deps.shutdown.stop_event);
     }
 
-    let sched_res =
-        sched_res.and_then(|()| album_bindings::blocked_destination_result(&destinations.blocked));
+    let sched_res = sched_res.and_then(|()| album_bindings::blocked_destination_result(&blocked));
     let (run_status, err_text) = finalize_run_status(
         &deps.db,
         deps.shutdown.is_stopping(),
@@ -624,22 +635,20 @@ fn prepare_run_destinations<'a>(
     SyncError,
 > {
     let result = (|| {
-        let mut plan = DestinationPlan::prepare(
-            &settings.albums,
-            db,
-            client,
-            settings.dry_run,
-            &shutdown.stop_event,
-        )?;
+        let plan =
+            DestinationPlan::prepare(&settings.albums, db, settings.dry_run, &shutdown.stop_event)?;
         if plan.albums.is_empty() {
             album_bindings::blocked_destination_result(&plan.blocked)?;
         }
-        let guard = plan
-            .bindings
-            .take()
-            .map(|bindings| client.enforce_album_bindings(bindings))
-            .transpose()
-            .map_err(SyncError::from_gphotos)?;
+        let guard = if settings.dry_run {
+            None
+        } else {
+            Some(
+                client
+                    .begin_album_bindings()
+                    .map_err(SyncError::from_gphotos)?,
+            )
+        };
         Ok((plan, guard))
     })();
     result.inspect_err(|err: &SyncError| {

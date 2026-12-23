@@ -738,6 +738,61 @@ impl PhotosStore {
         })
     }
 
+    /// Restrict live library writes to items whose tracked owners all belong to this album.
+    pub fn dedup_keys_owned_by_album(
+        &self,
+        keys: &HashSet<&str>,
+        album: &str,
+    ) -> Result<HashSet<String>, DbError> {
+        self.filter_dedup_keys_by_owner(keys, |_, name| name == Some(album))
+    }
+
+    /// Return every album that tracks one of `keys` or a media-key alias of it.
+    pub fn dedup_key_owner_albums(&self, keys: &HashSet<&str>) -> Result<HashSet<String>, DbError> {
+        if keys.is_empty() {
+            return Ok(HashSet::new());
+        }
+        self.handle.with_read(|conn| {
+            let mut albums = HashSet::new();
+            let mut media_keys = HashSet::new();
+            let mut stmt = conn.prepare(
+                "SELECT a.name, p.media_key FROM photos p \
+                 LEFT JOIN users u ON u.uid = p.uid LEFT JOIN albums a ON a.album_num = u.album_num \
+                 WHERE p.dedup_key = ?1",
+            )?;
+            for key in keys {
+                let mut rows = stmt.query(params![key])?;
+                while let Some(row) = rows.next()? {
+                    if let Some(name) = row.get::<_, Option<String>>(0)? {
+                        albums.insert(name);
+                    }
+                    if let Some(media_key) = row.get::<_, Option<String>>(1)?
+                        && !media_key.is_empty()
+                    {
+                        media_keys.insert(media_key);
+                    }
+                }
+            }
+            if media_keys.is_empty() {
+                return Ok(albums);
+            }
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT a.name FROM photos p \
+                 LEFT JOIN users u ON u.uid = p.uid LEFT JOIN albums a ON a.album_num = u.album_num \
+                 WHERE p.media_key = ?1",
+            )?;
+            for media_key in media_keys {
+                let mut rows = stmt.query(params![media_key])?;
+                while let Some(row) = rows.next()? {
+                    if let Some(name) = row.get::<_, Option<String>>(0)? {
+                        albums.insert(name);
+                    }
+                }
+            }
+            Ok(albums)
+        })
+    }
+
     fn filter_dedup_keys_by_owner(
         &self,
         keys: &HashSet<&str>,
@@ -781,26 +836,23 @@ impl PhotosStore {
             if keys_by_media.is_empty() {
                 return Ok(owned);
             }
-            // A tracked alias may know the library media key without knowing its dedup key.
-            // Scan these references once, not once per candidate key.
+            // Indexed lookups also catch aliases with no dedup key, without scanning
+            // the entire photo library for every live metadata batch.
             let mut stmt = conn.prepare(
-                "SELECT p.media_key, p.uid, a.name FROM photos p \
+                "SELECT DISTINCT p.uid, a.name FROM photos p \
                  LEFT JOIN users u ON u.uid = p.uid LEFT JOIN albums a ON a.album_num = u.album_num \
-                 WHERE p.media_key <> ''",
+                 WHERE p.media_key = ?1",
             )?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let media_key: String = row.get(0)?;
-                if !keys_by_media.contains_key(&media_key) {
-                    continue;
-                }
-                let uid: String = row.get(1)?;
-                let album: Option<String> = row.get(2)?;
-                if !is_selected(&uid, album.as_deref())
-                    && let Some(keys) = keys_by_media.remove(&media_key)
-                {
-                    for key in keys {
-                        owned.remove(key);
+            for (media_key, keys) in keys_by_media {
+                let mut rows = stmt.query(params![media_key])?;
+                while let Some(row) = rows.next()? {
+                    let uid: String = row.get(0)?;
+                    let album: Option<String> = row.get(1)?;
+                    if !is_selected(&uid, album.as_deref()) {
+                        for key in &keys {
+                            owned.remove(*key);
+                        }
+                        break;
                     }
                 }
             }
@@ -961,6 +1013,20 @@ impl PhotosStore {
                 })?
                 .collect::<Result<HashSet<_>, _>>()?;
             Ok(out)
+        })
+    }
+
+    /// Displaced Trash is library-wide, including uploaded aliases without a dedup key.
+    pub fn has_uploaded_library_item(&self, dedup_key: &str) -> Result<bool, DbError> {
+        self.handle.with_read(|conn| {
+            Ok(conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM photos WHERE dedup_key = ?1 AND status = 'uploaded') \
+                 OR EXISTS(SELECT 1 FROM photos owner JOIN photos active \
+                 ON active.media_key = owner.media_key AND active.status = 'uploaded' \
+                 WHERE owner.dedup_key = ?1 AND owner.media_key <> '')",
+                params![dedup_key],
+                |row| row.get(0),
+            )?)
         })
     }
 

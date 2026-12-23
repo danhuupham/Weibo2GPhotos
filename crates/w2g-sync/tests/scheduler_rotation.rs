@@ -1135,6 +1135,102 @@ mod tests {
     }
 
     #[test]
+    fn partial_destination_roster_keeps_group_watermark_until_binding_is_repaired() {
+        let dir = TempDir::new().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let healthy: Vec<String> = (1..=10).map(|i| format!("u{i:02}")).collect();
+        let omitted = "u11";
+        let (mut settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![
+                ("Healthy".to_owned(), healthy.clone()),
+                ("Unbound".to_owned(), vec![omitted.to_owned()]),
+            ],
+        );
+        settings.discovery.wall_page_delay = 0.0;
+        settings.discovery.feed_discovery = true;
+        for (album, uids) in &settings.albums {
+            db.albums
+                .ensure_runtime_album_for_uids(album, uids)
+                .unwrap();
+            for uid in uids {
+                db.discovery
+                    .record_discovery_page(uid, std::slice::from_ref(uid), &[], None, true, &[])
+                    .unwrap();
+                db.discovery
+                    .record_uid_wall_checked(uid, now - 60, false)
+                    .unwrap();
+            }
+        }
+        db.albums.set_album_id("Healthy", "healthy_id").unwrap();
+
+        let group = 110_001_000_000_001;
+        db.discovery
+            .set_feed_watermark(group, 500, now - 60)
+            .unwrap();
+        let before = db.discovery.get_feed_watermark().unwrap();
+        let weibo = Arc::new(MockFeedWeibo::new(
+            true,
+            healthy.iter().cloned().chain([omitted.to_owned()]),
+        ));
+        let feed_post = |id: i64, ts: i64| FeedPostSummary {
+            post_id: id.to_string(),
+            numeric_id: Some(id),
+            uid: omitted.to_owned(),
+            created_ts: Some(ts),
+            is_original: true,
+            has_photos: true,
+            is_pinned_or_promoted: false,
+        };
+        weibo.feed_pages.lock().unwrap().insert(
+            None,
+            FeedTimelinePage {
+                items: vec![feed_post(501, now), feed_post(500, now - 60)],
+                next_max_id: None,
+            },
+        );
+
+        let run = || {
+            run_sync_with_deps(
+                &settings,
+                SyncDeps {
+                    db: Arc::clone(&db),
+                    weibo: Arc::<MockFeedWeibo>::clone(&weibo),
+                    gp_client: MockMobileBackend::client(Arc::new(MockMobileBackend::default())),
+                    media: Arc::new(MockMedia::default()),
+                    face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
+                    shutdown: Arc::new(GracefulShutdown::new()),
+                    report_interval_secs: None,
+                    batch_progress: None,
+                    activity: None,
+                },
+                None,
+                false,
+            )
+        };
+        let err = run().unwrap_err();
+        assert!(err.to_string().contains("Unbound"), "{err}");
+        assert_eq!(weibo.feed_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(db.discovery.get_feed_watermark().unwrap(), before);
+        let mut walls = std::mem::take(&mut *weibo.wall_uids_called.lock().unwrap());
+        walls.sort();
+        assert_eq!(walls, healthy);
+
+        db.albums.set_album_id("Unbound", "repaired_id").unwrap();
+        run().unwrap();
+        assert_eq!(weibo.feed_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(*weibo.wall_uids_called.lock().unwrap(), [omitted]);
+        assert_eq!(
+            db.discovery.get_feed_watermark().unwrap(),
+            Some(FeedWatermark {
+                group_id: group,
+                post_id: 501,
+                posted_ts: now,
+            })
+        );
+    }
+
+    #[test]
     fn fast_feed_initial_seed_runs_full_walls_and_persists_watermark() {
         let dir = TempDir::new().unwrap();
         let now = chrono::Utc::now().timestamp();

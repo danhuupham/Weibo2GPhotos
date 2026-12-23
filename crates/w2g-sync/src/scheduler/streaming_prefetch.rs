@@ -17,7 +17,9 @@ use w2g_motion_photo::is_motion_photo;
 use w2g_weibo::cdn::PreviewFetch;
 
 use crate::EXTERNAL_STOP_FALLBACK;
+use crate::album_bindings::ensure_album_verified;
 use crate::dedup::arbitrate::{AlbumCollisionCtx, CollisionProbe, resolve_displaced_photos};
+use crate::error::SyncError;
 use crate::models::{Candidate, ScreenOutcome};
 use crate::scheduler::abort::RunAbort;
 use crate::scheduler::balancer::{
@@ -1035,6 +1037,54 @@ fn run_streaming_feeder_loop(
             ctx.wait_for_work_timeout(work_gen, Duration::from_millis(250));
             continue;
         };
+
+        if !ctx.dry_run {
+            let album_name = ctx
+                .with_album_states(|albums| albums.get(album_idx).map(|st| st.album_name.clone()));
+            if let Some(album_name) = album_name {
+                // Verify outside the album-state lock: the network call may take seconds.
+                match ensure_album_verified(
+                    &ctx.db,
+                    &ctx.gp_client,
+                    &album_name,
+                    ctx.abort.stop_event(),
+                ) {
+                    Ok(()) => {}
+                    Err(err) if err.is_google_auth_expired() => {
+                        ctx.abort.record_fatal_abort(err);
+                        break;
+                    }
+                    Err(SyncError::Interrupted(_)) => break,
+                    Err(err) if matches!(&err, SyncError::Db(_) | SyncError::Io(_)) => {
+                        ctx.abort.record_fatal_abort(err);
+                        break;
+                    }
+                    Err(err) => {
+                        if ctx.abort.is_stopping() {
+                            break;
+                        }
+                        log_warn(
+                            "scheduler.streaming",
+                            Some("album_destination_blocked"),
+                            &[
+                                ("album", LogFieldValue::from(album_name.as_str())),
+                                ("error", LogFieldValue::Str(err.to_string())),
+                            ],
+                            &format!(
+                                "Skipping album '{album_name}' for this run: its Google Photos destination could not be verified: {err}"
+                            ),
+                        );
+                        ctx.with_album_states_mut(|albums| {
+                            if let Some(st) = albums.get_mut(album_idx) {
+                                st.active = false;
+                            }
+                        });
+                        ctx.record_blocked_destination(err.to_string());
+                        continue;
+                    }
+                }
+            }
+        }
 
         let album_budget = ctx
             .with_album_states(|albums| {

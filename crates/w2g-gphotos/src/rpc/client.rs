@@ -87,7 +87,8 @@ pub struct Client {
     retry_sleeps_enabled: bool,
     upload_gate: UploadConcurrencyGate,
     remote_albums_cache: Mutex<Option<AlbumTitleCatalog>>,
-    verified_album_bindings: Mutex<Option<VerifiedAlbumBindings>>,
+    verified_album_bindings: Mutex<Option<AlbumBindingRun>>,
+    album_binding_cv: Condvar,
     cluster_filters_cache: Mutex<Option<HashMap<String, DocumentCluster>>>,
 }
 
@@ -132,14 +133,72 @@ fn album_id_in_catalog(
 /// Exact remote IDs verified for a live run, keyed by local album and optional shard start year.
 pub type VerifiedAlbumBindings = HashMap<(String, Option<i32>), String>;
 
+type AlbumBindingKey = (String, Option<i32>);
+/// Each slot pins its first ID before the network request. An empty result is an active flight.
+struct AlbumSlot {
+    id: String,
+    result: Option<Result<(), RpcError>>,
+}
+
+#[derive(Default)]
+struct AlbumBindingRun {
+    generation: Arc<()>,
+    slots: HashMap<AlbumBindingKey, AlbumSlot>,
+}
+
 /// Holds a live run's attachment guard until its workers finish.
 #[derive(Debug)]
 pub struct AlbumBindingGuard<'a>(&'a Client);
 
 impl Drop for AlbumBindingGuard<'_> {
     fn drop(&mut self) {
-        *w2g_core::lock_mutex(&self.0.verified_album_bindings) = None;
+        let mut state = w2g_core::lock_mutex(&self.0.verified_album_bindings);
+        *state = None;
+        drop(state);
+        self.0.album_binding_cv.notify_all();
     }
+}
+
+/// Wake waiters even if the verifier panics; never publish into a later run.
+struct AlbumVerificationFlight<'a> {
+    client: &'a Client,
+    generation: Arc<()>,
+    binding: AlbumBindingKey,
+    settled: bool,
+}
+
+impl AlbumVerificationFlight<'_> {
+    fn finish(mut self, result: Result<(), RpcError>) -> Result<(), RpcError> {
+        self.settled = true;
+        self.publish(result)
+    }
+
+    fn publish(&self, result: Result<(), RpcError>) -> Result<(), RpcError> {
+        let mut state = w2g_core::lock_mutex(&self.client.verified_album_bindings);
+        let slot = state
+            .as_mut()
+            .filter(|run| Arc::ptr_eq(&run.generation, &self.generation))
+            .and_then(|run| run.slots.get_mut(&self.binding))
+            .ok_or_else(binding_run_ended)?;
+        slot.result = Some(result.clone());
+        drop(state);
+        self.client.album_binding_cv.notify_all();
+        result
+    }
+}
+
+impl Drop for AlbumVerificationFlight<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            let _ = self.publish(Err(RpcError::Aborted(
+                "Destination verification did not finish.".to_owned(),
+            )));
+        }
+    }
+}
+
+fn binding_run_ended() -> RpcError {
+    RpcError::Aborted("The destination verification run ended.".to_owned())
 }
 
 impl Client {
@@ -178,6 +237,7 @@ impl Client {
             upload_gate: UploadConcurrencyGate::default(),
             remote_albums_cache: Mutex::new(None),
             verified_album_bindings: Mutex::new(None),
+            album_binding_cv: Condvar::new(),
             cluster_filters_cache: Mutex::new(None),
         })
     }
@@ -202,6 +262,7 @@ impl Client {
             upload_gate: UploadConcurrencyGate::default(),
             remote_albums_cache: Mutex::new(None),
             verified_album_bindings: Mutex::new(None),
+            album_binding_cv: Condvar::new(),
             cluster_filters_cache: Mutex::new(None),
         }
     }
@@ -289,8 +350,23 @@ impl Client {
         ))
     }
 
+    /// Start a run-scoped destination verification session with no pre-verified IDs.
+    pub fn begin_album_bindings(&self) -> Result<AlbumBindingGuard<'_>, RpcError> {
+        self.install_album_bindings(VerifiedAlbumBindings::new())
+    }
+
     /// Restrict attachments to the exact preflight IDs for this run.
+    ///
+    /// Unlike a lazy run, this seeds the verified set directly; callers can still
+    /// extend it later through [`Self::ensure_album_destination`].
     pub fn enforce_album_bindings(
+        &self,
+        bindings: VerifiedAlbumBindings,
+    ) -> Result<AlbumBindingGuard<'_>, RpcError> {
+        self.install_album_bindings(bindings)
+    }
+
+    fn install_album_bindings(
         &self,
         bindings: VerifiedAlbumBindings,
     ) -> Result<AlbumBindingGuard<'_>, RpcError> {
@@ -300,8 +376,109 @@ impl Client {
                 "A destination-verified run is already using this Google Photos client.".to_owned(),
             ));
         }
-        *current = Some(bindings);
+        *current = Some(AlbumBindingRun {
+            slots: bindings
+                .into_iter()
+                .map(|(key, id)| {
+                    (
+                        key,
+                        AlbumSlot {
+                            id,
+                            result: Some(Ok(())),
+                        },
+                    )
+                })
+                .collect(),
+            ..AlbumBindingRun::default()
+        });
         Ok(AlbumBindingGuard(self))
+    }
+
+    /// Return `true` when a live run installed destination verification on this client.
+    #[must_use]
+    pub fn has_album_binding_run(&self) -> bool {
+        w2g_core::lock_mutex(&self.verified_album_bindings).is_some()
+    }
+
+    /// Verify one exact saved destination on first use in this run.
+    ///
+    /// Concurrent callers for the same `(album, shard, ID)` share one network request.
+    /// Successes and failures are cached until the [`AlbumBindingGuard`] is dropped.
+    pub fn ensure_album_destination(
+        &self,
+        local_album: &str,
+        shard_start: Option<i32>,
+        album_id: &str,
+        stop_event: Option<&StopEvent>,
+    ) -> Result<(), RpcError> {
+        self.ensure_album_destination_until(local_album, shard_start, album_id, || {
+            stop_event.is_some_and(StopEvent::is_set)
+        })
+    }
+
+    /// Like [`Self::ensure_album_destination`], with cancellation from the caller's run and worker.
+    pub fn ensure_album_destination_until(
+        &self,
+        local_album: &str,
+        shard_start: Option<i32>,
+        album_id: &str,
+        stopped: impl Fn() -> bool,
+    ) -> Result<(), RpcError> {
+        if album_id.trim().is_empty() {
+            return Err(RpcError::AlbumBindingBlocked(
+                "The Google Photos album ID is empty.".to_owned(),
+            ));
+        }
+        let binding: AlbumBindingKey = (local_album.to_owned(), shard_start);
+        let mut state = w2g_core::lock_mutex(&self.verified_album_bindings);
+        let Some(initial) = state.as_ref() else {
+            drop(state);
+            return self.verify_album_destination(album_id);
+        };
+        let generation = Arc::clone(&initial.generation);
+        loop {
+            if stopped() {
+                return Err(RpcError::Aborted(
+                    "Stopped during Google Photos destination checks.".to_owned(),
+                ));
+            }
+            let run = state
+                .as_mut()
+                .filter(|run| Arc::ptr_eq(&run.generation, &generation))
+                .ok_or_else(binding_run_ended)?;
+            if let Some(slot) = run.slots.get(&binding) {
+                if slot.id != album_id {
+                    return Err(RpcError::AlbumBindingBlocked(format!(
+                        "The Google Photos binding for {local_album:?} changed from {:?} to {album_id:?} after this run started. Start a new sync to use the current binding.",
+                        slot.id
+                    )));
+                }
+                if let Some(result) = &slot.result {
+                    return result.clone();
+                }
+                (state, _) = w2g_core::wait_condvar_timeout(
+                    &self.album_binding_cv,
+                    state,
+                    Duration::from_millis(200),
+                );
+                continue;
+            }
+            run.slots.insert(
+                binding.clone(),
+                AlbumSlot {
+                    id: album_id.to_owned(),
+                    result: None,
+                },
+            );
+            drop(state);
+            let flight = AlbumVerificationFlight {
+                client: self,
+                generation,
+                binding,
+                settled: false,
+            };
+            return flight.finish(self.verify_album_destination(album_id));
+        }
     }
 
     pub(crate) fn check_album_binding(
@@ -311,7 +488,7 @@ impl Client {
         album_id: Option<&str>,
     ) -> Result<(), RpcError> {
         let current = w2g_core::lock_mutex(&self.verified_album_bindings);
-        let Some(bindings) = current.as_ref() else {
+        let Some(run) = current.as_ref() else {
             return Ok(());
         };
         let Some(album_id) = album_id.filter(|id| !id.is_empty()) else {
@@ -319,16 +496,20 @@ impl Client {
                 "No Google Photos destination is bound to {local_album:?}. Run album bind before syncing."
             )));
         };
-        if bindings
+        match run
+            .slots
             .get(&(local_album.to_owned(), shard_start))
-            .map(String::as_str)
-            != Some(album_id)
+            .filter(|slot| matches!(slot.result, Some(Ok(()))))
+            .map(|slot| slot.id.as_str())
         {
-            return Err(RpcError::AlbumBindingBlocked(format!(
+            Some(verified) if verified == album_id => Ok(()),
+            Some(_) => Err(RpcError::AlbumBindingBlocked(format!(
                 "The Google Photos binding for {local_album:?} changed after verification. Start a new sync to use the current binding."
-            )));
+            ))),
+            None => Err(RpcError::AlbumBindingBlocked(format!(
+                "The Google Photos destination for {local_album:?} was not verified before attachment."
+            ))),
         }
-        Ok(())
     }
 
     /// Resolve only titles that identify exactly one remote album.

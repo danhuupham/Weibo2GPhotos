@@ -15,14 +15,14 @@ Follow a batch from memory to its Google Photos album. The stored album ID deter
 | Only preview requested | Show the saved ID and exact-title candidates with `album bind --name "Local album"`. No Google Photos or binding writes. |
 | Choose an existing album | Pass the exact remote ID with `album bind --name "Local album" --id <ID> --apply`. A changed saved binding also requires `--replace`. The ID cannot belong to any other primary or shard, including an unconfigured album. |
 | Create an empty album | Use `album bind --name "Local album" --create --apply`. An existing exact-title match blocks creation; select an ID explicitly. |
-| Live sync begins | Read-check the saved primary and each tracked shard by exact ID before staging bytes for that local album. Skip a missing or inaccessible destination; other verified albums may continue. |
+| Live sync begins | Read-check the saved primary and each tracked shard by exact ID when that local album first has work, before staging its bytes. Skip a missing or inaccessible destination; other verified albums may continue. |
 | A saved ID changes or Google rejects it during sync | Stop the affected attachment, keep the saved ID and any committed photo keys, and do not look up another album by title. |
 
 An existing tracked shard can be targeted by its start year using `--shard-start`, without changing the primary or any other shard. Verification proves the album is readable now; Google Photos still decides whether an attachment can be written when it arrives. Binding an existing album never reorders it. [Explicit sort](./metadata-and-covers.md#album-sort-order) remains separate.
 
 ### Checkpoints
 
-- A live run snapshots the verified IDs and checks them again against the saved IDs at attachment time. A blocked destination does not use up per-photo retry attempts or cause fallback to a different album.
+- A live run verifies each saved ID on first use, caches the result for that run, and checks the saved IDs again at attachment time. A blocked destination does not use up per-photo retry attempts or cause fallback to a different album.
 - A library commit can still land just before attachment fails. The confirmed keys stay pending without reupload, and can be attached after access is restored or the user explicitly binds a replacement.
 - An attachment HTTP 404 can mean either the photo or the album was removed. Reconcile a photo only if the exact saved album still answers a read; otherwise block the destination and preserve the checkpoint.
 
@@ -41,7 +41,7 @@ Terminal sync failure is reserved for confirmed credential expiry — when token
 **Where it lives.**
 
 - [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) — checked attachment and pending-photo recovery.
-- [`album_bindings.rs`](../../crates/w2g-sync/src/album_bindings.rs) and [`album_binding.rs`](../../crates/weibo2gphotos/src/cli/album_binding.rs) — live-run preflight and the explicit binding command.
+- [`album_bindings.rs`](../../crates/w2g-sync/src/album_bindings.rs) and [`album_binding.rs`](../../crates/weibo2gphotos/src/cli/album_binding.rs) — local preflight, on-demand destination verification and the explicit binding command.
 - [`albums.rs`](../../crates/w2g-db/src/albums.rs) — album id and sort marker.
 - [`rpc/transport.rs`](../../crates/w2g-gphotos/src/rpc/transport.rs) — `RpcApi::create_album` and HTTP transport.
 - [`rpc/client.rs`](../../crates/w2g-gphotos/src/rpc/client.rs) — `add_to_album` and `add_to_existing_album`.
@@ -149,7 +149,7 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 - The lookup matches the SHA-1 of the uploaded bytes, so a photo whose bytes changed since the upload is not recognized as the same photo.
 - The guard protects against a lost database, not against a changed encoding.
 - A photo recognized instead of uploaded keeps the same dedup key, because the key comes from the same bytes.
-- Its caption and favorite flag are applied exactly as for a fresh upload.
+- Its caption and favorite follow the same owner checks as a fresh upload.
 
 **Tuning.**
 
@@ -171,9 +171,9 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 
 ## Post-batch background work
 
-**Decision.** Set native Google Photos descriptions during Stage 2 commit (`COMMIT_UPLOAD` field `20`, sent for single and batch commits) for every freshly uploaded item with a non-empty caption (see [Captions and favorites](./metadata-and-covers.md#captions-and-favorites) for the `caption_applied` bookkeeping), and run fallback captions (for dedup matches or missing fields), album favorites, startup backlog slices, and displaced-photo remote trash on a background thread (`PostBatchWorker`) so the upload loop never waits for Google Photos.
+**Decision.** Run live caption, favorite, startup repair and displaced-photo Trash work on the background `PostBatchWorker`. Guarded uploads do not send a caption with the commit: once the returned media key is known, owner checks distinguish fresh items from library aliases. See [Captions and favorites](./metadata-and-covers.md#captions-and-favorites).
 
-**Context.** Upload is the bottleneck of a live run. Encoding descriptions directly in the Stage 2 commit RPC eliminates post-batch `set_caption` RPCs and redundant `get_post_metadata` / `count_pending_captions` lookups completely, while offloading favorites, rare fallback captions, startup backlog repair, and displaced-copy trash keeps batch commits unobstructed.
+**Context.** Captions and favorites change the library item, not just the album attachment. The worker keeps these requests off the upload loop; shared work remains in SQLite until all its tracked owners can be verified.
 
 ### Threads and stop bounds
 
@@ -199,7 +199,7 @@ SQLite and Google Photos cannot commit atomically. Recovery after a lost reply d
 
 **Consequences.**
 
-- Normal forced uploads perform zero post-batch caption RPCs and zero pending-caption DB checks while still applying favorites and displaced-copy trash asynchronously off the upload loop.
+- A guarded forced upload may use one post-attachment caption request so a commit cannot overwrite an unverified library alias. Empty captions need no write; neither captions nor favorites are applied to a deferred shared item.
 
 **Where it lives.**
 

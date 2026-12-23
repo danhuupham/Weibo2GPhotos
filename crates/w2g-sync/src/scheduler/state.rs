@@ -352,6 +352,7 @@ pub struct SyncRunContext {
     discovery_tracks: Mutex<Vec<UidDiscoveryTrack>>,
     active_upload_workers: AtomicUsize,
     work_signal: Arc<WorkSignal>,
+    blocked_destinations: Arc<Mutex<Vec<String>>>,
     pub(crate) injection_gate: Option<Arc<Mutex<bool>>>,
 }
 
@@ -493,12 +494,22 @@ impl SyncRunContext {
             discovery_tracks: Mutex::new(init.initial_discovery),
             active_upload_workers: AtomicUsize::new(0),
             work_signal,
+            blocked_destinations: Arc::new(Mutex::new(Vec::new())),
             injection_gate: None,
         }
     }
 
     pub(crate) fn set_injection_gate(&mut self, gate: Arc<Mutex<bool>>) {
         self.injection_gate = Some(gate);
+    }
+
+    pub(crate) fn set_blocked_destinations(&mut self, blocked: Arc<Mutex<Vec<String>>>) {
+        self.blocked_destinations = blocked;
+    }
+
+    /// Record one destination that could not be verified so the run reports it at the end.
+    pub(crate) fn record_blocked_destination(&self, message: String) {
+        lock_mutex(&self.blocked_destinations).push(message);
     }
 
     pub(crate) fn close_injection_gate(&self) {

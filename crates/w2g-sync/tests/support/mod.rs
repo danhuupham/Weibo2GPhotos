@@ -294,13 +294,17 @@ impl MockFaceAnalyzer {
 }
 
 /// Offline `RpcBackend` mock simulating Google Photos uploads, albums, captions, favorites, and trash.
+type CollectionPause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
 #[derive(Default)]
 pub(crate) struct MockRpcBackend {
     pub(crate) existing_by_hash: Mutex<HashMap<Vec<u8>, String>>,
     pub(crate) fixed_media_key: Mutex<Option<String>>,
     pub(crate) created_albums: Mutex<Vec<(String, String)>>,
     pub(crate) inaccessible_album_ids: Mutex<HashSet<String>>,
+    pub(crate) collection_error: Mutex<Option<RpcError>>,
     pub(crate) checked_album_ids: Mutex<Vec<String>>,
+    collection_pause: Mutex<Option<CollectionPause>>,
     pub(crate) stage_upload_calls: AtomicUsize,
     pub(crate) added_to_album: Mutex<Vec<(String, Vec<String>)>>,
     /// Opt-in collections use the dedup key as the mock media key.
@@ -337,6 +341,15 @@ pub(crate) struct MockRpcBackend {
 pub(crate) type MockMobileBackend = MockRpcBackend;
 
 impl MockRpcBackend {
+    pub(crate) fn pause_next_collection(
+        &self,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, observed) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        *self.collection_pause.lock().unwrap() = Some((entered, resume));
+        (observed, release)
+    }
+
     pub(crate) fn client(backend: Arc<Self>) -> Arc<GPhotosClient> {
         Arc::new(GPhotosClient::with_backend("auth=mock", backend).with_retry_sleeps(false))
     }
@@ -524,6 +537,15 @@ impl RpcBackend for MockRpcBackend {
             .lock()
             .unwrap()
             .push(album_id.to_owned());
+        let pause = self.collection_pause.lock().unwrap().take();
+        if let Some((entered, resume)) = pause {
+            let _ = entered.send(());
+            let _ = resume.recv_timeout(std::time::Duration::from_secs(10));
+        }
+        let collection_error = self.collection_error.lock().unwrap().clone();
+        if let Some(err) = collection_error {
+            return Err(err);
+        }
         if self
             .inaccessible_album_ids
             .lock()

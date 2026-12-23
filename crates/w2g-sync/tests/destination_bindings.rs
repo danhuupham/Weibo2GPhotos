@@ -11,7 +11,7 @@ mod tests {
 
     use crate::support::{
         MockFaceAnalyzer, MockMedia, MockRpcBackend, MockWeibo, make_patterned_jpeg,
-        temp_settings_and_db,
+        make_uploaded_record, temp_settings_and_db,
     };
     use tempfile::TempDir;
     use w2g_core::config::Settings;
@@ -19,6 +19,7 @@ mod tests {
     use w2g_core::shutdown::GracefulShutdown;
     use w2g_db::SyncDatabase;
     use w2g_db::records::{PendingPhoto, PhotoRecord, PostRecord};
+    use w2g_gphotos::error::RpcError;
     use w2g_sync::error::SyncError;
     use w2g_sync::models::SyncStats;
     use w2g_sync::sync_run::{SyncDeps, SyncRunOptions, run_sync_with_deps_options};
@@ -54,6 +55,22 @@ mod tests {
         media: &Arc<MockMedia>,
         backend: &Arc<MockRpcBackend>,
     ) -> Result<SyncStats, SyncError> {
+        run_with_shutdown(
+            settings,
+            db,
+            media,
+            backend,
+            Arc::new(GracefulShutdown::new()),
+        )
+    }
+
+    fn run_with_shutdown(
+        settings: &Settings,
+        db: &Arc<SyncDatabase>,
+        media: &Arc<MockMedia>,
+        backend: &Arc<MockRpcBackend>,
+        shutdown: Arc<GracefulShutdown>,
+    ) -> Result<SyncStats, SyncError> {
         run_sync_with_deps_options(
             settings,
             SyncDeps {
@@ -62,7 +79,7 @@ mod tests {
                 gp_client: MockRpcBackend::client(Arc::clone(backend)),
                 media: Arc::<MockMedia>::clone(media),
                 face_filter: Some(Arc::new(MockFaceAnalyzer::default())),
-                shutdown: Arc::new(GracefulShutdown::new()),
+                shutdown,
                 report_interval_secs: None,
                 batch_progress: None,
                 activity: None,
@@ -75,6 +92,28 @@ mod tests {
                 ..Default::default()
             },
         )
+    }
+
+    fn bind_all_albums(db: &SyncDatabase, settings: &Settings) {
+        for (album, uids) in &settings.albums {
+            db.albums
+                .upsert_album_preserving_metadata(None, album, None, uids.clone())
+                .unwrap();
+            db.albums
+                .set_album_id(album, &format!("dest-{album}"))
+                .unwrap();
+        }
+    }
+
+    fn checked_ids(backend: &MockRpcBackend) -> Vec<String> {
+        let mut ids = backend.checked_album_ids.lock().unwrap().clone();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    fn checked_count(backend: &MockRpcBackend) -> usize {
+        backend.checked_album_ids.lock().unwrap().len()
     }
 
     #[test]
@@ -211,6 +250,278 @@ mod tests {
         assert!(backend.trashed_keys.lock().unwrap().is_empty());
         assert_eq!(
             db.discovery.count_pending_photos(Some("test_uid")).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_local_block_does_not_disable_metadata_repair_for_healthy_albums() {
+        let dir = TempDir::new().unwrap();
+        let (settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![
+                ("Healthy".to_owned(), vec!["healthy_uid".to_owned()]),
+                ("Unbound".to_owned(), vec!["unbound_uid".to_owned()]),
+            ],
+        );
+        for (album, uids) in &settings.albums {
+            db.albums
+                .upsert_album_preserving_metadata(None, album, None, uids.clone())
+                .unwrap();
+        }
+        db.albums.set_album_id("Healthy", "healthy_id").unwrap();
+
+        let mut post = PostRecord::new("healthy_post");
+        post.content = Some("Healthy caption body".to_owned());
+        let mut photo = PhotoRecord::new("healthy_p", "healthy_post", PhotoStatus::Uploaded);
+        photo.dedup_key = Some("DK_HEALTHY".to_owned());
+        photo.media_key = Some("MK_HEALTHY".to_owned());
+        photo.filename = Some("uhealthy-phealthy_post-i01.jpg".to_owned());
+        db.photos
+            .record_batch_sync(
+                "healthy_uid",
+                1,
+                &["healthy_post".to_owned()],
+                &[photo],
+                Some("Healthy"),
+                &[post],
+            )
+            .unwrap();
+
+        let media = Arc::new(MockMedia::default());
+        let backend = Arc::new(MockRpcBackend::default());
+        let err = run(&settings, &db, &media, &backend).unwrap_err();
+
+        assert!(err.to_string().contains("Unbound"), "{err}");
+        assert!(
+            backend
+                .captioned_items
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(key, _)| key == "DK_HEALTHY"),
+            "healthy album metadata repair must still run"
+        );
+    }
+
+    #[test]
+    fn maintenance_only_block_is_reported_without_losing_work_or_blocking_healthy_peers() {
+        let dir = TempDir::new().unwrap();
+        let (settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![
+                ("Healthy".to_owned(), vec!["100".to_owned()]),
+                ("Missing".to_owned(), vec!["200".to_owned()]),
+            ],
+        );
+        bind_all_albums(&db, &settings);
+        for (uid, album, pid, key) in [
+            ("100", "Healthy", "p1", "dk1"),
+            ("200", "Missing", "p2", "dk2"),
+        ] {
+            let post_id = format!("post_{pid}");
+            let mut post = PostRecord::new(&post_id);
+            post.content = Some(format!("Caption for {pid}"));
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    std::slice::from_ref(&post_id),
+                    &[make_uploaded_record(pid, &post_id, pid, key, None, None)],
+                    Some(album),
+                    &[post],
+                )
+                .unwrap();
+        }
+        let backend = Arc::new(MockRpcBackend::default());
+        backend
+            .inaccessible_album_ids
+            .lock()
+            .unwrap()
+            .insert("dest-Missing".to_owned());
+        let media = Arc::new(MockMedia::default());
+        let err = run(&settings, &db, &media, &backend).unwrap_err();
+        assert!(err.to_string().contains("Missing"), "{err}");
+        assert_eq!(backend.stage_upload_calls.load(Ordering::SeqCst), 0);
+        let sent: Vec<_> = backend
+            .captioned_items
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect();
+        assert_eq!(sent, ["dk1"]);
+        assert_eq!(db.metadata.count_photos_needing_caption().unwrap(), 1);
+
+        backend.inaccessible_album_ids.lock().unwrap().clear();
+        run(&settings, &db, &media, &backend).unwrap();
+        let sent: Vec<_> = backend
+            .captioned_items
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect();
+        assert_eq!(sent, ["dk1", "dk2"]);
+        assert_eq!(db.metadata.count_photos_needing_caption().unwrap(), 0);
+    }
+
+    #[test]
+    fn idle_albums_make_no_destination_verification_requests() {
+        let dir = TempDir::new().unwrap();
+        let albums: Vec<(String, Vec<String>)> = (0..500)
+            .map(|i| (format!("Idle {i}"), vec![format!("uid{i}")]))
+            .collect();
+        let (settings, db) = temp_settings_and_db(dir.path(), albums);
+        bind_all_albums(&db, &settings);
+        let media = Arc::new(MockMedia::default());
+        let backend = Arc::new(MockRpcBackend::default());
+
+        let stats = run(&settings, &db, &media, &backend).unwrap();
+
+        assert_eq!(stats.uploaded, 0);
+        assert_eq!(checked_ids(&backend), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_albums_with_work_verify_their_destinations() {
+        let dir = TempDir::new().unwrap();
+        let albums: Vec<(String, Vec<String>)> = (0..500)
+            .map(|i| (format!("Album {i}"), vec![format!("uid{i}")]))
+            .collect();
+        let (settings, db) = temp_settings_and_db(dir.path(), albums);
+        bind_all_albums(&db, &settings);
+        let media = Arc::new(MockMedia::default());
+        for i in 0..5 {
+            seed_pending(
+                &db,
+                &media,
+                &format!("uid{i}"),
+                &format!("pic{i}"),
+                (i + 1) as u8,
+            );
+        }
+        let backend = Arc::new(MockRpcBackend::default());
+
+        let stats = run(&settings, &db, &media, &backend).unwrap();
+
+        assert_eq!(stats.uploaded, 5);
+        assert_eq!(
+            checked_ids(&backend),
+            (0..5)
+                .map(|i| format!("dest-Album {i}"))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(checked_count(&backend), 5);
+    }
+
+    #[test]
+    fn repeated_chunks_reuse_one_primary_and_shard_verification() {
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![("Sharded".to_owned(), vec!["sharded_uid".to_owned()])],
+        );
+        settings.photos_per_batch = 1;
+        db.albums
+            .ensure_runtime_album_for_uids("Sharded", &["sharded_uid".to_owned()])
+            .unwrap();
+        db.albums.set_album_id("Sharded", "primary_id").unwrap();
+        db.albums
+            .upsert_album_shard("Sharded", 2020, 2022, "shard_id", false)
+            .unwrap();
+        let media = Arc::new(MockMedia::default());
+        for i in 0..5 {
+            seed_pending(
+                &db,
+                &media,
+                "sharded_uid",
+                &format!("shard_pic{i}"),
+                (i + 20) as u8,
+            );
+        }
+        let backend = Arc::new(MockRpcBackend::default());
+
+        let stats = run(&settings, &db, &media, &backend).unwrap();
+
+        assert_eq!(stats.uploaded, 5);
+        assert_eq!(checked_ids(&backend), vec!["primary_id", "shard_id"]);
+        assert_eq!(checked_count(&backend), 2);
+    }
+
+    #[test]
+    fn destination_auth_expiry_aborts_the_run_before_staging() {
+        let dir = TempDir::new().unwrap();
+        let (settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![("Expired".to_owned(), vec!["expired_uid".to_owned()])],
+        );
+        bind_all_albums(&db, &settings);
+        let media = Arc::new(MockMedia::default());
+        seed_pending(&db, &media, "expired_uid", "expired_pic", 63);
+        let backend = Arc::new(MockRpcBackend::default());
+        *backend.collection_error.lock().unwrap() = Some(RpcError::GoogleAuthExpired {
+            message: "expired during destination check".to_owned(),
+            status_code: Some(401),
+        });
+
+        let err = run(&settings, &db, &media, &backend).unwrap_err();
+
+        assert!(err.is_google_auth_expired(), "{err}");
+        assert_eq!(backend.stage_upload_calls.load(Ordering::SeqCst), 0);
+        let detail = db
+            .query_photo_detail("expired_uid", "expired_pic")
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.item.attempts, 0);
+    }
+
+    #[test]
+    fn dry_run_makes_no_destination_verification_requests() {
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![("Unbound".to_owned(), vec!["dry_uid".to_owned()])],
+        );
+        settings.dry_run = true;
+        let media = Arc::new(MockMedia::default());
+        seed_pending(&db, &media, "dry_uid", "dry_pic", 41);
+        let backend = Arc::new(MockRpcBackend::default());
+
+        run(&settings, &db, &media, &backend).unwrap();
+
+        assert_eq!(checked_ids(&backend), Vec::<String>::new());
+        assert_eq!(backend.stage_upload_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn stopped_run_leaves_pending_work_untouched() {
+        let dir = TempDir::new().unwrap();
+        let (settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![("Stopped".to_owned(), vec!["stopped_uid".to_owned()])],
+        );
+        bind_all_albums(&db, &settings);
+        let media = Arc::new(MockMedia::default());
+        seed_pending(&db, &media, "stopped_uid", "stopped_pic", 57);
+        let backend = Arc::new(MockRpcBackend::default());
+        let shutdown = Arc::new(GracefulShutdown::new());
+        shutdown.stop_event.set();
+
+        let _ = run_with_shutdown(&settings, &db, &media, &backend, shutdown);
+
+        assert_eq!(checked_ids(&backend), Vec::<String>::new());
+        assert_eq!(backend.stage_upload_calls.load(Ordering::SeqCst), 0);
+        let detail = db
+            .query_photo_detail("stopped_uid", "stopped_pic")
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.item.status, "pending");
+        assert_eq!(detail.item.attempts, 0);
+        assert_eq!(
+            db.discovery
+                .count_pending_photos(Some("stopped_uid"))
+                .unwrap(),
             1
         );
     }

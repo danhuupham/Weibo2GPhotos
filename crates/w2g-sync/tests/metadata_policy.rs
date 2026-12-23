@@ -235,11 +235,9 @@ mod tests {
             let commits = backend.committed_items.lock().unwrap();
             assert_eq!(commits.len(), usize::from(!reuse));
             if !reuse {
-                assert!(
-                    commits[0]
-                        .1
-                        .as_deref()
-                        .is_some_and(|caption| caption.contains("Original post caption"))
+                assert_eq!(
+                    commits[0].1, None,
+                    "verify returned identity before curation"
                 );
             }
             assert!(backend.trashed_keys.lock().unwrap().is_empty());
@@ -382,17 +380,14 @@ mod tests {
         let backend = Arc::new(MockRpcBackend::default());
         let media = Arc::new(MockMedia::default());
         let shared_key = seed_scoped_reuse(&db, &media, &backend);
-        let mut scoped = full.clone();
         if partial_preflight {
-            let id = db.albums.get_album_id("Outside").unwrap().unwrap();
-            backend.inaccessible_album_ids.lock().unwrap().insert(id);
-            let err = run(&scoped, &db, &media, &backend).unwrap_err();
-            assert!(err.to_string().contains("Outside"), "{err}");
-        } else {
-            scoped.scoped = true;
-            scoped.albums.retain(|(album, _)| album == "Selected");
-            assert_eq!(run(&scoped, &db, &media, &backend).unwrap().uploaded, 2);
+            exercise_partial_preflight(&full, &db, &media, &backend);
+            return;
         }
+        let mut scoped = full.clone();
+        scoped.scoped = true;
+        scoped.albums.retain(|(album, _)| album == "Selected");
+        assert_eq!(run(&scoped, &db, &media, &backend).unwrap().uploaded, 2);
 
         let reuse = db.query_photo_detail("200", "reuse").unwrap().unwrap();
         assert_eq!(reuse.item.status, "uploaded");
@@ -439,6 +434,46 @@ mod tests {
         );
     }
 
+    fn exercise_partial_preflight(
+        full: &Settings,
+        db: &Arc<SyncDatabase>,
+        media: &Arc<MockMedia>,
+        backend: &Arc<MockRpcBackend>,
+    ) {
+        let id = db.albums.get_album_id("Outside").unwrap().unwrap();
+        backend
+            .inaccessible_album_ids
+            .lock()
+            .unwrap()
+            .insert(id.clone());
+        let error = run(full, db, media, backend).unwrap_err();
+        assert!(error.to_string().contains("Outside"), "{error}");
+        assert!(backend.checked_album_ids.lock().unwrap().contains(&id));
+        let reuse = db.query_photo_detail("200", "reuse").unwrap().unwrap();
+        assert_eq!(reuse.item.status, "uploaded");
+        assert_eq!(reuse.item.caption_status, CaptionStatus::Pending.as_str());
+        assert_eq!(reuse.item.is_favorite, 0);
+        let fresh = db.query_photo_detail("200", "fresh").unwrap().unwrap();
+        assert_eq!(fresh.item.caption_status, CaptionStatus::Applied.as_str());
+        assert_eq!(fresh.item.is_favorite, 1);
+        let key = fresh.dedup_key.unwrap();
+        let captions = backend.captioned_items.lock().unwrap().clone();
+        assert_eq!(captions.len(), 1);
+        assert_eq!(captions[0].0, key);
+        assert_eq!(*backend.favorited_keys.lock().unwrap(), vec![(key, true)]);
+        let commits = backend.committed_items.lock().unwrap().clone();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].1, None);
+        assert_full_run_resumes_shared_metadata(
+            full,
+            db,
+            media,
+            backend,
+            &reuse.dedup_key.unwrap(),
+            &commits,
+        );
+    }
+
     fn assert_full_run_resumes_shared_metadata(
         full: &Settings,
         db: &Arc<SyncDatabase>,
@@ -469,12 +504,67 @@ mod tests {
     }
 
     #[test]
+    fn forced_commit_cannot_caption_an_unverified_media_alias_before_attachment() {
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(
+            dir.path(),
+            vec![
+                ("Outside".to_owned(), vec!["100".to_owned()]),
+                ("Selected".to_owned(), vec!["200".to_owned()]),
+            ],
+        );
+        settings.safety.check_remote_duplicates = false;
+        settings.metadata_mode = MetadataMode::Curate;
+        settings.favorites.min_score = 0.0;
+        for (name, uids) in &settings.albums {
+            db.albums.ensure_runtime_album_for_uids(name, uids).unwrap();
+        }
+        bind_test_destinations(&settings, &db);
+        let mut post = PostRecord::new("before");
+        post.content = Some("Existing caption".to_owned());
+        let existing =
+            make_uploaded_record("old", "before", "aliased-media", "old-dedup", None, None);
+        db.photos
+            .record_batch_sync("100", 1, &["before"], &[existing], Some("Outside"), &[post])
+            .unwrap();
+        let backend = Arc::new(MockRpcBackend::default());
+        backend
+            .inaccessible_album_ids
+            .lock()
+            .unwrap()
+            .insert(db.albums.get_album_id("Outside").unwrap().unwrap());
+        *backend.fixed_media_key.lock().unwrap() = Some("aliased-media".to_owned());
+        let media = Arc::new(MockMedia::default());
+        queue_fixture(&db, &media, "200", "new", camera_jpeg(17));
+
+        let error = run(&settings, &db, &media, &backend).unwrap_err();
+        assert!(error.to_string().contains("Outside"), "{error}");
+        let detail = db.query_photo_detail("200", "new").unwrap().unwrap();
+        assert_eq!(detail.item.status, "uploaded");
+        assert_eq!(detail.media_key.as_deref(), Some("aliased-media"));
+        assert_ne!(detail.dedup_key.as_deref(), Some("old-dedup"));
+        assert_eq!(detail.item.caption_status, CaptionStatus::Pending.as_str());
+        assert_eq!(detail.item.is_favorite, 0);
+        let commits = backend.committed_items.lock().unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].1, None);
+        assert_eq!(
+            *backend.captioned_items.lock().unwrap(),
+            Vec::<(String, String)>::new()
+        );
+        assert_eq!(
+            *backend.favorited_keys.lock().unwrap(),
+            Vec::<(String, bool)>::new()
+        );
+    }
+
+    #[test]
     fn explicit_scope_defers_new_metadata_without_losing_shared_backlog() {
         exercise_scoped_curation(false);
     }
 
     #[test]
-    fn blocked_destination_also_defers_new_metadata_without_losing_shared_backlog() {
+    fn inaccessible_destination_does_not_defer_healthy_metadata() {
         exercise_scoped_curation(true);
     }
 }
