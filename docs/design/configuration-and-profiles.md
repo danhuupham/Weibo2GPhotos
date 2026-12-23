@@ -216,15 +216,19 @@ formats.
 
 Each keyword reads two result classes: most recent and most relevant (which
 includes archived items). An advancing token can require another keyword page
-even if the current page is empty or contains only known keys. Collection
-walks stop at the nonempty-page cap or the end of results. A truly empty
-collection page with an advancing cursor allows up to
-`MAX_EMPTY_COLLECTION_PAGES` bounded continuation(s) under the shared search
-budget; exhausting that cap with an unread cursor, or repeating a token before
-the required cap, blocks completion as `stalled`. Non-empty collection pages
-whose rows yield no usable deduplication keys fail as a wire decode error.
-Optional keyword deepening uses spare quota after reserving calls for eligible
-collections and their bounded empty-page continuations. See
+even if the current page is empty or contains only known keys.
+
+Each collection follows fresh page tokens until it reaches the nonempty-page
+cap or the end of results. Every empty page uses search quota. A repeated
+token before the cap blocks the scan as `stalled`. A page with rows but no
+usable deduplication keys fails with a wire decode error.
+
+A collection can read at most `SEARCH_RPC_LIMIT` pages per pass, even if the
+rolling quota refills. If either limit prevents a required read after the
+first page, the scan is `partial`.
+
+Search reads the required keyword pages and all eligible collections before
+it spends any remaining quota on optional keyword pages. See
 [Search completion and safe retry](#search-completion-and-safe-retry).
 
 ### Budget and errors

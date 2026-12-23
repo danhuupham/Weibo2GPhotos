@@ -960,6 +960,7 @@ impl DesktopRuntime {
         AppStateDto {
             active_job: job_snap.active_job,
             maintenance_job: job_snap.maintenance_job,
+            active_jobs: job_snap.active_jobs,
             last_outcome: job_snap.last_outcome,
             external_lock_holder,
             db_exists,

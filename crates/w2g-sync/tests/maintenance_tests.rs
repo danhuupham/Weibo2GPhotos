@@ -89,6 +89,7 @@ mod tests {
         stop_after_restore: Option<Arc<StopEvent>>,
         archive_keys: Mutex<Vec<String>>,
         archive_calls: AtomicUsize,
+        expired_archive_login: bool,
         scripted_archive_pages: Mutex<std::collections::VecDeque<Value>>,
         stop_after_archive_list: Mutex<Option<Arc<StopEvent>>>,
         proto_search_dk: Mutex<Option<String>>,
@@ -217,6 +218,12 @@ mod tests {
         }
         fn get_user_archive_page(&self, _: Option<&str>, _: usize) -> Result<Value, RpcError> {
             self.archive_calls.fetch_add(1, Ordering::Relaxed);
+            if self.expired_archive_login {
+                return Err(RpcError::GoogleAuthExpired {
+                    message: "fixture Archive login expired".to_owned(),
+                    status_code: Some(401),
+                });
+            }
             if let Some(stop) = self.stop_after_archive_list.lock().unwrap().as_ref() {
                 stop.set();
             }
@@ -676,7 +683,6 @@ mod tests {
 
     #[test]
     fn interrupted_restore_preserves_committed_rows_and_retries_only_unfinished_keys() {
-        use w2g_sync::maint::error::MaintError;
         use w2g_sync::maint::search_trash::restore_trash_sources_pass_with_sleep;
 
         let dir = TempDir::new().unwrap();
@@ -735,11 +741,20 @@ mod tests {
         assert_eq!(backend.restored.lock().unwrap().as_slice(), &keys[..50]);
         assert_eq!(pending().as_slice(), &keys[50..]);
         assert!(
-            matches!(&partial, Err(MaintError::Interrupted(message)) if message.contains("50 database row")),
+            matches!(
+                &partial,
+                Err(w2g_sync::maint::MaintError::RestoreApplyInterrupted { persisted: 50 })
+            ),
             "{partial:?}"
         );
-        assert!(matches!(before_listing, Err(MaintError::Interrupted(_))));
-        assert!(matches!(during_listing, Err(MaintError::Interrupted(_))));
+        assert!(matches!(
+            before_listing,
+            Err(w2g_sync::maint::MaintError::RestoreStoppedBeforeApply)
+        ));
+        assert!(matches!(
+            during_listing,
+            Err(w2g_sync::maint::MaintError::RestoreStoppedBeforeApply)
+        ));
 
         // The fake bin remains stale and Stop fires again on the final successful batch.
         stop.clear();
@@ -1451,9 +1466,11 @@ mod tests {
         });
         let gp = mock_gp_client(&backend);
         let res = set_covers_with_client(&db_path, &[], false, Some(&gp), "", false);
+        let err = res.unwrap_err();
+        assert!(err.is_google_auth_expired());
         assert!(matches!(
-            res,
-            Err(w2g_sync::maint::MaintError::GoogleAuthExpired(_))
+            err,
+            w2g_sync::maint::MaintError::ApplyIncomplete { applied: 2, .. }
         ));
 
         let db = w2g_db::ReadOnlyDb::open(&db_path).unwrap();
@@ -1562,7 +1579,9 @@ mod tests {
         );
         assert!(matches!(
             res,
-            Err(w2g_sync::maint::MaintError::Interrupted(_))
+            Err(w2g_sync::maint::MaintError::StoppedBeforeApply(
+                "Cover update"
+            ))
         ));
         assert_eq!(backend.collection_pages.load(Ordering::SeqCst), 0);
         assert!(find_cover_pick(&db_path, "pid1").applied_cover_id.is_none());
@@ -2236,7 +2255,7 @@ mod tests {
         AdvancingEmpty,
         EmptyCollectionThenMatch,
         DeepenRetryWithOneSpareAndTwoSparseCollections,
-        EmptyCollectionCapExhausted,
+        CollectionCursorCycle,
         UnusableCollectionRows,
         BulkMatches,
     }
@@ -2362,7 +2381,7 @@ mod tests {
                     self.keyword_fixture,
                     KeywordFixture::EmptyCollectionThenMatch
                         | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
-                        | KeywordFixture::EmptyCollectionCapExhausted
+                        | KeywordFixture::CollectionCursorCycle
                         | KeywordFixture::UnusableCollectionRows
                 ) {
                     if self.keyword_fixture
@@ -2414,13 +2433,13 @@ mod tests {
             }
         }
         fn search_items_proto(&self, req: &[u8]) -> Result<Vec<u8>, RpcError> {
-            self.search_calls.fetch_add(1, Ordering::SeqCst);
+            let earlier = self.search_calls.fetch_add(1, Ordering::SeqCst);
             let mut w = w2g_gphotos::proto::ProtoWriter::new();
             if matches!(
                 self.keyword_fixture,
                 KeywordFixture::EmptyCollectionThenMatch
                     | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
-                    | KeywordFixture::EmptyCollectionCapExhausted
+                    | KeywordFixture::CollectionCursorCycle
                     | KeywordFixture::UnusableCollectionRows
             ) {
                 let screens_filter =
@@ -2439,33 +2458,29 @@ mod tests {
                 }
                 if f8.as_deref() == Some(screens_filter.as_slice()) {
                     match (self.keyword_fixture, tok.as_deref()) {
-                        (
-                            KeywordFixture::EmptyCollectionThenMatch
-                            | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections,
-                            None,
-                        ) => {
-                            // Truly empty wire page 1 with a fresh continuation cursor.
-                            w.write_str(2, "col-sparse-p2").unwrap();
-                        }
-                        (
-                            KeywordFixture::EmptyCollectionThenMatch
-                            | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections,
-                            Some("col-sparse-p2"),
-                        ) => {
-                            for dk in ["dk-overlap", "dk-col-only"] {
-                                w.write_message(1, |item| item.write_str(4, dk)).unwrap();
-                            }
-                        }
-                        (KeywordFixture::EmptyCollectionCapExhausted, None) => {
-                            w.write_str(2, "col-sparse-p2").unwrap();
-                        }
-                        (KeywordFixture::EmptyCollectionCapExhausted, Some("col-sparse-p2")) => {
-                            w.write_str(2, "col-sparse-p3").unwrap();
-                        }
                         (KeywordFixture::UnusableCollectionRows, None) => {
                             // Non-empty wire page whose rows lack usable dedup keys.
                             w.write_message(1, |item| item.write_str(4, "")).unwrap();
                             w.write_message(1, |_empty_row| Ok(())).unwrap();
+                        }
+                        (_, None)
+                        | (KeywordFixture::CollectionCursorCycle, Some("col-sparse-p3")) => {
+                            w.write_str(2, "col-sparse-p2").unwrap();
+                        }
+                        (
+                            KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections,
+                            Some("col-sparse-p2"),
+                        )
+                        | (KeywordFixture::EmptyCollectionThenMatch, Some("col-sparse-p4")) => {
+                            for dk in ["dk-overlap", "dk-col-only"] {
+                                w.write_message(1, |item| item.write_str(4, dk)).unwrap();
+                            }
+                        }
+                        (_, Some("col-sparse-p2")) => {
+                            w.write_str(2, "col-sparse-p3").unwrap();
+                        }
+                        (KeywordFixture::EmptyCollectionThenMatch, Some("col-sparse-p3")) => {
+                            w.write_str(2, "col-sparse-p4").unwrap();
                         }
                         (_, other) => {
                             return Err(RpcError::Other(format!(
@@ -2479,6 +2494,12 @@ mod tests {
                     match tok.as_deref() {
                         None => w.write_str(2, "docs-sparse-p2").unwrap(),
                         Some("docs-sparse-p2") => {
+                            if earlier != 5 {
+                                return Err(RpcError::Other(format!(
+                                    "expected the last required page on call 6, got {}",
+                                    earlier + 1
+                                )));
+                            }
                             w.write_message(1, |item| item.write_str(4, "dk-b"))
                                 .unwrap();
                         }
@@ -2542,7 +2563,7 @@ mod tests {
                 self.keyword_fixture,
                 KeywordFixture::EmptyCollectionThenMatch
                     | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
-                    | KeywordFixture::EmptyCollectionCapExhausted
+                    | KeywordFixture::CollectionCursorCycle
                     | KeywordFixture::UnusableCollectionRows
             ) {
                 clusters.insert(
@@ -2609,6 +2630,62 @@ mod tests {
         assert_eq!(pass.status, expected);
         assert_eq!((pass.sources_checked, pass.matched, pass.trashed), counters);
         assert_eq!(pass.is_successful(), expected.is_complete());
+    }
+
+    #[test]
+    fn stopped_repair_drain_does_not_claim_queued_work() {
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+        db.albums
+            .upsert_album_preserving_metadata(None, "fixture album", None, vec!["1001".to_owned()])
+            .unwrap();
+        let job = db.repair_jobs.enqueue("fixture album", "fixture").unwrap();
+        let backend = Arc::new(MockFeMaintenanceBackend::default());
+        let gp = mock_gp_client(&backend);
+        let stop = StopEvent::new();
+        stop.set();
+        let summary = run_pending_repairs(&gp, &db, "fixture", Some(&stop), 8, 100).unwrap();
+        assert!(summary.stopped);
+        assert_eq!((summary.processed, summary.completed), (0, 0));
+        assert_eq!(db.repair_jobs.list_due(1).unwrap()[0].job_id, job.job_id);
+        assert!(backend.reordered.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn stopped_manual_search_never_uses_an_incomplete_plan() {
+        use w2g_sync::maint::search_trash::SearchScanStatus;
+
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
+        record_budget_fixture(&db, "tracked", "dk1");
+        let (backend, client) = budget_fixture_backend();
+        let stop = StopEvent::new();
+        stop.set();
+        let trash = search_and_trash_pass_with_sleep(
+            &settings,
+            &db.db_path,
+            Some(&client),
+            false,
+            Some(&stop),
+            false,
+        )
+        .unwrap();
+        let archive = search_and_archive_pass_with_sleep(
+            &settings,
+            &db.db_path,
+            Some(&client),
+            false,
+            Some(&stop),
+            false,
+        )
+        .unwrap();
+        assert_eq!(trash.status, SearchScanStatus::Stopped);
+        assert_eq!(archive.status, SearchScanStatus::Stopped);
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 0);
+        assert!(backend.trashed.lock().unwrap().is_empty());
+        assert!(backend.archived.lock().unwrap().is_empty());
+        assert!(db.read_view().has_uploaded_dedup_key("dk1").unwrap());
     }
 
     #[test]
@@ -2966,12 +3043,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_collection_continuation_records_overlap_provenance_under_reserved_budget() {
+    fn sparse_collection_retry_finishes_before_optional_pages_and_keeps_both_sources() {
         use w2g_gphotos::search::SEARCH_RPC_LIMIT;
         use w2g_sync::maint::search_trash::SearchScanStatus::{Complete, Partial};
 
-        // `[] + fresh cursor` -> matching page completes under reserved budget and preserves
-        // both keyword and collection provenance for overlapping items.
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
@@ -2986,8 +3061,8 @@ mod tests {
 
         let (backend, client) = search_fixture_backend(KeywordFixture::EmptyCollectionThenMatch);
 
-        // Quota running out before the continuation page leaves the scan `Partial` with no writes.
-        set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 3);
+        // Quota runs out after two empty pages with distinct cursors.
+        set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 4);
         let partial = search_and_trash_pass_with_sleep(
             &settings,
             &db.db_path,
@@ -2998,15 +3073,14 @@ mod tests {
         )
         .unwrap();
         assert_scan(&partial, Partial, (2, 2, 0));
-        assert_eq!(partial.required_pages_read, 3);
+        assert_eq!(partial.required_pages_read, 4);
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 4);
         assert_eq!(*backend.trashed.lock().unwrap(), Vec::<String>::new());
         assert!(db.read_view().has_uploaded_dedup_key("dk-overlap").unwrap());
 
-        // With 6 slots left (2 guaranteed keyword + 4 reserved for 2 collections x 2 calls),
-        // optional keyword deepening must stop so the bounded continuation and second collection
-        // both complete and record full provenance.
+        // Exactly enough for both keyword classes, four sparse pages and the second collection.
         backend.search_calls.store(0, Ordering::SeqCst);
-        set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 6);
+        set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 7);
         let summary = search_and_trash_pass_with_sleep(
             &settings,
             &db.db_path,
@@ -3017,8 +3091,8 @@ mod tests {
         )
         .unwrap();
         assert_scan(&summary, Complete, (3, 4, 4));
-        assert_eq!(summary.required_pages_read, 5);
-        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 5);
+        assert_eq!(summary.required_pages_read, 7);
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 7);
         let mut trashed = backend.trashed.lock().unwrap().clone();
         trashed.sort_unstable();
         assert_eq!(trashed, ["dk-a", "dk-b", "dk-col-only", "dk-overlap"]);
@@ -3047,11 +3121,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_collection_cap_exhaustion_and_unusable_rows_block_mutations() {
+    fn collection_cursor_cycles_and_unusable_rows_block_mutations() {
         use w2g_sync::maint::search_trash::SearchScanStatus::Stalled;
 
-        // 1. Exhausting `MAX_EMPTY_COLLECTION_PAGES` with an unread advancing cursor blocks as
-        // `Stalled` and applies zero mutations.
+        // An empty page that points back to an earlier cursor blocks all changes.
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
@@ -3062,7 +3135,7 @@ mod tests {
         record_budget_fixture(&db, "kw-item", "dk-a");
         record_budget_fixture(&db, "overlap-item", "dk-overlap");
         let (backend_stalled, client_stalled) =
-            search_fixture_backend(KeywordFixture::EmptyCollectionCapExhausted);
+            search_fixture_backend(KeywordFixture::CollectionCursorCycle);
         let stalled = search_and_trash_pass_with_sleep(
             &settings,
             &db.db_path,
@@ -3073,8 +3146,8 @@ mod tests {
         )
         .unwrap();
         assert_scan(&stalled, Stalled, (2, 2, 0));
-        assert_eq!(stalled.required_pages_read, 4);
-        assert_eq!(backend_stalled.search_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(stalled.required_pages_read, 5);
+        assert_eq!(backend_stalled.search_calls.load(Ordering::SeqCst), 5);
         assert_eq!(
             *backend_stalled.trashed.lock().unwrap(),
             Vec::<String>::new()
@@ -3082,7 +3155,7 @@ mod tests {
         assert!(db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
         assert!(db.read_view().has_uploaded_dedup_key("dk-overlap").unwrap());
 
-        // 2. A non-empty wire page whose rows decode to no usable dedup keys fails with
+        // A non-empty wire page whose rows decode to no usable dedup keys fails with
         // `WireDecode` and applies zero mutations.
         let (backend_bad, client_bad) =
             search_fixture_backend(KeywordFixture::UnusableCollectionRows);
@@ -3106,7 +3179,7 @@ mod tests {
     }
 
     #[test]
-    fn optional_deepen_retryable_429_with_one_spare_call_preserves_collection_reserve() {
+    fn optional_deepen_429_can_only_spend_the_call_left_after_required_collections() {
         use w2g_gphotos::search::SEARCH_RPC_LIMIT;
         use w2g_sync::maint::search_trash::SearchScanStatus::Complete;
 
@@ -3124,9 +3197,7 @@ mod tests {
 
         let (backend, client) =
             search_fixture_backend(KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections);
-        // 7 slots left: 2 guaranteed keyword + 1 spare + 4 reserved (2 sparse collections x 2).
-        // The optional deepen call spends the 1 spare slot and gets a retryable 429; its retry
-        // must stop at the 4-slot reserve floor so all 4 collection reads still succeed.
+        // Only one call remains after the two keyword classes and two sparse collections.
         set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 7);
         let summary = search_and_trash_pass_with_sleep(
             &settings,
@@ -3162,6 +3233,35 @@ mod tests {
             restore_test_source(&settings, &client, "collection:Fixture Docs", true).unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn scheduled_cleanup_reports_search_changes_before_archive_login_failed() {
+        use w2g_core::config_profiles::ScheduledCleanup;
+
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        settings.search_trash.scheduled_cleanup = ScheduledCleanup::Both;
+        settings.search_trash.scheduled_archive_allow_all_albums = true;
+        settings.search_trash.scheduled_search_allow_all_albums = true;
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
+        record_budget_fixture(&db, "keyword", "dk1");
+        let backend = Arc::new(MockFeMaintenanceBackend {
+            expired_archive_login: true,
+            ..Default::default()
+        });
+        let client = mock_gp_client(&backend);
+        let result = auto_trash_pass_with_sleep(&settings, &db.db_path, Some(&client), None, false)
+            .unwrap_err();
+
+        assert!(result.is_google_auth_expired());
+        assert!(matches!(
+            result,
+            w2g_sync::maint::MaintError::ApplyIncomplete { applied: 1, .. }
+        ));
+        assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk1"]);
+        assert_eq!(backend.archive_calls.load(Ordering::SeqCst), 1);
+        assert!(!db.read_view().has_uploaded_dedup_key("dk1").unwrap());
     }
 
     #[test]
@@ -7264,7 +7364,6 @@ mod tests {
     #[test]
     fn photo_actions_missing_db_is_not_created() {
         use w2g_db::DbError;
-        use w2g_sync::maint::MaintError;
         use w2g_sync::maint::photo_actions::{
             PhotoActionKind, PhotoTargetSpec, apply_photo_action_pass_with_sleep,
         };
@@ -7286,7 +7385,10 @@ mod tests {
             false,
         )
         .unwrap_err();
-        assert!(matches!(missing_err, MaintError::Db(DbError::NotFound(_))));
+        assert!(matches!(
+            missing_err,
+            w2g_sync::maint::MaintError::Db(DbError::NotFound(_))
+        ));
         assert!(!missing_db.exists());
     }
 

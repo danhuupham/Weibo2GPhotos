@@ -16,9 +16,8 @@ use w2g_gphotos::archive::{ARCHIVE_BATCH_SIZE, set_archive_batch};
 use w2g_gphotos::error::{RpcError, is_fatal_google_error};
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_gphotos::search::{
-    DEFAULT_COLLECTION_MAX_PAGES, DEFAULT_MAX_PAGES, MAX_EMPTY_COLLECTION_PAGES, RpcBudget,
-    SCOPED_KEYWORD_MAX_PAGES, SearchOptions, SearchWalkBlock, SearchWalkReport,
-    collect_collection_dedup_keys, collect_keyword_dedup_keys,
+    DEFAULT_MAX_PAGES, RpcBudget, SCOPED_KEYWORD_MAX_PAGES, SearchOptions, SearchSourceKind,
+    SearchWalkBlock, SearchWalkReport, collect_search_dedup_keys,
 };
 
 use super::cleanup_provenance::{self, ARCHIVED_WITHOUT_SOURCE};
@@ -232,12 +231,6 @@ fn chunk_note_map(chunk: &[(String, String)]) -> HashMap<String, String> {
     note_map
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SearchSourceKind {
-    Keyword,
-    Collection,
-}
-
 struct SearchSourceMatches {
     kind: SearchSourceKind,
     label: String,
@@ -269,21 +262,13 @@ fn collect_configured_search_matches(
         }
     };
     let (col_inc, col_exc) = config.effective_collection_albums();
-    let collections_eligible =
-        !config.collections.is_empty() && eligible(col_inc.as_deref(), &col_exc);
     let mut skipped_sources = Vec::new();
-    if !collections_eligible {
-        skipped_sources.extend(config.collections.iter().map(|c| format!("collection:{c}")));
-    }
-    // Limit optional keyword deepening to preserve budget for required Collection pages
-    // plus their bounded empty-page continuations.
-    let keyword_reserve = if collections_eligible {
-        config.collections.len() * DEFAULT_COLLECTION_MAX_PAGES * (MAX_EMPTY_COLLECTION_PAGES + 1)
+    let collections = if eligible(col_inc.as_deref(), &col_exc) {
+        config.collections.as_slice()
     } else {
-        0
+        skipped_sources.extend(config.collections.iter().map(|c| format!("collection:{c}")));
+        &[]
     };
-    let mut matched_by_source: Vec<SearchSourceMatches> = Vec::new();
-    let mut scan = SearchWalkReport::default();
 
     let mut active_keywords = Vec::new();
     let mut keyword_depths = HashMap::new();
@@ -299,12 +284,7 @@ fn collect_configured_search_matches(
         active_keywords.push(kw.clone());
     }
 
-    let active_sources = active_keywords.len()
-        + if collections_eligible {
-            config.collections.len()
-        } else {
-            0
-        };
+    let active_sources = active_keywords.len() + collections.len();
     if !skipped_sources.is_empty() {
         log_warn(
             "maintenance.search_trash",
@@ -322,54 +302,33 @@ fn collect_configured_search_matches(
         );
     }
 
-    if !active_keywords.is_empty() {
-        scan.merge(collect_keyword_dedup_keys(
-            client_ref,
-            &active_keywords,
-            SearchOptions {
-                max_pages: DEFAULT_MAX_PAGES,
-                keyword_max_pages: (!keyword_depths.is_empty()).then_some(&keyword_depths),
-                budget: Some(&mut budget),
-                reserve_calls: keyword_reserve,
-                sleep_enabled,
-                stop_event,
-            },
-            |kw, keys| {
-                let (included_albums, excluded_albums) = config.effective_keyword_albums(&kw);
-                matched_by_source.push(SearchSourceMatches {
-                    kind: SearchSourceKind::Keyword,
-                    label: kw,
-                    keys,
-                    included_albums,
-                    excluded_albums,
-                });
-            },
-        )?);
-    }
-
-    if collections_eligible {
-        scan.merge(collect_collection_dedup_keys(
-            client_ref,
-            &config.collections,
-            SearchOptions {
-                max_pages: DEFAULT_COLLECTION_MAX_PAGES,
-                keyword_max_pages: None,
-                budget: Some(&mut budget),
-                reserve_calls: 0,
-                sleep_enabled,
-                stop_event,
-            },
-            |label, keys| {
-                matched_by_source.push(SearchSourceMatches {
-                    kind: SearchSourceKind::Collection,
-                    label,
-                    keys,
-                    included_albums: col_inc.clone(),
-                    excluded_albums: col_exc.clone(),
-                });
-            },
-        )?);
-    }
+    let mut matched_by_source = Vec::with_capacity(active_sources);
+    let scan = collect_search_dedup_keys(
+        client_ref,
+        &active_keywords,
+        collections,
+        SearchOptions {
+            max_pages: DEFAULT_MAX_PAGES,
+            keyword_max_pages: (!keyword_depths.is_empty()).then_some(&keyword_depths),
+            budget: Some(&mut budget),
+            reserve_calls: 0,
+            sleep_enabled,
+            stop_event,
+        },
+        |kind, label, keys| {
+            let (included_albums, excluded_albums) = match kind {
+                SearchSourceKind::Keyword => config.effective_keyword_albums(&label),
+                SearchSourceKind::Collection => (col_inc.clone(), col_exc.clone()),
+            };
+            matched_by_source.push(SearchSourceMatches {
+                kind,
+                label,
+                keys,
+                included_albums,
+                excluded_albums,
+            });
+        },
+    )?;
 
     Ok((matched_by_source, scan))
 }
@@ -487,9 +446,9 @@ pub(super) fn execute_key_batches(
     if targets.is_empty() {
         return Ok((0, 0));
     }
-    let batch_size = match action {
-        SearchAction::Trash => TRASH_BATCH_SIZE,
-        SearchAction::Archive => ARCHIVE_BATCH_SIZE,
+    let (batch_size, action_label) = match action {
+        SearchAction::Trash => (TRASH_BATCH_SIZE, "trash"),
+        SearchAction::Archive => (ARCHIVE_BATCH_SIZE, "archive"),
     };
     let mut succeeded = 0usize;
     let mut failed = 0usize;
@@ -531,10 +490,6 @@ pub(super) fn execute_key_batches(
                     SearchAction::Archive => db.photos.mark_archived_notes_by_dedup_keys(&note_map),
                 };
                 if let Err(db_err) = persist_res {
-                    let action_label = match action {
-                        SearchAction::Trash => "trash",
-                        SearchAction::Archive => "archive",
-                    };
                     log_error(
                         "maintenance.search_trash",
                         Some("search_action_db_persist_failed"),
@@ -549,17 +504,19 @@ pub(super) fn execute_key_batches(
                             keys.len()
                         ),
                     );
-                    return Err(MaintError::from(db_err));
+                    return Err(MaintError::from(db_err).incomplete_apply(action_label, succeeded));
                 }
                 succeeded += keys.len();
             }
             Err(RpcError::Aborted(_)) => break,
             Err(err) => {
-                let err = split_non_auth_rpc(err)?;
-                let action_label = match action {
-                    SearchAction::Trash => "Trash",
-                    SearchAction::Archive => "Search-and-archive",
-                };
+                let err = split_non_auth_rpc(err).map_err(|cause| {
+                    if succeeded > 0 || failed > 0 {
+                        cause.incomplete_apply(action_label, succeeded)
+                    } else {
+                        cause
+                    }
+                })?;
                 log_warn(
                     "maintenance.search_trash",
                     None,
@@ -905,7 +862,17 @@ pub fn auto_trash_pass_with_sleep(
                 false,
                 stop_event,
                 sleep_enabled,
-            )?
+            )
+            .map_err(|cause| {
+                if search.trashed > 0 || search.failed > 0 {
+                    cause.incomplete_apply(
+                        "Scheduled Search and Archive cleanup (Search pass)",
+                        search.trashed,
+                    )
+                } else {
+                    cause
+                }
+            })?
         }
     } else {
         ArchiveTrashSummary::default()

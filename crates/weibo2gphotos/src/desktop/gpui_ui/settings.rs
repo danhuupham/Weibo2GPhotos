@@ -5385,6 +5385,7 @@ mod tests {
 
     fn fixture() -> AppStateDto {
         AppStateDto {
+            active_jobs: Vec::new(),
             active_job: None,
             maintenance_job: None,
             last_outcome: None,

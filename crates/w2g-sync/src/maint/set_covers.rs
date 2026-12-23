@@ -809,6 +809,9 @@ fn set_covers_with_client_and_stop(
         &owned_client
     };
 
+    if opts.stop_event.is_some_and(StopEvent::is_set) {
+        return Err(MaintError::StoppedBeforeApply("Cover update"));
+    }
     let pending_total = pending.len();
     let (outcomes, abort) = run_cover_workers(
         client_ref,
@@ -830,15 +833,18 @@ fn set_covers_with_client_and_stop(
         }
     }
     if let Some(err) = db_error {
-        return Err(err);
+        return Err(err.incomplete_apply("Cover update", applied.len()));
     }
-    if let Some(err) = abort {
-        return Err(cover_abort_error(err));
-    }
-    if processed < pending_total && opts.stop_event.is_some_and(StopEvent::is_set) {
-        return Err(MaintError::Interrupted(
-            "Album cover application cancelled.".to_owned(),
-        ));
+    let stopped = processed < pending_total && opts.stop_event.is_some_and(StopEvent::is_set);
+    let error = abort.map(cover_abort_error).or_else(|| {
+        stopped.then(|| MaintError::Interrupted("Album cover application cancelled.".to_owned()))
+    });
+    if let Some(err) = error {
+        return Err(if processed == 0 {
+            err
+        } else {
+            err.incomplete_apply("Cover update", applied.len())
+        });
     }
 
     Ok(SetCoversSummary {

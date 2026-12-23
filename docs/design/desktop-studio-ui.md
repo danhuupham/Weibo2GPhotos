@@ -46,9 +46,11 @@ actions use the same runtime as the visible controls.
 
 Studio shows progress and exposes the stop actions for running jobs. The
 runtime owns graceful shutdown and rejects jobs blocked by other work.
-Activity uses the same job snapshot as the toolbar. Its diagnostics copy
-uses typed job and connection states, version, platform and counts. Keep
-raw errors, progress messages, paths, identifiers and names out of the report.
+Activity lists all accepted job lanes, not just the sync and maintenance
+summaries used by the toolbar. Dashboard and Activity share the same job rows,
+typed outcomes and known counts. Copy diagnostics from a whitelist of job and
+connection states, version, platform and counts; never include raw errors,
+progress messages, paths, identifiers or names.
 See [job lanes](operations.md#window-tray-and-job-lanes).
 
 ### Runtime and verification

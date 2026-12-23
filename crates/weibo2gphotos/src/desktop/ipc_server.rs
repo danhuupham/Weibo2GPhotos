@@ -334,6 +334,7 @@ mod tests {
             Ok(AppStateDto {
                 active_job: None,
                 maintenance_job: None,
+                active_jobs: Vec::new(),
                 last_outcome: None,
                 external_lock_holder: None,
                 db_exists: true,
