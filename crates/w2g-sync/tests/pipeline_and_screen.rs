@@ -895,11 +895,9 @@ mod tests {
         assert!(interrupted.is_interrupted());
         assert_eq!(db.discovery.get_user_state("100").unwrap(), before);
         assert!(!db.discovery.is_post_known("100", "a").unwrap());
-        assert!(
-            db.discovery
-                .get_discovery_failure_ids("100")
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            db.discovery.get_discovery_failure_ids("100").unwrap(),
+            Vec::<String>::new()
         );
         stop.clear();
         for id in ["a", "b", "c", "new"] {
