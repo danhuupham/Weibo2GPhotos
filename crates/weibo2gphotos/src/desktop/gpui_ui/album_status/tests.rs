@@ -652,7 +652,7 @@ async fn populated_destination_stays_visible_through_every_refresh_task(cx: &mut
         let header = cx
             .debug_bounds("status-destination-header")
             .expect("saved destination header");
-        let reads = fixture.binding_reads.load(Ordering::Relaxed);
+        let binding_reads_before = fixture.binding_reads.load(Ordering::Relaxed);
         fixture
             .binding_saved
             .store(next != SavedDestination::Unbound, Ordering::Relaxed);
@@ -697,7 +697,10 @@ async fn populated_destination_stays_visible_through_every_refresh_task(cx: &mut
         );
         assert!(view.read_with(&cx, |pane, _| !pane.loading
             && pane.detail == Detail::Ready(next)));
-        assert_eq!(fixture.binding_reads.load(Ordering::Relaxed), reads + 1);
+        assert_eq!(
+            fixture.binding_reads.load(Ordering::Relaxed),
+            binding_reads_before + 1
+        );
         assert!(!has_loading_status(
             &mut cx,
             "Reading the saved destination…"
