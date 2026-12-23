@@ -11,10 +11,11 @@ The rollout below distinguishes shipped safeguards from remaining work.
 Desktop Studio and the Windows/Linux CLI share the same local state and sync
 engine. Today, a [local album](configuration-and-profiles.md#per-album-profiles)
 owns its UIDs, and upload retries depend on saved
-[Google album IDs](uploading-and-albums.md#google-photos-album-deduplication) and
-[photo checkpoints](storage-and-run-safety.md#the-queue). A dry run leaves Google
-Photos unchanged but may update local discovery and its queue. A live sync can
-also perform work from the [existing backlog](uploading-and-albums.md#post-batch-background-work).
+[Google album IDs](uploading-and-albums.md#google-photos-album-deduplication)
+and [photo checkpoints](storage-and-run-safety.md#the-queue). A dry run leaves
+Google Photos unchanged but may update local discovery and its queue. A live
+sync can also perform work from the
+[existing backlog](uploading-and-albums.md#post-batch-background-work).
 
 **Decision.** Resolve one set of source accounts, destination albums, and
 permitted actions before starting a run. Apply it in the existing sync engine

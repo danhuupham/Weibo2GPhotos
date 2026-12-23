@@ -1,23 +1,33 @@
 # Sina CDN image sizes
 
-[Documentation](../README.md#reference) · [URL format](#request-shape) · [Image sizes](#size-prefixes) · [Source files](#where-the-sizes-are-set)
+[Documentation](../README.md#reference) · [URL format](#request-shape) ·
+[Image sizes](#size-prefixes) · [Source files](#where-the-sizes-are-set)
 
-Use the size prefix to tell a grid thumbnail from a screening preview or the original download. See [Sina CDN ingestion](../design/operations.md#sina-cdn-ingestion) for referer, shard, GIF and clip pacing rules.
+Use the size prefix to tell a grid thumbnail from a screening preview or the
+original download. See
+[Sina CDN ingestion](../design/operations.md#sina-cdn-ingestion) for referer,
+shard, GIF and clip pacing rules.
 
 ## Request shape
 
-Image rows in `photos` store `(pid, ext)`. [`sina_url(pid, ext, size)`](../../crates/w2g-core/src/sina_cdn.rs)
-rebuilds each URL using this pattern.
+Image rows in `photos` store `(pid, ext)`.
+[`sina_url(pid, ext, size)`](../../crates/w2g-core/src/sina_cdn.rs) rebuilds
+each URL using this pattern.
 
 ```text
 https://wx1.sinaimg.cn/<size>/<pid><ext>
 ```
 
-- **Extension.** Add a leading dot if missing and use `.jpg` when `ext` is empty.
+- **Extension.** Add a leading dot if missing and use `.jpg` when `ext` is
+  empty.
 - **Clips.** Companion clips keep their full `live_video_url`.
-- **Hosts.** `is_weibo_media_url` accepts HTTP and HTTPS on `video.weibo.com`, `sinaimg.cn` and `*.sinaimg.cn` without regard to case.
-- **Shards.** Hosts outside `(wx|tvax|ww)[1-4].sinaimg.cn`, including `tva*` and `us.*`, pass the guard without shard folding.
-- **Local checks.** `is_sina_gif_pid` handles 32/34-character `g2`, `g3` and `g6` GIF PIDs. `parse_sina_pid_dimensions` reads `j2`, `j3` and `j6` dimensions.
+- **Hosts.** `is_weibo_media_url` accepts HTTP and HTTPS on `video.weibo.com`,
+  `sinaimg.cn` and `*.sinaimg.cn` without regard to case.
+- **Shards.** Hosts outside `(wx|tvax|ww)[1-4].sinaimg.cn`, including `tva*` and
+  `us.*`, pass the guard without shard folding.
+- **Local checks.** `is_sina_gif_pid` handles 32/34-character `g2`, `g3` and
+  `g6` GIF PIDs. `parse_sina_pid_dimensions` reads `j2`, `j3` and `j6`
+  dimensions.
 
 ## Size prefixes
 
@@ -46,11 +56,14 @@ size segments before requesting a thumbnail, preview or original.
 | `orj<N>` | Up to N px wide | Re-encoded JPEG. Matches `/orj\d+/`. |
 | `oslarge` | About 690 px wide | Proportional. Matches `/oslarge/`. |
 
-When `largest` is absent, [`parser.rs`](../../crates/w2g-weibo/src/parser.rs) selects
-`mw2000` from `pic_infos` before [`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs)
+When `largest` is absent, [`parser.rs`](../../crates/w2g-weibo/src/parser.rs)
+selects `mw2000` from `pic_infos` before
+[`discovery/candidates.rs`](../../crates/w2g-sync/src/discovery/candidates.rs)
 rewrites the first slash-delimited size segment.
 
-`render_square_jpeg_cover` in [`decode.rs`](../../crates/w2g-media/src/decode.rs) applies EXIF orientation, center-crops, and resizes any decoded image to a square JPEG.
+`render_square_jpeg_cover` in
+[`decode.rs`](../../crates/w2g-media/src/decode.rs) applies EXIF orientation,
+center-crops, and resizes any decoded image to a square JPEG.
 
 ## Where the sizes are set
 

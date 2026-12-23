@@ -33,9 +33,9 @@
 </p>
 
 > [!IMPORTANT]
-> Weibo2GPhotos is an independent project. It uses unofficial Weibo and
-> Google Photos interfaces that can change without notice. Use only accounts
-> and media you have permission to access and copy. Review the
+> Weibo2GPhotos is an independent project. It uses unofficial Weibo and Google
+> Photos interfaces that can change without notice. Use only accounts and media
+> you have permission to access and copy. Review the
 > [account and library precautions](SECURITY.md#protect-your-account-and-library)
 > before connecting your accounts.
 
@@ -49,12 +49,14 @@ and favor Live Photos or higher resolution.
 - Import supported photos without face or aspect-ratio filtering, or use
   [screening](docs/design/configuration-and-profiles.md#per-album-profiles)
   to select photos with clear faces. It does not identify people.
-- Keep [Live Photos](docs/design/media-formats.md#live-photo-muxing) together and
-  optionally add [captions with links to Weibo](docs/design/metadata-and-covers.md#captions-and-favorites).
+- Keep [Live Photos](docs/design/media-formats.md#live-photo-muxing) together
+  and optionally add
+  [captions with links to Weibo](docs/design/metadata-and-covers.md#captions-and-favorites).
 - [Resume pending uploads](docs/design/discovery-and-queue.md#index-first-discovery-and-the-durable-pending-queue)
   across runs and review retries in **Issues**.
 - Choose [covers](docs/design/metadata-and-covers.md#the-cover-review), mark
-  favorites by score, or split [large albums by year](docs/design/uploading-and-albums.md#year-sharded-overflow-albums).
+  favorites by score, or split
+  [large albums by year](docs/design/uploading-and-albums.md#year-sharded-overflow-albums).
 
 ## Get started
 
@@ -62,11 +64,13 @@ Choose a setup for your platform:
 
 - **Windows x64:** [Build](#build) Studio and the CLI. The setup examples
   below use PowerShell.
-- **Linux x86_64:** [Install and configure the headless CLI](#headless-linux-x86_64)
-  or [build Desktop Studio](#build-linux-studio) for a graphical session.
+- **Linux x86_64:**
+  [Install and configure the headless CLI](#headless-linux-x86_64) or
+  [build Desktop Studio](#build-linux-studio) for a graphical session.
 
 For a first import, choose [screening](#choose-a-photo-screening-mode) and
-[metadata](#choose-a-photo-metadata-mode), [save the Weibo sources](#create-your-first-album),
+[metadata](#choose-a-photo-metadata-mode),
+[save the Weibo sources](#create-your-first-album),
 [bind a Google Photos destination](#bind-a-google-photos-destination), and
 [preview one album](#preview-one-album). Covers and cleanup are optional.
 
@@ -80,14 +84,16 @@ the existing curation behavior. Nothing requires changing how you name albums.
 One safety default changes: ordinary sync will not move displaced duplicates
 to Trash without an explicit setting. Older queued moves stay pending.
 
-Set each [search query and its album scope](docs/design/configuration-and-profiles.md#trash-targets-and-scoping)
+Set each
+[search query and its album scope](docs/design/configuration-and-profiles.md#trash-targets-and-scoping)
 in `[search_trash.keywords]`. Run `weibo2gphotos schedule show` to verify the
 [cleanup mode and scope](docs/design/operations.md#scheduled-jobs).
 
 ### Build
 
-You'll need Windows x64, Git, the Rust MSVC toolchain (`x86_64-pc-windows-msvc`),
-Visual Studio Build Tools for C++ and the Windows SDK.
+You'll need Windows x64, Git, the Rust MSVC toolchain
+(`x86_64-pc-windows-msvc`), Visual Studio Build Tools for C++ and the Windows
+SDK.
 
 ```powershell
 git clone https://github.com/danhuupham/Weibo2GPhotos.git
@@ -95,8 +101,9 @@ Set-Location Weibo2GPhotos
 cargo build --release --locked
 ```
 
-The build puts `weibo2gphotos-studio.exe` and `weibo2gphotos.exe` in `target/release`.
-Run the remaining PowerShell commands from the repository root.
+The build puts `weibo2gphotos-studio.exe` and `weibo2gphotos.exe` in
+`target/release`. Run the remaining PowerShell commands from the repository
+root.
 
 ### Configure
 
@@ -114,14 +121,16 @@ On Windows, save credentials in **Settings** → **Connections** or with
 `weibo2gphotos auth`. Both use Windows Credential Manager.
 
 - **Weibo:** Leave `WEIBO_COOKIE` unset for public posts and account search in
-  Visitor mode. [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch),
-  `weibo-follow` and restricted posts need a personal session: choose
-  **Sign in with QR…** in Studio, run `weibo2gphotos auth qr-login`, or paste a
-  browser cookie. If Weibo rejects the session,
+  Visitor mode.
+  [Live Feed Watch](docs/design/discovery-and-queue.md#two-phase-live-feed-watch),
+  `weibo-follow` and restricted posts need a personal session: choose **Sign in
+  with QR…** in Studio, run `weibo2gphotos auth qr-login`, or paste a browser
+  cookie. If Weibo rejects the session,
   [sign in again](docs/user-guide.md#weibo-asks-me-to-sign-in-again).
 - **Google Photos:** A screening preview does not need `GP_AUTH_DATA`. To
-  inspect or bind a destination and upload, [configure Google Photos](docs/user-guide.md#check-your-settings)
-  in Studio or use `weibo2gphotos auth set gp-auth`.
+  inspect or bind a destination and upload,
+  [configure Google Photos](docs/user-guide.md#check-your-settings) in Studio or
+  use `weibo2gphotos auth set gp-auth`.
 
 ### Create your first album
 
@@ -137,9 +146,12 @@ choose a Google Photos destination.
 ```
 
 1. Open **Albums** → **+ New** and enter an album name.
-2. In **Weibo UID Finder**, search by name or numeric UID. Check the account and select **+ Add UID**.
-3. Review the chosen accounts and select **Create Album**. [Account order](docs/design/configuration-and-profiles.md#album-identity)
-   breaks ties between copies of similar quality; list a preferred source first only if you have one.
+2. In **Weibo UID Finder**, search by name or numeric UID. Check the account and
+   select **+ Add UID**.
+3. Review the chosen accounts and select **Create Album**.
+   [Account order](docs/design/configuration-and-profiles.md#album-identity)
+   breaks ties between copies of similar quality; list a preferred source first
+   only if you have one.
 
 <details>
 <summary>PowerShell alternative</summary>
@@ -162,13 +174,13 @@ local title with `album set` replaces its UID list.
 
 </details>
 
-Vietnamese titles keep their accents. For example, use `Ảnh sự kiện` in place
-of `Event Archive`. Search `anh su kien` in Studio's **Albums** view or run
-`weibo2gphotos album list --filter "anh su kien"` to find it without typing
-the accents. Use the exact saved title when changing a specific album.
+Vietnamese titles keep their accents. For example, use `Ảnh sự kiện` in place of
+`Event Archive`. Search `anh su kien` in Studio's **Albums** view or run
+`weibo2gphotos album list --filter "anh su kien"` to find it without typing the
+accents. Use the exact saved title when changing a specific album.
 **Sino-Vietnamese Lookup** (Hán–Việt) and the optional `--han` field can help
-when you want to look up or record Chinese names.
-If you use an AI agent, see [setting up an album with an agent](docs/user-guide.md#set-up-an-album-with-an-agent).
+when you want to look up or record Chinese names. If you use an AI agent, see
+[setting up an album with an agent](docs/user-guide.md#set-up-an-album-with-an-agent).
 
 ### Bind a Google Photos destination
 
@@ -179,7 +191,8 @@ online before saving the link locally. Use the CLI below to find an ID, create
 an album or replace an existing binding.
 
 Keep the same app home and album name for the following steps. In PowerShell,
-`$w2g` points to `weibo2gphotos.exe`; on Linux, use `"$w2g"` in place of `& $w2g`.
+`$w2g` points to `weibo2gphotos.exe`; on Linux, use `"$w2g"` in place of
+`& $w2g`.
 
 1. Inspect the saved binding and exact-title candidates in Google Photos
    without changing them:
@@ -207,24 +220,24 @@ Keep the same app home and album name for the following steps. In PowerShell,
    ```
 
    Creation uses the local title and refuses an existing exact-title match.
-   After saving the new ID, the command sets **Newest first**. If sorting
-   fails, the binding stays saved. Preview the [sort retry](docs/design/metadata-and-covers.md#album-sort-order)
-   with `set-sort-order --album "Event Archive" --dry-run`. Check every target
-   before removing `--dry-run` because the command includes all year shards.
-   Binding an existing ID preserves its order.
-   An existing remote album can have a different title if you know its exact
-   ID. Keep any valid saved ID; changing it requires `--replace` and an
-   explicit choice of where future
-   uploads should go. A successful read check does not grant write access.
+   After saving the new ID, the command sets **Newest first**. If sorting fails,
+   the binding stays saved. Preview the
+   [sort retry](docs/design/metadata-and-covers.md#album-sort-order) with
+   `set-sort-order --album "Event Archive" --dry-run`. Check every target before
+   removing `--dry-run` because the command includes all year shards. Binding an
+   existing ID preserves its order. An existing remote album can have a
+   different title if you know its exact ID. Keep any valid saved ID; changing
+   it requires `--replace` and an explicit choice of where future uploads should
+   go. A successful read check does not grant write access.
 
 ### Preview one album
 
-In Studio, select the saved profile under **Albums** and choose **Preview sync…**.
-Check the saved sources and destination, then confirm. Studio reads the first
-Weibo wall page per saved source. It counts untracked photo IDs, IDs tracked
-for this or another source, and entries without a photo ID. It does not screen
-photos, save pending items, or contact Google Photos. The Weibo session can
-refresh as usual.
+In Studio, select the saved profile under **Albums** and choose **Preview
+sync…**. Check the saved sources and destination, then confirm. Studio reads the
+first Weibo wall page per saved source. It counts untracked photo IDs, IDs
+tracked for this or another source, and entries without a photo ID. It does not
+screen photos, save pending items, or contact Google Photos. The Weibo session
+can refresh as usual.
 
 To test screening in the CLI instead, replace `Event Archive` with the saved
 album name in this PowerShell example.
@@ -254,55 +267,68 @@ summary, `uploaded` counts photos that would be uploaded.
 
 ### Desktop Studio
 
-1. Open Studio on [Windows](#open-desktop-studio) or [Linux](#build-linux-studio) and check **Settings** → **Connections**. Look for **Visitor** or **Configured** for Weibo and **Configured** for Google Photos. [Check your settings](docs/user-guide.md#check-your-settings) explains each status.
-2. Use the [one-album preview](#preview-one-album) before your first upload. Select **Sync all albums** in the Studio toolbar, or **Sync Album** in **Albums** to sync only the selected saved album.
-3. Press **Ctrl+J** for **Activity**, inspect photos in **Photos** and review retries in **Issues**.
+1. Open Studio on [Windows](#open-desktop-studio) or
+   [Linux](#build-linux-studio) and check **Settings** → **Connections**. Look
+   for **Visitor** or **Configured** for Weibo and **Configured** for Google
+   Photos. [Check your settings](docs/user-guide.md#check-your-settings)
+   explains each status.
+2. Use the [one-album preview](#preview-one-album) before your first upload.
+   Select **Sync all albums** in the Studio toolbar, or **Sync Album** in
+   **Albums** to sync only the selected saved album.
+3. Press **Ctrl+J** for **Activity**, inspect photos in **Photos** and review
+   retries in **Issues**.
 
-In **Settings** → **Appearance & language**, preview English or Vietnamese,
-a theme, a font and a text size. [Customize Studio](docs/user-guide.md#customize-studio)
-explains how to save or share your choices.
+In **Settings** → **Appearance & language**, preview English or Vietnamese, a
+theme, a font and a text size.
+[Customize Studio](docs/user-guide.md#customize-studio) explains how to save or
+share your choices.
 
-In **Settings** → **Sync & schedules**, enable [Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
-choose a time or interval and select **Save Schedule**. Keep Studio running
-for its schedules and Watch. On Windows, it can stay in the system tray; on
-Linux, closing its window exits Studio.
+In **Settings** → **Sync & schedules**, enable
+[Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
+choose a time or interval and select **Save Schedule**. Keep Studio running for
+its schedules and Watch. On Windows, it can stay in the system tray; on Linux,
+closing its window exits Studio.
 
 > [!WARNING]
 > Scheduled cleanup defaults to Search & Trash only. Searching all tracked
 > albums or sweeping Archive requires separate explicit permission. Review
-> [the schedule rules](docs/design/operations.md#scheduled-jobs) before enabling it.
+> [the schedule rules](docs/design/operations.md#scheduled-jobs) before enabling
+> it.
 
-Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to find an album or command. See [keyboard shortcuts](docs/design/desktop-studio-ui.md#shell-layout-and-shortcuts) for more.
+Press <kbd>Ctrl</kbd> + <kbd>K</kbd> to find an album or command. See
+[keyboard shortcuts](docs/design/desktop-studio-ui.md#shell-layout-and-shortcuts)
+for more.
 
 <details>
 <summary>Launch in the Windows system tray</summary>
 
-The launcher opens Studio or focuses the existing window. You can close PowerShell
-after launch. To start minimized, run the following command.
+The launcher opens Studio or focuses the existing window. You can close
+PowerShell after launch. To start minimized, run the following command.
 
 ```powershell
 ./target/release/weibo2gphotos-studio.exe `
     --minimized
 ```
 
-Use the launcher for shortcuts and [Windows startup](docs/design/operations.md#windows-startup).
+Use the launcher for shortcuts and
+[Windows startup](docs/design/operations.md#windows-startup).
 
 </details>
 
 ### Command line
 
 [Bind the destination](#bind-a-google-photos-destination) and
-[preview the album](#preview-one-album) first. During live sync, the app checks a
-saved destination when that album first has uploads and reuses the result for
+[preview the album](#preview-one-album) first. During live sync, the app checks
+a saved destination when that album first has uploads and reuses the result for
 the run. A missing or unreadable binding blocks that album; sync does not
 silently pick another ID by title.
 
 `--album` limits discovery, new uploads, and
 [startup repairs](docs/design/uploading-and-albums.md#post-batch-background-work)
-to the selected albums. Startup maintenance also respects selected accounts
-and skips items tracked outside that scope. Displaced-copy cleanup defaults
-to off even in older configs that omit the key. Enable it only to permit
-eligible new moves and retained retries in the selected scope.
+to the selected albums. Startup maintenance also respects selected accounts and
+skips items tracked outside that scope. Displaced-copy cleanup defaults to off
+even in older configs that omit the key. Enable it only to permit eligible new
+moves and retained retries in the selected scope.
 
 ```powershell
 $w2g = './target/release/weibo2gphotos.exe'
@@ -311,8 +337,8 @@ $w2g = './target/release/weibo2gphotos.exe'
 
 Use the same PowerShell session for the commands below. Background sync
 [starts Studio minimized](docs/design/operations.md#cli-ipc-control) if needed.
-An existing Studio instance keeps its own database and settings. To use different
-paths, run `sync` in the foreground.
+An existing Studio instance keeps its own database and settings. To use
+different paths, run `sync` in the foreground.
 
 | Action | PowerShell |
 | :--- | :--- |
@@ -324,17 +350,19 @@ paths, run `sync` in the foreground.
 
 If no sync is running, `stop` targets the most recent active maintenance job.
 
-Use `--toon` for compact [TOON](https://toonformat.dev/) reports or `--json`
-for scripts that parse JSON. See [CLI help and output](docs/user-guide.md#inspect-albums-and-photos)
-or run a command with `--help`.
+Use `--toon` for compact [TOON](https://toonformat.dev/) reports or `--json` for
+scripts that parse JSON. See
+[CLI help and output](docs/user-guide.md#inspect-albums-and-photos) or run a
+command with `--help`.
 
 <details>
 <summary>All commands and profile search</summary>
 
 The executable `target/release/weibo2gphotos.exe` runs all subcommands directly (`app`, `album`, `auth`, `photo`, `sync`, `watch`, `schedule`, `startup`, `dashboard`, `issues`, `stop`, `quit`, `status`, `stats`, `check-db`, `vacuum`, `rebuild-indexes`, `reset-account`, `find-uid`, `weibo-follow`, `sino-vietnamese`, `set-covers`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, `restore-trash`).
 
-To search a profile's own posts in Visitor mode, use `find-uid --uid <uid> --search-posts <kw,...>`.
-Use `--post-limit` to cap the number of posts scanned.
+To search a profile's own posts in Visitor mode, use
+`find-uid --uid <uid> --search-posts <kw,...>`. Use `--post-limit` to cap the
+number of posts scanned.
 
 </details>
 
@@ -411,9 +439,9 @@ w2g="$PWD/target/release/weibo2gphotos"
 
 Keep the database, configuration and logs in a writable directory that persists
 between runs. Do not share one state directory between active Windows and Linux
-processes. Commands such as help and local auth status do not load face screening.
-For a new library, run the block below from the source checkout or the
-directory where you extracted the archive. If you already have a library,
+processes. Commands such as help and local auth status do not load face
+screening. For a new library, run the block below from the source checkout or
+the directory where you extracted the archive. If you already have a library,
 use its app home and leave its config in place.
 
 ```bash
@@ -450,11 +478,11 @@ a sync.
 For authenticated sync, mount already-authorized credentials as owner-only
 regular files (mode `0400` or `0600`) named `GP_AUTH_DATA` and, optionally,
 `WEIBO_COOKIE` in a private directory outside the checkout. Set
-`W2G_CREDENTIALS_DIR` to its path or use systemd's `CREDENTIALS_DIRECTORY`.
-The CLI reads these files without writing back. Check readiness with
-`"$w2g" auth status`; rotate or remove the files through the service
-that mounted them, not through `auth set`, `auth qr-login` or `auth clear`. Never put the files
-in the repository or the app configuration.
+`W2G_CREDENTIALS_DIR` to its path or use systemd's `CREDENTIALS_DIRECTORY`. The
+CLI reads these files without writing back. Check readiness with
+`"$w2g" auth status`; rotate or remove the files through the service that
+mounted them, not through `auth set`, `auth qr-login` or `auth clear`. Never put
+the files in the repository or the app configuration.
 
 Choose [screening](#choose-a-photo-screening-mode) and
 [metadata](#choose-a-photo-metadata-mode) in the app home's `config.toml`.
@@ -468,9 +496,10 @@ starting a live sync:
 "$w2g" sync --dry-run --wall-pages 1 --album "Event Archive"
 ```
 
-Run live sync in the foreground or under a service manager. Stop it with
-Ctrl+C or SIGTERM. For recurring jobs, use [the schedule CLI](#configure-schedules-and-windows-startup-from-the-cli).
-Give the service the same app home and runtime environment as your shell.
+Run live sync in the foreground or under a service manager. Stop it with Ctrl+C
+or SIGTERM. For recurring jobs, use
+[the schedule CLI](#configure-schedules-and-windows-startup-from-the-cli). Give
+the service the same app home and runtime environment as your shell.
 
 ### Build Linux Studio
 
@@ -487,8 +516,9 @@ cd Weibo2GPhotos
 cargo build --locked -p weibo2gphotos --features gpui-studio
 ```
 
-Use the same app home, configuration and [read-only credential files](#set-up-linux-sync)
-as the Linux CLI. Set `W2G_HOME` to the existing app home, or follow the
+Use the same app home, configuration and
+[read-only credential files](#set-up-linux-sync) as the Linux CLI. Set
+`W2G_HOME` to the existing app home, or follow the
 [new library setup](#install-or-build-the-linux-cli) with
 `w2g="$PWD/target/debug/weibo2gphotos"`. Run Studio in the foreground:
 
@@ -550,34 +580,34 @@ apply it through Google Photos.
 "$w2g" schedule run --apply --json
 ```
 
-Only the selected settings change; surrounding TOML comments are kept.
-Enabling Sync or scheduled cleanup requires at least one fixed time or a nonzero
-hourly interval, even in a dry run. If a saved schedule has neither, add a time
-or turn it off with `schedule set --sync off` or `schedule set --trash off`.
-Use an empty `--sync-at` or `--trash-at` to clear fixed times, use `0`
-to turn off an hourly interval, and use `--cleanup-mode` (`search-and-trash`,
+Only the selected settings change; surrounding TOML comments are kept. Enabling
+Sync or scheduled cleanup requires at least one fixed time or a nonzero hourly
+interval, even in a dry run. If a saved schedule has neither, add a time or turn
+it off with `schedule set --sync off` or `schedule set --trash off`. Use an
+empty `--sync-at` or `--trash-at` to clear fixed times, use `0` to turn off an
+hourly interval, and use `--cleanup-mode` (`search-and-trash`,
 `archive-to-trash`, or `both`) to choose which passes the cleanup clock may run.
-The [scope rules](docs/design/operations.md#scheduled-jobs) still apply. Times use the host's local time zone. On a cloud host, set the process time zone if
-it should not use the host default. The next-run values from `schedule show`
-are estimates for a fresh scheduler, not the state of an already-running one.
+The [scope rules](docs/design/operations.md#scheduled-jobs) still apply. Times
+use the host's local time zone. On a cloud host, set the process time zone if it
+should not use the host default. The next-run values from `schedule show` are
+estimates for a fresh scheduler, not the state of an already-running one.
 
 Run `schedule run --apply` in the foreground under your service manager.
-`--allow-maintenance` allows the configured [scheduled cleanup](docs/design/operations.md#scheduled-jobs)
-and album repair jobs. It does not opt sync in to moving displaced duplicates to Trash;
-that requires `[safety].trash_displaced_duplicates = true` and can act across
-all albums on an unscoped run. The startup report shows these separately
+`--allow-maintenance` allows the configured
+[scheduled cleanup](docs/design/operations.md#scheduled-jobs) and album repair
+jobs. It does not opt sync in to moving displaced duplicates to Trash; that
+requires `[safety].trash_displaced_duplicates = true` and can act across all
+albums on an unscoped run. The startup report shows these separately
 (`allow_maintenance` and `sync_may_retry_duplicate_trash_across_albums` in JSON
-and TOON).
-Add `--with-watch` to run configured Live Feed Watch in the same process.
-Do not run the scheduler, standalone watcher, and Studio simultaneously
-against the same database.
-The scheduler and standalone watcher report each failed background job in the
-log and on the terminal (a `job_failed` record for JSON or TOON), without
-printing raw job errors. A failed job does not stop the service.
-With an initialized database, `status` shows the active foreground service and
-its PID; structured output uses `foreground_service`. The `stop` command
-controls Studio jobs only. For a graceful foreground stop, use Ctrl+C in its
-terminal, SIGTERM on Linux, or stop it through your service manager.
+and TOON). Add `--with-watch` to run configured Live Feed Watch in the same
+process. Do not run the scheduler, standalone watcher, and Studio simultaneously
+against the same database. The scheduler and standalone watcher report each
+failed background job in the log and on the terminal (a `job_failed` record for
+JSON or TOON), without printing raw job errors. A failed job does not stop the
+service. With an initialized database, `status` shows the active foreground
+service and its PID; structured output uses `foreground_service`. The `stop`
+command controls Studio jobs only. For a graceful foreground stop, use Ctrl+C in
+its terminal, SIGTERM on Linux, or stop it through your service manager.
 
 On Windows only, inspect login startup from PowerShell:
 
@@ -602,18 +632,21 @@ filter by status, inspect the source post or set an uploaded photo as the cover.
 ## State database
 
 > [!WARNING]
-> Keep a backup of `state.sqlite3`. Removing or archiving it loses the local upload
-> history and album IDs. The photos remain in Google Photos, so a fresh sync can upload duplicates.
+> Keep a backup of `state.sqlite3`. Removing or archiving it loses the local
+> upload history and album IDs. The photos remain in Google Photos, so a fresh
+> sync can upload duplicates.
 
-Studio and the CLI share `state.sqlite3`. It holds album assignments, upload history,
-pending work and cover choices. Read [storage and run safety](docs/design/storage-and-run-safety.md#the-state-database)
+Studio and the CLI share `state.sqlite3`. It holds album assignments, upload
+history, pending work and cover choices. Read
+[storage and run safety](docs/design/storage-and-run-safety.md#the-state-database)
 before changing local state.
 
 ## Development
 
-Use synthetic data for development and keep live accounts out of CI.
-Run `cargo xtask demo normal` to explore Studio with an [offline sample library](CONTRIBUTING.md#offline-studio-demo).
-Use the [codebase map](docs/CODEBASE_MAP.md) to find source and offline tests.
+Use synthetic data for development and keep live accounts out of CI. Run
+`cargo xtask demo normal` to explore Studio with an
+[offline sample library](CONTRIBUTING.md#offline-studio-demo). Use the
+[codebase map](docs/CODEBASE_MAP.md) to find source and offline tests.
 
 ### Run checks
 
@@ -624,21 +657,27 @@ git config core.hooksPath .githooks
 ```
 
 Run `cargo check-docs` for Markdown or `cargo gate --fast` while developing.
-Before pushing, run `cargo gate`.
-See [development tools](CONTRIBUTING.md#development-tools) and the [quality gate](docs/design/architecture.md#quality-gate).
+Before pushing, run `cargo gate`. See
+[development tools](CONTRIBUTING.md#development-tools) and the
+[quality gate](docs/design/architecture.md#quality-gate).
 
 ## Documentation
 
-[User guide](docs/user-guide.md) · [Troubleshooting](docs/user-guide.md#troubleshooting) · [Design decisions](docs/README.md#design-decisions) · [Reference](docs/README.md#reference) · [For agents](docs/README.md#for-agents)
+[User guide](docs/user-guide.md) ·
+[Troubleshooting](docs/user-guide.md#troubleshooting) ·
+[Design decisions](docs/README.md#design-decisions) ·
+[Reference](docs/README.md#reference) · [For agents](docs/README.md#for-agents)
 
 ## Contributing and security
 
-See [Contributing](CONTRIBUTING.md) for offline tests and pull requests.
-See the [Code of Conduct](CODE_OF_CONDUCT.md) and [accessibility statement](ACCESSIBILITY.md).
-[Report vulnerabilities privately](SECURITY.md). Never share account credentials,
-session cookies, unredacted logs or your database in an issue.
+See [Contributing](CONTRIBUTING.md) for offline tests and pull requests. See the
+[Code of Conduct](CODE_OF_CONDUCT.md) and
+[accessibility statement](ACCESSIBILITY.md).
+[Report vulnerabilities privately](SECURITY.md). Never share account
+credentials, session cookies, unredacted logs or your database in an issue.
 
 ## License
 
-Weibo2GPhotos is available under the [MIT License](LICENSE).
-See [third-party notices](THIRD_PARTY_NOTICES.md) for the IBM Plex fonts and YuNet model.
+Weibo2GPhotos is available under the [MIT License](LICENSE). See
+[third-party notices](THIRD_PARTY_NOTICES.md) for the IBM Plex fonts and YuNet
+model.

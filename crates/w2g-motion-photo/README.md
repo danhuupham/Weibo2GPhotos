@@ -4,24 +4,25 @@ Internal, non-publishable Rust crate with no runtime crate dependencies. It
 takes a complete JPEG and an already encoded MP4/MOV clip and writes the
 [JPEG form of Android Motion Photo 1.0](https://developer.android.com/media/platform/motion-photo-format).
 It checks that the clip declares a video track. It does not decode or transcode
-video, check device codec support, or handle
-HEIC/AVIF stills. When writing the returned bytes to disk, use a name ending
-in `MP.jpg` as recommended by the format; some readers rely on that name.
+video, check device codec support, or handle HEIC/AVIF stills. When writing the
+returned bytes to disk, use a name ending in `MP.jpg` as recommended by the
+format; some readers rely on that name.
 
 `mux_jpeg` appends the exact clip bytes and inserts one XMP packet. It leaves
-the original JPEG's other segments and scans unchanged. It returns a typed
-error for invalid data, existing XMP, a JPEG trailer, or a still that already
+the original JPEG's other segments and scans unchanged. It returns a typed error
+for invalid data, existing XMP, a JPEG trailer, or a still that already
 advertises motion metadata. In particular, it never silently deletes existing
-XMP. `is_motion_photo` recognizes ordinary camera XMP attributes in the JPEG header; it does not
-validate playback.
+XMP. `is_motion_photo` recognizes ordinary camera XMP attributes in the JPEG
+header; it does not validate playback.
 
 ## Synthetic fixtures and interoperability
 
-[`still.jpg`](tests/fixtures/still.jpg) and [`clip.mp4`](tests/fixtures/clip.mp4)
-are 16×16 color patterns generated with FFmpeg's `testsrc2`. They contain no
-captured media or personal data and are distributed under the project's
-[MIT license](../../LICENSE). The clip is two H.264 frames, with no audio.
-To regenerate from the crate directory with FFmpeg and its libx264 encoder:
+[`still.jpg`](tests/fixtures/still.jpg) and
+[`clip.mp4`](tests/fixtures/clip.mp4) are 16×16 color patterns generated with
+FFmpeg's `testsrc2`. They contain no captured media or personal data and are
+distributed under the project's [MIT license](../../LICENSE). The clip is two
+H.264 frames, with no audio. To regenerate from the crate directory with FFmpeg
+and its libx264 encoder:
 
 ```bash
 ffmpeg -f lavfi -i testsrc2=size=16x16:rate=2 -frames:v 1 -threads 1 -map_metadata -1 -update 1 tests/fixtures/still.jpg

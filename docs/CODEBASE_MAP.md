@@ -1,20 +1,29 @@
 # Codebase map by task
 
-[Documentation](README.md) · [Source of truth](#source-of-truth) · [Task map](#task-map) · [Focused routes](#focused-routes) · [Offline tests](#offline-tests) · [Skills](#skills)
+[Documentation](README.md) · [Source of truth](#source-of-truth) ·
+[Task map](#task-map) · [Focused routes](#focused-routes) ·
+[Offline tests](#offline-tests) · [Skills](#skills)
 
-Use [`AGENTS.md`](../AGENTS.md) for repository rules. Each task links to its design
-decisions and source modules. See the [agent workflow](README.md#for-agents) and
-[offline tests](#offline-tests) for verification.
+Use [`AGENTS.md`](../AGENTS.md) for repository rules. Each task links to its
+design decisions and source modules. See the
+[agent workflow](README.md#for-agents) and [offline tests](#offline-tests) for
+verification.
 
 ## Source of truth
 
 - **CLI flags** — [`cli/mod.rs`](../crates/weibo2gphotos/src/cli/mod.rs)
-- **`config.toml`** — [`config.rs`](../crates/w2g-core/src/config.rs), [`config_profiles.rs`](../crates/w2g-core/src/config_profiles.rs) and [`desktop_config.rs`](../crates/weibo2gphotos/src/platform/desktop_config.rs)
-- **`state.sqlite3`** — [`SCHEMA_VERSION`](../crates/w2g-core/src/constants.rs), [`schema.rs`](../crates/w2g-db/src/schema.rs) and `require_current_schema` in [`readonly.rs`](../crates/w2g-db/src/readonly.rs)
+- **`config.toml`** — [`config.rs`](../crates/w2g-core/src/config.rs),
+  [`config_profiles.rs`](../crates/w2g-core/src/config_profiles.rs) and
+  [`desktop_config.rs`](../crates/weibo2gphotos/src/platform/desktop_config.rs)
+- **`state.sqlite3`** — [`SCHEMA_VERSION`](../crates/w2g-core/src/constants.rs),
+  [`schema.rs`](../crates/w2g-db/src/schema.rs) and `require_current_schema` in
+  [`readonly.rs`](../crates/w2g-db/src/readonly.rs)
 
 ## Task map
 
-[Accounts and discovery](#accounts-and-discovery) · [Media and uploads](#media-and-uploads) · [Studio and operations](#studio-and-operations) · [Workspace](#workspace)
+[Accounts and discovery](#accounts-and-discovery) ·
+[Media and uploads](#media-and-uploads) ·
+[Studio and operations](#studio-and-operations) · [Workspace](#workspace)
 
 ### Accounts and discovery
 
@@ -54,20 +63,25 @@ decisions and source modules. See the [agent workflow](README.md#for-agents) and
 | **Check boundaries, versions, lints and CI**<br>[Architecture](design/architecture.md#rust-first-architecture) · [Version policy](design/architecture.md#technology-and-version-policy) · [Lint policy](design/architecture.md#strict-lint-governance) | `xtask` › [`xtask/main.rs`](../crates/xtask/src/main.rs) · [`check_versions.rs`](../crates/xtask/src/check_versions.rs) · [`check_docs.rs`](../crates/xtask/src/check_docs.rs)<br>Workspace › [`Cargo.toml`](../Cargo.toml) · [`clippy.toml`](../clippy.toml) · [`ci.yml`](../.github/workflows/ci.yml) |
 | **Guard agent actions**<br>[Run safety](design/storage-and-run-safety.md#run-safety) | `w2g-guard-hook` › [`lib.rs`](../crates/w2g-guard-hook/src/lib.rs)<br>[`guard_command.ps1`](../.agents/hooks/guard_command.ps1) |
 
-Use each library crate's `lib.rs` as its public entry point (`xtask` is binary-only, with no `lib.rs`). The task runner starts in
+Use each library crate's `lib.rs` as its public entry point (`xtask` is
+binary-only, with no `lib.rs`). The task runner starts in
 [`xtask/main.rs`](../crates/xtask/src/main.rs). The application also has a
 [CLI entry point](../crates/weibo2gphotos/src/main.rs) and a
 [Studio launcher](../crates/weibo2gphotos/src/bin/weibo2gphotos-studio.rs).
 Check the [crate boundaries](design/architecture.md#four-layer-crate-topology)
-before adding a dependency. Use `rg` or `fd` within a crate to find related files.
+before adding a dependency. Use `rg` or `fd` within a crate to find related
+files.
 
 ## Focused routes
 
-These starting points pair a design decision with its source files and a first offline check.
+These starting points pair a design decision with its source files and a first
+offline check.
 
 ### Shutdown and buffering
 
-[Prefetched batches](design/discovery-and-queue.md#the-prefetched-batch-pipeline) · [`ready_pool.rs`](../crates/w2g-sync/src/scheduler/ready_pool.rs) · [`abort.rs`](../crates/w2g-sync/src/scheduler/abort.rs)
+[Prefetched batches](design/discovery-and-queue.md#the-prefetched-batch-pipeline)
+· [`ready_pool.rs`](../crates/w2g-sync/src/scheduler/ready_pool.rs) ·
+[`abort.rs`](../crates/w2g-sync/src/scheduler/abort.rs)
 
 ```powershell
 cargo test -p w2g-sync --test streaming_ready_pool
@@ -75,7 +89,9 @@ cargo test -p w2g-sync --test streaming_ready_pool
 
 ### Upload recovery
 
-[Upload failures](design/uploading-and-albums.md#upload-failures) · [`commit/lifecycle.rs`](../crates/w2g-sync/src/commit/lifecycle.rs) · [`photos.rs`](../crates/w2g-db/src/photos.rs)
+[Upload failures](design/uploading-and-albums.md#upload-failures) ·
+[`commit/lifecycle.rs`](../crates/w2g-sync/src/commit/lifecycle.rs) ·
+[`photos.rs`](../crates/w2g-db/src/photos.rs)
 
 ```powershell
 cargo test -p w2g-sync --test scheduler_rotation lost_commit_reply
@@ -84,11 +100,18 @@ cargo test -p w2g-sync --test batch_commit attach
 
 ### Album overrides
 
-[Per-album profiles](design/configuration-and-profiles.md#per-album-profiles) span the editor and persistence layers.
+[Per-album profiles](design/configuration-and-profiles.md#per-album-profiles)
+span the editor and persistence layers.
 
-- **Editor** — [`albums/draft.rs`](../crates/weibo2gphotos/src/desktop/gpui_ui/albums/draft.rs) (`AlbumDraft`) and [`albums/mod.rs`](../crates/weibo2gphotos/src/desktop/gpui_ui/albums/mod.rs)
-- **Profiles and storage** — [`config_profiles.rs`](../crates/w2g-core/src/config_profiles.rs), [`rows.rs`](../crates/w2g-db/src/rows.rs)
-- **Screening** — [`sync_run.rs`](../crates/w2g-sync/src/sync_run.rs), [`face_filter.rs`](../crates/w2g-media/src/face_filter.rs)
+- **Editor** —
+  [`albums/draft.rs`](../crates/weibo2gphotos/src/desktop/gpui_ui/albums/draft.rs)
+  (`AlbumDraft`) and
+  [`albums/mod.rs`](../crates/weibo2gphotos/src/desktop/gpui_ui/albums/mod.rs)
+- **Profiles and storage** —
+  [`config_profiles.rs`](../crates/w2g-core/src/config_profiles.rs),
+  [`rows.rs`](../crates/w2g-db/src/rows.rs)
+- **Screening** — [`sync_run.rs`](../crates/w2g-sync/src/sync_run.rs),
+  [`face_filter.rs`](../crates/w2g-media/src/face_filter.rs)
 
 ```powershell
 cargo test -p w2g-core --test config_and_sort_tests
@@ -98,7 +121,10 @@ cargo test -p weibo2gphotos --lib album_draft
 
 ### Shard repair
 
-[Year shards](design/uploading-and-albums.md#year-sharded-overflow-albums) · [`album_shards.rs`](../crates/weibo2gphotos/src/cli/album_shards.rs) · [`album_split.rs`](../crates/w2g-sync/src/maint/album_split.rs) · [`repair_jobs.rs`](../crates/w2g-db/src/repair_jobs.rs)
+[Year shards](design/uploading-and-albums.md#year-sharded-overflow-albums) ·
+[`album_shards.rs`](../crates/weibo2gphotos/src/cli/album_shards.rs) ·
+[`album_split.rs`](../crates/w2g-sync/src/maint/album_split.rs) ·
+[`repair_jobs.rs`](../crates/w2g-db/src/repair_jobs.rs)
 
 ```powershell
 cargo test -p w2g-sync --test maintenance_tests album_repair
@@ -108,8 +134,8 @@ cargo test -p w2g-db --test db_tests repair_jobs
 
 ## Offline tests
 
-Run `cargo test -p <crate>` or `cargo nextest run -p <crate>` from the repository root.
-Most integration tests live under `crates/<crate>/tests/`.
+Run `cargo test -p <crate>` or `cargo nextest run -p <crate>` from the
+repository root. Most integration tests live under `crates/<crate>/tests/`.
 
 | Area | Selected test suites |
 | :--- | :--- |
@@ -123,4 +149,5 @@ The full set lives under `crates/*/tests/`.
 
 ## Skills
 
-Use the [shared agent skills](README.md#shared-agent-skills) for development and operational workflows.
+Use the [shared agent skills](README.md#shared-agent-skills) for development and
+operational workflows.

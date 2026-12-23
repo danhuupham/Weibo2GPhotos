@@ -1,6 +1,10 @@
 # User guide
 
-[Windows setup](../README.md#get-started) · [Linux CLI](../README.md#headless-linux-x86_64) · [Linux Studio](../README.md#build-linux-studio) · [Settings](#check-your-settings) · [Troubleshooting](#troubleshooting) · [Album commands](#inspect-albums-and-photos) · [All docs](README.md)
+[Windows setup](../README.md#get-started) ·
+[Linux CLI](../README.md#headless-linux-x86_64) ·
+[Linux Studio](../README.md#build-linux-studio) ·
+[Settings](#check-your-settings) · [Troubleshooting](#troubleshooting) ·
+[Album commands](#inspect-albums-and-photos) · [All docs](README.md)
 
 ## Check your settings
 
@@ -11,10 +15,17 @@
   status. Studio shows them read-only in **Connections**. Neither Studio nor
   `auth set`/`auth qr-login`/`auth clear` can change the files.
 
-- **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On Windows, choose **Sign in with QR…** in **Settings** → **Connections** (or run `weibo2gphotos auth qr-login`) to sign in with the Weibo mobile app in an isolated session, or paste a browser `Cookie` header. Studio keeps only the essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
-- **Google Photos** — For uploads, supply `GP_AUTH_DATA` using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
+- **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On
+  Windows, choose **Sign in with QR…** in **Settings** → **Connections** (or run
+  `weibo2gphotos auth qr-login`) to sign in with the Weibo mobile app in an
+  isolated session, or paste a browser `Cookie` header. Studio keeps only the
+  essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
+- **Google Photos** — For uploads, supply `GP_AUTH_DATA` using the
+  [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format).
+  **Configured** means each required field has a value.
 
-Studio and `weibo2gphotos auth status` on either platform [check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
+Studio and `weibo2gphotos auth status` on either platform
+[check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
 Opening Connections sends no requests to either service.
 
 | Status | What it means |
@@ -36,21 +47,23 @@ inspect a running Studio session. **Clear** removes only the keyring entry.
 ## Customize Studio
 
 Press **5** outside a text field to open **Settings**. Search in English or
-Vietnamese, with or without accents. A dot marks groups with unsaved edits.
-In **Appearance & language**, choose **Color scheme** (System, Light or
-Dark) separately from **Theme**. Type in **Default font** to find an installed
-or bundled family. If a selected font is missing on this machine, Studio keeps
-your choice and uses the system font. Expand **Fonts by area** to override the
-default for headings, navigation, content and forms, or tables and logs.
-You can also change text size, contrast, card density and motion. **System** language follows the operating system at
-launch and falls back to English. Album names stay as entered.
+Vietnamese, with or without accents. A dot marks groups with unsaved edits. In
+**Appearance & language**, choose **Color scheme** (System, Light or Dark)
+separately from **Theme**. Type in **Default font** to find an installed or
+bundled family. If a selected font is missing on this machine, Studio keeps your
+choice and uses the system font. Expand **Fonts by area** to override the
+default for headings, navigation, content and forms, or tables and logs. You can
+also change text size, contrast, card density and motion. **System** language
+follows the operating system at launch and falls back to English. Album names
+stay as entered.
 
-**Apply appearance** saves the preview in `studio-preferences.json` in the
-app home. **Cancel** restores the previous look. **Reset to defaults** also
-starts a preview. To share a style, choose **Copy theme JSON** and paste it
-into a text file. On another device, copy that JSON, choose **Preview from
-clipboard**, then apply it if the result looks right. The [format](design/desktop-studio-ui.md#appearance-and-language)
-includes only appearance and language, not your installed font list.
+**Apply appearance** saves the preview in `studio-preferences.json` in the app
+home. **Cancel** restores the previous look. **Reset to defaults** also starts a
+preview. To share a style, choose **Copy theme JSON** and paste it into a text
+file. On another device, copy that JSON, choose **Preview from clipboard**, then
+apply it if the result looks right. The
+[format](design/desktop-studio-ui.md#appearance-and-language) includes only
+appearance and language, not your installed font list.
 
 ## Review activity and recover photos
 
@@ -61,25 +74,27 @@ individual photo failures even if the job finished. Review the text before
 sharing it. Studio sends nothing automatically.
 
 In **Issues**, expand a failure group and inspect the photo before choosing
-**Retry…**. Check both the Weibo UID and photo ID in the prompt.
-Confirming puts that failed photo back in the local queue for a
-future sync. If a photo changed or already has upload progress, refresh and
-inspect it instead. To find trashed photos, choose **Activity** → **Open trash**.
-Select the photos you want to recover and choose **Restore**. Recovery depends
-on the items still being available in Google Photos.
+**Retry…**. Check both the Weibo UID and photo ID in the prompt. Confirming puts
+that failed photo back in the local queue for a future sync. If a photo changed
+or already has upload progress, refresh and inspect it instead. To find trashed
+photos, choose **Activity** → **Open trash**. Select the photos you want to
+recover and choose **Restore**. Recovery depends on the items still being
+available in Google Photos.
 
 ## Troubleshooting
 
 ### Weibo asks me to sign in again
 
 Weibo can reject a saved session. When it sends a persistent update during a
-successful request, the app can [save it in the Windows keyring](design/operations.md#personal-cookie-updates).
+successful request, the app can
+[save it in the Windows keyring](design/operations.md#personal-cookie-updates).
 On Linux, the CLI never updates mounted credential files.
 
-1. On Windows, open **Settings** → **Connections** and choose **Sign in with QR…**,
-   or run `weibo2gphotos auth qr-login`, then scan and confirm in the Weibo mobile app.
-2. Alternatively, sign in to Weibo in a browser, copy a fresh cookie, and paste it
-   into **Settings** → **Connections** (**Save Cookie**) or pipe it to
+1. On Windows, open **Settings** → **Connections** and choose **Sign in with
+   QR…**, or run `weibo2gphotos auth qr-login`, then scan and confirm in the
+   Weibo mobile app.
+2. Alternatively, sign in to Weibo in a browser, copy a fresh cookie, and paste
+   it into **Settings** → **Connections** (**Save Cookie**) or pipe it to
    `weibo2gphotos auth set weibo-cookie`. On Linux, replace the mounted
    `WEIBO_COOKIE` file through the service that provides it.
 
@@ -88,39 +103,47 @@ entry or remove the Linux credential file to use Visitor mode.
 
 ### I can't find an account
 
-In **Albums** → **+ New**, try the exact Weibo name, pinyin or the numeric UID in
-**Weibo UID Finder**. Use **Org Only** only when you want to restrict results to
-organization accounts. Check the profile if several accounts have similar names.
-If a result already shows an album name, open that album to review the assignment.
-Each UID belongs to one album.
+In **Albums** → **+ New**, try the exact Weibo name, pinyin or the numeric UID
+in **Weibo UID Finder**. Use **Org Only** only when you want to restrict results
+to organization accounts. Check the profile if several accounts have similar
+names. If a result already shows an album name, open that album to review the
+assignment. Each UID belongs to one album.
 
 ### My album is missing
 
 Check the database path in **Settings** → **Connections**. Studio and the CLI
-need the same `state.sqlite3` to share albums. The CLI option `--db` selects
-the database file. Both `W2G_HOME` and `--home` can change the [application home](../crates/w2g-core/src/paths.rs).
-Keep your [existing database](../README.md#state-database) and its upload history.
+need the same `state.sqlite3` to share albums. The CLI option `--db` selects the
+database file. Both `W2G_HOME` and `--home` can change the
+[application home](../crates/w2g-core/src/paths.rs). Keep your
+[existing database](../README.md#state-database) and its upload history.
 
-On Windows, if [background sync](design/operations.md#cli-ipc-control) finds Studio running in
-the same database directory, it uses Studio's paths even if you specified another
-filename. In `status --json`, compare `db_path` with `desktop_app.db_path` and
-check `desktop_app.config_path`. Run `sync` without `--background` to use your CLI paths.
+On Windows, if [background sync](design/operations.md#cli-ipc-control) finds
+Studio running in the same database directory, it uses Studio's paths even if
+you specified another filename. In `status --json`, compare `db_path` with
+`desktop_app.db_path` and check `desktop_app.config_path`. Run `sync` without
+`--background` to use your CLI paths.
 
 ### The preview reports uploads
 
-In a [CLI dry run](../README.md#preview-one-album), the [upload counter](../crates/w2g-sync/src/scheduler/streaming_upload.rs)
-counts photos that passed screening. No photos go to Google Photos.
-Discovery can still save the next page cursor and [pending photos](design/storage-and-run-safety.md#the-queue).
-A later live sync can upload those photos even with `--wall-pages 1`.
-Studio's **Preview sync…** reports counts from the first Weibo wall page per
-saved source. It does not screen, queue, or estimate uploads.
+In a [CLI dry run](../README.md#preview-one-album), the
+[upload counter](../crates/w2g-sync/src/scheduler/streaming_upload.rs) counts
+photos that passed screening. No photos go to Google Photos. Discovery can still
+save the next page cursor and
+[pending photos](design/storage-and-run-safety.md#the-queue). A later live sync
+can upload those photos even with `--wall-pages 1`. Studio's **Preview sync…**
+reports counts from the first Weibo wall page per saved source. It does not
+screen, queue, or estimate uploads.
 
 ### A live sync skipped photos
 
-In Studio, open **Photos** and filter by album and status. Check [portrait filters](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection)
-and [duplicates](design/screening-and-deduplication.md#visual-deduplication-via-phash) for excluded photos.
-For failed or retrying photos, open **Issues** in Studio or run `weibo2gphotos issues` in the CLI.
-[Live Feed Watch](design/discovery-and-queue.md#two-phase-live-feed-watch) retries temporary failures even when there are no new posts.
+In Studio, open **Photos** and filter by album and status. Check
+[portrait filters](design/screening-and-deduplication.md#two-stage-screening-and-yunet-face-detection)
+and
+[duplicates](design/screening-and-deduplication.md#visual-deduplication-via-phash)
+for excluded photos. For failed or retrying photos, open **Issues** in Studio or
+run `weibo2gphotos issues` in the CLI.
+[Live Feed Watch](design/discovery-and-queue.md#two-phase-live-feed-watch)
+retries temporary failures even when there are no new posts.
 
 ### Two Google Photos albums have the same title
 
@@ -134,17 +157,19 @@ that Google Photos will allow an upload or album attachment.
 
 ### A schedule didn't run
 
-In Studio **Settings** → **Sync & schedules**, enable **Scheduled Sync**,
-choose a time or interval and select
-**Save Schedule**. An enabled Sync or Search & Trash schedule needs a fixed time or a nonzero
-interval. If an older schedule is enabled without either, add a time or disable it and save.
-The [scheduler](design/operations.md#built-in-scheduler-and-windows-startup)
-runs while Studio is open, including in the Windows system tray. If Studio has quit,
+In Studio **Settings** → **Sync & schedules**, enable **Scheduled Sync**, choose
+a time or interval and select **Save Schedule**. An enabled Sync or Search &
+Trash schedule needs a fixed time or a nonzero interval. If an older schedule is
+enabled without either, add a time or disable it and save. The
+[scheduler](design/operations.md#built-in-scheduler-and-windows-startup) runs
+while Studio is open, including in the Windows system tray. If Studio has quit,
 open it again before the next scheduled time.
 
-For terminal or cloud use, see the [headless CLI equivalents](../README.md#use-studio-workflows-from-the-cli).
-The foreground watcher does not use Studio's scheduler or run-at-login setting.
-Use the [schedule and startup CLI](../README.md#configure-schedules-and-windows-startup-from-the-cli)
+For terminal or cloud use, see the
+[headless CLI equivalents](../README.md#use-studio-workflows-from-the-cli). The
+foreground watcher does not use Studio's scheduler or run-at-login setting. Use
+the
+[schedule and startup CLI](../README.md#configure-schedules-and-windows-startup-from-the-cli)
 to configure or run them without opening the settings panel.
 
 ## Set up an album with an agent
@@ -157,7 +182,8 @@ Never include cookies or credentials in prompts.
    the requested account. Optional Hán–Việt lookup and `--han` can help with
    names; they are not needed to add an album.
 2. Use `album set` to save the local title and sources. Setting an existing
-   title replaces the source list, so review existing sources before changing it.
+   title replaces the source list, so review existing sources before changing
+   it.
 3. Inspect and [explicitly bind](../README.md#bind-a-google-photos-destination)
    the chosen Google Photos destination with `album bind`, then
    [preview the sync](../README.md#preview-one-album) before uploading.
@@ -184,14 +210,15 @@ Choose one or neither; the `app` launcher takes neither option.
 Reports go to stdout, and argument errors go to stderr. Check `$LASTEXITCODE`
 even when you get a report.
 
-Photos, captions and album years use [Weibo time (UTC+8)](design/media-formats.md#exif-timestamps-and-the-display-time-zone).
+Photos, captions and album years use
+[Weibo time (UTC+8)](design/media-formats.md#exif-timestamps-and-the-display-time-zone).
 Studio shows app activity in your system time zone.
 
 ## Preview album and photo changes
 
-Use [the same PowerShell session](#inspect-albums-and-photos).
-Preview [year splits](design/uploading-and-albums.md#year-sharded-overflow-albums)
-or check a photo by its PID. Both commands read only local state.
+Use [the same PowerShell session](#inspect-albums-and-photos). Preview
+[year splits](design/uploading-and-albums.md#year-sharded-overflow-albums) or
+check a photo by its PID. Both commands read only local state.
 
 ```powershell
 & $w2g album split --dry-run --json
@@ -243,13 +270,15 @@ the status of the Google Photos titles.
 ### Stop syncing an album
 
 > [!WARNING]
-> Check the exact name with `album list` and review the [search filters](design/configuration-and-profiles.md#resolution-and-cli-management)
+> Check the exact name with `album list` and review the
+> [search filters](design/configuration-and-profiles.md#resolution-and-cli-management)
 > before removing an album. If this removes the last entry in an include list,
 > the empty list stays in the config and matches nothing. Check the remaining
 > scopes before resuming scheduled cleanup.
 
-`album remove` stops syncing the album and preserves upload history and Google Photos
-items. It also removes the album name from search filters in `config.toml`.
+`album remove` stops syncing the album and preserves upload history and Google
+Photos items. It also removes the album name from search filters in
+`config.toml`.
 
 ```powershell
 & $w2g album remove `
