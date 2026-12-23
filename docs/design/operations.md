@@ -22,7 +22,7 @@ reads personal `WEIBO_COOKIE` and `GP_AUTH_DATA` through its [credential backend
 
 ### Session modes
 
-`WeiboClient` selects the session from `WEIBO_COOKIE` in the host credential backend (Windows Credential Manager via [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), or an [owner-only mounted file on Linux](../../README.md#set-up-linux-sync)). The host binary installs the backend, so offline tests never touch live credentials. On Windows, saving via Studio or `weibo2gphotos auth set` retains only the essential Weibo auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) as raw UTF-8 secret blobs within the 2,560-byte OS keyring limit.
+`WeiboClient` selects the session from `WEIBO_COOKIE` in the host credential backend (Windows Credential Manager via [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), or an [owner-only mounted file on Linux](../../README.md#set-up-linux-sync)). The host binary installs the backend, so offline tests never touch live credentials. On Windows, Studio **Sign in with QR…** and `weibo2gphotos auth qr-login` ([`qr_login.rs`](../../crates/w2g-weibo/src/qr_login.rs)) can establish an isolated personal Weibo session directly via Weibo's QR sign-in endpoints without sharing cookies with a desktop browser. Both QR sign-in and `weibo2gphotos auth set` / manual paste retain only the essential Weibo auth cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) as raw UTF-8 secret blobs within the 2,560-byte OS keyring limit.
 [`WeiboCookieJar`](../../crates/w2g-weibo/src/session.rs) marks imported and server-issued
 cookies as `Secure`. Use HTTPS for remote endpoints. The cookie store also accepts
 loopback HTTP for offline tests.
@@ -65,8 +65,8 @@ The top-level `writable` flag identifies a backend that supports credential
 writes. On Linux, [mounted credentials](../../README.md#headless-linux-x86_64)
 are reported as `source: "credential_file"`, and `writable` is `false`. The
 `keyring_configured` field identifies entries in an actual keyring
-only. Update or remove Linux credential files at their source; `auth set` and
-`auth clear` cannot change them.
+only. Update or remove Linux credential files at their source; `auth set`,
+`auth qr-login` and `auth clear` cannot change them.
 
 For keyring sessions, [personal cookie handling](../../crates/w2g-weibo/src/personal_session.rs)
 saves persistent, root-path updates to essential cookies from successful
@@ -78,6 +78,10 @@ explicitly injected credentials never receive write-back.
 
 Studio and the CLI serialize keyring writes using an empty lock file in
 `%LOCALAPPDATA%` so an old session cannot overwrite a manual change.
+Before each Set or Clear, the app advances a separate nonsecret revision for that
+credential in the keyring. Clear keeps the revision even when no login exists.
+A pending QR sign-in checks both the revision and stored value under the lock;
+a newer Clear or replacement in either Studio or the CLI wins.
 The app makes no extra requests to keep a session alive. A known expired `SUB`
 stops new requests. Weibo may also reject a session earlier.
 
@@ -119,6 +123,7 @@ stops new requests. Weibo may also reject a session earlier.
 - [`cdn.rs`](../../crates/w2g-weibo/src/cdn.rs) owns `ReqwestTransport` and media retry policies.
 - [`models.rs`](../../crates/w2g-weibo/src/models.rs) owns `WeiboError::VisitorRestricted`, `WeiboError::is_login_required`, `WeiboError::is_permanent_post_error`, and `WeiboError::is_permanent_wall_error`.
 - [`session.rs`](../../crates/w2g-weibo/src/session.rs) owns `WeiboSessionMode`, `cookie_store::CookieStore`-backed `WeiboCookieJar`, `parse_weibo_cookie_str`, `normalize_weibo_cookie`, `parse_visitor_jsonp`, and `.weibo_visitor_cache.json` persistence.
+- [`qr_login.rs`](../../crates/w2g-weibo/src/qr_login.rs) owns `WeiboQrSession`, `QrPollOutcome`, and `QrLoginResult` for isolated first-party Weibo QR sign-in.
 - [`credentials.rs`](../../crates/w2g-core/src/credentials.rs) resolves `WEIBO_COOKIE` and `GP_AUTH_DATA` through `CredentialStore`. The [Windows adapter](../../crates/weibo2gphotos/src/platform/keyring.rs) reads Windows Credential Manager. The app ignores environment variables with these names.
 
 ## Logging and encoding

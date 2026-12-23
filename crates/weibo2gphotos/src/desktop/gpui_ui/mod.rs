@@ -15,6 +15,7 @@ mod preferences;
 mod settings;
 mod theme;
 mod thumbnails;
+mod weibo_qr;
 
 use crate::desktop::gpui_ui::locale::tr;
 use std::rc::Rc;

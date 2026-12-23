@@ -9,9 +9,9 @@
 - **Linux:** Use [the headless setup](../README.md#set-up-linux-sync) and mount
   credentials as owner-only files. `weibo2gphotos auth status` can read their
   status. Studio shows them read-only in **Connections**. Neither Studio nor
-  `auth set`/`auth clear` can change the files.
+  `auth set`/`auth qr-login`/`auth clear` can change the files.
 
-- **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On Windows, when you paste a full browser `Cookie` header in **Settings** → **Connections**, Studio keeps only the essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
+- **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On Windows, choose **Sign in with QR…** in **Settings** → **Connections** (or run `weibo2gphotos auth qr-login`) to sign in with the Weibo mobile app in an isolated session, or paste a browser `Cookie` header. Studio keeps only the essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
 - **Google Photos** — For uploads, supply `GP_AUTH_DATA` using the [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format). **Configured** means each required field has a value.
 
 Studio and `weibo2gphotos auth status` on either platform [check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
@@ -76,10 +76,12 @@ Weibo can reject a saved session. When it sends a persistent update during a
 successful request, the app can [save it in the Windows keyring](design/operations.md#personal-cookie-updates).
 On Linux, the CLI never updates mounted credential files.
 
-1. Sign in to Weibo in your browser and copy a fresh cookie.
-2. On Windows, paste it into **Settings** → **Connections** and select
-   **Save Cookie**, or use `weibo2gphotos auth set weibo-cookie` on standard input.
-   On Linux, replace the mounted `WEIBO_COOKIE` file through the service that provides it.
+1. On Windows, open **Settings** → **Connections** and choose **Sign in with QR…**,
+   or run `weibo2gphotos auth qr-login`, then scan and confirm in the Weibo mobile app.
+2. Alternatively, sign in to Weibo in a browser, copy a fresh cookie, and paste it
+   into **Settings** → **Connections** (**Save Cookie**) or pipe it to
+   `weibo2gphotos auth set weibo-cookie`. On Linux, replace the mounted
+   `WEIBO_COOKIE` file through the service that provides it.
 
 Retry the interrupted operation. For public posts, clear the Windows keyring
 entry or remove the Linux credential file to use Visitor mode.
