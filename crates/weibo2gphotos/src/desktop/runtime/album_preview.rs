@@ -213,10 +213,8 @@ mod tests {
         assert_eq!(db_version_token(&path), before);
         assert_eq!(db.discovery.count_pending_photos(None).unwrap(), 0);
         assert!(db.query_photo_detail("1001", "first1").unwrap().is_none());
-        assert_eq!(
-            db.runs.get_recent_runs(1).unwrap(),
-            [] as [w2g_db::SyncRunRecord; 0]
-        );
+        let expected: [w2g_db::SyncRunRecord; 0] = [];
+        assert_eq!(db.runs.get_recent_runs(1).unwrap(), expected);
         assert!(db.albums.get_album_id("Other album").unwrap().is_none());
     }
 
