@@ -8,7 +8,9 @@ description: >-
 
 # Authentication and verification
 
-Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use `--json` when a script or tool parses JSON (for example, `ConvertFrom-Json`). Choose one flag per command.
+Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use
+`--json` when a script or tool parses JSON (for example, `ConvertFrom-Json`).
+Choose one flag per command.
 
 On Windows, use Windows Credential Manager via Desktop Studio (**Settings** →
 **Connections**) or the `weibo2gphotos auth` CLI. On Linux, use the [read-only
@@ -21,11 +23,16 @@ in `config.toml` or repository files.
 | Weibo (personal session) | Configured `WEIBO_COOKIE` | `weibo-follow`, Live Feed Watch and posts that require login |
 | Google Photos | Configured `GP_AUTH_DATA` | Uploads, captions, favorites, `set-sort-order`, `set-covers`, `search-and-trash`, `search-and-archive`, `archive-to-trash`, live `restore-trash`, live `photo trash`/`photo archive`/`photo unarchive`/`photo restore`, `album prune-shells`, `album remove-items`, live `album split` |
 
-Never copy credentials into the repository or read/print secret values in shell commands.
+Never copy credentials into the repository or read/print secret values in shell
+commands.
 
 ## Configure on Windows
 
-- **Desktop Studio:** Open **Settings** → **Connections**. For Weibo, choose **Sign in with QR…** to scan with the Weibo mobile app in an isolated session, or paste a cookie into the masked field and select **Save Cookie**. For Google Photos, paste into the masked field and select **Save Token** (or **Clear** to delete either keyring entry).
+- **Desktop Studio:** Open **Settings** → **Connections**. For Weibo, choose
+  **Sign in with QR…** to scan with the Weibo mobile app in an isolated session,
+  or paste a cookie into the masked field and select **Save Cookie**. For Google
+  Photos, paste into the masked field and select **Save Token** (or **Clear** to
+  delete either keyring entry).
 - **Windows CLI (reads from stdin so secrets stay out of command arguments):**
 
 ```powershell
@@ -47,15 +54,19 @@ cargo run --release -p weibo2gphotos -- auth clear all --toon
 
 ## Configure on Linux
 
-Mount already-authorized values as [owner-only files](../../../README.md#set-up-linux-sync)
-and run `weibo2gphotos auth status --toon`. Rotate or remove mounted files
-at their source, not with `auth set`, `auth qr-login` or `auth clear`.
+Mount already-authorized values as
+[owner-only files](../../../README.md#set-up-linux-sync) and run
+`weibo2gphotos auth status --toon`. Rotate or remove mounted files at their
+source, not with `auth set`, `auth qr-login` or `auth clear`.
 
 ## `GP_AUTH_DATA` format
 
 Provide `GP_AUTH_DATA` as a single `application/x-www-form-urlencoded` string
 joining the required `key=value` pairs with `&` and preserving percent encoding.
-Studio and `auth set` keep only the [required fields](../../../crates/w2g-gphotos/src/auth.rs). The [token request](../../../crates/w2g-gphotos/src/rpc/transport.rs) validates them before sending them to Google.
+Studio and `auth set` keep only the
+[required fields](../../../crates/w2g-gphotos/src/auth.rs). The
+[token request](../../../crates/w2g-gphotos/src/rpc/transport.rs) validates them
+before sending them to Google.
 
 | Key | Purpose |
 | :--- | :--- |
@@ -73,24 +84,51 @@ Studio and `auth set` keep only the [required fields](../../../crates/w2g-gphoto
 
 ## Weibo Visitor mode and optional `WEIBO_COOKIE`
 
-Leave `WEIBO_COOKIE` unset for public access. The app [manages the visitor session](../../../docs/design/operations.md#visitor-cache-and-refresh) automatically.
+Leave `WEIBO_COOKIE` unset for public access. The app
+[manages the visitor session](../../../docs/design/operations.md#visitor-cache-and-refresh)
+automatically.
 
-For a personal session on Windows, use **Sign in with QR…** in Studio or `weibo2gphotos auth qr-login` to establish an isolated session, or enter the `SUB` value or full Weibo `Cookie` header locally. Studio, `auth qr-login`, and `auth set` keep only the [essential cookies](../../../docs/design/operations.md#session-modes). Never request or print cookie values in chat.
+For a personal session on Windows, use **Sign in with QR…** in Studio or
+`weibo2gphotos auth qr-login` to establish an isolated session, or enter the
+`SUB` value or full Weibo `Cookie` header locally. Studio, `auth qr-login`, and
+`auth set` keep only the
+[essential cookies](../../../docs/design/operations.md#session-modes). Never
+request or print cookie values in chat.
 
-Use the current login status and service response to assess expiry. [Automatic keyring updates](../../../docs/design/operations.md#personal-cookie-updates) depend on Weibo issuing persistent cookies. If login is required, ask the user to [replace the cookie locally](../../../docs/user-guide.md#weibo-asks-me-to-sign-in-again).
+Use the current login status and service response to assess expiry.
+[Automatic keyring updates](../../../docs/design/operations.md#personal-cookie-updates)
+depend on Weibo issuing persistent cookies. If login is required, ask the user
+to
+[replace the cookie locally](../../../docs/user-guide.md#weibo-asks-me-to-sign-in-again).
 
 ## Check local configuration
 
-Open **Settings** → **Connections** in Desktop Studio or run `weibo2gphotos auth status --toon`. These [local checks](../../../crates/weibo2gphotos/src/desktop/auth_probe.rs) do not contact either service or confirm that credentials are still valid.
+Open **Settings** → **Connections** in Desktop Studio or run
+`weibo2gphotos auth status --toon`. These
+[local checks](../../../crates/weibo2gphotos/src/desktop/auth_probe.rs) do not
+contact either service or confirm that credentials are still valid.
 
-- **Google Photos** shows **Configured** for complete credentials, **Missing** for an empty value and **Invalid** for incomplete fields.
-- **Weibo** shows **Visitor** for public access, **Configured** for a personal cookie that passes local checks, **Invalid Cookie** for malformed input and **Expired** for a known expired login.
-- **Login Required** reflects a rejection observed in the running Studio process. **Read Error** means the credential could not be read. See [connection statuses](../../../docs/user-guide.md#check-your-settings).
-- **Source** distinguishes Windows keyring and Linux credential files. A Linux credential file is read-only to the CLI; only Windows keyring sessions can save personal cookie updates across runs.
+- **Google Photos** shows **Configured** for complete credentials, **Missing**
+  for an empty value and **Invalid** for incomplete fields.
+- **Weibo** shows **Visitor** for public access, **Configured** for a personal
+  cookie that passes local checks, **Invalid Cookie** for malformed input and
+  **Expired** for a known expired login.
+- **Login Required** reflects a rejection observed in the running Studio
+  process. **Read Error** means the credential could not be read. See
+  [connection statuses](../../../docs/user-guide.md#check-your-settings).
+- **Source** distinguishes Windows keyring and Linux credential files. A Linux
+  credential file is read-only to the CLI; only Windows keyring sessions can
+  save personal cookie updates across runs.
 
 ## Verify credentials
 
-- Start with `auth status --toon`. For a running Studio session, check `status --toon` for login failures observed by that process.
-- Use offline tests for credential handling. They cannot establish whether a service accepts the stored credentials.
-- For a requested live Weibo check, use `find-uid --uid "<uid>" --toon` with a known account. A successful public lookup can use Visitor mode. Only a request that requires a personal session verifies personal access.
-- Reserve live sync for authorized uploads. Even a [limited sync](../sync-ops/SKILL.md#scope-a-sync) can upload pending photos and [move older copies to Trash](../../../README.md#run).
+- Start with `auth status --toon`. For a running Studio session, check
+  `status --toon` for login failures observed by that process.
+- Use offline tests for credential handling. They cannot establish whether a
+  service accepts the stored credentials.
+- For a requested live Weibo check, use `find-uid --uid "<uid>" --toon` with a
+  known account. A successful public lookup can use Visitor mode. Only a request
+  that requires a personal session verifies personal access.
+- Reserve live sync for authorized uploads. Even a
+  [limited sync](../sync-ops/SKILL.md#scope-a-sync) can upload pending photos
+  and [move older copies to Trash](../../../README.md#run).

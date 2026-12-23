@@ -1,16 +1,21 @@
 # Workspace architecture and lint governance
 
-[Documentation](../README.md#design-decisions) · [Rust](#rust-first-architecture) · [Upgrades](#technology-and-version-policy) · [Layers](#four-layer-crate-topology) · [Crate ownership](#crate-ownership-and-boundaries) · [Lints](#strict-lint-governance) · [Quality gate](#quality-gate)
+[Documentation](../README.md#design-decisions) ·
+[Rust](#rust-first-architecture) · [Upgrades](#technology-and-version-policy) ·
+[Layers](#four-layer-crate-topology) ·
+[Crate ownership](#crate-ownership-and-boundaries) ·
+[Lints](#strict-lint-governance) · [Quality gate](#quality-gate)
 
-Use this guide to choose a crate, check which dependencies it can take and find the checks that enforce the workspace rules.
+Use this guide to choose a crate, check which dependencies it can take and find
+the checks that enforce the workspace rules.
 
 ## Rust-first architecture
 
-**Decision.** Implement the application, CLI and developer tooling in Rust. Keep SQLite
-behind the database API and run YuNet through ONNX Runtime.
+**Decision.** Implement the application, CLI and developer tooling in Rust. Keep
+SQLite behind the database API and run YuNet through ONNX Runtime.
 
-**Context.** CPU-only face detection can saturate several cores during a background
-sync. Windows DirectML handles inference on the GPU when available.
+**Context.** CPU-only face detection can saturate several cores during a
+background sync. Windows DirectML handles inference on the GPU when available.
 
 ### Runtime boundaries
 
@@ -23,57 +28,100 @@ sync. Windows DirectML handles inference on the GPU when available.
 
 ### Developer tooling
 
-`crates/xtask` owns the quality gate, Markdown checker and Git hooks (`pre-commit`
-and `commit-msg`). It runs independently of the application crates.
+`crates/xtask` owns the quality gate, Markdown checker and Git hooks
+(`pre-commit` and `commit-msg`). It runs independently of the application
+crates.
 
-- Prefer the standard library. Inherit external dependencies from the workspace and justify them with a correctness benefit or substantial maintenance savings.
-- Document the architectural reason for any new workspace dependency introduced solely for `xtask`.
+- Prefer the standard library. Inherit external dependencies from the workspace
+  and justify them with a correctness benefit or substantial maintenance
+  savings.
+- Document the architectural reason for any new workspace dependency introduced
+  solely for `xtask`.
 
 **Consequences.**
 
-- On Windows, `cargo build --release` builds the CLI and Desktop Studio.
-  On the first build, `ort-sys` downloads and statically links a SHA-256-verified
-  ONNX Runtime archive. The `copy-dylibs` feature puts `DirectML.dll` beside
-  the executable, with the Windows system DLL as fallback.
+- On Windows, `cargo build --release` builds the CLI and Desktop Studio. On the
+  first build, `ort-sys` downloads and statically links a SHA-256-verified ONNX
+  Runtime archive. The `copy-dylibs` feature puts `DirectML.dll` beside the
+  executable, with the Windows system DLL as fallback.
 - The [headless Linux build](../../README.md#headless-linux-x86_64) builds the
   CLI and loads the system's ONNX Runtime CPU library only when needed. A
-  [Linux Studio source build](../../README.md#build-linux-studio) opts in to GPUI.
+  [Linux Studio source build](../../README.md#build-linux-studio) opts in to
+  GPUI.
 
 ## Technology and version policy
 
-**Decision.** Use current stable Rust and the latest stable releases of direct dependencies, including major releases. Adopt a new technology when it clearly improves correctness, performance or maintainability.
+**Decision.** Use current stable Rust and the latest stable releases of direct
+dependencies, including major releases. Adopt a new technology when it clearly
+improves correctness, performance or maintainability.
 
-**Context.** The app targets Windows x64 MSVC and Linux x86_64, with a headless Linux CLI by default. We can adapt callers to new APIs while keeping builds reproducible and protecting [local state](storage-and-run-safety.md#the-state-database).
+**Context.** The app targets Windows x64 MSVC and Linux x86_64, with a headless
+Linux CLI by default. We can adapt callers to new APIs while keeping builds
+reproducible and protecting
+[local state](storage-and-run-safety.md#the-state-database).
 
 **Rules.**
 
-- Prefer the standard library when it meets the need. Explain what a new dependency improves and keep its feature set small.
-- Track the stable channel in [`rust-toolchain.toml`](../../rust-toolchain.toml). Use workspace version ranges in [`Cargo.toml`](../../Cargo.toml) and commit the resolved versions in [`Cargo.lock`](../../Cargo.lock).
-- Check direct dependencies for newer releases outside those ranges. Keep transitive dependencies at the latest versions Cargo can resolve together. Different parent requirements can legitimately select multiple versions of one crate.
-- Handle breaking changes in the same upgrade. Update callers and tests, replace deprecated APIs and remove obsolete compatibility code.
-- Use a prerelease only when a required capability lacks a stable release. Document the reason and exit condition beside the requirement. The only current exception is the `ort` release candidate for DirectML. It must still track updates and move to stable when available.
-- If an upgrade is blocked, document the blocker and retry condition beside the constraint.
+- Prefer the standard library when it meets the need. Explain what a new
+  dependency improves and keep its feature set small.
+- Track the stable channel in
+  [`rust-toolchain.toml`](../../rust-toolchain.toml). Use workspace version
+  ranges in [`Cargo.toml`](../../Cargo.toml) and commit the resolved versions in
+  [`Cargo.lock`](../../Cargo.lock).
+- Check direct dependencies for newer releases outside those ranges. Keep
+  transitive dependencies at the latest versions Cargo can resolve together.
+  Different parent requirements can legitimately select multiple versions of one
+  crate.
+- Handle breaking changes in the same upgrade. Update callers and tests, replace
+  deprecated APIs and remove obsolete compatibility code.
+- Use a prerelease only when a required capability lacks a stable release.
+  Document the reason and exit condition beside the requirement. The only
+  current exception is the `ort` release candidate for DirectML. It must still
+  track updates and move to stable when available.
+- If an upgrade is blocked, document the blocker and retry condition beside the
+  constraint.
 - Run the full [`cargo gate`](#quality-gate) before pushing.
 
-[Dependabot](../../.github/dependabot.yml) is the primary way to propose routine Cargo and GitHub Actions version updates. Its configuration groups minor and patch updates by ecosystem and leaves major updates outside the groups. Review update PRs with the existing CI, tests and dependency security checks. CI tests committed versions, so a new release alone does not block an unrelated pull request.
+[Dependabot](../../.github/dependabot.yml) is the primary way to propose routine
+Cargo and GitHub Actions version updates. Its configuration groups minor and
+patch updates by ecosystem and leaves major updates outside the groups. Review
+update PRs with the existing CI, tests and dependency security checks. CI tests
+committed versions, so a new release alone does not block an unrelated pull
+request.
 
 ### Local version check
 
-[`cargo check-versions`](../../crates/xtask/src/check_versions.rs) is an optional diagnostic for checking a newly installed stable toolchain, investigating a direct dependency version, or troubleshooting a stale or blocked lockfile. It checks whether rustup can confirm the current stable toolchain, whether Cargo can keep the lockfile unchanged, and whether Cargo reports a newer direct dependency. It is not required for Dependabot PRs or manual upgrades.
+[`cargo check-versions`](../../crates/xtask/src/check_versions.rs) is an
+optional diagnostic for checking a newly installed stable toolchain,
+investigating a direct dependency version, or troubleshooting a stale or blocked
+lockfile. It checks whether rustup can confirm the current stable toolchain,
+whether Cargo can keep the lockfile unchanged, and whether Cargo reports a newer
+direct dependency. It is not required for Dependabot PRs or manual upgrades.
 
-The check needs network access and leaves the lockfile untouched. Keep it separate from local offline tests and Git hooks.
+The check needs network access and leaves the lockfile untouched. Keep it
+separate from local offline tests and Git hooks.
 
-If the toolchain is behind, run `rustup update stable`. To investigate dependencies, inspect `cargo update --dry-run -v`; if you choose to upgrade, adjust workspace requirements as needed, run `cargo update` and review the lockfile diff. Then run the full quality gate. An unavailable registry or rustup server need not block unrelated work.
+If the toolchain is behind, run `rustup update stable`. To investigate
+dependencies, inspect `cargo update --dry-run -v`; if you choose to upgrade,
+adjust workspace requirements as needed, run `cargo update` and review the
+lockfile diff. Then run the full quality gate. An unavailable registry or rustup
+server need not block unrelated work.
 
 ## Four-layer crate topology
 
-**Decision.** Organize the workspace into four acyclic application layers (`default-members` in [`Cargo.toml`](../../Cargo.toml)) plus standalone dev crates (`xtask` and `w2g-guard-hook`) under [`crates/`](../../crates/), isolating leaf primitives, single-purpose adapters, headless orchestration, and the Windows desktop host.
+**Decision.** Organize the workspace into four acyclic application layers
+(`default-members` in [`Cargo.toml`](../../Cargo.toml)) plus standalone dev
+crates (`xtask` and `w2g-guard-hook`) under [`crates/`](../../crates/),
+isolating leaf primitives, single-purpose adapters, headless orchestration, and
+the Windows desktop host.
 
-**Context.** This keeps GUI, SQLite, HTTP and Windows APIs out of shared core code and lets each adapter be tested independently.
+**Context.** This keeps GUI, SQLite, HTTP and Windows APIs out of shared core
+code and lets each adapter be tested independently.
 
 ### Layer rules
 
-Arrows point from each layer to the layers it can depend on. Application dependencies always flow downward.
+Arrows point from each layer to the layers it can depend on. Application
+dependencies always flow downward.
 
 ```mermaid
 flowchart TD
@@ -85,14 +133,18 @@ flowchart TD
     sync --> core
 ```
 
-- **Layer 3** is the sole composition root. It combines the CLI, native Studio, Windows tray shell and platform hooks such as Win32 EcoQoS thread priority.
-- **Layer 2** coordinates headless sync, maintenance, cover curation and album sharding.
-- **Layer 1** isolates adapters from one another. The network clients enable the core `net` feature for DNS and CDN primitives.
+- **Layer 3** is the sole composition root. It combines the CLI, native Studio,
+  Windows tray shell and platform hooks such as Win32 EcoQoS thread priority.
+- **Layer 2** coordinates headless sync, maintenance, cover curation and album
+  sharding.
+- **Layer 1** isolates adapters from one another. The network clients enable the
+  core `net` feature for DNS and CDN primitives.
 - **Layer 0** has no internal workspace dependencies.
 
 ### Crate ownership and boundaries
 
-Each crate name links to its manifest. The responsibility links open the module inventories.
+Each crate name links to its manifest. The responsibility links open the module
+inventories.
 
 | Layer | Crate | Depends on | Responsibility |
 | :--- | :--- | :--- | :--- |
@@ -114,53 +166,61 @@ The developer crates sit outside `default-members`.
 
 ### Cross-cutting invariants
 
-- Every crate builds on Rust edition 2024 with `cargo`; SQLite (`rusqlite`) is bundled in `w2g-db`. The prebuilt `ort` runtime is bundled only on Windows.
-- All `state.sqlite3` schema checks, SQL queries, and transactions stay inside `w2g-db`. Read-only consumers use `ReadOnlyDb` or `ReadOnlyPool`, while writers use `SyncDatabase`.
-- `w2g-core` exposes `media_magic` so `w2g-media` and `w2g-weibo` share magic-byte sniffers and filename parsers without cross-layer dependencies.
+- Every crate builds on Rust edition 2024 with `cargo`; SQLite (`rusqlite`) is
+  bundled in `w2g-db`. The prebuilt `ort` runtime is bundled only on Windows.
+- All `state.sqlite3` schema checks, SQL queries, and transactions stay inside
+  `w2g-db`. Read-only consumers use `ReadOnlyDb` or `ReadOnlyPool`, while
+  writers use `SyncDatabase`.
+- `w2g-core` exposes `media_magic` so `w2g-media` and `w2g-weibo` share
+  magic-byte sniffers and filename parsers without cross-layer dependencies.
 
 ## Strict lint governance
 
 ### Configuration and rules
 
 All crates inherit [workspace lints](../../Cargo.toml).
-[`clippy.toml`](../../clippy.toml) sets thresholds and disallowed methods.
-Use the [shared invariant helpers](../../crates/w2g-core/src/invariants.rs)
-for fatal lock and condition variable failures and static regexes.
-See [`rustfmt.toml`](../../rustfmt.toml) for formatting,
+[`clippy.toml`](../../clippy.toml) sets thresholds and disallowed methods. Use
+the [shared invariant helpers](../../crates/w2g-core/src/invariants.rs) for
+fatal lock and condition variable failures and static regexes. See
+[`rustfmt.toml`](../../rustfmt.toml) for formatting,
 [workspace tests](../../crates/xtask/src/workspace_guards.rs) for crate policies
-and [dependency tests](../../crates/xtask/src/layer_deps.rs) for layer boundaries.
+and [dependency tests](../../crates/xtask/src/layer_deps.rs) for layer
+boundaries.
 
 ### Quality gate
 
-Run `cargo gate`; see [development tools](../../CONTRIBUTING.md#development-tools)
-for faster local checks. [`.cargo/config.toml`](../../.cargo/config.toml) sets
+Run `cargo gate`; see
+[development tools](../../CONTRIBUTING.md#development-tools) for faster local
+checks. [`.cargo/config.toml`](../../.cargo/config.toml) sets
 `RUSTDOCFLAGS = "-D warnings"`. [`xtask`](../../crates/xtask/src/main.rs)
 defines the gate, and [`hooks.rs`](../../crates/xtask/src/hooks.rs) defines the
 staged-file checks and commit-message hook.
 
 [CI](../../.github/workflows/ci.yml) always scans Git history with Betterleaks,
-including the new squash commit on `main`. The [docs classifier](../../.github/scripts/classify-ci.sh)
-uses the PR merge base or the pre-push commit to verify additions and edits
-to allowlisted Markdown. Unknown diffs, deletions, renames, and manual runs
-take the full path. Docs-only runs always check Markdown and fixture data;
-PRs skip binary builds and tests. Other PRs and manual runs use the full gate,
-the Linux CLI job and a separate Linux Studio job that runs Clippy and
-smoke-tests the native app under Xvfb with software Vulkan.
-Windows runs the GPUI interaction tests with synthetic state.
+including the new squash commit on `main`. The
+[docs classifier](../../.github/scripts/classify-ci.sh) uses the PR merge base
+or the pre-push commit to verify additions and edits to allowlisted Markdown.
+Unknown diffs, deletions, renames, and manual runs take the full path. Docs-only
+runs always check Markdown and fixture data; PRs skip binary builds and tests.
+Other PRs and manual runs use the full gate, the Linux CLI job and a separate
+Linux Studio job that runs Clippy and smoke-tests the native app under Xvfb with
+software Vulkan. Windows runs the GPUI interaction tests with synthetic state.
 The release job checks the release profile on full PRs and builds on manual
 runs. Windows interaction tests use a test window, not the native tray/login
 startup path. The Linux smoke checks X11, not Wayland or macOS.
 
-Every push to `main` still builds the release binaries and packages the Linux CLI.
-The branch requires an up-to-date pull request with passing checks, so CI skips
-the Windows gate after merging, and docs-only pushes skip Linux lint, test
-and Studio smoke steps. A manual run on `main` can refresh the separate Cargo caches.
+Every push to `main` still builds the release binaries and packages the Linux
+CLI. The branch requires an up-to-date pull request with passing checks, so CI
+skips the Windows gate after merging, and docs-only pushes skip Linux lint, test
+and Studio smoke steps. A manual run on `main` can refresh the separate Cargo
+caches.
 
-The [merge workflow](../../CONTRIBUTING.md#review-and-merge) relies on the GitHub
-ruleset for `main`. Keep required check names in sync with the workflow when
-renaming jobs. The `Lints, docs and dependencies (Windows MSVC)` check reports
-the selected validation path, including Linux failures on the full path. On
-PRs, the required Windows test and release checks skip only the docs-only path.
+The [merge workflow](../../CONTRIBUTING.md#review-and-merge) relies on the
+GitHub ruleset for `main`. Keep required check names in sync with the workflow
+when renaming jobs. The `Lints, docs and dependencies (Windows MSVC)` check
+reports the selected validation path, including Linux failures on the full path.
+On PRs, the required Windows test and release checks skip only the docs-only
+path.
 
 A green launch is not evidence that a sync or maintenance workflow behaves
 correctly. Keep these checks distinct:

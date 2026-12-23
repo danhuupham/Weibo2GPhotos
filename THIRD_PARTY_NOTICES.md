@@ -2,24 +2,29 @@
 
 ## IBM Plex
 
-The bundled IBM Plex fonts include their [SIL Open Font License](crates/weibo2gphotos/assets/fonts/OFL.txt).
+The bundled IBM Plex fonts include their
+[SIL Open Font License](crates/weibo2gphotos/assets/fonts/OFL.txt).
 
 ## YuNet
 
 The application [downloads and verifies YuNet](crates/w2g-media/src/yunet.rs)
-when needed. See the [upstream model directory](https://github.com/opencv/opencv_zoo/tree/47534e27c9851bb1128ccc0102f1145e27f23f98/models/face_detection_yunet)
+when needed. See the
+[upstream model directory](https://github.com/opencv/opencv_zoo/tree/47534e27c9851bb1128ccc0102f1145e27f23f98/models/face_detection_yunet)
 for its license and attribution.
 
 ## GPUI Kit agent skills
 
 The `gpui-kit` and `gpui-kit-design-guides` directories under `.agents/skills/`
-are vendored without modifications from [Longbridge GPUI Kit at the pinned revision](https://github.com/longbridge/gpui-kit/tree/583d0e22bb34e6f215dc55a0c04407766da0ef38/skills).
-They are distributed under the upstream [Apache License, Version 2.0](licenses/gpui-kit-APACHE-2.0.txt).
+are vendored without modifications from
+[Longbridge GPUI Kit at the pinned revision](https://github.com/longbridge/gpui-kit/tree/583d0e22bb34e6f215dc55a0c04407766da0ef38/skills).
+They are distributed under the upstream
+[Apache License, Version 2.0](licenses/gpui-kit-APACHE-2.0.txt).
 
 ## Studio theme palettes
 
 The JSON files in `crates/weibo2gphotos/assets/themes/` are unmodified copies
-from [GPUI Kit v1.1.0 at commit `69b14e8f8481e4e675b179c38dfff33e29b304f5`](https://github.com/longbridge/gpui-kit/tree/69b14e8f8481e4e675b179c38dfff33e29b304f5/themes).
+from
+[GPUI Kit v1.1.0 at commit `69b14e8f8481e4e675b179c38dfff33e29b304f5`](https://github.com/longbridge/gpui-kit/tree/69b14e8f8481e4e675b179c38dfff33e29b304f5/themes).
 Longbridge's theme files and adaptations are covered by the
 [Apache License, Version 2.0](licenses/gpui-kit-APACHE-2.0.txt). The original
 palette authors and their license notices are listed separately below.

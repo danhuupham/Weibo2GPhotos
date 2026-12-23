@@ -1,6 +1,9 @@
 # Documentation
 
-[Project home](../README.md) · [User guide](user-guide.md) · [Codebase map](CODEBASE_MAP.md) · [Design decisions](#design-decisions) · [Reference](#reference) · [For agents](#for-agents) · [Writing rules](#writing-rules)
+[Project home](../README.md) · [User guide](user-guide.md) ·
+[Codebase map](CODEBASE_MAP.md) · [Design decisions](#design-decisions) ·
+[Reference](#reference) · [For agents](#for-agents) ·
+[Writing rules](#writing-rules)
 
 ## Where to look
 
@@ -43,7 +46,8 @@ Use the page links to explore a topic or jump to a specific decision.
 
 ## Reference
 
-Use the guides for protocol details and the source files for exact flags, keys and schema definitions.
+Use the guides for protocol details and the source files for exact flags, keys
+and schema definitions.
 
 | Topic | Look up |
 | :--- | :--- |
@@ -55,14 +59,22 @@ Use the guides for protocol details and the source files for exact flags, keys a
 
 ## For agents
 
-1. Start with [`AGENTS.md`](../AGENTS.md) for project rules, state protection and verification. Select the [skill](#shared-agent-skills) that matches the task.
-2. Find the task in [`docs/CODEBASE_MAP.md`](CODEBASE_MAP.md#task-map). Read the linked decision and its **Where it lives** section for implementation details.
-3. Check exact names against the [source files](#reference). Use the [focused test commands](CODEBASE_MAP.md#focused-routes) or [offline suites](CODEBASE_MAP.md#offline-tests) for the affected crate.
-4. For documentation changes, follow the [writing rules](#writing-rules) and run `cargo check-docs`.
+1. Start with [`AGENTS.md`](../AGENTS.md) for project rules, state protection
+   and verification. Select the [skill](#shared-agent-skills) that matches the
+   task.
+2. Find the task in [`docs/CODEBASE_MAP.md`](CODEBASE_MAP.md#task-map). Read the
+   linked decision and its **Where it lives** section for implementation
+   details.
+3. Check exact names against the [source files](#reference). Use the
+   [focused test commands](CODEBASE_MAP.md#focused-routes) or
+   [offline suites](CODEBASE_MAP.md#offline-tests) for the affected crate.
+4. For documentation changes, follow the [writing rules](#writing-rules) and run
+   `cargo check-docs`.
 
 ## Shared agent skills
 
-Antigravity, Codex and OpenCode discover these workflows in [`.agents/skills/`](../.agents/skills/).
+Antigravity, Codex and OpenCode discover these workflows in
+[`.agents/skills/`](../.agents/skills/).
 
 | Skill | Use it to |
 | :--- | :--- |
@@ -75,11 +87,14 @@ Antigravity, Codex and OpenCode discover these workflows in [`.agents/skills/`](
 | [gpui-kit](../.agents/skills/gpui-kit/SKILL.md) | Build GPUI Kit Studio screens: components, state, theming, window overlays and UI tests. Vendored from `longbridge/gpui-kit`; see [`skills-lock.json`](../skills-lock.json). |
 | [gpui-kit-design-guides](../.agents/skills/gpui-kit-design-guides/SKILL.md) | Apply the GPUI Kit design guides to Studio layout, spacing, hierarchy, color, density and interaction states. Vendored from `longbridge/gpui-kit`; see [`skills-lock.json`](../skills-lock.json). |
 
-The [library workflow](../.agents/skills/library-ops/SKILL.md) also covers `check-db`, `vacuum`, `reset-account`, `set-sort-order`, `search-and-trash`, `search-and-archive`, `archive-to-trash` and `restore-trash`.
+The [library workflow](../.agents/skills/library-ops/SKILL.md) also covers
+`check-db`, `vacuum`, `reset-account`, `set-sort-order`, `search-and-trash`,
+`search-and-archive`, `archive-to-trash` and `restore-trash`.
 
 ### Workspace Rust MCP servers
 
-Open the repository root in each client. Install the servers once on PATH and build the guard.
+Open the repository root in each client. Install the servers once on PATH and
+build the guard.
 
 ```powershell
 rustup component add rust-analyzer
@@ -93,15 +108,17 @@ cargo build --release -p w2g-guard-hook
 | Codex | [MCP](../.codex/config.toml) and [hooks](../.codex/hooks.json) | In a trusted project, inspect `/mcp` and review the guard in `/hooks`. Codex skips untrusted hooks. Review again after a hook definition changes. |
 | OpenCode V2 | [MCP and permissions](../opencode.json) and [guard plugin](../.opencode/plugins/w2g-guard/guard-logic.js) | Run `opencode reload` then `opencode mcp list` from the project. |
 
-Check that `rust-dev_analyzer` resolves Rust references after indexing and that `rust-dev_docsrs`
-returns the version from `Cargo.lock`. Use public crate names only for remote lookups.
-The optional `ast-grep outline` command summarizes a Rust file before reading its implementations.
-Personal skills can live under `~/.agents/skills/`.
+Check that `rust-dev_analyzer` resolves Rust references after indexing and that
+`rust-dev_docsrs` returns the version from `Cargo.lock`. Use public crate names
+only for remote lookups. The optional `ast-grep outline` command summarizes a
+Rust file before reading its implementations. Personal skills can live under
+`~/.agents/skills/`.
 
-The guard checks patch targets, including rename destinations. If the executable is unavailable,
-the fallback denies known sensitive targets and returns `force_ask` for other patches.
-Codex and OpenCode block `force_ask` decisions. Antigravity receives the native decision.
-These hooks cover specific tool calls and cannot isolate other processes.
+The guard checks patch targets, including rename destinations. If the executable
+is unavailable, the fallback denies known sensitive targets and returns
+`force_ask` for other patches. Codex and OpenCode block `force_ask` decisions.
+Antigravity receives the native decision. These hooks cover specific tool calls
+and cannot isolate other processes.
 
 ## How a decision is written
 
@@ -135,28 +152,55 @@ For long rule lists, replace **Rules** with descriptive level-three headings.
 
 ## Writing rules
 
-Follow the project rules below, then the [Google developer documentation style guide](https://developers.google.com/style).
+Follow the project rules below, then the
+[Google developer documentation style guide](https://developers.google.com/style).
 Use Merriam-Webster for spelling questions that neither covers.
+
+Wrap prose at 80 columns; keep links, headings, tables and code intact. See the
+[Google Markdown style guide](https://google.github.io/styleguide/docguide/style.html#80).
 
 ### Keep facts in one place
 
-- **Link to the owner.** Keep the full default inventory on its canonical page: link to [`config.example.toml`](../config.example.toml) for global defaults, and keep crate lists and RPC constants on their owner pages. A decision-local **Tuning** table may restate the values that decision owns. Skills may restate operational constants only when standalone operability matters, each with a link to the canonical owner; verify restated values against the owner when editing.
-- **Avoid hardcoded counts.** Link to [`default-members`](../Cargo.toml) or [CLI definitions](../crates/weibo2gphotos/src/cli/mod.rs) when describing what the workspace includes.
-- **Explain decisions and contracts.** Put function details in Rustdoc (`///` or `//!`) so `cargo doc` checks them.
+- **Link to the owner.** Keep the full default inventory on its canonical page:
+  link to [`config.example.toml`](../config.example.toml) for global defaults,
+  and keep crate lists and RPC constants on their owner pages. A decision-local
+  **Tuning** table may restate the values that decision owns. Skills may restate
+  operational constants only when standalone operability matters, each with a
+  link to the canonical owner; verify restated values against the owner when
+  editing.
+- **Avoid hardcoded counts.** Link to [`default-members`](../Cargo.toml) or
+  [CLI definitions](../crates/weibo2gphotos/src/cli/mod.rs) when describing what
+  the workspace includes.
+- **Explain decisions and contracts.** Put function details in Rustdoc (`///` or
+  `//!`) so `cargo doc` checks them.
 
 ### Make pages easy to scan
 
-- **Use [descriptive headings](https://developers.google.com/style/headings).** Start tasks with a verb and name concepts directly. Keep the heading levels in order.
-- **Keep [lists](https://developers.google.com/style/lists) parallel.** Number steps when order matters. Give each bullet one idea and at most two sentences.
-- **Use [tables](https://developers.google.com/style/tables) for comparisons.** Give thresholds, bounds, options and mappings short column names. Keep runnable examples in separate code blocks.
-- **Highlight important warnings.** Reserve [GitHub alerts](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts) for information that readers need before taking an action.
-- **Write [plain sentences](https://developers.google.com/style/highlights).** Avoid chains of dashes, semicolons and historical asides.
-- **Keep raw Markdown useful.** Explain [Mermaid diagrams](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams) in nearby text. Keep command names, source paths and flags searchable in the section that uses them.
-- **Check links and paths.** Use backticks for identifiers, keys and paths. Link to current modules with relative links such as [`config.rs`](../crates/w2g-core/src/config.rs).
+- **Use [descriptive headings](https://developers.google.com/style/headings).**
+  Start tasks with a verb and name concepts directly. Keep the heading levels in
+  order.
+- **Keep [lists](https://developers.google.com/style/lists) parallel.** Number
+  steps when order matters. Give each bullet one idea and at most two sentences.
+- **Use [tables](https://developers.google.com/style/tables) for comparisons.**
+  Give thresholds, bounds, options and mappings short column names. Keep
+  runnable examples in separate code blocks.
+- **Highlight important warnings.** Reserve
+  [GitHub alerts](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts)
+  for information that readers need before taking an action.
+- **Write [plain sentences](https://developers.google.com/style/highlights).**
+  Avoid chains of dashes, semicolons and historical asides.
+- **Keep raw Markdown useful.** Explain
+  [Mermaid diagrams](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams)
+  in nearby text. Keep command names, source paths and flags searchable in the
+  section that uses them.
+- **Check links and paths.** Use backticks for identifiers, keys and paths. Link
+  to current modules with relative links such as
+  [`config.rs`](../crates/w2g-core/src/config.rs).
 
 ### Automated drift checks (`cargo gate`)
 
-The [quality gate](design/architecture.md#quality-gate) checks documentation against the repository.
+The [quality gate](design/architecture.md#quality-gate) checks documentation
+against the repository.
 
 | What can drift | Check |
 | :--- | :--- |

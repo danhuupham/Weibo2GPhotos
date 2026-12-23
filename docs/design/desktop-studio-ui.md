@@ -1,6 +1,10 @@
 # Native Desktop Studio interface
 
-[Documentation](../README.md#design-decisions) · [Architecture](#studio-architecture) · [Shortcuts](#shell-layout-and-shortcuts) · [Workspaces](#workspaces-and-modals) · [Rendering](#fonts-textures-and-background-workers) · [Window and tray](#window-tray-and-loopback-ipc-safety)
+[Documentation](../README.md#design-decisions) ·
+[Architecture](#studio-architecture) · [Shortcuts](#shell-layout-and-shortcuts)
+· [Workspaces](#workspaces-and-modals) ·
+[Rendering](#fonts-textures-and-background-workers) ·
+[Window and tray](#window-tray-and-loopback-ipc-safety)
 
 ## Studio architecture
 
@@ -9,20 +13,21 @@ Studio uses GPUI for its native window and calls the shared
 chooses which workspace to display and builds typed requests; the runtime
 and database own library state, permission checks and job status.
 
-For design and implementation, use the [GPUI Kit design guides](../../.agents/skills/gpui-kit-design-guides/SKILL.md)
+For design and implementation, use the
+[GPUI Kit design guides](../../.agents/skills/gpui-kit-design-guides/SKILL.md)
 and [GPUI Kit coding skill](../../.agents/skills/gpui-kit/SKILL.md).
 
 ### Shell layout and shortcuts
 
-The resizable [Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs)
-starts at 1600 × 900 with a minimum size of 960 × 560. Select a workspace
-from the left rail, or use the shortcuts below. The expanded rail shows
-number shortcuts and local connection status. It collapses to icons in narrow
-windows. The top bar shows the workspace name, Quick Launcher, appearance,
-refresh, Activity and sync controls. The color-scheme control cycles
-through Dark, Light and System. System follows the window appearance reported
-by the operating system. You can also search for **Cycle color scheme**
-in Quick Launcher.
+The resizable
+[Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs) starts
+at 1600 × 900 with a minimum size of 960 × 560. Select a workspace from the left
+rail, or use the shortcuts below. The expanded rail shows number shortcuts and
+local connection status. It collapses to icons in narrow windows. The top bar
+shows the workspace name, Quick Launcher, appearance, refresh, Activity and sync
+controls. The color-scheme control cycles through Dark, Light and System. System
+follows the window appearance reported by the operating system. You can also
+search for **Cycle color scheme** in Quick Launcher.
 
 | Shortcut | Action |
 | :--- | :--- |
@@ -112,41 +117,41 @@ it.
 counts include eligible photos on other pages.
 
 **Review Archive** and **Review Trash** become available when at least one
-selected photo on the current page has uploaded status. The review lists
-the selected photos on that page, their tracked albums, and the number of
-distinct Google Photos items that can change. Hidden selections stay selected
-but are excluded. An item shared
-with an unselected tracked photo, or whose destination is also assigned to
-another saved album slot, is blocked. The preview checks local keys and
-bindings; it does not list albums added outside the app. Cancel makes no changes.
-If the checked selection or its saved bindings change, preview it again.
+selected photo on the current page has uploaded status. The review lists the
+selected photos on that page, their tracked albums, and the number of distinct
+Google Photos items that can change. Hidden selections stay selected but are
+excluded. An item shared with an unselected tracked photo, or whose destination
+is also assigned to another saved album slot, is blocked. The preview checks
+local keys and bindings; it does not list albums added outside the app. Cancel
+makes no changes. If the checked selection or its saved bindings change, preview
+it again.
 
 #### Albums
 
-Open **Albums** → **Library** to search profiles by title, Han name or Weibo UID.
-Switching between **Cover**, **Profile** and **Name and UID tools** starts
+Open **Albums** → **Library** to search profiles by title, Han name or Weibo
+UID. Switching between **Cover**, **Profile** and **Name and UID tools** starts
 at the top of that view. In **Profile**, **Save profile** and **Revert** stay
-visible while the fields scroll. Use the top bar to refresh the library.
-In **Cover**, click or activate any square photo tile to save it as the local
+visible while the fields scroll. Use the top bar to refresh the library. In
+**Cover**, click or activate any square photo tile to save it as the local
 cover; standard desktop windows fit each page of candidates on one screen,
 showing **Next** only when a second page exists, resetting to page 1 when
 changing albums or year slots, and keeping a saved cover visible even when it
-lies outside the current page or ranked shortlist.
-Select one album or all albums, then choose whether to force
-a re-apply. Preview and apply are separate actions. Changing the scope or
-**Force re-apply**, starting a preview or local pick, or leaving Cover closes
-an open Apply confirmation. Select **Apply covers…** again to review the
-current choice. **Sync Album** uses the saved selected album, not the current
-draft name. **Preview sync…** reads up to one Weibo wall page per saved source.
-It compares the photo IDs shown on those pages with the local library, without
-queuing pending items, advancing discovery, or opening Google Photos. Entries
-without a photo ID are reported separately. No readable entries does not prove
-that a source has no photos, and the totals are not an upload estimate.
-Preview uses the usual Weibo session, including normal session refresh. The CLI
-dry run still performs discovery and can save pending items.
-**Profile** can verify and link an existing Google Photos ID to an unbound
-primary slot after confirmation. Use the [binding CLI](../../README.md#bind-a-google-photos-destination)
-for discovery, creation and replacement.
+lies outside the current page or ranked shortlist. Select one album or all
+albums, then choose whether to force a re-apply. Preview and apply are separate
+actions. Changing the scope or **Force re-apply**, starting a preview or local
+pick, or leaving Cover closes an open Apply confirmation. Select **Apply
+covers…** again to review the current choice. **Sync Album** uses the saved
+selected album, not the current draft name. **Preview sync…** reads up to one
+Weibo wall page per saved source. It compares the photo IDs shown on those pages
+with the local library, without queuing pending items, advancing discovery, or
+opening Google Photos. Entries without a photo ID are reported separately. No
+readable entries does not prove that a source has no photos, and the totals are
+not an upload estimate. Preview uses the usual Weibo session, including normal
+session refresh. The CLI dry run still performs discovery and can save pending
+items. **Profile** can verify and link an existing Google Photos ID to an
+unbound primary slot after confirmation. Use the
+[binding CLI](../../README.md#bind-a-google-photos-destination) for discovery,
+creation and replacement.
 
 In **Album Status**, the columns expand with the window. Use the left and
 right arrow keys to scroll when the columns no longer fit. Select a row and
@@ -154,30 +159,31 @@ press Enter to inspect its saved destination. Escape closes the details.
 
 #### Settings
 
-**Connections** checks status without fetching account data from either
-service. Windows uses the OS keyring for editing credentials and offers
-**Sign in with QR…** ([`weibo_qr.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/weibo_qr.rs))
-to establish an isolated personal Weibo session directly in the keyring. Linux shows
-[read-only mounted credentials](../../README.md#set-up-linux-sync).
-**Sync & schedules** offers recurring jobs. On Windows, **Startup and window**
-contains the tray and login options. **Advanced** shows local file paths.
-Search matches groups in English and Vietnamese, including unaccented input.
+**Connections** checks status without fetching account data from either service.
+Windows uses the OS keyring for editing credentials and offers **Sign in with
+QR…**
+([`weibo_qr.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/weibo_qr.rs)) to
+establish an isolated personal Weibo session directly in the keyring. Linux
+shows [read-only mounted credentials](../../README.md#set-up-linux-sync). **Sync
+& schedules** offers recurring jobs. On Windows, **Startup and window** contains
+the tray and login options. **Advanced** shows local file paths. Search matches
+groups in English and Vietnamese, including unaccented input.
 
 #### Appearance and language
 
 [Preferences](../../crates/weibo2gphotos/src/desktop/gpui_ui/preferences.rs)
 live in the app home as `studio-preferences.json`. Normal exit flushes the
-latest applied choice even if a previous write is still running. Clipboard import accepts
-the same UTF-8 JSON up to 4096 bytes and rejects extra fields. In Settings,
-**Color scheme** selects System, Light or Dark. **Theme** selects a bundled
-palette by name; type to filter the dropdown. **Default font** searches the
-system and bundled font families without downloading anything. If a chosen
+latest applied choice even if a previous write is still running. Clipboard
+import accepts the same UTF-8 JSON up to 4096 bytes and rejects extra fields. In
+Settings, **Color scheme** selects System, Light or Dark. **Theme** selects a
+bundled palette by name; type to filter the dropdown. **Default font** searches
+the system and bundled font families without downloading anything. If a chosen
 family is unavailable, Studio uses the system font without discarding your
-choice. Expand **Fonts by area** for headings, navigation, workspace content
-and form fields, or table and diagnostic text. **Use default font** follows
-your Default font; **System** always requests the system font. A missing area
-font falls back to the effective default. Select **Apply appearance** to save
-a preview, or **Cancel** to restore your previous settings.
+choice. Expand **Fonts by area** for headings, navigation, workspace content and
+form fields, or table and diagnostic text. **Use default font** follows your
+Default font; **System** always requests the system font. A missing area font
+falls back to the effective default. Select **Apply appearance** to save a
+preview, or **Cancel** to restore your previous settings.
 
 ```json
 {
@@ -228,8 +234,8 @@ place `<id>.yml` beside `vi.yml`, add any needed `gpui_component` entries to
 `locales/ui.yml`, and append one row to
 [`bundled_languages!`](../../crates/weibo2gphotos/src/desktop/gpui_ui/locale.rs)
 with its primary language ID and native display name. That row supplies the
-Settings choice, persisted ID, system-language match, and locale lookup.
-Run `cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui`
+Settings choice, persisted ID, system-language match, and locale lookup. Run
+`cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui`
 and check wrapping and focus in the native app. Missing entries fall back to
 English. Service responses and technical error details can retain their original
 language.

@@ -6,12 +6,13 @@ mod support;
 #[cfg(test)]
 mod tests {
 
+    use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
     use crate::support::{
         MockFaceAnalyzer, MockMedia, MockRpcBackend, MockWeibo, make_patterned_jpeg,
-        make_uploaded_record, temp_settings_and_db,
+        make_uploaded_record, temp_settings_and_db, test_settings_and_db_at,
     };
     use tempfile::TempDir;
     use w2g_core::config::Settings;
@@ -366,14 +367,21 @@ mod tests {
         assert_eq!(db.metadata.count_photos_needing_caption().unwrap(), 0);
     }
 
+    fn large_bound_roster(dir: &Path, prefix: &str) -> (Settings, Arc<SyncDatabase>) {
+        let albums = (0..500)
+            .map(|i| (format!("{prefix} {i}"), vec![format!("uid{i}")]))
+            .collect();
+        // These tests measure provider calls, not filesystem durability. Keep real
+        // transactions and the full roster without forcing 1,000 fixture commits to disk.
+        let (settings, db) = test_settings_and_db_at(dir, Path::new(":memory:"), albums);
+        bind_all_albums(&db, &settings);
+        (settings, db)
+    }
+
     #[test]
     fn idle_albums_make_no_destination_verification_requests() {
         let dir = TempDir::new().unwrap();
-        let albums: Vec<(String, Vec<String>)> = (0..500)
-            .map(|i| (format!("Idle {i}"), vec![format!("uid{i}")]))
-            .collect();
-        let (settings, db) = temp_settings_and_db(dir.path(), albums);
-        bind_all_albums(&db, &settings);
+        let (settings, db) = large_bound_roster(dir.path(), "Idle");
         let media = Arc::new(MockMedia::default());
         let backend = Arc::new(MockRpcBackend::default());
 
@@ -386,11 +394,7 @@ mod tests {
     #[test]
     fn only_albums_with_work_verify_their_destinations() {
         let dir = TempDir::new().unwrap();
-        let albums: Vec<(String, Vec<String>)> = (0..500)
-            .map(|i| (format!("Album {i}"), vec![format!("uid{i}")]))
-            .collect();
-        let (settings, db) = temp_settings_and_db(dir.path(), albums);
-        bind_all_albums(&db, &settings);
+        let (settings, db) = large_bound_roster(dir.path(), "Album");
         let media = Arc::new(MockMedia::default());
         for i in 0..5 {
             seed_pending(
