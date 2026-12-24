@@ -62,3 +62,21 @@ jobs:
             W2G_CREDENTIALS_DIR="$home/no-credentials" VK_DRIVER_FILES="${icd[0]}" \
             timeout --kill-after=5s 180s dbus-run-session -- /usr/bin/python3 \
               .github/scripts/smoke-linux-studio-wayland.py target/debug/weibo2gphotos --keyboard
+      - name: Prove actual Wayland localized dirty Close
+        run: |
+          set -euo pipefail
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icd[0]}"
+          for language in en vi; do
+            (
+              home=$(mktemp -d)
+              trap 'rm -rf -- "$home"' EXIT
+              mkdir -m 700 -- "$home/runtime" "$home/config" "$home/cache" "$home/data" "$home/tmp" "$home/no-credentials"
+              env -i PATH=/usr/bin:/bin HOME="$home" LC_ALL=C.UTF-8 \
+                XDG_RUNTIME_DIR="$home/runtime" XDG_CONFIG_HOME="$home/config" \
+                XDG_CACHE_HOME="$home/cache" XDG_DATA_HOME="$home/data" TMPDIR="$home/tmp" GSETTINGS_BACKEND=memory \
+                W2G_CREDENTIALS_DIR="$home/no-credentials" VK_DRIVER_FILES="${icd[0]}" \
+                timeout --kill-after=5s 180s dbus-run-session -- /usr/bin/python3 \
+                  .github/scripts/smoke-linux-studio-wayland.py target/debug/weibo2gphotos --dirty-close "$language"
+            )
+          done

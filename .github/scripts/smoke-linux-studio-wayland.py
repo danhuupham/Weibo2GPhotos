@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Experimental Wayland clean Close and separate keyboard/clipboard capability trials."""
+"""Experimental Wayland clean Close, keyboard/clipboard and localized dirty Close trials."""
 
 import hashlib
 import json
@@ -18,6 +18,13 @@ from pathlib import Path
 TITLE = "Weibo2GPhotos Studio"
 APP_ID = "weibo2gphotos-studio"
 ALBUM = "Synthetic Studio smoke"
+DRAFT = b"09:41, 20:27"
+LABELS = {
+    "en": ("Sync & schedules", "Daily sync times", "Discard unsaved changes?",
+           "Keep editing", "Discard changes and close"),
+    "vi": ("Đồng bộ và lịch chạy", "Giờ đồng bộ mỗi ngày", "Bỏ thay đổi chưa lưu?",
+           "Tiếp tục sửa", "Bỏ thay đổi và đóng"),
+}
 
 
 class FixtureError(RuntimeError):
@@ -92,9 +99,19 @@ def accepted_close(reply):
             and isinstance(reply[0], dict) and reply[0].get("success") is True)
 
 
+def request_close(app, view, sway):
+    print("Wayland experiment: requesting normal Close on the owned xdg-shell view", flush=True)
+    if app.poll() is not None or studio_view(sway("-t", "get_tree"), app.pid) != view:
+        raise FixtureError("the original Studio view disappeared before Close")
+    # Sway kill sends xdg_toplevel.close for an xdg-shell view, not an OS signal.
+    if not accepted_close(sway(f"[con_id={view}] kill")):
+        raise FixtureError("the compositor rejected the targeted Close")
+
+
 def database_snapshot(path):
     digest = hashlib.sha256()
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+        db.execute("BEGIN")
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise FixtureError("fixture database integrity check failed")
         albums = db.execute("SELECT name, configured, uids FROM albums").fetchall()
@@ -151,7 +168,7 @@ def prepare_keyboard(globals_, sway, env):
         raise FixtureError("could not enable accessibility on the private bus")
 
 
-def keyboard_probe(app, compositor, keyboard_holder, view, sway, env):
+def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_language=None, unchanged=None):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -162,15 +179,16 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env):
     except GLib.Error as error:
         raise FixtureError("could not initialize accessibility on the private bus") from error
     children = (app, compositor, keyboard_holder)
-    schedule = (Atspi.Role.TOGGLE_BUTTON, "Sync & schedules")
-    field = (Atspi.Role.ENTRY, "Daily sync times")
+    schedule_label, field_label, dialog_label, keep_label, discard_label = LABELS[dirty_language or "en"]
+    schedule = (Atspi.Role.TOGGLE_BUTTON, schedule_label)
+    field = (Atspi.Role.ENTRY, field_label)
 
     def foreground():
         tree = sway("-t", "get_tree")
         return (studio_view(tree, app.pid) == view
                 and [node["id"] for node in tree_nodes(tree) if node.get("focused") is True] == [view])
 
-    def state():
+    def state(scope=None):
         try:
             desktop = Atspi.get_desktop(0)
             if desktop is None:
@@ -185,26 +203,36 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env):
                 raise FixtureError("ambiguous Studio accessibility application")
             visible = set()
             focused = []
-            stack = matches
+            scoped_labels = []
+            stack = [(node, False) for node in matches]
             while stack:
-                node = stack.pop()
+                node, inside = stack.pop()
                 states = node.get_state_set()
                 if states.contains(Atspi.StateType.DEFUNCT):
                     continue
                 label = (node.get_role(), node.get_name())
+                inside = inside or (scope is not None and label == scope[0])
+                if inside:
+                    scoped_labels.append(label)
                 visible.add(label)
                 if states.contains(Atspi.StateType.FOCUSED):
-                    focused.append(label)
-                stack.extend(child for i in range(node.get_child_count())
+                    focused.append((label, inside))
+                stack.extend((child, inside) for i in range(node.get_child_count())
                              if (child := node.get_child_at_index(i)) is not None)
-            return (focused[0] if len(focused) == 1 else None, visible)
+            # The close actions must both belong to the unique named dialog,
+            # not another subtree containing similar labels.
+            if scope is not None and any(scoped_labels.count(label) != 1 for label in scope):
+                return None
+            focus = (focused[0][0] if len(focused) == 1
+                     and (scope is None or focused[0][1]) else None)
+            return focus, visible
         except GLib.Error:
             # A view/frame transition may temporarily retire an accessible node.
             return None
 
-    def observe(description, predicate):
+    def observe(description, predicate, scope=None):
         def probe():
-            current = state()
+            current = state(scope)
             return current if current and predicate(*current) else None
 
         return wait_for(description, probe, children, 10)
@@ -259,30 +287,78 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env):
     keys("-k", "Return")
     tab_to(field)
 
+    def read_times(expected, description):
+        sentinel = "before copying fixture times"
+        paste = ("wl-paste", "--seat", "seat0", "--no-newline")
+        clipboard = subprocess.Popen(
+            ["wl-copy", "--foreground", "--seat", "seat0", "--type", "text/plain", sentinel],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            wait_for("isolated clipboard sentinel",
+                     lambda: command(*paste, env=env) == sentinel.encode("ascii"),
+                     (*children, clipboard), 5)
+            observe("focus on daily sync times before Copy", lambda focus, _: focus == field)
+            keys("-M", "ctrl", "-k", "a", "-k", "c", "-m", "ctrl")
+            wait_for(description, lambda: command(*paste, env=env) == expected, children, 5)
+            observe("focus on daily sync times after Copy", lambda focus, _: focus == field)
+            if not foreground():
+                raise FixtureError("the owned Studio view lost focus after Copy")
+        finally:
+            stop(clipboard)
+
     print("Wayland keyboard trial: copying the seeded schedule through the private clipboard", flush=True)
-    sentinel = "before copying fixture times"
-    paste = ("wl-paste", "--seat", "seat0", "--no-newline")
-    clipboard = subprocess.Popen(
-        ["wl-copy", "--foreground", "--seat", "seat0", "--type", "text/plain", sentinel],
-        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    try:
-        wait_for("isolated clipboard sentinel",
-                 lambda: command(*paste, env=env) == sentinel.encode("ascii"),
-                 (*children, clipboard), 5)
-        observe("focus on daily sync times before Copy", lambda focus, _: focus == field)
-        keys("-M", "ctrl", "-k", "a", "-k", "c", "-m", "ctrl")
-        wait_for("seeded schedule copied by actual Ctrl+C",
-                 lambda: command(*paste, env=env) == b"08:30", children, 5)
-        observe("focus on daily sync times after Copy", lambda focus, _: focus == field)
-        if not foreground():
-            raise FixtureError("the owned Studio view lost focus after Copy")
-    finally:
-        stop(clipboard)
+    read_times(b"08:30", "seeded schedule copied by actual Ctrl+C")
+    if dirty_language is None:
+        return
+
+    dialog = (Atspi.Role.DIALOG, dialog_label)
+    keep = (Atspi.Role.PUSH_BUTTON, keep_label)
+    discard = (Atspi.Role.PUSH_BUTTON, discard_label)
+    scope = (dialog, keep, discard)
+
+    def close_prompt():
+        observe("draft field focused before compositor Close without a dialog",
+                lambda focus, shown: focus == field and not set(scope) & shown)
+        if keyboard_holder.poll() is not None or not keyboard_seat(sway) or not foreground():
+            raise FixtureError("the private keyboard or owned focused view was lost before dirty Close")
+        request_close(app, view, sway)
+        observe("localized close dialog with both actions and Keep editing focused",
+                lambda focus, shown: focus == keep and field not in shown, scope)
+        unchanged()
+        print("Wayland dirty-close trial: localized dialog defaults to Keep editing", flush=True)
+
+    print("Wayland dirty-close trial: typing unsaved synthetic schedule", flush=True)
+    keys("-M", "ctrl", "-k", "a", "-m", "ctrl")
+    keys(DRAFT.decode("ascii"))
+    read_times(DRAFT, "draft schedule copied by actual Ctrl+C")
+    unchanged()
+    close_prompt()
+    observe("Keep editing remains focused after fixture verification",
+            lambda focus, shown: focus == keep and field not in shown, scope)
+    keys("-k", "Return")
+    observe("Keep editing to restore the draft field without the dialog",
+            lambda focus, shown: focus == field and not set(scope) & shown)
+    read_times(DRAFT, "retained draft schedule copied after Keep editing")
+    unchanged()
+    print("Wayland dirty-close trial: Keep editing restores field focus and unsaved draft", flush=True)
+    close_prompt()
+    keys("-k", "Tab")
+    observe("explicit Discard to receive focus in the localized close dialog",
+            lambda focus, shown: focus == discard and field not in shown, scope)
+    unchanged()
+    print("Wayland dirty-close trial: explicit Discard focused in the localized dialog", flush=True)
+    observe("Discard remains focused after fixture verification",
+            lambda focus, shown: focus == discard and field not in shown, scope)
+    keys("-k", "Return")
 
 
-def exercise(binary, keyboard=False):
+def exercise(binary, keyboard=False, dirty_language=None):
     # The workflow creates a fresh home, private bus and runtime with no inherited display.
+    if dirty_language is not None:
+        if not keyboard or dirty_language not in LABELS:
+            raise FixtureError("dirty Close requires keyboard mode and a supported fixture language")
+        print(f"Wayland dirty-close trial: language {dirty_language}", flush=True)
     home = Path(os.environ["HOME"])
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     private_dirs = {"XDG_RUNTIME_DIR": "runtime", "XDG_CONFIG_HOME": "config",
@@ -311,7 +387,8 @@ def exercise(binary, keyboard=False):
                       + ('auto_sync_times = ["08:30"]\n' if keyboard else ""), encoding="utf-8")
     preferences = fixture / "studio-preferences.json"
     preferences.write_text(
-        '{"version":4,"theme":"dark","palette":"classic","language":"en","font":"sans",'
+        '{"version":4,"theme":"dark","palette":"classic","language":"'
+        + (dirty_language or "en") + '","font":"sans",'
         '"size":18,"compact":false,"contrast":false,"reduce_motion":true}\n', encoding="utf-8")
     sway_config = fixture / "sway.conf"
     sway_config.write_text("xwayland disable\noutput * mode --custom 1600x900@60Hz\n",
@@ -395,17 +472,18 @@ def exercise(binary, keyboard=False):
         if stat.S_IMODE(lock.stat().st_mode) != 0o600 or lock.stat().st_size == 0:
             raise FixtureError("the app did not hold the private fixture lock")
 
-        if keyboard:
-            keyboard_probe(app, compositor, keyboard_holder, view, sway, env)
-            if keyboard_holder.poll() is not None or not keyboard_seat(sway):
-                raise FixtureError("the private virtual keyboard holder was lost before Close")
-
-        print("Wayland experiment: requesting normal Close on the owned xdg-shell view", flush=True)
-        if app.poll() is not None or studio_view(sway("-t", "get_tree"), app.pid) != view:
-            raise FixtureError("the original Studio view disappeared before Close")
-        # Sway kill sends xdg_toplevel.close for an xdg-shell view, not an OS signal.
-        if not accepted_close(sway(f"[con_id={view}] kill")):
-            raise FixtureError("the compositor rejected the targeted Close")
+        if dirty_language is not None:
+            def unchanged():
+                if (app.poll() is not None or stat.S_IMODE(lock.stat().st_mode) != 0o600
+                        or lock.stat().st_size == 0 or before != snapshot()):
+                    raise FixtureError("dirty Settings draft changed the fixture or released its lock")
+            keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_language, unchanged)
+        else:
+            if keyboard:
+                keyboard_probe(app, compositor, keyboard_holder, view, sway, env)
+                if keyboard_holder.poll() is not None or not keyboard_seat(sway):
+                    raise FixtureError("the private virtual keyboard holder was lost before Close")
+            request_close(app, view, sway)
         if app.wait(timeout=10) != 0:
             raise FixtureError("Studio did not exit cleanly after Close")
         wait_for("closed view removal", lambda: not any(
@@ -426,7 +504,10 @@ def exercise(binary, keyboard=False):
                 stop(keyboard_holder)
             finally:
                 stop(compositor)
-    if keyboard:
+    if dirty_language is not None:
+        print(f"Native Wayland dirty Close passed ({dirty_language}): actual localized Keep editing "
+              "retained the draft and focus, explicit Discard closed Studio, unchanged fixture.", flush=True)
+    elif keyboard:
         print("Native Wayland keyboard/clipboard capability passed: actual Settings navigation, "
               "focused schedule Copy replaced the sentinel, clean Close and unchanged fixture.", flush=True)
     else:
@@ -437,9 +518,11 @@ def exercise(binary, keyboard=False):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--keyboard"):
-            raise FixtureError("expected Studio binary and optional --keyboard")
-        exercise(Path(sys.argv[1]).resolve(strict=True), len(sys.argv) == 3)
+        args = sys.argv[2:]
+        if len(sys.argv) < 2 or (args not in ([], ["--keyboard"]) and
+                                (len(args) != 2 or args[0] != "--dirty-close" or args[1] not in LABELS)):
+            raise FixtureError("expected Studio binary, optional --keyboard or --dirty-close en|vi")
+        exercise(Path(sys.argv[1]).resolve(strict=True), bool(args), args[1] if len(args) == 2 else None)
     except FixtureError as error:
         raise SystemExit(f"Native Wayland experiment failed: {error}.") from None
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, ImportError,
