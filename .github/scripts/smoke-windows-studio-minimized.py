@@ -20,8 +20,9 @@ TITLE = "Weibo2GPhotos Studio"
 ALBUM = "Synthetic Studio smoke"
 NAVIGATION = ("Dashboard", "Issues", "History", "Photos", "Albums", "Settings")
 DASHBOARD_CONTROL = "3D"  # Default Dashboard-only upload-activity chart range button.
+UIA_NAMES = NAVIGATION + (DASHBOARD_CONTROL,)
 UIA_STAGES = ("startup", "framework", "load_types", "load_client", "resolve_types", "loaded",
-              "from_handle", "find_all", "nodes", "serialize")
+              "from_handle", "conditions", "find_all", "nodes", "serialize")
 UIA_INIT = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -72,36 +73,53 @@ Mark-Stage 'from_handle'
 $root = $A::FromHandle([IntPtr]([long]$env:W2G_UIA_HWND))
 $owner = [int]$env:W2G_UIA_PID
 if ($null -eq $root -or $root.Current.ProcessId -ne $owner) { throw 'UIA root owner mismatch' }
-Mark-Stage 'find_all'
+# Avoid PowerShell Utility module cmdlets: loading that module stalled the
+# previous probe at Add-Type and the next probe before FindAll.
+Mark-Stage 'conditions'
+[string[]]$names = $env:W2G_UIA_NAMES.Split([char]'|')
+if ($names.Length -ne 7) { throw 'Unexpected fixture name set' }
 $conditions = @()
-foreach ($name in (ConvertFrom-Json $env:W2G_UIA_NAMES)) {
-    $conditions += $P::new($A::NameProperty, [string]$name)
+foreach ($name in $names) {
+    $conditions += $P::new($A::NameProperty, $name)
 }
 $match = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conditions)
+Mark-Stage 'find_all'
 $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $match)
 if ($nodes.Count -gt 64) { throw 'Too many matching UIA elements' }
 Mark-Stage 'nodes'
-$result = @(
-    foreach ($node in $nodes) {
-        $current = $node.Current
-        if ($current.ProcessId -ne $owner) { throw 'UIA descendant owner mismatch' }
-        $box = $current.BoundingRectangle
-        $selected = $null
-        if ($current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem) {
-            $selection = $null
-            if ($node.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
-                $selected = $selection.Current.IsSelected
-            }
+$records = [Collections.Generic.List[string]]::new()
+$culture = [Globalization.CultureInfo]::InvariantCulture
+foreach ($node in $nodes) {
+    $current = $node.Current
+    if ($current.ProcessId -ne $owner) { throw 'UIA descendant owner mismatch' }
+    $nameIndex = [Array]::IndexOf($names, [string]$current.Name)
+    if ($nameIndex -lt 0) { throw 'Matching UIA name changed' }
+    $kind = $null
+    $selected = -1
+    if ($nameIndex -lt 6 -and $current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem) {
+        $kind = 'ControlType.TreeItem'
+        $selection = $null
+        if ($node.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+            $selected = [int]$selection.Current.IsSelected
         }
-        [pscustomobject]@{
-            kind = $current.ControlType.ProgrammaticName; name = $current.Name
-            visible = -not $current.IsOffscreen; enabled = $current.IsEnabled; selected = $selected
-            rect = @($box.X, $box.Y, $box.Width, $box.Height)
-        }
+    } elseif ($nameIndex -eq 6 -and $current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
+        $kind = 'ControlType.Button'
     }
-)
+    if ($null -eq $kind) { continue }
+    # Only emit the allowlisted name index, known role, flags and invariant
+    # coordinates of owned nodes; never emit arbitrary UIA names or values.
+    $box = $current.BoundingRectangle
+    $visible = [int](-not $current.IsOffscreen)
+    $enabled = [int]$current.IsEnabled
+    [string[]]$fields = @('UIA_ROW', $nameIndex.ToString($culture), $kind, $visible.ToString($culture),
+        $enabled.ToString($culture), $selected.ToString($culture), ([double]$box.X).ToString('R', $culture),
+        ([double]$box.Y).ToString('R', $culture), ([double]$box.Width).ToString('R', $culture),
+        ([double]$box.Height).ToString('R', $culture))
+    $records.Add([string]::Join('|', $fields))
+}
 Mark-Stage 'serialize'
-ConvertTo-Json -InputObject $result -Compress -Depth 4
+foreach ($record in $records) { [Console]::Out.WriteLine($record) }
+[Console]::Out.WriteLine('UIA_OK')
 """ + UIA_END
 
 
@@ -136,6 +154,33 @@ def uia_timeout_stage(path):
     except (OSError, UnicodeError):
         return "startup"
     return value if value in UIA_STAGES else "unknown"
+
+
+def parse_uia_rows(output):
+    lines = output.decode("utf-8-sig").splitlines()
+    require(0 < len(lines) <= 65 and lines[-1] == "UIA_OK", "invalid UIA response count or completion marker")
+    rows = []
+    seen = set()
+    for line in lines[:-1]:
+        fields = line.split("|")
+        require(len(fields) == 10 and fields[0] == "UIA_ROW", "invalid UIA row format")
+        _, index, kind, visible, enabled, selected, *bounds = fields
+        require(index in tuple(str(i) for i in range(len(UIA_NAMES))), "unknown UIA name index")
+        index = int(index)
+        require(kind == ("ControlType.TreeItem" if index < len(NAVIGATION) else "ControlType.Button"),
+                "unexpected UIA role")
+        require(index not in seen, "duplicate UIA row")
+        seen.add(index)
+        require(visible in ("0", "1") and enabled in ("0", "1") and selected in ("-1", "0", "1"),
+                "invalid UIA row flags")
+        try:
+            rect = [float(value) for value in bounds]
+        except ValueError:
+            raise RuntimeError("invalid UIA row bounds") from None
+        require(all(math.isfinite(value) for value in rect), "non-finite UIA row bounds")
+        rows.append(dict(name=UIA_NAMES[index], kind=kind, rect=rect, visible=visible == "1", enabled=enabled == "1",
+                         selected=None if selected == "-1" else selected == "1"))
+    return rows
 
 
 def valid_bounds(node, client):
@@ -199,6 +244,26 @@ def self_test():
             and "UIA_PREFLIGHT_OK" in UIA_PREFLIGHT, "assembly preflight must not query an application")
     require("Add-Type -AssemblyName" not in READ_UIA and "[Reflection.Assembly]::LoadFrom" in READ_UIA,
             "UIA query did not use the explicit local assembly loader")
+    require("ConvertFrom-Json" not in READ_UIA and "ConvertTo-Json" not in READ_UIA,
+            "UIA query still autoloads Utility module JSON cmdlets")
+    records = [f"UIA_ROW|{i}|ControlType.TreeItem|1|1|{int(i == 0)}|12|{40 + i * 30}|120|28"
+               for i in range(len(NAVIGATION))]
+    records += ["UIA_ROW|6|ControlType.Button|1|1|-1|180|280|100|30"]
+    response = lambda rows: ("\n".join(rows + ["UIA_OK"]) + "\n").encode("utf-8")
+    require(ready(parse_uia_rows(response(records))), "valid fixed UIA response rejected")
+
+    def rejected(output):
+        try:
+            parse_uia_rows(output)
+        except (RuntimeError, UnicodeError):
+            return True
+        return False
+
+    for invalid in (response(records + records[:1]), response(["UIA_ROW|8|ControlType.Button|1|1|-1|0|0|4|4"]),
+                    response([records[0].replace("|12|", "|nan|")]), response(["UIA_ROW|0|unknown|1|1|1|0|0|4|4"]),
+                    response(["UIA_ROW|0|ControlType.TreeItem|2|1|1|0|0|4|4"]), response(["UIA_ROW|0|partial"]),
+                    response([records[0].replace("|12|", "|1,2|")]), records[0].encode("utf-8"), b"raw\xffdata"):
+        require(rejected(invalid), "malformed, duplicate, unknown or non-finite UIA response accepted")
     require(uia_failure(b"UIA_ERROR:framework:MissingInstalledAssembly") == "UIA framework: MissingInstalledAssembly",
             "missing local assembly diagnostic not preserved")
     require(uia_failure(b"UIA_ERROR:nodes:MethodInvocationException") == "UIA nodes: MethodInvocationException",
@@ -400,7 +465,7 @@ def run(binary):
             last_uia = "window not yet presented"
             stage_path = home / "uia-stage"
             uia_env = dict(env, W2G_UIA_HWND=str(hwnd), W2G_UIA_PID=str(child.pid),
-                           W2G_UIA_NAMES=json.dumps(NAVIGATION + (DASHBOARD_CONTROL,)),
+                           W2G_UIA_NAMES="|".join(UIA_NAMES),
                            W2G_UIA_STAGE_PATH=str(stage_path))
             while time.monotonic() < deadline:
                 require(child.poll() is None and owned_window(api, callback, child.pid) == hwnd,
@@ -421,7 +486,7 @@ def run(binary):
                     elif client_box(api, hwnd) != client:
                         last_uia = "client geometry changed during query"
                     else:
-                        nodes = json.loads(result.stdout.decode("utf-8-sig"))
+                        nodes = parse_uia_rows(result.stdout)
                         last_uia = navigation_summary(nodes, client)
                         if navigation_ready(nodes, client):
                             require(owned_window(api, callback, child.pid) == hwnd and api.IsWindowVisible(hwnd)
