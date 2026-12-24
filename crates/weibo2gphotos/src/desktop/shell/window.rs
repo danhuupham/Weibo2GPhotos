@@ -92,12 +92,27 @@ impl RememberedSize {
 }
 
 #[derive(Default)]
-struct SizeObservation {
+pub(in crate::desktop) struct SizeObservation {
     latest: Cell<Option<RememberedSize>>,
     pending: Cell<bool>,
 }
 
 impl SizeObservation {
+    fn open_studio(
+        self: Rc<Self>,
+        runtime: DesktopRuntime,
+        initially_visible: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Root>,
+    ) -> Root {
+        Rc::clone(&self).observe(window, cx);
+        let root = StudioRoot::in_kit(runtime, initially_visible, window, cx);
+        if let Some(studio) = StudioRoot::entity(&root) {
+            studio.update(cx, |studio, _| studio.observe_window_size(self));
+        }
+        root
+    }
+
     fn schedule(self: &Rc<Self>, window: &Window) {
         if self.pending.replace(true) {
             return;
@@ -108,18 +123,60 @@ impl SizeObservation {
         window.on_next_frame(move |window, _| observed.sample(window));
     }
 
+    fn normal_size(window: &Window) -> Option<RememberedSize> {
+        if window.is_visible() && !window.is_maximized() && !window.is_fullscreen() {
+            RememberedSize::from_bounds(window.window_bounds())
+        } else {
+            None
+        }
+    }
+
     fn sample(&self, window: &Window) {
         self.pending.set(false);
-        if window.is_visible()
-            && !window.is_maximized()
-            && !window.is_fullscreen()
-            && let Some(normal) = RememberedSize::from_bounds(window.window_bounds())
+        if let Some(normal) = Self::normal_size(window) {
+            self.latest.set(Some(normal));
+        }
+    }
+
+    // Closing can discard the scheduled frame. Keep the same native-state
+    // checks, without waiting for a frame that may never arrive.
+    pub(in crate::desktop) fn capture_pending(&self, window: &Window) {
+        if self.pending.get()
+            && let Some(normal) = Self::normal_size(window)
         {
             self.latest.set(Some(normal));
         }
     }
 
+    pub(in crate::desktop) fn capture_before_hide(
+        &self,
+        window: &Window,
+        hide: impl FnOnce(&Window) -> bool,
+    ) -> bool {
+        // The native hide itself can change visibility. Commit this sample
+        // only when the hide succeeds; a refused close still waits for a frame.
+        let normal = self
+            .pending
+            .get()
+            .then(|| Self::normal_size(window))
+            .flatten();
+        let hidden = hide(window);
+        if hidden && let Some(normal) = normal {
+            self.latest.set(Some(normal));
+        }
+        hidden
+    }
+
     fn observe(self: Rc<Self>, window: &mut Window, cx: &Context<'_, Root>) {
+        let quitting = Rc::clone(&self);
+        let handle = window.window_handle();
+        // Explicit Quit (tray/IPC/session end) may bypass the close guard.
+        // GPUI invokes app-quit callbacks before dropping remaining windows.
+        App::on_app_quit(cx, move |app| {
+            let _ = handle.update(app, |_, window, _| quitting.capture_pending(window));
+            std::future::ready(())
+        })
+        .detach();
         let resizing = Rc::clone(&self);
         cx.observe_window_bounds(window, move |_, window, _| resizing.schedule(window))
             .detach();
@@ -357,10 +414,7 @@ impl NativeLaunch {
                 let runtime = self.runtime.clone();
                 let initially_visible = !self.minimized;
                 let opening = cx.open_window(options, move |window, cx| {
-                    cx.new(|cx| {
-                        observed_size.observe(window, cx);
-                        StudioRoot::in_kit(runtime, initially_visible, window, cx)
-                    })
+                    cx.new(|cx| observed_size.open_studio(runtime, initially_visible, window, cx))
                 });
                 cx.spawn(async move |cx| {
                     let opening = opening
@@ -665,28 +719,197 @@ mod tests {
     }
 
     #[cfg(feature = "gpui-ui-test")]
-    #[gpui::test]
-    fn samples_only_stable_visible_normal_bounds(cx: &mut gpui::TestAppContext) {
-        use gpui::WindowVisibility;
+    fn size_fixture_runtime(home: &Path) -> DesktopRuntime {
         use w2g_core::credentials::MemoryCredentialStore;
 
-        let temp = tempfile::tempdir().unwrap();
-        let runtime = DesktopRuntime::with_credential_store(
-            temp.path().to_path_buf(),
-            temp.path().join("config.toml"),
-            temp.path().join("state.sqlite3"),
+        DesktopRuntime::with_credential_store(
+            home.to_path_buf(),
+            home.join("config.toml"),
+            home.join("state.sqlite3"),
             Arc::new(MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        )
+    }
+
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    fn pending_normal_resize_is_saved_when_close_precedes_frame(cx: &mut gpui::TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = size_fixture_runtime(temp.path());
         let path = runtime.window_size_path();
         let latest = Rc::new(SizeObservation::default());
         let observed = Rc::clone(&latest);
         cx.update(StudioRoot::init_kit);
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            observed.observe(window, cx);
-            StudioRoot::in_kit(runtime, false, window, cx)
+        let (_, cx) =
+            cx.add_window_view(|window, cx| observed.open_studio(runtime, true, window, cx));
+        let previous = RememberedSize {
+            width: 1200.,
+            height: 700.,
+        };
+        cx.simulate_resize(size(px(previous.width), px(previous.height)));
+        cx.update(|window, app| {
+            assert!(window.simulate_next_frame(app) > 0);
         });
+        assert_eq!(latest.latest.get(), Some(previous));
+
+        let final_size = RememberedSize {
+            width: 1400.,
+            height: 800.,
+        };
+        cx.simulate_resize(size(px(final_size.width), px(final_size.height)));
+        assert!(latest.pending.get(), "the final native resize is queued");
+        assert_eq!(latest.latest.get(), Some(previous));
+        assert!(!path.exists(), "resize must not write to disk");
+
+        // The close guard runs before the next frame; TestWindow exposes its
+        // decision separately from removal. Match the native accepted close.
+        assert!(cx.simulate_close());
+        cx.update(|window, _| window.remove_window());
+        assert!(latest.pending.get(), "close did not need the queued frame");
+        RememberedSize::save(&path, latest.latest.get());
+        assert_eq!(RememberedSize::read(&path), Some(final_size));
+    }
+
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    fn pending_normal_resize_is_saved_on_explicit_quit(cx: &mut gpui::TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = size_fixture_runtime(temp.path());
+        let path = runtime.window_size_path();
+        let latest = Rc::new(SizeObservation::default());
+        let observed = Rc::clone(&latest);
+        cx.update(StudioRoot::init_kit);
+        let (_, visual) =
+            cx.add_window_view(|window, cx| observed.open_studio(runtime, true, window, cx));
+        let final_size = RememberedSize {
+            width: 1300.,
+            height: 720.,
+        };
+        visual.simulate_resize(size(px(final_size.width), px(final_size.height)));
+        assert!(latest.pending.get());
+        assert_eq!(latest.latest.get(), None);
+        cx.update(App::shutdown);
+        assert!(latest.pending.get());
+        RememberedSize::save(&path, latest.latest.get());
+        assert_eq!(RememberedSize::read(&path), Some(final_size));
+    }
+
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    fn pending_normal_resize_is_retained_before_hiding(cx: &mut gpui::TestAppContext) {
+        use gpui::WindowVisibility;
+
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = size_fixture_runtime(temp.path());
+        let path = runtime.window_size_path();
+        let latest = Rc::new(SizeObservation::default());
+        let observed = Rc::clone(&latest);
+        cx.update(StudioRoot::init_kit);
+        let (root, visual) =
+            cx.add_window_view(|window, cx| observed.open_studio(runtime, true, window, cx));
+        let studio = root.read_with(visual, |root, _| StudioRoot::entity(root).unwrap());
+        let normal = RememberedSize {
+            width: 1250.,
+            height: 730.,
+        };
+        visual.simulate_resize(size(px(normal.width), px(normal.height)));
+        assert!(latest.pending.get());
+        assert_eq!(latest.latest.get(), None);
+
+        // The same successful tray-hide guard used on Windows, without
+        // touching a real native tray or window.
+        visual
+            .update(|window, app| StudioRoot::install_close_guard(&studio, window, app, |_| true));
+        assert!(!visual.simulate_close());
+        assert_eq!(latest.latest.get(), Some(normal));
+        assert!(!path.exists());
+
+        visual.simulate_visibility_change(WindowVisibility::Hidden);
+        visual.simulate_resize(size(px(1600.), px(900.)));
+        assert!(latest.pending.get());
+        cx.update(App::shutdown);
+        RememberedSize::save(&path, latest.latest.get());
+        assert_eq!(RememberedSize::read(&path), Some(normal));
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[gpui::test]
+    fn pending_normal_resize_is_saved_after_dirty_close_confirmation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = size_fixture_runtime(temp.path());
+        let path = runtime.window_size_path();
+        let latest = Rc::new(SizeObservation::default());
+        let observed = Rc::clone(&latest);
+        cx.update(StudioRoot::init_kit);
+        let (_, cx) =
+            cx.add_window_view(|window, cx| observed.open_studio(runtime, true, window, cx));
+        let previous = RememberedSize {
+            width: 1440.,
+            height: 900.,
+        };
+        cx.simulate_resize(size(px(previous.width), px(previous.height)));
+        cx.update(|window, app| {
+            assert!(window.simulate_next_frame(app) > 0);
+        });
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("6");
+        for control in ["settings-Schedule", "timer-1"] {
+            cx.run_until_parked();
+            let bounds = cx
+                .debug_bounds(control)
+                .expect("render the fixture control");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("12:34");
+        let handle = cx.update(|window, _| window.window_handle());
+        cx.simulate_resize(size(px(1390.), px(840.)));
+        assert!(latest.pending.get());
+        assert!(!cx.simulate_close(), "dirty close requires confirmation");
+        assert_eq!(
+            latest.latest.get(),
+            Some(previous),
+            "a refused close must not accept the pending sample"
+        );
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+
+        let final_size = RememberedSize {
+            width: 1350.,
+            height: 810.,
+        };
+        cx.simulate_resize(size(px(final_size.width), px(final_size.height)));
+        assert!(latest.pending.get());
+        assert_eq!(latest.latest.get(), Some(previous));
+        cx.simulate_keystrokes("enter");
+        assert!(!cx.windows().contains(&handle), "explicit discard closes");
+        assert!(latest.pending.get(), "discard did not wait for a frame");
+        RememberedSize::save(&path, latest.latest.get());
+        assert_eq!(RememberedSize::read(&path), Some(final_size));
+        assert!(
+            !temp.path().join("config.toml").exists(),
+            "discard does not save edits"
+        );
+    }
+
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    fn samples_only_stable_visible_normal_bounds(cx: &mut gpui::TestAppContext) {
+        use gpui::WindowVisibility;
+
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = size_fixture_runtime(temp.path());
+        let path = runtime.window_size_path();
+        let latest = Rc::new(SizeObservation::default());
+        let observed = Rc::clone(&latest);
+        cx.update(StudioRoot::init_kit);
+        let (_, cx) =
+            cx.add_window_view(|window, cx| observed.open_studio(runtime, false, window, cx));
         let expected = RememberedSize {
             width: 1200.,
             height: 700.,
@@ -705,9 +928,14 @@ mod tests {
         cx.simulate_resize(size(px(1500.), px(800.)));
         assert!(latest.pending.get());
         assert_eq!(latest.latest.get(), Some(expected));
-        cx.update(|window, app| {
+        cx.update(|window, _| {
             window.toggle_fullscreen();
             assert!(window.is_fullscreen());
+        });
+        // A Close before the frame must not retain fullscreen geometry.
+        assert!(cx.simulate_close());
+        assert_eq!(latest.latest.get(), Some(expected));
+        cx.update(|window, app| {
             assert!(window.simulate_next_frame(app) > 0);
             window.toggle_fullscreen();
         });
