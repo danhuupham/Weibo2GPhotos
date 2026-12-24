@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run on a private Xvfb X11 display with the native GPUI build and Mesa's lavapipe ICD.
 set -euo pipefail
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 binary=$(realpath -- "${1:?usage: smoke-linux-studio.sh path/to/weibo2gphotos}")
 mode=${2:-ipc}
@@ -139,24 +140,7 @@ report_startup_failure() {
   # Check IPC independently even if the window query failed. The CLI can
   # successfully return an offline report with no authenticated desktop state.
   if timeout 5 "${app[@]}" status --json >"$home/status.json" 2>"$home/status.err"; then
-    python3 -c '
-import json
-import sys
-
-try:
-    report = json.load(sys.stdin)
-except (OSError, ValueError):
-    report = None
-if not isinstance(report, dict):
-    result = "invalid JSON report"
-elif not isinstance(report.get("desktop_app"), dict):
-    result = "no authenticated desktop state"
-elif report["desktop_app"].get("album_count") != 1:
-    result = "authenticated state, unexpected synthetic album count"
-else:
-    result = "authenticated state with expected synthetic album count"
-print("  IPC status: " + result, file=sys.stderr)
-' <"$home/status.json"
+    python3 -I -B "$script_dir/check-linux-studio-report.py" diagnose <"$home/status.json"
   else
     printf '  IPC status command exit: %d\n' "$?" >&2
   fi
@@ -173,7 +157,7 @@ while :; do
   fi
   if timeout 5 xdotool search --all --onlyvisible --pid "$pid" --name '^Weibo2GPhotos Studio$' >/dev/null 2>&1 &&
     timeout 5 "${app[@]}" status --json >"$home/status.json" 2>"$home/status.err" &&
-    python3 -c 'import json, sys; app = json.load(sys.stdin).get("desktop_app"); sys.exit(not (isinstance(app, dict) and app.get("album_count") == 1))' <"$home/status.json"
+    python3 -I -B "$script_dir/check-linux-studio-report.py" ready <"$home/status.json"
   then
     break
   fi
@@ -218,7 +202,7 @@ if [[ $mode != ipc ]]; then
 else
   phase='quitting through IPC'
   timeout 20 "${app[@]}" quit --json >"$home/quit.json" 2>"$home/quit.err"
-  python3 -c 'import json, sys; reply = json.load(sys.stdin); sys.exit(not (reply.get("ok") is True and reply.get("exited") is True))' <"$home/quit.json"
+  python3 -I -B "$script_dir/check-linux-studio-report.py" quit <"$home/quit.json"
 fi
 deadline=$((SECONDS + 5))
 while kill -0 "$pid" 2>/dev/null; do
