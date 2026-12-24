@@ -5,6 +5,8 @@ mod album_status;
 mod albums;
 mod appearance;
 mod dashboard;
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+mod first_profile_fixture;
 mod history;
 mod input;
 mod issues;

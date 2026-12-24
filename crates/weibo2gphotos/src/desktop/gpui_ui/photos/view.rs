@@ -1018,8 +1018,8 @@ impl PhotosPane {
                                 ))
                             })
                             .when(enabled, |el| {
-                                el.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.request_action(kind, cx);
+                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.request_action(kind, window, cx);
                                 }))
                             }),
                     );
@@ -1629,8 +1629,8 @@ impl PhotosPane {
                                         ButtonVariants::danger,
                                     )
                                     .when(can_apply, |el| {
-                                        el.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.confirm_cleanup(id, cx);
+                                        el.on_click(cx.listener(move |this, _, window, cx| {
+                                            this.confirm_cleanup(id, window, cx);
                                         }))
                                     }),
                             ),

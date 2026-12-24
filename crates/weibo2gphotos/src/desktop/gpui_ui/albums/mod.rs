@@ -2022,6 +2022,8 @@ mod gpui_tests {
     use w2g_core::credentials::MemoryCredentialStore;
 
     use super::*;
+    #[cfg(debug_assertions)]
+    use crate::desktop::gpui_ui::first_profile_fixture::FirstProfileFixture;
     use crate::desktop::gpui_ui::{ALBUM_TABS, StudioRoot, Workspace};
 
     #[gpui::test]
@@ -2238,19 +2240,23 @@ mod gpui_tests {
     fn first_saved_profile_reviews_binding_and_preview_without_starting_sync(
         cx: &mut TestAppContext,
     ) {
+        use crate::desktop::gpui_ui::first_profile_fixture::{
+            DESTINATION, FIRST, MALFORMED, PEER, PEER_DESTINATION, PEER_SOURCE, REFUSED, SOURCE,
+        };
         use crate::desktop::gpui_ui::{locale, preferences::Language};
         use std::sync::atomic::{AtomicBool, Ordering};
         use w2g_db::SyncDatabase;
 
-        const FIRST: &str = "First synthetic profile";
-        const PEER: &str = "Peer synthetic profile";
-        const SOURCE: &str = "123456";
-        const PEER_SOURCE: &str = "123457";
-        const DESTINATION: &str = "first-fixture-destination";
-        const PEER_DESTINATION: &str = "peer-fixture-destination";
-
         let _locale = locale::lock_component_locale_for_test();
-        let (_home, runtime) = preview_test_runtime(&[(PEER, PEER_SOURCE)]).expect("seed peer");
+        let (_home, mut runtime) = preview_test_runtime(&[(PEER, PEER_SOURCE)]).expect("seed peer");
+        // The credential store stays empty: no accidental live client can authenticate.
+        // The real Confirm still acquires both locks, reads that store and runs the
+        // actual collection verifier and guarded database write over this backend.
+        let remote = Arc::new(FirstProfileFixture::new());
+        runtime.fixture_gphotos = Some(Arc::<FirstProfileFixture>::clone(&remote));
+        runtime.fixture_cdn = Some(Arc::<FirstProfileFixture>::clone(&remote));
+        let preview_remote = Arc::<FirstProfileFixture>::clone(&remote);
+        runtime.fixture_first_page = Some(Arc::new(move |uid| preview_remote.first_page(uid)));
         let db = SyncDatabase::open(runtime.db_path()).expect("open disposable library");
         db.albums
             .set_album_id(PEER, PEER_DESTINATION)
@@ -2258,23 +2264,12 @@ mod gpui_tests {
         let observed = runtime.clone();
         let sync_started = Arc::new(AtomicBool::new(false));
         let record_sync = Arc::clone(&sync_started);
-        let previewed = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let record_preview = Arc::clone(&previewed);
-        let (pane, cx) = open_first_profile_journey(
+        let (pane, studio, cx) = open_first_profile_journey(
             cx,
             runtime,
             Arc::new(move |_, _| {
                 record_sync.store(true, Ordering::Relaxed);
                 Err(BackendError::internal("preview must not dispatch sync"))
-            }),
-            Arc::new(move |name, sources, _, cx| {
-                w2g_core::lock_mutex(&record_preview).push((name, sources));
-                cx.background_spawn(async {
-                    Ok(AlbumPreview {
-                        new_ids: 2,
-                        ..AlbumPreview::default()
-                    })
-                })
             }),
         )
         .expect("open the real Studio Library");
@@ -2301,20 +2296,24 @@ mod gpui_tests {
             "No main binding saved · year slots are separate",
         )
         .expect("review the unbound saved profile");
-        review_and_cancel_first_binding(&pane, cx, FIRST, first_num, DESTINATION)
-            .expect("review the exact first binding and cancel");
+        review_first_binding(&pane, cx, FIRST, first_num, DESTINATION)
+            .expect("review the exact first binding");
+        click_album_action(cx, "album-confirm-cancel").expect("cancel first binding");
+        assert!(!pane.read_with(cx, |pane, _| pane.confirmation.is_some() || pane.writing));
+        remote.assert_reads(&[]);
         check_album_receipt(cx, Language::En, "Saved local album profile.");
         assert!(db.albums.get_album_id(FIRST).unwrap().is_none());
         assert_eq!(w2g_db::db_version_token(&db.db_path), saved);
         assert!(profile_journey_has_no_photo_work(&db, &observed).unwrap());
         assert!(!sync_started.load(Ordering::Relaxed));
-        assert!(w2g_core::lock_mutex(&previewed).is_empty());
+        remote.assert_preview_reads(&[]);
 
-        bind_verified_profile_fixture(&db, FIRST, first_num, DESTINATION)
-            .expect("apply the separately verified fixture binding");
-        pane.update(cx, AlbumsPane::refresh);
-        cx.run_until_parked();
-        let bound = w2g_db::db_version_token(&db.db_path);
+        assert_rejected_first_bindings(&pane, cx, &remote, &db, first_num, &saved, &profiles)
+            .expect("rejected binding checks");
+        let bound = assert_accepted_first_binding(&pane, cx, &remote, &db, first_num, &saved)
+            .expect("accepted binding checks");
+        assert!(!sync_started.load(Ordering::Relaxed));
+        assert!(profile_journey_has_no_photo_work(&db, &observed).unwrap());
         let first_destination = format!("Saved primary destination (unverified) · {DESTINATION}");
         review_and_cancel_profile_preview(&pane, cx, FIRST, SOURCE, &first_destination)
             .expect("review the newly bound destination");
@@ -2328,30 +2327,188 @@ mod gpui_tests {
         )
         .expect("review the peer destination");
         select_profile_roster_row(&pane, cx, FIRST).expect("reselect first profile");
-        assert!(
-            w2g_core::lock_mutex(&previewed).is_empty(),
-            "Cancel dispatches no read"
-        );
+        remote.assert_preview_reads(&[]);
         review_profile_preview(cx, FIRST, SOURCE, &first_destination)
             .expect("review the exact first destination again after switching profiles");
         click_album_action(cx, "album-confirm").expect("start only the read-only preview");
-        assert_eq!(
-            w2g_core::lock_mutex(&previewed).as_slice(),
-            &[(FIRST.to_owned(), vec![SOURCE.to_owned()])]
+        remote.assert_preview_reads(&[SOURCE]);
+        assert!(pane.read_with(cx, |pane, _| matches!(&pane.notice, Some(Ok(AlbumReceipt::Preview { name, report })) if name == FIRST && report.new_ids == 2 && report.unknown == 1 && report.tracked_here == 0 && report.tracked_elsewhere == 0)));
+        check_album_receipt(
+            cx,
+            Language::En,
+            "“First synthetic profile” · Untracked: 2 · Tracked for this source: 0 · Tracked for another source: 0 · Entries without a photo ID: 1. Counts are per source, before screening.",
         );
-        assert!(pane.read_with(cx, |pane, _| matches!(&pane.notice, Some(Ok(AlbumReceipt::Preview { name, report })) if name == FIRST && report.new_ids == 2)));
         assert!(!sync_started.load(Ordering::Relaxed));
         assert!(profile_journey_has_no_photo_work(&db, &observed).unwrap());
-        assert_eq!(
-            db.albums.get_album_id(FIRST).unwrap().as_deref(),
-            Some(DESTINATION)
-        );
-        assert_eq!(
-            db.albums.get_album_id(PEER).unwrap().as_deref(),
-            Some(PEER_DESTINATION)
-        );
-        assert_eq!(db.albums.list_configured_albums().unwrap(), profiles);
+        assert_bound_profile_snapshot(&db, &profiles).expect("exact local profile bindings");
         assert_eq!(w2g_db::db_version_token(&db.db_path), bound);
+        remote.assert_reads(&[REFUSED, MALFORMED, PEER_DESTINATION, DESTINATION]);
+
+        // The separate core first-sync test exercises upload orchestration. Seed
+        // the corresponding post-sync entries here so this same window exercises
+        // the actual reviewed cleanup and recovery controls without a live sync.
+        crate::desktop::gpui_ui::photos::run_first_profile_cleanup(&studio, cx, &remote, &db)
+            .expect("first profile cleanup and recovery journey");
+        assert!(!sync_started.load(Ordering::Relaxed));
+        let app = observed.app_state_sync();
+        assert_eq!(app.activity_jobs().count(), 0);
+        assert!(app.last_outcome.is_none());
+        remote.assert_preview_reads(&[SOURCE]);
+        remote.assert_reads(&[REFUSED, MALFORMED, PEER_DESTINATION, DESTINATION]);
+        assert_bound_profile_snapshot(&db, &profiles).expect("exact local profile bindings");
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_bound_profile_snapshot(
+        db: &w2g_db::SyncDatabase,
+        profiles: &[w2g_core::config_profiles::AlbumEntry],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::desktop::gpui_ui::first_profile_fixture::{
+            DESTINATION, FIRST, PEER, PEER_DESTINATION,
+        };
+        use crate::desktop::gpui_ui::photos::require_equal;
+
+        require_equal(
+            &db.albums.get_album_id(FIRST)?.as_deref(),
+            &Some(DESTINATION),
+        )?;
+        require_equal(
+            &db.albums.get_album_id(PEER)?.as_deref(),
+            &Some(PEER_DESTINATION),
+        )?;
+        require_equal(db.albums.list_configured_albums()?.as_slice(), profiles)?;
+        Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_rejected_first_bindings(
+        pane: &Entity<AlbumsPane>,
+        cx: &mut VisualTestContext,
+        remote: &FirstProfileFixture,
+        db: &w2g_db::SyncDatabase,
+        first_num: u32,
+        saved: &str,
+        profiles: &[w2g_core::config_profiles::AlbumEntry],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::desktop::gpui_ui::first_profile_fixture::{
+            DESTINATION, FIRST, MALFORMED, PEER, PEER_DESTINATION, REFUSED,
+        };
+        use crate::desktop::gpui_ui::photos::{require, require_equal};
+        use crate::desktop::gpui_ui::preferences::Language;
+
+        review_first_binding(pane, cx, FIRST, first_num, DESTINATION)?;
+        type_binding_id(pane, cx, MALFORMED)?;
+        require(
+            pane.read_with(cx, |pane, _| pane.confirmation.is_none()),
+            "edited review was cleared",
+        )?;
+        require(
+            cx.debug_bounds("album-confirm").is_none(),
+            "edited review can no longer be confirmed",
+        )?;
+        remote.assert_reads(&[]);
+        require_equal(w2g_db::db_version_token(&db.db_path).as_str(), saved)?;
+
+        // Use the real review and Confirm for every negative control. A valid,
+        // readable but already-owned destination must still be rejected locally.
+        for (id, reason, reads) in [
+            (
+                "https://example.invalid/fixture",
+                "Paste the album ID only, without the Google Photos URL.",
+                &[][..],
+            ),
+            (REFUSED, "Fixture album is not readable", &[REFUSED][..]),
+            (
+                MALFORMED,
+                "Google Photos did not return album data for this ID",
+                &[REFUSED, MALFORMED][..],
+            ),
+            (
+                PEER_DESTINATION,
+                "Choose a distinct, unused Google Photos album ID.",
+                &[REFUSED, MALFORMED, PEER_DESTINATION][..],
+            ),
+        ] {
+            review_first_binding(pane, cx, FIRST, first_num, id)?;
+            click_album_action(cx, "album-confirm")?;
+            let problem = pane
+                .read_with(cx, |pane, _| match &pane.notice {
+                    Some(Err(AlbumProblem::Verbatim(error)))
+                        if !pane.writing && pane.confirmation.is_none() =>
+                    {
+                        Some(error.clone())
+                    }
+                    _ => None,
+                })
+                .ok_or("rejected Confirm must settle with an error")?;
+            require(
+                problem.contains(reason),
+                &format!("expected error for {id}: {reason}, got {problem}"),
+            )?;
+            check_album_receipt(cx, Language::En, &problem);
+            remote.assert_reads(reads);
+            require(
+                db.albums.get_album_id(FIRST)?.is_none(),
+                "rejected Confirm must leave profile unbound",
+            )?;
+            require_equal(
+                &db.albums.get_album_id(PEER)?.as_deref(),
+                &Some(PEER_DESTINATION),
+            )?;
+            require_equal(db.albums.list_configured_albums()?.as_slice(), profiles)?;
+            require_equal(w2g_db::db_version_token(&db.db_path).as_str(), saved)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_accepted_first_binding(
+        pane: &Entity<AlbumsPane>,
+        cx: &mut VisualTestContext,
+        remote: &FirstProfileFixture,
+        db: &w2g_db::SyncDatabase,
+        first_num: u32,
+        saved: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        use crate::desktop::gpui_ui::first_profile_fixture::{
+            DESTINATION, FIRST, MALFORMED, PEER, PEER_DESTINATION, REFUSED,
+        };
+        use crate::desktop::gpui_ui::photos::{require, require_equal};
+        use crate::desktop::gpui_ui::preferences::Language;
+
+        review_first_binding(pane, cx, FIRST, first_num, DESTINATION)?;
+        click_album_action(cx, "album-confirm")?;
+        remote.assert_reads(&[REFUSED, MALFORMED, PEER_DESTINATION, DESTINATION]);
+        remote.assert_binding_exhausted();
+        require(
+            !pane.read_with(cx, |pane, _| pane.writing || pane.confirmation.is_some()),
+            "accepted Confirm settled and review closed",
+        )?;
+        require(
+            pane.read_with(cx, |pane, app| pane.destination.read(app).text().is_empty()),
+            "accepted Confirm clears destination input",
+        )?;
+        require_equal(
+            &db.albums.get_album_id(FIRST)?.as_deref(),
+            &Some(DESTINATION),
+        )?;
+        require_equal(
+            &db.albums.get_album_id(PEER)?.as_deref(),
+            &Some(PEER_DESTINATION),
+        )?;
+        check_album_receipt(
+            cx,
+            Language::Vi,
+            "Đã lưu đích chính. Xem trước khi tải lên.",
+        );
+        check_album_receipt(
+            cx,
+            Language::En,
+            "Primary destination saved. Preview before uploading.",
+        );
+        let bound = w2g_db::db_version_token(&db.db_path);
+        require(bound != saved, "Confirm must persist a real local binding")?;
+        Ok(bound)
     }
 
     #[cfg(debug_assertions)]
@@ -2359,8 +2516,14 @@ mod gpui_tests {
         cx: &mut TestAppContext,
         runtime: DesktopRuntime,
         start_sync: StartScopedSync,
-        preview: PreviewAlbum,
-    ) -> Result<(Entity<AlbumsPane>, &mut VisualTestContext), String> {
+    ) -> Result<
+        (
+            Entity<AlbumsPane>,
+            Entity<StudioRoot>,
+            &mut VisualTestContext,
+        ),
+        String,
+    > {
         use crate::desktop::gpui_ui::{
             preferences::{Language, Style},
             theme,
@@ -2385,11 +2548,8 @@ mod gpui_tests {
         let pane = studio
             .read_with(cx, |studio, _| studio.albums.clone())
             .ok_or("open Library pane")?;
-        pane.update(cx, |pane, _| {
-            pane.start_sync = start_sync;
-            pane.preview = preview;
-        });
-        Ok((pane, cx))
+        pane.update(cx, |pane, _| pane.start_sync = start_sync);
+        Ok((pane, studio, cx))
     }
 
     #[cfg(debug_assertions)]
@@ -2414,11 +2574,9 @@ mod gpui_tests {
     }
 
     #[cfg(debug_assertions)]
-    fn review_and_cancel_first_binding(
+    fn type_binding_id(
         pane: &Entity<AlbumsPane>,
         cx: &mut VisualTestContext,
-        name: &str,
-        number: u32,
         value: &str,
     ) -> Result<(), String> {
         let scroll = pane.read_with(cx, |pane, _| pane.stage_scroll.clone());
@@ -2429,11 +2587,24 @@ mod gpui_tests {
         });
         let focus = pane.read_with(cx, |pane, app| pane.destination.read(app).focus_handle(app));
         cx.update(|window, app| focus.focus(window, app));
+        cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input(value);
         cx.run_until_parked();
         if !pane.read_with(cx, |pane, app| pane.destination.read(app).text() == value) {
             return Err("destination input did not accept the typed ID".to_owned());
         }
+        Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    fn review_first_binding(
+        pane: &Entity<AlbumsPane>,
+        cx: &mut VisualTestContext,
+        name: &str,
+        number: u32,
+        value: &str,
+    ) -> Result<(), String> {
+        type_binding_id(pane, cx, value)?;
         // Follow the real destination field's next tab stop, as in the refresh regression.
         cx.simulate_keystrokes("tab enter");
         cx.run_until_parked();
@@ -2447,25 +2618,6 @@ mod gpui_tests {
         if !exact || label != expected {
             return Err(format!("expected {expected}, observed {label}"));
         }
-        click_album_action(cx, "album-confirm-cancel")?;
-        if pane.read_with(cx, |pane, _| pane.confirmation.is_some() || pane.writing) {
-            return Err("Cancel did not close the binding review".to_owned());
-        }
-        Ok(())
-    }
-
-    #[cfg(debug_assertions)]
-    fn bind_verified_profile_fixture(
-        db: &w2g_db::SyncDatabase,
-        name: &str,
-        number: u32,
-        destination: &str,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        // The positive UI Confirm constructs a live client; this separate fixture uses
-        // the existing mock verifier and the same guarded, production database write.
-        let client = crate::cli::readable_album_fixture(name, destination);
-        client.verify_album_destination(destination)?;
-        db.albums.bind_empty_primary(number, name, destination)?;
         Ok(())
     }
 
@@ -2560,6 +2712,7 @@ mod gpui_tests {
             .query_photos(&w2g_db::queries::PhotoFilterParams::default())?;
         let app = runtime.app_state_sync();
         Ok(page.total == 0
+            && db.discovery.count_pending_photos(None)? == 0
             && db.runs.get_recent_runs(1)?.is_empty()
             && app.activity_jobs().count() == 0
             && app.last_outcome.is_none())

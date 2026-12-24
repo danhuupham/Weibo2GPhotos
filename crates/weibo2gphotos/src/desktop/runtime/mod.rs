@@ -22,10 +22,11 @@ use w2g_core::paths::YUNET_DEFAULT_REL_PATH;
 use w2g_core::shutdown::StopEvent;
 use w2g_db::db_version_token;
 use w2g_gphotos::auth::normalize_gp_auth_data;
+use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_sync::maint::MaintError;
 use w2g_sync::maint::cover_picker::PickerState;
 use w2g_sync::maint::photo_actions::{
-    PhotoActionKind, PhotoActionSummary, PhotoTargetSpec, apply_photo_action_pass,
+    PhotoActionKind, PhotoActionSummary, PhotoTargetSpec, apply_photo_action_pass_with_sleep,
 };
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 use w2g_sync::maint::photo_actions::{PhotoCleanupPreview, apply_photo_cleanup_preview};
@@ -70,6 +71,10 @@ const MAX_FIND_UID_LIMIT: usize = 50;
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 type PreviewFaceFilter = (Arc<dyn FaceAnalyzer>, ScreeningConfig);
 
+#[cfg(all(test, feature = "gpui-ui-test"))]
+type FixtureFirstPage =
+    dyn Fn(&str) -> Result<w2g_weibo::ImageWallPage, w2g_weibo::WeiboError> + Send + Sync;
+
 struct RuntimeInner {
     app_home: PathBuf,
     config_path: PathBuf,
@@ -94,6 +99,10 @@ pub struct DesktopRuntime {
     inner: Arc<RuntimeInner>,
     #[cfg(all(test, feature = "gpui-ui-test"))]
     pub(super) fixture_cdn: Option<Arc<dyn super::dashboard_cache::CdnFetcher>>,
+    #[cfg(all(test, feature = "gpui-ui-test"))]
+    pub(super) fixture_gphotos: Option<Arc<dyn w2g_gphotos::rpc::client::RpcBackend>>,
+    #[cfg(all(test, feature = "gpui-ui-test"))]
+    pub(super) fixture_first_page: Option<Arc<FixtureFirstPage>>,
 }
 
 impl std::fmt::Debug for DesktopRuntime {
@@ -220,6 +229,10 @@ impl DesktopRuntime {
         Self {
             #[cfg(all(test, feature = "gpui-ui-test"))]
             fixture_cdn: None,
+            #[cfg(all(test, feature = "gpui-ui-test"))]
+            fixture_gphotos: None,
+            #[cfg(all(test, feature = "gpui-ui-test"))]
+            fixture_first_page: None,
             inner: Arc::new(RuntimeInner {
                 app_home,
                 config_path,
@@ -747,15 +760,20 @@ impl DesktopRuntime {
             targets,
             ..Default::default()
         };
-        let summary = apply_photo_action_pass(
+        #[cfg(all(test, feature = "gpui-ui-test"))]
+        let fixture = self.fixture_gphotos_client(&gp_auth_data);
+        #[cfg(not(all(test, feature = "gpui-ui-test")))]
+        let fixture: Option<GPhotosClient> = None;
+        let summary = apply_photo_action_pass_with_sleep(
             &gp_auth_data,
             &self.inner.db_path,
-            None,
+            fixture.as_ref(),
             action,
             &spec,
             None,
             false,
             stop_event,
+            fixture.is_none(),
         )
         .map_err(|err| match err {
             MaintError::InvalidInput(msg) => BackendError::bad_request(msg),
@@ -776,13 +794,17 @@ impl DesktopRuntime {
             crate::app_ops::load_gp_auth_data_with_store(self.inner.credentials.as_ref()).map_err(
                 |e| BackendError::internal(format!("Failed to load GP_AUTH_DATA credential: {e}")),
             )?;
+        #[cfg(all(test, feature = "gpui-ui-test"))]
+        let fixture = self.fixture_gphotos_client(&gp_auth_data);
+        #[cfg(not(all(test, feature = "gpui-ui-test")))]
+        let fixture: Option<GPhotosClient> = None;
         let summary = apply_photo_cleanup_preview(
             &self.inner.db_path,
             &gp_auth_data,
-            None,
+            fixture.as_ref(),
             preview,
             stop_event,
-            true,
+            fixture.is_none(),
         )
         .map_err(|err| match err {
             MaintError::InvalidInput(msg) => BackendError::bad_request(msg),
@@ -810,8 +832,6 @@ impl DesktopRuntime {
 
     #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
     pub(super) fn bind_primary_sync(&self, name: &str, num: u32, id: &str) -> Result<(), String> {
-        use w2g_gphotos::rpc::client::GPhotosClient;
-
         if id.is_empty()
             || id.len() > 512
             || !id
@@ -823,7 +843,14 @@ impl DesktopRuntime {
         let _locks = self.acquire_photo_action_locks().map_err(|e| e.message)?;
         let auth = crate::app_ops::load_gp_auth_data_with_store(self.inner.credentials.as_ref())
             .map_err(|e| e.to_string())?;
-        let client = GPhotosClient::new(&auth, "", "", None).map_err(|e| e.to_string())?;
+        #[cfg(not(all(test, feature = "gpui-ui-test")))]
+        let client = GPhotosClient::new(&auth, "", "", None);
+        #[cfg(all(test, feature = "gpui-ui-test"))]
+        let client = self.fixture_gphotos.as_ref().map_or_else(
+            || GPhotosClient::new(&auth, "", "", None),
+            |backend| Ok(GPhotosClient::with_backend(&auth, Arc::clone(backend))),
+        );
+        let client = client.map_err(|e| e.to_string())?;
         client
             .verify_album_destination(id)
             .map_err(|e| e.to_string())?;
@@ -832,6 +859,13 @@ impl DesktopRuntime {
             .map_err(|e| e.to_string())?;
         (self.inner.notify_ui)();
         Ok(())
+    }
+
+    #[cfg(all(test, feature = "gpui-ui-test"))]
+    fn fixture_gphotos_client(&self, auth: &str) -> Option<GPhotosClient> {
+        self.fixture_gphotos.as_ref().map(|backend| {
+            GPhotosClient::with_backend(auth, Arc::clone(backend)).with_retry_sleeps(false)
+        })
     }
 
     fn acquire_photo_action_locks(&self) -> Result<(ProcessLock, ProcessLock), BackendError> {

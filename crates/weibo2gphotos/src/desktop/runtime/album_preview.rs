@@ -25,20 +25,21 @@ impl DesktopRuntime {
         cancel: &StopEvent,
     ) -> Result<AlbumPreview, BackendError> {
         self.inner.config.require_live()?;
-        preview_with(
-            self.db_path(),
-            album,
-            sources,
-            || cancel.is_set() || self.inner.lookup_stop.is_set(),
-            || {
-                let client = WeiboClient::builder()
-                    .app_home(&self.inner.app_home)
-                    .credential_store(Arc::clone(&self.inner.credentials))
-                    .stop_event(cancel.clone())
-                    .build()?;
-                Ok(move |uid: &str| client.get_image_wall(uid, None))
-            },
-        )
+        let cancelled = || cancel.is_set() || self.inner.lookup_stop.is_set();
+        #[cfg(all(test, feature = "gpui-ui-test"))]
+        if let Some(first_page) = &self.fixture_first_page {
+            return preview_with(self.db_path(), album, sources, cancelled, || {
+                Ok(|uid: &str| first_page(uid))
+            });
+        }
+        preview_with(self.db_path(), album, sources, cancelled, || {
+            let client = WeiboClient::builder()
+                .app_home(&self.inner.app_home)
+                .credential_store(Arc::clone(&self.inner.credentials))
+                .stop_event(cancel.clone())
+                .build()?;
+            Ok(move |uid: &str| client.get_image_wall(uid, None))
+        })
     }
 }
 
