@@ -258,6 +258,11 @@ impl DesktopRuntime {
     }
 
     #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+    pub(super) fn window_size_path(&self) -> PathBuf {
+        self.inner.app_home.join("studio-window-size.json")
+    }
+
+    #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
     pub(super) fn dashboard_cache_path(&self) -> PathBuf {
         self.inner.app_home.join("studio-dashboard-cache.json")
     }
