@@ -82,19 +82,45 @@ pub(crate) fn open_writer(db_path: &Path) -> Result<Connection, DbError> {
     Ok(conn)
 }
 
+pub(crate) fn not_sqlite_database(db_path: &Path) -> DbError {
+    DbError::SchemaVersion(format!(
+        "{} is not a SQLite database; move it aside or restore a backup.",
+        db_path.display()
+    ))
+}
+
 /// Open a read-write connection to an existing database; never creates the file.
 pub(crate) fn open_writer_existing(db_path: &Path) -> Result<Connection, DbError> {
     let conn =
         Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(|err| {
             match err {
                 rusqlite::Error::SqliteFailure(code, _)
-                    if code.code == rusqlite::ErrorCode::CannotOpen =>
+                    if code.code == rusqlite::ErrorCode::CannotOpen
+                        && std::fs::metadata(db_path)
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
                 {
                     DbError::NotFound(db_path.display().to_string())
                 }
                 err => err.into(),
             }
         })?;
+    // Validate using SQLite's own file descriptors: closing a raw descriptor to
+    // the main file can silently release other connections' POSIX locks.
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(sql_err)?;
+    let pages: i64 = conn
+        .pragma_query_value(None, "page_count", |row| row.get(0))
+        .map_err(|err| {
+            if err.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) {
+                not_sqlite_database(db_path)
+            } else {
+                err.into()
+            }
+        })?;
+    // Very short non-database files can report zero pages rather than NOTADB.
+    // Refuse both before journal_mode could initialize or modify the file.
+    if pages == 0 {
+        return Err(not_sqlite_database(db_path));
+    }
     apply_pragmas(&conn, true)?;
     Ok(conn)
 }

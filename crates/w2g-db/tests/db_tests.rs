@@ -1420,6 +1420,100 @@ fn hot_wal_reopen_recovers_committed_data() {
     assert!(ro.check_integrity().unwrap());
 }
 
+// An idle WAL reader still holds a SHARED lock on the main database file.
+// SQLite's EXCLUSIVE locking mode in a separate process detects a lost lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn child_process_exclusive_sqlite_probe() {
+    use std::io::Write as _;
+
+    let Some(path) = std::env::var_os("W2G_TEST_EXCLUSIVE_SQLITE_PATH") else {
+        return;
+    };
+    let conn = SqliteConnection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .unwrap();
+    conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    conn.pragma_update(None, "locking_mode", "EXCLUSIVE")
+        .unwrap();
+    let result = match conn.execute_batch("BEGIN EXCLUSIVE") {
+        Ok(()) => {
+            conn.execute_batch("ROLLBACK").unwrap();
+            "W2G_EXCLUSIVE_LOCK_ACQUIRED"
+        }
+        Err(err) if err.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy) => {
+            "W2G_EXCLUSIVE_LOCK_BLOCKED"
+        }
+        Err(err) => panic!("unexpected SQLite lock probe error: {err}"),
+    };
+    writeln!(std::io::stdout().lock(), "{result}").unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn exclusive_sqlite_probe(path: &Path) -> std::io::Result<bool> {
+    let child = Command::new(std::env::current_exe()?)
+        .arg("--exact")
+        .arg("child_process_exclusive_sqlite_probe")
+        .arg("--nocapture")
+        .env("W2G_TEST_EXCLUSIVE_SQLITE_PATH", path)
+        .output()?;
+    if !child.status.success() {
+        return Err(std::io::Error::other(format!(
+            "exclusive lock probe failed: {}",
+            String::from_utf8_lossy(&child.stderr)
+        )));
+    }
+    let result = String::from_utf8_lossy(&child.stdout);
+    let acquired = result.contains("W2G_EXCLUSIVE_LOCK_ACQUIRED");
+    if acquired == result.contains("W2G_EXCLUSIVE_LOCK_BLOCKED") {
+        return Err(std::io::Error::other(format!(
+            "child must report one real lock result: {result}"
+        )));
+    }
+    Ok(acquired)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reopening_sqlite_preserves_other_connections_posix_lock() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("lock.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    db.albums.set_album_id("Synthetic", "fixture").unwrap();
+    db.close();
+
+    let reader = ReadOnlyPool::new(&path);
+    let initial = reader.query_albums().unwrap();
+    assert!(initial.iter().any(|album| album.album_name == "Synthetic"));
+    assert!(
+        !exclusive_sqlite_probe(&path).unwrap(),
+        "reader must hold the main-file lock"
+    );
+
+    SyncDatabase::open_existing(&path).unwrap().close();
+    assert!(
+        !exclusive_sqlite_probe(&path).unwrap(),
+        "open_existing released a live reader's POSIX lock"
+    );
+    SyncDatabase::open(&path).unwrap().close();
+    assert!(
+        !exclusive_sqlite_probe(&path).unwrap(),
+        "open released a live reader's POSIX lock"
+    );
+    SyncDatabase::open_existing_for_upgrade(&path)
+        .unwrap()
+        .close();
+    assert!(
+        !exclusive_sqlite_probe(&path).unwrap(),
+        "open_existing_for_upgrade released a live reader's POSIX lock"
+    );
+    assert_eq!(reader.query_albums().unwrap(), initial);
+    drop(reader);
+    assert!(
+        exclusive_sqlite_probe(&path).unwrap(),
+        "probe can acquire the lock after the reader closes"
+    );
+}
+
 #[test]
 fn test_windows_multi_handle_and_multi_process_concurrent_read_write() {
     let dir = TempDir::new().unwrap();
@@ -3774,6 +3868,46 @@ fn open_refuses_zero_byte_existing_database() {
         Err(DbError::Corrupt(msg)) if msg.contains("empty")
     ));
     assert_eq!(fs::metadata(&db_path).unwrap().len(), 0);
+}
+
+#[test]
+fn non_sqlite_existing_files_are_refused_without_initializing() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("not-sqlite");
+    for bytes in [b"x".as_slice(), b"not a SQLite database", &[0; 512]] {
+        fs::write(&path, bytes).unwrap();
+        assert!(
+            matches!(SyncDatabase::open(&path), Err(DbError::SchemaVersion(msg)) if msg.contains("not a SQLite database"))
+        );
+        assert!(
+            matches!(SyncDatabase::open_existing(&path), Err(DbError::SchemaVersion(msg)) if msg.contains("not a SQLite database"))
+        );
+        assert!(
+            matches!(SyncDatabase::open_existing_for_upgrade(&path), Err(DbError::SchemaVersion(msg)) if msg.contains("not a SQLite database"))
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(!dir.path().join("not-sqlite-wal").exists());
+        assert!(!dir.path().join("not-sqlite-shm").exists());
+    }
+}
+
+#[test]
+fn existing_database_path_must_be_regular_file() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("not-a-file");
+    fs::create_dir_all(&path).unwrap();
+    assert!(
+        matches!(SyncDatabase::open(&path), Err(DbError::SchemaVersion(msg)) if msg.contains("not a SQLite database"))
+    );
+    assert!(
+        matches!(SyncDatabase::open_existing(&path), Err(DbError::SchemaVersion(msg)) if msg.contains("not a SQLite database"))
+    );
+    assert!(
+        matches!(SyncDatabase::open_existing_for_upgrade(&path), Err(DbError::SchemaVersion(msg)) if msg.contains("not a SQLite database"))
+    );
+    assert!(path.is_dir());
+    assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 #[test]

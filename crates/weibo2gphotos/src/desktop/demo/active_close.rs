@@ -142,17 +142,43 @@ pub fn run_active_vacuum_close_fixture() -> Result<(), Box<dyn Error>> {
     if ProcessLock::new(home.path().join(".weibo2gphotos.lock")).probe() {
         return Err("Actual Vacuum run lock was still held after shutdown".into());
     }
-    let db = SyncDatabase::open_existing(&db_path)?;
-    let history = db.job_runs.recent(10)?;
+    let db = SyncDatabase::open_existing(&db_path)
+        .map_err(|error| format!("Reopen disposable database after Vacuum: {error:?}"))?;
+    let history = db
+        .job_runs
+        .recent(10)
+        .map_err(|error| format!("Read Vacuum history after shutdown: {error:?}"))?;
     if !matches!(history.as_slice(), [run] if run.kind == "vacuum" && run.ok) {
         return Err("Expected exactly one successful Vacuum history record".into());
     }
-    if !db.check_integrity()? || !db.check_consistency()?.is_empty() {
-        return Err("Disposable database integrity or consistency failed after Vacuum".into());
+    if !db
+        .check_integrity()
+        .map_err(|error| format!("Check disposable database integrity after Vacuum: {error:?}"))?
+    {
+        return Err("Disposable database integrity failed after Vacuum".into());
     }
-    if db.albums.list_configured_albums()? != albums_before
-        || db.get_stats()? != stats_before
-        || db.discovery.get_user_state("10001")?.screen_name != "Fixture"
+    if !db
+        .check_consistency()
+        .map_err(|error| format!("Check disposable database consistency after Vacuum: {error:?}"))?
+        .is_empty()
+    {
+        return Err("Disposable database consistency failed after Vacuum".into());
+    }
+    if db
+        .albums
+        .list_configured_albums()
+        .map_err(|error| format!("Read synthetic albums after Vacuum: {error:?}"))?
+        != albums_before
+        || db
+            .get_stats()
+            .map_err(|error| format!("Read synthetic statistics after Vacuum: {error:?}"))?
+            != stats_before
+        || db
+            .discovery
+            .get_user_state("10001")
+            .map_err(|error| format!("Read synthetic account after Vacuum: {error:?}"))?
+            .screen_name
+            != "Fixture"
     {
         return Err("Vacuum close changed the disposable database's synthetic data".into());
     }
