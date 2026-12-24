@@ -9,15 +9,16 @@ for tool in "$python_bin" node pwsh; do
     command -v "$tool" >/dev/null || { echo "Missing syntax-check runtime: $tool" >&2; exit 1; }
 done
 
+[[ $(node -p 'process.versions.node.split(".")[0]') == 22 ]] || {
+    echo 'Script syntax checks require Node 22 for runtime compatibility.' >&2
+    exit 1
+}
+
 # CI uses the independently published stable release asset SHA-256 digests.
 # Local developers can use the same tools already on PATH, with no download.
 if [[ ${1:-} == bootstrap && $# == 1 ]]; then
     [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || {
         echo 'Bootstrap supports Linux x86-64; install the listed tools locally on other platforms.' >&2
-        exit 1
-    }
-    [[ $(node -p 'process.versions.node.split(".")[0]') == 22 ]] || {
-        echo 'Bootstrap requires Node 22 for the CI syntax-compatibility check.' >&2
         exit 1
     }
     mkdir "$scratch/bin" "$scratch/PSScriptAnalyzer"
@@ -107,4 +108,5 @@ for test in test-modern-python.py test-dev-check.py test-windows-desktop-guard.p
     "$python_bin" "${python_flags[@]}" ".github/scripts/$test"
 done
 "$python_bin" "${python_flags[@]}" .github/scripts/smoke-windows-studio-minimized.py --self-test
+bash .github/scripts/test-modern-linters.sh
 echo 'Modern script syntax checks passed.'

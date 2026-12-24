@@ -12,6 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use tempfile::tempdir;
+use w2g_core::pacing::RETRY_SEARCH;
 use w2g_core::shutdown::StopEvent;
 use w2g_gphotos::archive::{ARCHIVE_BATCH_SIZE, list_archive_dedup_keys, set_archive_batch};
 use w2g_gphotos::collections::{
@@ -33,8 +34,8 @@ use w2g_gphotos::rpc::transport::{
 };
 use w2g_gphotos::search::{
     RpcBudget, SearchOptions, SearchWalkBlock, collect_collection_dedup_keys,
-    collect_keyword_dedup_keys, collection_label_from_url, collection_title_from_url,
-    collection_url_hint, encode_collection_search_request_from_filter,
+    collect_keyword_dedup_keys, collect_search_dedup_keys, collection_label_from_url,
+    collection_title_from_url, collection_url_hint, encode_collection_search_request_from_filter,
     extract_collection_filter_from_url,
 };
 use w2g_gphotos::trash::{RESTORE_BATCH_SIZE, list_trash_dedup_keys, restore_trash_batch};
@@ -341,6 +342,71 @@ fn keyword_and_collection_search_paginate_and_enforce_budget() {
     )
     .unwrap();
     assert_eq!(transport.calls().len(), before);
+}
+
+#[test]
+fn truncated_keyword_json_keeps_independently_completed_cleanup_sources() {
+    for depth in [1, 2] {
+        let transport = MockFeTransport::new(|_, url, headers, body| {
+            assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
+            if headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("content-type")
+                    && value.starts_with("application/json+protobuf")
+            }) {
+                let request: Value = serde_json::from_slice(body).unwrap();
+                if request[2] == "next" {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        url: url.to_owned(),
+                        headers: Vec::new(),
+                        body: b"[[[".to_vec(),
+                    });
+                }
+                return Ok(json_ok(
+                    url,
+                    &if request[6] == 1 {
+                        json!([[["id", null, null, "keyword-key"]], "next"])
+                    } else {
+                        json!([[], null])
+                    },
+                ));
+            }
+            Ok(mock_collection_proto_response(url, body))
+        });
+        let client = mock_client(Arc::clone(&transport));
+        let mut budget = RpcBudget::new(10, 2700.0, None, None);
+        let mut sources = HashMap::new();
+        let report = collect_search_dedup_keys(
+            &client,
+            &["poster".into()],
+            &[build_documents_url("Books", 1)],
+            SearchOptions {
+                max_pages: depth,
+                keyword_max_pages: None,
+                budget: Some(&mut budget),
+                reserve_calls: 0,
+                sleep_enabled: false,
+                stop_event: None,
+            },
+            |_, label, keys| {
+                sources.insert(label, keys);
+            },
+        )
+        .unwrap();
+        assert_eq!(sources.remove("Books").unwrap(), ["col-dk1", "col-dk2"]);
+        if depth == 1 {
+            assert_eq!(report.blocked, None);
+            assert_eq!(report.completed_sources, 2);
+            assert_eq!(sources.remove("poster").unwrap(), ["keyword-key"]);
+            assert_eq!(budget.used(), 3 + RETRY_SEARCH.attempts);
+        } else {
+            assert_eq!(report.blocked, Some(SearchWalkBlock::Unavailable));
+            assert_eq!(report.completed_sources, 1);
+            assert_eq!(budget.used(), 2 + RETRY_SEARCH.attempts);
+        }
+        assert_eq!(budget.used(), transport.calls().len());
+        assert!(sources.is_empty());
+    }
 }
 
 #[test]
@@ -1130,7 +1196,7 @@ fn collection_follows_fresh_cursors_to_a_match_then_reads_the_next_collection() 
     let url_books = build_documents_url("Books & magazines", 1_795_000_000);
     let expected_books_filter = extract_collection_filter_from_url(&url_books).unwrap();
 
-    // Empty pages do not count toward the nonempty cap, even in a long run.
+    // A match on the fourth page still fits in the five-page window.
     let transport_ok = MockFeTransport::new(move |_m, url, _h, body| {
         assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
         let mut r = ProtoReader::new(body);
@@ -1196,50 +1262,97 @@ fn collection_follows_fresh_cursors_to_a_match_then_reads_the_next_collection() 
 #[test]
 fn collection_walk_is_bounded_even_when_the_rolling_quota_refills() {
     use std::sync::atomic::{AtomicU32, Ordering};
-    use w2g_gphotos::search::SEARCH_RPC_LIMIT;
 
-    for (with_budget, terminal) in [(false, false), (true, false), (true, true)] {
-        let clock = AtomicU32::new(0);
-        let mut budget = RpcBudget::new(
-            1,
-            1.0,
-            None,
-            Some(Arc::new(move || {
-                f64::from(clock.fetch_add(2, Ordering::Relaxed))
-            })),
-        );
-        let mut page = 0;
-        let transport = MockFeTransport::new(move |_m, url, _h, _body| {
-            page += 1;
-            assert!(page <= SEARCH_RPC_LIMIT);
-            let next = (page < SEARCH_RPC_LIMIT || !terminal).then(|| format!("next-{page}"));
-            Ok(HttpResponse {
-                status: 200,
-                url: url.to_owned(),
-                headers: Vec::new(),
-                body: encode_proto_search_response(&[], next.as_deref()),
-            })
-        });
-        let report = collect_collection_dedup_keys(
-            &mock_client(Arc::clone(&transport)),
-            &["Screenshots & recordings".to_owned()],
-            SearchOptions {
-                max_pages: 1,
-                keyword_max_pages: None,
-                budget: with_budget.then_some(&mut budget),
-                reserve_calls: 0,
-                sleep_enabled: false,
-                stop_event: None,
-            },
-            |_, _| {},
-        )
-        .unwrap();
-        assert_eq!(
-            report.blocked,
-            (!terminal).then_some(SearchWalkBlock::Budget)
-        );
-        assert_eq!(report.pages_read, SEARCH_RPC_LIMIT);
-        assert_eq!(transport.calls().len(), report.pages_read);
+    for with_budget in [false, true] {
+        for matched in [false, true] {
+            for (fifth_cursor, stop_at_cap) in [
+                (Some("next-5"), false),
+                (None, false),
+                (Some("next-4"), false),
+                (Some("next-5"), true),
+            ] {
+                let clock = AtomicU32::new(0);
+                let mut budget = RpcBudget::new(
+                    1,
+                    1.0,
+                    None,
+                    Some(Arc::new(move || {
+                        f64::from(clock.fetch_add(2, Ordering::Relaxed))
+                    })),
+                );
+                let mut page = 0;
+                let stop = Arc::new(StopEvent::new());
+                let stop_in_handler = Arc::clone(&stop);
+                let transport = MockFeTransport::new(move |_m, url, _h, _body| {
+                    page += 1;
+                    assert!(page <= 5);
+                    if page == 5 && stop_at_cap {
+                        stop_in_handler.set();
+                    }
+                    let next = if page < 5 {
+                        Some(format!("next-{page}"))
+                    } else {
+                        fifth_cursor.map(str::to_owned)
+                    };
+                    let keys: &[&str] = if page == 5 && matched {
+                        &["fifth-key"]
+                    } else {
+                        &[]
+                    };
+                    Ok(HttpResponse {
+                        status: 200,
+                        url: url.to_owned(),
+                        headers: Vec::new(),
+                        body: encode_proto_search_response(keys, next.as_deref()),
+                    })
+                });
+                let mut keys = Vec::new();
+                let report = collect_collection_dedup_keys(
+                    &mock_client(Arc::clone(&transport)),
+                    &["Screenshots & recordings".to_owned()],
+                    SearchOptions {
+                        max_pages: 1,
+                        keyword_max_pages: None,
+                        budget: with_budget.then_some(&mut budget),
+                        reserve_calls: 0,
+                        sleep_enabled: false,
+                        stop_event: Some(&stop),
+                    },
+                    |_, found| keys.extend(found),
+                )
+                .unwrap();
+                let blocked = if stop_at_cap {
+                    Some(SearchWalkBlock::Stopped)
+                } else if fifth_cursor == Some("next-4") && !matched {
+                    Some(SearchWalkBlock::Stalled)
+                } else {
+                    None
+                };
+                assert_eq!(report.blocked, blocked);
+                assert_eq!(report.pages_read, 5);
+                assert_eq!(report.completed_sources, usize::from(blocked.is_none()));
+                assert_eq!(report.sources_checked, 1);
+                assert_eq!(
+                    keys,
+                    if matched {
+                        vec!["fifth-key"]
+                    } else {
+                        Vec::new()
+                    }
+                );
+                let capped = fifth_cursor == Some("next-5") && !stop_at_cap;
+                assert_eq!(
+                    report.capped_collections,
+                    if capped {
+                        vec!["Screenshots & recordings"]
+                    } else {
+                        Vec::new()
+                    },
+                    "with_budget={with_budget}, matched={matched}, cursor={fifth_cursor:?}, stop={stop_at_cap}"
+                );
+                assert_eq!(transport.calls().len(), 5);
+            }
+        }
     }
 }
 

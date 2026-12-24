@@ -128,11 +128,14 @@ data remain validated by their existing consumers and fixture checks.
 
 On Linux x86-64, `bash .github/scripts/check-modern-syntax.sh bootstrap`
 downloads only the pinned, SHA-256 verified linter releases into a disposable
-directory. Python 3.12+, Node 22, PowerShell 7.4.6+, Bash and Git must already
-be present. On other platforms, install the listed linter versions and
+directory. Python 3.12+, Node 22, PowerShell 7.4.6+, Bash, Git, curl,
+sha256sum, tar, xz and unzip must already be present. On other platforms,
+install the listed linter versions and
 PSScriptAnalyzer, then run the command without `bootstrap` from Git Bash
 (set `PYTHON=python` if required). Without bootstrap, the check does not
-download tools; a missing tool fails the check.
+download tools; a missing tool fails the check. Both modes require Node 22.
+Keep substantive Python and PowerShell code in tracked script files rather
+than inline shell or workflow bodies, so the same checks validate it.
 
 Keep the build target, feature set, and toolchain stable throughout an editing
 session. The first build of a cold cache can be expensive; switching checkout
