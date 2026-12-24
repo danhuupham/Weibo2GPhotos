@@ -23,6 +23,7 @@ use gpui_component::{
     h_flex,
     scroll::ScrollableElement,
     skeleton::Skeleton,
+    spinner::Spinner,
     tooltip::Tooltip,
     v_flex,
 };
@@ -859,7 +860,9 @@ impl DashboardPane {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(section_title(tr("Upload activity")))
+                    .child(upload_activity_heading(
+                        self.overview.is_some() && self.overview_task.is_some(),
+                    ))
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -945,6 +948,24 @@ fn library_setup(entity: &Entity<DashboardPane>) -> Stateful<Div> {
                     .debug_selector(|| "dashboard-check-connections".to_owned())
                     .on_click(move |_, _, cx| setup.update(cx, |_, cx| cx.emit(StudioRoute::Settings(Section::Connections))))
             }),
+        )
+}
+
+fn upload_activity_heading(refreshing: bool) -> Div {
+    h_flex()
+        .gap_2()
+        .child(section_title(tr("Upload activity")))
+        .child(
+            div()
+                .id("dashboard-refresh-indicator")
+                .size_3()
+                .flex_none()
+                .when(refreshing, |slot| {
+                    slot.debug_selector(|| "dashboard-refresh-loading".to_owned())
+                        .role(Role::Status)
+                        .aria_label(tr("Loading activity…"))
+                        .child(Spinner::new().xsmall().color(tone(Tone::Muted).into()))
+                }),
         )
 }
 
@@ -2401,6 +2422,152 @@ mod tests {
         );
         assert!(!home.path().join("config.toml").exists());
         assert!(!home.path().join("state.sqlite3").exists());
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn assert_dashboard_refresh_feedback(cx: &mut gpui::VisualTestContext, reading: bool) {
+        assert_eq!(
+            cx.debug_bounds("dashboard-refresh-loading")
+                .is_some_and(|bounds| bounds.size.width > px(0.) && bounds.size.height > px(0.)),
+            reading,
+            "show visible progress only for the real overview read"
+        );
+        if reading {
+            assert_eq!(
+                cx.update(Window::simulate_next_frame),
+                0,
+                "a retained overview with reduced motion must not request animation frames"
+            );
+        }
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn dashboard_refresh_retains_metrics_until_changed_overview_settles(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::preferences::{Language, Style};
+        use w2g_core::config_profiles::AlbumEntry;
+
+        let clock = cx.executor();
+        let (home, studio, dashboard, cx) =
+            studio_loader_fixture(cx, gpui::size(px(960.), px(560.))).unwrap();
+        let path = home.path().join("state.sqlite3");
+        let db = w2g_db::SyncDatabase::open(&path).unwrap();
+        let add_album = |n: usize| {
+            db.albums
+                .upsert_album_entry(
+                    None,
+                    AlbumEntry::new(format!("Fixture {n}"), vec![n.to_string()]),
+                )
+                .unwrap();
+        };
+        add_album(1);
+        studio.update(cx, super::super::StudioRoot::on_window_shown);
+        cx.run_until_parked();
+
+        let refresh = gpui::Keystroke::parse(if cfg!(target_os = "macos") {
+            "cmd-r"
+        } else {
+            "ctrl-r"
+        })
+        .unwrap();
+        for (ix, (width, height, language)) in
+            [(960., 560., Language::Vi), (1440., 900., Language::En)]
+                .into_iter()
+                .enumerate()
+        {
+            let count = ix + 1;
+            cx.update(|window, app| {
+                let mut style = Style::current(app);
+                style.language = language;
+                super::super::theme::update(app, style, window.appearance());
+            });
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            let metric = |n| format!("{}: {n}.", language.translate("Albums"));
+            let loading = language.translate("Loading activity…");
+            let labels = studio_loader_labels(cx).unwrap();
+            assert!(labels.contains(&metric(count)));
+            let layout = |cx: &mut gpui::VisualTestContext| {
+                [
+                    "dashboard-chart-3D",
+                    "chart-settled-empty",
+                    "dashboard-photo-status",
+                ]
+                .map(|selector| cx.debug_bounds(selector).expect(selector))
+            };
+            let settled_layout = layout(cx);
+
+            // A status-only refresh may coalesce. Commit new data so the production
+            // scheduler must dispatch a new overview read, and the final count proves it did.
+            let version = w2g_db::db_version_token(&path);
+            add_album(count + 1);
+            assert_ne!(w2g_db::db_version_token(&path), version);
+            cx.update(|window, app| window.dispatch_keystroke(refresh.clone(), app));
+            let mut observed_read = false;
+            for _ in 0..256 {
+                let (reading, busy) = dashboard.read_with(cx, |pane, _| {
+                    (pane.overview_task.is_some(), pane.state_task.is_some())
+                });
+                let labels = studio_loader_labels(cx).unwrap();
+                assert_eq!(layout(cx), settled_layout);
+                assert!(cx.debug_bounds("chart-loading").is_none());
+                assert!(cx.debug_bounds("photo-status-loading").is_none());
+                assert_eq!(labels.contains(loading), reading);
+                assert_dashboard_refresh_feedback(cx, reading);
+                if !busy && !reading {
+                    assert!(
+                        observed_read,
+                        "the status request did not trigger an overview read"
+                    );
+                    assert!(labels.contains(&metric(count + 1)));
+                    break;
+                }
+                assert!(labels.contains(&metric(count)));
+                if reading && !observed_read && width > 1000. {
+                    let target = cx
+                        .debug_bounds("dashboard-chart-Filtered")
+                        .expect("chart control stays accessible");
+                    let previous = dashboard.read_with(cx, |pane, _| pane.show_filtered);
+                    dispatch_retry_click(cx, target.center());
+                    assert_ne!(
+                        previous,
+                        dashboard.read_with(cx, |pane, _| pane.show_filtered)
+                    );
+                }
+                observed_read |= reading;
+                assert!(clock.tick(), "the outstanding request must be runnable");
+            }
+            dashboard.read_with(cx, |pane, _| {
+                assert!(observed_read && pane.state_task.is_none() && pane.overview_task.is_none());
+                assert!(pane.overview_error.is_none());
+            });
+            assert!(
+                studio_loader_labels(cx)
+                    .unwrap()
+                    .contains(&metric(count + 1))
+            );
+        }
+        // An unchanged Ctrl+R refreshes Studio status only. It must not
+        // advertise an overview read or flash the progress slot.
+        cx.update(|window, app| window.dispatch_keystroke(refresh, app));
+        assert!(dashboard.read_with(cx, |pane, _| {
+            pane.state_task.is_some() && pane.overview_task.is_none()
+        }));
+        for _ in 0..256 {
+            studio_loader_labels(cx).unwrap();
+            assert!(cx.debug_bounds("dashboard-refresh-loading").is_none());
+            let busy = dashboard.read_with(cx, |pane, _| {
+                assert!(pane.overview_task.is_none());
+                pane.state_task.is_some()
+            });
+            if !busy {
+                break;
+            }
+            assert!(clock.tick());
+        }
+        assert!(dashboard.read_with(cx, |pane, _| pane.state_task.is_none()));
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
