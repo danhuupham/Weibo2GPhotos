@@ -351,6 +351,34 @@ pub fn archive_to_trash_pass_with_sleep(
     run_trash_pass(db_path, dry_run, &mut client, &ArchiveTrashPass)
 }
 
+/// A finished bulk Trash restore, separating unique remote keys from local aliases.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RestoreReport {
+    /// Distinct locally trashed keys selected by the requested provenance.
+    pub candidate_keys: usize,
+    /// Candidates not listed in a completed bin scan; not proof of permanent deletion.
+    /// Absent when no bin scan was necessary (no candidates or local-only preview).
+    pub not_listed_keys: Option<usize>,
+    /// Restore requests accepted by Google Photos, without per-photo confirmation.
+    pub accepted_batches: usize,
+    pub accepted_keys: usize,
+    /// Local trashed rows updated by accepted batches, including aliases of the same key.
+    pub updated_rows: usize,
+}
+
+impl RestoreReport {
+    /// Historical count returned to existing callers: unique local candidates in a
+    /// dry run, local alias rows updated in a live run.
+    #[must_use]
+    pub const fn legacy_count(self, dry_run: bool) -> usize {
+        if dry_run {
+            self.candidate_keys
+        } else {
+            self.updated_rows
+        }
+    }
+}
+
 fn normalize_restore_sources(sources: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -475,6 +503,26 @@ pub fn restore_trash_sources_pass(
     )
 }
 
+/// Restore one source and report distinct candidates, accepted requests and local updates.
+pub fn restore_trash_report(
+    gp_auth_data: &str,
+    db_path: &Path,
+    gp_client: Option<&GPhotosClient>,
+    keyword: &str,
+    dry_run: bool,
+    stop_event: Option<&StopEvent>,
+) -> Result<RestoreReport, MaintError> {
+    restore_trash_sources_report_with_sleep(
+        gp_auth_data,
+        db_path,
+        gp_client,
+        &[keyword.to_owned()],
+        dry_run,
+        stop_event,
+        true,
+    )
+}
+
 struct RestoreTrashPrepared {
     candidates: BTreeSet<String>,
     label: String,
@@ -486,7 +534,7 @@ struct RestoreTrashPass<'a> {
 
 impl TrashPassSpec for RestoreTrashPass<'_> {
     type Prepared = RestoreTrashPrepared;
-    type Summary = usize;
+    type Summary = RestoreReport;
 
     fn prepare(
         &self,
@@ -502,7 +550,7 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
                 &[],
                 &format!("No trashed database entries recorded for {label}."),
             );
-            return Ok(Err(0));
+            return Ok(Err(RestoreReport::default()));
         }
         Ok(Ok(RestoreTrashPrepared { candidates, label }))
     }
@@ -517,16 +565,19 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
             None,
             &[],
             &format!(
-                "[dry-run] Found {} candidate photo(s) in state.sqlite3 for {}.",
+                "[dry-run] Found {} unique candidate key(s) in state.sqlite3 for {}. Google Photos Trash was not checked.",
                 prepared.candidates.len(),
                 prepared.label
             ),
         );
-        prepared.candidates.len()
+        RestoreReport {
+            candidate_keys: prepared.candidates.len(),
+            ..RestoreReport::default()
+        }
     }
 
     fn on_empty(&self, _prepared: &Self::Prepared) -> Self::Summary {
-        0
+        RestoreReport::default()
     }
 
     fn on_stopped(&self, _prepared: &Self::Prepared) -> Result<Self::Summary, MaintError> {
@@ -549,71 +600,102 @@ impl TrashPassSpec for RestoreTrashPass<'_> {
             return Err(MaintError::RestoreStoppedBeforeApply);
         }
 
+        let candidate_keys = prepared.candidates.len();
         let to_restore: Vec<String> = prepared
             .candidates
             .into_iter()
             .filter(|key| bin_keys.contains(key))
             .collect();
+        let not_listed_keys = candidate_keys - to_restore.len();
+        let mut report = RestoreReport {
+            candidate_keys,
+            not_listed_keys: Some(not_listed_keys),
+            ..RestoreReport::default()
+        };
         if to_restore.is_empty() {
             log_info(
                 "maintenance.search_trash",
                 None,
                 &[],
                 &format!(
-                    "None of the candidate keys for {} remain in Google Photos bin.",
+                    "None of the {candidate_keys} candidate keys for {} were listed in the completed Google Photos Trash scan. No restore requests were sent; permanent deletion was not established.",
                     prepared.label
                 ),
             );
-            return Ok(0);
+            return Ok(report);
         }
 
         let sleep_enabled = client.sleep_enabled;
         let stop_event = client.stop_event;
         let client_ref = client.client()?;
-        let mut updated = 0usize;
         for (index, chunk) in to_restore.chunks(RESTORE_BATCH_SIZE).enumerate() {
             if stop_event.is_some_and(StopEvent::is_set) {
                 return Err(if index == 0 {
                     MaintError::RestoreStoppedBeforeApply
                 } else {
-                    MaintError::RestoreApplyInterrupted { persisted: updated }
+                    MaintError::RestoreApplyInterrupted {
+                        persisted: report.updated_rows,
+                    }
                 });
             }
             match restore_trash_batch(client_ref, chunk, sleep_enabled, stop_event) {
-                Ok(()) => match rw_db.photos.restore_trashed_by_dedup_keys_any_note(chunk) {
-                    Ok(count) => updated += count,
-                    Err(db_err) => {
-                        log_error(
-                            "maintenance.search_trash",
-                            Some("restore_db_persist_failed"),
-                            &[
-                                ("action", LogFieldValue::from("restore")),
-                                ("persisted", LogFieldValue::from(updated)),
-                                ("remote_keys", LogFieldValue::from(chunk.join(", "))),
-                                ("error", LogFieldValue::from(db_err.to_string())),
-                            ],
-                            &format!(
-                                "Google Photos restored {} item(s) but state.sqlite3 persistence failed; those rows still look trashed locally.",
-                                chunk.len()
-                            ),
-                        );
-                        return Err(MaintError::from(db_err).incomplete_apply("Restore", updated));
+                Ok(()) => {
+                    report.accepted_batches += 1;
+                    report.accepted_keys += chunk.len();
+                    match rw_db.photos.restore_trashed_by_dedup_keys_any_note(chunk) {
+                        Ok(count) => report.updated_rows += count,
+                        Err(db_err) => {
+                            log_error(
+                                "maintenance.search_trash",
+                                Some("restore_db_persist_failed"),
+                                &[
+                                    ("action", LogFieldValue::from("restore")),
+                                    ("persisted", LogFieldValue::from(report.updated_rows)),
+                                    ("remote_keys", LogFieldValue::from(chunk.join(", "))),
+                                    ("error", LogFieldValue::from(db_err.to_string())),
+                                ],
+                                &format!(
+                                    "Google Photos accepted the restore batch for {} key(s) but state.sqlite3 persistence failed; those rows still look trashed locally.",
+                                    chunk.len()
+                                ),
+                            );
+                            return Err(MaintError::from(db_err)
+                                .incomplete_apply("Restore", report.updated_rows));
+                        }
                     }
-                },
+                }
                 Err(RpcError::Aborted(_)) => {
                     // The RPC may have started. Zero persisted rows does not prove no remote changes.
-                    return Err(MaintError::RestoreApplyInterrupted { persisted: updated });
+                    return Err(MaintError::RestoreApplyInterrupted {
+                        persisted: report.updated_rows,
+                    });
                 }
-                Err(err) => return Err(MaintError::from(err).incomplete_apply("Restore", updated)),
+                Err(err) => {
+                    return Err(
+                        MaintError::from(err).incomplete_apply("Restore", report.updated_rows)
+                    );
+                }
             }
         }
         log_info(
             "maintenance.search_trash",
             Some("restore_trash_done"),
-            &[("restored", LogFieldValue::Int(updated as i64))],
-            &format!("Restored {updated} photo(s) for {}.", prepared.label),
+            &[
+                ("restored", LogFieldValue::from(report.updated_rows)),
+                ("candidate_keys", LogFieldValue::from(candidate_keys)),
+                ("not_listed_keys", LogFieldValue::from(not_listed_keys)),
+                (
+                    "accepted_batches",
+                    LogFieldValue::from(report.accepted_batches),
+                ),
+                ("accepted_keys", LogFieldValue::from(report.accepted_keys)),
+            ],
+            &format!(
+                "Restore for {}: {candidate_keys} candidate key(s), {not_listed_keys} not listed in the completed Trash scan; accepted {} batch(es) for {} unique key(s), updated {} local row(s). Individual photos were not confirmed.",
+                prepared.label, report.accepted_batches, report.accepted_keys, report.updated_rows
+            ),
         );
-        Ok(updated)
+        Ok(report)
     }
 }
 
@@ -627,6 +709,28 @@ pub fn restore_trash_sources_pass_with_sleep(
     stop_event: Option<&StopEvent>,
     sleep_enabled: bool,
 ) -> Result<usize, MaintError> {
+    restore_trash_sources_report_with_sleep(
+        gp_auth_data,
+        db_path,
+        gp_client,
+        sources,
+        dry_run,
+        stop_event,
+        sleep_enabled,
+    )
+    .map(|report| report.legacy_count(dry_run))
+}
+
+/// Restore sources in one bin walk, or preview the distinct local candidates without RPCs.
+pub fn restore_trash_sources_report_with_sleep(
+    gp_auth_data: &str,
+    db_path: &Path,
+    gp_client: Option<&GPhotosClient>,
+    sources: &[String],
+    dry_run: bool,
+    stop_event: Option<&StopEvent>,
+    sleep_enabled: bool,
+) -> Result<RestoreReport, MaintError> {
     let normalized = normalize_restore_sources(sources);
     if normalized.is_empty() {
         log_info(
@@ -635,7 +739,7 @@ pub fn restore_trash_sources_pass_with_sleep(
             &[],
             "No restore sources specified.",
         );
-        return Ok(0);
+        return Ok(RestoreReport::default());
     }
 
     let mut client = PassClient::new(gp_client, gp_auth_data, sleep_enabled, stop_event);

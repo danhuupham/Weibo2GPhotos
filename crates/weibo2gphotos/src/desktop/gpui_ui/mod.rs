@@ -55,6 +55,9 @@ use self::{
     settings::SettingsPane,
 };
 
+#[cfg(test)]
+pub(super) use locale::Language as TestLanguage;
+
 #[cfg(windows)]
 pub(super) use locale::Language as TrayLanguage;
 

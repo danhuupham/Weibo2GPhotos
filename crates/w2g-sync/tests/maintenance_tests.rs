@@ -63,6 +63,8 @@ mod tests {
         NotAccepted,
     }
 
+    type ScriptedBinPage = (Option<&'static str>, Value);
+
     #[derive(Default)]
     struct MockFeMaintenanceBackend {
         trashed: Mutex<Vec<String>>,
@@ -84,6 +86,8 @@ mod tests {
         auth_fail_cover_album: Mutex<Option<String>>,
         gated_collection_album: Mutex<Option<String>>,
         bin_keys: Mutex<Vec<String>>,
+        scripted_bin_pages: Mutex<Option<std::collections::VecDeque<ScriptedBinPage>>>,
+        unexpected_bin_reads: AtomicUsize,
         repeat_bin_cursor: bool,
         stop_bin_listing: Mutex<Option<Arc<StopEvent>>>,
         stop_after_restore: Option<Arc<StopEvent>>,
@@ -164,7 +168,18 @@ mod tests {
             w.write_message(1, |item| item.write_str(4, &dk)).unwrap();
             Ok(w.into_bytes())
         }
-        fn get_user_trash_page(&self, _: Option<&str>) -> Result<Value, RpcError> {
+        fn get_user_trash_page(&self, cursor: Option<&str>) -> Result<Value, RpcError> {
+            if let Some(pages) = self.scripted_bin_pages.lock().unwrap().as_mut() {
+                if let Some((expected_cursor, payload)) = pages.pop_front()
+                    && cursor == expected_cursor
+                {
+                    return Ok(payload);
+                }
+                self.unexpected_bin_reads.fetch_add(1, Ordering::SeqCst);
+                return Err(RpcError::Other(format!(
+                    "unexpected fixture bin cursor: {cursor:?}"
+                )));
+            }
             if let Some(stop) = self.stop_bin_listing.lock().unwrap().as_ref() {
                 stop.set();
                 return Ok(json!([[], "next-page"]));
@@ -1981,6 +1996,321 @@ mod tests {
         );
         let ro = w2g_db::ReadOnlyDb::open(&settings.db_path).unwrap();
         assert_eq!(ro.trashed_dedup_keys_with_note(&note).unwrap(), ["dk1"]);
+    }
+
+    const RESTORE_LISTING_SOURCE: &str = "fixture-restore";
+    const RESTORE_LISTING_PIDS: [&str; 4] = [
+        "fixture-photo-a",
+        "fixture-alias-a",
+        "fixture-photo-b",
+        "fixture-peer",
+    ];
+
+    fn restore_listing_fixture(dir: &Path) -> Settings {
+        let (settings, db) = temp_settings_and_db(dir, vec![]);
+        for (pid, key) in RESTORE_LISTING_PIDS.into_iter().zip([
+            "fixture-a",
+            "fixture-a",
+            "fixture-b",
+            "fixture-peer-key",
+        ]) {
+            record_budget_fixture(&db, pid, key);
+        }
+        let selected = format_trash_note(RESTORE_LISTING_SOURCE);
+        assert_eq!(
+            db.photos
+                .mark_trashed_by_dedup_keys(&HashMap::from([
+                    ("fixture-a".to_owned(), selected.clone()),
+                    ("fixture-b".to_owned(), selected),
+                    ("fixture-peer-key".to_owned(), format_trash_note("other")),
+                ]))
+                .unwrap(),
+            4
+        );
+        settings
+    }
+
+    fn restore_listing_snapshot(db_path: &Path) -> Vec<Value> {
+        let db = w2g_db::ReadOnlyDb::open(db_path).unwrap();
+        RESTORE_LISTING_PIDS
+            .iter()
+            .map(|pid| {
+                serde_json::to_value(db.query_photo_detail("u1", pid).unwrap().unwrap()).unwrap()
+            })
+            .collect()
+    }
+
+    fn scripted_restore_backend(
+        pages: std::collections::VecDeque<ScriptedBinPage>,
+    ) -> Arc<MockFeMaintenanceBackend> {
+        Arc::new(MockFeMaintenanceBackend {
+            scripted_bin_pages: Mutex::new(Some(pages)),
+            ..MockFeMaintenanceBackend::default()
+        })
+    }
+
+    fn assert_bin_script_drained(backend: &MockFeMaintenanceBackend) {
+        assert_eq!(
+            backend.unexpected_bin_reads.load(Ordering::SeqCst),
+            0,
+            "no extra or mismatched bin requests"
+        );
+        assert!(
+            backend
+                .scripted_bin_pages
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .is_empty(),
+            "all expected bin pages must be requested"
+        );
+    }
+
+    fn assert_malformed_bin_page_stops_restore(malformed: &Value) {
+        let dir = TempDir::new().unwrap();
+        let settings = restore_listing_fixture(dir.path());
+        let before = restore_listing_snapshot(&settings.db_path);
+        let backend = scripted_restore_backend(
+            [
+                (
+                    None,
+                    json!([[["fixture-photo-a", null, null, "fixture-a"]], "next"]),
+                ),
+                (Some("next"), malformed.clone()),
+            ]
+            .into(),
+        );
+        let gp = mock_gp_client(&backend);
+        let result = restore_test_source(&settings, &gp, RESTORE_LISTING_SOURCE, false);
+        assert_bin_script_drained(&backend);
+        let after = restore_listing_snapshot(&settings.db_path);
+        assert_eq!(
+            backend.restore_calls.load(Ordering::SeqCst),
+            0,
+            "malformed page {malformed}: no restore RPC may run, got {result:?}"
+        );
+        assert!(backend.restored.lock().unwrap().is_empty());
+        assert!(
+            matches!(
+                &result,
+                Err(w2g_sync::maint::MaintError::GPhotos(
+                    w2g_gphotos::error::GPhotosError::Rpc(RpcError::WireDecode(_))
+                ))
+            ),
+            "malformed bin page must report a decoding error, got {result:?}"
+        );
+        assert_eq!(
+            after, before,
+            "both aliases, missing candidate, and peer remain unchanged"
+        );
+    }
+
+    #[test]
+    fn restore_rejects_malformed_bin_envelope_before_any_mutation() {
+        assert_malformed_bin_page_stops_restore(&json!({"unexpected": true}));
+    }
+
+    #[test]
+    fn restore_rejects_malformed_bin_item_slot_before_any_mutation() {
+        assert_malformed_bin_page_stops_restore(&json!([{"unexpected": true}, null]));
+    }
+
+    #[test]
+    fn restore_rejects_malformed_bin_cursor_before_any_mutation() {
+        assert_malformed_bin_page_stops_restore(&json!([[], 42]));
+    }
+
+    #[test]
+    fn restore_rejects_malformed_bin_row_object_before_any_mutation() {
+        assert_malformed_bin_page_stops_restore(&json!([[{"unexpected": true}], null]));
+    }
+
+    #[test]
+    fn restore_rejects_malformed_bin_row_key_before_any_mutation() {
+        assert_malformed_bin_page_stops_restore(&json!([
+            [["fixture-photo-b", null, null, 42]],
+            null
+        ]));
+    }
+
+    #[test]
+    fn restore_rejects_malformed_bin_row_beside_usable_key_before_any_mutation() {
+        assert_malformed_bin_page_stops_restore(&json!([
+            [
+                ["fixture-photo-b", null, null, "fixture-b"],
+                ["unreadable", null, null, ""]
+            ],
+            null
+        ]));
+    }
+
+    #[test]
+    fn restore_follows_fresh_empty_bin_pages_and_preserves_valid_terminal_shapes() {
+        for terminal in [
+            json!([]),
+            json!([null]),
+            json!([null, null]),
+            json!([[]]),
+            json!([[], null]),
+            json!([[], ""]),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let settings = restore_listing_fixture(dir.path());
+            let before = restore_listing_snapshot(&settings.db_path);
+            let backend = scripted_restore_backend(
+                [
+                    (
+                        None,
+                        json!([[["fixture-photo-a", null, null, "fixture-a"]], "empty"]),
+                    ),
+                    (Some("empty"), json!([[], "duplicate"])),
+                    (
+                        Some("duplicate"),
+                        json!([[["fixture-photo-a", null, null, "fixture-a"]], "terminal"]),
+                    ),
+                    (Some("terminal"), terminal.clone()),
+                ]
+                .into(),
+            );
+            let gp = mock_gp_client(&backend);
+            // The legacy return value counts local alias rows, not unique remote keys.
+            assert_eq!(
+                restore_test_source(&settings, &gp, RESTORE_LISTING_SOURCE, false).unwrap(),
+                2,
+                "valid terminal page {terminal}"
+            );
+            assert_bin_script_drained(&backend);
+            assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(backend.restored.lock().unwrap().as_slice(), ["fixture-a"]);
+            let after = restore_listing_snapshot(&settings.db_path);
+            for alias in &after[..2] {
+                assert_eq!(alias["status"], "uploaded");
+                assert!(alias["last_error"].is_null());
+            }
+            assert_eq!(
+                after[2..],
+                before[2..],
+                "missing candidate and peer stay trashed"
+            );
+        }
+    }
+
+    #[test]
+    fn restore_listing_dry_run_counts_unique_candidates_without_remote_reads() {
+        let dir = TempDir::new().unwrap();
+        let settings = restore_listing_fixture(dir.path());
+        let before = restore_listing_snapshot(&settings.db_path);
+        // An empty scripted queue rejects any bin lookup, including a first page.
+        let backend = scripted_restore_backend(std::collections::VecDeque::new());
+        let gp = mock_gp_client(&backend);
+        assert_eq!(
+            restore_test_source(&settings, &gp, RESTORE_LISTING_SOURCE, true).unwrap(),
+            2
+        );
+        assert_eq!(
+            restore_test_source(&settings, &gp, "unrecorded-source", false).unwrap(),
+            0
+        );
+        assert_bin_script_drained(&backend);
+        assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 0);
+        assert!(backend.restored.lock().unwrap().is_empty());
+        assert_eq!(restore_listing_snapshot(&settings.db_path), before);
+    }
+
+    #[test]
+    fn restore_report_distinguishes_candidates_accepted_keys_and_local_aliases() {
+        use w2g_sync::maint::search_trash::{
+            RestoreReport, restore_trash_sources_report_with_sleep,
+        };
+
+        let dir = TempDir::new().unwrap();
+        let settings = restore_listing_fixture(dir.path());
+        let before = restore_listing_snapshot(&settings.db_path);
+        let sources = [RESTORE_LISTING_SOURCE.to_owned()];
+        let backend = scripted_restore_backend(std::collections::VecDeque::new());
+        let gp = mock_gp_client(&backend);
+        let run = |dry_run| {
+            restore_trash_sources_report_with_sleep(
+                &settings.gp_auth_data,
+                &settings.db_path,
+                Some(&gp),
+                &sources,
+                dry_run,
+                None,
+                false,
+            )
+            .unwrap()
+        };
+
+        assert_eq!(
+            run(true),
+            RestoreReport {
+                candidate_keys: 2,
+                ..RestoreReport::default()
+            }
+        );
+        assert_eq!(restore_listing_snapshot(&settings.db_path), before);
+        assert_bin_script_drained(&backend);
+        assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 0);
+        *backend.scripted_bin_pages.lock().unwrap() = Some(
+            [(
+                None,
+                json!([[["fixture-photo-a", null, null, "fixture-a"]], null]),
+            )]
+            .into(),
+        );
+
+        assert_eq!(
+            run(false),
+            RestoreReport {
+                candidate_keys: 2,
+                not_listed_keys: Some(1),
+                accepted_batches: 1,
+                accepted_keys: 1,
+                updated_rows: 2,
+            }
+        );
+        assert_bin_script_drained(&backend);
+        assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.restored.lock().unwrap().as_slice(), ["fixture-a"]);
+        let after = restore_listing_snapshot(&settings.db_path);
+        for alias in &after[..2] {
+            assert_eq!(alias["status"], "uploaded");
+            assert!(alias["last_error"].is_null());
+        }
+        assert_eq!(after[2..], before[2..]);
+
+        // The remaining candidate is not listed. A successful scan cannot tell
+        // whether it was permanently deleted, and sends no additional request.
+        *backend.scripted_bin_pages.lock().unwrap() = Some([(None, json!([[], null]))].into());
+        assert_eq!(
+            run(false),
+            RestoreReport {
+                candidate_keys: 1,
+                not_listed_keys: Some(1),
+                ..RestoreReport::default()
+            }
+        );
+        assert_bin_script_drained(&backend);
+        assert_eq!(restore_listing_snapshot(&settings.db_path), after);
+        assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 1);
+
+        // With neither an eligible source nor local candidates, no scan occurs.
+        let report = restore_trash_sources_report_with_sleep(
+            &settings.gp_auth_data,
+            &settings.db_path,
+            Some(&gp),
+            &["unrecorded-source".to_owned()],
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(report, RestoreReport::default());
+        assert_bin_script_drained(&backend);
+        assert_eq!(backend.restore_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(restore_listing_snapshot(&settings.db_path), after);
     }
 
     fn seed_restore_provenance_fixture(db: &SyncDatabase) {

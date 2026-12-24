@@ -23,9 +23,10 @@ use w2g_gphotos::search::{
 use super::cleanup_provenance::{self, ARCHIVED_WITHOUT_SOURCE};
 use crate::maint::error::{MaintError, split_non_auth_rpc};
 pub use crate::maint::search_trash_restore::{
-    ArchiveTrashSummary, archive_to_trash_pass, archive_to_trash_pass_with_sleep,
-    restore_trash_pass, restore_trash_pass_with_sleep, restore_trash_sources_pass,
-    restore_trash_sources_pass_with_sleep,
+    ArchiveTrashSummary, RestoreReport, archive_to_trash_pass, archive_to_trash_pass_with_sleep,
+    restore_trash_pass, restore_trash_pass_with_sleep, restore_trash_report,
+    restore_trash_sources_pass, restore_trash_sources_pass_with_sleep,
+    restore_trash_sources_report_with_sleep,
 };
 
 const TRASH_BATCH_SIZE: usize = 50;
