@@ -323,6 +323,41 @@ owns GPUI startup and shutdown. The
 shared operations and the authenticated IPC backend.
 
 
+### Hosted Windows desktop capability
+
+The optional, path-filtered
+[Windows desktop preflight](../../.github/workflows/windows-desktop-preflight.yml)
+runs on the same `windows-latest` hosted runner label as Studio CI. It can also
+be dispatched manually. It is not a required release check. The probe refuses
+to run outside a GitHub-hosted Windows VM. It checks an active input desktop,
+creates a small synthetic window, verifies ownership and foreground focus
+before one unmodified F13 pair, and confirms the marked key events reach that
+window. It captures only the synthetic client into memory and checks its two
+colors; no screen capture or image artifact is retained. The job fails if any
+capability is unavailable, and does not try to force an interactive session.
+
+The probe logs the owned window's actual DPI under per-monitor-v2 awareness.
+A result of 96 DPI is not a 125% or 150% scaling check. This is a runner
+capability check, not native Studio layout, keyboard workflow, tray or
+active-job shutdown evidence. The separate guard tests use stand-ins and
+send no input.
+
+A separate optional native demo job reuses the minimized Studio smoke's
+locally installed Framework UI Automation client and MTA preflight before
+building and launching the real Studio GPUI
+window with the disposable Normal fixture at a requested logical 960×560
+size. It independently checks the input session and exact foreground owner,
+reads only matching UI Automation controls and focus under that window with a
+bounded numeric/name-index protocol (no raw provider output), and
+uses fixed keyboard input to open the scoped Alpine light profile removal
+review. Cancel must receive focus, both Escape and Enter on Cancel must
+restore focus to the opener, and the synthetic configuration and logical
+library contents must stay unchanged. A targeted native Close must exit
+cleanly and remove the demo home. The job logs the actual window DPI and
+client size, and captures no screenshots. This tests the offline Studio
+workspaces, not the production shell, tray Open/Quit or active jobs; a
+96 DPI run does not cover increased-DPI layout.
+
 ### Synthetic first-use and recovery checks
 
 The offline acceptance tests use a fresh temporary database, synthetic source
