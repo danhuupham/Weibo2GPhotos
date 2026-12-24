@@ -102,16 +102,15 @@ class Journey:
         if desktop is None:
             return None
         desktop.clear_cache()
-        for i in range(desktop.get_child_count()):
-            app = desktop.get_child_at_index(i)
-            if app and app.get_process_id() == self.app.pid:
-                break
-        else:
+        matches = [child for i in range(desktop.get_child_count())
+                   if (child := desktop.get_child_at_index(i)) is not None
+                   and child.get_process_id() == self.app.pid]
+        if len(matches) != 1:
             return None
-        focused = None
+        focused = []
         labels = set()
         dialog_names = set()
-        stack = [(app, (), False)]
+        stack = [(matches[0], (), False)]
         while stack:
             node, path, in_dialog = stack.pop()
             states = node.get_state_set()
@@ -123,11 +122,13 @@ class Journey:
             if in_dialog:
                 dialog_names.add(label[1])
             if states.contains(Atspi.StateType.FOCUSED):
-                focused = Focus(label, path)
+                focused.append(Focus(label, path))
             for i in range(node.get_child_count()):
                 if child := node.get_child_at_index(i):
                     stack.append((child, (*path, i), in_dialog))
-        return Snapshot(focused, labels, dialog_names)
+        if len(focused) > 1:
+            return None
+        return Snapshot(focused[0] if focused else None, labels, dialog_names)
 
     def observe(self, description, predicate):
         def probe():
@@ -214,12 +215,15 @@ def library_snapshot():
     db = paths[0]
     digest = hashlib.sha256()
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("BEGIN")
         counts = conn.execute(
             "SELECT (SELECT count(*) FROM albums), (SELECT count(*) FROM photos), "
             "(SELECT count(*) FROM sync_runs)"
         ).fetchone()
         if counts != (8, 400, 18):
             raise RuntimeError("expected the populated Errors demo")
+        # SQLite's SQL dump omits the schema gate's user_version.
+        digest.update(f"user_version={conn.execute('PRAGMA user_version').fetchone()[0]}\n".encode("ascii"))
         for line in conn.iterdump():
             digest.update((line + "\n").encode("utf-8"))
     return db, digest.digest(), (db.parent / "config.toml").read_bytes()

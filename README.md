@@ -641,7 +641,9 @@ filter by status, inspect the source post or set an uploaded photo as the cover.
 Studio and the CLI share `state.sqlite3`. It holds album assignments, upload
 history, pending work and cover choices. Read
 [storage and run safety](docs/design/storage-and-run-safety.md#the-state-database)
-before changing local state.
+before changing local state. Follow the
+[rollback procedure](docs/design/storage-and-run-safety.md#rollback-to-a-previous-build)
+before switching back to an older release.
 
 ## Development
 
@@ -652,14 +654,19 @@ Use synthetic data for development and keep live accounts out of CI. Run
 
 ### Run checks
 
-Enable Git hooks once per trusted checkout.
+Enable Git hooks once per trusted checkout. Check the current
+`git config --get core.hooksPath` first. If no hooks path is configured:
 
 ```powershell
 git config core.hooksPath .githooks
 ```
 
-Run `cargo check-docs` for Markdown or `cargo gate --fast` while developing.
-Before pushing, run `cargo gate`. See
+Keep an existing local hook wrapper that delegates to the repository's hooks;
+do not replace or bypass it while developing.
+
+Run `cargo check-docs` for Markdown or use the scoped developer checks for
+the Rust package or Studio feature you are editing. `cargo gate --fast` is a
+broader workspace check. Before pushing, run the full `cargo gate`. See
 [development tools](CONTRIBUTING.md#development-tools) and the
 [quality gate](docs/design/architecture.md#quality-gate).
 

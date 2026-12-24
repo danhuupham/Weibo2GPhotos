@@ -35,6 +35,7 @@ use super::{
     launcher::LauncherJob,
     notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, SyncAck},
     number,
+    settings::Section,
 };
 use crate::desktop::dashboard_cache::{DashboardState, cached_overview, remember_overview};
 use crate::desktop::runtime::DesktopRuntime;
@@ -941,7 +942,8 @@ fn library_setup(entity: &Entity<DashboardPane>) -> Stateful<Div> {
                     }),
             ).child({
                 Button::new("setup-connections").outline().label(tr("Check connections"))
-                    .on_click(move |_, _, cx| setup.update(cx, |_, cx| cx.emit(StudioRoute::Connections)))
+                    .debug_selector(|| "dashboard-check-connections".to_owned())
+                    .on_click(move |_, _, cx| setup.update(cx, |_, cx| cx.emit(StudioRoute::Settings(Section::Connections))))
             }),
         )
 }

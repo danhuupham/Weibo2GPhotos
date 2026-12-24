@@ -904,7 +904,10 @@ mod tests {
                 pane.stage = Stage::Profile;
                 assert_lookup_actions_blocked(pane, &actions, cx);
                 pane.stage = Stage::Lookups;
-                pane.confirmation = Some(Confirmation::Remove("Fixture B".into()));
+                pane.confirmation = Some(Confirmation::Remove {
+                    id: 1,
+                    name: "Fixture B".into(),
+                });
                 assert_lookup_actions_blocked(pane, &actions, cx);
                 pane.revert(cx);
                 // Even a clean revert of the same saved album replaces its draft.

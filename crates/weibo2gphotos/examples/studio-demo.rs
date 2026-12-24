@@ -24,10 +24,16 @@ struct Args {
     /// Validate the library without opening a window.
     #[arg(long)]
     check: bool,
+    /// Check native numeric shaping and Han fallback with an installed proportional font.
+    #[arg(long, conflicts_with = "check")]
+    check_typography: Option<String>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    if let Some(family) = args.check_typography {
+        return weibo2gphotos::desktop::demo::check_typography(family);
+    }
     let scenario = match args.library {
         Library::Empty => Scenario::Empty,
         Library::Normal => Scenario::Normal,
