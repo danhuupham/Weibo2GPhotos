@@ -903,7 +903,17 @@ impl Render for StudioRoot {
                 .as_ref()
                 .is_some_and(|pane| pane.read(cx).dialog_is_open());
         let compact = content_viewport(window).width < px(COMPACT_RAIL_BREAKPOINT);
-        let rail = self.render_rail(compact, cx).into_any_element();
+        let viewport = window.viewport_size();
+        // Kit retains the Sidebar list's overdraw from its first viewport height.
+        // A hidden window can be drawn before its native bounds are initialized.
+        let rail = if [viewport.width, viewport.height]
+            .into_iter()
+            .all(|extent| extent > px(0.) && extent.as_f32().is_finite())
+        {
+            self.render_rail(compact, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
         let rail = if dialog_open {
             div()
                 .relative()
@@ -1100,6 +1110,115 @@ mod interaction_tests {
         studio.update(cx, |studio, cx| {
             assert!(studio.dashboard.read(cx).has_loaded_state());
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn startup_sidebar_rows_after_hidden_restore(cx: &mut TestAppContext) {
+        // A valid tiny first extent works too. A negative native extent used to
+        // cache negative overdraw in Kit's Sidebar and leave all six rows blank.
+        for (initial, restored) in [
+            (size(px(1600.), px(-3200.)), size(px(1602.), px(932.))),
+            (size(px(1.), px(1.)), size(px(960.), px(560.))),
+        ] {
+            let temp = tempfile::tempdir().expect("create an isolated Studio home");
+            let runtime = fixture_runtime(temp.path());
+            let handle = cx.open_window(initial, |window, cx| {
+                StudioRoot::in_kit(runtime, false, window, cx)
+            });
+            let mut cx = gpui::VisualTestContext::from_window(*handle, cx);
+            cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+            let studio = handle.root(&mut cx).unwrap().read_with(&cx, |root, _| {
+                StudioRoot::entity(root).expect("mount Studio inside Kit")
+            });
+            cx.simulate_accessibility_activation();
+            let hidden = screen(&mut cx).expect("paint the hidden-size fixture");
+            assert!(!hidden.contains("\"role\": \"TreeItem\""));
+
+            // Even if Show is dispatched before final native placement,
+            // another frame at the unusable extent must not poison the rail.
+            studio.update(&mut cx, StudioRoot::on_window_shown);
+            screen(&mut cx).expect("paint while placement is pending");
+            cx.simulate_resize(restored);
+            cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+            let shown = screen(&mut cx).expect("paint Studio after show");
+            let tree: serde_json::Value = serde_json::from_str(&shown).unwrap();
+            let rows: Vec<_> = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| node["aria"]["role"] == "TreeItem")
+                .collect();
+            assert_eq!(
+                rows.len(),
+                Workspace::MAIN.len(),
+                "navigation rows after restoring {initial:?}"
+            );
+            for page in Workspace::MAIN {
+                assert!(
+                    rows.iter()
+                        .any(|node| node["aria"]["label"] == tr(page.label())),
+                    "missing {page:?}"
+                );
+            }
+            // Traverse the actual Sidebar's shared Tab stop and activate its
+            // second row rather than bypassing it with a global shortcut.
+            cx.simulate_keystrokes("tab down enter");
+            cx.run_until_parked();
+            assert!(studio.read_with(&cx, |studio, _| studio.page == Workspace::Issues));
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn sidebar_keyboard_navigation_after_hide_and_restore(cx: &mut TestAppContext) {
+        for invalid_extent in [false, true] {
+            let temp = tempfile::tempdir().expect("create an isolated Studio home");
+            let runtime = fixture_runtime(temp.path());
+            let handle = cx.open_window(size(px(1602.), px(932.)), |window, cx| {
+                StudioRoot::in_kit(runtime, true, window, cx)
+            });
+            let mut cx = gpui::VisualTestContext::from_window(*handle, cx);
+            let studio = handle.root(&mut cx).unwrap().read_with(&cx, |root, _| {
+                StudioRoot::entity(root).expect("mount Studio inside Kit")
+            });
+            cx.simulate_accessibility_activation();
+            screen(&mut cx).expect("paint normal Studio");
+            cx.simulate_keystrokes("tab down");
+            let tree: serde_json::Value =
+                serde_json::from_str(&screen(&mut cx).expect("paint the focused navigation row"))
+                    .unwrap();
+            let active = tree["active_descendant_focus"]
+                .as_str()
+                .expect("sidebar has a focused row before hiding");
+            assert_eq!(tree["nodes"][active]["aria"]["label"], tr("Issues"));
+            assert!(studio.read_with(&cx, |studio, _| studio.page == Workspace::Dashboard));
+
+            cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+            if invalid_extent {
+                cx.simulate_resize(size(px(1600.), px(-3200.)));
+            }
+            screen(&mut cx).expect("paint while hidden");
+            if invalid_extent {
+                cx.simulate_resize(size(px(1602.), px(932.)));
+            }
+            cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+            studio.update(&mut cx, StudioRoot::on_window_shown);
+            screen(&mut cx).expect("paint the restored navigation rail");
+            // An ordinary hide retains the focused row. Kit's virtualized menu
+            // loses its roving target when no item can be laid out; in that
+            // case a keyboard user must still be able to reenter the rail.
+            cx.simulate_keystrokes(if invalid_extent {
+                "tab down enter"
+            } else {
+                "enter"
+            });
+            cx.run_until_parked();
+            assert!(
+                studio.read_with(&cx, |studio, _| studio.page == Workspace::Issues),
+                "keyboard sidebar navigation failed after restore (invalid extent: {invalid_extent})"
+            );
+        }
     }
 
     #[gpui::test]

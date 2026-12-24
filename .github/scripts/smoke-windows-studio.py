@@ -4,7 +4,6 @@
 import ctypes as c
 import hashlib
 import importlib.util
-import json
 import os
 from pathlib import Path
 import sqlite3
@@ -20,54 +19,102 @@ probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 require = probe.require
 
+# Reuse the runner-proven local Framework/MTA client without launching the
+# production host. This journey's HWND, input and dialog guards stay separate.
+spec = importlib.util.spec_from_file_location(
+    "minimized_smoke", Path(__file__).with_name("smoke-windows-studio-minimized.py"))
+uia = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(uia)
+
 TITLE = "Weibo2GPhotos Studio · Offline demo · Normal"
 ALBUM = "Alpine light"
+DASHBOARD = (50024, "Dashboard")  # UIA_TreeItemControlTypeId
 PROFILE = (50019, "Profile")  # UIA_TabItemControlTypeId
 OPENER = (50000, "Remove local profile…")
 REVIEW = (50032, f"Remove local profile “{ALBUM}”? Uploaded history and Google Photos items stay unchanged.")
 CANCEL = (50000, "Cancel")
 COMMIT = (50000, "Remove local profile")
 KEYS = {"albums": 0x35, "tab": 9, "enter": 13, "escape": 27}
+UIA_NAMES = tuple(name for _, name in (PROFILE, OPENER, REVIEW, CANCEL, COMMIT, DASHBOARD))
 
 # Read only matching names and focused elements under the launched HWND. Do not
 # use RootElement, global FocusedElement, UIA invocation, or any text/value pattern.
-READ_UIA = r"""
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$A = [System.Windows.Automation.AutomationElement]
-$P = [System.Windows.Automation.PropertyCondition]
-$scope = [System.Windows.Automation.TreeScope]::Descendants
+READ_UIA = uia.UIA_INIT + r"""
+Mark-Stage 'from_handle'
 $root = $A::FromHandle([IntPtr]([long]$env:W2G_UIA_HWND))
 $owner = [int]$env:W2G_UIA_PID
 if ($null -eq $root -or $root.Current.ProcessId -ne $owner) { throw 'UIA root owner mismatch' }
+Mark-Stage 'conditions'
+[string[]]$names = $env:W2G_UIA_NAMES.Split([char]'|')
+if ($names.Length -ne 6) { throw 'Unexpected fixture name set' }
 $conditions = @($P::new($A::HasKeyboardFocusProperty, $true))
-foreach ($name in (ConvertFrom-Json $env:W2G_UIA_NAMES)) {
-    $conditions += $P::new($A::NameProperty, [string]$name)
-}
+foreach ($name in $names) { $conditions += $P::new($A::NameProperty, $name) }
 $matching = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conditions)
-function Read-Nodes($element) {
+$scope = [System.Windows.Automation.TreeScope]::Descendants
+$records = [Collections.Generic.List[string]]::new()
+$culture = [Globalization.CultureInfo]::InvariantCulture
+function Read-Nodes($element, [string]$tag) {
+    Mark-Stage 'find_all'
     $nodes = $element.FindAll($scope, $matching)
     if ($nodes.Count -gt 512) { throw 'Unexpected UIA result size' }
+    Mark-Stage 'nodes'
     foreach ($node in $nodes) {
         $current = $node.Current
         if ($current.ProcessId -ne $owner) { throw 'UIA descendant owner mismatch' }
-        [pscustomobject]@{
-            kind = $current.ControlType.Id; name = $current.Name
-            visible = -not $current.IsOffscreen; enabled = $current.IsEnabled
-            focused = $current.HasKeyboardFocus; id = ($node.GetRuntimeId() -join ':')
-        }
+        $index = [Array]::IndexOf($names, [string]$current.Name)
+        $focused = [int]$current.HasKeyboardFocus
+        if ($index -lt 0 -and $focused -ne 1) { throw 'Matching UIA node changed' }
+        # Emit only allowlisted name index (or anonymous focus), numeric role,
+        # flags and numeric runtime identity. Never emit arbitrary node names.
+        $kind = [int]$current.ControlType.Id
+        $visible = [int](-not $current.IsOffscreen)
+        $enabled = [int]$current.IsEnabled
+        $runtimeId = $node.GetRuntimeId() -join ':'
+        [string[]]$fields = @('UIA_ROW', $tag, $index.ToString($culture), $kind.ToString($culture),
+            $visible.ToString($culture), $enabled.ToString($culture), $focused.ToString($culture), $runtimeId)
+        $records.Add([string]::Join('|', $fields))
     }
 }
-$all = @(Read-Nodes $root)
+Read-Nodes $root 'A'
+Mark-Stage 'conditions'
 $dialogCondition = [System.Windows.Automation.AndCondition]::new(
     $P::new($A::NameProperty, $env:W2G_UIA_REVIEW),
     $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window))
+Mark-Stage 'find_all'
 $dialogs = $root.FindAll($scope, $dialogCondition)
-$inside = @()
-if ($dialogs.Count -eq 1) { $inside = @(Read-Nodes ($dialogs[0])) }
-ConvertTo-Json -Compress -Depth 4 @{all = $all; inside = $inside}
-"""
+if ($dialogs.Count -eq 1) { Read-Nodes ($dialogs[0]) 'D' }
+Mark-Stage 'serialize'
+foreach ($record in $records) { [Console]::Out.WriteLine($record) }
+[Console]::Out.WriteLine('UIA_OK')
+""" + uia.UIA_END
+
+
+def parse_uia_rows(output):
+    lines = output.decode("utf-8-sig").splitlines()
+    require(0 < len(lines) <= 1025 and lines[-1] == "UIA_OK", "invalid UIA response count or completion marker")
+    state = {"all": [], "inside": []}
+    seen = set()
+    for line in lines[:-1]:
+        fields = line.split("|")
+        require(len(fields) == 8 and fields[0] == "UIA_ROW", "invalid UIA row format")
+        _, scope, index, kind, visible, enabled, focused, runtime_id = fields
+        require(scope in ("A", "D") and index in ("-1", *map(str, range(len(UIA_NAMES)))),
+                "unknown UIA scope or name index")
+        require(kind.isascii() and kind.isdigit() and len(kind) == 5 and 50000 <= int(kind) <= 50040,
+                "invalid UIA control type")
+        require(all(flag in ("0", "1") for flag in (visible, enabled, focused)), "invalid UIA row flags")
+        require(index != "-1" or focused == "1", "anonymous UIA node is not focused")
+        parts = runtime_id.split(":")
+        require(0 < len(parts) <= 32 and all(part.isascii() and len(part) <= 11
+                    and part.lstrip("-").isdigit() and part.count("-") <= 1
+                    and -(2**31) <= int(part) < 2**31 and str(int(part)) == part for part in parts),
+                "invalid UIA runtime identity")
+        require((scope, runtime_id) not in seen, "duplicate UIA runtime identity")
+        seen.add((scope, runtime_id))
+        state["all" if scope == "A" else "inside"].append(dict(
+            kind=int(kind), name=None if index == "-1" else UIA_NAMES[int(index)],
+            visible=visible == "1", enabled=enabled == "1", focused=focused == "1", id=runtime_id))
+    return state
 
 
 class GuiThread(c.Structure):
@@ -185,26 +232,39 @@ class Journey:
     def __init__(self, api, process, hwnd, home, env):
         self.api, self.process, self.hwnd, self.home = api, process, hwnd, home
         self.deadline = time.monotonic() + 160
+        self.marker = home / "uia-stage"
         self.env = dict(env, W2G_UIA_HWND=str(hwnd), W2G_UIA_PID=str(process.pid),
-                        W2G_UIA_NAMES=json.dumps([n for _, n in (PROFILE, OPENER, REVIEW, CANCEL, COMMIT)]),
-                        W2G_UIA_REVIEW=REVIEW[1])
-        self.powershell = str(Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
+                        W2G_UIA_NAMES="|".join(UIA_NAMES), W2G_UIA_REVIEW=REVIEW[1],
+                        W2G_UIA_STAGE_PATH=str(self.marker))
 
-    def state(self):
-        require(self.process.poll() is None and time.monotonic() < self.deadline,
-                "Studio demo exited or journey deadline elapsed")
-        foreground(self.api, self.hwnd, self.process.pid)
-        result = subprocess.run([self.powershell, "-NoProfile", "-NonInteractive", "-Command", READ_UIA],
-                                env=self.env, cwd=self.home, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
-                                timeout=8, check=False)
-        require(result.returncode == 0, "owned-window UI Automation query failed")
-        return json.loads(result.stdout.decode("utf-8-sig"))
-
-    def wait(self, description, predicate):
-        deadline = min(self.deadline, time.monotonic() + 12)
+    def state(self, deadline=None):
+        deadline = min(self.deadline, deadline if deadline is not None else time.monotonic() + 12)
+        last_stage = "startup"
         while time.monotonic() < deadline:
-            state = self.state()
+            require(self.process.poll() is None, "Studio demo exited during UI Automation query")
+            foreground(self.api, self.hwnd, self.process.pid)
+            self.marker.unlink(missing_ok=True)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                result = uia.uia_client(self.home, self.env, READ_UIA, min(remaining, 20.))
+            except subprocess.TimeoutExpired:
+                # Read-only readiness query, never a retry of native keyboard input.
+                last_stage = uia.uia_timeout_stage(self.marker)
+                continue
+            require(result.returncode == 0, f"owned-window UI Automation query failed ({uia.uia_failure(result.stdout)})")
+            require(time.monotonic() < deadline and self.process.poll() is None,
+                    "UI Automation query exceeded deadline or Studio exited")
+            state = parse_uia_rows(result.stdout)
+            foreground(self.api, self.hwnd, self.process.pid)
+            return state
+        raise RuntimeError(f"owned-window UI Automation query timed out at {last_stage}")
+
+    def wait(self, description, predicate, limit=12):
+        deadline = min(self.deadline, time.monotonic() + limit)
+        while time.monotonic() < deadline:
+            state = self.state(deadline)
             if predicate(state):
                 return state
             time.sleep(0.1)
@@ -228,6 +288,7 @@ class Journey:
 
     def run(self):
         before = snapshot(self.home)
+        self.wait("owned Dashboard accessibility tree", lambda s: present(s["all"], DASHBOARD), limit=30)
         self.key("albums")  # Existing unmodified 5 shortcut outside inputs.
         self.tab_to(PROFILE)
         self.key("enter", PROFILE)
@@ -248,17 +309,16 @@ class Journey:
 
 
 def run(binary):
+    uia.uia_preflight()
     api = native_api()
     probe.active_session(api, os.getpid())
     with tempfile.TemporaryDirectory(prefix="w2g-windows-smoke-") as path:
         home = Path(path).resolve()
         # No inherited tokens, provider settings or a personal profile. The demo
         # itself uses an in-memory credential store and creates its own database.
-        env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "PATH") if k in os.environ}
-        env.update(dict.fromkeys(("TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"),
-                                 str(home)))
+        env = uia.fixture_environment(home)
         child = subprocess.Popen([str(binary), "normal", "--size", "960x560"], cwd=home, env=env,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                  creationflags=subprocess.CREATE_NO_WINDOW)
         try:
             deadline = time.monotonic() + 35
@@ -295,9 +355,15 @@ if __name__ == "__main__":
             or os.environ.get("RUNNER_OS") != "Windows"):
         raise SystemExit("Refusing Studio smoke outside a GitHub-hosted Windows runner")
     try:
-        require(len(sys.argv) == 2, "expected path to the built offline Studio demo")
-        binary = Path(sys.argv[1]).resolve(strict=True)
-        require(binary.is_file() and binary.name == "studio-demo.exe", "expected studio-demo.exe")
-        run(binary)
-    except (RuntimeError, OSError, AttributeError, ValueError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+        if sys.argv[1:] == ["--uia-preflight"]:
+            uia.uia_preflight()
+        else:
+            require(len(sys.argv) == 2, "expected path to the built offline Studio demo")
+            binary = Path(sys.argv[1]).resolve(strict=True)
+            require(binary.is_file() and binary.name == "studio-demo.exe", "expected studio-demo.exe")
+            run(binary)
+    except RuntimeError as error:
         raise SystemExit(f"Hosted Windows Studio smoke unavailable: {error}") from None
+    except (OSError, AttributeError, ValueError, KeyError, TypeError, c.ArgumentError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+        # Never print raw provider output or the subprocess command on timeout.
+        raise SystemExit(f"Hosted Windows Studio smoke unavailable: {type(error).__name__}") from None

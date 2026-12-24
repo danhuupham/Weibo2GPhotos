@@ -62,6 +62,10 @@ reproducible and protecting
 
 **Rules.**
 
+- Keep production in Rust and native Studio in GPUI. Use standard-library
+  Python when it simplifies development automation, synthetic fixtures, or
+  measurements. A TypeScript prototype can explore an interface when needed;
+  it is not a production dependency or a substitute for testing the real Studio.
 - Prefer the standard library when it meets the need. Explain what a new
   dependency improves and keep its feature set small.
 - Track the stable channel in

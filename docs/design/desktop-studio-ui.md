@@ -23,7 +23,9 @@ The resizable
 [Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs) starts
 at 1600 × 900 with a minimum size of 960 × 560. Select a workspace from the left
 rail, or use the shortcuts below. The expanded rail shows number shortcuts and
-local connection status. It collapses to icons in narrow windows. The top bar
+local connection status. It collapses to icons in narrow windows. The rail
+waits for valid native window bounds during hidden startup so its navigation
+rows are available when Studio is shown. The top bar
 shows the workspace name, Quick Launcher, appearance, refresh, Activity and sync
 controls. The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
@@ -340,10 +342,13 @@ capability check, not native Studio layout, keyboard workflow, tray or
 active-job shutdown evidence. The separate guard tests use stand-ins and
 send no input.
 
-A separate optional native demo job builds and starts the real Studio GPUI
+A separate optional native demo job reuses the minimized Studio smoke's
+locally installed Framework UI Automation client and MTA preflight before
+building and launching the real Studio GPUI
 window with the disposable Normal fixture at a requested logical 960×560
 size. It independently checks the input session and exact foreground owner,
-reads only matching UI Automation controls and focus under that window, and
+reads only matching UI Automation controls and focus under that window with a
+bounded numeric/name-index protocol (no raw provider output), and
 uses fixed keyboard input to open the scoped Alpine light profile removal
 review. Cancel must receive focus, both Escape and Enter on Cancel must
 restore focus to the opener, and the synthetic configuration and logical

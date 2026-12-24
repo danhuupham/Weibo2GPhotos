@@ -2616,6 +2616,7 @@ mod gpui_tests {
     fn photo_text_values(
         cx: &mut gpui::VisualTestContext,
         language: crate::desktop::gpui_ui::preferences::Language,
+        preview_heading: Option<&str>,
     ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         use crate::desktop::gpui_ui::{preferences::Style, theme};
 
@@ -2632,10 +2633,31 @@ mod gpui_tests {
         let tree: serde_json::Value = serde_json::from_str(&text)
             .map_err(|err| format!("parse accessibility tree: {err}"))?;
         let nodes = tree["nodes"].as_object().ok_or("accessibility node map")?;
+        if let Some(heading) = preview_heading
+            && !nodes
+                .values()
+                .any(|node| node["aria"]["role"] == "Heading" && node["aria"]["label"] == heading)
+        {
+            return Err(format!("missing accessible preview heading: {heading}").into());
+        }
         Ok(nodes
             .values()
             .filter_map(|node| node["aria"]["value"].as_str().map(str::to_owned))
             .collect())
+    }
+
+    fn localized_photo_detail(
+        path: &std::path::Path,
+    ) -> Result<PhotoDetail, Box<dyn std::error::Error>> {
+        let mut detail = make_cleanup_detail_fixture(path)?;
+        "shared-pid".clone_into(&mut detail.item.pid);
+        detail.item.filename = Some("synthetic-preview.jpg".to_owned());
+        detail.item.album_name = Some("Album Alpha".to_owned());
+        "no_face".clone_into(&mut detail.item.status);
+        detail.screen_name = None;
+        "applied".clone_into(&mut detail.item.caption_status);
+        detail.caption_attempts = 1;
+        Ok(detail)
     }
 
     #[gpui::test]
@@ -2651,14 +2673,8 @@ mod gpui_tests {
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         let db_path = temp.path().join("empty.sqlite3");
         drop(w2g_db::SyncDatabase::open(&db_path).expect("create empty db"));
-        let mut detail = make_cleanup_detail_fixture(&temp.path().join("fixture.sqlite3"))
+        let detail = localized_photo_detail(&temp.path().join("fixture.sqlite3"))
             .expect("seed an offline photo");
-        detail.item.pid = "shared-pid".to_owned();
-        detail.item.album_name = Some("Album Alpha".to_owned());
-        detail.item.status = "no_face".to_owned();
-        detail.screen_name = None;
-        detail.item.caption_status = "applied".to_owned();
-        detail.caption_attempts = 1;
         let runtime = DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
@@ -2703,7 +2719,8 @@ mod gpui_tests {
             (Language::Vi, "Không thấy khuôn mặt · "),
         ];
         for (language, known) in languages {
-            let values = photo_text_values(cx, language).expect("read rendered Photos tile text");
+            let values =
+                photo_text_values(cx, language, None).expect("read rendered Photos tile text");
             assert!(
                 values.iter().any(|value| value == "Album Alpha"),
                 "{values:?}"
@@ -2740,7 +2757,8 @@ mod gpui_tests {
             cx.notify();
         });
         for (language, known) in languages {
-            let values = photo_text_values(cx, language).expect("read rendered Loupe text");
+            let values = photo_text_values(cx, language, Some("synthetic-preview.jpg"))
+                .expect("read rendered Loupe text");
             let expected = format!("{known}Album Alpha · 100");
             assert!(values.contains(&expected), "{values:?}");
             let (cover, caption) = if language == Language::Vi {

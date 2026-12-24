@@ -4,9 +4,12 @@
 import importlib.util
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from contextlib import closing
+from types import SimpleNamespace
+from unittest.mock import patch
 
 
 def load(name, filename):
@@ -111,6 +114,72 @@ class GuardTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             smoke.send_key(api, 123, 456, "tab", state())
         self.assertEqual(len(api.sent), 1)
+
+    def test_fixed_uia_protocol_preserves_exact_scope_and_unknown_focus(self):
+        # Root dialog, exact Cancel/Remove, then matching descendants with the
+        # same numeric runtime identity. No provider can emit arbitrary names.
+        records = ["UIA_ROW|A|2|50032|1|1|0|42:1",
+                   "UIA_ROW|A|3|50000|1|1|1|42:2",
+                   "UIA_ROW|A|4|50000|1|1|0|42:3",
+                   "UIA_ROW|D|3|50000|1|1|1|42:2",
+                   "UIA_ROW|D|4|50000|1|1|0|42:3"]
+        response = lambda rows: ("\n".join(rows + ["UIA_OK"]) + "\n").encode("utf-8")
+        parsed = smoke.parse_uia_rows(response(records))
+        self.assertTrue(smoke.review_ready(parsed))
+        api = Desktop()
+        smoke.send_key(api, 123, 456, "enter", parsed, smoke.CANCEL)
+        self.assertEqual(len(api.sent), 1)
+        self.rejected(Desktop(), "enter", smoke.parse_uia_rows(response(
+            records + ["UIA_ROW|A|-1|50025|1|1|1|42:4"])), smoke.CANCEL)
+        self.rejected(Desktop(), "enter", smoke.parse_uia_rows(response(
+            [*records[:3], records[3].replace("42:2", "42:8"), records[4]])), smoke.CANCEL)
+        self.rejected(Desktop(), "enter", smoke.parse_uia_rows(response(
+            records + ["UIA_ROW|A|3|50000|1|1|0|42:9"])), smoke.CANCEL)
+        for invalid in (response(records + records[:1]),
+                        response(["UIA_ROW|X|3|50000|1|1|1|42:2"]),
+                        response(["UIA_ROW|A|9|50000|1|1|1|42:2"]),
+                        response(["UIA_ROW|A|3|unknown|1|1|1|42:2"]),
+                        response(["UIA_ROW|A|3|50000|1|1|2|42:2"]),
+                        response(["UIA_ROW|A|-1|50000|1|1|0|42:2"]),
+                        response(["UIA_ROW|A|3|50000|1|1|1|42:2147483648"]),
+                        response(["UIA_ROW|A|3|50000|1|1|1|42:-01"]),
+                        response(["UIA_ROW|A|3|50000|1|1|1|raw-provider-text"]),
+                        records[0].encode("utf-8"), b"raw\xffdata"):
+            with self.assertRaises((RuntimeError, UnicodeError)):
+                smoke.parse_uia_rows(invalid)
+
+    def test_proven_local_loader_and_readonly_readiness_retry(self):
+        self.assertNotIn("FromHandle(", smoke.uia.UIA_PREFLIGHT)
+        self.assertNotIn("FindAll(", smoke.uia.UIA_PREFLIGHT)
+        self.assertIn("UIA_PREFLIGHT_OK", smoke.uia.UIA_PREFLIGHT)
+        self.assertIn("[Reflection.Assembly]::LoadFrom", smoke.READ_UIA)
+        self.assertNotIn("Add-Type -AssemblyName", smoke.READ_UIA)
+        self.assertNotIn("ConvertFrom-Json", smoke.READ_UIA)
+        self.assertNotIn("ConvertTo-Json", smoke.READ_UIA)
+        self.assertEqual(smoke.uia.uia_failure(b"UIA_ERROR:load_client:FileLoadException"),
+                         "UIA load_client: FileLoadException")
+        self.assertEqual(smoke.uia.uia_failure(b"raw provider output"), "UIA query exited nonzero")
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            marker = home / "uia-stage"
+            self.assertEqual(smoke.uia.uia_timeout_stage(marker), "startup")
+            marker.write_text("find_all", encoding="utf-8")
+            self.assertEqual(smoke.uia.uia_timeout_stage(marker), "find_all")
+            marker.write_text("raw provider output", encoding="utf-8")
+            self.assertEqual(smoke.uia.uia_timeout_stage(marker), "unknown")
+            api = Desktop()
+            process = SimpleNamespace(pid=456, poll=lambda: None)
+            journey = smoke.Journey(api, process, 123, home, {})
+            valid = SimpleNamespace(returncode=0, stdout=b"UIA_ROW|A|1|50000|1|1|1|42:2\nUIA_OK\n")
+            with patch.object(smoke.uia, "uia_client", side_effect=[subprocess.TimeoutExpired("stand-in", 1), valid]) as read:
+                journey.key("enter", smoke.OPENER)
+                self.assertEqual(read.call_count, 2)
+            self.assertEqual(len(api.sent), 1, "retry only the read, never the key")
+            api.sent.clear()
+            with patch.object(smoke.uia, "uia_client", return_value=SimpleNamespace(returncode=0, stdout=b"malformed")):
+                with self.assertRaises(RuntimeError):
+                    journey.key("enter", smoke.OPENER)
+            self.assertEqual(api.sent, [])
 
     def test_snapshot_is_readonly_and_detects_mutation(self):
         with tempfile.TemporaryDirectory() as directory:
