@@ -1506,10 +1506,12 @@ mod tests {
         use w2g_sync::maint::search_trash::SearchScanStatus;
 
         let matched = SearchTrashSummary {
-            sources_checked: 1,
+            sources_checked: 2,
+            completed_sources: 2,
+            capped_collections: vec!["Fixture collection".to_owned()],
             matched: 2,
             status: SearchScanStatus::Partial,
-            required_pages_read: 1,
+            required_pages_read: 7,
             ..Default::default()
         };
         let report = SearchTrashJson {
@@ -1527,7 +1529,9 @@ mod tests {
         assert_eq!(json, toon);
         assert_eq!(json["ok"], false);
         assert_eq!(json["status"], "partial");
-        assert_eq!(json["required_pages_read"], 1);
+        assert_eq!(json["required_pages_read"], 7);
+        assert_eq!(json["completed_sources"], 2);
+        assert_eq!(json["capped_collections"][0], "Fixture collection");
         assert_eq!(json["matched"], 2);
         assert_eq!(json["trashed"], 0);
         assert_eq!(json["failed"], 0);

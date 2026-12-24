@@ -20,6 +20,10 @@ impl CdnFetcher for UnavailableCdn {
 pub(super) fn cdn_fetcher(
     runtime: &crate::desktop::runtime::DesktopRuntime,
 ) -> Arc<dyn CdnFetcher> {
+    #[cfg(all(test, feature = "gpui-ui-test"))]
+    if let Some(cdn) = &runtime.fixture_cdn {
+        return Arc::clone(cdn);
+    }
     #[cfg(not(feature = "studio-demo"))]
     let _ = runtime;
     #[cfg(feature = "studio-demo")]
