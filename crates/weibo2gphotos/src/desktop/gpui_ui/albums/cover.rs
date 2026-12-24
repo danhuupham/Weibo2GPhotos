@@ -1156,7 +1156,9 @@ impl AlbumsPane {
                 }
                 cx.stop_propagation();
             })
-            .when_some(self.covers.notice.as_ref(), |body, notice| body.child(notice.line()))
+            .when_some(self.covers.notice.as_ref(), |body, notice| {
+                body.child(notice.line())
+            })
             .when_some(self.notice.as_ref(), |body, notice| {
                 let (color, label) = super::album_notice_label(notice);
                 body.child(cover_feedback_line("cover-album-notice", color, label))

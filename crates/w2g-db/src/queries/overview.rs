@@ -220,7 +220,7 @@ pub(crate) fn query_overview_summary(conn: &Connection) -> Result<OverviewSummar
         |row| row.get(0),
     )?;
     let rate_per_day = processed_last_week as f64 / 7.0;
-    let eta_days = (rate_per_day > 0.0).then(|| pending_total as f64 / rate_per_day);
+    let eta_days = (rate_per_day > 0.0).then_some(pending_total as f64 / rate_per_day);
 
     let mut posts_total = 0_i64;
     let mut posts_pending = 0_i64;

@@ -249,10 +249,8 @@ pub fn is_structurally_valid_image(data: &[u8]) -> bool {
         is_valid_jpeg_structure(data)
     } else if data.starts_with(PNG_MAGIC) {
         is_valid_png_structure(data)
-    } else if data.starts_with(b"RIFF") {
-        is_valid_webp_structure(data)
     } else {
-        false
+        data.starts_with(b"RIFF") && is_valid_webp_structure(data)
     }
 }
 

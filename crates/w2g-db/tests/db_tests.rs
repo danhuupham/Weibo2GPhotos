@@ -1016,6 +1016,42 @@ fn test_update_sync_run_progress_active_and_completed_noop() {
 }
 
 #[test]
+fn overview_backlog_estimate_requires_recent_processing() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("overview-backlog.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    db.discovery
+        .add_pending(
+            "u1",
+            &["p1"],
+            &[
+                PendingPhoto::new("first", "p1", None, 1, 2),
+                PendingPhoto::new("second", "p1", None, 2, 2),
+            ],
+            &[],
+        )
+        .unwrap();
+    let ro = ReadOnlyDb::open(&path).unwrap();
+    let backlog = ro.query_overview_summary().unwrap().backlog;
+    assert!(backlog.rate_per_day.abs() < f64::EPSILON);
+    assert_eq!(backlog.eta_days, None);
+
+    db.photos
+        .record_batch_sync(
+            "u1",
+            1,
+            &["p1"],
+            &[PhotoRecord::new("first", "p1", PhotoStatus::Uploaded)],
+            None,
+            &[],
+        )
+        .unwrap();
+    let backlog = ro.query_overview_summary().unwrap().backlog;
+    assert!((backlog.rate_per_day - 1.0 / 7.0).abs() < f64::EPSILON);
+    assert!((backlog.eta_days.unwrap() - 7.0).abs() < f64::EPSILON);
+}
+
+#[test]
 fn overview_recent_runs_keeps_newest_50() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("recent_runs.sqlite3");

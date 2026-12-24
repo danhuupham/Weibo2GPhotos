@@ -352,11 +352,7 @@ fn render_qr_png_for_terminal(bytes: &[u8]) -> Result<String, AppError> {
         out.push_str("\x1b[30;107m");
         for x in 0..side {
             let top = matrix[y][x];
-            let bottom = if y + 1 < side {
-                matrix[y + 1][x]
-            } else {
-                false
-            };
+            let bottom = y + 1 < side && matrix[y + 1][x];
             let ch = match (top, bottom) {
                 (true, true) => '█',
                 (true, false) => '▀',

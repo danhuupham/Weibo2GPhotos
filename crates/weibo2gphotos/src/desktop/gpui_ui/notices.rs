@@ -308,7 +308,14 @@ impl Render for Notices {
                         .focus_visible(|style| style.border_color(tone(Tone::Accent)))
                         .on_key_down(cx.listener(Self::page_settings))
                 },
-                |host| host.absolute().bottom_3().right_3().w(px(412.)).max_w(relative(0.9)).max_h(relative(0.7)),
+                |host| {
+                    host.absolute()
+                        .bottom_3()
+                        .right_3()
+                        .w(px(412.))
+                        .max_w(relative(0.9))
+                        .max_h(relative(0.7))
+                },
             )
             .overflow_y_scroll()
             .track_scroll(&self.scroll)

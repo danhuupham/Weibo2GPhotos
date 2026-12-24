@@ -33,13 +33,7 @@ pub fn retry_google_rpc<T>(
         false,
         call,
         is_fatal_google_error,
-        |secs, sig: Option<&StopEvent>| {
-            if sleep_enabled {
-                sleep_with_stop(secs, sig)
-            } else {
-                false
-            }
-        },
+        |secs, sig: Option<&StopEvent>| sleep_enabled && sleep_with_stop(secs, sig),
     )
 }
 
@@ -94,13 +88,7 @@ pub fn retry_mutation_rpc_finalizing<T>(
         true,
         call,
         is_fatal_google_error,
-        |secs, sig: Option<&StopEvent>| {
-            if sleep_enabled {
-                sleep_with_stop(secs, sig)
-            } else {
-                false
-            }
-        },
+        |secs, sig: Option<&StopEvent>| sleep_enabled && sleep_with_stop(secs, sig),
     )
 }
 

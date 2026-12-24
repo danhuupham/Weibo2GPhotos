@@ -695,8 +695,11 @@ impl StudioRoot {
         });
         Sidebar::new("studio-navigation")
             // Snap to the same width the gallery uses, without Kit's animated pixel wrapper.
-            .when_else(compact, |rail| rail.w_auto().collapsed(true),
-                |rail| rail.w(px(STUDIO_RAIL_WIDTH)).collapsible(false))
+            .when_else(
+                compact,
+                |rail| rail.w_auto().collapsed(true),
+                |rail| rail.w(px(STUDIO_RAIL_WIDTH)).collapsible(false),
+            )
             .header(brand)
             .child(SidebarMenu::new().children(menu))
             .when(!compact, |rail| {
