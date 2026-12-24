@@ -587,6 +587,14 @@ impl AlbumsPane {
         self.next_thumbnail(cx);
     }
 
+    fn unbound_binding_target(&self) -> Option<u32> {
+        self.covers.focused.album_num.filter(|_| {
+            self.covers.focus_error.is_none()
+                && self.covers.focused.primary_id.is_none()
+                && self.selected == self.covers.focus_name
+        })
+    }
+
     pub(super) fn render_binding(&self, cx: &mut Context<'_, Self>) -> Div {
         let label = if self.covers.focus_error.is_some() {
             tr("Local binding status unavailable.")
@@ -595,27 +603,29 @@ impl AlbumsPane {
         } else {
             tr("No saved primary Google Photos binding.")
         };
-        let target = self.covers.focused.album_num.filter(|_| {
-            !self.covers.loading
-                && self.covers.focus_error.is_none()
-                && self.covers.focused.primary_id.is_none()
-                && self.selected == self.covers.focus_name
-        });
-        div().mt_3().p_3().rounded_md().border_1().border_color(tone(Tone::Border))
+        let target = self.unbound_binding_target();
+        let refreshing = self.loading || self.covers.loading;
+        div().relative().mt_3().p_3().rounded_md().border_1().border_color(tone(Tone::Border))
             .flex().flex_col().gap_2().text_sm().when_else(
                 self.reading_first_binding(),
                 |panel| panel.child(binding_placeholder("album-binding-loading", tr("Checking local binding…"), cx)),
                 |panel| panel.child(label),
             )
+            .when(refreshing && self.covers.focused.album_num.is_some(), |panel| {
+                panel.child(album_read_status("album-binding-refresh", tr("Checking local binding…"))
+                    .absolute().size_1())
+            })
             .when_some(target, |this, album_num| {
                 this.child(tr("Save your profile first. Paste an existing album ID to verify access and link it locally."))
                     .child(self.destination.clone())
                     .child(button("review-binding", tr("Review destination…"),
-                        !self.writing && !self.is_dirty() && !self.destination.read(cx).text().trim().is_empty(),
+                        !refreshing && !self.writing && !self.is_dirty() && !self.destination.read(cx).text().trim().is_empty(),
                         false, cx, move |pane, cx| {
                             let Some(name) = pane.selected.clone() else { return };
-                            if pane.covers.focused.album_num != Some(album_num) || pane.is_dirty() { return; }
+                            if pane.loading || pane.covers.loading || pane.writing || pane.is_dirty()
+                                || pane.unbound_binding_target() != Some(album_num) { return; }
                             let destination = pane.destination.read(cx).text().trim().to_owned();
+                            if destination.is_empty() { return; }
                             pane.review_id = pane.review_id.wrapping_add(1);
                             pane.confirmation = Some(Confirmation::Bind {
                                 id: pane.review_id, name, album_num, destination
@@ -1867,6 +1877,127 @@ mod tests {
             db.albums.get_album_id(ALBUM).expect("read local binding"),
             None
         );
+    }
+
+    #[gpui::test]
+    fn saved_profile_keeps_destination_draft_and_focus_through_refresh(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::preferences::{Language, Style};
+        use gpui::Focusable;
+        const ALBUM: &str = "Binding fixture";
+        const DESTINATION: &str = "fixture-destination";
+        cx.update(|app| {
+            let mut style = Style::current(app);
+            style.language = Language::En;
+            style.size = 18;
+            style.reduce_motion = true;
+            app.set_global(style);
+        });
+        let clock = cx.executor();
+        let (_home, db_path, albums, cx) =
+            open_cover_fixture(cx, &[(ALBUM, "222222")]).expect("open unbound Profile");
+        cx.simulate_resize(size(px(960.), px(560.)));
+        click_cover_control(cx, "album-stage-1");
+        cx.simulate_accessibility_activation();
+        let scroll = albums.read_with(cx, |pane, _| pane.stage_scroll.clone());
+        scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+        draw_album_frame(cx);
+        let destination_focus =
+            albums.read_with(cx, |pane, app| pane.destination.read(app).focus_handle(app));
+        cx.update(|window, app| destination_focus.focus(window, app));
+        cx.simulate_input(DESTINATION);
+        draw_album_frame(cx);
+        let before = (scroll.offset(), scroll.max_offset());
+        assert!(before.0.y < px(0.), "scrolled Profile binding form");
+        albums.read_with(cx, |pane, app| {
+            assert_eq!(
+                pane.destination.read(app).text(),
+                DESTINATION,
+                "typed into the visible field"
+            );
+        });
+        assert!(cx.update(|window, _| destination_focus.is_focused(window)));
+        let db_token = w2g_db::db_version_token(&db_path);
+
+        albums.update(cx, AlbumsPane::refresh);
+        draw_album_frame(cx);
+        let mut saw_roster_read = false;
+        let mut saw_binding_read = false;
+        for _ in 0..256 {
+            let (roster_pending, binding_pending) = albums.read_with(cx, |pane, app| {
+                assert_eq!(pane.selected.as_deref(), Some(ALBUM));
+                assert_eq!(pane.destination.read(app).text(), DESTINATION);
+                assert!(pane.confirmation.is_none() && !pane.writing);
+                assert!(pane.covers.focused.primary_id.is_none());
+                (pane.loading, pane.covers.loading)
+            });
+            let tree = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .expect("Profile accessibility tree");
+            let tree: serde_json::Value = serde_json::from_str(&tree).expect("parse tree");
+            let nodes = tree["nodes"].as_object().expect("accessibility nodes");
+            assert!(
+                nodes.values().any(|node| {
+                    node["aria"]["role"] == "TextInput"
+                        && node["aria"]["label"] == "Google Photos album ID"
+                        && node["aria"]["value"] == DESTINATION
+                }),
+                "retain rendered destination input and unsaved text (roster_pending={roster_pending}, binding_pending={binding_pending})"
+            );
+            let review_id = format!("{:?}", ElementId::from("review-binding"));
+            let review = nodes
+                .values()
+                .find(|node| node["element_id"] == review_id && node["aria"]["role"] == "Button")
+                .expect("retain Review destination control");
+            let refreshing = roster_pending || binding_pending;
+            assert_eq!(
+                review["aria"]["on_action"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|action| action == "Click")),
+                !refreshing,
+                "enable review only when both reads finish"
+            );
+            let status_id = format!("{:?}", ElementId::from("album-binding-refresh"));
+            assert_eq!(
+                nodes.values().any(|node| {
+                    node["element_id"] == status_id
+                        && node["aria"]["role"] == "Status"
+                        && node["aria"]["label"] == "Checking local binding…"
+                }),
+                refreshing,
+                "announce the local read without moving controls"
+            );
+            assert_eq!((scroll.offset(), scroll.max_offset()), before);
+            assert!(cx.update(|window, _| destination_focus.is_focused(window)));
+            saw_roster_read |= roster_pending;
+            saw_binding_read |= binding_pending;
+            if !roster_pending && !binding_pending {
+                break;
+            }
+            assert!(clock.tick(), "refresh must still be runnable");
+            draw_album_frame(cx);
+        }
+        assert!(saw_roster_read && saw_binding_read, "sample both reads");
+        albums.read_with(cx, |pane, _| {
+            assert!(!pane.loading && !pane.covers.loading, "refresh settled");
+            assert!(pane.covers.focus_error.is_none());
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab enter");
+        albums.read_with(cx, |pane, _| {
+            assert!(
+                matches!(
+                    &pane.confirmation,
+                    Some(Confirmation::Bind { name, destination, .. })
+                        if name == ALBUM && destination == DESTINATION
+                ),
+                "the retained draft still opens the exact local review"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        albums.read_with(cx, |pane, _| {
+            assert!(pane.confirmation.is_none() && !pane.writing);
+        });
+        assert_eq!(w2g_db::db_version_token(&db_path), db_token);
     }
 
     #[gpui::test]
