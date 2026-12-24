@@ -73,9 +73,10 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 Dashboard cards open the corresponding Photos filter, Issues, or Albums.
 Use **Upload activity** to change the chart range or toggle the uploaded and
 filtered series. Average, peak and active slots reflect the visible series.
-When an overview read is in progress, the previous counts and chart remain
+Refreshing an already loaded chart range keeps its previous counts and chart
 visible. A small indicator beside the chart title marks the refresh; an
-unchanged status poll does not show it.
+unchanged status poll does not show it. A range with no cached overview uses
+loading placeholders while its data is read.
 **Photo status** shows the whole library. Select a row to see those photos.
 **Studio activity** lists the next watch check, sync and cleanup independently.
 **Pending** estimates time from the recent processing rate. For a backlog
