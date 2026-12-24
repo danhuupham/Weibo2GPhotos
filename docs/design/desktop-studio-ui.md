@@ -22,8 +22,11 @@ and [GPUI Kit coding skill](../../.agents/skills/gpui-kit/SKILL.md).
 The resizable
 [Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs) initially
 starts at 1600 × 900 with a minimum size of 960 × 560. Normal exit remembers its
-last rendered normal window size in the app home's `studio-window-size.json`.
-Studio skips hidden windows when the platform reports their visibility.
+last visible normal window size in the app home's `studio-window-size.json`.
+Studio samples resize geometry and state together after queued events. If a
+resize is still pending at an accepted close, tray hide, or explicit quit, it
+captures the current normal size before the window stops presenting frames.
+Hidden, maximized, and fullscreen windows do not replace the remembered size.
 The next launch centers it on the current primary display, fitting the size to
 its available area within Studio's minimum size. Position, maximized or
 fullscreen state, and selections are not saved. Select a workspace from the left
@@ -36,10 +39,11 @@ controls. The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
 search for **Cycle color scheme** in Quick Launcher.
 
-The native X11 window-size smoke exercises a normal resize, restart and the
-maximized, fullscreen and minimized shutdown paths with disposable fixtures.
-It compares restored X11 client dimensions and confirms that those other window
-states do not replace the saved normal size.
+The native X11 window-size smoke closes after the window manager reports a
+normal resize, without deliberately waiting for another frame. It compares
+restored X11 client dimensions and confirms that maximized, fullscreen and
+minimized shutdown paths preserve the saved size. The GPUI window-size tests
+also cover a queued resize that has not been sampled by a frame.
 
 | Shortcut | Action |
 | :--- | :--- |

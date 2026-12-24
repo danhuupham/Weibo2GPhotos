@@ -41,7 +41,7 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::desktop::runtime::DesktopRuntime;
+use crate::desktop::{runtime::DesktopRuntime, shell::window::SizeObservation};
 
 use self::{
     album_status::AlbumStatusPane,
@@ -214,6 +214,7 @@ pub(crate) struct StudioRoot {
     close_review: Option<CloseReview>,
     discard_keep_focus: FocusHandle,
     discard_action_focus: FocusHandle,
+    window_size_observation: Option<Rc<SizeObservation>>,
     dashboard: Entity<DashboardPane>,
     notices: Entity<Notices>,
     status: Option<Entity<AlbumStatusPane>>,
@@ -263,7 +264,19 @@ impl StudioRoot {
     ) {
         let studio = studio.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
-            if hide_window(window) {
+            let observed_size = studio.upgrade().and_then(|studio| {
+                studio
+                    .read(cx)
+                    .window_size_observation
+                    .as_ref()
+                    .map(Rc::clone)
+            });
+            let hidden = if let Some(observed_size) = observed_size {
+                observed_size.capture_before_hide(window, &hide_window)
+            } else {
+                hide_window(window)
+            };
+            if hidden {
                 return false;
             }
             studio
@@ -277,6 +290,7 @@ impl StudioRoot {
             return false;
         }
         if !self.has_unsaved_form(cx) {
+            self.capture_pending_window_size(window);
             return true;
         }
         if self.pending_route.is_some() || window.has_active_prompt() {
@@ -288,6 +302,16 @@ impl StudioRoot {
         self.discard_keep_focus.focus(window, cx);
         cx.notify();
         false
+    }
+
+    pub(in crate::desktop) fn observe_window_size(&mut self, observed: Rc<SizeObservation>) {
+        self.window_size_observation = Some(observed);
+    }
+
+    fn capture_pending_window_size(&self, window: &Window) {
+        if let Some(observed) = &self.window_size_observation {
+            observed.capture_pending(window);
+        }
     }
 
     pub(crate) fn entity(root: &Root) -> Option<Entity<Self>> {
@@ -364,6 +388,7 @@ impl StudioRoot {
             close_review: None,
             discard_keep_focus: cx.focus_handle().tab_stop(true),
             discard_action_focus: cx.focus_handle().tab_stop(true),
+            window_size_observation: None,
             dashboard,
             notices: cx.new(|_| Notices::default()),
             albums: None,
@@ -536,6 +561,7 @@ impl StudioRoot {
 
     fn discard_and_continue(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.close_review.take().is_some() {
+            self.capture_pending_window_size(window);
             window.remove_window();
             return;
         }

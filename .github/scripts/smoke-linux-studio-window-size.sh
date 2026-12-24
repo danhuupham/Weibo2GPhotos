@@ -48,11 +48,10 @@ verify_remembered_window_size() {
   phase='resizing the disposable normal Studio window'
   test ! -e "$saved"
   timeout 5 xdotool windowsize "$window" 1200 700
+  # Wait for the WM to apply the normal client size, then close immediately.
+  # The GPUI regression holds the queued frame; the native smoke verifies the
+  # real window's size on reopening without deliberately waiting for a frame.
   wait_for_window_state normal_client_size
-  # Give Studio a frame to observe the resize; the saved file and actual
-  # dimensions on reopening, not the sleep, prove the round trip.
-  sleep 0.5
-  normal_client_size
   test ! -e "$saved"
   phase='closing Studio after its normal resize'
   timeout 5 wmctrl -i -c "$xid"
