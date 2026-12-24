@@ -155,14 +155,18 @@ a local pick and requests an update to its exact Google Photos collection. In
 it.
 
 **Unarchive** and **Restore** act on eligible selections across pages. Their
-counts include eligible photos on other pages.
+counts include eligible photos on other pages. Use **Open trash** in Activity
+to open the Photos workspace filtered to trashed entries for recovery.
 
 **Review Archive** and **Review Trash** become available when at least one
 selected photo on the current page has uploaded status. The review lists the
 selected photos on that page, their tracked albums, and the number of distinct
 Google Photos items that can change. Hidden selections stay selected but are
-excluded. An item shared with an unselected tracked photo, or whose destination
-is also assigned to another saved album slot, is blocked. The preview checks
+excluded. Two selected entries for the same remote photo count as one item.
+If a filter hides one of those entries, the visible entry is blocked even if
+the hidden entry is still selected. An item shared with an unselected tracked
+photo, or whose destination is also assigned to another saved album slot, is
+blocked. The preview checks
 local keys and bindings; it does not list albums added outside the app. Cancel
 makes no changes. If the checked selection or its saved bindings change, preview
 it again.
