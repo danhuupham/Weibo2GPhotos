@@ -55,6 +55,16 @@ jobs:
         run: |
           docs_only=$(bash .github/scripts/classify-ci.sh "$EVENT_NAME" "$BASE_SHA" "$HEAD_SHA")
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+      - name: Set up the supported JavaScript runtime
+        if: ${{ steps.diff.outputs.docs_only != 'true' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Enforce modern script syntax and supported runtime compatibility
+        if: ${{ steps.diff.outputs.docs_only != 'true' }}
+        timeout-minutes: 5
+        run: bash .github/scripts/check-modern-syntax.sh bootstrap
 
   docs:
     name: Markdown and fixture checks (Linux)
@@ -132,19 +142,10 @@ jobs:
 
       - name: Download pinned YuNet ONNX model
         if: steps.yunet-cache.outputs.cache-hit != 'true'
-        run: |
-          New-Item -ItemType Directory -Force -Path models | Out-Null
-          $dest = "models/$env:YUNET_MODEL"
-          Invoke-WebRequest -Uri "https://github.com/opencv/opencv_zoo/raw/47534e27c9851bb1128ccc0102f1145e27f23f98/models/face_detection_yunet/$env:YUNET_MODEL" -OutFile $dest
+        run: ./.github/scripts/download-yunet.ps1
 
       - name: Verify YuNet ONNX model hash
-        run: |
-          $dest = "models/$env:YUNET_MODEL"
-          $actual = (Get-FileHash -Algorithm SHA256 -Path $dest).Hash.ToLowerInvariant()
-          $expected = $env:YUNET_SHA256
-          if ($actual -ne $expected) {
-            throw "YuNet SHA-256 mismatch: expected $expected, got $actual"
-          }
+        run: ./.github/scripts/verify-yunet.ps1
 
       - name: Workspace tests and doctests
         run: cargo gate --tests-only
@@ -153,14 +154,7 @@ jobs:
         run: cargo clippy --locked -p weibo2gphotos --all-targets --features gpui-ui-test,studio-demo -- -D warnings
 
       - name: Exercise GPUI workspaces with synthetic fixtures
-        run: |
-          cargo test --locked -p weibo2gphotos --features gpui-ui-test,studio-demo --lib | Tee-Object -Variable gpuiTests
-          if ($LASTEXITCODE -ne 0) {
-            throw "GPUI workspace tests failed."
-          }
-          if (-not ($gpuiTests -match '^test desktop::gpui_ui::.+ \.\.\. ok$')) {
-            throw "No GPUI workspace tests were executed."
-          }
+        run: ./.github/scripts/test-gpui-workspaces.ps1
 
   release:
     name: Release (Windows MSVC)

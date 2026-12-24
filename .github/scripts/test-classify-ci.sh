@@ -60,6 +60,14 @@ echo changed >.github/workflows/example.yml
 workflow=$(commit_fixture workflow)
 assert_classification false pull_request "$base" "$workflow" 'workflow edit'
 
+for path in .ruff.toml .oxlintrc.json .github/scripts/check-modern-syntax.sh; do
+  git checkout -q --detach "$base"
+  mkdir -p "$(dirname -- "$path")"
+  echo syntax-policy >"$path"
+  policy=$(commit_fixture syntax-policy)
+  assert_classification false pull_request "$base" "$policy" "syntax policy edit: $path"
+done
+
 git checkout -q --detach "$base"
 echo 'More narrative documentation.' >>README.md
 readme=$(commit_fixture readme)
