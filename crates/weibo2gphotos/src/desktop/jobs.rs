@@ -13,8 +13,9 @@ use crate::desktop::types::{
     JobOutcomeText, JobPhase, JobProgressDto, JobText, LastJobOutcomeDto, LiveWatchState,
     LiveWatchStatusDto,
 };
-use chrono::{Local, Utc};
+use jiff::Timestamp;
 use w2g_core::config::Settings;
+use w2g_core::datetime::{local_now, local_time_zone};
 use w2g_core::logging::{LogFieldValue, log_warn};
 use w2g_core::shutdown::GracefulShutdown;
 use w2g_db::{DbError, NewJobRun, SyncDatabase};
@@ -760,12 +761,12 @@ impl JobRunner {
         let id = state.next_job_id;
         state.next_job_id += 1;
         // One instant for both stamps so display and persistence agree.
-        let now = Utc::now();
+        let now = Timestamp::now();
         let started_at = now
-            .with_timezone(&Local)
-            .format("%Y-%m-%d %H:%M:%S")
+            .to_zoned_datetime(local_time_zone())
+            .strftime("%Y-%m-%d %H:%M:%S")
             .to_string();
-        let started_utc = now.format("%Y-%m-%d %H:%M:%S").to_string();
+        let started_utc = now.strftime("%Y-%m-%d %H:%M:%S").to_string();
         let shutdown = Arc::new(GracefulShutdown::new());
         let progress = Arc::new(Mutex::new(JobProgressDto {
             phase: JobPhase::Queued,
@@ -862,7 +863,7 @@ impl JobRunner {
                 self.finish_job_slot(
                     job_id,
                     job_kind,
-                    Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                    local_now().strftime("%Y-%m-%d %H:%M:%S").to_string(),
                     Err(spawn_err),
                 );
                 return Err(BackendError::internal(msg));
@@ -885,10 +886,10 @@ impl JobRunner {
         started_at: String,
         res: Result<JobCompletion, DesktopJobError>,
     ) {
-        let finished = Utc::now();
+        let finished = Timestamp::now();
         let finished_at = finished
-            .with_timezone(&Local)
-            .format("%Y-%m-%d %H:%M:%S")
+            .to_zoned_datetime(local_time_zone())
+            .strftime("%Y-%m-%d %H:%M:%S")
             .to_string();
         let (summary, local_summary, error, details, interrupted) = match res {
             Ok(job) => (job.summary, job.local_summary, None, job.details, false),
@@ -978,7 +979,7 @@ impl JobRunner {
         outcome: &LastJobOutcomeDto,
         dry_run: bool,
         started_utc: String,
-        finished: chrono::DateTime<Utc>,
+        finished: Timestamp,
     ) {
         if !self.db_path.is_file() {
             return;
@@ -993,7 +994,7 @@ impl JobRunner {
             interrupted: outcome.interrupted,
             dry_run,
             started_at: started_utc,
-            finished_at: finished.format("%Y-%m-%d %H:%M:%S").to_string(),
+            finished_at: finished.strftime("%Y-%m-%d %H:%M:%S").to_string(),
             summary: if outcome.error.is_some() {
                 String::new()
             } else {
@@ -1060,9 +1061,9 @@ mod tests {
     use crate::desktop::config_service::AlbumSave;
     use crate::desktop::types::{AlbumUpsertReq, BackendErrorKind, SyncStartReq};
     use crate::platform::lock::acquire_config_lock;
-    use chrono::DateTime;
     use tempfile::TempDir;
     use w2g_core::config_profiles::AlbumEntry;
+    use w2g_core::datetime::parse_offset_datetime;
     use w2g_core::models::PostStatus;
     use w2g_db::SyncDatabase;
     use w2g_sync::discovery::watch::{HydratedWatchPost, WatchBatch};
@@ -1073,7 +1074,7 @@ mod tests {
         let post = Post {
             id: post_id.to_owned(),
             user_id: uid.to_owned(),
-            created_at: Some(DateTime::parse_from_rfc3339("2026-12-02T18:30:00+08:00").unwrap()),
+            created_at: Some(parse_offset_datetime("2026-12-02T18:30:00+08:00").unwrap()),
             is_original: true,
             pic_urls: vec![format!("https://wx1.sinaimg.cn/large/{pid}.jpg")],
             ..Post::default()
@@ -1155,7 +1156,7 @@ mod tests {
             vec![("Album".to_owned(), vec!["u1".to_owned()])],
             runner.db_path.clone(),
         );
-        let now = DateTime::parse_from_rfc3339("2026-12-02T18:30:00+08:00")
+        let now = parse_offset_datetime("2026-12-02T18:30:00+08:00")
             .unwrap()
             .timestamp();
         let due = now + 30 * 60;

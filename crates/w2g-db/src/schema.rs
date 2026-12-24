@@ -568,6 +568,128 @@ mod tests {
     use super::*;
 
     #[test]
+    fn archive_timestamp_columns_roundtrip_through_current_sqlite_schema() {
+        use crate::queries::{PhotoFilterParams, PhotoSortOrder};
+        use crate::rows::{get_photo, get_post, insert_photo};
+        use crate::{PhotoRecord, PostRecord, ReadOnlyPool, SyncDatabase};
+        use w2g_core::models::PhotoStatus;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("archive.sqlite3");
+        let db = SyncDatabase::open(&path).unwrap();
+        let mut post = PostRecord::new("synth_post");
+        post.posted_at = Some("1969-12-31T23:59:59.123456789Z".to_owned());
+        let cases = [
+            (
+                "fraction",
+                Some("1969-12-31T23:59:59.123456789Z"),
+                None,
+                Some(-877),
+                Some(-1.0_f64 + 123_456_789.0 / 1e9),
+            ),
+            ("date", Some("1970-01-01"), None, Some(0), Some(0.0)),
+            (
+                "offset",
+                Some("1970-01-01T08:00:00.1234+08:00"),
+                Some(-43.5),
+                Some(123),
+                Some(-43.5),
+            ),
+            ("invalid", Some("invalid"), None, None, None),
+            ("null", None, None, None, None),
+        ];
+        let records = cases.map(|(pid, stamp, explicit, _, _)| {
+            let mut row = PhotoRecord::new(pid, "synth_post", PhotoStatus::Uploaded);
+            row.taken_at = stamp.map(ToOwned::to_owned);
+            row.taken_ts = explicit;
+            row.media_key = Some(format!("synth_{pid}"));
+            row.dedup_key = Some(format!("synth_dedup_{pid}"));
+            row
+        });
+        db.photos
+            .record_batch_sync(
+                "synth_uid",
+                1,
+                &["synth_post"],
+                &records,
+                Some("Synthetic"),
+                &[post],
+            )
+            .unwrap();
+        db.close();
+
+        // Use the real stored-row write helper with historical stamps. Derived
+        // columns, indexes and the existing schema must stay compatible.
+        let conn = open_writer_existing(&path).unwrap();
+        let indexes = index_count(&conn).unwrap();
+        let post = get_post(&conn, "synth_uid", "synth_post").unwrap().unwrap();
+        assert_eq!(
+            post.posted_at.as_deref(),
+            Some("1969-12-31T23:59:59.123456789Z")
+        );
+        assert_eq!(
+            post.posted_ts.map(f64::to_bits),
+            Some((-1.0_f64 + 123_456_789.0 / 1e9).to_bits())
+        );
+        for (pid, stamp, _, millis, seconds) in cases {
+            let mut photo = get_photo(&conn, "synth_uid", pid).unwrap().unwrap();
+            assert_eq!(photo.taken_at.as_deref(), stamp);
+            assert_eq!(photo.taken_ts.map(f64::to_bits), seconds.map(f64::to_bits));
+            photo.uploaded_at = stamp.map(ToOwned::to_owned);
+            photo.processed_at = stamp.map(ToOwned::to_owned);
+            insert_photo(&conn, "synth_uid", pid, &photo).unwrap();
+            let got: (Option<i64>, Option<i64>) = conn
+                .query_row(
+                    "SELECT uploaded_ms, processed_ms FROM photos WHERE uid=?1 AND pid=?2",
+                    rusqlite::params!["synth_uid", pid],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(got, (millis, millis), "{pid}");
+        }
+        drop(conn);
+
+        let reopened = SyncDatabase::open_existing(&path).unwrap();
+        assert!(reopened.check_integrity().unwrap());
+        reopened.close();
+        let conn = open_writer_existing(&path).unwrap();
+        assert_eq!(index_count(&conn).unwrap(), indexes);
+        assert_eq!(read_user_version(&path), Some(SQLITE_USER_VERSION));
+        for (pid, stamp, _, millis, _) in cases {
+            let photo = get_photo(&conn, "synth_uid", pid).unwrap().unwrap();
+            assert_eq!(photo.uploaded_at.as_deref(), stamp);
+            assert_eq!(photo.processed_at.as_deref(), stamp);
+            let got: (Option<i64>, Option<i64>) = conn
+                .query_row(
+                    "SELECT uploaded_ms, processed_ms FROM photos WHERE uid=?1 AND pid=?2",
+                    rusqlite::params!["synth_uid", pid],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(got, (millis, millis));
+        }
+        drop(conn);
+        let pool = ReadOnlyPool::new(&path);
+        let page = pool
+            .query_photos(&PhotoFilterParams {
+                order: PhotoSortOrder::Uploads,
+                page: 1,
+                per_page: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.total, 5);
+        assert_eq!(
+            page.items
+                .iter()
+                .take(3)
+                .map(|r| r.pid.as_str())
+                .collect::<Vec<_>>(),
+            ["offset", "date", "fraction"]
+        );
+    }
+
+    #[test]
     fn failed_index_repair_rolls_back_upgrade() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("upgrade.sqlite3");

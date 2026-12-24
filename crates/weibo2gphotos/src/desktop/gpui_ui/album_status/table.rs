@@ -360,14 +360,12 @@ fn count_labels(count: i64) -> (String, String) {
 }
 
 fn sync_date_labels(raw: &str) -> (String, String) {
-    let Some(stamp) = w2g_core::datetime::parse_stored_datetime(raw) else {
+    let Some(stamp) = w2g_core::datetime::parse_stored_datetime(raw)
+        .and_then(w2g_core::datetime::ArchiveTimestamp::in_local_zone)
+    else {
         return (raw.to_owned(), raw.to_owned());
     };
-    let local = stamp.with_timezone(&chrono::Local);
-    (
-        local.format("%Y-%m-%d").to_string(),
-        local.format("%Y-%m-%d %H:%M:%S%.f %:z").to_string(),
-    )
+    stamp.date_and_tooltip()
 }
 
 pub(super) fn with_tooltip(cell: Stateful<Div>, message: String) -> Stateful<Div> {

@@ -1,8 +1,8 @@
 //! Developer-only launch path without IPC, tray, scheduler, watcher or OS keyring.
 use std::{cell::Cell, error::Error, rc::Rc};
 
-use chrono::Utc;
 use gpui::{AppContext as _, Bounds, QuitMode, WindowBounds, px, size};
+use jiff::Timestamp;
 use w2g_db::{
     ReadOnlyDb,
     demo::{self, Scenario},
@@ -81,7 +81,7 @@ pub fn check_typography(family: String) -> Result<(), Box<dyn Error>> {
 pub fn run(scenario: Scenario, viewport: (f32, f32), check: bool) -> Result<(), Box<dyn Error>> {
     let home = tempfile::Builder::new().prefix("w2g-demo-").tempdir()?;
     let path = home.path().join("demo.sqlite3");
-    demo::create(&path, scenario, Utc::now())?;
+    demo::create(&path, scenario, Timestamp::now())?;
     if scenario != Scenario::Empty {
         std::fs::write(home.path().join("config.toml"), SCHEDULES)?;
     }
@@ -186,7 +186,7 @@ mod tests {
     fn retry_updates_only_the_selected_account_in_the_temporary_library() {
         let dir = tempfile::tempdir().unwrap();
         let runtime = DesktopRuntime::demo(dir.path(), Scenario::Errors);
-        demo::create(runtime.db_path(), Scenario::Errors, Utc::now()).unwrap();
+        demo::create(runtime.db_path(), Scenario::Errors, Timestamp::now()).unwrap();
         let state = runtime.app_state_sync();
         assert_eq!(state.auth.gp_auth_status, ConnectionStatus::Expired);
         assert_eq!(state.live_watch.state, LiveWatchState::AuthExpired);

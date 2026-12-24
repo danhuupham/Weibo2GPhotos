@@ -6,7 +6,6 @@ use std::ops::AddAssign;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use w2g_core::config::Settings;
 use w2g_core::config_profiles::{
@@ -16,6 +15,7 @@ use w2g_core::constants::{
     PHOTO_DUPLICATE, PHOTO_FAILED, PHOTO_GIF, PHOTO_INVALID_RATIO, PHOTO_MULTI_FACE, PHOTO_NO_FACE,
     PHOTO_TRASHED,
 };
+use w2g_core::datetime::ArchiveTimestamp;
 use w2g_core::models::{NormalizedFaceBox, ParseStatusError, PhotoStatus, RunStatus};
 use w2g_db::runs::{FinishSyncRunParams, UpdateSyncRunProgressParams};
 use w2g_media::face_filter::FacePolicy;
@@ -98,7 +98,7 @@ pub struct Candidate {
     pub uid: String,
     pub uid_rank: usize,
     pub post_id: String,
-    pub created_at: Option<DateTime<FixedOffset>>,
+    pub created_at: Option<ArchiveTimestamp>,
     pub pic_idx: i32,
     pub total_pics: i32,
     pub large_url: String,
@@ -160,11 +160,10 @@ impl Candidate {
 
     /// Attach the post timestamp, deriving `post_ts` when it has not been set explicitly.
     #[must_use]
-    pub fn with_created_at(mut self, created_at: Option<DateTime<FixedOffset>>) -> Self {
+    pub fn with_created_at(mut self, created_at: Option<ArchiveTimestamp>) -> Self {
         self.created_at = created_at;
         if self.post_ts.is_none() {
-            self.post_ts = created_at
-                .map(|dt| dt.timestamp() as f64 + f64::from(dt.timestamp_subsec_nanos()) / 1e9);
+            self.post_ts = created_at.map(ArchiveTimestamp::timestamp_f64);
         }
         self
     }

@@ -10,8 +10,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use chrono::Local;
     use tempfile::TempDir;
+    use w2g_core::datetime::local_now;
     use w2g_core::models::{CaptionStatus, PhotoStatus};
     use w2g_db::records::{PhotoRecord, PostRecord};
     use w2g_gphotos::metadata::tasks::MetadataEntry;
@@ -242,7 +242,7 @@ mod tests {
 
         let mut post = PostRecord::new("p1");
         post.content = Some("Hello Weibo".to_owned());
-        post.posted_at = Some(Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string());
+        post.posted_at = Some(local_now().strftime("%Y-%m-%dT%H:%M:%S%:z").to_string());
         let photo = PhotoRecord {
             pid: "pid1".to_owned(),
             post_id: "p1".to_owned(),

@@ -111,7 +111,7 @@ impl<'a> WatchBatch<'a> {
         Self {
             discovered,
             rechecked: &[],
-            now: chrono::Utc::now().timestamp(),
+            now: jiff::Timestamp::now().as_second(),
         }
     }
 

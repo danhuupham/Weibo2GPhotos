@@ -300,7 +300,7 @@ impl JobRunner {
         let db = SyncDatabase::open(&self.db_path)?;
         Ok(db
             .discovery
-            .claim_watch_recheck(ticket, chrono::Utc::now().timestamp())?)
+            .claim_watch_recheck(ticket, jiff::Timestamp::now().as_second())?)
     }
 
     pub(crate) fn start_watch_sync(

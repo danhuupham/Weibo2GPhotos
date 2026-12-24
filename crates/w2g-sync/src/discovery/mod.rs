@@ -618,7 +618,7 @@ pub fn discover_pages(
     }
 
     if progress.is_exhausted() {
-        let now_secs = chrono::Utc::now().timestamp();
+        let now_secs = jiff::Timestamp::now().as_second();
         env.db.discovery.record_uid_wall_checked(
             &progress.uid,
             now_secs,

@@ -328,6 +328,7 @@ pub(crate) struct MockRpcBackend {
     pub(crate) archived_keys: Mutex<Vec<(Vec<String>, bool)>>,
     pub(crate) restore_error: Mutex<Option<String>>,
     pub(crate) captioned_items: Mutex<Vec<(String, String)>>,
+    pub(crate) committed_timestamps: Mutex<Vec<(String, Option<i64>)>>,
     pub(crate) committed_items: Mutex<Vec<(String, Option<String>)>>,
     pub(crate) favorited_keys: Mutex<Vec<(String, bool)>>,
     pub(crate) trash_error: Mutex<Option<String>>,
@@ -431,6 +432,10 @@ impl RpcBackend for MockRpcBackend {
         if fail_from > 0 && call_num >= fail_from {
             return Err(RpcError::Other("reupload failed".to_owned()));
         }
+        self.committed_timestamps
+            .lock()
+            .expect("committed timestamps mutex")
+            .push((item.file_name.clone(), item.upload_timestamp));
         self.committed_items
             .lock()
             .expect("committed mutex")

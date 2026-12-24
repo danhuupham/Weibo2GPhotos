@@ -4,7 +4,8 @@ use std::fmt;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use crate::datetime::{ArchiveTimestamp, parse_rfc2822_datetime};
+use jiff::Timestamp;
 use rand::RngExt;
 
 use crate::logging::{LogFieldValue, compact_error_text, log_debug, log_warn};
@@ -176,12 +177,12 @@ pub const RETRY_COVER: RetryPolicy = RetryPolicy::new(3, 15.0, 2.0, 30.0, 0.0);
 /// Parse an HTTP `Retry-After` value (numeric seconds or HTTP-date) clamped to `max_seconds`.
 #[must_use]
 pub fn parse_retry_after(raw: &str, max_seconds: f64) -> Option<f64> {
-    parse_retry_after_at(raw, max_seconds, Utc::now())
+    parse_retry_after_at(raw, max_seconds, Timestamp::now())
 }
 
 /// Deterministic helper for [`parse_retry_after`] using an explicit reference timestamp.
 #[must_use]
-pub fn parse_retry_after_at(raw: &str, max_seconds: f64, now: DateTime<Utc>) -> Option<f64> {
+pub fn parse_retry_after_at(raw: &str, max_seconds: f64, now: Timestamp) -> Option<f64> {
     let text = raw.trim();
     if text.is_empty() {
         return None;
@@ -194,17 +195,20 @@ pub fn parse_retry_after_at(raw: &str, max_seconds: f64, now: DateTime<Utc>) -> 
     }
 
     let parsed = parse_http_datetime(text)?;
-    let delta = (parsed - now).num_milliseconds() as f64 / 1000.0;
+    let delta = parsed
+        .duration_since(ArchiveTimestamp::from_timestamp(now))
+        .as_millis() as f64
+        / 1000.0;
     Some(delta.clamp(0.0, max_seconds))
 }
 
-fn parse_http_datetime(text: &str) -> Option<DateTime<Utc>> {
+fn parse_http_datetime(text: &str) -> Option<ArchiveTimestamp> {
     if let Ok(st) = httpdate::parse_http_date(text) {
-        return Some(DateTime::<Utc>::from(st));
+        return Timestamp::try_from(st)
+            .ok()
+            .map(ArchiveTimestamp::from_timestamp);
     }
-    DateTime::parse_from_rfc2822(text)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
+    parse_rfc2822_datetime(text)
 }
 
 /// Optional retry metadata exposed by error types passed to [`retry`].

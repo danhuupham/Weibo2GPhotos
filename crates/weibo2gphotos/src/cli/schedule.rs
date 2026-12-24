@@ -4,13 +4,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Local;
 use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use w2g_core::config::load_config_doc;
 use w2g_core::config_profiles::{
     ConfigError, DesktopSettings, ScheduledCleanup, SearchTrashConfig, validate_config_doc,
 };
+use w2g_core::datetime::local_now;
 use w2g_core::shutdown::GracefulShutdown;
 
 use super::dispatch::CliIo;
@@ -263,7 +263,7 @@ fn show_schedule(
             is_run_at_login_enabled(),
             None,
             None,
-            Local::now().naive_local(),
+            local_now().datetime(),
         ),
         Some(search_trash),
         db_exists,

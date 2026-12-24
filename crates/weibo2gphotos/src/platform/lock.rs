@@ -8,8 +8,8 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-use chrono::Local;
 use w2g_core::config::{Settings, resolve_lock_path_with_root};
+use w2g_core::datetime::local_now;
 use w2g_core::logging::log_debug;
 use w2g_core::paths::resolve_path;
 #[cfg(windows)]
@@ -427,7 +427,7 @@ impl ProcessLock {
         let payload = if let Some(extra) = metadata.map(str::trim).filter(|m| !m.is_empty()) {
             format!("pid={} {extra}\n", std::process::id())
         } else {
-            let stamp = Local::now().format("%Y-%m-%d %H:%M:%S");
+            let stamp = local_now().strftime("%Y-%m-%d %H:%M:%S");
             format!("pid={} started={stamp}\n", std::process::id())
         };
         let ok = Self::write_holder_payload(file, &payload);

@@ -33,7 +33,6 @@ lto = "thin"
 [workspace.dependencies]
 base64 = "0.23"
 blake2 = "0.11"
-chrono = "0.4"
 clap = { version = "4.6", features = ["derive"] }
 cookie = "0.18"
 cookie_store = "0.22"
@@ -45,6 +44,7 @@ httpdate = "1"
 image = { version = "0.25", default-features = false }
 indexmap = { version = "2", features = ["serde"] }
 insta = { version = "1", default-features = false, features = ["json"] }
+jiff = "1.1.1"
 keyring-core = "1.1"
 libc = "0.2"
 muda = { version = "0.22", default-features = false }

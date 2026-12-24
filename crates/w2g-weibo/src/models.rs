@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use w2g_core::datetime::ArchiveTimestamp;
 use w2g_core::pacing::RetryErrorInfo;
 
 /// Return the first string value matching any key in `keys` on `obj`.
@@ -336,7 +336,7 @@ pub struct Post {
     pub bid: String,
     pub user_id: String,
     pub text: String,
-    pub created_at: Option<DateTime<FixedOffset>>,
+    pub created_at: Option<ArchiveTimestamp>,
     pub source: String,
     pub is_original: bool,
     pub is_long_text: bool,

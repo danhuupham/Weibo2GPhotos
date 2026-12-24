@@ -25,7 +25,7 @@ impl Drop for LoggingTestGuard {
     }
 }
 
-use chrono::{Duration as ChronoDuration, NaiveDate, TimeZone, Utc};
+use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use tempfile::TempDir;
 use w2g_core::logging::{
     FileLogger, LogFieldValue, LogLevel, LogSeverity, LoggerInitOptions, ParsedLogEntry,
@@ -162,8 +162,11 @@ fn test_retry_after_and_retry_execution() {
     );
     assert_eq!(parse_retry_after("-5", MAX_RETRY_AFTER_SECONDS), None);
     assert_eq!(parse_retry_after("garbage", MAX_RETRY_AFTER_SECONDS), None);
-    let now = Utc.with_ymd_and_hms(2026, 5, 1, 12, 0, 0).unwrap();
-    let future = (now + ChronoDuration::seconds(35)).to_rfc2822();
+    let now = "2026-05-01T12:00:00Z".parse::<Timestamp>().unwrap();
+    let future = (now + SignedDuration::from_secs(35))
+        .to_zoned_datetime(TimeZone::UTC)
+        .strftime("%a, %d %b %Y %H:%M:%S %z")
+        .to_string();
     assert_eq!(
         parse_retry_after_at(&future, MAX_RETRY_AFTER_SECONDS, now),
         Some(35.0)
@@ -338,7 +341,7 @@ fn test_logging_rotation_tail_and_setup() {
         false,
     );
     for day in 1..=16 {
-        let d = NaiveDate::from_ymd_opt(2026, 1, day).unwrap();
+        let d = Date::new(2026, 1, day).unwrap();
         fs::write(logger.log_path(), format!("day {day}\n")).unwrap();
         logger.rotate_for_date(d).unwrap();
     }
@@ -508,7 +511,7 @@ fn test_resolve_app_home() {
 
 #[test]
 fn test_parse_retry_after_http_dates() {
-    let now = Utc.with_ymd_and_hms(2026, 5, 1, 12, 0, 0).unwrap();
+    let now = "2026-05-01T12:00:00Z".parse::<Timestamp>().unwrap();
     // IMF-fixdate, RFC 850, ANSI C asctime (via httpdate), and non-GMT RFC 2822 offset fallback.
     assert_eq!(
         parse_retry_after_at(
@@ -554,6 +557,26 @@ fn test_parse_retry_after_http_dates() {
         ),
         Some(MAX_RETRY_AFTER_SECONDS)
     );
+}
+
+#[test]
+fn retry_after_duration_truncates_fractional_milliseconds() {
+    let now = "2026-05-01T12:00:00Z".parse::<Timestamp>().unwrap()
+        + SignedDuration::from_nanos(999_000_001);
+    assert_eq!(
+        parse_retry_after_at("Fri, 01 May 2026 12:00:01 GMT", 120.0, now),
+        Some(0.0)
+    );
+    let now = now - SignedDuration::from_nanos(1);
+    assert_eq!(
+        parse_retry_after_at("Fri, 01 May 2026 12:00:01 GMT", 120.0, now),
+        Some(0.001)
+    );
+    for raw in ["", "invalid", "-1", "NaN", "inf", "-inf"] {
+        assert_eq!(parse_retry_after_at(raw, 120.0, now), None, "{raw}");
+    }
+    assert_eq!(parse_retry_after_at(" 1.25 ", 120.0, now), Some(1.25));
+    assert_eq!(parse_retry_after_at("121", 120.0, now), Some(120.0));
 }
 
 #[test]

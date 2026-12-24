@@ -48,6 +48,16 @@ indexed scans.
 
 ### Storage layout and indexes
 
+- Archive timestamps keep their original fixed offset, fractional precision,
+  and previously accepted leap seconds; derived epoch milliseconds floor
+  negative fractions. The Jiff-based calendar and wall-clock scheduler do
+  not require a schema migration. When an extreme stored date cannot be
+  projected into the system time zone, Studio shows the original value
+  rather than substituting another instant.
+  The scheduler refreshes the Unix system-zone cache at its existing poll.
+  Windows uses the OS zone rather than a process `TZ` override and preserves
+  fixed offsets when automatic daylight changes are disabled. Other standard
+  Windows zone IDs map to Jiff's IANA rules, not custom transition rules.
 - The database runs in WAL mode. The writer connection uses `synchronous=FULL`
   (writer commits survive power loss; `NORMAL` would silently weaken
   durability), a busy timeout (see Tuning), and a bounded page cache.
