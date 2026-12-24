@@ -55,7 +55,7 @@ struct Entry {
 
 fn matching_entries(
     query: &str,
-    albums: &[AlbumConfigDto],
+    albums: Option<&[AlbumConfigDto]>,
     job: Option<LauncherJob>,
 ) -> Vec<Entry> {
     let query = vietnamese_fold(query.trim());
@@ -96,6 +96,7 @@ fn matching_entries(
     }
     entries.extend(
         albums
+            .unwrap_or_default()
             .iter()
             .filter(|album| {
                 matches(&album.name)
@@ -119,6 +120,15 @@ fn matching_entries(
                 ]
             }),
     );
+    // Only use the fallback after the saved album lookup settles.
+    if entries.is_empty() && albums.is_some() {
+        entries.extend(
+            super::settings::search_sections(&query).map(|section| Entry {
+                text: message("Settings · {}", &[&section.label()]).into(),
+                action: LauncherAction::Navigate(StudioRoute::Settings(section)),
+            }),
+        );
+    }
     entries
 }
 
@@ -196,7 +206,7 @@ impl Launcher {
         Self {
             runtime,
             command,
-            entries: matching_entries("", &[], job),
+            entries: matching_entries("", None, job),
             albums: Vec::new(),
             job,
             query: SharedString::default(),
@@ -221,7 +231,11 @@ impl Launcher {
         self.entries = if is_lookup_query(&self.query) {
             Vec::new()
         } else {
-            matching_entries(&self.query, &self.albums, self.job)
+            matching_entries(
+                &self.query,
+                (!self.loading_albums).then_some(self.albums.as_slice()),
+                self.job,
+            )
         };
     }
 
@@ -635,7 +649,7 @@ mod tests {
             overrides: AlbumOverrides::default(),
         }];
         for query in ["da lat", "山", "1234"] {
-            let entries = matching_entries(query, &rows, Some(LauncherJob::FullSync));
+            let entries = matching_entries(query, Some(&rows), Some(LauncherJob::FullSync));
             assert_eq!(entries.len(), 2);
             assert_eq!(
                 entries[0].action,
@@ -647,8 +661,44 @@ mod tests {
             );
         }
         assert_eq!(
-            matching_entries("stop", &rows, Some(LauncherJob::StopSync { job_id: 7 }))[0].action,
+            matching_entries(
+                "stop",
+                Some(&rows),
+                Some(LauncherJob::StopSync { job_id: 7 })
+            )[0]
+            .action,
             LauncherAction::Sync(LauncherJob::StopSync { job_id: 7 })
+        );
+    }
+
+    #[test]
+    fn settings_fallback_does_not_append_to_existing_album_results() {
+        use super::super::settings::Section;
+
+        for query in ["cleanup mode", "don dep"] {
+            assert!(matching_entries(query, None, None).is_empty(), "{query}");
+            let entries = matching_entries(query, Some(&[]), None);
+            assert_eq!(entries.len(), 1, "{query}");
+            assert_eq!(
+                entries[0].action,
+                LauncherAction::Navigate(StudioRoute::Settings(Section::Schedule))
+            );
+        }
+        let albums = [AlbumConfigDto {
+            name: "Cleanup mode".into(),
+            han: None,
+            uids: vec!["1234".into()],
+            overrides: AlbumOverrides::default(),
+        }];
+        let entries = matching_entries("cleanup mode", Some(&albums), None);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0].action,
+            LauncherAction::Navigate(StudioRoute::PhotosAlbum("Cleanup mode".into()))
+        );
+        assert_eq!(
+            entries[1].action,
+            LauncherAction::Navigate(StudioRoute::SelectAlbum("Cleanup mode".into()))
         );
     }
 
@@ -697,17 +747,17 @@ mod interaction_tests {
                 ("cycle appearance theme", scheme, LauncherAction::CycleTheme),
                 ("doi giao dien sang toi", scheme, LauncherAction::CycleTheme),
             ] {
-                let entries = matching_entries(query, &[], None);
+                let entries = matching_entries(query, Some(&[]), None);
                 assert_eq!(entries.len(), 1, "{query}");
                 assert_eq!(entries[0].action, action);
                 assert_eq!(entries[0].text.as_ref(), label);
             }
 
-            let all = matching_entries("", &[], None);
+            let all = matching_entries("", Some(&[]), None);
             for action in [LauncherAction::Activity, LauncherAction::CycleTheme] {
                 assert!(all.iter().any(|entry| entry.action == action));
             }
-            assert!(matching_entries("unmatched fixture query", &[], None).is_empty());
+            assert!(matching_entries("unmatched fixture query", Some(&[]), None).is_empty());
         });
     }
 
@@ -830,13 +880,14 @@ mod interaction_tests {
         cx.update(|window, cx| {
             let command = launcher.read(cx).command.clone();
             command.update(cx, |command, cx| {
-                command.set_query("fixture absence", window, cx);
+                command.set_query("cleanup mode", window, cx);
             });
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
             assert!(!launcher.read(cx).command.read(cx).is_loading());
+            assert!(launcher.read(cx).entries.is_empty());
         });
         assert!(cx.debug_bounds("launcher-loading-albums").is_some());
         let pending = cx
@@ -851,6 +902,21 @@ mod interaction_tests {
             palette.loading_albums = false;
             palette.refresh_entries();
             cx.notify();
+        });
+        launcher.read_with(cx, |palette, _| {
+            assert_eq!(palette.entries.len(), 1);
+            assert_eq!(
+                palette.entries[0].action,
+                LauncherAction::Navigate(StudioRoute::Settings(
+                    super::super::settings::Section::Schedule
+                ))
+            );
+        });
+        cx.update(|window, cx| {
+            let command = launcher.read(cx).command.clone();
+            command.update(cx, |command, cx| {
+                command.set_query("fixture absence", window, cx);
+            });
         });
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));

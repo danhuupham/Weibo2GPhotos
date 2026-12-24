@@ -200,6 +200,10 @@ shows [read-only mounted credentials](../../README.md#set-up-linux-sync). **Sync
 & schedules** offers recurring jobs. On Windows, **Startup and window** contains
 the tray and login options. **Advanced** shows local file paths. Search matches
 groups in English and Vietnamese, including unaccented input.
+If no command or saved album matches, Quick Launcher also searches Settings
+groups. For example, enter **cleanup mode** and select **Settings · Sync &
+schedules** to open that group without saving or discarding other Settings
+drafts.
 
 #### Appearance and language
 
