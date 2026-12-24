@@ -20,19 +20,29 @@ TITLE = "Weibo2GPhotos Studio"
 ALBUM = "Synthetic Studio smoke"
 NAVIGATION = ("Dashboard", "Issues", "History", "Photos", "Albums", "Settings")
 DASHBOARD_CONTROL = "3D"  # Default Dashboard-only upload-activity chart range button.
+UIA_STAGES = ("startup", "assemblies", "from_handle", "find_all", "nodes", "serialize")
 READ_UIA = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$stage = 'assembly'
+# The marker is in our disposable fixture home. It contains only a fixed stage
+# name even if the client is killed during a blocking UI Automation call.
+function Mark-Stage([string]$name) {
+    $script:stage = $name
+    [IO.File]::WriteAllText($env:W2G_UIA_STAGE_PATH, $name)
+}
+$stage = 'startup'
 try {
+Mark-Stage 'startup'
+if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.ApartmentState]::MTA) { throw 'Expected MTA UIA client' }
+Mark-Stage 'assemblies'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $A = [System.Windows.Automation.AutomationElement]
 $P = [System.Windows.Automation.PropertyCondition]
-$stage = 'root'
+Mark-Stage 'from_handle'
 $root = $A::FromHandle([IntPtr]([long]$env:W2G_UIA_HWND))
 $owner = [int]$env:W2G_UIA_PID
 if ($null -eq $root -or $root.Current.ProcessId -ne $owner) { throw 'UIA root owner mismatch' }
-$stage = 'descendants'
+Mark-Stage 'find_all'
 $conditions = @()
 foreach ($name in (ConvertFrom-Json $env:W2G_UIA_NAMES)) {
     $conditions += $P::new($A::NameProperty, [string]$name)
@@ -40,7 +50,7 @@ foreach ($name in (ConvertFrom-Json $env:W2G_UIA_NAMES)) {
 $match = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conditions)
 $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $match)
 if ($nodes.Count -gt 64) { throw 'Too many matching UIA elements' }
-$stage = 'nodes'
+Mark-Stage 'nodes'
 $result = @(
     foreach ($node in $nodes) {
         $current = $node.Current
@@ -60,7 +70,7 @@ $result = @(
         }
     }
 )
-$stage = 'json'
+Mark-Stage 'serialize'
 ConvertTo-Json -InputObject $result -Compress -Depth 4
 } catch {
     [Console]::Out.WriteLine("UIA_ERROR:${stage}:" + $_.Exception.GetType().Name)
@@ -88,10 +98,18 @@ def probe_before_deadline(deadline, limit, probe):
 def uia_failure(output):
     parts = output.decode("utf-8-sig", errors="replace").strip().split(":")
     if (len(parts) == 3 and parts[0] == "UIA_ERROR"
-            and parts[1] in ("assembly", "root", "descendants", "nodes", "json")
+            and parts[1] in UIA_STAGES
             and len(parts[2]) <= 64 and parts[2].isascii() and parts[2].isidentifier()):
         return f"UIA {parts[1]}: {parts[2]}"
     return "UIA query exited nonzero"
+
+
+def uia_timeout_stage(path):
+    try:
+        value = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return "startup"
+    return value if value in UIA_STAGES else "unknown"
 
 
 def valid_bounds(node, client):
@@ -153,6 +171,13 @@ def self_test():
     require(not ready(rows + [dict(chart, rect=[910, 300, 100, 30])]), "off-client chart accepted")
     require(uia_failure(b"UIA_ERROR:nodes:MethodInvocationException") == "UIA nodes: MethodInvocationException",
             "sanitized UIA type was not preserved")
+    with tempfile.TemporaryDirectory(prefix="w2g-stage-marker-test-") as temp:
+        marker = Path(temp) / "uia-stage"
+        require(uia_timeout_stage(marker) == "startup", "missing marker did not identify client startup")
+        marker.write_text("find_all", encoding="utf-8")
+        require(uia_timeout_stage(marker) == "find_all", "known UIA stage not preserved")
+        marker.write_text("unrecognized provider output", encoding="utf-8")
+        require(uia_timeout_stage(marker) == "unknown", "unrecognized UIA stage exposed")
     require(uia_failure(b"unexpected raw provider output") == "UIA query exited nonzero",
             "unrecognized provider output was exposed")
     attempts = []
@@ -164,8 +189,8 @@ def self_test():
         return "ready"
 
     with patch.object(time, "monotonic", side_effect=[10., 11.]):
-        require(probe_before_deadline(12., 8., transient) is None, "transient timeout counted as ready")
-        require(probe_before_deadline(12., 8., transient) == "ready", "transient timeout not retried")
+        require(probe_before_deadline(12., 20., transient) is None, "transient timeout counted as ready")
+        require(probe_before_deadline(12., 20., transient) == "ready", "transient timeout not retried")
     require(attempts == [2., 1.], "probe exceeded remaining deadline")
     attempts.clear()
 
@@ -173,10 +198,10 @@ def self_test():
         attempts.append(timeout)
         raise subprocess.TimeoutExpired("stand-in", timeout)
 
-    with patch.object(time, "monotonic", side_effect=[0., 8., 10.]):
-        require(all(probe_before_deadline(10., 8., permanent) is None for _ in range(3)),
+    with patch.object(time, "monotonic", side_effect=[0., 20., 30.]):
+        require(all(probe_before_deadline(30., 20., permanent) is None for _ in range(3)),
                 "permanent timeout counted as ready")
-    require(attempts == [8., 2.], "permanent timeout launched a probe after deadline")
+    require(attempts == [20., 10.], "permanent timeout launched a probe after deadline")
     print("Stand-in navigation predicate and bounded polling passed (no native application or desktop access).")
 
 
@@ -314,19 +339,26 @@ def run(binary):
             print("Phase: Show returned; await owned visible UIA navigation", flush=True)
             deadline = time.monotonic() + 30
             last_uia = "window not yet presented"
+            stage_path = home / "uia-stage"
             uia_env = dict(env, W2G_UIA_HWND=str(hwnd), W2G_UIA_PID=str(child.pid),
-                           W2G_UIA_NAMES=json.dumps(NAVIGATION + (DASHBOARD_CONTROL,)))
+                           W2G_UIA_NAMES=json.dumps(NAVIGATION + (DASHBOARD_CONTROL,)),
+                           W2G_UIA_STAGE_PATH=str(stage_path))
             while time.monotonic() < deadline:
                 require(child.poll() is None and owned_window(api, callback, child.pid) == hwnd,
                         "Show did not preserve the original owned Studio window")
                 if api.IsWindowVisible(hwnd) and not api.IsIconic(hwnd):
                     client = client_box(api, hwnd)
-                    result = probe_before_deadline(deadline, 8., lambda timeout: subprocess.run(
-                        [powershell, "-NoProfile", "-NonInteractive", "-Command", READ_UIA],
+                    stage_path.unlink(missing_ok=True)
+                    # Windows UI Automation clients should use MTA on a thread
+                    # without windows; allow a transaction up to 20 seconds,
+                    # still bounded by the original 30-second readiness budget.
+                    result = probe_before_deadline(deadline, 20., lambda timeout: subprocess.run(
+                        [powershell, "-Mta", "-NoProfile", "-NonInteractive", "-Command", READ_UIA],
                         env=uia_env, cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                         creationflags=subprocess.CREATE_NO_WINDOW, timeout=timeout, check=False))
                     if result is None:
-                        last_uia = "UIA query timed out"
+                        last_uia = f"UIA query timed out at {uia_timeout_stage(stage_path)}"
+                        print(last_uia, flush=True)
                     elif result.returncode != 0:
                         last_uia = uia_failure(result.stdout)
                     elif client_box(api, hwnd) != client:
