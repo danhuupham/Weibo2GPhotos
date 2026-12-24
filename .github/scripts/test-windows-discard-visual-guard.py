@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Stand-ins for the owned discard-visual guards; never use native input/capture."""
+
+import importlib.util
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import struct
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(file))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+visual = load("discard_visual", "smoke-windows-discard-visual.py")
+guard = load("studio_guard", "test-windows-studio-guard.py")
+CLIENT = (0, 0, 960, 560)
+
+
+def node(target, focus=False, value=-1, rect=(0, 0, 0, 0)):
+    item = guard.node(target, focus)
+    item.update(value=value, rect=rect)
+    return item
+
+
+def timer(value):
+    return guard.state(node(visual.TIMER, True, value))
+
+
+def modal(focus=visual.KEEP):
+    keep = node(visual.KEEP, focus == visual.KEEP, rect=(430, 310, 124, 34))
+    discard = node(visual.DISCARD, focus == visual.DISCARD, rect=(570, 310, 155, 34))
+    return guard.state(node(visual.DIALOG, rect=(210, 200, 540, 160)), keep, discard,
+                       inside=(keep.copy(), discard.copy()))
+
+
+class CaptureDesktop(guard.Desktop):
+    def __init__(self, painted, stale=False):
+        super().__init__()
+        self.painted, self.stale, self.printed = painted, stale, False
+        self.calls, self.selected = [], 43
+
+    def GetDC(self, hwnd):
+        self.calls.append(("get", hwnd))
+        return 40
+
+    def ReleaseDC(self, hwnd, source):
+        self.calls.append(("release", hwnd, source))
+
+    def CreateCompatibleDC(self, source):
+        return 41
+
+    def CreateCompatibleBitmap(self, source, width, height):
+        return 42
+
+    def SelectObject(self, dest, bitmap):
+        self.calls.append(("select", dest, bitmap))
+        old, self.selected = self.selected, bitmap
+        return old
+
+    def PatBlt(self, dest, x, y, width, height, operation):
+        self.calls.append(("fill", dest, operation))
+        return True
+
+    def PrintWindow(self, hwnd, dest, flags):
+        self.calls.append(("print", hwnd, dest, flags))
+        self.printed = True
+        return True
+
+    def GetDIBits(self, source, bitmap, start, height, pixels, info, usage):
+        self.calls.append(("read", source, bitmap, self.selected, info._obj.header.height))
+        if self.stale or (self.printed and self.painted):
+            for i in range(0, len(pixels), 4):
+                pixels[i:i + 4] = ((i // 4) % 256, (i // 64) % 256, 80, 0)
+        else:
+            pixels[:] = bytes(len(pixels))
+        return height
+
+    def DeleteObject(self, bitmap):
+        self.calls.append(("delete", bitmap))
+
+    def DeleteDC(self, dest):
+        self.calls.append(("delete_dc", dest))
+
+
+class VisualGuardTests(unittest.TestCase):
+    def test_fixed_protocol_and_only_synthetic_timer_value(self):
+        records = ["UIA_ROW|A|4|50032|1|1|0|42:1|-1|210|200|540|160",
+                   "UIA_ROW|A|5|50000|1|1|1|42:2|-1|430|310|124|34",
+                   "UIA_ROW|A|6|50000|1|1|0|42:3|-1|570|310|155|34",
+                   "UIA_ROW|D|5|50000|1|1|1|42:2|-1|430|310|124|34",
+                   "UIA_ROW|D|6|50000|1|1|0|42:3|-1|570|310|155|34"]
+        response = lambda rows: ("\n".join(rows + ["UIA_OK"]) + "\n").encode()
+        self.assertTrue(visual.modal_ready(visual.parse_rows(response(records)), visual.KEEP, CLIENT))
+        field = "UIA_ROW|A|2|50004|1|1|1|42:8|2|0|0|0|0"
+        self.assertTrue(visual.timer_ready(visual.parse_rows(response([field])), 2))
+        for rows in (records + records[:1], [field.replace("|2|0|0|0|0", "|99|0|0|0|0")],
+                     [records[0].replace("|210|", "|nan|")],
+                     [records[0].replace("|-1|210|", "|1|210|")],
+                     [field.replace("|50004|", "|50000|")],
+                     [field.replace("42:8", "raw-provider-text")]):
+            with self.assertRaises((RuntimeError, UnicodeError)):
+                visual.parse_rows(response(rows))
+        with self.assertRaises(RuntimeError):
+            visual.parse_rows(records[0].encode())
+        self.assertIs(visual.DiscardJourney.state, visual.stage.Journey.state)
+        self.assertIs(visual.DiscardJourney.wait, visual.stage.Journey.wait)
+        process = SimpleNamespace(pid=456, poll=lambda: None)
+        default = visual.stage.Journey(guard.Desktop(), process, 123, Path("."), {})
+        visual_mode = visual.DiscardJourney(guard.Desktop(), process, 123, Path("."), {})
+        self.assertNotIn("W2G_UIA_VISUAL", default.env)
+        self.assertEqual(visual_mode.env["W2G_UIA_VISUAL"], "discard")
+
+    def test_modal_requires_exact_scope_focus_and_centered_geometry(self):
+        self.assertTrue(visual.modal_ready(modal(), visual.KEEP, CLIENT))
+        self.assertTrue(visual.modal_ready(modal(visual.DISCARD), visual.DISCARD, CLIENT))
+        for label, change in (
+                ("off center", lambda s: s["all"][0].update(rect=(10, 10, 540, 160))),
+                ("off client", lambda s: s["inside"][0].update(rect=(1000, 310, 124, 34))),
+                ("wrong scope", lambda s: s["inside"][0].update(id="other")),
+                ("background", lambda s: s["all"].append(node(visual.TIMER))),
+                ("duplicate", lambda s: s["all"].append(node(visual.DISCARD)))):
+            with self.subTest(label=label):
+                state = modal()
+                change(state)
+                self.assertFalse(visual.modal_ready(state, visual.KEEP, CLIENT))
+        self.assertFalse(visual.modal_ready(modal(), visual.DISCARD, CLIENT))
+        self.assertFalse(visual.modal_ready(modal(), visual.KEEP, (950, 0, 960, 560)))
+
+    def test_only_named_focused_synthetic_inputs_and_modal_actions_are_allowed(self):
+        with patch.object(visual, "client_box", return_value=CLIENT):
+            api = guard.Desktop()
+            for key, state, target in (
+                    ("settings", guard.state(node(visual.DASHBOARD)), None),
+                    ("tab", guard.state(node(visual.SCHEDULE)), None),
+                    ("enter", guard.state(node(visual.SCHEDULE, True)), visual.SCHEDULE),
+                    ("end", timer(0), None), ("backspace", timer(0), None), ("one", timer(1), None),
+                    ("escape", modal(), None), ("tab", modal(), None),
+                    ("enter", modal(visual.DISCARD), visual.DISCARD)):
+                visual.send_key(api, 123, 456, key, state, target)
+                vk = visual.KEYS[key]
+                self.assertEqual(api.sent[-1], [(1, vk, 0, 0), (1, vk, 2, 0)])
+            for key, state, target in (
+                    ("one", timer(0), None), ("end", timer(2), None),
+                    ("backspace", guard.state(node(visual.SCHEDULE, True)), None),
+                    ("settings", modal(), None), ("tab", modal(visual.DISCARD), None),
+                    ("escape", modal(visual.DISCARD), None),
+                    ("enter", modal(), visual.DISCARD),
+                    ("enter", guard.state(node(visual.SCHEDULE, True)), visual.DISCARD),
+                    ("delete", timer(0), None)):
+                api = guard.Desktop()
+                with self.assertRaises(RuntimeError):
+                    visual.send_key(api, 123, 456, key, state, target)
+                self.assertEqual(api.sent, [])
+            for attr, value in (("owner", 999), ("foreground", 999), ("modifier", True), ("gui_focus", 999)):
+                api = guard.Desktop()
+                setattr(api, attr, value)
+                with self.assertRaises(RuntimeError):
+                    visual.send_key(api, 123, 456, "backspace", timer(0))
+                self.assertEqual(api.sent, [])
+            api = guard.Desktop()
+            api.inserted = 1
+            with self.assertRaises(RuntimeError):
+                visual.send_key(api, 123, 456, "one", timer(1))
+            self.assertEqual(len(api.sent), 1)
+
+    def test_owned_bitmap_is_read_after_deselection_and_blank_cannot_pass(self):
+        box = (0, 0, 64, 64)
+        with patch.object(visual, "client_box", return_value=box):
+            for painted in (False, True):
+                api = CaptureDesktop(painted)
+                if painted:
+                    png = visual.capture_owned_client(api, 123, 456, box)
+                    self.assertTrue(png.startswith(visual.PNG_SIGNATURE))
+                    self.assertEqual(struct.unpack(">II", png[16:24]), (64, 64))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "blank or uniform"):
+                        visual.capture_owned_client(api, 123, 456, box)
+                self.assertEqual(api.calls, [
+                    ("get", 123), ("select", 41, 42), ("fill", 41, 0x42),
+                    ("select", 41, 43), ("read", 40, 42, 43, -64),
+                    ("select", 41, 42), ("print", 123, 41, 1), ("select", 41, 43),
+                    ("read", 40, 42, 43, -64), ("delete", 42), ("delete_dc", 41), ("release", 123, 40),
+                ])
+            stale = CaptureDesktop(True, stale=True)
+            with self.assertRaisesRegex(RuntimeError, "memory bitmap was not fully zeroed"):
+                visual.capture_owned_client(stale, 123, 456, box)
+            self.assertFalse(stale.printed)
+            self.assertEqual(stale.calls[-3:], [("delete", 42), ("delete_dc", 41), ("release", 123, 40)])
+            wrong = CaptureDesktop(True)
+            wrong.owner = 999
+            with self.assertRaises(RuntimeError):
+                visual.capture_owned_client(wrong, 123, 456, box)
+            self.assertEqual(wrong.calls, [])
+
+    def test_worker_timeout_one_attempt_and_no_artifact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            gates = dict(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                         RUNNER_OS="Windows", GITHUB_REPOSITORY="danhuupham/Weibo2GPhotos")
+            with patch.dict(os.environ, gates), patch.object(visual.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                    patch.object(visual.subprocess, "run",
+                                 side_effect=subprocess.TimeoutExpired("stand-in", 10)) as worker:
+                with self.assertRaisesRegex(RuntimeError, "bounded owned client capture timed out"):
+                    visual.bounded_capture(home, {}, 123, 456, CLIENT, time.monotonic() + 25)
+                self.assertEqual(worker.call_count, 1)
+                self.assertLessEqual(worker.call_args.kwargs["timeout"], 10)
+                self.assertFalse((home / visual.CAPTURE).exists())
+                worker.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, "capture deadline elapsed"):
+                    visual.bounded_capture(home, {}, 123, 456, CLIENT, time.monotonic() - 1)
+                worker.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

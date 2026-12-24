@@ -2075,6 +2075,7 @@ mod gpui_tests {
         assert!(!cx.simulate_close());
         assert!(studio.read_with(cx, |studio, _| studio.close_review.is_some()));
         cx.run_until_parked();
+        assert_keep_editing_focus(cx, &studio);
         cx.simulate_keystrokes("escape");
         assert!(studio.read_with(cx, |studio, _| studio.close_review.is_none()));
         assert_dirty_library(cx, &studio, &albums, None);
@@ -2102,7 +2103,7 @@ mod gpui_tests {
             &studio,
             &albums,
         );
-        cx.simulate_keystrokes("tab enter");
+        cx.simulate_keystrokes("enter");
         assert_dirty_library(cx, &studio, &albums, None);
         let launcher = if cfg!(target_os = "macos") {
             "cmd-k"
@@ -2131,7 +2132,10 @@ mod gpui_tests {
             .expect("visible Album Status tab");
         cx.simulate_click(status_tab.center(), gpui::Modifiers::none());
         assert_dirty_library(cx, &studio, &albums, Some(Workspace::AlbumStatus));
-        cx.simulate_keystrokes("tab tab enter");
+        assert_keep_editing_focus(cx, &studio);
+        cx.simulate_keystrokes("tab");
+        assert_dirty_library(cx, &studio, &albums, Some(Workspace::AlbumStatus));
+        cx.simulate_keystrokes("enter");
         studio.read_with(cx, |studio, _| {
             assert_eq!(studio.page, Workspace::AlbumStatus);
             assert!(studio.pending_route.is_none());
@@ -2155,6 +2159,15 @@ mod gpui_tests {
         albums.read_with(cx, |pane, _| {
             assert!(pane.is_dirty());
             assert_eq!(pane.draft.name, "Ảnh sự kiện draft");
+        });
+    }
+
+    fn assert_keep_editing_focus(cx: &mut VisualTestContext, studio: &Entity<StudioRoot>) {
+        cx.update(|window, app| {
+            assert!(
+                studio.read(app).discard_keep_focus.is_focused(window),
+                "Keep editing must have initial focus in the discard dialog"
+            );
         });
     }
 
@@ -2185,6 +2198,7 @@ mod gpui_tests {
         assert_dirty_library(cx, studio, albums, None);
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
         assert_dirty_library(cx, studio, albums, Some(Workspace::AlbumStatus));
+        assert_keep_editing_focus(cx, studio);
     }
 
     #[gpui::test]

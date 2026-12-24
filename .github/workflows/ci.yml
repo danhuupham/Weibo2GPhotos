@@ -293,6 +293,12 @@ jobs:
             W2G_CREDENTIALS_DIR="$home/no-credentials" VK_DRIVER_FILES="${icd[0]}" \
             timeout --kill-after=5s 90s xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' \
               timeout --kill-after=5s 60s target/debug/examples/studio-demo --check-typography Cabin
+      - name: Exercise native keyboard-only album, photo and History browsing
+        run: |
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icd[0]}"
+          VK_DRIVER_FILES="${icd[0]}" bash .github/scripts/smoke-linux-studio-keyboard-journey.sh \
+            target/debug/examples/studio-demo
 
   required-lints:
     # Keep the exact context required by the main ruleset. Linux failures now block a full PR.
