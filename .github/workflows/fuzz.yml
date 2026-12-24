@@ -1,0 +1,30 @@
+name: Album shard property fuzzing
+
+on:
+  schedule:
+    - cron: '32 3 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shard-titles:
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the isolated fuzzing toolchain
+        run: |
+          rustup toolchain install nightly-2026-12-20 --profile minimal
+          cargo install --locked --version 0.13.2 cargo-fuzz
+      - name: Check shard title round trips
+        run: |
+          cargo +nightly-2026-12-20 fetch --manifest-path fuzz/Cargo.toml --locked
+          mkdir -p fuzz/corpus/album_shard_title
+          CARGO_NET_OFFLINE=true cargo +nightly-2026-12-20 fuzz run --dev --sanitizer none \
+            album_shard_title fuzz/corpus/album_shard_title fuzz/seeds/album_shard_title -- \
+            -max_total_time=60 -max_len=512
