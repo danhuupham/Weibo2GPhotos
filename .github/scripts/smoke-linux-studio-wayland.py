@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Experimental Wayland launch and clean compositor Close; no keyboard or dirty-draft proof."""
+"""Experimental Wayland clean Close and separate keyboard/clipboard capability trials."""
 
 import hashlib
 import json
@@ -118,7 +118,137 @@ def interrupt(_signum, _frame):
     raise FixtureError("experiment interrupted")
 
 
-def exercise(binary):
+
+def prepare_keyboard(globals_, sway, env):
+    required = {"zwp_virtual_keyboard_manager_v1": 1, "zwlr_data_control_manager_v1": 1,
+                "wl_data_device_manager": 3}
+    missing = [name for name, version in required.items() if globals_.get(name, 0) < version]
+    if missing:
+        raise FixtureError("required input/clipboard protocol globals are missing: " + ", ".join(missing))
+    seats = sway("-t", "get_seats")
+    if not isinstance(seats, list) or len(seats) != 1 or seats[0].get("name") != "seat0":
+        raise FixtureError("expected one private seat0 for virtual keyboard and clipboard")
+    # The seat may have no keyboard device until wtype connects. Prove input below,
+    # rather than treating advertised protocol globals as successful keyboard delivery.
+    status = ("gdbus", "call", "--address", env["DBUS_SESSION_BUS_ADDRESS"],
+              "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus")
+    command(*status, "--method", "org.freedesktop.DBus.Properties.Set",
+            "org.a11y.Status", "IsEnabled", "<true>", env=env)
+    enabled = command(*status, "--method", "org.freedesktop.DBus.Properties.Get",
+                      "org.a11y.Status", "IsEnabled", env=env)
+    if enabled.strip() != b"(<true>,)":
+        raise FixtureError("could not enable accessibility on the private bus")
+
+
+def keyboard_probe(app, compositor, view, sway, env):
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+
+    try:
+        Atspi.init()
+        Atspi.set_timeout(1500, 3000)
+    except GLib.Error as error:
+        raise FixtureError("could not initialize accessibility on the private bus") from error
+    children = (app, compositor)
+    schedule = (Atspi.Role.TOGGLE_BUTTON, "Sync & schedules")
+    field = (Atspi.Role.ENTRY, "Daily sync times")
+
+    def foreground():
+        tree = sway("-t", "get_tree")
+        return (studio_view(tree, app.pid) == view
+                and [node["id"] for node in tree_nodes(tree) if node.get("focused") is True] == [view])
+
+    def state():
+        try:
+            desktop = Atspi.get_desktop(0)
+            if desktop is None:
+                return None
+            desktop.clear_cache()
+            matches = [child for i in range(desktop.get_child_count())
+                       if (child := desktop.get_child_at_index(i)) is not None
+                       and child.get_process_id() == app.pid]
+            if not matches:
+                return None
+            if len(matches) != 1:
+                raise FixtureError("ambiguous Studio accessibility application")
+            visible = set()
+            focused = []
+            stack = matches
+            while stack:
+                node = stack.pop()
+                states = node.get_state_set()
+                if states.contains(Atspi.StateType.DEFUNCT):
+                    continue
+                label = (node.get_role(), node.get_name())
+                visible.add(label)
+                if states.contains(Atspi.StateType.FOCUSED):
+                    focused.append(label)
+                stack.extend(child for i in range(node.get_child_count())
+                             if (child := node.get_child_at_index(i)) is not None)
+            return (focused[0] if len(focused) == 1 else None, visible)
+        except GLib.Error:
+            # A view/frame transition may temporarily retire an accessible node.
+            return None
+
+    def observe(description, predicate):
+        def probe():
+            current = state()
+            return current if current and predicate(*current) else None
+
+        return wait_for(description, probe, children, 10)
+
+    def keys(*args):
+        if any(child.poll() is not None for child in children) or not foreground():
+            raise FixtureError("the owned Studio view is not focused before virtual input")
+        try:
+            command("wtype", *args, env=env)
+        except subprocess.SubprocessError as error:
+            raise FixtureError("virtual keyboard command failed on the private Wayland seat") from error
+
+    def tab_to(target):
+        focus, _ = observe(target[1] + " to mount", lambda _, shown: target in shown)
+        for _ in range(48):
+            if focus == target:
+                return
+            previous = focus
+            keys("-k", "Tab")
+            focus, _ = observe("keyboard focus to advance",
+                               lambda current, _: current is not None and current != previous)
+        raise FixtureError("Tab did not reach " + target[1])
+
+    wait_for("focused owned Wayland view", foreground, children, 10)
+    observe("initial Studio accessibility tree outside Settings",
+            lambda _, shown: bool(shown) and schedule not in shown)
+    print("Wayland keyboard trial: navigating to Settings with actual virtual keys", flush=True)
+    keys("-M", "alt", "-k", "6", "-m", "alt")
+    tab_to(schedule)
+    keys("-k", "Return")
+    tab_to(field)
+
+    print("Wayland keyboard trial: copying the seeded schedule through the private clipboard", flush=True)
+    sentinel = "before copying fixture times"
+    paste = ("wl-paste", "--seat", "seat0", "--no-newline")
+    clipboard = subprocess.Popen(
+        ["wl-copy", "--foreground", "--seat", "seat0", "--type", "text/plain", sentinel],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_for("isolated clipboard sentinel",
+                 lambda: command(*paste, env=env) == sentinel.encode("ascii"),
+                 (*children, clipboard), 5)
+        observe("focus on daily sync times before Copy", lambda focus, _: focus == field)
+        keys("-M", "ctrl", "-k", "a", "-k", "c", "-m", "ctrl")
+        wait_for("seeded schedule copied by actual Ctrl+C",
+                 lambda: command(*paste, env=env) == b"08:30", children, 5)
+        observe("focus on daily sync times after Copy", lambda focus, _: focus == field)
+        if not foreground():
+            raise FixtureError("the owned Studio view lost focus after Copy")
+    finally:
+        stop(clipboard)
+
+
+def exercise(binary, keyboard=False):
     # The workflow creates a fresh home, private bus and runtime with no inherited display.
     home = Path(os.environ["HOME"])
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
@@ -144,7 +274,8 @@ def exercise(binary):
     fixture.mkdir(mode=0o700)
     config = fixture / "config.toml"
     config.write_text("[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\n"
-                      "live_watch_enabled = false\n", encoding="utf-8")
+                      "live_watch_enabled = false\n"
+                      + ('auto_sync_times = ["08:30"]\n' if keyboard else ""), encoding="utf-8")
     preferences = fixture / "studio-preferences.json"
     preferences.write_text(
         '{"version":4,"theme":"dark","palette":"classic","language":"en","font":"sans",'
@@ -192,6 +323,10 @@ def exercise(binary):
         if missing:
             raise FixtureError("required Wayland protocol globals are missing: " + ", ".join(missing))
 
+        if keyboard:
+            print("Wayland keyboard trial: checking virtual input and clipboard capabilities", flush=True)
+            prepare_keyboard(globals_, sway, env)
+
         print("Wayland experiment: seeding disposable state", flush=True)
         cli = (str(binary), "--home", str(fixture))
         command(*cli, "album", "set", "--name", ALBUM, "--uids", "123456", "--json", env=env)
@@ -216,6 +351,9 @@ def exercise(binary):
         if stat.S_IMODE(lock.stat().st_mode) != 0o600 or lock.stat().st_size == 0:
             raise FixtureError("the app did not hold the private fixture lock")
 
+        if keyboard:
+            keyboard_probe(app, compositor, view, sway, env)
+
         print("Wayland experiment: requesting normal Close on the owned xdg-shell view", flush=True)
         if app.poll() is not None or studio_view(sway("-t", "get_tree"), app.pid) != view:
             raise FixtureError("the original Studio view disappeared before Close")
@@ -237,17 +375,23 @@ def exercise(binary):
             stop(app)
         finally:
             stop(compositor)
-    print("Native Wayland experiment passed: owned xdg-shell view, authenticated album status, "
-          "compositor Close, orderly exit and unchanged fixture.", flush=True)
+    if keyboard:
+        print("Native Wayland keyboard/clipboard capability passed: actual Settings navigation, "
+              "focused schedule Copy replaced the sentinel, clean Close and unchanged fixture.", flush=True)
+    else:
+        print("Native Wayland experiment passed: owned xdg-shell view, authenticated album status, "
+              "compositor Close, orderly exit and unchanged fixture.", flush=True)
 
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        exercise(Path(sys.argv[1]).resolve(strict=True))
+        if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--keyboard"):
+            raise FixtureError("expected Studio binary and optional --keyboard")
+        exercise(Path(sys.argv[1]).resolve(strict=True), len(sys.argv) == 3)
     except FixtureError as error:
         raise SystemExit(f"Native Wayland experiment failed: {error}.") from None
-    except (RuntimeError, OSError, ValueError, KeyError, TypeError, IndexError, AttributeError,
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, ImportError,
             sqlite3.Error, subprocess.SubprocessError) as error:
         # Exception payloads may contain local paths, IPC JSON or command output.
         raise SystemExit(f"Native Wayland experiment failed ({type(error).__name__}).") from None

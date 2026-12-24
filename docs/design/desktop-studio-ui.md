@@ -162,8 +162,10 @@ square photo tile to save it as the local
 cover; standard desktop windows fit each page of candidates on one screen,
 showing **Next** only when a second page exists, resetting to page 1 when
 changing albums or year slots, and keeping a saved cover visible even when it
-lies outside the current page or ranked shortlist. Select one album or all
-albums, then choose whether to force a re-apply. Preview and apply are separate
+lies outside the current page or ranked shortlist. Refresh keeps the loaded
+gallery (including an empty result), target and page visible until the focused
+read finishes. Select one album or all albums, then choose whether to force a
+re-apply. Preview and apply are separate
 actions. Changing the scope or **Force re-apply**, starting a preview or local
 pick, or leaving Cover closes an open Apply confirmation. Select **Apply
 covers…** again to review the current choice. **Sync Album** uses the saved
