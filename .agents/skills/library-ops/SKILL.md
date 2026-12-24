@@ -274,9 +274,12 @@ comma-separated) to scope one run without editing `config.toml`. Use
   [one query and scope per line](../../../docs/design/configuration-and-profiles.md#trash-targets-and-scoping).
   Use `"all"` for the shared scope, `only` to limit albums and `except` to skip
   albums. Keep exact phrases quoted. Validation rejects unquoted `-term`.
-- Report the scope, observed matches, changes and failures. Only
-  `status: complete` with no matches means the required scan found nothing. An
-  incomplete scan exits nonzero without search-driven changes. In scheduled
+- Report the scope, observed matches, changes and failures. The keyword group
+  and each collection finish independently within 55 calls per rolling 45
+  minutes. An incomplete run exits nonzero and may have changed photos from
+  completed sources. Check `completed_sources`, `trashed` or `archived` and
+  `failed` before retrying. Report `capped_collections` even on success because
+  matches beyond the five-page limit can remain unseen. In scheduled
   `both` mode, Archive-to-Trash may still run; report it separately. For status
   values and retry guidance, see
   [Search completion and safe retry](../../../docs/design/configuration-and-profiles.md#search-completion-and-safe-retry).

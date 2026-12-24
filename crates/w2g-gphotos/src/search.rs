@@ -19,7 +19,7 @@ use w2g_core::pacing::{RETRY_SEARCH, sleep_with_stop};
 use w2g_core::paths::write_json_compact_atomic;
 use w2g_core::shutdown::StopEvent;
 
-use crate::error::RpcError;
+use crate::error::{RpcError, compact_error, is_auth_failure};
 use crate::pagination::retry_google_rpc;
 use crate::proto::{ProtoReader, ProtoWriter, WireKind, decode_lossy_utf8, map_decode};
 use crate::rpc::client::Client;
@@ -35,6 +35,8 @@ pub const SEARCH_RPC_WINDOW_SEC: f64 = 45.0 * 60.0;
 pub const DEFAULT_MAX_PAGES: usize = 1;
 pub const SCOPED_KEYWORD_MAX_PAGES: usize = 5;
 pub const DEFAULT_COLLECTION_MAX_PAGES: usize = 1;
+/// Total pages per collection, including empty pages with a fresh cursor.
+pub const COLLECTION_PAGE_LIMIT: usize = 5;
 /// Extra continuation pages per keyword result class fetched with leftover
 /// search budget after the configured per-keyword caps complete.
 pub const DEEPEN_MAX_EXTRA_PAGES: usize = 10;
@@ -603,8 +605,8 @@ fn run_search_call<T>(
 /// Why the required portion of a search could not reach its planned boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SearchWalkBlock {
-    Budget,
     Stalled,
+    Budget,
     Stopped,
 }
 
@@ -612,23 +614,28 @@ pub enum SearchWalkBlock {
 #[derive(Debug, Default)]
 pub struct SearchWalkReport {
     pub pages_read: usize,
+    /// Sources with at least one decoded page, including interrupted scans.
+    pub sources_checked: usize,
+    /// Sources whose results can be used even if another scan was interrupted.
+    pub completed_sources: usize,
     pub blocked: Option<SearchWalkBlock>,
     pub unavailable_collections: Vec<String>,
+    pub capped_collections: Vec<String>,
 }
 
 impl SearchWalkReport {
     pub fn merge(&mut self, other: Self) {
         self.pages_read += other.pages_read;
+        self.sources_checked += other.sources_checked;
+        self.completed_sources += other.completed_sources;
         self.blocked = self.blocked.max(other.blocked);
         self.unavailable_collections
             .extend(other.unavailable_collections);
+        self.capped_collections.extend(other.capped_collections);
     }
 
-    fn blocked(reason: SearchWalkBlock) -> Self {
-        Self {
-            blocked: Some(reason),
-            ..Self::default()
-        }
+    fn can_continue(&self) -> bool {
+        matches!(self.blocked, None | Some(SearchWalkBlock::Stalled))
     }
 }
 
@@ -973,8 +980,8 @@ pub enum SearchSourceKind {
     Collection,
 }
 
-/// Read required keyword and collection pages before spending spare quota on keywords.
-/// Emit keywords first to preserve the source order of overlapping matches.
+/// Complete the keyword group and each collection independently before optional deepening.
+/// Emit only finished sources, or observed keywords for diagnostics if no scan completed.
 pub fn collect_search_dedup_keys(
     client: &Client,
     keywords: &[String],
@@ -985,6 +992,7 @@ pub fn collect_search_dedup_keys(
     let mut states: Vec<KeywordWalkState> = Vec::new();
     let mut collection_results = Vec::new();
     let required = walk_keywords_guaranteed(client, keywords, &mut options, &mut states);
+    states.retain(|state| state.cursors.iter().any(|class| class.pages_fetched != 0));
     let pages_read = states
         .iter()
         .flat_map(|state| &state.cursors)
@@ -994,27 +1002,58 @@ pub fn collect_search_dedup_keys(
         let mut report = SearchWalkReport {
             pages_read,
             blocked,
+            sources_checked: states.len(),
+            completed_sources: if blocked.is_none() { states.len() } else { 0 },
             ..SearchWalkReport::default()
         };
-        if blocked.is_none() && !collections.is_empty() {
-            report.merge(collect_collection_dedup_keys(
+        for url in collections {
+            if !report.can_continue() {
+                break;
+            }
+            let mut collection = SearchWalkReport::default();
+            match walk_collection_url(
                 client,
-                collections,
-                SearchOptions {
-                    max_pages: DEFAULT_COLLECTION_MAX_PAGES,
-                    budget: options.budget.as_deref_mut(),
-                    ..options
-                },
-                |label, keys| collection_results.push((label, keys)),
-            )?);
+                url,
+                DEFAULT_COLLECTION_MAX_PAGES,
+                &mut options,
+                &mut collection,
+            ) {
+                Ok(Some(result)) if collection.completed_sources > 0 => {
+                    collection_results.push(result);
+                }
+                Ok(_) => {}
+                Err(
+                    err @ (RpcError::WireDecode(_)
+                    | RpcError::Transport { .. }
+                    | RpcError::HttpStatus { .. }),
+                ) if !is_auth_failure(&err) => {
+                    let label = collection_label_from_url(url);
+                    log_warn(
+                        "mobile.search",
+                        Some("collection_read_failed"),
+                        &[("collection", LogFieldValue::from(label.as_str()))],
+                        &format!(
+                            "Could not read collection {label:?}. {}",
+                            compact_error(&err)
+                        ),
+                    );
+                    collection.unavailable_collections.push(label);
+                }
+                Err(err) => return Err(err),
+            }
+            report.merge(collection);
         }
-        if report.blocked.is_none() && report.unavailable_collections.is_empty() {
+        // Observations from an unfinished keyword group must never join an actionable plan.
+        if blocked.is_some() && !collection_results.is_empty() {
+            states.clear();
+        }
+        if blocked.is_none() && report.can_continue() {
             deepen_keywords(client, &mut states, &mut options)?;
         }
         Ok(report)
     });
     for state in states {
-        if state.emit && state.cursors.iter().any(|class| class.pages_fetched != 0) {
+        if state.emit {
             on_result(SearchSourceKind::Keyword, state.keyword, state.keys);
         }
     }
@@ -1045,7 +1084,29 @@ fn walk_collection_url(
     url: &str,
     max_pages: usize,
     options: &mut SearchOptions<'_>,
-) -> Result<(String, Vec<String>, SearchWalkReport), RpcError> {
+    report: &mut SearchWalkReport,
+) -> Result<Option<(String, Vec<String>)>, RpcError> {
+    if options.stop_event.is_some_and(StopEvent::is_set) {
+        report.blocked = Some(SearchWalkBlock::Stopped);
+        return Ok(None);
+    }
+    if let Some((used, limit)) = budget_has_room(&mut options.budget) {
+        let hint = collection_url_hint(url);
+        log_warn(
+            "mobile.search",
+            Some("collection_budget_exhausted"),
+            &[
+                ("used", LogFieldValue::from(used)),
+                ("limit", LogFieldValue::from(limit)),
+                ("collection", LogFieldValue::from(hint.as_str())),
+            ],
+            &format!(
+                "Search RPC budget exhausted ({used}/{limit} calls in the 45-minute window) before {hint}."
+            ),
+        );
+        report.blocked = Some(SearchWalkBlock::Budget);
+        return Ok(None);
+    }
     let Some((label, filter_bytes)) = resolve_collection_source(client, url)? else {
         let hint = collection_url_hint(url);
         log_warn(
@@ -1056,13 +1117,24 @@ fn walk_collection_url(
                 "Utility collection {hint} was not found in Google Photos clusters; skipping."
             ),
         );
-        let label = collection_label_from_url(url);
-        let report = SearchWalkReport {
-            unavailable_collections: vec![label.clone()],
-            ..SearchWalkReport::default()
-        };
-        return Ok((label, Vec::new(), report));
+        report
+            .unavailable_collections
+            .push(collection_label_from_url(url));
+        return Ok(None);
     };
+    let keys = walk_collection_pages(client, &label, &filter_bytes, max_pages, options, report)?;
+    report.completed_sources = usize::from(report.blocked.is_none());
+    Ok(Some((label, keys)))
+}
+
+fn walk_collection_pages(
+    client: &Client,
+    label: &str,
+    filter_bytes: &[u8],
+    max_pages: usize,
+    options: &mut SearchOptions<'_>,
+    report: &mut SearchWalkReport,
+) -> Result<Vec<String>, RpcError> {
     let hint = format!("'{label}'");
     let mut seen = HashSet::new();
     let mut seen_tokens = HashSet::new();
@@ -1070,21 +1142,24 @@ fn walk_collection_url(
     let mut token: Option<String> = None;
     let mut non_empty_pages = 0usize;
 
-    let mut report = SearchWalkReport::default();
     while non_empty_pages < max_pages {
         if options.stop_event.is_some_and(StopEvent::is_set) {
             report.blocked = Some(SearchWalkBlock::Stopped);
             break;
         }
-        // Bound a stream of fresh empty pages even if the rolling quota refills.
-        if report.pages_read >= SEARCH_RPC_LIMIT {
+        if report.pages_read >= COLLECTION_PAGE_LIMIT {
             log_warn(
                 "mobile.search",
-                Some("collection_budget_exhausted"),
-                &[("collection", LogFieldValue::from(hint.as_str()))],
-                &format!("Collection {hint} still has a cursor after {SEARCH_RPC_LIMIT} pages."),
+                Some("collection_page_limit"),
+                &[
+                    ("collection", LogFieldValue::from(hint.as_str())),
+                    ("pages", LogFieldValue::from(report.pages_read)),
+                ],
+                &format!(
+                    "Collection {hint} reached its {COLLECTION_PAGE_LIMIT}-page limit with more results to check."
+                ),
             );
-            report.blocked = Some(SearchWalkBlock::Budget);
+            report.capped_collections.push(label.to_owned());
             break;
         }
         if report.pages_read > 0
@@ -1095,7 +1170,7 @@ fn walk_collection_url(
             break;
         }
         let req_bytes =
-            encode_collection_search_request_from_filter(&filter_bytes, token.as_deref())?;
+            encode_collection_search_request_from_filter(filter_bytes, token.as_deref())?;
         let body = match run_search_call(
             &mut options.budget,
             0,
@@ -1105,16 +1180,30 @@ fn walk_collection_url(
             || client.search_items_proto(&req_bytes),
         ) {
             Ok(b) => b,
+            Err(RpcError::HttpStatus { status: 429, .. }) => {
+                log_warn(
+                    "mobile.search",
+                    Some("collection_rate_limited"),
+                    &[("pages", LogFieldValue::from(report.pages_read))],
+                    &format!(
+                        "Google Photos throttled collection {hint}. Stopping search requests."
+                    ),
+                );
+                report.blocked = Some(SearchWalkBlock::Budget);
+                break;
+            }
             Err(RpcError::SearchBudgetExhausted(_)) => {
                 log_warn(
                     "mobile.search",
                     Some("collection_budget_exhausted"),
                     &[
                         ("collection", LogFieldValue::from(hint.as_str())),
-                        ("pages", LogFieldValue::from(non_empty_pages)),
+                        ("pages", LogFieldValue::from(report.pages_read)),
+                        ("non_empty_pages", LogFieldValue::from(non_empty_pages)),
                     ],
                     &format!(
-                        "Search RPC budget exhausted; stopping collection {hint} after {non_empty_pages} non-empty page(s)."
+                        "Search RPC budget exhausted after {} page(s) of collection {hint} ({non_empty_pages} non-empty).",
+                        report.pages_read
                     ),
                 );
                 report.blocked = Some(SearchWalkBlock::Budget);
@@ -1127,8 +1216,9 @@ fn walk_collection_url(
             Err(err) => return Err(err),
         };
 
-        report.pages_read += 1;
         let (page_keys, next_tok) = decode_proto_search_page(&body)?;
+        report.sources_checked = 1;
+        report.pages_read += 1;
         if !page_keys.is_empty() {
             non_empty_pages += 1;
             keys.extend(page_keys.into_iter().filter(|key| seen.insert(key.clone())));
@@ -1152,7 +1242,7 @@ fn walk_collection_url(
         }
     }
 
-    Ok((label, keys, report))
+    Ok(keys)
 }
 
 /// Walk utility collections (plain names or `/documents/...` URLs) via binary Protobuf `PhotosSearchItems`.
@@ -1172,29 +1262,11 @@ where
         options.max_pages
     };
     for url in urls {
-        if options.stop_event.is_some_and(StopEvent::is_set) {
-            report.merge(SearchWalkReport::blocked(SearchWalkBlock::Stopped));
-            break;
-        }
-        if let Some((used, limit)) = budget_has_room(&mut options.budget) {
-            log_warn(
-                "mobile.search",
-                Some("collection_budget_exhausted"),
-                &[
-                    ("used", LogFieldValue::from(used)),
-                    ("limit", LogFieldValue::from(limit)),
-                    ("collection", LogFieldValue::from(url.as_str())),
-                ],
-                &format!(
-                    "Search RPC budget exhausted ({used}/{limit} calls in the 45-minute window); stopping before {url:?}."
-                ),
-            );
-            report.merge(SearchWalkReport::blocked(SearchWalkBlock::Budget));
-            break;
-        }
-        let (label, keys, collection) =
-            walk_collection_url(client, url, effective_max, &mut options)?;
-        if collection.pages_read != 0 {
+        let mut collection = SearchWalkReport::default();
+        if let Some((label, keys)) =
+            walk_collection_url(client, url, effective_max, &mut options, &mut collection)?
+            && collection.pages_read != 0
+        {
             on_result(label, keys);
         }
         report.merge(collection);

@@ -272,6 +272,7 @@ to `.../PhotosFeService/`.
 | :--- | :--- | :--- | :--- |
 | `SEARCH_RPC_LIMIT` | `55` | [`search.rs`](../../crates/w2g-gphotos/src/search.rs) | Rolling-window cap in `.search_rpc_budget.json` under Google's `60`-call ceiling. |
 | `SEARCH_RPC_WINDOW_SEC` | `2700` | [`search.rs`](../../crates/w2g-gphotos/src/search.rs) | Rolling search RPC quota window length in seconds (`45` minutes). |
+| `COLLECTION_PAGE_LIMIT` | `5` | [`search.rs`](../../crates/w2g-gphotos/src/search.rs) | Total pages per utility collection, including empty ones. Cleanup stops earlier at the first nonempty page or the end of results. |
 | `SEARCH_KEYWORD_GAP_SEC` | `5.0` | [`search.rs`](../../crates/w2g-gphotos/src/search.rs) | Delay in seconds between consecutive keyword searches. |
 | `SEARCH_PAGE_GAP_SEC` | `2.0` | [`search.rs`](../../crates/w2g-gphotos/src/search.rs) | Delay in seconds before continuation pages within a keyword or collection walk. |
 | `DEEPEN_MAX_EXTRA_PAGES` | `10` | [`search.rs`](../../crates/w2g-gphotos/src/search.rs) | Extra continuation pages per keyword result class fetched with leftover budget after guaranteed caps; keyword-only (collections keep `DEFAULT_COLLECTION_MAX_PAGES`). |

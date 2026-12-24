@@ -199,14 +199,14 @@ const fn search_outcome_kind(
     failed: usize,
     remaining: Option<NonZeroUsize>,
 ) -> JobOutcomeKind {
+    if failed > 0 || remaining.is_some() {
+        return JobOutcomeKind::ApplyIncomplete;
+    }
     match status {
         SearchScanStatus::Stopped => JobOutcomeKind::Cancelled,
         SearchScanStatus::Deferred | SearchScanStatus::Partial => JobOutcomeKind::RateLimited,
         SearchScanStatus::Unavailable => JobOutcomeKind::MissingSource,
         SearchScanStatus::Stalled => JobOutcomeKind::ScanIncomplete,
-        SearchScanStatus::Complete if failed > 0 || remaining.is_some() => {
-            JobOutcomeKind::ApplyIncomplete
-        }
         SearchScanStatus::Complete if matched > 0 => JobOutcomeKind::Completed,
         SearchScanStatus::Complete if sources_checked == 0 => JobOutcomeKind::NoEligibleSource,
         SearchScanStatus::Complete => JobOutcomeKind::NoMatches,
@@ -255,34 +255,61 @@ const fn scheduled_both_kind(
     }
 }
 
+fn search_scan_summary(
+    mut text: JobText,
+    status: SearchScanStatus,
+    unavailable: &[String],
+    capped: &[String],
+) -> JobText {
+    if !status.is_complete() {
+        text = JobText::compose("{} · {}", [text, status.description().into()]);
+    }
+    if !unavailable.is_empty() {
+        text = JobText::compose(
+            "{} {}",
+            [
+                text,
+                JobText::new("Unavailable: {}.", [unavailable.join(", ")]),
+            ],
+        );
+    }
+    if !capped.is_empty() {
+        text = JobText::compose(
+            "{} · {}",
+            [
+                text,
+                JobText::new("Reached the page limit for {}", [capped.join(", ")]),
+            ],
+        );
+    }
+    text
+}
+
 fn search_trash_summary(sum: &SearchTrashSummary, dry_run: bool) -> JobText {
-    if !sum.status.is_complete() {
+    if !sum.status.can_apply(sum.completed_sources) {
         return no_mutation_text(sum.status, sum.matched, &sum.unavailable_collections);
     }
-    if let Some(remaining) = sum.not_completed {
-        return JobText::new(
+    let text = if let Some(remaining) = sum.not_completed {
+        JobText::new(
             "Search apply stopped: {} trashed, {} failed, {} not completed.",
             [
                 sum.trashed.to_string(),
                 sum.failed.to_string(),
                 remaining.to_string(),
             ],
-        );
-    }
-    if sum.has_failures() {
-        return JobText::new(
+        )
+    } else if sum.has_failures() {
+        JobText::new(
             "Search-and-trash completed with failures: {} trashed, {} failed (of {} matched)",
             [
                 sum.trashed.to_string(),
                 sum.failed.to_string(),
                 sum.matched.to_string(),
             ],
-        );
-    }
-    if sum.sources_checked == 0 && sum.matched == 0 {
-        return "No eligible search source was checked.".into();
-    }
-    if dry_run {
+        )
+    } else if sum.sources_checked == 0 && sum.matched == 0 {
+        "No eligible search source was checked.".into()
+    } else if dry_run {
         JobText::new(
             "[dry-run] Matched {} item(s) across {} source(s)",
             [sum.matched.to_string(), sum.sources_checked.to_string()],
@@ -292,37 +319,40 @@ fn search_trash_summary(sum: &SearchTrashSummary, dry_run: bool) -> JobText {
             "Trashed {} of {} matched item(s)",
             [sum.trashed.to_string(), sum.matched.to_string()],
         )
-    }
+    };
+    search_scan_summary(
+        text,
+        sum.status,
+        &sum.unavailable_collections,
+        &sum.capped_collections,
+    )
 }
 
 fn search_archive_summary(sum: &SearchArchiveSummary, dry_run: bool) -> JobText {
-    if !sum.status.is_complete() {
+    if !sum.status.can_apply(sum.completed_sources) {
         return no_mutation_text(sum.status, sum.matched, &sum.unavailable_collections);
     }
-    if let Some(remaining) = sum.not_completed {
-        return JobText::new(
+    let text = if let Some(remaining) = sum.not_completed {
+        JobText::new(
             "Search apply stopped: {} archived, {} failed, {} not completed.",
             [
                 sum.archived.to_string(),
                 sum.failed.to_string(),
                 remaining.to_string(),
             ],
-        );
-    }
-    if sum.has_failures() {
-        return JobText::new(
+        )
+    } else if sum.has_failures() {
+        JobText::new(
             "Search-and-archive completed with failures: {} archived, {} failed (of {} matched)",
             [
                 sum.archived.to_string(),
                 sum.failed.to_string(),
                 sum.matched.to_string(),
             ],
-        );
-    }
-    if sum.sources_checked == 0 && sum.matched == 0 {
-        return "No eligible search source was checked.".into();
-    }
-    if dry_run {
+        )
+    } else if sum.sources_checked == 0 && sum.matched == 0 {
+        "No eligible search source was checked.".into()
+    } else if dry_run {
         JobText::new(
             "[dry-run] Matched {} unarchived item(s) across {} source(s)",
             [sum.matched.to_string(), sum.sources_checked.to_string()],
@@ -332,7 +362,13 @@ fn search_archive_summary(sum: &SearchArchiveSummary, dry_run: bool) -> JobText 
             "Archived {} of {} matched item(s)",
             [sum.archived.to_string(), sum.matched.to_string()],
         )
-    }
+    };
+    search_scan_summary(
+        text,
+        sum.status,
+        &sum.unavailable_collections,
+        &sum.capped_collections,
+    )
 }
 
 fn archive_trash_summary(sum: &ArchiveTrashSummary, dry_run: bool) -> JobText {
@@ -1027,7 +1063,7 @@ impl JobRunner {
             search_trash_summary(sum, dry_run),
             search_trash_kind(sum),
             cleanup_counts(
-                sum.status.is_complete() && !dry_run,
+                sum.status.can_apply(sum.completed_sources) && !dry_run,
                 sum.trashed,
                 sum.matched,
                 Some(sum.skipped_excluded),
@@ -1076,7 +1112,7 @@ impl JobRunner {
                 sum.not_completed,
             ),
             cleanup_counts(
-                sum.status.is_complete() && !dry_run,
+                sum.status.can_apply(sum.completed_sources) && !dry_run,
                 sum.archived,
                 sum.matched,
                 Some(sum.skipped_excluded),
@@ -1325,6 +1361,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mixed_search_reports_completed_changes_and_collection_page_limits() {
+        use super::{SearchScanStatus, SearchTrashSummary};
+        let sum = SearchTrashSummary {
+            sources_checked: 2,
+            completed_sources: 2,
+            matched: 3,
+            trashed: 3,
+            status: SearchScanStatus::Partial,
+            capped_collections: vec!["Fixture {}".to_owned()],
+            ..Default::default()
+        };
+        let Err(DesktopJobError::Outcome {
+            summary, details, ..
+        }) = JobRunner::search_trash_job_result(&sum, false)
+        else {
+            panic!("the last collection ran out of quota");
+        };
+        assert_eq!(details.kind, JobOutcomeKind::RateLimited);
+        assert_eq!(details.counts.processed, Some(3));
+        assert!(summary.contains("Trashed 3 of 3"));
+        assert!(summary.contains("Reached the page limit for Fixture {}"));
+        assert!(!summary.contains("no search-driven changes"));
     }
 
     #[test]

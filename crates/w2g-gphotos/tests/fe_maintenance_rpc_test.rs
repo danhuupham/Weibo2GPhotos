@@ -1130,7 +1130,7 @@ fn collection_follows_fresh_cursors_to_a_match_then_reads_the_next_collection() 
     let url_books = build_documents_url("Books & magazines", 1_795_000_000);
     let expected_books_filter = extract_collection_filter_from_url(&url_books).unwrap();
 
-    // Empty pages do not count toward the nonempty cap, even in a long run.
+    // A match on the fourth page still fits in the five-page window.
     let transport_ok = MockFeTransport::new(move |_m, url, _h, body| {
         assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
         let mut r = ProtoReader::new(body);
@@ -1196,7 +1196,6 @@ fn collection_follows_fresh_cursors_to_a_match_then_reads_the_next_collection() 
 #[test]
 fn collection_walk_is_bounded_even_when_the_rolling_quota_refills() {
     use std::sync::atomic::{AtomicU32, Ordering};
-    use w2g_gphotos::search::SEARCH_RPC_LIMIT;
 
     for (with_budget, terminal) in [(false, false), (true, false), (true, true)] {
         let clock = AtomicU32::new(0);
@@ -1211,8 +1210,8 @@ fn collection_walk_is_bounded_even_when_the_rolling_quota_refills() {
         let mut page = 0;
         let transport = MockFeTransport::new(move |_m, url, _h, _body| {
             page += 1;
-            assert!(page <= SEARCH_RPC_LIMIT);
-            let next = (page < SEARCH_RPC_LIMIT || !terminal).then(|| format!("next-{page}"));
+            assert!(page <= 5);
+            let next = (page < 5 || !terminal).then(|| format!("next-{page}"));
             Ok(HttpResponse {
                 status: 200,
                 url: url.to_owned(),
@@ -1234,11 +1233,10 @@ fn collection_walk_is_bounded_even_when_the_rolling_quota_refills() {
             |_, _| {},
         )
         .unwrap();
-        assert_eq!(
-            report.blocked,
-            (!terminal).then_some(SearchWalkBlock::Budget)
-        );
-        assert_eq!(report.pages_read, SEARCH_RPC_LIMIT);
+        assert_eq!(report.blocked, None);
+        assert_eq!(report.pages_read, 5);
+        assert_eq!(report.completed_sources, 1);
+        assert_eq!(report.capped_collections.is_empty(), terminal);
         assert_eq!(transport.calls().len(), report.pages_read);
     }
 }
