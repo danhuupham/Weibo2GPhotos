@@ -159,9 +159,9 @@ const ALBUM_TABS: [(Workspace, &str, &str); 2] = [
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum StudioRoute {
+enum StudioRoute {
     Workspace(Workspace),
-    Connections,
+    Settings(settings::Section),
     PhotosAlbum(String),
     PhotosStatus(String),
     OpenPhoto { uid: String, pid: String },
@@ -176,7 +176,7 @@ impl StudioRoute {
                 Workspace::Photos
             }
             Self::SelectAlbum(_) => Workspace::Albums,
-            Self::Connections => Workspace::Settings,
+            Self::Settings(_) => Workspace::Settings,
         }
     }
 }
@@ -646,8 +646,8 @@ impl StudioRoot {
                     pane
                 });
                 pane.update(cx, |pane, cx| {
-                    if route == StudioRoute::Connections {
-                        pane.open_connections(cx);
+                    if let StudioRoute::Settings(section) = route {
+                        pane.open_section(section, cx);
                     }
                     pane.refresh(cx);
                 });

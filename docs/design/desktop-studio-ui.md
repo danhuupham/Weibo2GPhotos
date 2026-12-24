@@ -200,6 +200,10 @@ shows [read-only mounted credentials](../../README.md#set-up-linux-sync). **Sync
 & schedules** offers recurring jobs. On Windows, **Startup and window** contains
 the tray and login options. **Advanced** shows local file paths. Search matches
 groups in English and Vietnamese, including unaccented input.
+If no command or saved album matches, Quick Launcher also searches Settings
+groups. For example, enter **cleanup mode** and select **Settings · Sync &
+schedules** to open that group without saving or discarding other Settings
+drafts.
 
 #### Appearance and language
 
@@ -335,6 +339,19 @@ A result of 96 DPI is not a 125% or 150% scaling check. This is a runner
 capability check, not native Studio layout, keyboard workflow, tray or
 active-job shutdown evidence. The separate guard tests use stand-ins and
 send no input.
+
+A separate optional native demo job builds and starts the real Studio GPUI
+window with the disposable Normal fixture at a requested logical 960×560
+size. It independently checks the input session and exact foreground owner,
+reads only matching UI Automation controls and focus under that window, and
+uses fixed keyboard input to open the scoped Alpine light profile removal
+review. Cancel must receive focus, both Escape and Enter on Cancel must
+restore focus to the opener, and the synthetic configuration and logical
+library contents must stay unchanged. A targeted native Close must exit
+cleanly and remove the demo home. The job logs the actual window DPI and
+client size, and captures no screenshots. This tests the offline Studio
+workspaces, not the production shell, tray Open/Quit or active jobs; a
+96 DPI run does not cover increased-DPI layout.
 
 ### Synthetic first-use and recovery checks
 
