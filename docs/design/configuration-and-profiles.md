@@ -224,16 +224,19 @@ results or **five pages total**, whichever comes first. If the fifth empty
 page still has a fresh cursor, `capped_collections` names that collection.
 This is a normal page limit. Later pages can still contain matches.
 
-Search spends any remaining quota on optional keyword pages. A photo matched
-by multiple completed sources is processed once and keeps every matching
-source label for [recovery](#recovery).
+Search spends any remaining quota on optional keyword pages. A failed optional
+read is logged and stops deepening without changing the required scan status.
+A photo matched by multiple completed sources is processed once and keeps
+every matching source label for [recovery](#recovery).
 
 ### Budget and errors
 
 Preview and apply both spend the
 [shared rolling search budget](storage-and-run-safety.md#the-single-instance-lock).
 Keywords and collections share [55 calls per rolling 45 minutes](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set).
-Every empty page and each retry consumes a call. When quota runs out,
+Each search page attempt, including an empty page or a search retry, consumes
+one slot. Catalog lookups and transport-level authentication replay are not
+separately metered by this search budget. When quota runs out,
 [completed sources can still apply](#search-completion-and-safe-retry).
 
 ### Trash targets and scoping
@@ -305,17 +308,19 @@ permission.
 ### Search completion and safe retry
 
 Search & Trash and Search & Archive evaluate all required keyword classes as
-one group and each collection separately. A missing collection, an unreadable
-response or a repeated cursor skips that collection. Other collections can
-continue. Exhausted quota or persistent Search throttling stops further reads.
+one group and each collection separately. If a required keyword read fails,
+its incomplete group cannot supply actionable matches; independent collections
+can still finish. A missing, unreadable or stalled collection does not discard
+other completed sources. Exhausted quota or persistent throttling stops further
+search reads, including collection lookups.
 An explicit stop during scanning or an authentication failure prevents the
 entire Search plan from applying.
 
 JSON and TOON report the overall `status` as `complete`, `deferred` (no page
 read before throttling), `partial` (quota interrupted the scan after some
-reads), `unavailable` (missing or unreadable collections), `stalled` (required
-pagination could not advance), or `stopped`. Check `unavailable_collections`
-for names. `required_pages_read` counts decoded pages before optional deepening.
+reads), `unavailable` (missing collection or unreadable source), `stalled`
+(required pagination could not advance), or `stopped`. Check
+`unavailable_collections` for names. `required_pages_read` counts decoded pages before optional deepening.
 
 **An incomplete scan exits with code `1` and may have applied changes.** Check
 `completed_sources`, `trashed` or `archived`, and `failed` before retrying.

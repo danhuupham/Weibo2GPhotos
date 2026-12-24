@@ -65,7 +65,7 @@ impl SearchScanStatus {
             Self::Complete => "required search completed",
             Self::Deferred => "search quota deferred the scan before any source was read",
             Self::Partial => "search quota interrupted the scan after some required pages",
-            Self::Unavailable => "one or more configured utility collections were unavailable",
+            Self::Unavailable => "one or more configured search sources were unavailable",
             Self::Stalled => "required search pagination stalled",
             Self::Stopped => "search was stopped",
         }
@@ -96,6 +96,7 @@ impl SearchScanStatus {
             Some(SearchWalkBlock::Budget) if report.pages_read == 0 => Self::Deferred,
             Some(SearchWalkBlock::Budget) => Self::Partial,
             Some(SearchWalkBlock::Stalled) => Self::Stalled,
+            Some(SearchWalkBlock::Unavailable) => Self::Unavailable,
             None if !report.unavailable_collections.is_empty() => Self::Unavailable,
             None => Self::Complete,
         }
@@ -641,7 +642,8 @@ fn run_search_action_pass(
             Some(dry_event),
             &[("matched", LogFieldValue::Int(matched as i64))],
             &format!(
-                "[dry-run] Would {verb} {matched} matched photo(s) across {sources_checked} source(s) (skipped {skipped_excluded} excluded)."
+                "[dry-run] Would {verb} {matched} matched photo(s) from {} completed source(s) of {sources_checked} checked (skipped {skipped_excluded} excluded).",
+                result.completed_sources
             ),
         );
         return Ok(result);

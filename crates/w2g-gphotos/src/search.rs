@@ -605,6 +605,7 @@ fn run_search_call<T>(
 /// Why the required portion of a search could not reach its planned boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SearchWalkBlock {
+    Unavailable,
     Stalled,
     Budget,
     Stopped,
@@ -635,7 +636,24 @@ impl SearchWalkReport {
     }
 
     fn can_continue(&self) -> bool {
-        matches!(self.blocked, None | Some(SearchWalkBlock::Stalled))
+        !matches!(
+            self.blocked,
+            Some(SearchWalkBlock::Budget | SearchWalkBlock::Stopped)
+        )
+    }
+}
+
+/// Failed reads can be isolated, but authentication, caller errors and local
+/// failures are never converted into permission to apply a partial plan.
+fn recoverable_read_failure(error: &RpcError) -> Option<SearchWalkBlock> {
+    match error {
+        RpcError::HttpStatus { status: 429, .. } => Some(SearchWalkBlock::Budget),
+        RpcError::WireDecode(_) | RpcError::Transport { .. } | RpcError::HttpStatus { .. }
+            if !is_auth_failure(error) =>
+        {
+            Some(SearchWalkBlock::Unavailable)
+        }
+        _ => None,
     }
 }
 
@@ -674,8 +692,7 @@ struct KeywordWalkState {
     seen: HashSet<String>,
     keys: Vec<String>,
     cursors: Vec<KeywordClassCursor>,
-    /// Cleared when a deepen fetch fails with an RPC error, so the source is
-    /// excluded from emission exactly like a mid-source guaranteed-phase error.
+    /// A standalone keyword callback must not receive the failed keyword.
     emit: bool,
 }
 
@@ -772,13 +789,12 @@ fn fetch_keyword_page(
         Err(RpcError::Aborted(_)) => return Ok(PageOutcome::Halt(SearchWalkBlock::Stopped)),
         Err(err) => return Err(err),
     };
-    cursor.pages_fetched += 1;
-
     if !payload.is_array() {
         return Err(RpcError::WireDecode(
             "Keyword search did not return a JSPB response array".to_owned(),
         ));
     }
+    cursor.pages_fetched += 1;
     let (items, next_tok) = decode_jspb_items_and_token(&payload);
     cursor.page_token = next_tok;
     let class_new = extract_jspb_dedup_keys(&items, &mut cursor.class_seen);
@@ -879,14 +895,19 @@ fn walk_keywords_guaranteed(
                         more_required: page + 1 < depth,
                     },
                     options,
-                )? {
-                    PageOutcome::Proceed => {
+                ) {
+                    Err(error) => {
+                        state.emit = false;
+                        states.push(state);
+                        return Err(error);
+                    }
+                    Ok(PageOutcome::Proceed) => {
                         if state.cursors[ci].done {
                             break;
                         }
                     }
-                    PageOutcome::Halt(SearchWalkBlock::Stalled) if page + 1 == depth => break,
-                    PageOutcome::Halt(reason) => {
+                    Ok(PageOutcome::Halt(SearchWalkBlock::Stalled)) if page + 1 == depth => break,
+                    Ok(PageOutcome::Halt(reason)) => {
                         halted = Some(reason);
                         break;
                     }
@@ -904,13 +925,20 @@ fn walk_keywords_guaranteed(
     Ok(None)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchPurpose {
+    Cleanup,
+    KeywordCallback,
+}
+
 /// Deepen phase: spend leftover budget on continuation pages left pending by the
 /// guaranteed caps, one page per unfinished result class in round-robin order.
 fn deepen_keywords(
     client: &Client,
     states: &mut [KeywordWalkState],
     options: &mut SearchOptions<'_>,
-) -> Result<(), RpcError> {
+    purpose: SearchPurpose,
+) -> Result<Option<SearchWalkBlock>, RpcError> {
     for _round in 0..DEEPEN_MAX_EXTRA_PAGES {
         let mut fetched_any = false;
         for state in states.iter_mut() {
@@ -925,7 +953,7 @@ fn deepen_keywords(
                     None => true,
                 };
                 if reserve_hit {
-                    return Ok(());
+                    return Ok(None);
                 }
                 fetched_any = true;
                 let outcome = fetch_keyword_page(
@@ -939,7 +967,25 @@ fn deepen_keywords(
                 );
                 match outcome {
                     Ok(PageOutcome::Proceed | PageOutcome::Halt(SearchWalkBlock::Stalled)) => {}
-                    Ok(PageOutcome::Halt(_)) => return Ok(()),
+                    Ok(PageOutcome::Halt(SearchWalkBlock::Stopped)) => {
+                        return Ok(Some(SearchWalkBlock::Stopped));
+                    }
+                    Ok(PageOutcome::Halt(_)) => return Ok(None),
+                    Err(err)
+                        if purpose == SearchPurpose::Cleanup
+                            && recoverable_read_failure(&err).is_some() =>
+                    {
+                        log_warn(
+                            "mobile.search",
+                            Some("optional_search_ended"),
+                            &[("keyword", LogFieldValue::from(keyword.as_str()))],
+                            &format!(
+                                "Optional search ended early; keeping completed results. {}",
+                                compact_error(&err)
+                            ),
+                        );
+                        return Ok(None);
+                    }
                     Err(err) => {
                         state.emit = false;
                         return Err(err);
@@ -951,7 +997,7 @@ fn deepen_keywords(
             break;
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Walk `keywords` via `PhotosSearchItems` (JSPB) and yield `(keyword, dedup_keys)` via `on_result`.
@@ -969,9 +1015,16 @@ pub fn collect_keyword_dedup_keys<F>(
 where
     F: FnMut(String, Vec<String>),
 {
-    collect_search_dedup_keys(client, keywords, &[], options, |_, label, keys| {
-        on_result(label, keys);
-    })
+    collect_search_sources(
+        client,
+        keywords,
+        &[],
+        options,
+        SearchPurpose::KeywordCallback,
+        |_, label, keys| {
+            on_result(label, keys);
+        },
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -986,7 +1039,25 @@ pub fn collect_search_dedup_keys(
     client: &Client,
     keywords: &[String],
     collections: &[String],
+    options: SearchOptions<'_>,
+    on_result: impl FnMut(SearchSourceKind, String, Vec<String>),
+) -> Result<SearchWalkReport, RpcError> {
+    collect_search_sources(
+        client,
+        keywords,
+        collections,
+        options,
+        SearchPurpose::Cleanup,
+        on_result,
+    )
+}
+
+fn collect_search_sources(
+    client: &Client,
+    keywords: &[String],
+    collections: &[String],
     mut options: SearchOptions<'_>,
+    purpose: SearchPurpose,
     mut on_result: impl FnMut(SearchSourceKind, String, Vec<String>),
 ) -> Result<SearchWalkReport, RpcError> {
     let mut states: Vec<KeywordWalkState> = Vec::new();
@@ -998,6 +1069,25 @@ pub fn collect_search_dedup_keys(
         .flat_map(|state| &state.cursors)
         .map(|class| class.pages_fetched)
         .sum();
+    let required = required.or_else(|err| {
+        if purpose == SearchPurpose::Cleanup
+            && let Some(reason) = recoverable_read_failure(&err)
+            && (reason == SearchWalkBlock::Budget || !collections.is_empty())
+        {
+            log_warn(
+                "mobile.search",
+                Some("required_keyword_read_failed"),
+                &[],
+                &format!(
+                    "Required keyword group did not finish. {}",
+                    compact_error(&err)
+                ),
+            );
+            Ok(Some(reason))
+        } else {
+            Err(err)
+        }
+    });
     let result = required.and_then(|blocked| {
         let mut report = SearchWalkReport {
             pages_read,
@@ -1022,11 +1112,10 @@ pub fn collect_search_dedup_keys(
                     collection_results.push(result);
                 }
                 Ok(_) => {}
-                Err(
-                    err @ (RpcError::WireDecode(_)
-                    | RpcError::Transport { .. }
-                    | RpcError::HttpStatus { .. }),
-                ) if !is_auth_failure(&err) => {
+                Err(err) => {
+                    let Some(reason) = recoverable_read_failure(&err) else {
+                        return Err(err);
+                    };
                     let label = collection_label_from_url(url);
                     log_warn(
                         "mobile.search",
@@ -1037,9 +1126,12 @@ pub fn collect_search_dedup_keys(
                             compact_error(&err)
                         ),
                     );
-                    collection.unavailable_collections.push(label);
+                    if reason == SearchWalkBlock::Unavailable {
+                        collection.unavailable_collections.push(label);
+                    } else {
+                        collection.blocked = Some(reason);
+                    }
                 }
-                Err(err) => return Err(err),
             }
             report.merge(collection);
         }
@@ -1047,8 +1139,11 @@ pub fn collect_search_dedup_keys(
         if blocked.is_some() && !collection_results.is_empty() {
             states.clear();
         }
-        if blocked.is_none() && report.can_continue() {
-            deepen_keywords(client, &mut states, &mut options)?;
+        if blocked.is_none()
+            && report.can_continue()
+            && let Some(reason) = deepen_keywords(client, &mut states, &mut options, purpose)?
+        {
+            report.blocked = Some(reason);
         }
         Ok(report)
     });

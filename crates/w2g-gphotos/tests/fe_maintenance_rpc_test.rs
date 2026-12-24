@@ -12,6 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use tempfile::tempdir;
+use w2g_core::pacing::RETRY_SEARCH;
 use w2g_core::shutdown::StopEvent;
 use w2g_gphotos::archive::{ARCHIVE_BATCH_SIZE, list_archive_dedup_keys, set_archive_batch};
 use w2g_gphotos::collections::{
@@ -33,8 +34,8 @@ use w2g_gphotos::rpc::transport::{
 };
 use w2g_gphotos::search::{
     RpcBudget, SearchOptions, SearchWalkBlock, collect_collection_dedup_keys,
-    collect_keyword_dedup_keys, collection_label_from_url, collection_title_from_url,
-    collection_url_hint, encode_collection_search_request_from_filter,
+    collect_keyword_dedup_keys, collect_search_dedup_keys, collection_label_from_url,
+    collection_title_from_url, collection_url_hint, encode_collection_search_request_from_filter,
     extract_collection_filter_from_url,
 };
 use w2g_gphotos::trash::{RESTORE_BATCH_SIZE, list_trash_dedup_keys, restore_trash_batch};
@@ -341,6 +342,71 @@ fn keyword_and_collection_search_paginate_and_enforce_budget() {
     )
     .unwrap();
     assert_eq!(transport.calls().len(), before);
+}
+
+#[test]
+fn truncated_keyword_json_keeps_independently_completed_cleanup_sources() {
+    for depth in [1, 2] {
+        let transport = MockFeTransport::new(|_, url, headers, body| {
+            assert_eq!(url, PHOTOS_FE_SEARCH_ITEMS_URL);
+            if headers.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("content-type")
+                    && value.starts_with("application/json+protobuf")
+            }) {
+                let request: Value = serde_json::from_slice(body).unwrap();
+                if request[2] == "next" {
+                    return Ok(HttpResponse {
+                        status: 200,
+                        url: url.to_owned(),
+                        headers: Vec::new(),
+                        body: b"[[[".to_vec(),
+                    });
+                }
+                return Ok(json_ok(
+                    url,
+                    &if request[6] == 1 {
+                        json!([[["id", null, null, "keyword-key"]], "next"])
+                    } else {
+                        json!([[], null])
+                    },
+                ));
+            }
+            Ok(mock_collection_proto_response(url, body))
+        });
+        let client = mock_client(Arc::clone(&transport));
+        let mut budget = RpcBudget::new(10, 2700.0, None, None);
+        let mut sources = HashMap::new();
+        let report = collect_search_dedup_keys(
+            &client,
+            &["poster".into()],
+            &[build_documents_url("Books", 1)],
+            SearchOptions {
+                max_pages: depth,
+                keyword_max_pages: None,
+                budget: Some(&mut budget),
+                reserve_calls: 0,
+                sleep_enabled: false,
+                stop_event: None,
+            },
+            |_, label, keys| {
+                sources.insert(label, keys);
+            },
+        )
+        .unwrap();
+        assert_eq!(sources.remove("Books").unwrap(), ["col-dk1", "col-dk2"]);
+        if depth == 1 {
+            assert_eq!(report.blocked, None);
+            assert_eq!(report.completed_sources, 2);
+            assert_eq!(sources.remove("poster").unwrap(), ["keyword-key"]);
+            assert_eq!(budget.used(), 3 + RETRY_SEARCH.attempts);
+        } else {
+            assert_eq!(report.blocked, Some(SearchWalkBlock::Unavailable));
+            assert_eq!(report.completed_sources, 1);
+            assert_eq!(budget.used(), 2 + RETRY_SEARCH.attempts);
+        }
+        assert_eq!(budget.used(), transport.calls().len());
+        assert!(sources.is_empty());
+    }
 }
 
 #[test]

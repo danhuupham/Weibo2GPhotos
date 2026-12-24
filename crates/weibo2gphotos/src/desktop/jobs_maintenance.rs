@@ -260,7 +260,21 @@ fn search_scan_summary(
     status: SearchScanStatus,
     unavailable: &[String],
     capped: &[String],
+    completed_sources: usize,
+    sources_checked: usize,
 ) -> JobText {
+    if sources_checked > 0 {
+        text = JobText::compose(
+            "{} · {}",
+            [
+                text,
+                JobText::new(
+                    "Sources completed: {} of {} checked",
+                    [completed_sources.to_string(), sources_checked.to_string()],
+                ),
+            ],
+        );
+    }
     if !status.is_complete() {
         text = JobText::compose("{} · {}", [text, status.description().into()]);
     }
@@ -310,10 +324,7 @@ fn search_trash_summary(sum: &SearchTrashSummary, dry_run: bool) -> JobText {
     } else if sum.sources_checked == 0 && sum.matched == 0 {
         "No eligible search source was checked.".into()
     } else if dry_run {
-        JobText::new(
-            "[dry-run] Matched {} item(s) across {} source(s)",
-            [sum.matched.to_string(), sum.sources_checked.to_string()],
-        )
+        JobText::new("[dry-run] Matches: {}", [sum.matched.to_string()])
     } else {
         JobText::new(
             "Trashed {} of {} matched item(s)",
@@ -325,6 +336,8 @@ fn search_trash_summary(sum: &SearchTrashSummary, dry_run: bool) -> JobText {
         sum.status,
         &sum.unavailable_collections,
         &sum.capped_collections,
+        sum.completed_sources,
+        sum.sources_checked,
     )
 }
 
@@ -354,8 +367,8 @@ fn search_archive_summary(sum: &SearchArchiveSummary, dry_run: bool) -> JobText 
         "No eligible search source was checked.".into()
     } else if dry_run {
         JobText::new(
-            "[dry-run] Matched {} unarchived item(s) across {} source(s)",
-            [sum.matched.to_string(), sum.sources_checked.to_string()],
+            "[dry-run] Unarchived matches: {}",
+            [sum.matched.to_string()],
         )
     } else {
         JobText::new(
@@ -368,6 +381,8 @@ fn search_archive_summary(sum: &SearchArchiveSummary, dry_run: bool) -> JobText 
         sum.status,
         &sum.unavailable_collections,
         &sum.capped_collections,
+        sum.completed_sources,
+        sum.sources_checked,
     )
 }
 
@@ -1359,6 +1374,69 @@ mod tests {
                     no_mutation_text(status, 3, &missing).english(),
                     status.no_mutation_message(3, &missing)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn search_receipts_distinguish_completed_sources_from_checked_sources() {
+        use super::{
+            SearchArchiveSummary, SearchScanStatus, SearchTrashSummary, search_archive_summary,
+            search_trash_summary,
+        };
+
+        for (checked, status, suffix) in [
+            (
+                2,
+                SearchScanStatus::Partial,
+                "Sources completed: 1 of 2 checked · search quota interrupted the scan after some required pages",
+            ),
+            (
+                1,
+                SearchScanStatus::Complete,
+                "Sources completed: 1 of 1 checked",
+            ),
+        ] {
+            let trash = SearchTrashSummary {
+                sources_checked: checked,
+                completed_sources: 1,
+                matched: 3,
+                trashed: 3,
+                status,
+                ..Default::default()
+            };
+            let archive = SearchArchiveSummary {
+                sources_checked: checked,
+                completed_sources: 1,
+                matched: 3,
+                archived: 3,
+                status,
+                ..Default::default()
+            };
+            for (receipt, action) in [
+                (search_trash_summary(&trash, true), "[dry-run] Matches: 3"),
+                (
+                    search_trash_summary(&trash, false),
+                    "Trashed 3 of 3 matched item(s)",
+                ),
+                (
+                    search_archive_summary(&archive, true),
+                    "[dry-run] Unarchived matches: 3",
+                ),
+                (
+                    search_archive_summary(&archive, false),
+                    "Archived 3 of 3 matched item(s)",
+                ),
+            ] {
+                assert_eq!(receipt.english(), format!("{action} · {suffix}"));
+            }
+        }
+        for dry_run in [true, false] {
+            for receipt in [
+                search_trash_summary(&SearchTrashSummary::default(), dry_run),
+                search_archive_summary(&SearchArchiveSummary::default(), dry_run),
+            ] {
+                assert_eq!(receipt.english(), "No eligible search source was checked.");
             }
         }
     }
