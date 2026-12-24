@@ -1486,6 +1486,18 @@ mod interaction_tests {
     }
 
     #[cfg(debug_assertions)]
+    #[derive(Default)]
+    struct IssuePhotoArtwork(std::sync::Mutex<Vec<String>>);
+
+    #[cfg(debug_assertions)]
+    impl crate::desktop::dashboard_cache::CdnFetcher for IssuePhotoArtwork {
+        fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
+            w2g_core::lock_mutex(&self.0).push(url.to_owned());
+            Ok(crate::platform::assets::W2G_LOGO_PNG.to_vec())
+        }
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn kit_issues_disclosures_and_routes_open_the_synthetic_photo(cx: &mut TestAppContext) {
         use gpui::{Modifiers, size};
@@ -1519,7 +1531,9 @@ mod interaction_tests {
         }
         db.close();
 
-        let runtime = fixture_runtime(temp.path());
+        let artwork = Arc::new(IssuePhotoArtwork::default());
+        let mut runtime = fixture_runtime(temp.path());
+        runtime.fixture_cdn = Some(Arc::<IssuePhotoArtwork>::clone(&artwork));
         let (root, cx) =
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
         cx.simulate_resize(size(px(1280.), px(800.)));
@@ -1585,6 +1599,13 @@ mod interaction_tests {
                 .read(cx);
             assert!(photos.has_loupe_detail("fixture-user", "fixture-photo"));
         });
+        let requests = w2g_core::lock_mutex(&artwork.0);
+        assert!(!requests.is_empty());
+        assert!(
+            requests
+                .iter()
+                .all(|url| url.ends_with("/fixture-photo.jpg"))
+        );
         assert!(!temp.path().join("config.toml").exists());
     }
 
