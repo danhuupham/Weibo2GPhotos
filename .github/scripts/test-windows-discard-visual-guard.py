@@ -187,7 +187,7 @@ class VisualGuardTests(unittest.TestCase):
                 self.assertEqual(api.calls, [
                     ("get", 123), ("select", 41, 42), ("fill", 41, 0x42),
                     ("select", 41, 43), ("read", 40, 42, 43, -64),
-                    ("select", 41, 42), ("print", 123, 41, 1), ("select", 41, 43),
+                    ("select", 41, 42), ("print", 123, 41, 3), ("select", 41, 43),
                     ("read", 40, 42, 43, -64), ("delete", 42), ("delete_dc", 41), ("release", 123, 40),
                 ])
             stale = CaptureDesktop(True, stale=True)

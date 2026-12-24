@@ -11,7 +11,6 @@ import sqlite3
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 import zlib
 
@@ -36,6 +35,9 @@ KEYS = {"settings": 0x36, "tab": 9, "enter": 13, "end": 0x23,
         "backspace": 8, "one": 0x31, "escape": 27}
 CAPTURE = "w2g-discard-dialog-proof.png"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+# Win32 PrintWindow flags: request the owned client including composed content.
+PW_CLIENTONLY = 1
+PW_RENDERFULLCONTENT = 2
 
 def parse_rows(output):
     lines = output.decode("utf-8-sig").splitlines()
@@ -216,7 +218,10 @@ def capture_owned_client(api, hwnd, pid, expected):
         with selected_bitmap(api, dest, bitmap):
             stage.foreground(api, hwnd, pid)
             require(client_box(api, hwnd) == expected, "native client moved at capture")
-            require(api.PrintWindow(hwnd, dest, 1), "PrintWindow owned client capture unavailable")
+            # GPUI's D3D11 swap chain is composed content, not a GDI-painted
+            # client. PW_CLIENTONLY alone returned blank pixels on the hosted VM.
+            require(api.PrintWindow(hwnd, dest, PW_CLIENTONLY | PW_RENDERFULLCONTENT),
+                    "PrintWindow owned client capture unavailable")
         stage.foreground(api, hwnd, pid)
         require(client_box(api, hwnd) == expected, "native client moved during capture")
         return png_bytes(width, height, read_pixels())

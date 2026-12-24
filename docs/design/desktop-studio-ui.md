@@ -77,6 +77,10 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 Dashboard cards open the corresponding Photos filter, Issues, or Albums.
 Use **Upload activity** to change the chart range or toggle the uploaded and
 filtered series. Average, peak and active slots reflect the visible series.
+Refreshing an already loaded chart range keeps its previous counts and chart
+visible. A small indicator beside the chart title marks the refresh; an
+unchanged status poll does not show it. A range with no cached overview uses
+loading placeholders while its data is read.
 **Photo status** shows the whole library. Select a row to see those photos.
 **Studio activity** lists the next watch check, sync and cleanup independently.
 **Pending** estimates time from the recent processing rate. For a backlog
@@ -364,9 +368,10 @@ cleanly and remove the demo home. This profile journey captures no images.
 
 The same job runs a fresh offline demo to edit one synthetic timer, request
 native Close and check the centered discard dialog and initial **Keep editing**
-focus under the owned window. It attempts one bounded client-only capture, with
-no desktop capture or fallback. Escape must restore the timer draft and focus;
-explicit Discard must close without saving. Only after the journey succeeds is
+focus under the owned window. It attempts one bounded client-only PrintWindow
+capture with composed content requested, with no desktop capture or fallback.
+Escape must restore the timer draft and focus; explicit Discard must close
+without saving. Only after the journey succeeds is
 the fixed synthetic candidate image retained for three days. Inspect its actual
 pixels separately: successful accessibility and geometry checks alone do not
 prove visible styling. Blank or unavailable capture fails this optional check.

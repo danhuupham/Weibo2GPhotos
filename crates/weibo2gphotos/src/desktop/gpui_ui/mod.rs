@@ -213,6 +213,7 @@ pub(crate) struct StudioRoot {
     pending_route: Option<StudioRoute>,
     close_review: Option<CloseReview>,
     discard_keep_focus: FocusHandle,
+    discard_action_focus: FocusHandle,
     dashboard: Entity<DashboardPane>,
     notices: Entity<Notices>,
     status: Option<Entity<AlbumStatusPane>>,
@@ -362,6 +363,7 @@ impl StudioRoot {
             pending_route: None,
             close_review: None,
             discard_keep_focus: cx.focus_handle().tab_stop(true),
+            discard_action_focus: cx.focus_handle().tab_stop(true),
             dashboard,
             notices: cx.new(|_| Notices::default()),
             albums: None,
@@ -771,6 +773,8 @@ impl StudioRoot {
             .child(discard_dialog(
                 self.close_review.is_some(),
                 &self.discard_keep_focus,
+                &self.discard_action_focus,
+                window,
                 cx,
             ))
     }
@@ -1056,6 +1060,8 @@ fn dialog_input_shield(id: &'static str) -> impl IntoElement {
 fn discard_dialog(
     closing: bool,
     keep_focus: &FocusHandle,
+    discard_focus: &FocusHandle,
+    window: &Window,
     cx: &Context<'_, StudioRoot>,
 ) -> impl IntoElement {
     let discard_label = if closing {
@@ -1097,18 +1103,19 @@ fn discard_dialog(
                         .flex_wrap()
                         .justify_end()
                         .gap_3()
-                        .child(
-                            discard_button(
-                                "keep-editing",
-                                tr("Keep editing"),
-                                cx,
-                                StudioRoot::keep_editing,
-                            )
-                            .track_focus(keep_focus),
-                        )
+                        .child(discard_button(
+                            "keep-editing",
+                            tr("Keep editing"),
+                            keep_focus,
+                            window,
+                            cx,
+                            StudioRoot::keep_editing,
+                        ))
                         .child(discard_button(
                             "discard",
                             discard_label,
+                            discard_focus,
+                            window,
                             cx,
                             StudioRoot::discard_and_continue,
                         )),
@@ -1119,9 +1126,12 @@ fn discard_dialog(
 fn discard_button(
     id: &'static str,
     label: &'static str,
+    focus: &FocusHandle,
+    window: &Window,
     cx: &Context<'_, StudioRoot>,
     action: impl Fn(&mut StudioRoot, &mut Window, &mut Context<'_, StudioRoot>) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    let focused = focus.is_focused(window);
     let action = Rc::new(action);
     let key_action = Rc::clone(&action);
     div()
@@ -1129,8 +1139,7 @@ fn discard_button(
         .debug_selector(move || id.to_owned())
         .role(Role::Button)
         .aria_label(label)
-        .focusable()
-        .tab_stop(true)
+        .track_focus(focus)
         // A window Close or pointer navigation also hands Keep editing
         // initial focus, so show it regardless of the last input device.
         .focus(|style| {
@@ -1148,7 +1157,9 @@ fn discard_button(
         .border_color(tone(Tone::Border))
         .bg(tone(Tone::Rail))
         .text_color(tone(Tone::Text))
-        .hover(|style| style.bg(tone(Tone::Hover)))
+        // GPUI applies hover after focus. On a focus change Window::focus
+        // requests a redraw, so keep the selected surface in that combined state.
+        .hover(|style| style.bg(tone(if focused { Tone::Selected } else { Tone::Hover })))
         .child(label)
         .on_click(cx.listener(move |root, _, window, cx| action(root, window, cx)))
         .capture_key_down(cx.listener(move |root, event: &KeyDownEvent, window, cx| {
@@ -1583,6 +1594,18 @@ mod interaction_tests {
     }
 
     #[cfg(debug_assertions)]
+    #[derive(Default)]
+    struct IssuePhotoArtwork(std::sync::Mutex<Vec<String>>);
+
+    #[cfg(debug_assertions)]
+    impl crate::desktop::dashboard_cache::CdnFetcher for IssuePhotoArtwork {
+        fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
+            w2g_core::lock_mutex(&self.0).push(url.to_owned());
+            Ok(crate::platform::assets::W2G_LOGO_PNG.to_vec())
+        }
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn kit_issues_disclosures_and_routes_open_the_synthetic_photo(cx: &mut TestAppContext) {
         use gpui::{Modifiers, size};
@@ -1616,7 +1639,9 @@ mod interaction_tests {
         }
         db.close();
 
-        let runtime = fixture_runtime(temp.path());
+        let artwork = Arc::new(IssuePhotoArtwork::default());
+        let mut runtime = fixture_runtime(temp.path());
+        runtime.fixture_cdn = Some(Arc::<IssuePhotoArtwork>::clone(&artwork));
         let (root, cx) =
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
         cx.simulate_resize(size(px(1280.), px(800.)));
@@ -1682,6 +1707,13 @@ mod interaction_tests {
                 .read(cx);
             assert!(photos.has_loupe_detail("fixture-user", "fixture-photo"));
         });
+        let requests = w2g_core::lock_mutex(&artwork.0);
+        assert!(!requests.is_empty());
+        assert!(
+            requests
+                .iter()
+                .all(|url| url.ends_with("/fixture-photo.jpg"))
+        );
         assert!(!temp.path().join("config.toml").exists());
     }
 
@@ -2406,6 +2438,82 @@ mod interaction_tests {
             screen(cx)
                 .is_some_and(|tree| tree.contains("12:34") && tree.contains("Daily sync times"))
         );
+        assert!(!temp.path().join("config.toml").exists());
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_discard_surface(
+        cx: &mut gpui::VisualTestContext,
+        id: &'static str,
+        expected: Tone,
+    ) -> Option<()> {
+        let center = cx.debug_bounds(id)?.center();
+        cx.update(|window, app| {
+            let _palette = paint_scope(app);
+            let center = center.scale(window.scale_factor());
+            let surface = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    !quad.background.is_transparent()
+                        && quad.bounds.contains(&center)
+                        && quad.content_mask.bounds.contains(&center)
+                })
+                .max_by_key(|quad| quad.order)?;
+            assert_eq!(
+                surface.background.as_solid(),
+                Some(tone(expected).into()),
+                "{id} surface at {center:?}",
+            );
+            Some(())
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn discard_hover_keeps_focused_surface(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let (_root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("6");
+        click(cx, "settings-Schedule");
+        click(cx, "timer-1");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("12:34");
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+
+        let keep = cx.debug_bounds("keep-editing").unwrap().center();
+        let discard = cx.debug_bounds("discard").unwrap().center();
+        cx.simulate_mouse_move(keep, None, gpui::Modifiers::none());
+        assert_discard_surface(cx, "keep-editing", Tone::Selected).expect("discard action painted");
+        assert_discard_surface(cx, "discard", Tone::Rail).expect("discard action painted");
+        cx.simulate_keystrokes("tab");
+        // GPUI may clear hover during keyboard traversal. A real mouse
+        // move inside the now-unfocused action still shows its hover surface.
+        cx.simulate_mouse_move(
+            keep + gpui::point(px(1.), px(0.)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        assert_discard_surface(cx, "keep-editing", Tone::Hover).expect("discard action painted");
+        assert_discard_surface(cx, "discard", Tone::Selected).expect("discard action painted");
+        cx.simulate_mouse_move(discard, None, gpui::Modifiers::none());
+        assert_discard_surface(cx, "discard", Tone::Selected).expect("discard action painted");
+        assert_discard_surface(cx, "keep-editing", Tone::Rail).expect("discard action painted");
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_mouse_move(
+            discard + gpui::point(px(1.), px(0.)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        assert_discard_surface(cx, "discard", Tone::Hover).expect("discard action painted");
+        assert_discard_surface(cx, "keep-editing", Tone::Selected).expect("discard action painted");
+        cx.simulate_keystrokes("escape");
         assert!(!temp.path().join("config.toml").exists());
     }
 
