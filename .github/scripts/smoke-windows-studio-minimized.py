@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 TITLE = "Weibo2GPhotos Studio"
 ALBUM = "Synthetic Studio smoke"
@@ -22,12 +23,16 @@ DASHBOARD_CONTROL = "3D"  # Default Dashboard-only upload-activity chart range b
 READ_UIA = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$stage = 'assembly'
+try {
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $A = [System.Windows.Automation.AutomationElement]
 $P = [System.Windows.Automation.PropertyCondition]
+$stage = 'root'
 $root = $A::FromHandle([IntPtr]([long]$env:W2G_UIA_HWND))
 $owner = [int]$env:W2G_UIA_PID
 if ($null -eq $root -or $root.Current.ProcessId -ne $owner) { throw 'UIA root owner mismatch' }
+$stage = 'descendants'
 $conditions = @()
 foreach ($name in (ConvertFrom-Json $env:W2G_UIA_NAMES)) {
     $conditions += $P::new($A::NameProperty, [string]$name)
@@ -35,6 +40,7 @@ foreach ($name in (ConvertFrom-Json $env:W2G_UIA_NAMES)) {
 $match = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conditions)
 $nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $match)
 if ($nodes.Count -gt 64) { throw 'Too many matching UIA elements' }
+$stage = 'nodes'
 $result = @(
     foreach ($node in $nodes) {
         $current = $node.Current
@@ -54,13 +60,38 @@ $result = @(
         }
     }
 )
+$stage = 'json'
 ConvertTo-Json -InputObject $result -Compress -Depth 4
+} catch {
+    [Console]::Out.WriteLine("UIA_ERROR:${stage}:" + $_.Exception.GetType().Name)
+    exit 1
+}
 """
 
 
 def require(condition, description):
     if not condition:
         raise RuntimeError(description)
+
+
+def probe_before_deadline(deadline, limit, probe):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    try:
+        return probe(min(remaining, limit))
+    except subprocess.TimeoutExpired:
+        # Readiness is polled; an individual timed-out subprocess is not ready.
+        return None
+
+
+def uia_failure(output):
+    parts = output.decode("utf-8-sig", errors="replace").strip().split(":")
+    if (len(parts) == 3 and parts[0] == "UIA_ERROR"
+            and parts[1] in ("assembly", "root", "descendants", "nodes", "json")
+            and len(parts[2]) <= 64 and parts[2].isascii() and parts[2].isidentifier()):
+        return f"UIA {parts[1]}: {parts[2]}"
+    return "UIA query exited nonzero"
 
 
 def valid_bounds(node, client):
@@ -89,6 +120,16 @@ def navigation_ready(nodes, client):
             and all(a[1] + a[3] <= b[1] for a, b in zip(rows, rows[1:])))
 
 
+def navigation_summary(nodes, client):
+    rows = [node for node in nodes if node.get("kind") == "ControlType.TreeItem"
+            and node.get("name") in NAVIGATION]
+    chart = [node for node in nodes if node.get("kind") == "ControlType.Button"
+             and node.get("name") == DASHBOARD_CONTROL]
+    return (f"{len(rows)} matching rows, {sum(valid_bounds(row, client) for row in rows)} in client, "
+            f"{sum(row.get('selected') is True for row in rows)} selected; "
+            f"{len(chart)} chart controls, {sum(valid_bounds(node, client) for node in chart)} in client")
+
+
 def self_test():
     rows = [dict(kind="ControlType.TreeItem", name=name, visible=True, enabled=True,
                  selected=name == "Dashboard", rect=[12, 40 + index * 30, 120, 28])
@@ -110,7 +151,33 @@ def self_test():
     require(not ready([dict(row, rect=[-10000, row["rect"][1], 120, 28]) for row in rows] + [chart]),
             "off-client rows accepted")
     require(not ready(rows + [dict(chart, rect=[910, 300, 100, 30])]), "off-client chart accepted")
-    print("Stand-in navigation predicate passed (no native application or desktop access).")
+    require(uia_failure(b"UIA_ERROR:nodes:MethodInvocationException") == "UIA nodes: MethodInvocationException",
+            "sanitized UIA type was not preserved")
+    require(uia_failure(b"unexpected raw provider output") == "UIA query exited nonzero",
+            "unrecognized provider output was exposed")
+    attempts = []
+
+    def transient(timeout):
+        attempts.append(timeout)
+        if len(attempts) == 1:
+            raise subprocess.TimeoutExpired("stand-in", timeout)
+        return "ready"
+
+    with patch.object(time, "monotonic", side_effect=[10., 11.]):
+        require(probe_before_deadline(12., 8., transient) is None, "transient timeout counted as ready")
+        require(probe_before_deadline(12., 8., transient) == "ready", "transient timeout not retried")
+    require(attempts == [2., 1.], "probe exceeded remaining deadline")
+    attempts.clear()
+
+    def permanent(timeout):
+        attempts.append(timeout)
+        raise subprocess.TimeoutExpired("stand-in", timeout)
+
+    with patch.object(time, "monotonic", side_effect=[0., 8., 10.]):
+        require(all(probe_before_deadline(10., 8., permanent) is None for _ in range(3)),
+                "permanent timeout counted as ready")
+    require(attempts == [8., 2.], "permanent timeout launched a probe after deadline")
+    print("Stand-in navigation predicate and bounded polling passed (no native application or desktop access).")
 
 
 def native_api():
@@ -176,6 +243,7 @@ def snapshot(home):
 
 
 def run(binary):
+    print("Phase: establish native probe", flush=True)
     api, callback = native_api()
     with tempfile.TemporaryDirectory(prefix="w2g-minimized-") as temp:
         home = Path(temp).resolve()
@@ -202,21 +270,29 @@ def run(binary):
         (home / "studio-preferences.json").write_text(json.dumps(dict(
             version=4, theme="dark", palette="classic", language="en", font="sans", size=16,
             compact=False, contrast=False, reduce_motion=True)), encoding="utf-8")
+        print("Phase: verify empty Credential Manager", flush=True)
         check_auth()  # Production Windows uses Credential Manager, not the Linux credential-file backend.
+        print("Phase: seed and snapshot synthetic fixture", flush=True)
         cli("album", "set", "--name", ALBUM, "--uids", "99000001", "--json")
         before = snapshot(home)
         # Exact GUI-host argv used by the Windows launcher, with known child PID.
+        print("Phase: launch and await the hidden owned Studio", flush=True)
         child = subprocess.Popen(args + ["app", "--gui-host", "--minimized"], stdout=subprocess.DEVNULL, **options)
         try:
             deadline = time.monotonic() + 45
             hwnd = None
+            last_startup = "owned hidden window not yet found"
             while time.monotonic() < deadline:
                 require(child.poll() is None, "Studio exited before hidden IPC readiness")
                 hwnd = owned_window(api, callback, child.pid)
                 if hwnd is not None:
                     require(not api.IsWindowVisible(hwnd), "minimized launch already showed the window")
-                    report = json.loads(cli("status", "--json", timeout=5))
-                    state = report.get("desktop_app")
+                    result = probe_before_deadline(deadline, 5., lambda timeout: cli("status", "--json", timeout=timeout))
+                    if result is None:
+                        last_startup = "authenticated status probe timed out"
+                        continue
+                    state = json.loads(result).get("desktop_app")
+                    last_startup = "authenticated status not yet published"
                     if isinstance(state, dict):
                         require(state["album_count"] == 1 and state["active_job"] is None
                                 and not state.get("active_jobs") and state["maintenance_job"] is None
@@ -227,14 +303,17 @@ def run(binary):
                         break
                 time.sleep(0.2)
             else:
-                raise RuntimeError("hidden owned Studio window and authenticated IPC never became ready")
+                raise RuntimeError(f"hidden owned Studio window and authenticated IPC never became ready ({last_startup})")
 
             require(owned_window(api, callback, child.pid) == hwnd and not api.IsWindowVisible(hwnd),
                     "Studio is not the same hidden owned window before Show")
             # This is a real duplicate GUI-host launch, exactly as the launcher
             # forwards it. Its contended instance lock sends authenticated Show.
+            print("Phase: hidden IPC ready; send Show through duplicate launch", flush=True)
             cli("app", "--gui-host", timeout=20)
+            print("Phase: Show returned; await owned visible UIA navigation", flush=True)
             deadline = time.monotonic() + 30
+            last_uia = "window not yet presented"
             uia_env = dict(env, W2G_UIA_HWND=str(hwnd), W2G_UIA_PID=str(child.pid),
                            W2G_UIA_NAMES=json.dumps(NAVIGATION + (DASHBOARD_CONTROL,)))
             while time.monotonic() < deadline:
@@ -242,24 +321,35 @@ def run(binary):
                         "Show did not preserve the original owned Studio window")
                 if api.IsWindowVisible(hwnd) and not api.IsIconic(hwnd):
                     client = client_box(api, hwnd)
-                    result = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", READ_UIA],
-                                            env=uia_env, cwd=home, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=8, check=False)
-                    if (result.returncode == 0 and client_box(api, hwnd) == client
-                            and navigation_ready(json.loads(result.stdout.decode("utf-8-sig")), client)):
-                        require(owned_window(api, callback, child.pid) == hwnd and api.IsWindowVisible(hwnd)
-                                and not api.IsIconic(hwnd), "Studio visibility changed during UIA assertion")
-                        dpi = api.GetDpiForWindow(hwnd)
-                        require(dpi > 0, "restored client DPI unavailable")
-                        print(f"Restored hosted Studio client {client[2]}x{client[3]}, DPI={dpi}", flush=True)
-                        break
+                    result = probe_before_deadline(deadline, 8., lambda timeout: subprocess.run(
+                        [powershell, "-NoProfile", "-NonInteractive", "-Command", READ_UIA],
+                        env=uia_env, cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                        creationflags=subprocess.CREATE_NO_WINDOW, timeout=timeout, check=False))
+                    if result is None:
+                        last_uia = "UIA query timed out"
+                    elif result.returncode != 0:
+                        last_uia = uia_failure(result.stdout)
+                    elif client_box(api, hwnd) != client:
+                        last_uia = "client geometry changed during query"
+                    else:
+                        nodes = json.loads(result.stdout.decode("utf-8-sig"))
+                        last_uia = navigation_summary(nodes, client)
+                        if navigation_ready(nodes, client):
+                            require(owned_window(api, callback, child.pid) == hwnd and api.IsWindowVisible(hwnd)
+                                    and not api.IsIconic(hwnd), "Studio visibility changed during UIA assertion")
+                            dpi = api.GetDpiForWindow(hwnd)
+                            require(dpi > 0, "restored client DPI unavailable")
+                            print(f"Restored hosted Studio client {client[2]}x{client[3]}, DPI={dpi}", flush=True)
+                            break
                 time.sleep(0.2)
             else:
-                raise RuntimeError("restored owned Studio did not expose six visible navigation rows and Dashboard")
+                raise RuntimeError(f"restored owned Studio did not expose six visible navigation rows and Dashboard ({last_uia})")
 
+            print("Phase: native navigation verified; request authenticated Quit", flush=True)
             quit_reply = json.loads(cli("quit", "--json", timeout=20))
             require(quit_reply["ok"] is True and quit_reply["exited"] is True, "authenticated Quit failed")
             require(child.wait(timeout=15) == 0, "Studio did not exit cleanly")
+            print("Phase: verify unchanged synthetic fixture and no tray fallback", flush=True)
             require(snapshot(home) == before, "Studio changed the synthetic configuration or database")
             check_auth()
             # A failed tray initialization shows the window as a fallback; that
@@ -288,6 +378,6 @@ if __name__ == "__main__":
         run(binary)
     except RuntimeError as error:
         raise SystemExit(f"Native minimized Studio smoke failed: {error}") from None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, c.ArgumentError, sqlite3.Error, subprocess.TimeoutExpired):
-        # Raw CLI/status/log/query output may include private IPC or account data.
-        raise SystemExit("Native minimized Studio smoke failed: subprocess, fixture, or UIA error") from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, c.ArgumentError, sqlite3.Error, subprocess.TimeoutExpired) as error:
+        # Only the exception class, never raw CLI/status/log/query output or values.
+        raise SystemExit(f"Native minimized Studio smoke failed: {type(error).__name__}") from None

@@ -1169,6 +1169,58 @@ mod interaction_tests {
         }
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn sidebar_keyboard_navigation_after_hide_and_restore(cx: &mut TestAppContext) {
+        for invalid_extent in [false, true] {
+            let temp = tempfile::tempdir().expect("create an isolated Studio home");
+            let runtime = fixture_runtime(temp.path());
+            let handle = cx.open_window(size(px(1602.), px(932.)), |window, cx| {
+                StudioRoot::in_kit(runtime, true, window, cx)
+            });
+            let mut cx = gpui::VisualTestContext::from_window(*handle, cx);
+            let studio = handle.root(&mut cx).unwrap().read_with(&cx, |root, _| {
+                StudioRoot::entity(root).expect("mount Studio inside Kit")
+            });
+            cx.simulate_accessibility_activation();
+            screen(&mut cx).expect("paint normal Studio");
+            cx.simulate_keystrokes("tab down");
+            let tree: serde_json::Value =
+                serde_json::from_str(&screen(&mut cx).expect("paint the focused navigation row"))
+                    .unwrap();
+            let active = tree["active_descendant_focus"]
+                .as_str()
+                .expect("sidebar has a focused row before hiding");
+            assert_eq!(tree["nodes"][active]["aria"]["label"], tr("Issues"));
+            assert!(studio.read_with(&cx, |studio, _| studio.page == Workspace::Dashboard));
+
+            cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+            if invalid_extent {
+                cx.simulate_resize(size(px(1600.), px(-3200.)));
+            }
+            screen(&mut cx).expect("paint while hidden");
+            if invalid_extent {
+                cx.simulate_resize(size(px(1602.), px(932.)));
+            }
+            cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
+            studio.update(&mut cx, StudioRoot::on_window_shown);
+            screen(&mut cx).expect("paint the restored navigation rail");
+            // An ordinary hide retains the focused row. Kit's virtualized menu
+            // loses its roving target when no item can be laid out; in that
+            // case a keyboard user must still be able to reenter the rail.
+            cx.simulate_keystrokes(if invalid_extent {
+                "tab down enter"
+            } else {
+                "enter"
+            });
+            cx.run_until_parked();
+            assert!(
+                studio.read_with(&cx, |studio, _| studio.page == Workspace::Issues),
+                "keyboard sidebar navigation failed after restore (invalid extent: {invalid_extent})"
+            );
+        }
+    }
+
     #[gpui::test]
     fn keyboard_navigation_mounts_each_workspace_and_controls_the_launcher(
         cx: &mut TestAppContext,
