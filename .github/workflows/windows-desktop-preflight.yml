@@ -11,6 +11,7 @@ on:
       - '.github/scripts/test-windows-studio-guard.py'
       - '.github/scripts/smoke-windows-discard-visual.py'
       - '.github/scripts/test-windows-discard-visual-guard.py'
+      - 'crates/weibo2gphotos/src/desktop/gpui_ui/**'
   workflow_dispatch:
 
 permissions:

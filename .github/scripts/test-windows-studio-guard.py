@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stand-ins for Studio's external HWND/semantic focus guard; never send native input."""
 
+from fnmatch import fnmatchcase
 import importlib.util
 from itertools import cycle
 from pathlib import Path
@@ -192,6 +193,51 @@ class GuardTests(unittest.TestCase):
                     self.assertLessEqual(now[0], 135.1)
                     child.kill.assert_called_once_with()
                     child.wait.assert_called_once_with(timeout=10)
+
+    def test_preflight_path_filter_covers_studio_ui_changes(self):
+        workflow = Path(__file__).resolve().parents[1] / "workflows/windows-desktop-preflight.yml"
+        lines = workflow.read_text(encoding="utf-8").splitlines()
+        def positive_paths(source):
+            start = source.index("  pull_request:") + 1
+            self.assertEqual(source[start], "    paths:")
+            patterns = []
+            for line in source[start + 1:]:
+                if not line.startswith("      - "):
+                    break
+                # The workflow uses only literal positive paths or a terminal /**.
+                # For this subset fnmatchcase has GitHub's exact/recursive semantics.
+                self.assertRegex(line, r"^      - '[A-Za-z0-9._/-]+(?:/\*\*)?'$")
+                patterns.append(line.split("'")[1])
+            self.assertTrue(patterns)
+            # Reject unsupported YAML rather than silently ignoring more path rules.
+            self.assertEqual(source[start + 1 + len(patterns)], "  workflow_dispatch:")
+            return patterns
+
+        patterns = positive_paths(lines)
+        boundary = lines.index("  workflow_dispatch:")
+        hidden_exclusion = lines[:boundary] + [
+            "      # still part of the YAML path list",
+            "      - '!crates/weibo2gphotos/src/desktop/gpui_ui/**'",
+        ] + lines[boundary:]
+        with self.assertRaises(AssertionError):
+            positive_paths(hidden_exclusion)
+        for path, expected in (
+                ("crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs", True),
+                ("crates/weibo2gphotos/src/desktop/gpui_ui/theme.rs", True),
+                ("crates/weibo2gphotos/src/desktop/gpui_ui/albums/mod.rs", True),
+                ("crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs", True),
+                ("crates/weibo2gphotos/src/desktop/gpui_ui/future/nested/component.rs", True),
+                (".github/workflows/windows-desktop-preflight.yml", True),
+                (".github/scripts/smoke-windows-studio.py", True),
+                (".github/scripts/test-windows-discard-visual-guard.py", True),
+                ("crates/w2g-db/src/core.rs", False),
+                ("crates/weibo2gphotos/src/cli/mod.rs", False),
+                ("docs/design/desktop-studio-ui.md", False),
+                ("Cargo.lock", False),
+                ("crates/weibo2gphotos/src/desktop/gpui_ui_extra/mod.rs", False),
+                ("", False)):
+            with self.subTest(path=path):
+                self.assertEqual(any(fnmatchcase(path, pattern) for pattern in patterns), expected)
 
     def test_partial_pair_is_not_retried(self):
         api = Desktop()
