@@ -252,8 +252,18 @@ pub(super) struct JobCompletion {
 
 impl JobCompletion {
     pub(super) fn with_text(text: JobText, kind: JobOutcomeKind, counts: JobOutcomeCounts) -> Self {
+        Self::with_local_text(text.english(), text, kind, counts)
+    }
+
+    /// Preserve a canonical IPC summary while presenting a more precise local receipt.
+    pub(super) fn with_local_text(
+        summary: String,
+        text: JobText,
+        kind: JobOutcomeKind,
+        counts: JobOutcomeCounts,
+    ) -> Self {
         Self {
-            summary: text.english(),
+            summary,
             local_summary: Some(Box::new(text)),
             details: Some(JobOutcomeDetails {
                 kind,
@@ -1886,6 +1896,151 @@ mod tests {
         assert_eq!(old.outcome_kind(), JobOutcomeKind::Failed);
         assert!(old.is_failure() && old.details.is_none());
         assert!(serde_json::to_value(old).unwrap().get("details").is_none());
+    }
+
+    fn finish_restore_fixture(
+        runner: &Arc<JobRunner>,
+        report: w2g_sync::maint::search_trash::RestoreReport,
+        keyword: &'static str,
+        dry_run: bool,
+    ) -> LastJobOutcomeDto {
+        // Exercise the real accepted slot, worker completion, and History write.
+        // Only the completed provider report is synthetic.
+        let slot = runner
+            .reserve_slot(
+                JobSlotTarget::Maint {
+                    lane: MaintLane::RestoreTrash,
+                    kind: JobKind::RestoreTrash,
+                },
+                dry_run,
+            )
+            .unwrap();
+        let job_id = slot.id;
+        let release = start_held_fixture(
+            runner,
+            slot,
+            JobKind::RestoreTrash,
+            JobPhase::RestoreTrash,
+            move || {
+                Ok(JobRunner::restore_trash_job_result(
+                    report, keyword, dry_run,
+                ))
+            },
+        );
+        release
+            .send(())
+            .expect("release the synthetic restore worker");
+        runner.drain_worker_blocking();
+        let last = runner.snapshot_for_app_state().last_outcome.unwrap();
+        assert_eq!(last.id, job_id);
+        last
+    }
+
+    #[test]
+    fn bulk_restore_receipt_distinguishes_remote_acceptance_local_rows_and_unlisted_keys() {
+        use w2g_sync::maint::search_trash::RestoreReport;
+
+        let dir = TempDir::new().unwrap();
+        let runner = make_test_runner(dir.path());
+        w2g_db::SyncDatabase::open(&runner.db_path)
+            .expect("create the disposable history database")
+            .close();
+        let keyword = "fixture {}";
+        for (id, report, dry_run, kind, wire, english, vietnamese) in [
+            (
+                1,
+                RestoreReport {
+                    candidate_keys: 2,
+                    not_listed_keys: Some(1),
+                    accepted_batches: 1,
+                    accepted_keys: 1,
+                    updated_rows: 2,
+                },
+                false,
+                JobOutcomeKind::Completed,
+                "Restored 2 photo(s) for 'fixture {}'",
+                "Restore for 'fixture {}': 2 unique candidates; 1 not listed in the completed Trash scan (not proof of permanent deletion). Google Photos accepted 1 batch(es) for 1 unique keys; 2 local rows updated. Individual photos were not confirmed.",
+                "Khôi phục cho 'fixture {}': 2 ứng viên duy nhất; 1 không xuất hiện trong lần quét Thùng rác đã hoàn tất (không có nghĩa là đã bị xóa vĩnh viễn). Google Photos đã tiếp nhận 1 lô cho 1 khóa duy nhất; đã cập nhật 2 dòng dữ liệu cục bộ. Chưa xác nhận từng ảnh.",
+            ),
+            (
+                2,
+                RestoreReport {
+                    candidate_keys: 1,
+                    not_listed_keys: Some(1),
+                    ..RestoreReport::default()
+                },
+                false,
+                JobOutcomeKind::Completed,
+                "Restored 0 photo(s) for 'fixture {}'",
+                "Restore for 'fixture {}': none of 1 unique candidates were listed in the completed Trash scan. No restore requests were sent; permanent deletion was not established.",
+                "Khôi phục cho 'fixture {}': không có ứng viên nào trong số 1 khóa duy nhất xuất hiện trong lần quét Thùng rác đã hoàn tất. Chưa gửi yêu cầu khôi phục; chưa xác định được ảnh đã bị xóa vĩnh viễn.",
+            ),
+            (
+                3,
+                RestoreReport {
+                    candidate_keys: 2,
+                    ..RestoreReport::default()
+                },
+                true,
+                JobOutcomeKind::Completed,
+                "[dry-run] Would restore 2 photo(s) for 'fixture {}'",
+                "Local Restore candidates for 'fixture {}': 2 unique keys. Google Photos Trash was not checked and no restore requests were sent.",
+                "Ứng viên khôi phục cục bộ cho 'fixture {}': 2 khóa duy nhất. Chưa kiểm tra Thùng rác Google Photos và chưa gửi yêu cầu khôi phục.",
+            ),
+            (
+                4,
+                RestoreReport::default(),
+                false,
+                JobOutcomeKind::NoMatches,
+                "Restored 0 photo(s) for 'fixture {}'",
+                "Local Restore candidates for 'fixture {}': 0 unique keys. Google Photos Trash was not checked and no restore requests were sent.",
+                "Ứng viên khôi phục cục bộ cho 'fixture {}': 0 khóa duy nhất. Chưa kiểm tra Thùng rác Google Photos và chưa gửi yêu cầu khôi phục.",
+            ),
+        ] {
+            let last = finish_restore_fixture(&runner, report, keyword, dry_run);
+            assert_eq!(last.outcome_kind(), kind);
+            assert_eq!(last.summary, wire);
+            assert!(last.ok && !last.is_failure());
+            let counts = last.details.unwrap().counts;
+            assert_eq!(
+                counts.processed,
+                (!dry_run).then_some(report.updated_rows as u64)
+            );
+            assert_eq!(
+                counts.matched,
+                dry_run.then_some(report.candidate_keys as u64)
+            );
+            let text = last.local_summary.as_deref().unwrap();
+            assert_eq!(text.english(), english);
+            // Activity uses the local producer copy. History must persist
+            // that actual tagged message rather than the legacy IPC English.
+            let db = w2g_db::ReadOnlyDb::open(&runner.db_path).unwrap();
+            let rows = db.get_recent_job_runs(10).unwrap();
+            assert_eq!(rows.len(), id);
+            let stored = &rows[0];
+            assert_eq!(stored.kind, JobKind::RestoreTrash.as_str());
+            assert_eq!(stored.outcome, kind.as_str());
+            assert_eq!(stored.dry_run, dry_run);
+            assert_eq!(
+                stored.phase.as_deref(),
+                Some(JobPhase::RestoreTrash.as_str())
+            );
+            assert_eq!(stored.processed, counts.processed.map(|n| n as i64));
+            assert_eq!(stored.matched, counts.matched.map(|n| n as i64));
+            let decoded: JobText = serde_json::from_str(&stored.summary).unwrap();
+            assert_eq!(&decoded, text);
+            assert_eq!(decoded.english(), english);
+            #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
+            assert_eq!(
+                decoded.render(|key| crate::desktop::gpui_ui::TestLanguage::Vi.translate(key)),
+                vietnamese
+            );
+            #[cfg(not(any(windows, all(feature = "gpui-studio", target_os = "linux"))))]
+            let _ = vietnamese;
+            let json = serde_json::to_value(&last).unwrap();
+            assert_eq!(json["summary"], wire);
+            assert!(json.get("local_summary").is_none());
+        }
     }
 
     #[test]

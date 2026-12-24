@@ -8,7 +8,7 @@ use w2g_core::pacing::{RETRY_MUTATION, RetryPolicy, retry_with_sleeper, sleep_wi
 use w2g_core::shutdown::StopEvent;
 
 use crate::error::{RpcError, is_fatal_google_error};
-use crate::search::decode_jspb_items_and_token;
+use crate::search::{DEDUP_KEY_FIELD, decode_jspb_items_and_token};
 
 pub(crate) struct JspbWalkLabels {
     pub log_target: &'static str,
@@ -16,6 +16,7 @@ pub(crate) struct JspbWalkLabels {
     pub repeated_token_event: &'static str,
     pub walk_name: &'static str,
     pub keep_partial_on_stop: bool,
+    pub validate_envelope: bool,
 }
 
 /// Retry a Google Photos RPC under `policy`, preserving fatal auth failures and stop cancellation.
@@ -92,6 +93,46 @@ pub fn retry_mutation_rpc_finalizing<T>(
     )
 }
 
+// A malformed bin page cannot establish that a key was absent from the listing.
+// A missing or null item slot and a missing, null or empty terminal cursor
+// remain valid. Every actual item must have a usable key; checking raw rows
+// (not newly extracted keys) permits pages containing previously seen items.
+fn validate_jspb_envelope(payload: &Value, walk_name: &str) -> Result<(), RpcError> {
+    let Some(slots) = payload.as_array() else {
+        return Err(RpcError::WireDecode(format!(
+            "{walk_name} page did not return a JSPB response array."
+        )));
+    };
+    if slots
+        .first()
+        .is_some_and(|items| !items.is_null() && !items.is_array())
+    {
+        return Err(RpcError::WireDecode(format!(
+            "{walk_name} page did not return a valid JSPB item list."
+        )));
+    }
+    if let Some(items) = slots.first().and_then(Value::as_array)
+        && items.iter().any(|item| {
+            item.get(DEDUP_KEY_FIELD)
+                .and_then(Value::as_str)
+                .is_none_or(str::is_empty)
+        })
+    {
+        return Err(RpcError::WireDecode(format!(
+            "{walk_name} page contained an item without a usable deduplication key."
+        )));
+    }
+    if slots
+        .get(1)
+        .is_some_and(|token| !token.is_null() && !token.is_string())
+    {
+        return Err(RpcError::WireDecode(format!(
+            "{walk_name} page did not return a valid continuation token."
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn walk_jspb_dedup_keys(
     labels: &JspbWalkLabels,
     max_pages: usize,
@@ -124,6 +165,10 @@ pub(crate) fn walk_jspb_dedup_keys(
             stop_event,
             || fetch_page(token.as_deref()),
         )?;
+        // Validate only after fetching, so a decode error never retries the RPC.
+        if labels.validate_envelope {
+            validate_jspb_envelope(&payload, labels.walk_name)?;
+        }
         let (items, next_token) = decode_jspb_items_and_token(&payload);
         drop(extract_keys(&items, &mut found));
         let Some(nt) = next_token else {

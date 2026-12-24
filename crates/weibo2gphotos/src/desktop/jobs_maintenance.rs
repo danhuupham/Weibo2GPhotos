@@ -14,8 +14,8 @@ use w2g_db::{ReadOnlyDb, ResetMode, SyncDatabase};
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_sync::maint::album_split::{AlbumRepairSummary, run_pending_repairs};
 use w2g_sync::maint::search_trash::{
-    ArchiveTrashSummary, AutoTrashSummary, SearchArchiveSummary, SearchScanStatus,
-    SearchTrashSummary, archive_to_trash_pass, auto_trash_pass, restore_trash_pass,
+    ArchiveTrashSummary, AutoTrashSummary, RestoreReport, SearchArchiveSummary, SearchScanStatus,
+    SearchTrashSummary, archive_to_trash_pass, auto_trash_pass, restore_trash_report,
     search_and_archive_pass, search_and_trash_pass,
 };
 use w2g_sync::maint::set_covers::{
@@ -1201,7 +1201,7 @@ impl JobRunner {
             JobText::new("Restoring items for '{}'...", [keyword.to_owned()]),
         );
         let gp_auth_data = self.load_gp_auth_if_live(dry_run)?;
-        let restored = restore_trash_pass(
+        let report = restore_trash_report(
             &gp_auth_data,
             &self.db_path,
             None,
@@ -1209,27 +1209,58 @@ impl JobRunner {
             dry_run,
             Some(&shutdown.stop_event),
         )?;
-        let kind = if restored == 0 {
+        Ok(Self::restore_trash_job_result(report, keyword, dry_run))
+    }
+
+    pub(super) fn restore_trash_job_result(
+        report: RestoreReport,
+        keyword: &str,
+        dry_run: bool,
+    ) -> JobCompletion {
+        let kind = if report.candidate_keys == 0 {
             JobOutcomeKind::NoMatches
         } else {
             JobOutcomeKind::Completed
         };
+        // Preserve the legacy IPC counts, whose live unit is local rows.
         let counts = JobOutcomeCounts {
-            processed: (!dry_run).then_some(restored as u64),
-            matched: dry_run.then_some(restored as u64),
+            processed: (!dry_run).then_some(report.updated_rows as u64),
+            matched: dry_run.then_some(report.candidate_keys as u64),
             failed: Some(0),
             ..Default::default()
         };
-        let key = if dry_run {
-            "[dry-run] Would restore {} photo(s) for '{}'"
+        let legacy_count = report.legacy_count(dry_run);
+        let summary = if dry_run {
+            format!("[dry-run] Would restore {legacy_count} photo(s) for '{keyword}'")
         } else {
-            "Restored {} photo(s) for '{}'"
+            format!("Restored {legacy_count} photo(s) for '{keyword}'")
         };
-        Ok(JobCompletion::with_text(
-            JobText::new(key, [restored.to_string(), keyword.to_owned()]),
-            kind,
-            counts,
-        ))
+        let text = if let Some(not_listed) = report.not_listed_keys {
+            if report.accepted_batches == 0 {
+                JobText::new(
+                    "Restore for '{}': none of {} unique candidates were listed in the completed Trash scan. No restore requests were sent; permanent deletion was not established.",
+                    [keyword.to_owned(), report.candidate_keys.to_string()],
+                )
+            } else {
+                JobText::new(
+                    "Restore for '{}': {} unique candidates; {} not listed in the completed Trash scan (not proof of permanent deletion). Google Photos accepted {} batch(es) for {} unique keys; {} local rows updated. Individual photos were not confirmed.",
+                    [
+                        keyword.to_owned(),
+                        report.candidate_keys.to_string(),
+                        not_listed.to_string(),
+                        report.accepted_batches.to_string(),
+                        report.accepted_keys.to_string(),
+                        report.updated_rows.to_string(),
+                    ],
+                )
+            }
+        } else {
+            JobText::new(
+                "Local Restore candidates for '{}': {} unique keys. Google Photos Trash was not checked and no restore requests were sent.",
+                [keyword.to_owned(), report.candidate_keys.to_string()],
+            )
+        };
+        JobCompletion::with_local_text(summary, text, kind, counts)
     }
 
     fn run_check_db_job(

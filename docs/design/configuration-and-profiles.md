@@ -391,11 +391,23 @@ A hard Search error or a stop request prevents that sweep.
   `RESTORE_BATCH_SIZE` batches via `PhotosDeleteItems` action `3`.
 - Archive and bin listings follow a fresh cursor even when a page yields no
   new keys. If a cursor repeats, `archive-to-trash` and live `restore-trash`
-  report an incomplete scan and send no mutation batches.
+  report an incomplete scan and send no mutation batches. Restore also rejects
+  malformed bin page envelopes, item-list slots, unusable item keys and
+  continuation tokens before applying any batch; it never treats them as a
+  completed listing.
 - Restore acts on existing Google Photos items without re-uploading. After a
-  successful restore batch, it resets trashed local rows sharing the exact key
-  to `uploaded`, clears `last_error` and keeps `uploaded_at`. A remote failure
-  leaves those rows unchanged.
+  batch is accepted and its local update succeeds, trashed local rows sharing
+  the exact key return to `uploaded`, with `last_error` cleared and
+  `uploaded_at` preserved. Acceptance is not individual confirmation; a remote
+  failure leaves those rows unchanged. If Google Photos accepts a batch but
+  local persistence fails, Restore reports an error and affected rows may
+  still look trashed locally. Resolve the persistence error and verify the
+  remote state before retrying: a new bin scan may no longer list those keys.
+- The Studio receipt distinguishes unique local candidate keys, candidates not
+  listed in a completed bin scan, accepted batches and keys, and updated local
+  rows. Missing keys are not proof of permanent deletion. The CLI's legacy
+  `restored` count remains unique local candidates for a dry run and local rows
+  updated for a live run; its log reports these separate units.
 - If Stop interrupts a restore, completed batches stay restored. Run the same
   command again to retry only the remaining matches.
 - `weibo2gphotos restore-trash --dry-run` reads `state.sqlite3` only without

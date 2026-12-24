@@ -21,6 +21,7 @@ const ARCHIVE_WALK_LABELS: JspbWalkLabels = JspbWalkLabels {
     repeated_token_event: "archive_repeated_token",
     walk_name: "Archive",
     keep_partial_on_stop: false,
+    validate_envelope: false,
 };
 
 fn item_explicitly_unarchived(arr: &[Value]) -> bool {
