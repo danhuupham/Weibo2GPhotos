@@ -148,10 +148,9 @@ impl SearchableListItem for PhotoChoice {
 
     fn matches(&self, query: &str) -> bool {
         let query = vietnamese_fold(query);
-        self.value.as_ref().map_or_else(
-            || query.is_empty(),
-            |value| value.contains(&query) || self.search.contains(&query),
-        )
+        self.value.as_ref().map_or(query.is_empty(), |value| {
+            value.contains(&query) || self.search.contains(&query)
+        })
     }
 
     fn disabled(&self) -> bool {
@@ -1430,12 +1429,6 @@ impl PhotosPane {
             summary.clone()
         };
         let placeholder = pending && !retaining;
-        let nav = [
-            (tr("First"), 1, current > 1),
-            (tr("Previous"), current.saturating_sub(1), current > 1),
-            (tr("Next"), current.saturating_add(1), current < pages),
-            (tr("Last"), pages, current < pages),
-        ];
         row()
             .debug_selector(|| "photos-pagination".to_owned())
             .justify_between()
@@ -1464,7 +1457,11 @@ impl PhotosPane {
                                     .flex_none()
                                     .when(retaining, |slot| {
                                         slot.debug_selector(|| "photos-refresh-loading".to_owned())
-                                            .child(Spinner::new().xsmall().color(tone(Tone::Muted).into()))
+                                            .child(
+                                                Spinner::new()
+                                                    .xsmall()
+                                                    .color(tone(Tone::Muted).into()),
+                                            )
                                     }),
                             )
                             .when(placeholder, |summary| {
@@ -1487,38 +1484,46 @@ impl PhotosPane {
                         )
                     }),
             )
-            .child(
-                row()
-                    .children(
-                        nav.into_iter()
-                            .enumerate()
-                            .map(|(id, (label, page, enabled))| {
-                                button(("photos-page", id), label, enabled, false)
-                                    .min_h(px(30.))
-                                    .when(enabled, |el| {
-                                        el.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_page(page, cx);
-                                        }))
-                                    })
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w(px(75.))
-                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                                if event.keystroke.key == "enter" {
-                                    this.jump_to_page(cx);
-                                }
-                            }))
-                            .child(self.jump.clone()),
-                    )
-                    .child(
-                        button("photos-page-go", tr("Go"), true, false)
-                            .debug_selector(|| "photos-page-go".into())
+            .child(self.pagination_controls(current, pages, cx))
+    }
+
+    fn pagination_controls(&self, current: i64, pages: i64, cx: &mut Context<'_, Self>) -> Div {
+        let nav = [
+            (tr("First"), 1, current > 1),
+            (tr("Previous"), current.saturating_sub(1), current > 1),
+            (tr("Next"), current.saturating_add(1), current < pages),
+            (tr("Last"), pages, current < pages),
+        ];
+        row()
+            .children(
+                nav.into_iter()
+                    .enumerate()
+                    .map(|(id, (label, page, enabled))| {
+                        button(("photos-page", id), label, enabled, false)
                             .min_h(px(30.))
-                            .aria_label(tr("Go to page"))
-                            .on_click(cx.listener(|this, _, _, cx| this.jump_to_page(cx))),
-                    ),
+                            .when(enabled, |el| {
+                                el.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_page(page, cx);
+                                }))
+                            })
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(75.))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "enter" {
+                            this.jump_to_page(cx);
+                        }
+                    }))
+                    .child(self.jump.clone()),
+            )
+            .child(
+                button("photos-page-go", tr("Go"), true, false)
+                    .debug_selector(|| "photos-page-go".into())
+                    .min_h(px(30.))
+                    .aria_label(tr("Go to page"))
+                    .on_click(cx.listener(|this, _, _, cx| this.jump_to_page(cx))),
             )
     }
 
@@ -1562,15 +1567,10 @@ impl PhotosPane {
                     .max_w(px(680.))
                     .role(Role::Dialog)
                     .aria_label(message("Review {}", &[&name]))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xl()
-                            .child(gpui::text!(
-                                id = "cleanup-review-heading",
-                                message("Review {} for this page", &[&name])
-                            )),
-                    )
+                    .child(div().flex_none().text_xl().child(gpui::text!(
+                        id = "cleanup-review-heading",
+                        message("Review {} for this page", &[&name])
+                    )))
                     .child(div().flex_none().child(gpui::text!(
                         id = "cleanup-library-warning",
                         tr("This changes the Google Photos library item, not just its album.")
@@ -1582,7 +1582,10 @@ impl PhotosPane {
                     .when(review.hidden > 0, |el| {
                         el.child(div().flex_none().child(gpui::text!(
                             id = "cleanup-excluded-count",
-                            message("Excluded by filters or on other pages · {}", &[&review.hidden])
+                            message(
+                                "Excluded by filters or on other pages · {}",
+                                &[&review.hidden]
+                            )
                         )))
                     })
                     .child(
@@ -2304,7 +2307,9 @@ impl Render for PhotosPane {
                             .child(content),
                     )
                     .when(compact, |wrap| wrap.vertical_scrollbar(&self.body_scroll))
-                    .when(!self.dialog_is_open(), |body| body.children(self.notices.clone())),
+                    .when(!self.dialog_is_open(), |body| {
+                        body.children(self.notices.clone())
+                    }),
             )
             .child(self.footer(cx))
             // Closed overlays must not contribute to the parent's flex gaps.
