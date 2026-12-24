@@ -23,6 +23,8 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
+      # Cached build scripts/proc macros must run across different hosted CPUs.
+      RUSTFLAGS: '-C target-cpu=x86-64'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
