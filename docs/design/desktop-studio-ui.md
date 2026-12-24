@@ -41,8 +41,12 @@ search for **Cycle color scheme** in Quick Launcher.
 | `Ctrl+S` | Save the active workspace's eligible edits |
 
 Unsaved album or settings edits prompt before a workspace change discards
-them. Quick Launcher routes to the selected workspace or album; its sync
-actions use the same runtime as the visible controls.
+them. The centered discard dialog shows dimmed, noninteractive workspace
+context while the live controls are unmounted. **Keep editing** has visible
+initial focus; Escape keeps the draft and restores the previous input when
+available. Tab moves only between the two dialog actions, and clicking the
+backdrop does not discard. Quick Launcher routes to the selected workspace or
+album; its sync actions use the same runtime as the visible controls.
 
 #### Active jobs
 
