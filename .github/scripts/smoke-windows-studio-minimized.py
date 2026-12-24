@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Hosted-only real Studio minimized startup and single-instance Show smoke."""
+
+import ctypes as c
+from ctypes import wintypes as w
+from contextlib import closing
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+TITLE = "Weibo2GPhotos Studio"
+ALBUM = "Synthetic Studio smoke"
+NAVIGATION = ("Dashboard", "Issues", "History", "Photos", "Albums", "Settings")
+DASHBOARD_CONTROL = "3D"  # Default Dashboard-only upload-activity chart range button.
+READ_UIA = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$A = [System.Windows.Automation.AutomationElement]
+$P = [System.Windows.Automation.PropertyCondition]
+$root = $A::FromHandle([IntPtr]([long]$env:W2G_UIA_HWND))
+$owner = [int]$env:W2G_UIA_PID
+if ($null -eq $root -or $root.Current.ProcessId -ne $owner) { throw 'UIA root owner mismatch' }
+$conditions = @()
+foreach ($name in (ConvertFrom-Json $env:W2G_UIA_NAMES)) {
+    $conditions += $P::new($A::NameProperty, [string]$name)
+}
+$match = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conditions)
+$nodes = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $match)
+if ($nodes.Count -gt 64) { throw 'Too many matching UIA elements' }
+$result = @(
+    foreach ($node in $nodes) {
+        $current = $node.Current
+        if ($current.ProcessId -ne $owner) { throw 'UIA descendant owner mismatch' }
+        $box = $current.BoundingRectangle
+        $selected = $null
+        if ($current.ControlType -eq [System.Windows.Automation.ControlType]::TreeItem) {
+            $selection = $null
+            if ($node.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
+                $selected = $selection.Current.IsSelected
+            }
+        }
+        [pscustomobject]@{
+            kind = $current.ControlType.ProgrammaticName; name = $current.Name
+            visible = -not $current.IsOffscreen; enabled = $current.IsEnabled; selected = $selected
+            rect = @($box.X, $box.Y, $box.Width, $box.Height)
+        }
+    }
+)
+ConvertTo-Json -InputObject $result -Compress -Depth 4
+"""
+
+
+def require(condition, description):
+    if not condition:
+        raise RuntimeError(description)
+
+
+def valid_bounds(node, client):
+    rect = node.get("rect", [])
+    return (node.get("visible") is True and len(rect) == 4
+            and all(isinstance(value, (int, float)) and math.isfinite(value) for value in rect)
+            and rect[2] > 0 and rect[3] > 0
+            and client[0] <= rect[0] and rect[0] + rect[2] <= client[0] + client[2]
+            and client[1] <= rect[1] and rect[1] + rect[3] <= client[1] + client[3])
+
+
+def navigation_ready(nodes, client):
+    rows = []
+    for name in NAVIGATION:
+        matches = [node for node in nodes if node.get("kind") == "ControlType.TreeItem"
+                   and node.get("name") == name]
+        if (len(matches) != 1 or not valid_bounds(matches[0], client) or matches[0].get("enabled") is not True
+                or matches[0].get("selected") is not (name == "Dashboard")):
+            return False
+        rows.append(matches[0]["rect"])
+    # Independently require a real Dashboard chart control in the main workspace.
+    chart = [node for node in nodes if node.get("kind") == "ControlType.Button"
+             and node.get("name") == DASHBOARD_CONTROL]
+    return (len(chart) == 1 and valid_bounds(chart[0], client) and chart[0].get("enabled") is True
+            and all(row[0] + row[2] <= chart[0]["rect"][0] for row in rows)
+            and all(a[1] + a[3] <= b[1] for a, b in zip(rows, rows[1:])))
+
+
+def self_test():
+    rows = [dict(kind="ControlType.TreeItem", name=name, visible=True, enabled=True,
+                 selected=name == "Dashboard", rect=[12, 40 + index * 30, 120, 28])
+            for index, name in enumerate(NAVIGATION)]
+    chart = dict(kind="ControlType.Button", name=DASHBOARD_CONTROL, visible=True, enabled=True,
+                 rect=[180, 280, 100, 30])
+    nodes = rows + [chart]
+    client = [0, 0, 900, 600]
+    ready = lambda nodes: navigation_ready(nodes, client)
+    require(ready(nodes), "valid stand-in navigation rejected")
+    require(not ready(nodes[1:]), "missing row accepted")
+    require(not ready(nodes + rows[:1]), "duplicate row accepted")
+    require(not ready([dict(rows[0], visible=False)] + nodes[1:]), "hidden row accepted")
+    require(not ready([dict(rows[0], rect=[0, 0, 0, 0])] + nodes[1:]), "empty row accepted")
+    require(not ready([dict(rows[0], rect=rows[1]["rect"])] + nodes[1:]),
+            "overlapping rows accepted")
+    require(not ready([dict(rows[0], selected=False)] + nodes[1:]), "unselected Dashboard accepted")
+    require(not ready(rows), "missing independent Dashboard chart accepted")
+    require(not ready([dict(row, rect=[-10000, row["rect"][1], 120, 28]) for row in rows] + [chart]),
+            "off-client rows accepted")
+    require(not ready(rows + [dict(chart, rect=[910, 300, 100, 30])]), "off-client chart accepted")
+    print("Stand-in navigation predicate passed (no native application or desktop access).")
+
+
+def native_api():
+    api = c.WinDLL("user32", use_last_error=True)
+    callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    for name, result, args in (
+        ("EnumWindows", w.BOOL, (callback, w.LPARAM)),
+        ("GetWindowThreadProcessId", w.DWORD, (w.HWND, c.POINTER(w.DWORD))),
+        ("GetWindowTextW", c.c_int, (w.HWND, w.LPWSTR, c.c_int)),
+        ("IsWindowVisible", w.BOOL, (w.HWND,)),
+        ("IsIconic", w.BOOL, (w.HWND,)),
+        ("GetClientRect", w.BOOL, (w.HWND, c.POINTER(w.RECT))),
+        ("ClientToScreen", w.BOOL, (w.HWND, c.POINTER(w.POINT))),
+        ("SetThreadDpiAwarenessContext", w.HANDLE, (w.HANDLE,)),
+        ("GetDpiForWindow", w.UINT, (w.HWND,)),
+    ):
+        function = getattr(api, name)
+        function.restype, function.argtypes = result, args
+    # UIA screen bounds are physical pixels; query Win32 corners in the same
+    # coordinate system without changing any desktop-wide setting.
+    require(api.SetThreadDpiAwarenessContext(w.HANDLE(-4)), "cannot establish per-monitor-v2 probe DPI")
+    return api, callback
+
+
+def client_box(api, hwnd):
+    rect = w.RECT()
+    require(api.GetClientRect(hwnd, c.byref(rect)), "restored client rectangle unavailable")
+    origin, end = w.POINT(rect.left, rect.top), w.POINT(rect.right, rect.bottom)
+    require(api.ClientToScreen(hwnd, c.byref(origin)) and api.ClientToScreen(hwnd, c.byref(end))
+            and end.x > origin.x and end.y > origin.y, "restored client screen bounds unavailable")
+    return [origin.x, origin.y, end.x - origin.x, end.y - origin.y]
+
+
+def owned_window(api, callback, pid):
+    windows = []
+
+    @callback
+    def inspect(hwnd, _):
+        owner = w.DWORD()
+        if api.GetWindowThreadProcessId(hwnd, c.byref(owner)) and owner.value == pid:
+            title = c.create_unicode_buffer(128)
+            if api.GetWindowTextW(hwnd, title, len(title)) and title.value == TITLE:
+                windows.append(hwnd)
+        return True
+
+    require(api.EnumWindows(inspect, 0), "could not enumerate owned native window")
+    require(len(windows) <= 1, "ambiguous owned Studio windows")
+    return windows[0] if windows else None
+
+
+def snapshot(home):
+    config, preferences, db = (home / name for name in ("config.toml", "studio-preferences.json", "state.sqlite3"))
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)) as conn:
+        conn.execute("BEGIN")
+        require(conn.execute("SELECT name FROM albums WHERE configured=1").fetchall() == [(ALBUM,)]
+                and conn.execute("SELECT count(*) FROM photos").fetchone() == (0,),
+                "unexpected synthetic fixture")
+        schema = conn.execute("PRAGMA user_version").fetchone()[0]
+        digest = hashlib.sha256()
+        for line in conn.iterdump():
+            digest.update(line.encode("utf-8") + b"\n")
+    return config.read_bytes(), preferences.read_bytes(), schema, digest.digest()
+
+
+def run(binary):
+    api, callback = native_api()
+    with tempfile.TemporaryDirectory(prefix="w2g-minimized-") as temp:
+        home = Path(temp).resolve()
+        env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "PATH") if key in os.environ}
+        env.update(dict.fromkeys(("TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"), str(home)))
+        powershell = str(Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
+        args = [str(binary), "--home", str(home)]
+        options = dict(cwd=home, env=env, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       creationflags=subprocess.CREATE_NO_WINDOW)
+
+        def cli(*command, timeout=12):
+            result = subprocess.run(args + list(command), stdout=subprocess.PIPE, timeout=timeout, **options)
+            require(result.returncode == 0, "synthetic CLI command failed")
+            return result.stdout
+
+        def check_auth():
+            auth = json.loads(cli("auth", "status", "--json"))
+            require(auth["ok"] is True and auth["writable"] is True and all(
+                auth[service]["source"] == "unset" and auth[service]["keyring_configured"] is False
+                and auth[service]["status"] != "read_error" for service in ("weibo", "google_photos")),
+                "hosted Credential Manager was not proven empty; refusing live Studio launch")
+
+        (home / "config.toml").write_text("[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n", encoding="utf-8")
+        (home / "studio-preferences.json").write_text(json.dumps(dict(
+            version=4, theme="dark", palette="classic", language="en", font="sans", size=16,
+            compact=False, contrast=False, reduce_motion=True)), encoding="utf-8")
+        check_auth()  # Production Windows uses Credential Manager, not the Linux credential-file backend.
+        cli("album", "set", "--name", ALBUM, "--uids", "99000001", "--json")
+        before = snapshot(home)
+        # Exact GUI-host argv used by the Windows launcher, with known child PID.
+        child = subprocess.Popen(args + ["app", "--gui-host", "--minimized"], stdout=subprocess.DEVNULL, **options)
+        try:
+            deadline = time.monotonic() + 45
+            hwnd = None
+            while time.monotonic() < deadline:
+                require(child.poll() is None, "Studio exited before hidden IPC readiness")
+                hwnd = owned_window(api, callback, child.pid)
+                if hwnd is not None:
+                    require(not api.IsWindowVisible(hwnd), "minimized launch already showed the window")
+                    report = json.loads(cli("status", "--json", timeout=5))
+                    state = report.get("desktop_app")
+                    if isinstance(state, dict):
+                        require(state["album_count"] == 1 and state["active_job"] is None
+                                and not state.get("active_jobs") and state["maintenance_job"] is None
+                                and state["last_outcome"] is None, "unexpected authenticated fixture state")
+                        require(Path(state["db_path"]).resolve() == home / "state.sqlite3"
+                                and Path(state["config_path"]).resolve() == home / "config.toml",
+                                "authenticated Studio state points outside fixture")
+                        break
+                time.sleep(0.2)
+            else:
+                raise RuntimeError("hidden owned Studio window and authenticated IPC never became ready")
+
+            require(owned_window(api, callback, child.pid) == hwnd and not api.IsWindowVisible(hwnd),
+                    "Studio is not the same hidden owned window before Show")
+            # This is a real duplicate GUI-host launch, exactly as the launcher
+            # forwards it. Its contended instance lock sends authenticated Show.
+            cli("app", "--gui-host", timeout=20)
+            deadline = time.monotonic() + 30
+            uia_env = dict(env, W2G_UIA_HWND=str(hwnd), W2G_UIA_PID=str(child.pid),
+                           W2G_UIA_NAMES=json.dumps(NAVIGATION + (DASHBOARD_CONTROL,)))
+            while time.monotonic() < deadline:
+                require(child.poll() is None and owned_window(api, callback, child.pid) == hwnd,
+                        "Show did not preserve the original owned Studio window")
+                if api.IsWindowVisible(hwnd) and not api.IsIconic(hwnd):
+                    client = client_box(api, hwnd)
+                    result = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", READ_UIA],
+                                            env=uia_env, cwd=home, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=8, check=False)
+                    if (result.returncode == 0 and client_box(api, hwnd) == client
+                            and navigation_ready(json.loads(result.stdout.decode("utf-8-sig")), client)):
+                        require(owned_window(api, callback, child.pid) == hwnd and api.IsWindowVisible(hwnd)
+                                and not api.IsIconic(hwnd), "Studio visibility changed during UIA assertion")
+                        dpi = api.GetDpiForWindow(hwnd)
+                        require(dpi > 0, "restored client DPI unavailable")
+                        print(f"Restored hosted Studio client {client[2]}x{client[3]}, DPI={dpi}", flush=True)
+                        break
+                time.sleep(0.2)
+            else:
+                raise RuntimeError("restored owned Studio did not expose six visible navigation rows and Dashboard")
+
+            quit_reply = json.loads(cli("quit", "--json", timeout=20))
+            require(quit_reply["ok"] is True and quit_reply["exited"] is True, "authenticated Quit failed")
+            require(child.wait(timeout=15) == 0, "Studio did not exit cleanly")
+            require(snapshot(home) == before, "Studio changed the synthetic configuration or database")
+            check_auth()
+            # A failed tray initialization shows the window as a fallback; that
+            # is not evidence of an actual hidden-start/Show journey.
+            log = (home / "logs/weibo2gphotos.log").read_bytes()
+            require(b"event=desktop_started" in log and b"event=tray_start_failed" not in log,
+                    "tray startup fallback or missing native start marker")
+        finally:
+            if child.poll() is None:
+                child.kill()  # Only our disposable fixture's known process.
+                child.wait(timeout=10)
+    print("Native Windows Studio passed: hidden start, real duplicate-launch Show, same HWND/PID, six visible navigation rows and Dashboard, clean Quit, unchanged synthetic data.")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+        raise SystemExit(0)
+    if (sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("RUNNER_OS") != "Windows"):
+        raise SystemExit("Refusing native Studio test outside a GitHub-hosted Windows runner")
+    try:
+        require(len(sys.argv) == 2, "expected path to built host binary")
+        binary = Path(sys.argv[1]).resolve(strict=True)
+        require(binary.is_file() and binary.name == "weibo2gphotos.exe", "expected weibo2gphotos.exe")
+        run(binary)
+    except RuntimeError as error:
+        raise SystemExit(f"Native minimized Studio smoke failed: {error}") from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, c.ArgumentError, sqlite3.Error, subprocess.TimeoutExpired):
+        # Raw CLI/status/log/query output may include private IPC or account data.
+        raise SystemExit("Native minimized Studio smoke failed: subprocess, fixture, or UIA error") from None

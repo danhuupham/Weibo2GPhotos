@@ -23,7 +23,9 @@ The resizable
 [Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs) starts
 at 1600 × 900 with a minimum size of 960 × 560. Select a workspace from the left
 rail, or use the shortcuts below. The expanded rail shows number shortcuts and
-local connection status. It collapses to icons in narrow windows. The top bar
+local connection status. It collapses to icons in narrow windows. The rail
+waits for valid native window bounds during hidden startup so its navigation
+rows are available when Studio is shown. The top bar
 shows the workspace name, Quick Launcher, appearance, refresh, Activity and sync
 controls. The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
