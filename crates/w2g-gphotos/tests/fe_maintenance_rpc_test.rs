@@ -1263,47 +1263,96 @@ fn collection_follows_fresh_cursors_to_a_match_then_reads_the_next_collection() 
 fn collection_walk_is_bounded_even_when_the_rolling_quota_refills() {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    for (with_budget, terminal) in [(false, false), (true, false), (true, true)] {
-        let clock = AtomicU32::new(0);
-        let mut budget = RpcBudget::new(
-            1,
-            1.0,
-            None,
-            Some(Arc::new(move || {
-                f64::from(clock.fetch_add(2, Ordering::Relaxed))
-            })),
-        );
-        let mut page = 0;
-        let transport = MockFeTransport::new(move |_m, url, _h, _body| {
-            page += 1;
-            assert!(page <= 5);
-            let next = (page < 5 || !terminal).then(|| format!("next-{page}"));
-            Ok(HttpResponse {
-                status: 200,
-                url: url.to_owned(),
-                headers: Vec::new(),
-                body: encode_proto_search_response(&[], next.as_deref()),
-            })
-        });
-        let report = collect_collection_dedup_keys(
-            &mock_client(Arc::clone(&transport)),
-            &["Screenshots & recordings".to_owned()],
-            SearchOptions {
-                max_pages: 1,
-                keyword_max_pages: None,
-                budget: with_budget.then_some(&mut budget),
-                reserve_calls: 0,
-                sleep_enabled: false,
-                stop_event: None,
-            },
-            |_, _| {},
-        )
-        .unwrap();
-        assert_eq!(report.blocked, None);
-        assert_eq!(report.pages_read, 5);
-        assert_eq!(report.completed_sources, 1);
-        assert_eq!(report.capped_collections.is_empty(), terminal);
-        assert_eq!(transport.calls().len(), report.pages_read);
+    for with_budget in [false, true] {
+        for matched in [false, true] {
+            for (fifth_cursor, stop_at_cap) in [
+                (Some("next-5"), false),
+                (None, false),
+                (Some("next-4"), false),
+                (Some("next-5"), true),
+            ] {
+                let clock = AtomicU32::new(0);
+                let mut budget = RpcBudget::new(
+                    1,
+                    1.0,
+                    None,
+                    Some(Arc::new(move || {
+                        f64::from(clock.fetch_add(2, Ordering::Relaxed))
+                    })),
+                );
+                let mut page = 0;
+                let stop = Arc::new(StopEvent::new());
+                let stop_in_handler = Arc::clone(&stop);
+                let transport = MockFeTransport::new(move |_m, url, _h, _body| {
+                    page += 1;
+                    assert!(page <= 5);
+                    if page == 5 && stop_at_cap {
+                        stop_in_handler.set();
+                    }
+                    let next = if page < 5 {
+                        Some(format!("next-{page}"))
+                    } else {
+                        fifth_cursor.map(str::to_owned)
+                    };
+                    let keys: &[&str] = if page == 5 && matched {
+                        &["fifth-key"]
+                    } else {
+                        &[]
+                    };
+                    Ok(HttpResponse {
+                        status: 200,
+                        url: url.to_owned(),
+                        headers: Vec::new(),
+                        body: encode_proto_search_response(keys, next.as_deref()),
+                    })
+                });
+                let mut keys = Vec::new();
+                let report = collect_collection_dedup_keys(
+                    &mock_client(Arc::clone(&transport)),
+                    &["Screenshots & recordings".to_owned()],
+                    SearchOptions {
+                        max_pages: 1,
+                        keyword_max_pages: None,
+                        budget: with_budget.then_some(&mut budget),
+                        reserve_calls: 0,
+                        sleep_enabled: false,
+                        stop_event: Some(&stop),
+                    },
+                    |_, found| keys.extend(found),
+                )
+                .unwrap();
+                let blocked = if stop_at_cap {
+                    Some(SearchWalkBlock::Stopped)
+                } else if fifth_cursor == Some("next-4") && !matched {
+                    Some(SearchWalkBlock::Stalled)
+                } else {
+                    None
+                };
+                assert_eq!(report.blocked, blocked);
+                assert_eq!(report.pages_read, 5);
+                assert_eq!(report.completed_sources, usize::from(blocked.is_none()));
+                assert_eq!(report.sources_checked, 1);
+                assert_eq!(
+                    keys,
+                    if matched {
+                        vec!["fifth-key"]
+                    } else {
+                        Vec::new()
+                    }
+                );
+                let capped = fifth_cursor == Some("next-5") && !stop_at_cap;
+                assert_eq!(
+                    report.capped_collections,
+                    if capped {
+                        vec!["Screenshots & recordings"]
+                    } else {
+                        Vec::new()
+                    },
+                    "with_budget={with_budget}, matched={matched}, cursor={fifth_cursor:?}, stop={stop_at_cap}"
+                );
+                assert_eq!(transport.calls().len(), 5);
+            }
+        }
     }
 }
 

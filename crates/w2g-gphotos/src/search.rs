@@ -1242,21 +1242,6 @@ fn walk_collection_pages(
             report.blocked = Some(SearchWalkBlock::Stopped);
             break;
         }
-        if report.pages_read >= COLLECTION_PAGE_LIMIT {
-            log_warn(
-                "mobile.search",
-                Some("collection_page_limit"),
-                &[
-                    ("collection", LogFieldValue::from(hint.as_str())),
-                    ("pages", LogFieldValue::from(report.pages_read)),
-                ],
-                &format!(
-                    "Collection {hint} reached its {COLLECTION_PAGE_LIMIT}-page limit with more results to check."
-                ),
-            );
-            report.capped_collections.push(label.to_owned());
-            break;
-        }
         if report.pages_read > 0
             && options.sleep_enabled
             && sleep_with_stop(SEARCH_PAGE_GAP_SEC, options.stop_event)
@@ -1333,6 +1318,25 @@ fn walk_collection_pages(
                 &[("collection", LogFieldValue::from(hint.as_str()))],
                 &format!("The collection {hint} repeated a page token; stopping."),
             );
+            break;
+        }
+        if report.pages_read >= COLLECTION_PAGE_LIMIT {
+            if options.stop_event.is_some_and(StopEvent::is_set) {
+                report.blocked = Some(SearchWalkBlock::Stopped);
+                break;
+            }
+            log_warn(
+                "mobile.search",
+                Some("collection_page_limit"),
+                &[
+                    ("collection", LogFieldValue::from(hint.as_str())),
+                    ("pages", LogFieldValue::from(report.pages_read)),
+                ],
+                &format!(
+                    "Collection {hint} reached its {COLLECTION_PAGE_LIMIT}-page limit with more results to check."
+                ),
+            );
+            report.capped_collections.push(label.to_owned());
             break;
         }
     }

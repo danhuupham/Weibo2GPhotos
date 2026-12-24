@@ -220,12 +220,14 @@ even if the current page is empty or contains only known keys.
 
 Search reads the required keyword pages first, then each eligible collection
 in order. Each collection stops at its first nonempty page, the end of
-results or **five pages total**, whichever comes first. If the fifth empty
-page still has a fresh cursor, `capped_collections` names that collection.
+results or **five pages total**, whichever comes first. If the fifth page
+still has a fresh cursor, `capped_collections` names that collection.
 This is a normal page limit. Later pages can still contain matches.
 
-Search spends any remaining quota on optional keyword pages. A failed optional
-read is logged and stops deepening without changing the required scan status.
+Search spends any remaining quota on optional keyword pages. A recoverable
+read failure is logged and stops optional deepening without changing the
+required scan status. An explicit Stop, authentication failure or other fatal
+error still aborts before applying changes.
 A photo matched by multiple completed sources is processed once and keeps
 every matching source label for [recovery](#recovery).
 
