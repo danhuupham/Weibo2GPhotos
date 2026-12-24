@@ -20,8 +20,9 @@ TITLE = "Weibo2GPhotos Studio"
 ALBUM = "Synthetic Studio smoke"
 NAVIGATION = ("Dashboard", "Issues", "History", "Photos", "Albums", "Settings")
 DASHBOARD_CONTROL = "3D"  # Default Dashboard-only upload-activity chart range button.
-UIA_STAGES = ("startup", "assemblies", "from_handle", "find_all", "nodes", "serialize")
-READ_UIA = r"""
+UIA_STAGES = ("startup", "framework", "load_types", "load_client", "resolve_types", "loaded",
+              "from_handle", "find_all", "nodes", "serialize")
+UIA_INIT = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 # The marker is in our disposable fixture home. It contains only a fixed stage
@@ -34,10 +35,39 @@ $stage = 'startup'
 try {
 Mark-Stage 'startup'
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.ApartmentState]::MTA) { throw 'Expected MTA UIA client' }
-Mark-Stage 'assemblies'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$A = [System.Windows.Automation.AutomationElement]
-$P = [System.Windows.Automation.PropertyCondition]
+# Resolve only the WPF assemblies installed alongside this running Framework.
+# Do not invoke Add-Type's name resolver or search/download other assemblies.
+Mark-Stage 'framework'
+$runtime = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+$typesPath = [IO.Path]::Combine($runtime, 'WPF', 'UIAutomationTypes.dll')
+$clientPath = [IO.Path]::Combine($runtime, 'WPF', 'UIAutomationClient.dll')
+if (-not [IO.File]::Exists($typesPath) -or -not [IO.File]::Exists($clientPath)) {
+    [Console]::Out.WriteLine('UIA_ERROR:framework:MissingInstalledAssembly')
+    exit 1
+}
+Mark-Stage 'load_types'
+$types = [Reflection.Assembly]::LoadFrom($typesPath)
+if ($types.GetName().Name -ne 'UIAutomationTypes') { throw 'Unexpected assembly identity' }
+Mark-Stage 'load_client'
+$client = [Reflection.Assembly]::LoadFrom($clientPath)
+if ($client.GetName().Name -ne 'UIAutomationClient') { throw 'Unexpected assembly identity' }
+Mark-Stage 'resolve_types'
+$null = $types.GetType('System.Windows.Automation.ControlType', $true)
+$null = $client.GetType('System.Windows.Automation.SelectionItemPattern', $true)
+$A = $client.GetType('System.Windows.Automation.AutomationElement', $true)
+$P = $client.GetType('System.Windows.Automation.PropertyCondition', $true)
+"""
+UIA_END = r"""
+} catch {
+    [Console]::Out.WriteLine("UIA_ERROR:${stage}:" + $_.Exception.GetType().Name)
+    exit 1
+}
+"""
+UIA_PREFLIGHT = UIA_INIT + r"""
+Mark-Stage 'loaded'
+[Console]::Out.WriteLine('UIA_PREFLIGHT_OK')
+""" + UIA_END
+READ_UIA = UIA_INIT + r"""
 Mark-Stage 'from_handle'
 $root = $A::FromHandle([IntPtr]([long]$env:W2G_UIA_HWND))
 $owner = [int]$env:W2G_UIA_PID
@@ -72,11 +102,7 @@ $result = @(
 )
 Mark-Stage 'serialize'
 ConvertTo-Json -InputObject $result -Compress -Depth 4
-} catch {
-    [Console]::Out.WriteLine("UIA_ERROR:${stage}:" + $_.Exception.GetType().Name)
-    exit 1
-}
-"""
+""" + UIA_END
 
 
 def require(condition, description):
@@ -169,6 +195,12 @@ def self_test():
     require(not ready([dict(row, rect=[-10000, row["rect"][1], 120, 28]) for row in rows] + [chart]),
             "off-client rows accepted")
     require(not ready(rows + [dict(chart, rect=[910, 300, 100, 30])]), "off-client chart accepted")
+    require("FromHandle(" not in UIA_PREFLIGHT and "FindAll(" not in UIA_PREFLIGHT
+            and "UIA_PREFLIGHT_OK" in UIA_PREFLIGHT, "assembly preflight must not query an application")
+    require("Add-Type -AssemblyName" not in READ_UIA and "[Reflection.Assembly]::LoadFrom" in READ_UIA,
+            "UIA query did not use the explicit local assembly loader")
+    require(uia_failure(b"UIA_ERROR:framework:MissingInstalledAssembly") == "UIA framework: MissingInstalledAssembly",
+            "missing local assembly diagnostic not preserved")
     require(uia_failure(b"UIA_ERROR:nodes:MethodInvocationException") == "UIA nodes: MethodInvocationException",
             "sanitized UIA type was not preserved")
     with tempfile.TemporaryDirectory(prefix="w2g-stage-marker-test-") as temp:
@@ -267,14 +299,41 @@ def snapshot(home):
     return config.read_bytes(), preferences.read_bytes(), schema, digest.digest()
 
 
+def fixture_environment(home):
+    env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "PATH") if key in os.environ}
+    env.update(dict.fromkeys(("TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"), str(home)))
+    return env
+
+
+def uia_client(home, env, script, timeout):
+    powershell = str(Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
+    return subprocess.run([powershell, "-Mta", "-NoProfile", "-NonInteractive", "-Command", script],
+                          env=env, cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=timeout, check=False)
+
+
+def uia_preflight():
+    print("Phase: preflight installed local Framework UIA assemblies in MTA (no app launch)", flush=True)
+    with tempfile.TemporaryDirectory(prefix="w2g-uia-preflight-") as temp:
+        home = Path(temp).resolve()
+        marker = home / "uia-stage"
+        env = dict(fixture_environment(home), W2G_UIA_STAGE_PATH=str(marker))
+        try:
+            result = uia_client(home, env, UIA_PREFLIGHT, 20.)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"local UIA assembly preflight timed out at {uia_timeout_stage(marker)}; no app launched") from None
+        require(result.returncode == 0 and result.stdout.decode("utf-8-sig", errors="replace").strip() == "UIA_PREFLIGHT_OK",
+                f"local UIA assembly preflight failed ({uia_failure(result.stdout)}); no app launched")
+    print("Local Framework UIA assembly preflight passed (no app launch).", flush=True)
+
+
 def run(binary):
+    uia_preflight()
     print("Phase: establish native probe", flush=True)
     api, callback = native_api()
     with tempfile.TemporaryDirectory(prefix="w2g-minimized-") as temp:
         home = Path(temp).resolve()
-        env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "PATH") if key in os.environ}
-        env.update(dict.fromkeys(("TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"), str(home)))
-        powershell = str(Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe")
+        env = fixture_environment(home)
         args = [str(binary), "--home", str(home)]
         options = dict(cwd=home, env=env, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        creationflags=subprocess.CREATE_NO_WINDOW)
@@ -352,10 +411,8 @@ def run(binary):
                     # Windows UI Automation clients should use MTA on a thread
                     # without windows; allow a transaction up to 20 seconds,
                     # still bounded by the original 30-second readiness budget.
-                    result = probe_before_deadline(deadline, 20., lambda timeout: subprocess.run(
-                        [powershell, "-Mta", "-NoProfile", "-NonInteractive", "-Command", READ_UIA],
-                        env=uia_env, cwd=home, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                        creationflags=subprocess.CREATE_NO_WINDOW, timeout=timeout, check=False))
+                    result = probe_before_deadline(deadline, 20., lambda timeout: uia_client(
+                        home, uia_env, READ_UIA, timeout))
                     if result is None:
                         last_uia = f"UIA query timed out at {uia_timeout_stage(stage_path)}"
                         print(last_uia, flush=True)
@@ -404,10 +461,13 @@ if __name__ == "__main__":
             or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("RUNNER_OS") != "Windows"):
         raise SystemExit("Refusing native Studio test outside a GitHub-hosted Windows runner")
     try:
-        require(len(sys.argv) == 2, "expected path to built host binary")
-        binary = Path(sys.argv[1]).resolve(strict=True)
-        require(binary.is_file() and binary.name == "weibo2gphotos.exe", "expected weibo2gphotos.exe")
-        run(binary)
+        if sys.argv[1:] == ["--uia-preflight"]:
+            uia_preflight()
+        else:
+            require(len(sys.argv) == 2, "expected path to built host binary")
+            binary = Path(sys.argv[1]).resolve(strict=True)
+            require(binary.is_file() and binary.name == "weibo2gphotos.exe", "expected weibo2gphotos.exe")
+            run(binary)
     except RuntimeError as error:
         raise SystemExit(f"Native minimized Studio smoke failed: {error}") from None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, c.ArgumentError, sqlite3.Error, subprocess.TimeoutExpired) as error:
