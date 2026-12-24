@@ -395,11 +395,14 @@ A hard Search error or a stop request prevents that sweep.
   malformed bin page envelopes, item-list slots, unusable item keys and
   continuation tokens before applying any batch; it never treats them as a
   completed listing.
-- Restore acts on existing Google Photos items without re-uploading. When
-  Google Photos accepts a restore batch, it resets trashed local rows sharing
-  the exact key to `uploaded`, clears `last_error` and keeps `uploaded_at`.
-  Acceptance is not individual confirmation; a remote failure leaves those
-  rows unchanged.
+- Restore acts on existing Google Photos items without re-uploading. After a
+  batch is accepted and its local update succeeds, trashed local rows sharing
+  the exact key return to `uploaded`, with `last_error` cleared and
+  `uploaded_at` preserved. Acceptance is not individual confirmation; a remote
+  failure leaves those rows unchanged. If Google Photos accepts a batch but
+  local persistence fails, Restore reports an error and affected rows may
+  still look trashed locally. Resolve the persistence error and verify the
+  remote state before retrying: a new bin scan may no longer list those keys.
 - The Studio receipt distinguishes unique local candidate keys, candidates not
   listed in a completed bin scan, accepted batches and keys, and updated local
   rows. Missing keys are not proof of permanent deletion. The CLI's legacy
