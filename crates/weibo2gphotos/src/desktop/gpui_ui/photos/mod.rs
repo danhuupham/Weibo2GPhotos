@@ -2430,7 +2430,7 @@ mod gpui_tests {
         cx: &mut TestAppContext,
     ) {
         use crate::desktop::gpui_ui::{
-            StudioRoot, StudioRoute, Workspace, locale,
+            StudioRoot, Workspace, locale,
             preferences::{Language, Style},
             theme,
         };
@@ -2451,6 +2451,11 @@ mod gpui_tests {
             Arc::new(|| {}),
             Arc::new(|| {}),
         );
+        cx.update(|app| {
+            let mut style = Style::current(app);
+            style.language = Language::En;
+            app.set_global(style);
+        });
         let (root, cx) =
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
         cx.simulate_resize(size(px(960.), px(560.)));
@@ -2458,16 +2463,16 @@ mod gpui_tests {
         let studio = root
             .read_with(cx, |root, _| StudioRoot::entity(root))
             .expect("mount Studio inside Kit");
-        cx.update(|window, app| {
-            studio.update(app, |studio, cx| {
-                studio.navigate(StudioRoute::PhotosStatus("trashed".into()), window, cx);
-            });
-        });
         cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+        click_cleanup_control(cx, "activity-route-Open trash").expect("open Trash from Activity");
         let pane = studio.read_with(cx, |studio, _| {
             assert_eq!(studio.page, Workspace::Photos);
+            assert!(!studio.activity_open);
             studio.photos.clone().expect("open the Photos trash view")
         });
+        pane.read_with(cx, |pane, _| assert_eq!(pane.filters.status, "trashed"));
 
         for (action, accepted_entries, english, vietnamese) in [
             (
@@ -2810,6 +2815,209 @@ mod gpui_tests {
             });
             assert_eq!(w2g_db::db_version_token(&db_path), version);
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn cleanup_review_counts_shared_remote_items_and_blocks_hidden_aliases(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::desktop::gpui_ui::{
+            locale,
+            preferences::{Language, Style},
+            theme,
+        };
+        use gpui::{px, size};
+
+        let _locale = locale::lock_component_locale_for_test();
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let db_path = temp.path().join("state.sqlite3");
+        let keys = seed_cleanup_aliases(&db_path).expect("seed two owners of one remote photo");
+        let version = w2g_db::db_version_token(&db_path);
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            db_path.clone(),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let mut pane = PhotosPane::new(runtime, window, cx);
+            for key in &keys {
+                pane.thumbnails
+                    .insert(key.clone(), Err("offline fixture thumbnail".to_owned()));
+            }
+            pane
+        });
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| {
+            let mut style = Style::current(cx);
+            style.language = Language::En;
+            theme::update(cx, style, window.appearance());
+        });
+        cx.run_until_parked();
+
+        click_cleanup_control(cx, "photos-select-0").expect("select the first tracked entry");
+        click_cleanup_control(cx, "photos-select-1").expect("select the second tracked entry");
+        let selection = pane.read_with(cx, |pane, _| pane.selection.selected.clone());
+        assert_eq!(selection.len(), 2);
+        assert!(keys.iter().all(|key| selection.contains_key(key)));
+
+        // The hidden entry stays selected globally, but cannot authorize a shared item.
+        for (choice, all_visible) in [
+            ("photos-picker-choice-Album A", false),
+            ("photos-picker-all", true),
+        ] {
+            click_cleanup_control(cx, "photos-album").expect("open the live album filter");
+            click_cleanup_control(cx, choice).expect("change the visible album filter");
+            pane.read_with(cx, |pane, _| {
+                assert_eq!(pane.selection.selected, selection);
+                assert_eq!(pane.page_items().len(), 1 + usize::from(all_visible));
+                if !all_visible {
+                    assert_eq!(photo_key(&pane.page_items()[0]), keys[0]);
+                }
+            });
+            for (kind, label) in [
+                (PhotoActionKind::Archive, "Review Archive"),
+                (PhotoActionKind::Trash, "Review Trash"),
+            ] {
+                click_cleanup_control(cx, label).expect("open the selected-photo review");
+                pane.read_with(cx, |pane, _| {
+                    let review = pane.cleanup_review.as_ref().expect("review open");
+                    assert_eq!(review.kind, kind);
+                    assert_eq!(review.hidden, usize::from(!all_visible));
+                    let preview = review.result.as_ref().unwrap().as_ref().unwrap();
+                    assert_eq!(preview.actionable_count(), usize::from(all_visible));
+                    assert_eq!(preview.items().len(), 1 + usize::from(all_visible));
+                });
+                let tree = cx
+                    .update(|window, app| {
+                        window.refresh();
+                        window.draw(app).clear(app);
+                        window.debug_a11y_tree_json()
+                    })
+                    .expect("capture the actual cleanup review text");
+                assert_reviewed_alias_text(&tree, all_visible);
+                let action = if kind == PhotoActionKind::Archive {
+                    "Archive photos"
+                } else {
+                    "Move to Trash"
+                };
+                assert_eq!(review_action_available(&tree, action), Some(all_visible));
+                if !all_visible {
+                    click_cleanup_control(cx, "cleanup-apply").expect("try the disabled Apply");
+                    pane.read_with(cx, |pane, _| {
+                        assert!(pane.cleanup_review.is_some() && !pane.busy);
+                    });
+                }
+                click_cleanup_control(cx, "cleanup-cancel").expect("cancel without applying");
+                pane.read_with(cx, |pane, _| {
+                    assert!(pane.cleanup_review.is_none() && !pane.busy);
+                    assert_eq!(pane.selection.selected, selection);
+                });
+                assert_eq!(w2g_db::db_version_token(&db_path), version);
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_reviewed_alias_text(tree: &str, all_visible: bool) {
+        if all_visible {
+            assert!(tree.contains("1 distinct Google Photos item can be changed."));
+            assert!(tree.contains("Album A · 100:alias-a · Ready"));
+            assert!(tree.contains("Album B · 200:alias-b · Ready"));
+            assert!(!tree.contains("Excluded by filters or on other pages"));
+        } else {
+            assert!(tree.contains("0 distinct Google Photos items can be changed."));
+            assert!(tree.contains("Excluded by filters or on other pages · 1"));
+            assert!(tree.contains(
+                "Album A · 100:alias-a · Shared with unselected tracked photos in: Album B."
+            ));
+            assert!(!tree.contains("Album B · 200:alias-b ·"));
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn review_action_available(tree: &str, label: &str) -> Option<bool> {
+        let tree: serde_json::Value = serde_json::from_str(tree).ok()?;
+        let mut matching = tree["nodes"]
+            .as_object()?
+            .values()
+            .map(|node| &node["aria"])
+            .filter(|aria| {
+                aria["role"].as_str() == Some("Button") && aria["label"].as_str() == Some(label)
+            });
+        let action = matching.next()?;
+        if matching.next().is_some() {
+            return None;
+        }
+        Some(action["on_action"].as_array().is_some_and(|actions| {
+            actions
+                .iter()
+                .any(|action| action.as_str() == Some("Click"))
+        }))
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn cleanup_review_action_requires_unique_accessible_button() {
+        use serde_json::json;
+
+        let label = "Archive photos";
+        let mut tree = json!({"nodes": {
+            "00-disabled": {"aria": {"role": "Button", "label": label, "on_action": []}},
+            "01-other-role": {"aria": {"role": "Text", "label": label, "on_action": ["Click"]}},
+            "02-other-label": {"aria": {"role": "Button", "label": "Move to Trash", "on_action": ["Click"]}}
+        }});
+        assert_eq!(
+            review_action_available(&tree.to_string(), label),
+            Some(false)
+        );
+        assert_eq!(review_action_available(&tree.to_string(), "Missing"), None);
+
+        // An enabled duplicate must not be mistaken for an unavailable action.
+        tree["nodes"]["99-enabled"] =
+            json!({"aria": {"role": "Button", "label": label, "on_action": ["Click"]}});
+        assert_eq!(review_action_available(&tree.to_string(), label), None);
+        tree["nodes"]
+            .as_object_mut()
+            .expect("node map")
+            .remove("00-disabled");
+        assert_eq!(
+            review_action_available(&tree.to_string(), label),
+            Some(true)
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    fn seed_cleanup_aliases(path: &std::path::Path) -> Result<[PhotoKey; 2], w2g_db::DbError> {
+        use w2g_core::config_profiles::AlbumEntry;
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::records::{PhotoRecord, PostRecord};
+
+        let db = w2g_db::SyncDatabase::open(path)?;
+        let entries = [("100", "alias-a", "Album A"), ("200", "alias-b", "Album B")];
+        for (uid, pid, album) in entries {
+            db.albums
+                .upsert_album_entry(None, AlbumEntry::new(album, vec![uid.to_owned()]))?;
+            db.albums.set_album_id(album, &format!("saved-{uid}"))?;
+            let mut photo = PhotoRecord::new(pid, pid, PhotoStatus::Uploaded);
+            photo.taken_ts = Some(1_700_000_000.);
+            photo.dedup_key = Some("shared-dedup-fixture".to_owned());
+            photo.media_key = Some("shared-media-fixture".to_owned());
+            db.photos.record_batch_sync(
+                uid,
+                1,
+                &[pid],
+                &[photo],
+                Some(album),
+                &[PostRecord::new(pid)],
+            )?;
+        }
+        Ok(entries.map(|(uid, pid, _)| (uid.to_owned(), pid.to_owned())))
     }
 
     pub(super) fn make_cleanup_fixture(
