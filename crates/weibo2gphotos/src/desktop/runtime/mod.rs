@@ -92,6 +92,8 @@ struct RuntimeInner {
 #[derive(Clone)]
 pub struct DesktopRuntime {
     inner: Arc<RuntimeInner>,
+    #[cfg(all(test, feature = "gpui-ui-test"))]
+    pub(super) fixture_cdn: Option<Arc<dyn super::dashboard_cache::CdnFetcher>>,
 }
 
 impl std::fmt::Debug for DesktopRuntime {
@@ -216,6 +218,8 @@ impl DesktopRuntime {
         let watcher = LiveWatchLoop::new(app_home.clone(), db_path.clone());
 
         Self {
+            #[cfg(all(test, feature = "gpui-ui-test"))]
+            fixture_cdn: None,
             inner: Arc::new(RuntimeInner {
                 app_home,
                 config_path,

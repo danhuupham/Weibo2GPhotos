@@ -24,7 +24,8 @@
 - Write in English. Prefer flat modules and affirmative names for new booleans.
   Log milestones and commits at `INFO`, individual accounts and photos at
   `DEBUG`.
-- Run [`cargo gate`](CONTRIBUTING.md#development-tools) and keep lint exceptions
+- Use the [scoped developer checks](CONTRIBUTING.md#development-tools) while
+  iterating; run the full `cargo gate` before pushing and keep lint exceptions
   narrow. Update [affected docs and skills](docs/README.md#writing-rules) in the
   same commit.
 

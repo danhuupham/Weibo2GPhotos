@@ -905,7 +905,7 @@ impl RpcApi {
             .map_err(|err| RpcError::Other(format!("Failed to serialize JSPB request: {err}")))?;
         let resp = self.post_rpc(url, JSPB_CONTENT_TYPE, &body, true, allow_retry)?;
         serde_json::from_slice(&resp.body)
-            .map_err(|err| RpcError::Other(format!("Failed to parse JSPB response: {err}")))
+            .map_err(|err| RpcError::WireDecode(format!("Failed to parse JSPB response: {err}")))
     }
 
     fn post_jspb(

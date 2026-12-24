@@ -2,6 +2,7 @@
 use super::{
     StudioRoot, StudioRoute, Workspace,
     dashboard::{EXTERNAL_LIBRARY_LOCK_REASON, job_phase, render_activity},
+    settings::Section,
     theme::{FontRole, Tone, card, tone, with_role_font},
 };
 use crate::desktop::gpui_ui::locale::{message, tr};
@@ -101,7 +102,10 @@ impl StudioRoot {
                     tr("Open trash"),
                     StudioRoute::PhotosStatus("trashed".into()),
                 ),
-                (tr("Connections"), StudioRoute::Connections),
+                (
+                    tr("Connections"),
+                    StudioRoute::Settings(Section::Connections),
+                ),
             ]
             .into_iter()
             .map(|(label, route)| Self::activity_route_button(label, route, cx));

@@ -16,11 +16,13 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, ElementExt as _, FocusTrapElement as _, IconName,
+    Sizable as _,
     button::{Button, ButtonVariants},
     combobox::{Combobox, ComboboxEvent, ComboboxState},
     scroll::ScrollableElement as _,
     searchable_list::{SearchableListItem, SearchableVec},
     skeleton::Skeleton,
+    spinner::Spinner,
 };
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
@@ -1126,7 +1128,10 @@ impl PhotosPane {
                     .vertical_scrollbar(&self.gallery_scroll)
             }
         };
-        if self.results_loading(cx) && self.page_items().is_empty() {
+        if self.results_loading(cx)
+            && !self.retaining_refresh_results(cx)
+            && self.page_items().is_empty()
+        {
             return wrap(scroll.child(loading_photo_grid(columns, card_width, compact, cx)));
         }
         if let Some(error) = &self.error {
@@ -1407,6 +1412,7 @@ impl PhotosPane {
                 .is_some_and(Result::is_err)
         });
         let pending = self.results_loading(cx);
+        let retaining = self.retaining_refresh_results(cx);
         let summary: SharedString = message(
             if total == 1 {
                 "{} photo · Page {} of {}"
@@ -1416,11 +1422,14 @@ impl PhotosPane {
             &[&number(total), &number(current), &number(pages)],
         )
         .into();
-        let announcement = if pending {
+        let announcement = if retaining {
+            format!("{summary} · {}", tr("Loading photos…")).into()
+        } else if pending {
             tr("Loading photos…").into()
         } else {
             summary.clone()
         };
+        let placeholder = pending && !retaining;
         let nav = [
             (tr("First"), 1, current > 1),
             (tr("Previous"), current.saturating_sub(1), current > 1),
@@ -1443,9 +1452,22 @@ impl PhotosPane {
                             .role(Role::Status)
                             .aria_label(announcement)
                             .relative()
-                            // Reserve the settled count's width, including in translated layouts.
-                            .child(hint(summary).when(pending, |label| label.opacity(0.)))
-                            .when(pending, |summary| {
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            // Reserve the settled count's width and a small progress slot.
+                            .child(hint(summary).when(placeholder, |label| label.opacity(0.)))
+                            .child(
+                                div()
+                                    .id("photos-refresh-indicator")
+                                    .size_3()
+                                    .flex_none()
+                                    .when(retaining, |slot| {
+                                        slot.debug_selector(|| "photos-refresh-loading".to_owned())
+                                            .child(Spinner::new().xsmall().color(tone(Tone::Muted).into()))
+                                    }),
+                            )
+                            .when(placeholder, |summary| {
                                 summary.child(
                                     div().absolute().inset_0().flex().items_center().child(
                                         div()
@@ -1676,6 +1698,7 @@ impl PhotosPane {
                                         with_role_font(div(), FontRole::Headings)
                                             .id("photos-loupe-title")
                                             .role(Role::Heading)
+                                            .aria_label(title.clone())
                                             .text_xl()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .truncate()
