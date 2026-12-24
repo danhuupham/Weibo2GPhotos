@@ -200,7 +200,8 @@ jobs:
       - name: Install ONNX Runtime CPU library
         if: env.DOCS_ONLY != 'true'
         run: |
-          python3 -m pip install --no-deps --target "$RUNNER_TEMP/w2g-ort" onnxruntime==1.31.0
+          /usr/bin/python3 -m pip install --require-hashes --only-binary=:all: --no-deps \
+            --target "$RUNNER_TEMP/w2g-ort" -r .github/requirements/onnxruntime-linux-x86_64.txt
           test -r "$RUNNER_TEMP/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0"
           echo "ORT_DYLIB_PATH=$RUNNER_TEMP/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0" >> "$GITHUB_ENV"
       - name: Fetch and verify pinned YuNet model
@@ -263,10 +264,13 @@ jobs:
             xvfb xauth xdotool
           sudo apt-get install -y --no-install-recommends openbox wmctrl dbus-daemon libglib2.0-bin \
             at-spi2-core gir1.2-atspi-2.0 python3-gi xclip
+          sudo apt-get install -y --no-install-recommends fonts-cabin fonts-noto-cjk
       - name: Lint native Studio
         run: cargo clippy --locked -p weibo2gphotos --features gpui-studio --all-targets -- -D warnings
       - name: Build native Studio
         run: cargo build --locked -p weibo2gphotos --features gpui-studio --bins
+      - name: Build offline Studio demo
+        run: cargo build --locked -p weibo2gphotos --features studio-demo --example studio-demo
       - name: Exercise a native window and IPC on software Vulkan
         run: |
           icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
@@ -275,6 +279,26 @@ jobs:
             VK_DRIVER_FILES="${icd[0]}" xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' \
               bash .github/scripts/smoke-linux-studio.sh target/debug/weibo2gphotos "$mode"
           done
+      - name: Exercise native typography shaping on software Vulkan
+        run: |
+          set -euo pipefail
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icd[0]}"
+          home=$(mktemp -d)
+          trap 'rm -rf -- "$home"' EXIT
+          mkdir -m 700 -- "$home/runtime" "$home/config" "$home/cache" "$home/data" "$home/no-credentials"
+          env -i PATH="$PATH" HOME="$home" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+            XDG_RUNTIME_DIR="$home/runtime" XDG_CONFIG_HOME="$home/config" \
+            XDG_CACHE_HOME="$home/cache" XDG_DATA_HOME="$home/data" GSETTINGS_BACKEND=memory \
+            W2G_CREDENTIALS_DIR="$home/no-credentials" VK_DRIVER_FILES="${icd[0]}" \
+            timeout --kill-after=5s 90s xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' \
+              timeout --kill-after=5s 60s target/debug/examples/studio-demo --check-typography Cabin
+      - name: Exercise native keyboard-only album, photo and History browsing
+        run: |
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icd[0]}"
+          VK_DRIVER_FILES="${icd[0]}" bash .github/scripts/smoke-linux-studio-keyboard-journey.sh \
+            target/debug/examples/studio-demo
 
   required-lints:
     # Keep the exact context required by the main ruleset. Linux failures now block a full PR.

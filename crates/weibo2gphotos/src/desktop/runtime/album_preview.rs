@@ -166,6 +166,59 @@ mod tests {
     }
 
     #[test]
+    fn fresh_saved_profile_preview_does_not_queue_the_first_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.sqlite3");
+        let db = SyncDatabase::open(&path).unwrap();
+        let sources = vec!["1001".to_owned()];
+        db.albums
+            .upsert_album_preserving_metadata(None, "First album", None, sources.clone())
+            .unwrap();
+        db.albums
+            .upsert_album_preserving_metadata(None, "Other album", None, vec!["2002".to_owned()])
+            .unwrap();
+        let num = db
+            .albums
+            .album_num_for_name("First album")
+            .unwrap()
+            .unwrap();
+        db.albums
+            .bind_empty_primary(num, "First album", "first-verified-id")
+            .unwrap();
+
+        let before = db_version_token(&path);
+        let calls = RefCell::new(Vec::new());
+        let report = preview_with(
+            &path,
+            "First album",
+            &sources,
+            || false,
+            || {
+                Ok(|uid: &str| {
+                    calls.borrow_mut().push(uid.to_owned());
+                    Ok(page(&[Some("first1"), Some("first2"), None]))
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(calls.into_inner(), sources);
+        assert_eq!(
+            report,
+            AlbumPreview {
+                new_ids: 2,
+                unknown: 1,
+                ..AlbumPreview::default()
+            }
+        );
+        assert_eq!(db_version_token(&path), before);
+        assert_eq!(db.discovery.count_pending_photos(None).unwrap(), 0);
+        assert!(db.query_photo_detail("1001", "first1").unwrap().is_none());
+        let expected: [w2g_db::SyncRunRecord; 0] = [];
+        assert_eq!(db.runs.get_recent_runs(1).unwrap(), expected);
+        assert!(db.albums.get_album_id("Other album").unwrap().is_none());
+    }
+
+    #[test]
     fn first_pages_classify_known_and_missing_ids_without_changing_the_library() {
         let tmp = tempfile::tempdir().expect("create isolated preview home");
         let path = tmp.path().join("state.sqlite3");

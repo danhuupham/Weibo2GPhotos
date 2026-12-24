@@ -1676,6 +1676,7 @@ impl PhotosPane {
                                         with_role_font(div(), FontRole::Headings)
                                             .id("photos-loupe-title")
                                             .role(Role::Heading)
+                                            .aria_label(title.clone())
                                             .text_xl()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .truncate()
