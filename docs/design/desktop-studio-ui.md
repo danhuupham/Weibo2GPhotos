@@ -119,7 +119,10 @@ supplies the only history row for that run.
 
 Browse photos collected from Weibo. Search by note or filter by album or
 account. A pending note search shows a loading state instead of the previous
-empty result. **Clear note search** removes only the note filter.
+empty result. **Clear note search** removes only the note filter. Refreshing the
+same query keeps the settled gallery (including an empty result) and page count
+visible while the local read completes. A small indicator and the accessible
+page summary announce loading without replacing the saved count.
 The album and account menus open below their controls. Press Escape
 to close the menu and keep the current filter. Use **Select** on a tile or
 **Select page** to reveal the actions for selected photos. Shift-click
