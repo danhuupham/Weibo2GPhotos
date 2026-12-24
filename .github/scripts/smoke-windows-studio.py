@@ -240,15 +240,20 @@ class Journey:
     def state(self, deadline=None):
         deadline = min(self.deadline, deadline if deadline is not None else time.monotonic() + 12)
         last_stage = "startup"
-        while time.monotonic() < deadline:
+        for attempt in range(2):
+            if time.monotonic() >= deadline:
+                break
             require(self.process.poll() is None, "Studio demo exited during UI Automation query")
             foreground(self.api, self.hwnd, self.process.pid)
             self.marker.unlink(missing_ok=True)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
+            # Reserve one third of the remaining budget for a second read.
+            # A full timeout on the first read must not exhaust the deadline.
+            limit = remaining * 2 / 3 if attempt == 0 else remaining
             try:
-                result = uia.uia_client(self.home, self.env, READ_UIA, min(remaining, 20.))
+                result = uia.uia_client(self.home, self.env, READ_UIA, min(limit, 20.))
             except subprocess.TimeoutExpired:
                 # Read-only readiness query, never a retry of native keyboard input.
                 last_stage = uia.uia_timeout_stage(self.marker)

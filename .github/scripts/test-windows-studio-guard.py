@@ -169,17 +169,53 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(smoke.uia.uia_timeout_stage(marker), "unknown")
             api = Desktop()
             process = SimpleNamespace(pid=456, poll=lambda: None)
-            journey = smoke.Journey(api, process, 123, home, {})
             valid = SimpleNamespace(returncode=0, stdout=b"UIA_ROW|A|1|50000|1|1|1|42:2\nUIA_OK\n")
-            with patch.object(smoke.uia, "uia_client", side_effect=[subprocess.TimeoutExpired("stand-in", 1), valid]) as read:
-                journey.key("enter", smoke.OPENER)
-                self.assertEqual(read.call_count, 2)
-            self.assertEqual(len(api.sent), 1, "retry only the read, never the key")
-            api.sent.clear()
-            with patch.object(smoke.uia, "uia_client", return_value=SimpleNamespace(returncode=0, stdout=b"malformed")):
-                with self.assertRaises(RuntimeError):
+            now = [100.]
+            attempts = []
+
+            def transient(_home, _env, _script, timeout):
+                attempts.append(timeout)
+                if len(attempts) == 1:
+                    now[0] += timeout
+                    raise subprocess.TimeoutExpired("stand-in", timeout)
+                now[0] += 0.25
+                return valid
+
+            def permanent(_home, _env, _script, timeout):
+                attempts.append(timeout)
+                now[0] += timeout
+                marker.write_text("find_all", encoding="utf-8")
+                raise subprocess.TimeoutExpired("stand-in", timeout)
+
+            with patch.object(smoke.time, "monotonic", side_effect=lambda: now[0]):
+                journey = smoke.Journey(api, process, 123, home, {})
+                with patch.object(smoke.uia, "uia_client", side_effect=transient):
                     journey.key("enter", smoke.OPENER)
-            self.assertEqual(api.sent, [])
+                self.assertEqual(attempts, [8., 4.])
+                self.assertLess(now[0], 112.)
+                self.assertEqual(len(api.sent), 1, "retry only the read, never the key")
+                api.sent.clear()
+                for budget, expected, global_limit in ((12., [8., 4.], False),
+                                                       (30., [20., 10.], False),
+                                                       (3., [2., 1.], True)):
+                    with self.subTest(budget=budget, global_limit=global_limit):
+                        attempts.clear()
+                        start = now[0]
+                        journey.deadline = start + (budget if global_limit else 160.)
+                        with patch.object(smoke.uia, "uia_client", side_effect=permanent):
+                            with self.assertRaisesRegex(RuntimeError, "timed out at find_all"):
+                                if budget == 30.:
+                                    journey.state(start + budget)
+                                else:
+                                    journey.key("enter", smoke.OPENER)
+                        self.assertEqual(attempts, expected)
+                        self.assertEqual(now[0], start + budget)
+                        self.assertEqual(api.sent, [])
+                journey.deadline = now[0] + 160.
+                with patch.object(smoke.uia, "uia_client", return_value=SimpleNamespace(returncode=0, stdout=b"malformed")):
+                    with self.assertRaises(RuntimeError):
+                        journey.key("enter", smoke.OPENER)
+                self.assertEqual(api.sent, [])
 
     def test_snapshot_is_readonly_and_detects_mutation(self):
         with tempfile.TemporaryDirectory() as directory:
