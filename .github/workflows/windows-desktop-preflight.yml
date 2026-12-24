@@ -1,0 +1,30 @@
+name: Windows interactive desktop preflight
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-desktop-preflight.yml'
+      - '.github/scripts/check-windows-desktop.py'
+      - '.github/scripts/test-windows-desktop-guard.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-input-desktop:
+    # A fresh hosted VM only, never the user's desktop or a fork's code.
+    if: >-
+      ${{ github.repository == 'danhuupham/Weibo2GPhotos' &&
+      (github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: windows-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify input safety guard with stand-ins
+        run: python -I -B .github/scripts/test-windows-desktop-guard.py
+      - name: Check hosted input desktop and own synthetic client
+        run: python -I -B .github/scripts/check-windows-desktop.py

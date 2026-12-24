@@ -317,6 +317,25 @@ owns GPUI startup and shutdown. The
 shared operations and the authenticated IPC backend.
 
 
+### Hosted Windows desktop capability
+
+The optional, path-filtered
+[Windows desktop preflight](../../.github/workflows/windows-desktop-preflight.yml)
+runs on the same `windows-latest` hosted runner label as Studio CI. It can also
+be dispatched manually. It is not a required release check. The probe refuses
+to run outside a GitHub-hosted Windows VM. It checks an active input desktop,
+creates a small synthetic window, verifies ownership and foreground focus
+before one unmodified F13 pair, and confirms the marked key events reach that
+window. It captures only the synthetic client into memory and checks its two
+colors; no screen capture or image artifact is retained. The job fails if any
+capability is unavailable, and does not try to force an interactive session.
+
+The probe logs the owned window's actual DPI under per-monitor-v2 awareness.
+A result of 96 DPI is not a 125% or 150% scaling check. This is a runner
+capability check, not native Studio layout, keyboard workflow, tray or
+active-job shutdown evidence. The separate guard tests use stand-ins and
+send no input.
+
 ### Synthetic first-use and recovery checks
 
 The offline acceptance tests use a fresh temporary database, synthetic source
