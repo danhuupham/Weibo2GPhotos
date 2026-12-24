@@ -79,6 +79,7 @@ when choosing a library or upgrading Rust and dependencies.
 | Iterating on one package | `python -B .github/scripts/dev-check.py check w2g-db` | Type-check that package and its dependencies, no final app/test binary link or test execution |
 | Focused regression | `python -B .github/scripts/dev-check.py test <package> <filter> --lib` | One explicitly selected test target and filter; fails if no test passes |
 | Studio regression | `python -B .github/scripts/dev-check.py studio <filter>` | Scoped Studio workspace tests with the same features as Windows CI |
+| Editing non-Rust scripts or workflow YAML | `bash .github/scripts/check-modern-syntax.sh` | Python, JavaScript, shell, PowerShell and Actions workflow syntax |
 | Broader local check | `cargo gate --fast` | Workspace formatting, Clippy, tests, docs and fixtures |
 | Diagnosing Rust or Cargo versions (optional) | `cargo check-versions` | [Online diagnostic](docs/design/architecture.md#local-version-check) for the stable toolchain, direct dependencies and the lockfile |
 | Before pushing | `cargo gate` | Full [quality gate](docs/design/architecture.md#quality-gate), including Rustdoc and dependency checks |
@@ -106,6 +107,32 @@ other feature combinations or targets, invoke Cargo directly. To verify the help
 without compiling Rust, run
 `python -B .github/scripts/test-dev-check.py`; these stand-ins are not evidence
 that Rust or GPUI behavior passed.
+
+For developer scripts, prefer modern stable syntax within their supported
+runtimes. The [script syntax check](.github/scripts/check-modern-syntax.sh)
+runs in the required CI classifier for the full CI path; docs-only changes
+leave source files and syntax policy unchanged. It uses Ruff
+0.17.8 pyupgrade (Python 3.12, the Ubuntu X11 system Python), Oxlint 1.99.0
+selected modern JavaScript rules (including the deprecated global `new Buffer()`
+constructor, not all Node API deprecations) with Node 22 syntax checking,
+ShellCheck 0.12.0 with the actual Bash or POSIX shell dialect, actionlint
+1.7.12 for workflow YAML, deprecated workflow commands and inline shell
+scripts, and PSScriptAnalyzer 1.25.0 for explicit cmdlet names, deprecated WMI cmdlets
+and syntax compatibility. PowerShell shims target 7.2 or newer; the literal
+WPF UI Automation probes deliberately target Windows PowerShell 5.1 and are
+statically extracted and parsed without executing them. Owned Python
+stand-ins treat syntax and deprecation warnings as errors. These checks
+do not require preview features, format files automatically, or change the
+native app's runtimes or dependencies. YAML, JSON, TOML and SQLite schema
+data remain validated by their existing consumers and fixture checks.
+
+On Linux x86-64, `bash .github/scripts/check-modern-syntax.sh bootstrap`
+downloads only the pinned, SHA-256 verified linter releases into a disposable
+directory. Python 3.12+, Node 22, PowerShell 7.4.6+, Bash and Git must already
+be present. On other platforms, install the listed linter versions and
+PSScriptAnalyzer, then run the command without `bootstrap` from Git Bash
+(set `PYTHON=python` if required). Without bootstrap, the check does not
+download tools; a missing tool fails the check.
 
 Keep the build target, feature set, and toolchain stable throughout an editing
 session. The first build of a cold cache can be expensive; switching checkout
