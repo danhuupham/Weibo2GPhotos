@@ -353,10 +353,15 @@ impl SyncDatabase {
             fs::create_dir_all(parent)?;
         }
 
-        let existing_meta = match fs::metadata(&path) {
-            Ok(meta) => Some(meta),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
+        // SQLite's exact reserved memory name is not a filesystem path.
+        let existing_meta = if path.as_os_str() == ":memory:" {
+            None
+        } else {
+            match fs::metadata(&path) {
+                Ok(meta) => Some(meta),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            }
         };
         if existing_meta.as_ref().is_some_and(|meta| !meta.is_file()) {
             return Err(not_sqlite_database(&path));

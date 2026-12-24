@@ -3858,6 +3858,65 @@ fn requeue_duplicate_skips_displaced_uploaded_rows() {
 }
 
 #[test]
+fn exact_memory_path_opens_fresh_and_existing_only_refuses() {
+    const CHILD: &str = "W2G_TEST_MEMORY_PATH_CHILD";
+    let path = Path::new(":memory:");
+    if std::env::var_os(CHILD).is_some() {
+        let db = SyncDatabase::open(path).unwrap();
+        assert_eq!(db.db_path, path);
+        db.albums.set_album_id("Synthetic", "memory").unwrap();
+        assert_eq!(
+            db.albums.get_album_id("Synthetic").unwrap().as_deref(),
+            Some("memory")
+        );
+        assert!(db.check_integrity().unwrap());
+        assert!(matches!(
+            SyncDatabase::open_existing(path),
+            Err(DbError::NotFound(_))
+        ));
+        assert!(matches!(
+            SyncDatabase::open_existing_for_upgrade(path),
+            Err(DbError::NotFound(_))
+        ));
+        db.close();
+        let fresh = SyncDatabase::open(path).unwrap();
+        assert_eq!(fresh.albums.get_album_id("Synthetic").unwrap(), None);
+        fresh.close();
+        return;
+    }
+
+    let dir = TempDir::new().unwrap();
+    let run_probe = || {
+        let probe = Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("exact_memory_path_opens_fresh_and_existing_only_refuses")
+            .arg("--nocapture")
+            .current_dir(dir.path())
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            probe.status.success(),
+            "memory database probe failed: {}",
+            String::from_utf8_lossy(&probe.stderr)
+        );
+        assert!(String::from_utf8_lossy(&probe.stdout).contains("1 passed"));
+    };
+    run_probe();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    #[cfg(unix)]
+    {
+        // Unlike Windows, Unix permits a literal file with SQLite's reserved name.
+        let literal = dir.path().join(path);
+        fs::write(&literal, b"not a database").unwrap();
+        run_probe();
+        assert_eq!(fs::read(&literal).unwrap(), b"not a database");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn open_refuses_zero_byte_existing_database() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("truncated.sqlite3");
