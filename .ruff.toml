@@ -1,0 +1,6 @@
+# System Python on the Ubuntu 24.04 X11 runner is 3.12 (including python3-gi).
+target-version = "py312"
+preview = false
+
+[lint]
+select = ["UP"]

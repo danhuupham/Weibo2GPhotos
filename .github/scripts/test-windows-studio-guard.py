@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Stand-ins for Studio's external HWND/semantic focus guard; never send native input."""
+
+import importlib.util
+from pathlib import Path
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from contextlib import closing
+from types import SimpleNamespace
+from unittest.mock import patch
+
+
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+smoke = load("studio_smoke", "smoke-windows-studio.py")
+base = load("desktop_guard", "test-windows-desktop-guard.py")
+
+
+class Desktop(base.Desktop):
+    def __init__(self):
+        super().__init__()
+        self.active_window = 123
+        self.gui_focus = 123
+        self.gui_flags = 0
+        self.title = smoke.TITLE
+        self.title_reads = 0
+
+    def GetWindowTextW(self, hwnd, title, size):
+        self.title_reads += 1
+        title.value = self.title
+        return len(self.title)
+
+    def GetGUIThreadInfo(self, thread, info):
+        info._obj.active = self.active_window
+        info._obj.focus = self.gui_focus
+        info._obj.flags = self.gui_flags
+        return True
+
+
+def node(target, focus=False, visible=True, enabled=True):
+    kind, name = target
+    return dict(kind=kind, name=name, visible=visible, enabled=enabled,
+                focused=focus, id=str(target))
+
+
+def state(*nodes, inside=()):
+    return {"all": list(nodes), "inside": list(inside)}
+
+
+def review():
+    cancel, commit = node(smoke.CANCEL, True), node(smoke.COMMIT)
+    return state(node(smoke.REVIEW), cancel, commit, inside=(cancel, commit))
+
+
+class GuardTests(unittest.TestCase):
+    def rejected(self, api, key, view, target=None):
+        with self.assertRaises(RuntimeError):
+            smoke.send_key(api, 123, 456, key, view, target)
+        self.assertEqual(api.sent, [])
+
+    def test_only_fixed_pairs_and_exact_intended_focus(self):
+        api = Desktop()
+        for key, view, target in (
+                ("albums", state(), None), ("tab", state(), None),
+                ("enter", state(node(smoke.PROFILE, True)), smoke.PROFILE),
+                ("enter", state(node(smoke.OPENER, True)), smoke.OPENER),
+                ("escape", review(), None), ("enter", review(), smoke.CANCEL)):
+            smoke.send_key(api, 123, 456, key, view, target)
+            vk = smoke.KEYS[key]
+            self.assertEqual(api.sent[-1], [(1, vk, 0, 0), (1, vk, 2, 0)])
+        self.assertEqual(len(api.sent), 6)
+
+    def test_wrong_or_ambiguous_semantic_focus_cannot_activate(self):
+        for view, target in (
+                (state(node(smoke.OPENER)), smoke.OPENER),
+                (state(node(smoke.OPENER, True, visible=False)), smoke.OPENER),
+                (state(node(smoke.OPENER, True, enabled=False)), smoke.OPENER),
+                (state(node(smoke.OPENER, True), node(smoke.OPENER)), smoke.OPENER),
+                (state(node(smoke.OPENER, True), node(smoke.COMMIT, True)), smoke.OPENER),
+                (state(node(smoke.COMMIT, True)), smoke.COMMIT),
+                (state(node(smoke.CANCEL, True), node(smoke.REVIEW)), smoke.CANCEL),
+                (state(node(smoke.OPENER, True), node(smoke.REVIEW)), smoke.OPENER)):
+            self.rejected(Desktop(), "enter", view, target)
+        mismatch = review()
+        mismatch["inside"][0] = dict(mismatch["inside"][0], id="another-cancel")
+        self.rejected(Desktop(), "enter", mismatch, smoke.CANCEL)
+        for key in ("tab", "albums"):
+            self.rejected(Desktop(), key, review())
+        self.rejected(Desktop(), "escape", state(node(smoke.CANCEL, True)))
+        self.rejected(Desktop(), "delete", state())
+
+    def test_wrong_native_owner_focus_menu_or_desktop_prevents_input(self):
+        view = state(node(smoke.OPENER, True))
+        for field, value in (("owner", 999), ("title", "Another window"), ("foreground", 999),
+                             ("gui_focus", 999), ("active_window", 999), ("gui_flags", 4),
+                             ("active", False), ("thread_active", False), ("modifier", True),
+                             ("foreground_sequence", [123, 999])):
+            api = Desktop()
+            setattr(api, field, value)
+            self.rejected(api, "enter", view, smoke.OPENER)
+            if field == "owner":
+                self.assertEqual(api.title_reads, 0)
+
+    def test_partial_pair_is_not_retried(self):
+        api = Desktop()
+        api.inserted = 1
+        with self.assertRaises(RuntimeError):
+            smoke.send_key(api, 123, 456, "tab", state())
+        self.assertEqual(len(api.sent), 1)
+
+    def test_fixed_uia_protocol_preserves_exact_scope_and_unknown_focus(self):
+        # Root dialog, exact Cancel/Remove, then matching descendants with the
+        # same numeric runtime identity. No provider can emit arbitrary names.
+        records = ["UIA_ROW|A|2|50032|1|1|0|42:1",
+                   "UIA_ROW|A|3|50000|1|1|1|42:2",
+                   "UIA_ROW|A|4|50000|1|1|0|42:3",
+                   "UIA_ROW|D|3|50000|1|1|1|42:2",
+                   "UIA_ROW|D|4|50000|1|1|0|42:3"]
+        response = lambda rows: ("\n".join(rows + ["UIA_OK"]) + "\n").encode("utf-8")
+        parsed = smoke.parse_uia_rows(response(records))
+        self.assertTrue(smoke.review_ready(parsed))
+        api = Desktop()
+        smoke.send_key(api, 123, 456, "enter", parsed, smoke.CANCEL)
+        self.assertEqual(len(api.sent), 1)
+        self.rejected(Desktop(), "enter", smoke.parse_uia_rows(response(
+            records + ["UIA_ROW|A|-1|50025|1|1|1|42:4"])), smoke.CANCEL)
+        self.rejected(Desktop(), "enter", smoke.parse_uia_rows(response(
+            [*records[:3], records[3].replace("42:2", "42:8"), records[4]])), smoke.CANCEL)
+        self.rejected(Desktop(), "enter", smoke.parse_uia_rows(response(
+            records + ["UIA_ROW|A|3|50000|1|1|0|42:9"])), smoke.CANCEL)
+        for invalid in (response(records + records[:1]),
+                        response(["UIA_ROW|X|3|50000|1|1|1|42:2"]),
+                        response(["UIA_ROW|A|9|50000|1|1|1|42:2"]),
+                        response(["UIA_ROW|A|3|unknown|1|1|1|42:2"]),
+                        response(["UIA_ROW|A|3|50000|1|1|2|42:2"]),
+                        response(["UIA_ROW|A|-1|50000|1|1|0|42:2"]),
+                        response(["UIA_ROW|A|3|50000|1|1|1|42:2147483648"]),
+                        response(["UIA_ROW|A|3|50000|1|1|1|42:-01"]),
+                        response(["UIA_ROW|A|3|50000|1|1|1|raw-provider-text"]),
+                        records[0].encode("utf-8"), b"raw\xffdata"):
+            with self.assertRaises((RuntimeError, UnicodeError)):
+                smoke.parse_uia_rows(invalid)
+
+    def test_proven_local_loader_and_readonly_readiness_retry(self):
+        self.assertNotIn("FromHandle(", smoke.uia.UIA_PREFLIGHT)
+        self.assertNotIn("FindAll(", smoke.uia.UIA_PREFLIGHT)
+        self.assertIn("UIA_PREFLIGHT_OK", smoke.uia.UIA_PREFLIGHT)
+        self.assertIn("[Reflection.Assembly]::LoadFrom", smoke.READ_UIA)
+        self.assertNotIn("Add-Type -AssemblyName", smoke.READ_UIA)
+        self.assertNotIn("ConvertFrom-Json", smoke.READ_UIA)
+        self.assertNotIn("ConvertTo-Json", smoke.READ_UIA)
+        self.assertEqual(smoke.uia.uia_failure(b"UIA_ERROR:load_client:FileLoadException"),
+                         "UIA load_client: FileLoadException")
+        self.assertEqual(smoke.uia.uia_failure(b"raw provider output"), "UIA query exited nonzero")
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            marker = home / "uia-stage"
+            self.assertEqual(smoke.uia.uia_timeout_stage(marker), "startup")
+            marker.write_text("find_all", encoding="utf-8")
+            self.assertEqual(smoke.uia.uia_timeout_stage(marker), "find_all")
+            marker.write_text("raw provider output", encoding="utf-8")
+            self.assertEqual(smoke.uia.uia_timeout_stage(marker), "unknown")
+            api = Desktop()
+            process = SimpleNamespace(pid=456, poll=lambda: None)
+            valid = SimpleNamespace(returncode=0, stdout=b"UIA_ROW|A|1|50000|1|1|1|42:2\nUIA_OK\n")
+            now = [100.]
+            attempts = []
+
+            def transient(_home, _env, _script, timeout):
+                attempts.append(timeout)
+                if len(attempts) == 1:
+                    now[0] += timeout
+                    raise subprocess.TimeoutExpired("stand-in", timeout)
+                now[0] += 0.25
+                return valid
+
+            def permanent(_home, _env, _script, timeout):
+                attempts.append(timeout)
+                now[0] += timeout
+                marker.write_text("find_all", encoding="utf-8")
+                raise subprocess.TimeoutExpired("stand-in", timeout)
+
+            with patch.object(smoke.time, "monotonic", side_effect=lambda: now[0]):
+                journey = smoke.Journey(api, process, 123, home, {})
+                with patch.object(smoke.uia, "uia_client", side_effect=transient):
+                    journey.key("enter", smoke.OPENER)
+                self.assertEqual(attempts, [8., 4.])
+                self.assertLess(now[0], 112.)
+                self.assertEqual(len(api.sent), 1, "retry only the read, never the key")
+                api.sent.clear()
+                for budget, expected, global_limit in ((12., [8., 4.], False),
+                                                       (30., [20., 10.], False),
+                                                       (3., [2., 1.], True)):
+                    with self.subTest(budget=budget, global_limit=global_limit):
+                        attempts.clear()
+                        start = now[0]
+                        journey.deadline = start + (budget if global_limit else 160.)
+                        with patch.object(smoke.uia, "uia_client", side_effect=permanent):
+                            with self.assertRaisesRegex(RuntimeError, "timed out at find_all"):
+                                if budget == 30.:
+                                    journey.state(start + budget)
+                                else:
+                                    journey.key("enter", smoke.OPENER)
+                        self.assertEqual(attempts, expected)
+                        self.assertEqual(now[0], start + budget)
+                        self.assertEqual(api.sent, [])
+                journey.deadline = now[0] + 160.
+                with patch.object(smoke.uia, "uia_client", return_value=SimpleNamespace(returncode=0, stdout=b"malformed")):
+                    with self.assertRaises(RuntimeError):
+                        journey.key("enter", smoke.OPENER)
+                self.assertEqual(api.sent, [])
+
+    def test_snapshot_is_readonly_and_detects_mutation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            fixture = home / "w2g-demo-fixture"
+            fixture.mkdir()
+            (fixture / "config.toml").write_text("synthetic")
+            db = fixture / "demo.sqlite3"
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.executescript("CREATE TABLE albums(name TEXT, configured INT); CREATE TABLE photos(id INT);")
+                conn.executemany("INSERT INTO albums VALUES (?, 1)",
+                                 [(smoke.ALBUM,)] + [(f"album{i}",) for i in range(19)])
+                conn.executemany("INSERT INTO photos VALUES (?)", [(i,) for i in range(500)])
+            before = smoke.snapshot(home)
+            self.assertEqual(smoke.snapshot(home), before)
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("PRAGMA user_version = 1")
+            self.assertNotEqual(smoke.snapshot(home), before)
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("PRAGMA user_version = 0")
+            self.assertEqual(smoke.snapshot(home), before)
+            with closing(sqlite3.connect(db)) as conn, conn:
+                conn.execute("UPDATE photos SET id=999 WHERE id=0")
+            self.assertNotEqual(smoke.snapshot(home), before)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

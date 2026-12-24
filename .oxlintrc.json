@@ -1,0 +1,17 @@
+{
+  "categories": {
+    "correctness": "off"
+  },
+  "rules": {
+    "eslint/no-var": "error",
+    "eslint/prefer-const": "error",
+    "eslint/prefer-template": "error",
+    "eslint/object-shorthand": "error",
+    "eslint/prefer-object-spread": "error",
+    "eslint/prefer-rest-params": "error",
+    "eslint/prefer-spread": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "unicorn/no-new-buffer": "error",
+    "unicorn/prefer-optional-catch-binding": "error"
+  }
+}

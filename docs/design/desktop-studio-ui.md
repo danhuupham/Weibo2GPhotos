@@ -23,7 +23,9 @@ The resizable
 [Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs) starts
 at 1600 × 900 with a minimum size of 960 × 560. Select a workspace from the left
 rail, or use the shortcuts below. The expanded rail shows number shortcuts and
-local connection status. It collapses to icons in narrow windows. The top bar
+local connection status. It collapses to icons in narrow windows. The rail
+waits for valid native window bounds during hidden startup so its navigation
+rows are available when Studio is shown. The top bar
 shows the workspace name, Quick Launcher, appearance, refresh, Activity and sync
 controls. The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
@@ -71,6 +73,10 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 Dashboard cards open the corresponding Photos filter, Issues, or Albums.
 Use **Upload activity** to change the chart range or toggle the uploaded and
 filtered series. Average, peak and active slots reflect the visible series.
+Refreshing an already loaded chart range keeps its previous counts and chart
+visible. A small indicator beside the chart title marks the refresh; an
+unchanged status poll does not show it. A range with no cached overview uses
+loading placeholders while its data is read.
 **Photo status** shows the whole library. Select a row to see those photos.
 **Studio activity** lists the next watch check, sync and cleanup independently.
 **Pending** estimates time from the recent processing rate. For a backlog
@@ -117,7 +123,10 @@ supplies the only history row for that run.
 
 Browse photos collected from Weibo. Search by note or filter by album or
 account. A pending note search shows a loading state instead of the previous
-empty result. **Clear note search** removes only the note filter.
+empty result. **Clear note search** removes only the note filter. Refreshing the
+same query keeps the settled gallery (including an empty result) and page count
+visible while the local read completes. A small indicator and the accessible
+page summary announce loading without replacing the saved count.
 The album and account menus open below their controls. Press Escape
 to close the menu and keep the current filter. Use **Select** on a tile or
 **Select page** to reveal the actions for selected photos. Shift-click
@@ -320,6 +329,41 @@ owns GPUI startup and shutdown. The
 [desktop runtime](../../crates/weibo2gphotos/src/desktop/runtime/mod.rs) owns
 shared operations and the authenticated IPC backend.
 
+
+### Hosted Windows desktop capability
+
+The optional, path-filtered
+[Windows desktop preflight](../../.github/workflows/windows-desktop-preflight.yml)
+runs on the same `windows-latest` hosted runner label as Studio CI. It can also
+be dispatched manually. It is not a required release check. The probe refuses
+to run outside a GitHub-hosted Windows VM. It checks an active input desktop,
+creates a small synthetic window, verifies ownership and foreground focus
+before one unmodified F13 pair, and confirms the marked key events reach that
+window. It captures only the synthetic client into memory and checks its two
+colors; no screen capture or image artifact is retained. The job fails if any
+capability is unavailable, and does not try to force an interactive session.
+
+The probe logs the owned window's actual DPI under per-monitor-v2 awareness.
+A result of 96 DPI is not a 125% or 150% scaling check. This is a runner
+capability check, not native Studio layout, keyboard workflow, tray or
+active-job shutdown evidence. The separate guard tests use stand-ins and
+send no input.
+
+A separate optional native demo job reuses the minimized Studio smoke's
+locally installed Framework UI Automation client and MTA preflight before
+building and launching the real Studio GPUI
+window with the disposable Normal fixture at a requested logical 960×560
+size. It independently checks the input session and exact foreground owner,
+reads only matching UI Automation controls and focus under that window with a
+bounded numeric/name-index protocol (no raw provider output), and
+uses fixed keyboard input to open the scoped Alpine light profile removal
+review. Cancel must receive focus, both Escape and Enter on Cancel must
+restore focus to the opener, and the synthetic configuration and logical
+library contents must stay unchanged. A targeted native Close must exit
+cleanly and remove the demo home. The job logs the actual window DPI and
+client size, and captures no screenshots. This tests the offline Studio
+workspaces, not the production shell, tray Open/Quit or active jobs; a
+96 DPI run does not cover increased-DPI layout.
 
 ### Synthetic first-use and recovery checks
 

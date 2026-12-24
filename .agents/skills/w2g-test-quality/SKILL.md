@@ -34,8 +34,13 @@ state, account data and credentials out of all reports.
 
 ## Test Studio layout and interactions
 
-1. Reproduce the behavior in a GPUI test window on a supported Studio build. Run
-   `cargo test --locked -p weibo2gphotos --features gpui-ui-test --lib desktop::gpui_ui`.
+1. Reproduce the behavior in a GPUI test window on a supported Studio build.
+   Start with the affected module or test, for example
+   `python -B .github/scripts/dev-check.py studio desktop::gpui_ui::albums`.
+   The helper uses the same `gpui-ui-test,studio-demo` features as hosted CI
+   and rejects a filter with no passing Studio workspace test. Select an actual
+   `#[gpui::test]` for rendered behavior. See
+   [scoped development checks](../../../CONTRIBUTING.md#development-tools).
 2. Drive the actual control with synthetic data. Check the exact typed request
    or blocked action, then also assert the visible result if it matters.
 3. For layout reports, exercise the reported viewport, wrapping or display

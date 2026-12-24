@@ -1,0 +1,62 @@
+name: Windows interactive desktop preflight
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-desktop-preflight.yml'
+      - '.github/scripts/check-windows-desktop.py'
+      - '.github/scripts/test-windows-desktop-guard.py'
+      - '.github/scripts/smoke-windows-studio.py'
+      - '.github/scripts/smoke-windows-studio-minimized.py'
+      - '.github/scripts/test-windows-studio-guard.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-input-desktop:
+    # A fresh hosted VM only, never the user's desktop or a fork's code.
+    if: >-
+      ${{ github.repository == 'danhuupham/Weibo2GPhotos' &&
+      (github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: windows-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify input safety guard with stand-ins
+        run: python -I -B .github/scripts/test-windows-desktop-guard.py
+      - name: Check hosted input desktop and own synthetic client
+        run: python -I -B .github/scripts/check-windows-desktop.py
+
+  hosted-studio-demo:
+    # A separate optional native experiment; Stage A does not prove this VM's focus.
+    needs: hosted-input-desktop
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      # Do not cache code optimized for a different hosted VM CPU.
+      RUSTFLAGS: '-C target-cpu=x86-64'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify Studio key and focus guard with stand-ins
+        run: python -I -B .github/scripts/test-windows-studio-guard.py
+      - name: Verify the local MTA UI Automation client before building
+        timeout-minutes: 1
+        run: python -I -B .github/scripts/smoke-windows-studio.py --uia-preflight
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-bin: false
+          cache-on-failure: true
+      - name: Build native offline Studio demo
+        run: cargo build --locked -p weibo2gphotos --features studio-demo --example studio-demo
+      - name: Exercise actual native profile review and Cancel focus
+        timeout-minutes: 5
+        run: python -I -B .github/scripts/smoke-windows-studio.py target/debug/examples/studio-demo.exe

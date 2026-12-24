@@ -296,6 +296,15 @@ impl MockFaceAnalyzer {
 /// Offline `RpcBackend` mock simulating Google Photos uploads, albums, captions, favorites, and trash.
 type CollectionPause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 
+struct ReorderedAttachFailure {
+    paused_filename: String,
+    failed_filename: String,
+    failed_media_keys: HashSet<String>,
+    wait_for_attach: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    resume_on_attach: Option<std::sync::mpsc::Sender<Vec<String>>>,
+    first_attach_keys: Option<Vec<String>>,
+}
+
 #[derive(Default)]
 pub(crate) struct MockRpcBackend {
     pub(crate) existing_by_hash: Mutex<HashMap<Vec<u8>, String>>,
@@ -305,6 +314,7 @@ pub(crate) struct MockRpcBackend {
     pub(crate) collection_error: Mutex<Option<RpcError>>,
     pub(crate) checked_album_ids: Mutex<Vec<String>>,
     collection_pause: Mutex<Option<CollectionPause>>,
+    reordered_attach_failure: Mutex<Option<ReorderedAttachFailure>>,
     pub(crate) stage_upload_calls: AtomicUsize,
     pub(crate) added_to_album: Mutex<Vec<(String, Vec<String>)>>,
     /// Opt-in collections use the dedup key as the mock media key.
@@ -323,7 +333,6 @@ pub(crate) struct MockRpcBackend {
     pub(crate) trash_error: Mutex<Option<String>>,
     pub(crate) auth_expire_on_trash: AtomicBool,
     pub(crate) fail_album_attach: AtomicBool,
-    pub(crate) fail_album_attach_from_call: AtomicUsize,
     pub(crate) fail_album_attach_404: AtomicBool,
     pub(crate) fail_attach_404_keys: Mutex<HashSet<String>>,
     pub(crate) auth_expire_on_attach_from_call: AtomicUsize,
@@ -351,6 +360,32 @@ impl MockRpcBackend {
         let (release, resume) = std::sync::mpsc::channel();
         *self.collection_pause.lock().unwrap() = Some((entered, resume));
         (observed, release)
+    }
+
+    /// Reject only the named file's attach, holding the other commit reply until the
+    /// first attach arrives so the test exercises workers completing out of order.
+    pub(crate) fn fail_attach_with_reordered_commit(
+        &self,
+        paused_filename: &str,
+        failed_filename: &str,
+    ) {
+        let (resume, wait) = std::sync::mpsc::channel();
+        *self.reordered_attach_failure.lock().unwrap() = Some(ReorderedAttachFailure {
+            paused_filename: paused_filename.to_owned(),
+            failed_filename: failed_filename.to_owned(),
+            failed_media_keys: HashSet::new(),
+            wait_for_attach: Some(wait),
+            resume_on_attach: Some(resume),
+            first_attach_keys: None,
+        });
+    }
+
+    pub(crate) fn first_attach_before_paused_commit(&self) -> Option<Vec<String>> {
+        self.reordered_attach_failure
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|fixture| fixture.first_attach_keys.clone())
     }
 
     pub(crate) fn client(backend: Arc<Self>) -> Arc<GPhotosClient> {
@@ -400,16 +435,50 @@ impl RpcBackend for MockRpcBackend {
             .lock()
             .expect("committed mutex")
             .push((item.file_name.clone(), item.caption.clone()));
+        // Take the receiver while locked, then wait without holding any mock mutex.
+        let wait = self
+            .reordered_attach_failure
+            .lock()
+            .expect("attach fixture mutex")
+            .as_mut()
+            .filter(|fixture| fixture.paused_filename == item.file_name)
+            .and_then(|fixture| fixture.wait_for_attach.take());
+        if let Some(wait) = wait {
+            let first_attach = wait
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .map_err(|err| {
+                    RpcError::Other(format!("mock commit pause missed the first attach: {err}"))
+                })?;
+            // Record the observed key only after a successful rendezvous, not on timeout.
+            if let Some(fixture) = self
+                .reordered_attach_failure
+                .lock()
+                .expect("attach fixture mutex")
+                .as_mut()
+            {
+                fixture.first_attach_keys = Some(first_attach);
+            }
+        }
         let unfixed_from = self.unfixed_from_commit_call.load(Ordering::SeqCst);
-        if (unfixed_from == 0 || call_num < unfixed_from)
+        let mk = if (unfixed_from == 0 || call_num < unfixed_from)
             && let Some(ref fixed) = *self.fixed_media_key.lock().expect("fixed mk mutex")
         {
-            return Ok(fixed.clone());
+            fixed.clone()
+        } else {
+            let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+            let dedup = sha1_bytes_to_dedup_key(&item.sha1_hash);
+            let prefix: String = dedup.chars().take(6).collect();
+            format!("mk-{id}-{prefix}")
+        };
+        if let Some(fixture) = self
+            .reordered_attach_failure
+            .lock()
+            .expect("attach fixture mutex")
+            .as_mut()
+            && fixture.failed_filename == item.file_name
+        {
+            fixture.failed_media_keys.insert(mk.clone());
         }
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst) + 1;
-        let dedup = sha1_bytes_to_dedup_key(&item.sha1_hash);
-        let prefix: String = dedup.chars().take(6).collect();
-        let mk = format!("mk-{id}-{prefix}");
         Ok(mk)
     }
 
@@ -468,6 +537,19 @@ impl RpcBackend for MockRpcBackend {
         media_keys: &[String],
     ) -> Result<(), RpcError> {
         let attach_call = self.attach_call_count.fetch_add(1, Ordering::SeqCst) + 1;
+        let fail_named_attach = self
+            .reordered_attach_failure
+            .lock()
+            .expect("attach fixture mutex")
+            .as_mut()
+            .is_some_and(|fixture| {
+                if let Some(resume) = fixture.resume_on_attach.take() {
+                    let _ = resume.send(media_keys.to_vec());
+                }
+                media_keys
+                    .iter()
+                    .any(|key| fixture.failed_media_keys.contains(key))
+            });
         let auth_from = self.auth_expire_on_attach_from_call.load(Ordering::SeqCst);
         if auth_from > 0 && attach_call >= auth_from {
             return Err(RpcError::GoogleAuthExpired {
@@ -490,10 +572,7 @@ impl RpcBackend for MockRpcBackend {
                 retry_after: None,
             });
         }
-        let fail_from = self.fail_album_attach_from_call.load(Ordering::SeqCst);
-        if self.fail_album_attach.load(Ordering::SeqCst)
-            || (fail_from > 0 && attach_call >= fail_from)
-        {
+        if self.fail_album_attach.load(Ordering::SeqCst) || fail_named_attach {
             return Err(RpcError::HttpStatus {
                 status: 503,
                 url: "https://photosdata-pa.googleapis.com/add".to_owned(),
