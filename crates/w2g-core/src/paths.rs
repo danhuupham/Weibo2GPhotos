@@ -161,11 +161,18 @@ const fn is_transient_persist_error(_err: &io::Error) -> bool {
 
 /// Atomically write `bytes` to `path` via a sibling temporary file, `sync_all`, and rename.
 ///
-/// Creates missing parent directories automatically; callers that require an existing parent
-/// directory should check `parent.exists()` before calling. On Windows, retries transient
+/// Creates missing parent directories automatically. On Windows, retries transient
 /// `ERROR_ACCESS_DENIED` (5), `ERROR_SHARING_VIOLATION` (32), `ERROR_LOCK_VIOLATION` (33),
 /// and `PermissionDenied` rename failures with short jittered backoff up to 20 attempts.
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_bytes_atomic_with_parent(path, bytes, true)
+}
+
+fn write_bytes_atomic_with_parent(
+    path: &Path,
+    bytes: &[u8],
+    create_parent: bool,
+) -> io::Result<()> {
     if path.as_os_str().is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -188,7 +195,9 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
+    if create_parent {
+        fs::create_dir_all(parent)?;
+    }
 
     let file_name = raw_name.to_string_lossy();
     let mut tmp = tempfile::Builder::new()
@@ -221,9 +230,26 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Serialize `value` as pretty-printed UTF-8 JSON with a trailing Unix newline (`\n`)
 /// and write it atomically via [`write_bytes_atomic`].
 pub fn write_json_atomic<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
+    write_json_atomic_with_parent(path, value, true)
+}
+
+/// Write pretty JSON atomically without creating a missing parent directory.
+/// Use for disposable caches that must not resurrect a removed application home.
+pub fn write_json_atomic_existing_parent<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+) -> io::Result<()> {
+    write_json_atomic_with_parent(path, value, false)
+}
+
+fn write_json_atomic_with_parent<T: Serialize + ?Sized>(
+    path: &Path,
+    value: &T,
+    create_parent: bool,
+) -> io::Result<()> {
     let mut json = serde_json::to_string_pretty(value)?;
     json.push('\n');
-    write_bytes_atomic(path, json.as_bytes())
+    write_bytes_atomic_with_parent(path, json.as_bytes(), create_parent)
 }
 
 /// Serialize `value` as compact single-line UTF-8 JSON (no trailing newline)
@@ -236,6 +262,28 @@ pub fn write_json_compact_atomic<T: Serialize + ?Sized>(path: &Path, value: &T) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_parent_json_write_is_atomic_but_never_recreates_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("cache-home");
+        fs::create_dir_all(&parent).unwrap();
+        let path = parent.join("cache.json");
+        write_json_atomic_existing_parent(&path, &"first").unwrap();
+        write_json_atomic_existing_parent(&path, &"second").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "\"second\"\n");
+        fs::remove_dir_all(&parent).unwrap();
+        assert_eq!(
+            write_json_atomic_existing_parent(&path, &"late")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!parent.exists());
+        // Normal configuration writers still create missing parent directories.
+        write_json_atomic(&path, &"normal").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "\"normal\"\n");
+    }
 
     #[test]
     fn normalize_preserves_parent_dir_in_non_existent_tail() {

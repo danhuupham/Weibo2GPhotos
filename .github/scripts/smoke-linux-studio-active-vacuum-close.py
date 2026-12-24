@@ -6,11 +6,13 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import closing
 from pathlib import Path
 
 TITLE = "Weibo2GPhotos Studio - Offline active VACUUM fixture"
+DIAGNOSTIC_LIMIT = 8192
 
 
 def command(*args):
@@ -70,14 +72,16 @@ def interrupted(_signum, _frame):
     raise RuntimeError("active Vacuum close fixture timed out")
 
 
-def main():
+def run_fixture(child_output):
     signal.signal(signal.SIGTERM, interrupted)
     wm = app = None
     try:
         wm = subprocess.Popen(["openbox", "--sm-disable"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         wait("Openbox readiness", lambda: "Name: Openbox" in command("wmctrl", "-m"), (wm,))
-        app = subprocess.Popen([sys.argv[1]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # A file avoids blocking the child on a noisy pipe. Only its bounded tail
+        # is read on failure; this launcher runs exclusively in a synthetic home.
+        app = subprocess.Popen([sys.argv[1]], stdout=child_output, stderr=subprocess.STDOUT)
         children = (app, wm)
         xid = wait("managed offline fixture window", lambda: mapped_window(app.pid), children, 45)
         paths = list(Path(os.environ["TMPDIR"]).glob("w2g-active-close-*/state.sqlite3"))
@@ -110,13 +114,31 @@ def main():
             if (home / "shutdown-returned").exists():
                 raise RuntimeError("shutdown returned while the actual Vacuum was still blocked")
             conn.rollback()
-        if app.wait(timeout=10) != 0 or home.exists() or managed_windows(app.pid):
-            raise RuntimeError("fixture did not drain, verify its state and exit cleanly")
+        exit_code = app.wait(timeout=10)
+        if exit_code != 0:
+            raise RuntimeError(f"fixture exited with code {exit_code}")
+        if home.exists():
+            raise RuntimeError("fixture home still exists after process exit")
+        if managed_windows(app.pid):
+            raise RuntimeError("fixture window is still managed after process exit")
         print("Native X11 WM Close held for an active real Vacuum, then drained, verified "
               "the disposable database/config and released the run lock.")
     finally:
         stop(app)
         stop(wm)
+
+
+def main():
+    with tempfile.TemporaryFile() as child_output:
+        try:
+            run_fixture(child_output)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.SubprocessError):
+            child_output.seek(0, os.SEEK_END)
+            child_output.seek(max(0, child_output.tell() - DIAGNOSTIC_LIMIT))
+            tail = child_output.read(DIAGNOSTIC_LIMIT).decode("utf-8", errors="replace").strip()
+            if tail:
+                print(f"Synthetic fixture output (last {DIAGNOSTIC_LIMIT} bytes):\n{tail}", file=sys.stderr)
+            raise
 
 
 if __name__ == "__main__":
