@@ -202,7 +202,6 @@ actions!(
 
 struct CloseReview {
     previous_focus: Option<FocusHandle>,
-    keep_editing: FocusHandle,
 }
 
 /// The window shell owns `DesktopRuntime` lifetime. The root owns each pane's UI state.
@@ -213,6 +212,8 @@ pub(crate) struct StudioRoot {
     page: Workspace,
     pending_route: Option<StudioRoute>,
     close_review: Option<CloseReview>,
+    discard_keep_focus: FocusHandle,
+    discard_action_focus: FocusHandle,
     dashboard: Entity<DashboardPane>,
     notices: Entity<Notices>,
     status: Option<Entity<AlbumStatusPane>>,
@@ -281,12 +282,10 @@ impl StudioRoot {
         if self.pending_route.is_some() || window.has_active_prompt() {
             return false;
         }
-        let review = CloseReview {
+        self.close_review = Some(CloseReview {
             previous_focus: window.focused(cx),
-            keep_editing: cx.focus_handle(),
-        };
-        review.keep_editing.focus(window, cx);
-        self.close_review = Some(review);
+        });
+        self.discard_keep_focus.focus(window, cx);
         cx.notify();
         false
     }
@@ -363,6 +362,8 @@ impl StudioRoot {
             page: Workspace::Dashboard,
             pending_route: None,
             close_review: None,
+            discard_keep_focus: cx.focus_handle().tab_stop(true),
+            discard_action_focus: cx.focus_handle().tab_stop(true),
             dashboard,
             notices: cx.new(|_| Notices::default()),
             albums: None,
@@ -513,7 +514,7 @@ impl StudioRoot {
                     .any(|c| c.contains("StudioInput"))
             });
             self.pending_route = Some(route);
-            self.focus.focus(window, cx);
+            self.discard_keep_focus.focus(window, cx);
             cx.notify();
         } else {
             self.apply_route(route, window, cx);
@@ -656,8 +657,8 @@ impl StudioRoot {
         cx.notify();
     }
 
-    fn render_rail(&self, compact: bool, cx: &Context<'_, Self>) -> Sidebar<SidebarMenu> {
-        let brand = h_flex()
+    fn rail_brand(&self, compact: bool, cx: &App) -> gpui::Div {
+        h_flex()
             .gap_2()
             .py_2()
             .child(gpui::img(Arc::clone(&self.logo)).size_8())
@@ -676,7 +677,10 @@ impl StudioRoot {
                                 .child("STUDIO"),
                         ),
                 )
-            });
+            })
+    }
+
+    fn render_rail(&self, compact: bool, cx: &Context<'_, Self>) -> Sidebar<SidebarMenu> {
         let menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
             with_role_font(SidebarMenuItem::new(tr(page.label())), FontRole::Navigation)
                 .id(page.label())
@@ -700,11 +704,82 @@ impl StudioRoot {
                 |rail| rail.w_auto().collapsed(true),
                 |rail| rail.w(px(STUDIO_RAIL_WIDTH)).collapsible(false),
             )
-            .header(brand)
+            .header(self.rail_brand(compact, cx))
             .child(SidebarMenu::new().children(menu))
             .when(!compact, |rail| {
                 rail.footer(self.dashboard.read(cx).connections())
             })
+    }
+
+    fn render_discard(
+        &self,
+        frame: gpui::Stateful<gpui::Div>,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let compact = content_viewport(window).width < px(COMPACT_RAIL_BREAKPOINT);
+        // Keep recognizable workspace context, not a second live view beneath
+        // the modal: mouse occlusion alone cannot remove keyboard/a11y actions.
+        let context = div()
+            .debug_selector(|| "studio-discard-context".into())
+            .absolute()
+            .inset_0()
+            .flex()
+            .child(
+                v_flex()
+                    .flex_none()
+                    .h_full()
+                    .w(if compact {
+                        gpui_component::sidebar::COLLAPSED_WIDTH
+                    } else {
+                        px(STUDIO_RAIL_WIDTH)
+                    })
+                    .p_3()
+                    .when(compact, Styled::p_2)
+                    .gap_2()
+                    .bg(cx.theme().tokens.sidebar)
+                    .text_color(cx.theme().sidebar_foreground)
+                    .border_r_1()
+                    .border_color(cx.theme().sidebar_border)
+                    .child(self.rail_brand(compact, cx))
+                    .children(Workspace::MAIN.into_iter().map(|page| {
+                        with_role_font(h_flex(), FontRole::Navigation)
+                            .min_h(px(40.))
+                            .gap_2()
+                            .rounded_md()
+                            .px_2()
+                            .when(compact, Styled::justify_center)
+                            .when(page == self.page.tab(), |row| row.bg(tone(Tone::Selected)))
+                            .child(Icon::new(page.icon()).size_4())
+                            .when(!compact, |row| row.child(tr(page.label())))
+                    })),
+            )
+            .child(
+                with_role_font(div(), FontRole::Headings)
+                    .id("discard-workspace-heading")
+                    .role(Role::Heading)
+                    .aria_label(tr(self.page.tab().label()))
+                    .flex_1()
+                    .min_w_0()
+                    .px_5()
+                    .py_3()
+                    .text_2xl()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(tr(self.page.tab().label())),
+            );
+        frame
+            .key_context("StudioDiscard")
+            .on_action(cx.listener(|root, _: &DismissDiscard, window, cx| {
+                root.keep_editing(window, cx);
+            }))
+            .child(context)
+            .child(discard_dialog(
+                self.close_review.is_some(),
+                &self.discard_keep_focus,
+                &self.discard_action_focus,
+                window,
+                cx,
+            ))
     }
 
     fn render_toolbar(&self, cx: &Context<'_, Self>) -> gpui::Div {
@@ -862,6 +937,7 @@ impl Render for StudioRoot {
         let _palette = paint_scope(cx);
         let frame = with_role_font(div(), FontRole::Body)
             .id("studio")
+            .debug_selector(|| "studio-frame".into())
             .key_context("Studio")
             .track_focus(&self.focus)
             .relative()
@@ -873,6 +949,10 @@ impl Render for StudioRoot {
             .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, window, cx| window.focus_prev(cx)));
 
+        if self.close_review.is_some() || self.pending_route.is_some() {
+            return self.render_discard(frame, window, cx);
+        }
+
         let frame = frame
             .on_action(cx.listener(|root, _: &ToggleActivity, window, cx| {
                 root.toggle_activity(window, cx);
@@ -880,23 +960,13 @@ impl Render for StudioRoot {
             .on_action(cx.listener(|root, _: &ToggleLauncher, window, cx| {
                 root.toggle_launcher(window, cx);
             }));
-        if self.close_review.is_none() {
-            if self.activity_open {
-                return frame
-                    .key_context("StudioActivity")
-                    .child(self.activity_panel(cx));
-            }
-            if let Some((launcher, _)) = &self.launcher {
-                return frame.child(launcher.clone());
-            }
-        }
-        if self.close_review.is_some() || self.pending_route.is_some() {
+        if self.activity_open {
             return frame
-                .key_context("StudioDiscard")
-                .on_action(cx.listener(|root, _: &DismissDiscard, window, cx| {
-                    root.keep_editing(window, cx);
-                }))
-                .child(discard_dialog(self.close_review.as_ref(), cx));
+                .key_context("StudioActivity")
+                .child(self.activity_panel(cx));
+        }
+        if let Some((launcher, _)) = &self.launcher {
+            return frame.child(launcher.clone());
         }
 
         let page = self.page;
@@ -990,81 +1060,119 @@ fn dialog_input_shield(id: &'static str) -> impl IntoElement {
     div().id(id).absolute().inset_0().occlude()
 }
 
-fn discard_dialog(review: Option<&CloseReview>, cx: &Context<'_, StudioRoot>) -> impl IntoElement {
-    let keep = nav_button(
-        "keep-editing",
-        tr("Keep editing"),
-        false,
-        tone,
-        cx,
-        StudioRoot::keep_editing,
-    );
-    let (keep, discard_label) = match review {
-        Some(review) => (
-            keep.track_focus(&review.keep_editing),
-            tr("Discard changes and close"),
-        ),
-        None => (keep, tr("Discard changes")),
+fn discard_dialog(
+    closing: bool,
+    keep_focus: &FocusHandle,
+    discard_focus: &FocusHandle,
+    window: &Window,
+    cx: &Context<'_, StudioRoot>,
+) -> impl IntoElement {
+    let discard_label = if closing {
+        tr("Discard changes and close")
+    } else {
+        tr("Discard changes")
     };
-    card()
-        .id("studio-discard-dialog")
-        .role(Role::Dialog)
-        .aria_label(tr("Discard unsaved changes?"))
-        .m_5()
-        .max_w(px(540.))
+    // The backdrop does not own dismissal. Only the two explicit actions do.
+    div()
+        .id("studio-discard-backdrop")
+        .debug_selector(|| "studio-discard-backdrop".into())
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(gpui::rgba(0x0000_00bf))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_4()
         .child(
-            div()
-                .text_lg()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(tr("Discard unsaved changes?")),
+            card()
+                .id("studio-discard-dialog")
+                .debug_selector(|| "studio-discard-dialog".into())
+                .role(Role::Dialog)
+                .aria_label(tr("Discard unsaved changes?"))
+                .w_full()
+                .min_w_0()
+                .max_w(px(540.))
+                .shadow_lg()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(tr("Discard unsaved changes?")),
+                )
+                .child(tr("Your edits in this work area have not been saved."))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap_3()
+                        .child(discard_button(
+                            "keep-editing",
+                            tr("Keep editing"),
+                            keep_focus,
+                            window,
+                            cx,
+                            StudioRoot::keep_editing,
+                        ))
+                        .child(discard_button(
+                            "discard",
+                            discard_label,
+                            discard_focus,
+                            window,
+                            cx,
+                            StudioRoot::discard_and_continue,
+                        )),
+                ),
         )
-        .child(tr("Your edits in this work area have not been saved."))
-        .child(div().flex().gap_3().child(keep).child(nav_button(
-            "discard",
-            discard_label,
-            false,
-            tone,
-            cx,
-            |root, window, cx| {
-                root.discard_and_continue(window, cx);
-            },
-        )))
 }
 
-fn nav_button(
+fn discard_button(
     id: &'static str,
     label: &'static str,
-    selected: bool,
-    palette: fn(Tone) -> gpui::Rgba,
+    focus: &FocusHandle,
+    window: &Window,
     cx: &Context<'_, StudioRoot>,
     action: impl Fn(&mut StudioRoot, &mut Window, &mut Context<'_, StudioRoot>) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    let focused = focus.is_focused(window);
     let action = Rc::new(action);
     let key_action = Rc::clone(&action);
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .role(Role::Button)
         .aria_label(label)
-        .focusable()
-        .tab_stop(true)
-        .focus_visible(|style| style.border_color(palette(Tone::Accent)))
+        .track_focus(focus)
+        // A window Close or pointer navigation also hands Keep editing
+        // initial focus, so show it regardless of the last input device.
+        .focus(|style| {
+            style
+                .border_color(tone(Tone::Text))
+                .bg(tone(Tone::Selected))
+        })
         .cursor_pointer()
         .px_3()
         .py_2()
         .min_h(px(34.))
         .text_sm()
         .rounded_md()
-        .border_1()
-        .border_color(palette(if selected { Tone::Border } else { Tone::Rail }))
-        .bg(palette(if selected { Tone::Selected } else { Tone::Rail }))
-        .text_color(palette(if selected { Tone::Accent } else { Tone::Text }))
-        .hover(|style| style.bg(palette(Tone::Hover)))
+        .border_2()
+        .border_color(tone(Tone::Border))
+        .bg(tone(Tone::Rail))
+        .text_color(tone(Tone::Text))
+        // GPUI applies hover after focus. On a focus change Window::focus
+        // requests a redraw, so keep the selected surface in that combined state.
+        .hover(|style| style.bg(tone(if focused { Tone::Selected } else { Tone::Hover })))
         .child(label)
         .on_click(cx.listener(move |root, _, window, cx| action(root, window, cx)))
-        .on_key_down(cx.listener(move |root, event: &KeyDownEvent, window, cx| {
-            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+        .capture_key_down(cx.listener(move |root, event: &KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                // Do not let Div synthesize a second click on key release.
+                window.prevent_default();
                 cx.stop_propagation();
-                key_action(root, window, cx);
+                if !event.is_held && !event.keystroke.modifiers.modified() {
+                    key_action(root, window, cx);
+                }
             }
         }))
 }
@@ -2337,6 +2445,295 @@ mod interaction_tests {
     }
 
     #[cfg(debug_assertions)]
+    fn assert_discard_surface(
+        cx: &mut gpui::VisualTestContext,
+        id: &'static str,
+        expected: Tone,
+    ) -> Option<()> {
+        let center = cx.debug_bounds(id)?.center();
+        cx.update(|window, app| {
+            let _palette = paint_scope(app);
+            let center = center.scale(window.scale_factor());
+            let surface = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    !quad.background.is_transparent()
+                        && quad.bounds.contains(&center)
+                        && quad.content_mask.bounds.contains(&center)
+                })
+                .max_by_key(|quad| quad.order)?;
+            assert_eq!(
+                surface.background.as_solid(),
+                Some(tone(expected).into()),
+                "{id} surface at {center:?}",
+            );
+            Some(())
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn discard_hover_keeps_focused_surface(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let (_root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.run_until_parked();
+        cx.simulate_keystrokes("6");
+        click(cx, "settings-Schedule");
+        click(cx, "timer-1");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("12:34");
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+
+        let keep = cx.debug_bounds("keep-editing").unwrap().center();
+        let discard = cx.debug_bounds("discard").unwrap().center();
+        cx.simulate_mouse_move(keep, None, gpui::Modifiers::none());
+        assert_discard_surface(cx, "keep-editing", Tone::Selected).expect("discard action painted");
+        assert_discard_surface(cx, "discard", Tone::Rail).expect("discard action painted");
+        cx.simulate_keystrokes("tab");
+        // GPUI may clear hover during keyboard traversal. A real mouse
+        // move inside the now-unfocused action still shows its hover surface.
+        cx.simulate_mouse_move(
+            keep + gpui::point(px(1.), px(0.)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        assert_discard_surface(cx, "keep-editing", Tone::Hover).expect("discard action painted");
+        assert_discard_surface(cx, "discard", Tone::Selected).expect("discard action painted");
+        cx.simulate_mouse_move(discard, None, gpui::Modifiers::none());
+        assert_discard_surface(cx, "discard", Tone::Selected).expect("discard action painted");
+        assert_discard_surface(cx, "keep-editing", Tone::Rail).expect("discard action painted");
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_mouse_move(
+            discard + gpui::point(px(1.), px(0.)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        assert_discard_surface(cx, "discard", Tone::Hover).expect("discard action painted");
+        assert_discard_surface(cx, "keep-editing", Tone::Selected).expect("discard action painted");
+        cx.simulate_keystrokes("escape");
+        assert!(!temp.path().join("config.toml").exists());
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn discard_dialog_is_centered_and_modal_for_close_and_navigation(cx: &mut TestAppContext) {
+        use preferences::{Language, Style};
+        let _locale = locale::lock_component_locale_for_test();
+        for language in [Language::En, Language::Vi] {
+            for (width, height) in [(960., 560.), (1440., 900.)] {
+                cx.update(|app| {
+                    let mut style = Style::current(app);
+                    style.language = language;
+                    app.set_global(style);
+                });
+                let temp = tempfile::tempdir().unwrap();
+                let runtime = fixture_runtime(temp.path());
+                let (root, cx) =
+                    cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+                let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+                cx.simulate_resize(size(px(1440.), px(900.)));
+                cx.simulate_accessibility_activation();
+                cx.run_until_parked();
+                cx.simulate_keystrokes("6");
+                click(cx, "settings-Schedule");
+                click(cx, "timer-1");
+                cx.simulate_keystrokes("ctrl-a");
+                cx.simulate_input("12:34");
+                assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
+                let timer = cx.update(|window, cx| window.focused(cx).unwrap());
+                cx.simulate_resize(size(px(width), px(height)));
+
+                // Navigate from the real dirty field. A canceled review keeps its draft.
+                cx.simulate_keystrokes("alt-1");
+                assert!(studio.read_with(cx, |root, _| root.pending_route.is_some()));
+                assert_discard_modal(cx, &studio, language, false)
+                    .expect("verify dirty-navigation modal");
+                cx.simulate_keystrokes("escape");
+                cx.update(|window, _| assert!(timer.is_focused(window)));
+                assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
+
+                // Use the real window-close guard too; only an explicit action may close.
+                assert!(!cx.simulate_close());
+                assert_discard_modal(cx, &studio, language, true)
+                    .expect("verify dirty-close modal");
+                assert!(!cx.simulate_close(), "repeated Close cannot discard");
+                cx.simulate_keystrokes("escape");
+                cx.update(|window, _| assert!(timer.is_focused(window)));
+                assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
+
+                // A second actual navigation can discard, not save. Verify the destination.
+                cx.simulate_keystrokes("alt-1");
+                assert_discard_modal(cx, &studio, language, false)
+                    .expect("verify dirty-navigation modal");
+                cx.simulate_keystrokes("tab space");
+                cx.run_until_parked();
+                assert!(studio.read_with(cx, |root, app| {
+                    root.page == Workspace::Dashboard
+                        && root.pending_route.is_none()
+                        && !root.settings.as_ref().unwrap().read(app).is_dirty()
+                }));
+                assert!(!temp.path().join("config.toml").exists());
+
+                // Return to dirty Settings and explicitly confirm Close.
+                cx.simulate_resize(size(px(1440.), px(900.)));
+                cx.simulate_keystrokes("6");
+                click(cx, "settings-Schedule");
+                click(cx, "timer-1");
+                cx.simulate_keystrokes("ctrl-a");
+                cx.simulate_input("12:34");
+                cx.simulate_resize(size(px(width), px(height)));
+                assert!(!cx.simulate_close());
+                assert_discard_modal(cx, &studio, language, true)
+                    .expect("verify dirty-close modal");
+                let window = cx.update(|window, _| window.window_handle());
+                if language == Language::En {
+                    cx.simulate_keystrokes("tab enter");
+                } else {
+                    click(cx, "discard");
+                }
+                assert!(!cx.windows().contains(&window));
+                assert!(!temp.path().join("config.toml").exists());
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_discard_modal(
+        cx: &mut gpui::VisualTestContext,
+        studio: &Entity<StudioRoot>,
+        language: preferences::Language,
+        closing: bool,
+    ) -> Option<()> {
+        let keep = language.translate("Keep editing");
+        let discard = language.translate(if closing {
+            "Discard changes and close"
+        } else {
+            "Discard changes"
+        });
+        let frame = assert_discard_layout(cx, language, keep, discard)?;
+
+        let assert_pending = |cx: &mut gpui::VisualTestContext| {
+            studio.update(cx, |studio, app| {
+                assert_eq!(studio.page, Workspace::Settings);
+                assert_eq!(studio.close_review.is_some(), closing);
+                assert_eq!(
+                    studio.pending_route,
+                    (!closing).then_some(StudioRoute::Workspace(Workspace::Dashboard))
+                );
+                assert!(studio.has_unsaved_form(app));
+                assert!(studio.launcher.is_none() && !studio.activity_open);
+            });
+        };
+        let assert_focus = |cx: &mut gpui::VisualTestContext, expected: &str| -> Option<()> {
+            let tree = screen(cx)?;
+            let tree = serde_json::from_str::<serde_json::Value>(&tree).ok()?;
+            let id = tree["gpui_focus"].as_str()?;
+            assert_eq!(tree["nodes"][id]["aria"]["role"].as_str(), Some("Button"));
+            assert_eq!(tree["nodes"][id]["aria"]["label"].as_str(), Some(expected));
+            Some(())
+        };
+        assert_focus(cx, keep)?;
+        for (keys, label) in [
+            ("tab", discard),
+            ("tab", keep),
+            ("shift-tab", discard),
+            ("shift-tab", keep),
+        ] {
+            cx.simulate_keystrokes(keys);
+            assert_focus(cx, label)?;
+        }
+
+        // A held-only key press must not become a synthetic click on key release.
+        cx.simulate_keystrokes("tab");
+        for (key, is_held) in [("enter", true), ("space", true), ("ctrl-enter", false)] {
+            let keystroke = gpui::Keystroke::parse(key).ok()?;
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            assert_pending(cx);
+            assert_focus(cx, discard)?;
+        }
+        cx.simulate_keystrokes("shift-tab");
+        assert_focus(cx, keep)?;
+
+        // Click on the dimmed shell, not the card. No background command or discard.
+        cx.simulate_click(
+            frame.origin + gpui::point(px(12.), px(12.)),
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "alt-2 cmd-k ctrl-j cmd-r cmd-s"
+        } else {
+            "alt-2 ctrl-k ctrl-j ctrl-r ctrl-s"
+        });
+        assert!(screen(cx).is_some_and(|tree| tree.contains(keep) && tree.contains(discard)));
+        assert_pending(cx);
+        assert_focus(cx, keep)?;
+        Some(())
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_discard_layout(
+        cx: &mut gpui::VisualTestContext,
+        language: preferences::Language,
+        keep: &str,
+        discard: &str,
+    ) -> Option<gpui::Bounds<Pixels>> {
+        let tree = screen(cx)?;
+        let frame = cx.debug_bounds("studio-frame")?;
+        let card = cx.debug_bounds("studio-discard-dialog")?;
+        let delta = card.center() - frame.center();
+        assert!(
+            f32::from(delta.x).abs() <= 1. && f32::from(delta.y).abs() <= 1.,
+            "dialog is not centered: {card:?} in {frame:?}"
+        );
+        assert_eq!(cx.debug_bounds("studio-discard-backdrop"), Some(frame));
+        assert_eq!(cx.debug_bounds("studio-discard-context"), Some(frame));
+        assert!(frame.contains(&card.origin) && frame.contains(&card.bottom_right()));
+        for id in ["keep-editing", "discard"] {
+            let button = cx.debug_bounds(id)?;
+            assert!(card.contains(&button.origin) && card.contains(&button.bottom_right()));
+        }
+        assert!(tree.contains(language.translate("Discard unsaved changes?")));
+        assert!(tree.contains(language.translate("Settings")));
+        assert!(
+            !tree.contains("12:34"),
+            "editable field is not mounted beneath the modal"
+        );
+        assert!(cx.debug_bounds("studio-toolbar").is_none());
+        let tree = serde_json::from_str::<serde_json::Value>(&tree).ok()?;
+        let mut actions = tree["nodes"]
+            .as_object()?
+            .values()
+            .map(|node| &node["aria"])
+            .filter(|aria| {
+                aria["on_action"].as_array().is_some_and(|items| {
+                    items.iter().any(|action| action.as_str() == Some("Click"))
+                })
+            })
+            .map(|aria| {
+                assert_eq!(aria["role"].as_str(), Some("Button"));
+                aria["label"].as_str()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        actions.sort_unstable();
+        let mut expected = [keep, discard];
+        expected.sort_unstable();
+        assert_eq!(actions, expected, "only the dialog actions are clickable");
+
+        Some(frame)
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn window_close_defaults_to_keep_editing_and_discards_only_after_confirmation(
         cx: &mut TestAppContext,
@@ -2380,13 +2777,8 @@ mod interaction_tests {
         assert!(screen(cx).is_some_and(|tree| tree.contains("Discard changes and close")));
         cx.update(|window, cx| {
             let root = studio.read(cx);
-            assert!(
-                root.close_review
-                    .as_ref()
-                    .unwrap()
-                    .keep_editing
-                    .is_focused(window)
-            );
+            assert!(root.close_review.is_some());
+            assert!(root.discard_keep_focus.is_focused(window));
         });
         cx.simulate_keystrokes("enter");
         cx.update(|window, cx| {
@@ -2399,7 +2791,22 @@ mod interaction_tests {
         let window = cx.update(|window, _| window.window_handle());
         assert!(!cx.simulate_close());
         cx.run_until_parked();
-        cx.simulate_keystrokes("tab enter");
+        cx.simulate_keystrokes("tab");
+        let held = gpui::Keystroke::parse("space").unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: held.clone(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: held });
+        assert!(
+            cx.windows().contains(&window),
+            "releasing a held-only key must not confirm discard"
+        );
+        assert!(studio.read_with(cx, |root, cx| {
+            root.close_review.is_some() && root.has_unsaved_form(cx)
+        }));
+        cx.simulate_keystrokes("enter");
         assert!(!cx.windows().contains(&window), "explicit discard closes");
         assert!(!temp.path().join("config.toml").exists());
     }

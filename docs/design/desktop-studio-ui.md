@@ -51,8 +51,12 @@ states do not replace the saved normal size.
 | `Ctrl+S` | Save the active workspace's eligible edits |
 
 Unsaved album or settings edits prompt before a workspace change discards
-them. Quick Launcher routes to the selected workspace or album; its sync
-actions use the same runtime as the visible controls.
+them. The centered discard dialog shows dimmed, noninteractive workspace
+context while the live controls are unmounted. **Keep editing** has visible
+initial focus; Escape keeps the draft and restores the previous input when
+available. Tab moves only between the two dialog actions, and clicking the
+backdrop does not discard. Quick Launcher routes to the selected workspace or
+album; its sync actions use the same runtime as the visible controls.
 
 #### Active jobs
 
@@ -374,9 +378,20 @@ uses fixed keyboard input to open the scoped Alpine light profile removal
 review. Cancel must receive focus, both Escape and Enter on Cancel must
 restore focus to the opener, and the synthetic configuration and logical
 library contents must stay unchanged. A targeted native Close must exit
-cleanly and remove the demo home. The job logs the actual window DPI and
-client size, and captures no screenshots. This tests the offline Studio
-workspaces, not the production shell, tray Open/Quit or active jobs; a
+cleanly and remove the demo home. This profile journey captures no images.
+
+The same job runs a fresh offline demo to edit one synthetic timer, request
+native Close and check the centered discard dialog and initial **Keep editing**
+focus under the owned window. It attempts one bounded client-only PrintWindow
+capture with composed content requested, with no desktop capture or fallback.
+Escape must restore the timer draft and focus; explicit Discard must close
+without saving. Only after the journey succeeds is
+the fixed synthetic candidate image retained for three days. Inspect its actual
+pixels separately: successful accessibility and geometry checks alone do not
+prove visible styling. Blank or unavailable capture fails this optional check.
+
+The job logs the actual window DPI and client size. These checks test offline
+Studio workspaces, not the production shell, tray Open/Quit or active jobs; a
 96 DPI run does not cover increased-DPI layout.
 
 ### Synthetic first-use and recovery checks
