@@ -62,6 +62,10 @@ reproducible and protecting
 
 **Rules.**
 
+- Keep production in Rust and native Studio in GPUI. Use standard-library
+  Python when it simplifies development automation, synthetic fixtures, or
+  measurements. A TypeScript prototype can explore an interface when needed;
+  it is not a production dependency or a substitute for testing the real Studio.
 - Prefer the standard library when it meets the need. Explain what a new
   dependency improves and keep its feature set small.
 - Track the stable channel in
@@ -74,6 +78,10 @@ reproducible and protecting
   crate.
 - Handle breaking changes in the same upgrade. Update callers and tests, replace
   deprecated APIs and remove obsolete compatibility code.
+- Reject deprecated APIs and future-incompatible Rust code during ordinary
+  Cargo builds, not just CI Clippy checks. The standalone
+  [fuzz workspace](../../fuzz/Cargo.toml) repeats these lints without changing
+  its isolated nightly toolchain.
 - Use a prerelease only when a required capability lacks a stable release.
   Document the reason and exit condition beside the requirement. The only
   current exception is the `ort` release candidate for DirectML. It must still

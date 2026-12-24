@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run on a private Xvfb X11 display with the native GPUI build and Mesa's lavapipe ICD.
 set -euo pipefail
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 binary=$(realpath -- "${1:?usage: smoke-linux-studio.sh path/to/weibo2gphotos}")
 mode=${2:-ipc}
@@ -111,6 +112,40 @@ if [[ $mode == dirty-window-close ]]; then
 fi
 
 cp -- "$home/config.toml" "$home/config.before"
+# Diagnostic-only probes after startup has already failed. Keep all raw
+# command output private: a status report or application log may include
+# credentials or local metadata. A later successful probe must not pass the test.
+report_probe() {
+  local label=$1 status=0
+  shift
+  "$@" >/dev/null 2>&1 || status=$?
+  printf '  %s: %d\n' "$label" "$status" >&2
+}
+
+report_startup_failure() {
+  printf 'Startup timeout probes (exit 0 means success):\n' >&2
+  report_probe 'Studio process' kill -0 "$pid"
+  report_probe 'X11 display' timeout 2 xdotool getdisplaygeometry
+  if [[ $mode != ipc ]]; then
+    report_probe 'window manager query' timeout 2 wmctrl -m
+    local managed=0
+    timeout 2 wmctrl -lp 2>/dev/null |
+      awk -v pid="$pid" '$3 == pid { found = 1 } END { exit !found }' || managed=$?
+    printf '  managed window with Studio PID: %d\n' "$managed" >&2
+  fi
+  report_probe 'any visible window with Studio PID' timeout 2 xdotool search --onlyvisible --pid "$pid"
+  report_probe 'visible window with Studio PID and exact title' \
+    timeout 2 xdotool search --all --onlyvisible --pid "$pid" --name '^Weibo2GPhotos Studio$'
+
+  # Check IPC independently even if the window query failed. The CLI can
+  # successfully return an offline report with no authenticated desktop state.
+  if timeout 5 "${app[@]}" status --json >"$home/status.json" 2>"$home/status.err"; then
+    python3 -I -B "$script_dir/check-linux-studio-report.py" diagnose <"$home/status.json"
+  else
+    printf '  IPC status command exit: %d\n' "$?" >&2
+  fi
+}
+
 phase='waiting for the mapped window and authenticated IPC status'
 "${app[@]}" app >"$home/app.log" 2>&1 &
 pid=$!
@@ -122,12 +157,13 @@ while :; do
   fi
   if timeout 5 xdotool search --all --onlyvisible --pid "$pid" --name '^Weibo2GPhotos Studio$' >/dev/null 2>&1 &&
     timeout 5 "${app[@]}" status --json >"$home/status.json" 2>"$home/status.err" &&
-    python3 -c 'import json, sys; app = json.load(sys.stdin).get("desktop_app"); sys.exit(not (isinstance(app, dict) and app.get("album_count") == 1))' <"$home/status.json"
+    python3 -I -B "$script_dir/check-linux-studio-report.py" ready <"$home/status.json"
   then
     break
   fi
   if (( SECONDS >= deadline )); then
     echo 'Timed out waiting for the Studio window from this process and the synthetic album in IPC status.' >&2
+    report_startup_failure
     exit 1
   fi
   sleep 0.25
@@ -156,7 +192,7 @@ if [[ $mode != ipc ]]; then
       kill -0 "$pid" && (( SECONDS < deadline )) || exit 1
       sleep 0.1
     done
-    phase="exercising Keep editing and explicit Discard with the $language catalog"
+    phase="exercising keyboard removal cancellation, Keep editing and Discard with the $language catalog"
     timeout 90 "${observe[@]}" "$pid" "$xid" "$home" "$language"
   else
     phase='requesting Close on the clean Studio window through Openbox'
@@ -166,7 +202,7 @@ if [[ $mode != ipc ]]; then
 else
   phase='quitting through IPC'
   timeout 20 "${app[@]}" quit --json >"$home/quit.json" 2>"$home/quit.err"
-  python3 -c 'import json, sys; reply = json.load(sys.stdin); sys.exit(not (reply.get("ok") is True and reply.get("exited") is True))' <"$home/quit.json"
+  python3 -I -B "$script_dir/check-linux-studio-report.py" quit <"$home/quit.json"
 fi
 deadline=$((SECONDS + 5))
 while kill -0 "$pid" 2>/dev/null; do
@@ -181,10 +217,10 @@ pid=
 test ! -s "$home/.weibo2gphotos.app.lock"
 cmp -s -- "$home/config.before" "$home/config.toml"
 if [[ $mode == dirty-window-close ]]; then
-  phase='checking the disposable album list after Discard'
+  phase='checking the disposable album list after removal cancellation and Discard'
   timeout 10 "${app[@]}" album list --json >"$home/albums.after"
   cmp -s -- "$home/albums.before" "$home/albums.after"
   cmp -s -- "$home/preferences.before" "$home/studio-preferences.json"
-  mode+=" ($language, 960x560, 18px)"
+  mode+=" ($language, 960x560, 18px, keyboard profile removal cancellation)"
 fi
 echo "Native Studio smoke passed: mapped Studio, authenticated album status, $mode shutdown, and unchanged fixture config."

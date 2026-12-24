@@ -55,6 +55,16 @@ jobs:
         run: |
           docs_only=$(bash .github/scripts/classify-ci.sh "$EVENT_NAME" "$BASE_SHA" "$HEAD_SHA")
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+      - name: Set up the supported JavaScript runtime
+        if: ${{ steps.diff.outputs.docs_only != 'true' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Enforce modern script syntax and supported runtime compatibility
+        if: ${{ steps.diff.outputs.docs_only != 'true' }}
+        timeout-minutes: 5
+        run: bash .github/scripts/check-modern-syntax.sh bootstrap
 
   docs:
     name: Markdown and fixture checks (Linux)
@@ -132,19 +142,10 @@ jobs:
 
       - name: Download pinned YuNet ONNX model
         if: steps.yunet-cache.outputs.cache-hit != 'true'
-        run: |
-          New-Item -ItemType Directory -Force -Path models | Out-Null
-          $dest = "models/$env:YUNET_MODEL"
-          Invoke-WebRequest -Uri "https://github.com/opencv/opencv_zoo/raw/47534e27c9851bb1128ccc0102f1145e27f23f98/models/face_detection_yunet/$env:YUNET_MODEL" -OutFile $dest
+        run: ./.github/scripts/download-yunet.ps1
 
       - name: Verify YuNet ONNX model hash
-        run: |
-          $dest = "models/$env:YUNET_MODEL"
-          $actual = (Get-FileHash -Algorithm SHA256 -Path $dest).Hash.ToLowerInvariant()
-          $expected = $env:YUNET_SHA256
-          if ($actual -ne $expected) {
-            throw "YuNet SHA-256 mismatch: expected $expected, got $actual"
-          }
+        run: ./.github/scripts/verify-yunet.ps1
 
       - name: Workspace tests and doctests
         run: cargo gate --tests-only
@@ -153,14 +154,7 @@ jobs:
         run: cargo clippy --locked -p weibo2gphotos --all-targets --features gpui-ui-test,studio-demo -- -D warnings
 
       - name: Exercise GPUI workspaces with synthetic fixtures
-        run: |
-          cargo test --locked -p weibo2gphotos --features gpui-ui-test,studio-demo --lib | Tee-Object -Variable gpuiTests
-          if ($LASTEXITCODE -ne 0) {
-            throw "GPUI workspace tests failed."
-          }
-          if (-not ($gpuiTests -match '^test desktop::gpui_ui::.+ \.\.\. ok$')) {
-            throw "No GPUI workspace tests were executed."
-          }
+        run: ./.github/scripts/test-gpui-workspaces.ps1
 
   release:
     name: Release (Windows MSVC)
@@ -264,10 +258,13 @@ jobs:
             xvfb xauth xdotool
           sudo apt-get install -y --no-install-recommends openbox wmctrl dbus-daemon libglib2.0-bin \
             at-spi2-core gir1.2-atspi-2.0 python3-gi xclip
+          sudo apt-get install -y --no-install-recommends fonts-cabin fonts-noto-cjk
       - name: Lint native Studio
         run: cargo clippy --locked -p weibo2gphotos --features gpui-studio --all-targets -- -D warnings
       - name: Build native Studio
         run: cargo build --locked -p weibo2gphotos --features gpui-studio --bins
+      - name: Build offline Studio demo
+        run: cargo build --locked -p weibo2gphotos --features studio-demo --example studio-demo
       - name: Exercise a native window and IPC on software Vulkan
         run: |
           icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
@@ -276,6 +273,26 @@ jobs:
             VK_DRIVER_FILES="${icd[0]}" xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' \
               bash .github/scripts/smoke-linux-studio.sh target/debug/weibo2gphotos "$mode"
           done
+      - name: Exercise native typography shaping on software Vulkan
+        run: |
+          set -euo pipefail
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icd[0]}"
+          home=$(mktemp -d)
+          trap 'rm -rf -- "$home"' EXIT
+          mkdir -m 700 -- "$home/runtime" "$home/config" "$home/cache" "$home/data" "$home/no-credentials"
+          env -i PATH="$PATH" HOME="$home" LANG=C.UTF-8 LC_ALL=C.UTF-8 \
+            XDG_RUNTIME_DIR="$home/runtime" XDG_CONFIG_HOME="$home/config" \
+            XDG_CACHE_HOME="$home/cache" XDG_DATA_HOME="$home/data" GSETTINGS_BACKEND=memory \
+            W2G_CREDENTIALS_DIR="$home/no-credentials" VK_DRIVER_FILES="${icd[0]}" \
+            timeout --kill-after=5s 90s xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' \
+              timeout --kill-after=5s 60s target/debug/examples/studio-demo --check-typography Cabin
+      - name: Exercise native keyboard-only album, photo and History browsing
+        run: |
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icd[0]}"
+          VK_DRIVER_FILES="${icd[0]}" bash .github/scripts/smoke-linux-studio-keyboard-journey.sh \
+            target/debug/examples/studio-demo
       - name: Build offline active-Vacuum close fixture
         run: cargo build --locked -p weibo2gphotos --features studio-demo --example studio-active-vacuum-close
       - name: Exercise native Close with an actual active Vacuum

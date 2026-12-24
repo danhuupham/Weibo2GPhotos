@@ -727,6 +727,56 @@ mod tests {
         post_batch.close(Duration::from_secs(5));
     }
 
+    fn assert_reordered_attach_metadata(
+        err: &w2g_sync::error::SyncError,
+        b1: &w2g_db::queries::PhotoDetail,
+        b2: &w2g_db::queries::PhotoDetail,
+        first_attach: &[String],
+        captions: &[(String, String)],
+        added: &[(String, Vec<String>)],
+    ) {
+        assert!(
+            matches!(
+                err,
+                w2g_sync::error::SyncError::GPhotos(w2g_gphotos::error::GPhotosError::Rpc(
+                    RpcError::HttpStatus { status: 503, .. }
+                ))
+            ),
+            "expected the injected attach 503, got {err:?}"
+        );
+        assert_eq!(first_attach.len(), 1);
+        assert_eq!(
+            first_attach.first().map(String::as_str),
+            b2.media_key.as_deref()
+        );
+        assert_eq!(captions.len(), 1);
+        assert_eq!(
+            b1.item.caption_status, "applied",
+            "batch 2 caption state: {}",
+            b2.item.caption_status
+        );
+        assert_eq!(b1.item.status, "uploaded");
+        assert_eq!(b2.item.status, "pending");
+        assert_eq!(b2.item.last_error.as_deref(), Some("attach-pending"));
+        assert_ne!(b2.item.caption_status, "applied");
+        assert_eq!(
+            captions.first().map(|entry| entry.0.as_str()),
+            b1.dedup_key.as_deref()
+        );
+        assert!(
+            captions
+                .first()
+                .is_some_and(|entry| entry.1.contains("Caption for batch 1"))
+        );
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].0, "mock-destination-Alb");
+        assert_eq!(added[0].1.len(), 1);
+        assert_eq!(
+            added[0].1.first().map(String::as_str),
+            b1.media_key.as_deref()
+        );
+    }
+
     #[test]
     fn non_auth_commit_error_records_failed_run_and_preserves_prior_batch_metadata() {
         let dir = TempDir::new().unwrap();
@@ -802,9 +852,11 @@ mod tests {
         );
 
         let inner_backend = Arc::new(MockMobileBackend::default());
-        inner_backend
-            .fail_album_attach_from_call
-            .store(2, Ordering::SeqCst);
+        // Force batch 2's Phase A attach to arrive while batch 1's commit reply is held.
+        inner_backend.fail_attach_with_reordered_commit(
+            "u1001-pp_batch_1-i01.jpg",
+            "u1001-pp_batch_2-i01.jpg",
+        );
         let gp_client = MockMobileBackend::client(Arc::clone(&inner_backend));
         let shutdown = Arc::new(GracefulShutdown::new());
 
@@ -832,15 +884,14 @@ mod tests {
         let runs = db.runs.get_recent_runs(1).unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].status, Some(w2g_core::models::RunStatus::Failed));
-        assert_eq!(inner_backend.captioned_items.lock().unwrap().len(), 1);
-        assert_eq!(
-            db.query_photo_detail("1001", "b1_pic")
-                .unwrap()
-                .unwrap()
-                .item
-                .caption_status,
-            "applied"
-        );
+        let b1 = db.query_photo_detail("1001", "b1_pic").unwrap().unwrap();
+        let b2 = db.query_photo_detail("1001", "b2_pic").unwrap().unwrap();
+        let first_attach = inner_backend
+            .first_attach_before_paused_commit()
+            .expect("both Phase A workers reached the barrier");
+        let captions = inner_backend.captioned_items.lock().unwrap();
+        let added = inner_backend.added_to_album.lock().unwrap();
+        assert_reordered_attach_metadata(&err, &b1, &b2, &first_attach, &captions, &added);
         assert!(
             !db.discovery
                 .get_user_state("1001")

@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Exercise native keyboard-only browsing in the real, offline Studio demo."""
+
+import hashlib
+import importlib
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+from contextlib import closing
+from pathlib import Path
+from typing import NamedTuple
+
+import gi
+
+gi.require_version("Atspi", "2.0")
+Atspi = importlib.import_module("gi.repository.Atspi")
+GLib = importlib.import_module("gi.repository.GLib")
+
+ALBUM = "Bờ biển"
+TITLE = "Weibo2GPhotos Studio · Offline demo · Errors"
+BUTTON = Atspi.Role.PUSH_BUTTON
+DIALOG = (Atspi.Role.DIALOG, "Photo preview")
+ERRORS = {
+    "HTTP 503 · sample service temporarily unavailable",
+    "Stopped while preparing a batch",
+    "Connection timed out while fetching a sample post",
+}
+
+
+def command(*args):
+    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          check=True, timeout=5, encoding="utf-8").stdout
+
+
+def wait(description, probe, children, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if any(child.poll() is not None for child in children):
+            raise RuntimeError(f"process exited before {description}")
+        try:
+            if result := probe():
+                return result
+        except (GLib.Error, subprocess.SubprocessError):
+            # A frame may retire an accessible node, or a window may still be mapping.
+            pass
+        time.sleep(0.1)
+    raise RuntimeError(f"did not observe {description}")
+
+
+def enable_accessibility():
+    status = ("gdbus", "call", "--session", "--dest", "org.a11y.Bus",
+              "--object-path", "/org/a11y/bus")
+    command(*status, "--method", "org.freedesktop.DBus.Properties.Set",
+            "org.a11y.Status", "IsEnabled", "<true>")
+    if command(*status, "--method", "org.freedesktop.DBus.Properties.Get",
+               "org.a11y.Status", "IsEnabled").strip() != "(<true>,)":
+        raise RuntimeError("could not enable AT-SPI on the private bus")
+    Atspi.init()
+    Atspi.set_timeout(1500, 3000)
+
+
+def mapped_window(pid):
+    ids = command("xdotool", "search", "--all", "--onlyvisible", "--pid",
+                  str(pid), "--name", "^Weibo2GPhotos Studio").split()
+    if len(ids) != 1:
+        return None
+    xid = int(ids[0])
+    for line in command("wmctrl", "-u", "-lp").splitlines():
+        fields = line.split(maxsplit=4)
+        if (len(fields) == 5 and int(fields[0], 16) == xid
+                and fields[2] == str(pid) and fields[4] == TITLE):
+            return xid
+    return None
+
+
+class Focus(NamedTuple):
+    label: tuple
+    path: tuple
+
+
+class Snapshot(NamedTuple):
+    focus: Focus | None
+    labels: set
+    dialog_names: set
+
+    @property
+    def names(self):
+        return {name for _, name in self.labels}
+
+
+class Journey:
+    def __init__(self, app, window, wm):
+        self.app = app
+        self.window = window
+        self.children = (app, wm)
+
+    def state(self):
+        desktop = Atspi.get_desktop(0)
+        if desktop is None:
+            return None
+        desktop.clear_cache()
+        matches = [child for i in range(desktop.get_child_count())
+                   if (child := desktop.get_child_at_index(i)) is not None
+                   and child.get_process_id() == self.app.pid]
+        if len(matches) != 1:
+            return None
+        focused = []
+        labels = set()
+        dialog_names = set()
+        stack = [(matches[0], (), False)]
+        while stack:
+            node, path, in_dialog = stack.pop()
+            states = node.get_state_set()
+            if states.contains(Atspi.StateType.DEFUNCT):
+                continue
+            label = (node.get_role(), node.get_name() or "")
+            labels.add(label)
+            in_dialog = in_dialog or label == DIALOG
+            if in_dialog:
+                dialog_names.add(label[1])
+            if states.contains(Atspi.StateType.FOCUSED):
+                focused.append(Focus(label, path))
+            for i in range(node.get_child_count()):
+                if child := node.get_child_at_index(i):
+                    stack.append((child, (*path, i), in_dialog))
+        if len(focused) > 1:
+            return None
+        return Snapshot(focused[0] if focused else None, labels, dialog_names)
+
+    def observe(self, description, predicate):
+        def probe():
+            state = self.state()
+            return state if state and predicate(state) else None
+
+        return wait(description, probe, self.children)
+
+    def keys(self, *keys):
+        if int(command("xdotool", "getactivewindow")) != self.window:
+            raise RuntimeError("demo is not the foreground X11 window")
+        command("xdotool", "key", "--clearmodifiers", *keys)
+
+    def tab_to(self, description, match):
+        state = self.observe(description + " to mount",
+                             lambda s: any(match(label) for label in s.labels))
+        for _ in range(96):
+            if state.focus and match(state.focus.label):
+                return state.focus.label
+            previous = state.focus
+            self.keys("Tab")
+            state = self.observe("keyboard focus to advance",
+                                 lambda s: s.focus is not None and s.focus != previous)
+        raise RuntimeError("Tab did not reach " + description)
+
+    def inspect_album_photo(self):
+        self.keys("alt+5")
+        self.observe("initial album heading",
+                     lambda s: (Atspi.Role.HEADING, "Alpine light") in s.labels)
+        self.tab_to("second synthetic album",
+                    lambda label: label == (Atspi.Role.TOGGLE_BUTTON, ALBUM + " · 1 Weibo source"))
+        self.keys("Return")
+        self.observe("selected Bờ biển heading",
+                     lambda s: (Atspi.Role.HEADING, ALBUM) in s.labels)
+        self.tab_to("View Photos", lambda label: label == (BUTTON, "View Photos"))
+        self.keys("Return")
+
+        def inspect(label):
+            return label[0] == BUTTON and label[1].startswith("Inspect ")
+
+        def scoped(label):
+            return inspect(label) and label[1].endswith(" " + ALBUM)
+
+        self.observe("photo results scoped to Bờ biển", lambda s: (
+            "Photo results" in s.names
+            and any(scoped(label) for label in s.labels)
+            and all(scoped(label) for label in s.labels if inspect(label))
+        ))
+        opener = self.tab_to("photo Inspect button", scoped)
+        filename = opener[1].removeprefix("Inspect ").removesuffix(" " + ALBUM)
+        pid = filename.rsplit(".", 1)[0]
+        self.keys("Return")
+        self.observe("photo preview with the selected local record", lambda s: (
+            DIALOG in s.labels and filename in s.dialog_names
+            and "Copy PID: " + pid in s.dialog_names
+        ))
+        self.keys("Escape")
+        self.observe("photo preview dismissed and exact Inspect focus restored",
+                     lambda s: DIALOG not in s.labels and s.focus is not None
+                     and s.focus.label == opener)
+
+    def inspect_history(self):
+        self.keys("alt+3")
+        show = (BUTTON, "Show error details")
+        hide = (BUTTON, "Hide error details")
+        self.observe("run history with hidden synthetic errors", lambda s: (
+            "Run history" in s.names and show in s.labels and not (ERRORS & s.names)
+        ))
+        self.tab_to("Show error details", lambda label: label == show)
+        self.keys("Return")
+        self.observe("one synthetic diagnostic disclosed with focus on Hide",
+                     lambda s: len(ERRORS & s.names) == 1 and s.focus is not None
+                     and s.focus.label == hide)
+        self.keys("Return")
+        self.observe("diagnostic hidden and focus returned to Show",
+                     lambda s: not (ERRORS & s.names) and s.focus is not None
+                     and s.focus.label == show)
+
+
+def library_snapshot():
+    paths = list(Path(os.environ["TMPDIR"]).glob("w2g-demo-*/demo.sqlite3"))
+    if len(paths) != 1:
+        raise RuntimeError("expected one disposable demo library")
+    db = paths[0]
+    digest = hashlib.sha256()
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("BEGIN")
+        counts = conn.execute(
+            "SELECT (SELECT count(*) FROM albums), (SELECT count(*) FROM photos), "
+            "(SELECT count(*) FROM sync_runs)"
+        ).fetchone()
+        if counts != (8, 400, 18):
+            raise RuntimeError("expected the populated Errors demo")
+        # SQLite's SQL dump omits the schema gate's user_version.
+        digest.update(f"user_version={conn.execute('PRAGMA user_version').fetchone()[0]}\n".encode("ascii"))
+        for line in conn.iterdump():
+            digest.update((line + "\n").encode("utf-8"))
+    return db, digest.digest(), (db.parent / "config.toml").read_bytes()
+
+
+def stop(child):
+    if child is not None and child.poll() is None:
+        child.kill()
+        child.wait(timeout=5)
+
+
+def interrupted(_signum, _frame):
+    raise RuntimeError("keyboard journey timed out")
+
+
+def main():
+    enable_accessibility()
+    signal.signal(signal.SIGTERM, interrupted)
+    wm = app = None
+    try:
+        wm = subprocess.Popen(["openbox", "--sm-disable"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        wait("Openbox readiness", lambda: "Name: Openbox" in command("wmctrl", "-m"), (wm,))
+        app = subprocess.Popen([sys.argv[1], "errors", "--size", "1440x900"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        window = wait("managed demo window", lambda: mapped_window(app.pid), (app, wm), 45)
+        command("xdotool", "windowactivate", "--sync", str(window))
+        before = library_snapshot()
+        journey = Journey(app, window, wm)
+        journey.inspect_album_photo()
+        journey.inspect_history()
+        if library_snapshot() != before:
+            raise RuntimeError("read-only keyboard journey changed demo library or config")
+        journey.keys("alt+F4")
+        if app.wait(timeout=10) != 0 or before[0].parent.exists():
+            raise RuntimeError("demo did not exit and remove its temporary library")
+        print("Native X11 keyboard journey passed: scoped album/photos, preview focus return, "
+              "History error disclosure, unchanged fixture and orderly exit.")
+    finally:
+        stop(app)
+        stop(wm)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError,
+            GLib.Error) as error:
+        raise SystemExit(f"Native keyboard journey: {error}") from None

@@ -23,7 +23,9 @@ The resizable
 [Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs) starts
 at 1600 × 900 with a minimum size of 960 × 560. Select a workspace from the left
 rail, or use the shortcuts below. The expanded rail shows number shortcuts and
-local connection status. It collapses to icons in narrow windows. The top bar
+local connection status. It collapses to icons in narrow windows. The rail
+waits for valid native window bounds during hidden startup so its navigation
+rows are available when Studio is shown. The top bar
 shows the workspace name, Quick Launcher, appearance, refresh, Activity and sync
 controls. The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
@@ -71,6 +73,10 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 Dashboard cards open the corresponding Photos filter, Issues, or Albums.
 Use **Upload activity** to change the chart range or toggle the uploaded and
 filtered series. Average, peak and active slots reflect the visible series.
+Refreshing an already loaded chart range keeps its previous counts and chart
+visible. A small indicator beside the chart title marks the refresh; an
+unchanged status poll does not show it. A range with no cached overview uses
+loading placeholders while its data is read.
 **Photo status** shows the whole library. Select a row to see those photos.
 **Studio activity** lists the next watch check, sync and cleanup independently.
 **Pending** estimates time from the recent processing rate. For a backlog
@@ -117,7 +123,10 @@ supplies the only history row for that run.
 
 Browse photos collected from Weibo. Search by note or filter by album or
 account. A pending note search shows a loading state instead of the previous
-empty result. **Clear note search** removes only the note filter.
+empty result. **Clear note search** removes only the note filter. Refreshing the
+same query keeps the settled gallery (including an empty result) and page count
+visible while the local read completes. A small indicator and the accessible
+page summary announce loading without replacing the saved count.
 The album and account menus open below their controls. Press Escape
 to close the menu and keep the current filter. Use **Select** on a tile or
 **Select page** to reveal the actions for selected photos. Shift-click
@@ -153,13 +162,19 @@ it again.
 Open **Albums** → **Library** to search profiles by title, Han name or Weibo
 UID. Switching between **Cover**, **Profile** and **Name and UID tools** starts
 at the top of that view. In **Profile**, **Save profile** and **Revert** stay
-visible while the fields scroll. Use the top bar to refresh the library. In
-**Cover**, click or activate any square photo tile to save it as the local
+visible while the fields scroll. **Remove local profile…** names the saved
+profile and focuses **Cancel** by default. Escape or activating Cancel returns
+focus to the removal button when it is available, otherwise to the Albums pane.
+Leaving Profile or Albums dismisses the removal review.
+Use the top bar to refresh the library. In **Cover**, click or activate any
+square photo tile to save it as the local
 cover; standard desktop windows fit each page of candidates on one screen,
 showing **Next** only when a second page exists, resetting to page 1 when
 changing albums or year slots, and keeping a saved cover visible even when it
-lies outside the current page or ranked shortlist. Select one album or all
-albums, then choose whether to force a re-apply. Preview and apply are separate
+lies outside the current page or ranked shortlist. Refresh keeps the loaded
+gallery (including an empty result), target and page visible until the focused
+read finishes. Select one album or all albums, then choose whether to force a
+re-apply. Preview and apply are separate
 actions. Changing the scope or **Force re-apply**, starting a preview or local
 pick, or leaving Cover closes an open Apply confirmation. Select **Apply
 covers…** again to review the current choice. **Sync Album** uses the saved
@@ -171,13 +186,17 @@ readable entries does not prove that a source has no photos, and the totals are
 not an upload estimate. Preview uses the usual Weibo session, including normal
 session refresh. The CLI dry run still performs discovery and can save pending
 items. **Profile** can verify and link an existing Google Photos ID to an
-unbound primary slot after confirmation. Use the
+unbound primary slot after confirmation. Refresh keeps the destination field,
+draft text and focus for the same unbound profile; Review destination becomes
+available again when the local reads finish. Use the
 [binding CLI](../../README.md#bind-a-google-photos-destination) for discovery,
 creation and replacement.
 
 In **Album Status**, the columns expand with the window. Use the left and
 right arrow keys to scroll when the columns no longer fit. Select a row and
 press Enter to inspect its saved destination. Escape closes the details.
+Refreshing the selected album keeps its last saved destination visible until
+the new read completes.
 
 #### Settings
 
@@ -190,6 +209,10 @@ shows [read-only mounted credentials](../../README.md#set-up-linux-sync). **Sync
 & schedules** offers recurring jobs. On Windows, **Startup and window** contains
 the tray and login options. **Advanced** shows local file paths. Search matches
 groups in English and Vietnamese, including unaccented input.
+If no command or saved album matches, Quick Launcher also searches Settings
+groups. For example, enter **cleanup mode** and select **Settings · Sync &
+schedules** to open that group without saving or discarding other Settings
+drafts.
 
 #### Appearance and language
 
@@ -204,8 +227,11 @@ family is unavailable, Studio uses the system font without discarding your
 choice. Expand **Fonts by area** for headings, navigation, workspace content and
 form fields, or table and diagnostic text. **Use default font** follows your
 Default font; **System** always requests the system font. A missing area font
-falls back to the effective default. Select **Apply appearance** to save a
-preview, or **Cancel** to restore your previous settings.
+falls back to the effective default. Album Status count cells use tabular digits
+in the table font when native shaping confirms equal advances; otherwise they
+try the bundled monospace face. Textual cells retain the chosen table font.
+Select **Apply appearance** to save a preview, or **Cancel** to restore your
+previous settings.
 
 ```json
 {
@@ -302,3 +328,70 @@ navigation, keyboard shortcuts and confirmation. The
 owns GPUI startup and shutdown. The
 [desktop runtime](../../crates/weibo2gphotos/src/desktop/runtime/mod.rs) owns
 shared operations and the authenticated IPC backend.
+
+
+### Hosted Windows desktop capability
+
+The optional, path-filtered
+[Windows desktop preflight](../../.github/workflows/windows-desktop-preflight.yml)
+runs on the same `windows-latest` hosted runner label as Studio CI. It can also
+be dispatched manually. It is not a required release check. The probe refuses
+to run outside a GitHub-hosted Windows VM. It checks an active input desktop,
+creates a small synthetic window, verifies ownership and foreground focus
+before one unmodified F13 pair, and confirms the marked key events reach that
+window. It captures only the synthetic client into memory and checks its two
+colors; no screen capture or image artifact is retained. The job fails if any
+capability is unavailable, and does not try to force an interactive session.
+
+The probe logs the owned window's actual DPI under per-monitor-v2 awareness.
+A result of 96 DPI is not a 125% or 150% scaling check. This is a runner
+capability check, not native Studio layout, keyboard workflow, tray or
+active-job shutdown evidence. The separate guard tests use stand-ins and
+send no input.
+
+A separate optional native demo job reuses the minimized Studio smoke's
+locally installed Framework UI Automation client and MTA preflight before
+building and launching the real Studio GPUI
+window with the disposable Normal fixture at a requested logical 960×560
+size. It independently checks the input session and exact foreground owner,
+reads only matching UI Automation controls and focus under that window with a
+bounded numeric/name-index protocol (no raw provider output), and
+uses fixed keyboard input to open the scoped Alpine light profile removal
+review. Cancel must receive focus, both Escape and Enter on Cancel must
+restore focus to the opener, and the synthetic configuration and logical
+library contents must stay unchanged. A targeted native Close must exit
+cleanly and remove the demo home. The job logs the actual window DPI and
+client size, and captures no screenshots. This tests the offline Studio
+workspaces, not the production shell, tray Open/Quit or active jobs; a
+96 DPI run does not cover increased-DPI layout.
+
+### Synthetic first-use and recovery checks
+
+The offline acceptance tests use a fresh temporary database, synthetic source
+IDs and generated JPEGs. No account or existing library is needed.
+
+- The Studio [workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs)
+  exercise the first-run connection and album-library links without starting a
+  job or creating a library. The [album preview tests](../../crates/weibo2gphotos/src/desktop/runtime/album_preview.rs)
+  inventory a saved profile's first page without staging photos, reading another
+  source, or creating a sync record.
+- The [first-sync recovery test](../../crates/w2g-sync/tests/first_sync_recovery.rs)
+  saves two profiles, verifies and binds only the chosen destination with a
+  mock provider, and runs a one-page sync through the production runner. It then
+  cancels an Archive review, archives and unarchives one uploaded item,
+  applies a reviewed Trash selection without affecting its unselected peer,
+  and checks both a failed restore request and an accepted retry. The peer's
+  library state and the other unbound profile remain unchanged. An accepted
+  restore batch is not independent confirmation from Google Photos.
+- The existing [photo workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/photos/mod.rs)
+  check selections on other pages, Cancel, and the restore receipt.
+
+Run the portable service regression and, on a Studio-capable test build, the
+Studio tests:
+
+```sh
+cargo test --locked -p w2g-sync --test first_sync_recovery
+cargo test --locked -p weibo2gphotos --features gpui-studio,gpui-ui-test --lib
+```
+
+These are synthetic acceptance checks, not live provider verification.
