@@ -1,6 +1,13 @@
 //! Unified Clap CLI parser and process entrypoints.
 
 mod album_binding;
+#[cfg(all(
+    test,
+    feature = "gpui-ui-test",
+    debug_assertions,
+    any(windows, target_os = "linux")
+))]
+pub(crate) use album_binding::tests::readable_album_fixture;
 pub(crate) mod album_shards;
 pub(crate) mod auth;
 pub(crate) mod commands;

@@ -331,6 +331,12 @@ IDs and generated JPEGs. No account or existing library is needed.
   job or creating a library. The [album preview tests](../../crates/weibo2gphotos/src/desktop/runtime/album_preview.rs)
   inventory a saved profile's first page without staging photos, reading another
   source, or creating a sync record.
+- The [album workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/mod.rs)
+  open New, save a local profile, review and cancel its first binding, and then
+  refresh after a separately verified mock binding. They check the exact
+  destination and source in Preview, a distinct peer profile, and cancellation
+  without starting a sync. The positive Studio binding callback uses a live
+  client and is not exercised by this fixture.
 - The [first-sync recovery test](../../crates/w2g-sync/tests/first_sync_recovery.rs)
   saves two profiles, verifies and binds only the chosen destination with a
   mock provider, and runs a one-page sync through the production runner. It then
