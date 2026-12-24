@@ -119,17 +119,28 @@ def interrupt(_signum, _frame):
 
 
 
+def keyboard_seat(sway):
+    seats = sway("-t", "get_seats")
+    if (not isinstance(seats, list) or len(seats) != 1 or not isinstance(seats[0], dict)
+            or seats[0].get("name") != "seat0"):
+        raise FixtureError("expected one private seat0 for virtual keyboard and clipboard")
+    seat = seats[0]
+    if (type(seat.get("capabilities")) is not int or not isinstance(seat.get("devices"), list)
+            or not all(isinstance(device, dict) for device in seat["devices"])):
+        raise FixtureError("invalid private input seat capability reply")
+    # The Wayland keyboard capability is bit 1 (value 2).
+    return bool(seat["capabilities"] & 2) and any(
+        device.get("type") == "keyboard" for device in seat["devices"])
+
+
 def prepare_keyboard(globals_, sway, env):
     required = {"zwp_virtual_keyboard_manager_v1": 1, "zwlr_data_control_manager_v1": 1,
                 "wl_data_device_manager": 3}
     missing = [name for name, version in required.items() if globals_.get(name, 0) < version]
     if missing:
         raise FixtureError("required input/clipboard protocol globals are missing: " + ", ".join(missing))
-    seats = sway("-t", "get_seats")
-    if not isinstance(seats, list) or len(seats) != 1 or seats[0].get("name") != "seat0":
-        raise FixtureError("expected one private seat0 for virtual keyboard and clipboard")
-    # The seat may have no keyboard device until wtype connects. Prove input below,
-    # rather than treating advertised protocol globals as successful keyboard delivery.
+    if keyboard_seat(sway):
+        raise FixtureError("unexpected keyboard on the fresh headless seat before the fixture")
     status = ("gdbus", "call", "--address", env["DBUS_SESSION_BUS_ADDRESS"],
               "--dest", "org.a11y.Bus", "--object-path", "/org/a11y/bus")
     command(*status, "--method", "org.freedesktop.DBus.Properties.Set",
@@ -140,7 +151,7 @@ def prepare_keyboard(globals_, sway, env):
         raise FixtureError("could not enable accessibility on the private bus")
 
 
-def keyboard_probe(app, compositor, view, sway, env):
+def keyboard_probe(app, compositor, keyboard_holder, view, sway, env):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -150,7 +161,7 @@ def keyboard_probe(app, compositor, view, sway, env):
         Atspi.set_timeout(1500, 3000)
     except GLib.Error as error:
         raise FixtureError("could not initialize accessibility on the private bus") from error
-    children = (app, compositor)
+    children = (app, compositor, keyboard_holder)
     schedule = (Atspi.Role.TOGGLE_BUTTON, "Sync & schedules")
     field = (Atspi.Role.ENTRY, "Daily sync times")
 
@@ -199,6 +210,8 @@ def keyboard_probe(app, compositor, view, sway, env):
         return wait_for(description, probe, children, 10)
 
     def keys(*args):
+        if keyboard_holder.poll() is not None or not keyboard_seat(sway):
+            raise FixtureError("the private virtual keyboard holder is not attached")
         if any(child.poll() is not None for child in children) or not foreground():
             raise FixtureError("the owned Studio view is not focused before virtual input")
         try:
@@ -208,13 +221,33 @@ def keyboard_probe(app, compositor, view, sway, env):
 
     def tab_to(target):
         focus, _ = observe(target[1] + " to mount", lambda _, shown: target in shown)
-        for _ in range(48):
+        print("Wayland keyboard trial: mounted " + target[1], flush=True)
+        for index in range(48):
             if focus == target:
+                print("Wayland keyboard trial: focused " + target[1], flush=True)
                 return
             previous = focus
             keys("-k", "Tab")
-            focus, _ = observe("keyboard focus to advance",
-                               lambda current, _: current is not None and current != previous)
+            try:
+                focus, _ = observe(f"keyboard focus to advance toward {target[1]} (Tab {index + 1})",
+                                   lambda current, _: current is not None and current != previous)
+            except FixtureError:
+                # Diagnostic probes must not turn the original missed focus into a pass.
+                try:
+                    current = state()
+                    outcome = ("absent" if not current or current[0] is None
+                               else "same" if current[0] == previous else "different")
+                    print("Wayland keyboard trial: focus after failed Tab: " + outcome, flush=True)
+                except Exception:
+                    print("Wayland keyboard trial: focus after failed Tab unavailable", flush=True)
+                print("Wayland keyboard trial: keyboard holder alive: "
+                      + ("yes" if keyboard_holder.poll() is None else "no"), flush=True)
+                try:
+                    print("Wayland keyboard trial: seat keyboard attached: "
+                          + ("yes" if keyboard_seat(sway) else "no"), flush=True)
+                except Exception:
+                    print("Wayland keyboard trial: seat keyboard status unavailable", flush=True)
+                raise
         raise FixtureError("Tab did not reach " + target[1])
 
     wait_for("focused owned Wayland view", foreground, children, 10)
@@ -285,7 +318,7 @@ def exercise(binary, keyboard=False):
                            encoding="utf-8")
 
     # Do not expose app logs or IPC reports, even on failure.
-    compositor = app = None
+    compositor = app = keyboard_holder = None
     try:
         print("Wayland experiment: starting private headless compositor", flush=True)
         compositor = subprocess.Popen(
@@ -326,6 +359,17 @@ def exercise(binary, keyboard=False):
         if keyboard:
             print("Wayland keyboard trial: checking virtual input and clipboard capabilities", flush=True)
             prepare_keyboard(globals_, sway, env)
+            # wtype creates the device and uploads its keymap before executing commands.
+            # A sleep-only invocation sends no keys and outlives the outer 180s limit.
+            # Keeping a device attached prevents capability removal and keyboard Leave
+            # between the short wtype invocations on a headless seat.
+            keyboard_holder = subprocess.Popen(
+                ["wtype", "-s", "240000"], env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            wait_for("stable virtual keyboard on private seat0", lambda: keyboard_seat(sway),
+                     (compositor, keyboard_holder), 10)
+            print("Wayland keyboard trial: private virtual keyboard attached", flush=True)
 
         print("Wayland experiment: seeding disposable state", flush=True)
         cli = (str(binary), "--home", str(fixture))
@@ -340,19 +384,21 @@ def exercise(binary, keyboard=False):
         print("Wayland experiment: waiting for the native view", flush=True)
         app = subprocess.Popen([*cli, "app"], env=env,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        children = (app, compositor, keyboard_holder) if keyboard else (app, compositor)
         view = wait_for("native Wayland view",
-                        lambda: studio_view(sway("-t", "get_tree"), app.pid),
-                        (app, compositor), 45)
+                        lambda: studio_view(sway("-t", "get_tree"), app.pid), children, 45)
         print("Wayland experiment: owned xdg-shell view, waiting for authenticated IPC", flush=True)
         wait_for("authenticated synthetic album",
                  lambda: authenticated_status(json.loads(command(*cli, "status", "--json", env=env))),
-                 (app, compositor), 10)
+                 children, 10)
         lock = fixture / ".weibo2gphotos.app.lock"
         if stat.S_IMODE(lock.stat().st_mode) != 0o600 or lock.stat().st_size == 0:
             raise FixtureError("the app did not hold the private fixture lock")
 
         if keyboard:
-            keyboard_probe(app, compositor, view, sway, env)
+            keyboard_probe(app, compositor, keyboard_holder, view, sway, env)
+            if keyboard_holder.poll() is not None or not keyboard_seat(sway):
+                raise FixtureError("the private virtual keyboard holder was lost before Close")
 
         print("Wayland experiment: requesting normal Close on the owned xdg-shell view", flush=True)
         if app.poll() is not None or studio_view(sway("-t", "get_tree"), app.pid) != view:
@@ -364,8 +410,10 @@ def exercise(binary, keyboard=False):
             raise FixtureError("Studio did not exit cleanly after Close")
         wait_for("closed view removal", lambda: not any(
             node.get("id") == view or node.get("pid") == app.pid
-            for node in tree_nodes(sway("-t", "get_tree"))), (compositor,), 5)
+            for node in tree_nodes(sway("-t", "get_tree"))), children[1:], 5)
 
+        if keyboard and (keyboard_holder.poll() is not None or not keyboard_seat(sway)):
+            raise FixtureError("the private virtual keyboard holder was lost before verification")
         if compositor.poll() is not None:
             raise FixtureError("the private compositor exited before verification")
         if (lock.exists() and lock.stat().st_size != 0) or before != snapshot():
@@ -374,7 +422,10 @@ def exercise(binary, keyboard=False):
         try:
             stop(app)
         finally:
-            stop(compositor)
+            try:
+                stop(keyboard_holder)
+            finally:
+                stop(compositor)
     if keyboard:
         print("Native Wayland keyboard/clipboard capability passed: actual Settings navigation, "
               "focused schedule Copy replaced the sentinel, clean Close and unchanged fixture.", flush=True)
