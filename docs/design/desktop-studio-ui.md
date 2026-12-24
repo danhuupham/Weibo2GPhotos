@@ -153,13 +153,19 @@ it again.
 Open **Albums** → **Library** to search profiles by title, Han name or Weibo
 UID. Switching between **Cover**, **Profile** and **Name and UID tools** starts
 at the top of that view. In **Profile**, **Save profile** and **Revert** stay
-visible while the fields scroll. Use the top bar to refresh the library. In
-**Cover**, click or activate any square photo tile to save it as the local
+visible while the fields scroll. **Remove local profile…** names the saved
+profile and focuses **Cancel** by default. Escape or activating Cancel returns
+focus to the removal button when it is available, otherwise to the Albums pane.
+Leaving Profile or Albums dismisses the removal review.
+Use the top bar to refresh the library. In **Cover**, click or activate any
+square photo tile to save it as the local
 cover; standard desktop windows fit each page of candidates on one screen,
 showing **Next** only when a second page exists, resetting to page 1 when
 changing albums or year slots, and keeping a saved cover visible even when it
-lies outside the current page or ranked shortlist. Select one album or all
-albums, then choose whether to force a re-apply. Preview and apply are separate
+lies outside the current page or ranked shortlist. Refresh keeps the loaded
+gallery (including an empty result), target and page visible until the focused
+read finishes. Select one album or all albums, then choose whether to force a
+re-apply. Preview and apply are separate
 actions. Changing the scope or **Force re-apply**, starting a preview or local
 pick, or leaving Cover closes an open Apply confirmation. Select **Apply
 covers…** again to review the current choice. **Sync Album** uses the saved
@@ -180,6 +186,8 @@ creation and replacement.
 In **Album Status**, the columns expand with the window. Use the left and
 right arrow keys to scroll when the columns no longer fit. Select a row and
 press Enter to inspect its saved destination. Escape closes the details.
+Refreshing the selected album keeps its last saved destination visible until
+the new read completes.
 
 #### Settings
 
@@ -206,8 +214,11 @@ family is unavailable, Studio uses the system font without discarding your
 choice. Expand **Fonts by area** for headings, navigation, workspace content and
 form fields, or table and diagnostic text. **Use default font** follows your
 Default font; **System** always requests the system font. A missing area font
-falls back to the effective default. Select **Apply appearance** to save a
-preview, or **Cancel** to restore your previous settings.
+falls back to the effective default. Album Status count cells use tabular digits
+in the table font when native shaping confirms equal advances; otherwise they
+try the bundled monospace face. Textual cells retain the chosen table font.
+Select **Apply appearance** to save a preview, or **Cancel** to restore your
+previous settings.
 
 ```json
 {
@@ -304,3 +315,35 @@ navigation, keyboard shortcuts and confirmation. The
 owns GPUI startup and shutdown. The
 [desktop runtime](../../crates/weibo2gphotos/src/desktop/runtime/mod.rs) owns
 shared operations and the authenticated IPC backend.
+
+
+### Synthetic first-use and recovery checks
+
+The offline acceptance tests use a fresh temporary database, synthetic source
+IDs and generated JPEGs. No account or existing library is needed.
+
+- The Studio [workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs)
+  exercise the first-run connection and album-library links without starting a
+  job or creating a library. The [album preview tests](../../crates/weibo2gphotos/src/desktop/runtime/album_preview.rs)
+  inventory a saved profile's first page without staging photos, reading another
+  source, or creating a sync record.
+- The [first-sync recovery test](../../crates/w2g-sync/tests/first_sync_recovery.rs)
+  saves two profiles, verifies and binds only the chosen destination with a
+  mock provider, and runs a one-page sync through the production runner. It then
+  cancels an Archive review, archives and unarchives one uploaded item,
+  applies a reviewed Trash selection without affecting its unselected peer,
+  and checks both a failed restore request and an accepted retry. The peer's
+  library state and the other unbound profile remain unchanged. An accepted
+  restore batch is not independent confirmation from Google Photos.
+- The existing [photo workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/photos/mod.rs)
+  check selections on other pages, Cancel, and the restore receipt.
+
+Run the portable service regression and, on a Studio-capable test build, the
+Studio tests:
+
+```sh
+cargo test --locked -p w2g-sync --test first_sync_recovery
+cargo test --locked -p weibo2gphotos --features gpui-studio,gpui-ui-test --lib
+```
+
+These are synthetic acceptance checks, not live provider verification.

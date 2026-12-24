@@ -6,9 +6,13 @@ use crate::desktop::gpui_ui::locale::tr;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    sync::Arc,
 };
 
-use gpui::{App, Div, Global, Rgba, SharedString, WindowAppearance, div, prelude::*, px};
+use gpui::{
+    App, Div, Font, FontFeatures, Global, Pixels, Rgba, SharedString, WindowAppearance, div, font,
+    prelude::*, px,
+};
 use gpui_component::{
     Icon, IconName, Theme, ThemeColor, ThemeMode, ThemeRegistry,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
@@ -69,7 +73,7 @@ impl Global for MotionDefault {}
 
 // Scope the cached typography the same way as the palette: virtual lists can
 // also read it directly from their own App when their cells are mounted later.
-struct RoleFamilies(Rc<[SharedString; 4]>);
+struct RoleFamilies(Rc<[SharedString; 4]>, Font);
 impl Global for RoleFamilies {}
 
 pub(super) fn with_role_font<E: Styled>(element: E, role: FontRole) -> E {
@@ -83,6 +87,48 @@ pub(super) fn role_font_in<E: Styled>(element: E, role: FontRole, cx: &App) -> E
         .try_global::<RoleFamilies>()
         .map(|fonts| fonts.0[role.index()].clone());
     apply_role_family(element, family)
+}
+
+pub(super) fn numeric_font_in<E: Styled>(element: E, cx: &App) -> E {
+    match cx.try_global::<RoleFamilies>() {
+        Some(fonts) => element.font(fonts.1.clone()),
+        None => element,
+    }
+}
+
+#[cfg(feature = "studio-demo")]
+pub(super) fn native_data_faces(cx: &App) -> (SharedString, Font) {
+    let roles = cx.global::<RoleFamilies>();
+    (roles.0[FontRole::Data.index()].clone(), roles.1.clone())
+}
+
+fn equal_digit_widths(cx: &App, face: &Font, size: Pixels) -> bool {
+    let text = cx.text_system();
+    let id = text.resolve_font(face);
+    let zero = f32::from(text.layout_width(id, size, '0'));
+    zero > 0.
+        && ('0'..='9').all(|digit| {
+            text.advance(id, size, digit).is_ok()
+                && (f32::from(text.layout_width(id, size, digit)) - zero).abs() <= 0.01
+        })
+}
+
+fn numeric_font(cx: &App, data_family: SharedString, size: Pixels) -> Font {
+    // Retain the selected data family if its tabular digits are actually supported.
+    let mut preferred = font(data_family);
+    preferred.features = FontFeatures(Arc::new(vec![("tnum".into(), 1)]));
+    if equal_digit_widths(cx, &preferred, size) {
+        return preferred;
+    }
+    // The bundled face is loaded by the native window; Kit's installed mono
+    // family is a second chance if that font could not be registered.
+    [
+        font("IBM Plex Mono"),
+        font(Theme::global(cx).mono_font_family.clone()),
+    ]
+    .into_iter()
+    .find(|face| equal_digit_widths(cx, face, size))
+    .unwrap_or(preferred)
 }
 
 fn apply_role_family<E: Styled>(element: E, family: Option<SharedString>) -> E {
@@ -122,7 +168,7 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         // before overriding Classic or applying the user's font and contrast.
         Theme::change(mode, None, cx);
     }
-    let fonts = RoleFamilies(Rc::new(style.resolve_roles(&font_family, cx)));
+    let families = Rc::new(style.resolve_roles(&font_family, cx));
     let bundled = super::appearance::config(style.palette, mode, cx);
     let classic = bundled.is_none();
     let config = bundled.unwrap_or_else(|| match mode {
@@ -146,7 +192,12 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     let brushes = (!classic).then(|| Rc::new(Theme::global(cx).colors));
     COMMUNITY_BRUSHES.with_borrow_mut(|paint| paint.clone_from(&brushes));
     cx.set_global(CommunityBrushes(brushes));
-    cx.set_global(fonts);
+    let numeric = numeric_font(
+        cx,
+        families[FontRole::Data.index()].clone(),
+        px(f32::from(style.size) * 0.875),
+    );
+    cx.set_global(RoleFamilies(families, numeric));
     cx.set_global(palette);
     cx.set_global(style);
     PAINT_PALETTE.set(palette);

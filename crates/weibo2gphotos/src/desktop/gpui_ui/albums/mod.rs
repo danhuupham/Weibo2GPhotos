@@ -70,7 +70,10 @@ enum Confirmation {
         destination: String,
     },
     Discard(Destination),
-    Remove(String),
+    Remove {
+        id: u64,
+        name: String,
+    },
     ApplyCovers {
         id: u64,
         scope: Option<ExactCoverScope>,
@@ -81,10 +84,11 @@ enum Confirmation {
 impl Confirmation {
     fn review_id(&self) -> Option<u64> {
         match self {
-            Self::ApplyCovers { id, .. } | Self::Preview { id, .. } | Self::Bind { id, .. } => {
-                Some(*id)
-            }
-            _ => None,
+            Self::ApplyCovers { id, .. }
+            | Self::Preview { id, .. }
+            | Self::Bind { id, .. }
+            | Self::Remove { id, .. } => Some(*id),
+            Self::Discard(_) => None,
         }
     }
 }
@@ -197,6 +201,7 @@ pub(crate) struct AlbumsPane {
     review_id: u64,
     cancel_focus: gpui::FocusHandle,
     preview_focus: gpui::FocusHandle,
+    remove_focus: gpui::FocusHandle,
     apply_cover_focus: gpui::FocusHandle,
     retry_cover_focus: gpui::FocusHandle,
     pane_focus: gpui::FocusHandle,
@@ -288,6 +293,7 @@ impl AlbumsPane {
             review_id: 0,
             cancel_focus: cx.focus_handle().tab_stop(true),
             preview_focus: cx.focus_handle().tab_stop(true),
+            remove_focus: cx.focus_handle().tab_stop(true),
             apply_cover_focus: cx.focus_handle().tab_stop(true),
             retry_cover_focus: cx.focus_handle().tab_stop(true),
             pane_focus: cx.focus_handle(),
@@ -539,6 +545,7 @@ impl AlbumsPane {
                 Confirmation::ApplyCovers { .. }
                     | Confirmation::Preview { .. }
                     | Confirmation::Bind { .. }
+                    | Confirmation::Remove { .. }
             )
         ) {
             self.confirmation = None;
@@ -549,6 +556,7 @@ impl AlbumsPane {
     fn cancel_return_focus(&self) -> ReviewReturnFocus {
         match self.confirmation {
             Some(Confirmation::Preview { .. }) => ReviewReturnFocus::PreviewSync,
+            Some(Confirmation::Remove { .. }) => ReviewReturnFocus::RemoveProfile,
             Some(Confirmation::ApplyCovers { .. }) => ReviewReturnFocus::ApplyCovers,
             _ => ReviewReturnFocus::Pane,
         }
@@ -562,6 +570,7 @@ impl AlbumsPane {
     ) {
         let focus = match target {
             ReviewReturnFocus::PreviewSync if self.can_review_preview() => &self.preview_focus,
+            ReviewReturnFocus::RemoveProfile if self.can_remove_profile() => &self.remove_focus,
             ReviewReturnFocus::ApplyCovers
                 if self.stage == Stage::Covers && self.cover_scope_ready() =>
             {
@@ -611,7 +620,12 @@ impl AlbumsPane {
                     }
                 }
                 Some(Confirmation::Discard(dest)) => self.go(dest, cx),
-                Some(Confirmation::Remove(name)) => self.remove(name, cx),
+                Some(Confirmation::Remove { name, .. }) => {
+                    if self.can_remove_profile() && self.draft.original_name.as_ref() == Some(&name)
+                    {
+                        self.remove(name, cx);
+                    }
+                }
                 Some(Confirmation::ApplyCovers { scope, force, .. }) => {
                     self.start_cover_job(scope, false, force, cx);
                 }
@@ -1121,6 +1135,14 @@ impl AlbumsPane {
             )
     }
 
+    fn can_remove_profile(&self) -> bool {
+        self.stage == Stage::Profile
+            && self.draft.original_name.is_some()
+            && self.draft.original_name == self.selected
+            && !self.writing
+            && self.confirmation.is_none()
+    }
+
     fn profile_buttons(&self, cx: &mut Context<'_, Self>) -> Div {
         let save = primary_button(
             "save-profile",
@@ -1161,17 +1183,28 @@ impl AlbumsPane {
                     button(
                         "remove-profile",
                         tr("Remove local profile…"),
-                        !self.writing,
+                        self.can_remove_profile(),
                         false,
                         cx,
                         move |pane, cx| {
-                            pane.confirmation = Some(Confirmation::Remove(name.clone()));
-                            cx.notify();
+                            if pane.can_remove_profile()
+                                && pane.draft.original_name.as_ref() == Some(&name)
+                            {
+                                pane.review_id = pane.review_id.wrapping_add(1);
+                                pane.confirmation = Some(Confirmation::Remove {
+                                    id: pane.review_id,
+                                    name: name.clone(),
+                                });
+                                cx.notify();
+                            }
                         },
                     )
-                    .when(!self.writing, |remove| {
-                        remove.text_color(tone(Tone::Danger))
-                    }),
+                    .when(self.can_remove_profile(), |remove| {
+                        remove
+                            .track_focus(&self.remove_focus)
+                            .text_color(tone(Tone::Danger))
+                    })
+                    .debug_selector(|| "remove-profile".into()),
                 )
             })
     }
@@ -1329,7 +1362,10 @@ impl AlbumsPane {
                                 pane.stage = stage;
                             }
                             if stage != Stage::Covers
-                                || matches!(pane.confirmation, Some(Confirmation::Bind { .. }))
+                                || matches!(
+                                    pane.confirmation,
+                                    Some(Confirmation::Bind { .. } | Confirmation::Remove { .. })
+                                )
                             {
                                 pane.dismiss_review(cx);
                             }
@@ -1372,10 +1408,10 @@ impl AlbumsPane {
         let confirmation = self.confirmation.as_ref()?;
         let review_id = confirmation.review_id();
         let cancel_return = self.cancel_return_focus();
-        let commit_label = if matches!(cancel_return, ReviewReturnFocus::ApplyCovers) {
-            tr("Apply Covers")
-        } else {
-            tr("Confirm")
+        let commit_label = match confirmation {
+            Confirmation::ApplyCovers { .. } => tr("Apply Covers"),
+            Confirmation::Remove { .. } => tr("Remove local profile"),
+            _ => tr("Confirm"),
         };
         // Do not reuse a pressed control when a different review replaces it.
         let control_id = |name: &'static str| {
@@ -1393,7 +1429,7 @@ impl AlbumsPane {
                 &[&destination, &name],
             ),
             Confirmation::Discard(_) => tr("Discard unsaved profile changes?").to_owned(),
-            Confirmation::Remove(name) => message(
+            Confirmation::Remove { name, .. } => message(
                 "Remove local profile “{}”? Uploaded history and Google Photos items stay unchanged.",
                 &[&name],
             ),
@@ -1671,6 +1707,7 @@ impl ButtonLook {
 enum ReviewReturnFocus {
     Pane,
     PreviewSync,
+    RemoveProfile,
     ApplyCovers,
 }
 
@@ -1775,6 +1812,7 @@ fn album_control(
                     Some(
                         Confirmation::Bind { .. }
                             | Confirmation::Preview { .. }
+                            | Confirmation::Remove { .. }
                             | Confirmation::ApplyCovers { .. }
                     )
                 )
@@ -2340,6 +2378,185 @@ mod gpui_tests {
         } else {
             Err("Cancel did not fall back to the Albums pane with disabled Preview sync".into())
         }
+    }
+
+    #[gpui::test]
+    async fn remove_profile_review_preserves_keyboard_focus_and_exact_scope(
+        cx: &mut TestAppContext,
+    ) {
+        let result = check_remove_profile_review(cx).await;
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    async fn check_remove_profile_review(
+        cx: &mut TestAppContext,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        cx.update(gpui_component::init);
+        let (_tmp, runtime) = preview_test_runtime(&[
+            ("Synthetic profile", "123456"),
+            ("Synthetic replacement", "123457"),
+        ])?;
+        let before = runtime.get_config_sync();
+        let observed = runtime.clone();
+        let (window, mut cx, opener) = focus_remove_profile(runtime, cx).await?;
+        assert!(window.read_with(&cx, |pane, _| pane.confirmation.is_none())?);
+
+        for dismissal in ["escape", "enter"] {
+            // Reopen using only the focus restored by the first cancellation.
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            let (reviewing, cancel_focused) = window.update(&mut cx, |pane, window, _| {
+                (
+                    matches!(&pane.confirmation, Some(Confirmation::Remove { name, .. }) if name == "Synthetic profile"),
+                    pane.cancel_focus.is_focused(window),
+                )
+            })?;
+            assert!(reviewing, "Enter must review the exact selected profile");
+            assert!(cancel_focused, "Remove profile review must focus Cancel");
+            cx.simulate_keystrokes(dismissal);
+            cx.run_until_parked();
+            assert!(
+                window.update(&mut cx, |pane, window, _| {
+                    pane.confirmation.is_none() && opener.is_focused(window)
+                })?,
+                "{dismissal} must return focus to Remove local profile"
+            );
+            assert_eq!(observed.get_config_sync(), before);
+        }
+
+        // An open preview review must not be replaced by the disabled Remove control.
+        window.update(&mut cx, |pane, window, cx| {
+            pane.preview_focus.focus(window, cx);
+        })?;
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(window.update(&mut cx, |pane, window, _| {
+            matches!(pane.confirmation, Some(Confirmation::Preview { .. }))
+                && pane.cancel_focus.is_focused(window)
+                && !opener.is_rendered(window)
+        })?);
+        click_album_action(&mut cx, "remove-profile")?;
+        assert!(window.read_with(&cx, |pane, _| {
+            matches!(pane.confirmation, Some(Confirmation::Preview { .. }))
+        })?);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(window.read_with(&cx, |pane, _| pane.confirmation.is_none())?);
+        cx.update(|window, cx| opener.focus(window, cx));
+        cx.run_until_parked();
+
+        // An abandoned rendered confirmation must not resolve a replacement review.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let abandoned = window.read_with(&cx, |pane, _| {
+            assert!(matches!(&pane.confirmation, Some(Confirmation::Remove { name, .. }) if name == "Synthetic profile"));
+            pane.confirmation.as_ref().and_then(Confirmation::review_id)
+        })?;
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        window.update(&mut cx, |pane, _, cx| {
+            pane.show_album("Synthetic replacement".to_owned(), cx);
+        })?;
+        cx.run_until_parked();
+        click_album_action(&mut cx, "remove-profile")?;
+        window.update(&mut cx, |pane, window, cx| {
+            assert!(matches!(&pane.confirmation, Some(Confirmation::Remove { name, .. }) if name == "Synthetic replacement"));
+            assert!(pane.cancel_focus.is_focused(window));
+            pane.answer_rendered(abandoned, true, cx);
+        })?;
+        cx.run_until_parked();
+        assert_eq!(
+            observed.get_config_sync(),
+            before,
+            "stale Confirm cannot remove either profile"
+        );
+        assert!(window.read_with(&cx, |pane, _| {
+            matches!(&pane.confirmation, Some(Confirmation::Remove { name, .. }) if name == "Synthetic replacement")
+        })?);
+
+        // Leaving Profile dismisses the review; returning can reopen normally.
+        click_album_action(&mut cx, "album-stage-0")?;
+        assert!(window.update(&mut cx, |pane, window, _| {
+            pane.stage == Stage::Covers
+                && pane.confirmation.is_none()
+                && pane.pane_focus.is_focused(window)
+        })?);
+        click_album_action(&mut cx, "album-stage-1")?;
+        click_album_action(&mut cx, "remove-profile")?;
+
+        // When an asynchronous write disables the opener, Escape must not focus it.
+        cx.run_until_parked();
+        window.update(&mut cx, |pane, window, cx| {
+            assert!(pane.cancel_focus.is_focused(window));
+            pane.set_writing(true, cx);
+        })?;
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(window.update(&mut cx, |pane, window, _| {
+            pane.confirmation.is_none()
+                && pane.pane_focus.is_focused(window)
+                && !opener.is_focused(window)
+        })?);
+        assert_eq!(observed.get_config_sync(), before);
+
+        // A fresh, explicitly accepted review still removes only the named synthetic profile.
+        window.update(&mut cx, |pane, _, cx| pane.set_writing(false, cx))?;
+        click_album_action(&mut cx, "remove-profile")?;
+        click_album_action(&mut cx, "album-confirm")?;
+        let expected = before
+            .albums
+            .into_iter()
+            .filter(|album| album.name == "Synthetic profile")
+            .collect::<Vec<_>>();
+        assert_eq!(observed.get_config_sync().albums, expected);
+        Ok(())
+    }
+
+    async fn focus_remove_profile(
+        runtime: DesktopRuntime,
+        cx: &mut TestAppContext,
+    ) -> Result<
+        (
+            gpui::WindowHandle<AlbumsPane>,
+            VisualTestContext,
+            gpui::FocusHandle,
+        ),
+        Box<dyn std::error::Error>,
+    > {
+        let window = cx
+            .update(|cx| {
+                cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                    cx.new(|cx| AlbumsPane::new(runtime, window, cx))
+                })
+            })
+            .await?;
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(gpui::size(px(960.), px(560.)));
+        cx.run_until_parked();
+        window.update(&mut cx, |pane, window, cx| {
+            pane.show_album("Synthetic profile".to_owned(), cx);
+            pane.stage = Stage::Profile;
+            window.activate_window();
+            cx.notify();
+        })?;
+        cx.run_until_parked();
+
+        // Focus the real footer control without activating it by mouse.
+        let bounds = cx
+            .debug_bounds("remove-profile")
+            .ok_or("Remove local profile is not rendered")?;
+        let outside = gpui::point(px(2.), px(2.));
+        let modifiers = gpui::Modifiers::none();
+        cx.simulate_mouse_move(bounds.center(), None, modifiers);
+        cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(outside, Some(gpui::MouseButton::Left), modifiers);
+        cx.simulate_mouse_up(outside, gpui::MouseButton::Left, modifiers);
+        let opener = cx
+            .update(|window, app| window.focused(app))
+            .ok_or("Remove local profile did not receive focus")?;
+        Ok((window, cx, opener))
     }
 
     #[gpui::test]

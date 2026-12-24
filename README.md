@@ -641,7 +641,9 @@ filter by status, inspect the source post or set an uploaded photo as the cover.
 Studio and the CLI share `state.sqlite3`. It holds album assignments, upload
 history, pending work and cover choices. Read
 [storage and run safety](docs/design/storage-and-run-safety.md#the-state-database)
-before changing local state.
+before changing local state. Follow the
+[rollback procedure](docs/design/storage-and-run-safety.md#rollback-to-a-previous-build)
+before switching back to an older release.
 
 ## Development
 
