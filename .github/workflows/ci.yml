@@ -299,6 +299,14 @@ jobs:
           test -r "${icd[0]}"
           VK_DRIVER_FILES="${icd[0]}" bash .github/scripts/smoke-linux-studio-keyboard-journey.sh \
             target/debug/examples/studio-demo
+      - name: Build offline active-Vacuum close fixture
+        run: cargo build --locked -p weibo2gphotos --features studio-demo --example studio-active-vacuum-close
+      - name: Exercise native Close with an actual active Vacuum
+        run: |
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icd[0]}"
+          VK_DRIVER_FILES="${icd[0]}" bash .github/scripts/smoke-linux-studio-active-vacuum-close.sh \
+            target/debug/examples/studio-active-vacuum-close
 
   required-lints:
     # Keep the exact context required by the main ruleset. Linux failures now block a full PR.

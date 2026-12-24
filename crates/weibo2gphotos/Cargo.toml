@@ -19,6 +19,10 @@ path = "src/bin/weibo2gphotos-studio.rs"
 name = "studio-demo"
 required-features = ["studio-demo"]
 
+[[example]]
+name = "studio-active-vacuum-close"
+required-features = ["studio-demo"]
+
 [features]
 studio-demo = ["gpui-studio", "w2g-db/demo"]
 # Linux headless installs do not link GPUI.
