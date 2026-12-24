@@ -2,6 +2,7 @@
 """Stand-ins for Studio's external HWND/semantic focus guard; never send native input."""
 
 import importlib.util
+from itertools import cycle
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -9,7 +10,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 def load(name, filename):
@@ -107,6 +108,90 @@ class GuardTests(unittest.TestCase):
             self.rejected(api, "enter", view, smoke.OPENER)
             if field == "owner":
                 self.assertEqual(api.title_reads, 0)
+
+    def test_startup_waits_for_exact_owned_native_input_focus(self):
+        api = Desktop()
+        api.gui_focus = 0
+        api.GetDpiForWindow = lambda _hwnd: 96
+        api.GetWindowDpiAwarenessContext = lambda _hwnd: 4
+        api.GetAwarenessFromDpiAwarenessContext = lambda _context: 2
+        api.AreDpiAwarenessContextsEqual = lambda *_args: True
+
+        def client_rect(_hwnd, rect):
+            rect._obj.right, rect._obj.bottom = 960, 560
+            return True
+
+        api.GetClientRect = client_rect
+        child = Mock(pid=456)
+        child.poll.return_value = None
+        journey = Mock()
+        now = [100.]
+        sleeps = []
+
+        def settle_focus(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+            api.gui_focus = 123
+
+        def finish_journey():
+            api.gui_focus = 0
+            with self.assertRaisesRegex(RuntimeError, "not the exact foreground input window"):
+                smoke.send_key(api, 123, 456, "tab", state())
+            child.poll.return_value = 0
+            return "synthetic journey"
+
+        journey.return_value.run.side_effect = finish_journey
+        with patch.object(smoke.subprocess, "Popen", return_value=child) as launch, \
+                patch.object(smoke.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                patch.object(smoke.uia, "fixture_environment", return_value={}), \
+                patch.object(smoke.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(smoke.time, "sleep", side_effect=settle_focus):
+            self.assertEqual(smoke.run_demo(Path("offline-fixture.exe"), api, journey, "w2g-test-"),
+                             "synthetic journey")
+        self.assertEqual(launch.call_count, 1)
+        self.assertEqual(sleeps, [0.1])
+        self.assertEqual(journey.call_args.args[:3], (api, child, 123))
+        journey.return_value.run.assert_called_once_with()
+        child.kill.assert_not_called()
+        self.assertEqual(api.sent, [])
+
+    def test_startup_refuses_unready_or_exited_owned_window_without_input(self):
+        for field, value in (("owner", 999), ("title", "Another window"),
+                             ("gui_focus", 0), ("active_window", 999), ("gui_flags", 4),
+                             ("foreground", 999), ("foreground_race", None), ("exited", None)):
+            with self.subTest(field=field):
+                api = Desktop()
+                child = Mock(pid=456)
+                child.poll.return_value = 0 if field == "exited" else None
+                if field == "foreground_race":
+                    api.GetForegroundWindow = Mock(side_effect=cycle((123, 123, 999)))
+                elif field != "exited":
+                    setattr(api, field, value)
+                journey = Mock()
+                now = [100.]
+
+                def sleep(seconds):
+                    now[0] += seconds
+
+                expected = ("exited before foreground input was ready" if field == "exited"
+                            else "not ready before startup deadline")
+                with patch.object(smoke.subprocess, "Popen", return_value=child), \
+                        patch.object(smoke.subprocess, "CREATE_NO_WINDOW", 0, create=True), \
+                        patch.object(smoke.uia, "fixture_environment", return_value={}), \
+                        patch.object(smoke.time, "monotonic", side_effect=lambda: now[0]), \
+                        patch.object(smoke.time, "sleep", side_effect=sleep):
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        smoke.run_demo(Path("offline-fixture.exe"), api, journey, "w2g-test-")
+                journey.assert_not_called()
+                self.assertEqual(api.sent, [])
+                if field == "exited":
+                    self.assertEqual(now[0], 100.)
+                    child.kill.assert_not_called()
+                else:
+                    self.assertGreaterEqual(now[0], 135.)
+                    self.assertLessEqual(now[0], 135.1)
+                    child.kill.assert_called_once_with()
+                    child.wait.assert_called_once_with(timeout=10)
 
     def test_partial_pair_is_not_retried(self):
         api = Desktop()

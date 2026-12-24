@@ -167,15 +167,18 @@ def owned_thread(api, hwnd, pid):
     return thread if api.GetWindowTextW(hwnd, title, len(title)) and title.value == TITLE else 0
 
 
-def foreground(api, hwnd, pid):
+def foreground_ready(api, hwnd, pid):
     thread = owned_thread(api, hwnd, pid)
     info = GuiThread()
     info.size = c.sizeof(info)
-    require(thread and api.GetForegroundWindow() == hwnd
-            and api.GetGUIThreadInfo(thread, c.byref(info))
-            and info.active == hwnd and info.focus == hwnd and not info.flags & 0x1E
-            and api.GetForegroundWindow() == hwnd,
-            "Studio demo is not the exact foreground input window")
+    return bool(thread and api.GetForegroundWindow() == hwnd
+                and api.GetGUIThreadInfo(thread, c.byref(info))
+                and info.active == hwnd and info.focus == hwnd and not info.flags & 0x1E
+                and api.GetForegroundWindow() == hwnd)
+
+
+def foreground(api, hwnd, pid):
+    require(foreground_ready(api, hwnd, pid), "Studio demo is not the exact foreground input window")
 
 
 def matches(nodes, target):
@@ -362,12 +365,13 @@ def run_demo(binary, api, journey_type, prefix):
             deadline = time.monotonic() + 35
             while time.monotonic() < deadline and child.poll() is None:
                 hwnd = api.GetForegroundWindow()
-                if owned_thread(api, hwnd, child.pid):
-                    foreground(api, hwnd, child.pid)
+                # An owned foreground HWND can appear before its GUI-thread input focus settles.
+                if foreground_ready(api, hwnd, child.pid):
                     break
                 time.sleep(0.1)
             else:
-                raise RuntimeError("owned foreground Studio demo never appeared")
+                require(child.poll() is None, "Studio demo exited before foreground input was ready")
+                raise RuntimeError("owned Studio foreground input window was not ready before startup deadline")
             probe.active_session(api, child.pid)
             dpi = api.GetDpiForWindow(hwnd)
             context = api.GetWindowDpiAwarenessContext(hwnd)
