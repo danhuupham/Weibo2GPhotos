@@ -40,10 +40,12 @@ cleanup.
 3. Use synthetic names, account IDs and media. Run tests with mocks and
    temporary databases. Keep real accounts and library data out of development
    and CI.
-4. Run `cargo gate --fast` while iterating. For Rust changes, run
-   `cargo fmt --all --check` and a focused test for the affected code first. For
-   behavior changes, add an offline regression test and update the
-   [documentation](docs/README.md#writing-rules) in the same commit.
+4. While iterating, use a [scoped developer check](#development-tools) for the
+   affected package or test, rather than repeating the workspace gate after each
+   edit. For Rust changes, also run `cargo fmt --all --check` before committing.
+   For behavior changes, add an offline regression test and update the
+   [documentation](docs/README.md#writing-rules) in the same commit. Run the
+   full gate before pushing.
 
 On x86_64 Linux, follow the
 [headless build instructions](README.md#headless-linux-x86_64) and run
@@ -74,9 +76,44 @@ when choosing a library or upgrading Rust and dependencies.
 | When | Command | Coverage |
 | :--- | :--- | :--- |
 | Editing Markdown | `cargo check-docs` | Links, anchors, paths, crate table and page index |
-| Iterating locally | `cargo gate --fast` | Formatting, Clippy, tests, docs and fixture checks |
+| Iterating on one package | `python -B .github/scripts/dev-check.py check w2g-db` | Type-check that package and its dependencies, no final app/test binary link or test execution |
+| Focused regression | `python -B .github/scripts/dev-check.py test <package> <filter> --lib` | One explicitly selected test target and filter; fails if no test passes |
+| Studio regression | `python -B .github/scripts/dev-check.py studio <filter>` | Scoped Studio workspace tests with the same features as Windows CI |
+| Broader local check | `cargo gate --fast` | Workspace formatting, Clippy, tests, docs and fixtures |
 | Diagnosing Rust or Cargo versions (optional) | `cargo check-versions` | [Online diagnostic](docs/design/architecture.md#local-version-check) for the stable toolchain, direct dependencies and the lockfile |
 | Before pushing | `cargo gate` | Full [quality gate](docs/design/architecture.md#quality-gate), including Rustdoc and dependency checks |
+
+The optional [Python 3 developer helper](.github/scripts/dev-check.py) uses the
+standard library, streams the selected Cargo command, and reports its elapsed
+time and actual passing-test count. Run `python3` if Python uses that name on your
+system. For example:
+
+```sh
+python -B .github/scripts/dev-check.py check weibo2gphotos --studio --tests
+python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test destination_bindings
+python -B .github/scripts/dev-check.py studio desktop::gpui_ui::albums
+```
+
+Select exactly one library, named binary, or named integration-test target;
+`python -B .github/scripts/dev-check.py test --help` lists the switches. Narrow
+the filter to the affected module or regression while editing. `check` does not
+execute tests; run the actual regression before considering a behavior change
+verified. `studio` requires a Studio-capable build and uses the same
+`gpui-ui-test,studio-demo` feature set as hosted Windows tests. Its result
+checks the Studio workspace test name, not whether the test uses the GPUI
+visual harness: choose an actual `#[gpui::test]` for rendered behavior. For
+other feature combinations or targets, invoke Cargo directly. To verify the helper
+without compiling Rust, run
+`python -B .github/scripts/test-dev-check.py`; these stand-ins are not evidence
+that Rust or GPUI behavior passed.
+
+Keep the build target, feature set, and toolchain stable throughout an editing
+session. The first build of a cold cache can be expensive; switching checkout
+paths or feature sets may recompile code. Avoid cleaning the Cargo target for
+routine edits, and use separate target directories for concurrent builds rather
+than competing for the same Cargo lock. Run the existing full `cargo gate`
+before pushing, keep the normal Git hooks enabled, and wait for all required
+hosted CI checks before merging. The scoped helper is not an alternate gate.
 
 The full gate requires `cargo-machete` and `cargo-deny`. If you use
 `cargo-binstall`: `cargo binstall -y cargo-machete cargo-deny`. See the
