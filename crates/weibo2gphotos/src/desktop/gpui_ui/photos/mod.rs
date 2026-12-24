@@ -5,6 +5,13 @@ mod state;
 mod view;
 
 #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+mod first_profile_cleanup;
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+pub(super) use first_profile_cleanup::run_first_profile_cleanup;
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+pub(super) use gpui_tests::{require, require_equal};
+
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 mod loupe_tests;
 
 use crate::desktop::gpui_ui::{
@@ -184,6 +191,8 @@ pub(crate) struct PhotosPane {
     cleanup_review: Option<CleanupReview>,
     #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
     cleanup_preview_gate: Option<async_channel::Receiver<Option<String>>>,
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    action_gate: Option<async_channel::Receiver<()>>,
     cleanup_id: u64,
     busy: bool,
     notices: Option<Entity<Notices>>,
@@ -258,6 +267,8 @@ impl PhotosPane {
             cleanup_review: None,
             #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
             cleanup_preview_gate: None,
+            #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+            action_gate: None,
             cleanup_id: 0,
             busy: false,
             notices: None,
@@ -864,7 +875,12 @@ impl PhotosPane {
         cx.notify();
     }
 
-    fn request_action(&mut self, kind: PhotoActionKind, cx: &mut Context<'_, Self>) {
+    fn request_action(
+        &mut self,
+        kind: PhotoActionKind,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.busy || self.loading || self.loupe.target.is_some() || self.cleanup_review.is_some()
         {
             return;
@@ -877,6 +893,9 @@ impl PhotosPane {
         if targets.is_empty() {
             return;
         }
+        // Focus the persistent pane at dispatch, before selection changes
+        // remove the clicked action. A later completion must not take focus.
+        self.focus.focus(window, cx);
         self.run_action(kind, cx, move |runtime, stop| {
             runtime
                 .apply_photo_action_sync(kind, targets, Some(stop))
@@ -947,7 +966,7 @@ impl PhotosPane {
         }
     }
 
-    fn confirm_cleanup(&mut self, id: u64, cx: &mut Context<'_, Self>) {
+    fn confirm_cleanup(&mut self, id: u64, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.busy || self.results_loading(cx) || self.cleanup_review.as_ref().is_none_or(|review| {
             review.id != id
                 || !matches!(&review.result, Some(Ok(preview)) if preview.actionable_count() > 0)
@@ -962,7 +981,12 @@ impl PhotosPane {
         else {
             return;
         };
-        self.focus_cleanup_review = true;
+        // Apply can remove the reviewed action's toolbar button. Unlike
+        // Cancel, return focus to the persistent pane immediately so a
+        // subsequent navigation or dialog can own focus without interference.
+        self.cleanup_opener = None;
+        self.focus_cleanup_review = false;
+        self.focus.focus(window, cx);
         cx.emit(PhotoDialogChanged);
         self.run_action(kind, cx, move |runtime, stop| {
             runtime
@@ -983,7 +1007,17 @@ impl PhotosPane {
         cx.emit(NoticeEvent::Clear(NoticeSource::Photos));
         let runtime = self.runtime.clone();
         let stop = Arc::clone(&self.stop);
-        let task = cx.background_spawn(async move { work(runtime, &stop) });
+        #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+        let gate = self.action_gate.take();
+        let task = cx.background_spawn(async move {
+            #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+            if let Some(gate) = gate
+                && gate.recv().await.is_err()
+            {
+                return Err("Fixture action gate closed".to_owned());
+            }
+            work(runtime, &stop)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| this.action_done(kind, result, cx));
@@ -1508,7 +1542,10 @@ mod gpui_tests {
 
     #[cfg(debug_assertions)]
     #[track_caller]
-    pub(super) fn require(condition: bool, expectation: &str) -> Result<(), String> {
+    pub(in crate::desktop::gpui_ui) fn require(
+        condition: bool,
+        expectation: &str,
+    ) -> Result<(), String> {
         if condition {
             Ok(())
         } else {
@@ -1518,7 +1555,10 @@ mod gpui_tests {
 
     #[cfg(debug_assertions)]
     #[track_caller]
-    pub(super) fn require_equal<L, R>(actual: &L, expected: &R) -> Result<(), String>
+    pub(in crate::desktop::gpui_ui) fn require_equal<L, R>(
+        actual: &L,
+        expected: &R,
+    ) -> Result<(), String>
     where
         L: std::fmt::Debug + PartialEq<R> + ?Sized,
         R: std::fmt::Debug + ?Sized,
@@ -1675,7 +1715,9 @@ mod gpui_tests {
                 "pending search cannot open cleanup",
             )?;
             // A stale rendered callback must also be rejected by the pane itself.
-            pane.update(cx, |pane, cx| pane.request_action(kind, cx));
+            cx.update(|window, app| {
+                pane.update(app, |pane, cx| pane.request_action(kind, window, cx));
+            });
         }
         pane.read_with(cx, |pane, _| {
             require_equal(&pane.cleanup_id, &id)?;
@@ -1731,28 +1773,30 @@ mod gpui_tests {
             require_equal(&preview.items()[0].pid.as_deref(), &Some(fresh.1.as_str()))?;
             Ok::<_, String>(())
         })?;
-        pane.update(cx, |pane, cx| {
-            let id = pane
-                .cleanup_review
-                .as_ref()
-                .ok_or("ready review missing")?
-                .id;
-            // A stale Apply callback must stop even with an otherwise valid preview.
-            pane.note
-                .update(cx, |input, cx| input.set_text("changed note", cx));
-            require(
-                pane.results_loading(cx),
-                "the changed input invalidates the review",
-            )?;
-            pane.confirm_cleanup(id, cx);
-            require(!pane.busy, "stale Apply must not start an action")?;
-            require_equal(
-                &pane.cleanup_review.as_ref().map(|review| review.id),
-                &Some(id),
-            )?;
-            pane.note
-                .update(cx, |input, cx| input.set_text("ghi chu moi", cx));
-            Ok::<_, String>(())
+        cx.update(|window, app| {
+            pane.update(app, |pane, cx| {
+                let id = pane
+                    .cleanup_review
+                    .as_ref()
+                    .ok_or("ready review missing")?
+                    .id;
+                // A stale Apply callback must stop even with an otherwise valid preview.
+                pane.note
+                    .update(cx, |input, cx| input.set_text("changed note", cx));
+                require(
+                    pane.results_loading(cx),
+                    "the changed input invalidates the review",
+                )?;
+                pane.confirm_cleanup(id, window, cx);
+                require(!pane.busy, "stale Apply must not start an action")?;
+                require_equal(
+                    &pane.cleanup_review.as_ref().map(|review| review.id),
+                    &Some(id),
+                )?;
+                pane.note
+                    .update(cx, |input, cx| input.set_text("ghi chu moi", cx));
+                Ok::<_, String>(())
+            })
         })?;
         click_cleanup_control(cx, "cleanup-cancel")?;
         pane.read_with(cx, |pane, _| {
@@ -2642,8 +2686,8 @@ mod gpui_tests {
                 }
             }
             #[cfg(not(debug_assertions))]
-            pane.update(cx, |pane, cx| {
-                pane.request_action(kind, cx);
+            cx.update(|window, app| {
+                pane.update(app, |pane, cx| pane.request_action(kind, window, cx));
             });
             cx.run_until_parked();
             pane.read_with(cx, |pane, _| {

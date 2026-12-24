@@ -176,8 +176,11 @@ the hidden entry is still selected. An item shared with an unselected tracked
 photo, or whose destination is also assigned to another saved album slot, is
 blocked. The preview checks
 local keys and bindings; it does not list albums added outside the app. Cancel
-makes no changes. If the checked selection or its saved bindings change, preview
-it again.
+makes no changes and returns focus to the review opener when it is still
+available. Applying a reviewed or direct photo action focuses the persistent
+Photos pane as work starts, keeping keyboard shortcuts available if the
+selection controls disappear after success. If the checked selection or its
+saved bindings change, preview it again.
 
 #### Albums
 
@@ -409,11 +412,28 @@ IDs and generated JPEGs. No account or existing library is needed.
   inventory a saved profile's first page without staging photos, reading another
   source, or creating a sync record.
 - The [album workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/mod.rs)
-  open New, save a local profile, review and cancel its first binding, and then
-  refresh after a separately verified mock binding. They check the exact
-  destination and source in Preview, a distinct peer profile, and cancellation
-  without starting a sync. The positive Studio binding callback uses a live
-  client and is not exercised by this fixture.
+  open New, save a local profile, and cancel or confirm the first binding.
+  Confirm uses the production collection verifier and guarded local write with
+  scripted collection reads and an empty in-memory credential store. Edited
+  reviews, invalid IDs, refused or malformed reads and a peer-owned destination
+  cannot change the saved binding. The accepted exact read saves only the chosen
+  profile, clears the input and shows its localized receipt. They also check
+  the exact source and destination in Preview with a distinct peer, using the
+  production read-only inventory with a scripted first-page source. They then
+  seed known post-sync photo rows in that same temporary library and window
+  (the separate core test below exercises actual sync orchestration). A hidden
+  alias blocks Apply; Cancel leaves the library untouched and restores focus.
+  The test holds one dispatched Archive before the mock request to verify
+  pending focus and retained selection without a mutation. Activity retains
+  focus when that action settles. A subsequent held Unarchive is followed by
+  navigation to the Loupe before the next Photos frame; the Loupe owns focus
+  from its first frame and after settlement. Actual Studio Archive, Unarchive,
+  Trash and Activity's Open Trash route verify exactly one shared item per
+  accepted batch, preservation of the unrelated peer and both a failed
+  Restore and an accepted retry with localized receipts. Ctrl+J still opens
+  Activity after the selection controls disappear, including after a compact
+  Vietnamese Restore. The mock provider and offline artwork never access real
+  accounts or photos.
 - The [first-sync recovery test](../../crates/w2g-sync/tests/first_sync_recovery.rs)
   saves two profiles, verifies and binds only the chosen destination with a
   mock provider, and runs a one-page sync through the production runner. It then
