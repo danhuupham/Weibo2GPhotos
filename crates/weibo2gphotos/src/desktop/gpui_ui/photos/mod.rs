@@ -166,6 +166,7 @@ pub(crate) struct PhotosPane {
     filters: Filters,
     page: Option<PhotosPage>,
     loading: bool,
+    retaining_refresh: bool,
     error: Option<String>,
     query_id: u64,
     search_id: u64,
@@ -239,6 +240,7 @@ impl PhotosPane {
             filters: Filters::default(),
             page: None,
             loading: false,
+            retaining_refresh: false,
             error: None,
             query_id: 0,
             search_id: 0,
@@ -290,6 +292,8 @@ impl PhotosPane {
     pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         if !self.loading {
             self.load(true, cx);
+            // A settled empty page is still a successful result for this query.
+            self.retaining_refresh = self.page.is_some();
         }
     }
 
@@ -323,8 +327,16 @@ impl PhotosPane {
         self.body_scroll.set_offset(gpui::Point::default());
     }
 
+    fn note_pending(&self, cx: &Context<'_, Self>) -> bool {
+        self.note.read(cx).text().trim() != self.filters.note.trim()
+    }
+
     fn results_loading(&self, cx: &Context<'_, Self>) -> bool {
-        self.loading || self.note.read(cx).text().trim() != self.filters.note.trim()
+        self.loading || self.note_pending(cx)
+    }
+
+    fn retaining_refresh_results(&self, cx: &Context<'_, Self>) -> bool {
+        self.retaining_refresh && !self.note_pending(cx)
     }
 
     fn note_changed(&mut self, field: &Entity<Input>, cx: &mut Context<'_, Self>) {
@@ -366,6 +378,7 @@ impl PhotosPane {
         self.query_id = self.query_id.wrapping_add(1);
         let query_id = self.query_id;
         self.loading = true;
+        self.retaining_refresh = false;
         self.error = None;
         self.jump.update(cx, |input, cx| {
             input.set_text(&self.filters.page.to_string(), cx);
@@ -401,6 +414,7 @@ impl PhotosPane {
                     };
                 }
                 this.loading = false;
+                this.retaining_refresh = false;
                 match result {
                     Ok(page) => {
                         this.filters.page = page.page;
@@ -1144,6 +1158,223 @@ mod gpui_tests {
     }
 
     #[cfg(debug_assertions)]
+    fn check_photos_refresh_interval(
+        pane: &Entity<PhotosPane>,
+        cx: &mut gpui::VisualTestContext,
+        clock: &gpui::BackgroundExecutor,
+        refresh_key: &gpui::Keystroke,
+        mut check: impl FnMut(&mut gpui::VisualTestContext, bool),
+    ) {
+        let previous = pane.read_with(cx, |pane, _| pane.query_id);
+        cx.update(|window, app| window.dispatch_keystroke(refresh_key.clone(), app));
+        pane.read_with(cx, |pane, _| {
+            assert!(pane.loading);
+            assert_eq!(pane.query_id, previous.wrapping_add(1));
+        });
+        for _ in 0..256 {
+            let pending = pane.read_with(cx, |pane, _| pane.loading);
+            check(cx, pending);
+            assert_eq!(
+                cx.debug_bounds("photos-refresh-loading")
+                    .is_some_and(|bounds| {
+                        bounds.size.width > gpui::px(0.) && bounds.size.height > gpui::px(0.)
+                    }),
+                pending,
+                "show a visible progress indicator without replacing the settled count"
+            );
+            if !pending {
+                break;
+            }
+            assert!(
+                clock.tick(),
+                "the real Photos refresh must still be runnable"
+            );
+        }
+        pane.read_with(cx, |pane, _| {
+            assert!(
+                !pane.loading && pane.error.is_none(),
+                "sample the entire refresh"
+            );
+            assert_eq!(pane.query_id, previous.wrapping_add(1));
+        });
+        cx.run_until_parked();
+        check(cx, false);
+        assert!(cx.debug_bounds("photos-refresh-loading").is_none());
+    }
+
+    #[cfg(debug_assertions)]
+    fn photos_refresh_summary(
+        cx: &mut gpui::VisualTestContext,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let tree = cx
+            .update(|window, app| {
+                window.refresh();
+                window.draw(app).clear(app);
+                window.debug_a11y_tree_json()
+            })
+            .ok_or("render Photos")?;
+        let tree: serde_json::Value = serde_json::from_str(&tree)?;
+        let id = format!("{:?}", gpui::ElementId::from("photos-page-summary"));
+        let nodes = tree["nodes"]
+            .as_object()
+            .ok_or("find the accessibility node map")?;
+        let label = nodes
+            .values()
+            .find(|node| node["element_id"] == id && node["aria"]["role"] == "Status")
+            .and_then(|node| node["aria"]["label"].as_str())
+            .ok_or("announce the rendered photo summary")?;
+        if cx.debug_bounds("photos-pending-summary").is_some() {
+            return Err("retain the settled summary".into());
+        }
+        Ok(label.to_owned())
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn studio_refresh_keeps_settled_empty_and_populated_photos_visible(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::{
+            StudioRoot,
+            preferences::{Language, Style},
+        };
+        use gpui::{px, size};
+
+        let home = tempfile::tempdir().unwrap();
+        let db_path = home.path().join("state.sqlite3");
+        drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
+        let runtime = DesktopRuntime::with_credential_store(
+            home.path().to_path_buf(),
+            home.path().join("config.toml"),
+            db_path.clone(),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let clock = cx.executor();
+        cx.update(|app| {
+            let mut style = Style::current(app);
+            style.language = Language::En;
+            style.reduce_motion = true;
+            app.set_global(style);
+        });
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_accessibility_activation();
+        cx.simulate_keystrokes("4");
+        cx.run_until_parked();
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .unwrap();
+        let pane = studio.read_with(cx, |studio, _| studio.photos.as_ref().unwrap().clone());
+
+        let refresh_key = gpui::Keystroke::parse(if cfg!(target_os = "macos") {
+            "cmd-r"
+        } else {
+            "ctrl-r"
+        })
+        .expect("parse Studio refresh shortcut");
+        let sizes = [(960., 560.), (1440., 900.)];
+        for (width, height) in sizes {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let settled = note_search_status(cx).expect("render the settled empty Photos view");
+            assert_eq!(settled.0, ["No photos yet", "0 photos · Page 1 of 1"]);
+            let gallery = cx.debug_bounds("photos-gallery").unwrap();
+            let footer = cx.debug_bounds("photos-pagination").unwrap();
+            check_photos_refresh_interval(&pane, cx, &clock, &refresh_key, |cx, pending| {
+                let labels = note_search_status(cx).expect("keep the settled empty Photos view");
+                assert_eq!(labels.0[0], "No photos yet");
+                assert_eq!(
+                    labels.0[1],
+                    if pending {
+                        "0 photos · Page 1 of 1 · Loading photos…"
+                    } else {
+                        "0 photos · Page 1 of 1"
+                    }
+                );
+                assert_eq!(cx.debug_bounds("photos-gallery"), Some(gallery));
+                assert_eq!(cx.debug_bounds("photos-pagination"), Some(footer));
+            });
+        }
+
+        let key = photo_key(&make_cleanup_fixture(&db_path).expect("seed one real photo"));
+        pane.update(cx, |pane, _| {
+            let image = image::RgbaImage::from_pixel(32, 32, image::Rgba([60, 90, 130, 255]));
+            pane.thumbnails.insert(
+                key.clone(),
+                Ok(Arc::new(RenderImage::new([image::Frame::new(image)]))),
+            );
+        });
+        let token = w2g_db::db_version_token(&db_path);
+        check_photos_refresh_interval(&pane, cx, &clock, &refresh_key, |cx, pending| {
+            if pending {
+                let labels = note_search_status(cx)
+                    .expect("the previous empty page remains until the new DB read settles");
+                assert_eq!(
+                    labels.0,
+                    ["No photos yet", "0 photos · Page 1 of 1 · Loading photos…"]
+                );
+            } else {
+                assert_eq!(
+                    photos_refresh_summary(cx).expect("retain the rendered page summary"),
+                    "1 photo · Page 1 of 1"
+                );
+                assert!(cx.debug_bounds("photos-media-0").is_some());
+            }
+        });
+        click_cleanup_control(cx, "photos-select-0").expect("select the real fixture tile");
+
+        for (width, height) in sizes {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            assert_eq!(
+                photos_refresh_summary(cx).expect("retain the rendered page summary"),
+                "1 photo · Page 1 of 1"
+            );
+            let media = cx.debug_bounds("photos-media-0").unwrap();
+            let footer = cx.debug_bounds("photos-pagination").unwrap();
+            check_photos_refresh_interval(&pane, cx, &clock, &refresh_key, |cx, pending| {
+                assert_eq!(
+                    photos_refresh_summary(cx).expect("retain the rendered page summary"),
+                    if pending {
+                        "1 photo · Page 1 of 1 · Loading photos…"
+                    } else {
+                        "1 photo · Page 1 of 1"
+                    }
+                );
+                assert_eq!(cx.debug_bounds("photos-media-0"), Some(media));
+                assert_eq!(cx.debug_bounds("photos-pagination"), Some(footer));
+                pane.read_with(cx, |pane, _| {
+                    assert_eq!(pane.page_items().first().map(photo_key), Some(key.clone()));
+                    assert!(pane.selection.selected.contains_key(&key));
+                    assert!(pane.thumbnails.get(&key).is_some_and(Result::is_ok));
+                });
+            });
+        }
+        assert_eq!(w2g_db::db_version_token(&db_path), token);
+    }
+
+    #[cfg(debug_assertions)]
+    fn edit_note_during_refresh(
+        pane: &Entity<PhotosPane>,
+        cx: &mut gpui::VisualTestContext,
+        previous: u64,
+        edit: gpui::Keystroke,
+    ) -> u64 {
+        let refresh_query = pane.update(cx, |pane, cx| {
+            pane.refresh(cx);
+            assert!(pane.loading);
+            assert_eq!(pane.query_id, previous.wrapping_add(1));
+            pane.query_id
+        });
+        cx.update(|window, app| window.dispatch_keystroke(edit, app));
+        pane.read_with(cx, |pane, app| {
+            assert!(pane.loading);
+            assert_eq!(pane.note.read(app).text(), "missinga");
+        });
+        refresh_query
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn compact_note_search_keeps_no_results_pending_until_the_latest_edit_settles(
         cx: &mut TestAppContext,
@@ -1222,8 +1453,11 @@ mod gpui_tests {
         });
         assert_eq!(status(cx), settled);
 
-        cx.simulate_input("a");
+        // A real note edit during a same-query refresh must supersede its retained empty result.
+        let first_query =
+            edit_note_during_refresh(&pane, cx, first_query, gpui::Keystroke::parse("a").unwrap());
         assert_eq!(status(cx), pending);
+        assert!(cx.debug_bounds("photos-refresh-loading").is_none());
 
         clock.advance_clock(Duration::from_millis(150));
         cx.simulate_input("b");
@@ -2616,6 +2850,7 @@ mod gpui_tests {
     fn photo_text_values(
         cx: &mut gpui::VisualTestContext,
         language: crate::desktop::gpui_ui::preferences::Language,
+        preview_heading: Option<&str>,
     ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         use crate::desktop::gpui_ui::{preferences::Style, theme};
 
@@ -2632,10 +2867,31 @@ mod gpui_tests {
         let tree: serde_json::Value = serde_json::from_str(&text)
             .map_err(|err| format!("parse accessibility tree: {err}"))?;
         let nodes = tree["nodes"].as_object().ok_or("accessibility node map")?;
+        if let Some(heading) = preview_heading
+            && !nodes
+                .values()
+                .any(|node| node["aria"]["role"] == "Heading" && node["aria"]["label"] == heading)
+        {
+            return Err(format!("missing accessible preview heading: {heading}").into());
+        }
         Ok(nodes
             .values()
             .filter_map(|node| node["aria"]["value"].as_str().map(str::to_owned))
             .collect())
+    }
+
+    fn localized_photo_detail(
+        path: &std::path::Path,
+    ) -> Result<PhotoDetail, Box<dyn std::error::Error>> {
+        let mut detail = make_cleanup_detail_fixture(path)?;
+        "shared-pid".clone_into(&mut detail.item.pid);
+        detail.item.filename = Some("synthetic-preview.jpg".to_owned());
+        detail.item.album_name = Some("Album Alpha".to_owned());
+        "no_face".clone_into(&mut detail.item.status);
+        detail.screen_name = None;
+        "applied".clone_into(&mut detail.item.caption_status);
+        detail.caption_attempts = 1;
+        Ok(detail)
     }
 
     #[gpui::test]
@@ -2651,14 +2907,8 @@ mod gpui_tests {
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         let db_path = temp.path().join("empty.sqlite3");
         drop(w2g_db::SyncDatabase::open(&db_path).expect("create empty db"));
-        let mut detail = make_cleanup_detail_fixture(&temp.path().join("fixture.sqlite3"))
+        let detail = localized_photo_detail(&temp.path().join("fixture.sqlite3"))
             .expect("seed an offline photo");
-        detail.item.pid = "shared-pid".to_owned();
-        detail.item.album_name = Some("Album Alpha".to_owned());
-        detail.item.status = "no_face".to_owned();
-        detail.screen_name = None;
-        detail.item.caption_status = "applied".to_owned();
-        detail.caption_attempts = 1;
         let runtime = DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
@@ -2703,7 +2953,8 @@ mod gpui_tests {
             (Language::Vi, "Không thấy khuôn mặt · "),
         ];
         for (language, known) in languages {
-            let values = photo_text_values(cx, language).expect("read rendered Photos tile text");
+            let values =
+                photo_text_values(cx, language, None).expect("read rendered Photos tile text");
             assert!(
                 values.iter().any(|value| value == "Album Alpha"),
                 "{values:?}"
@@ -2740,7 +2991,8 @@ mod gpui_tests {
             cx.notify();
         });
         for (language, known) in languages {
-            let values = photo_text_values(cx, language).expect("read rendered Loupe text");
+            let values = photo_text_values(cx, language, Some("synthetic-preview.jpg"))
+                .expect("read rendered Loupe text");
             let expected = format!("{known}Album Alpha · 100");
             assert!(values.contains(&expected), "{values:?}");
             let (cover, caption) = if language == Language::Vi {

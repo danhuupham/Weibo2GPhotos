@@ -2254,10 +2254,30 @@ mod tests {
         AdvancingDuplicate,
         AdvancingEmpty,
         EmptyCollectionThenMatch,
-        DeepenRetryWithOneSpareAndTwoSparseCollections,
+        EndlessEmptyCollection,
+        CollectionHttp(u16),
+        OptionalHttp(u16),
+        OptionalAborted,
+        CatalogThrottled,
         CollectionCursorCycle,
         UnusableCollectionRows,
         BulkMatches,
+    }
+
+    impl KeywordFixture {
+        fn uses_collection_filters(self) -> bool {
+            matches!(
+                self,
+                Self::EmptyCollectionThenMatch
+                    | Self::EndlessEmptyCollection
+                    | Self::OptionalHttp(_)
+                    | Self::OptionalAborted
+                    | Self::CatalogThrottled
+                    | Self::CollectionCursorCycle
+                    | Self::UnusableCollectionRows
+                    | Self::CollectionHttp(_)
+            )
+        }
     }
 
     struct MultiItemSearchBackend {
@@ -2265,12 +2285,12 @@ mod tests {
         keyword_fixture: KeywordFixture,
         trashed: Mutex<Vec<String>>,
         archived: Mutex<Vec<String>>,
-        stop_after_mutation: Mutex<Option<Arc<StopEvent>>>,
+        stop_on_fixture_event: Mutex<Option<Arc<StopEvent>>>,
     }
 
     impl MultiItemSearchBackend {
         fn request_fixture_stop(&self) {
-            let stop = self.stop_after_mutation.lock().unwrap().take();
+            let stop = self.stop_on_fixture_event.lock().unwrap().take();
             if let Some(stop) = stop {
                 stop.set();
             }
@@ -2377,23 +2397,23 @@ mod tests {
                         .collect::<Vec<_>>();
                     return Ok(json!([items, null]));
                 }
-                if matches!(
-                    self.keyword_fixture,
-                    KeywordFixture::EmptyCollectionThenMatch
-                        | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
-                        | KeywordFixture::CollectionCursorCycle
-                        | KeywordFixture::UnusableCollectionRows
-                ) {
-                    if self.keyword_fixture
-                        == KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
-                        && args[2].as_str().is_some()
-                    {
-                        return Err(RpcError::HttpStatus {
-                            status: 429,
-                            body: "rate limited".to_owned(),
-                            retry_after: None,
-                            url: String::new(),
-                        });
+                if self.keyword_fixture.uses_collection_filters() {
+                    if args[2].as_str().is_some() {
+                        match self.keyword_fixture {
+                            KeywordFixture::OptionalHttp(status) => {
+                                return Err(RpcError::HttpStatus {
+                                    status,
+                                    body: "fixture failure".to_owned(),
+                                    retry_after: None,
+                                    url: String::new(),
+                                });
+                            }
+                            KeywordFixture::OptionalAborted => {
+                                self.request_fixture_stop();
+                                return Err(RpcError::Aborted("fixture stop".to_owned()));
+                            }
+                            _ => {}
+                        }
                     }
                     if self.keyword_fixture == KeywordFixture::EmptyCollectionThenMatch
                         && args[2].as_str().is_some()
@@ -2406,7 +2426,10 @@ mod tests {
                     let token = matches!(
                         self.keyword_fixture,
                         KeywordFixture::EmptyCollectionThenMatch
-                            | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
+                            | KeywordFixture::CollectionHttp(429)
+                            | KeywordFixture::OptionalHttp(_)
+                            | KeywordFixture::OptionalAborted
+                            | KeywordFixture::CatalogThrottled
                     )
                     .then_some("kw-deepen");
                     return Ok(json!([
@@ -2437,11 +2460,13 @@ mod tests {
             let mut w = w2g_gphotos::proto::ProtoWriter::new();
             if matches!(
                 self.keyword_fixture,
-                KeywordFixture::EmptyCollectionThenMatch
-                    | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
-                    | KeywordFixture::CollectionCursorCycle
-                    | KeywordFixture::UnusableCollectionRows
+                KeywordFixture::RepeatedCursor | KeywordFixture::MalformedAfterFirst
             ) {
+                w.write_message(1, |item| item.write_str(4, "dk-b"))
+                    .unwrap();
+                return Ok(w.into_bytes());
+            }
+            if self.keyword_fixture.uses_collection_filters() {
                 let screens_filter =
                     w2g_gphotos::rpc::protocol::encode_special_category_filter(14).unwrap();
                 let mut reader = w2g_gphotos::proto::ProtoReader::new(req);
@@ -2458,6 +2483,22 @@ mod tests {
                 }
                 if f8.as_deref() == Some(screens_filter.as_slice()) {
                     match (self.keyword_fixture, tok.as_deref()) {
+                        (KeywordFixture::EndlessEmptyCollection, _) => {
+                            w.write_str(2, &format!("empty-{earlier}")).unwrap();
+                        }
+                        (KeywordFixture::CollectionHttp(status), Some("col-sparse-p2")) => {
+                            return Err(RpcError::HttpStatus {
+                                status,
+                                body: if status == 403 {
+                                    "UNAUTHENTICATED"
+                                } else {
+                                    "fixture"
+                                }
+                                .to_owned(),
+                                url: String::new(),
+                                retry_after: None,
+                            });
+                        }
                         (KeywordFixture::UnusableCollectionRows, None) => {
                             // Non-empty wire page whose rows lack usable dedup keys.
                             w.write_message(1, |item| item.write_str(4, "")).unwrap();
@@ -2468,7 +2509,7 @@ mod tests {
                             w.write_str(2, "col-sparse-p2").unwrap();
                         }
                         (
-                            KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections,
+                            KeywordFixture::OptionalHttp(_) | KeywordFixture::OptionalAborted,
                             Some("col-sparse-p2"),
                         )
                         | (KeywordFixture::EmptyCollectionThenMatch, Some("col-sparse-p4")) => {
@@ -2488,9 +2529,10 @@ mod tests {
                             )));
                         }
                     }
-                } else if self.keyword_fixture
-                    == KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
-                {
+                } else if matches!(
+                    self.keyword_fixture,
+                    KeywordFixture::OptionalHttp(_) | KeywordFixture::OptionalAborted
+                ) {
                     match tok.as_deref() {
                         None => w.write_str(2, "docs-sparse-p2").unwrap(),
                         Some("docs-sparse-p2") => {
@@ -2558,14 +2600,17 @@ mod tests {
             &self,
         ) -> Result<HashMap<String, w2g_gphotos::rpc::protocol::DocumentCluster>, RpcError>
         {
+            if self.keyword_fixture == KeywordFixture::CatalogThrottled {
+                self.search_calls.fetch_add(1, Ordering::SeqCst);
+                return Err(RpcError::HttpStatus {
+                    status: 429,
+                    body: "fixture catalog throttle".to_owned(),
+                    url: String::new(),
+                    retry_after: None,
+                });
+            }
             let mut clusters = HashMap::new();
-            if matches!(
-                self.keyword_fixture,
-                KeywordFixture::EmptyCollectionThenMatch
-                    | KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections
-                    | KeywordFixture::CollectionCursorCycle
-                    | KeywordFixture::UnusableCollectionRows
-            ) {
+            if self.keyword_fixture.uses_collection_filters() {
                 clusters.insert(
                     "fixture docs".to_owned(),
                     w2g_gphotos::rpc::protocol::DocumentCluster {
@@ -2615,7 +2660,7 @@ mod tests {
             keyword_fixture,
             trashed: Mutex::default(),
             archived: Mutex::default(),
-            stop_after_mutation: Mutex::default(),
+            stop_on_fixture_event: Mutex::default(),
         });
         let rpc: Arc<dyn RpcBackend> = Arc::<MultiItemSearchBackend>::clone(&backend);
         let client = GPhotosClient::with_backend("auth=mock", rpc).with_retry_sleeps(false);
@@ -2702,7 +2747,7 @@ mod tests {
             }
             let (backend, client) = search_fixture_backend(KeywordFixture::BulkMatches);
             let stop = Arc::new(StopEvent::new());
-            *backend.stop_after_mutation.lock().unwrap() = Some(Arc::clone(&stop));
+            *backend.stop_on_fixture_event.lock().unwrap() = Some(Arc::clone(&stop));
             let ledger = if archive {
                 &backend.archived
             } else {
@@ -2758,7 +2803,7 @@ mod tests {
             set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 2);
             ledger.lock().unwrap().clear();
             let retry_stop = Arc::new(StopEvent::new());
-            *backend.stop_after_mutation.lock().unwrap() = Some(Arc::clone(&retry_stop));
+            *backend.stop_on_fixture_event.lock().unwrap() = Some(Arc::clone(&retry_stop));
             let (successful, retried) = run(&retry_stop);
             // The fresh run settled its only target, so a simultaneous stop is not a partial apply.
             assert!(retry_stop.is_set());
@@ -2892,7 +2937,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_collection_blocks_search_and_archive_without_hiding_observed_matches() {
+    fn missing_collection_reports_failure_but_keeps_completed_keyword_archive() {
         use w2g_sync::maint::search_trash::SearchScanStatus::Unavailable;
 
         let dir = TempDir::new().unwrap();
@@ -2913,20 +2958,20 @@ mod tests {
         assert_eq!(result.status, Unavailable);
         assert_eq!(
             (result.sources_checked, result.matched, result.archived),
-            (1, 1, 0)
+            (1, 1, 1)
         );
         assert_eq!(
             result.unavailable_collections,
             ["Missing fixture collection"]
         );
         assert!(!result.is_successful());
-        assert_eq!(*backend.archived.lock().unwrap(), Vec::<String>::new());
+        assert_eq!(backend.archived.lock().unwrap().as_slice(), &["dk-a"]);
         assert_eq!(*backend.trashed.lock().unwrap(), Vec::<String>::new());
         let notes = db
             .read_view()
             .uploaded_notes_for_dedup_keys(&["dk-a"])
             .unwrap();
-        assert_eq!(notes["dk-a"], None);
+        assert!(notes["dk-a"].is_some());
     }
 
     #[test]
@@ -2992,6 +3037,19 @@ mod tests {
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 2);
         assert_eq!(*backend.trashed.lock().unwrap(), Vec::<String>::new());
         assert!(db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
+
+        // A finished collection must not authorize the stalled keyword's other matches.
+        record_budget_fixture(&db, "collection", "dk-b");
+        settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
+        let mixed = run(&settings, false);
+        assert_scan(&mixed, Stalled, (2, 1, 1));
+        assert_eq!(mixed.completed_sources, 1);
+        assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-b"]);
+        assert!(db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
+        assert_eq!(
+            restore_test_source(&settings, &client, "search:poster", true).unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -3061,18 +3119,19 @@ mod tests {
 
         let (backend, client) = search_fixture_backend(KeywordFixture::EmptyCollectionThenMatch);
 
-        // Quota runs out after two empty pages with distinct cursors.
+        // Preview can still plan the two keyword matches if quota runs out mid-collection.
         set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 4);
         let partial = search_and_trash_pass_with_sleep(
             &settings,
             &db.db_path,
             Some(&client),
-            false,
+            true,
             None,
             false,
         )
         .unwrap();
         assert_scan(&partial, Partial, (2, 2, 0));
+        assert_eq!(partial.completed_sources, 1);
         assert_eq!(partial.required_pages_read, 4);
         assert_eq!(backend.search_calls.load(Ordering::SeqCst), 4);
         assert_eq!(*backend.trashed.lock().unwrap(), Vec::<String>::new());
@@ -3121,85 +3180,254 @@ mod tests {
     }
 
     #[test]
-    fn collection_cursor_cycles_and_unusable_rows_block_mutations() {
-        use w2g_sync::maint::search_trash::SearchScanStatus::Stalled;
+    fn scheduled_search_shares_one_budget_and_rations_empty_collection_pages() {
+        use w2g_gphotos::search::{RpcBudget, SEARCH_RPC_LIMIT, SEARCH_RPC_WINDOW_SEC};
+        use w2g_sync::maint::search_trash::SearchScanStatus::{Complete, Partial};
 
-        // An empty page that points back to an earlier cursor blocks all changes.
-        let dir = TempDir::new().unwrap();
-        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
-        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
-        settings.search_trash.collections = vec![
-            "Screenshots & recordings".to_owned(),
-            "Fixture Docs".to_owned(),
-        ];
-        record_budget_fixture(&db, "kw-item", "dk-a");
-        record_budget_fixture(&db, "overlap-item", "dk-overlap");
-        let (backend_stalled, client_stalled) =
-            search_fixture_backend(KeywordFixture::CollectionCursorCycle);
-        let stalled = search_and_trash_pass_with_sleep(
-            &settings,
-            &db.db_path,
-            Some(&client_stalled),
-            false,
-            None,
-            false,
-        )
-        .unwrap();
-        assert_scan(&stalled, Stalled, (2, 2, 0));
-        assert_eq!(stalled.required_pages_read, 5);
-        assert_eq!(backend_stalled.search_calls.load(Ordering::SeqCst), 5);
-        assert_eq!(
-            *backend_stalled.trashed.lock().unwrap(),
-            Vec::<String>::new()
-        );
-        assert!(db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
-        assert!(db.read_view().has_uploaded_dedup_key("dk-overlap").unwrap());
-
-        // A non-empty wire page whose rows decode to no usable dedup keys fails with
-        // `WireDecode` and applies zero mutations.
-        let (backend_bad, client_bad) =
-            search_fixture_backend(KeywordFixture::UnusableCollectionRows);
-        let err = search_and_trash_pass_with_sleep(
-            &settings,
-            &db.db_path,
-            Some(&client_bad),
-            false,
-            None,
-            false,
-        )
-        .unwrap_err();
-        assert!(
-            err.to_string().contains("without usable dedup keys"),
-            "unexpected error: {err}"
-        );
-        assert_eq!(backend_bad.search_calls.load(Ordering::SeqCst), 3);
-        assert_eq!(*backend_bad.trashed.lock().unwrap(), Vec::<String>::new());
-        assert!(db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
-        assert!(db.read_view().has_uploaded_dedup_key("dk-overlap").unwrap());
+        assert_eq!((SEARCH_RPC_LIMIT, SEARCH_RPC_WINDOW_SEC), (55, 2700.0));
+        for available in [2, 4, 7, 8, 55] {
+            let dir = TempDir::new().unwrap();
+            let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+            settings.search_trash.scheduled_search_allow_all_albums = true;
+            settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
+            settings.search_trash.collections = vec![
+                "Screenshots & recordings".to_owned(),
+                "Fixture Docs".to_owned(),
+            ];
+            record_budget_fixture(&db, "keyword", "dk-a");
+            record_budget_fixture(&db, "second-collection", "dk-b");
+            let (backend, client) = search_fixture_backend(KeywordFixture::EndlessEmptyCollection);
+            set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - available);
+            let result =
+                auto_trash_pass_with_sleep(&settings, &db.db_path, Some(&client), None, false)
+                    .unwrap()
+                    .search;
+            let calls = available.min(8);
+            assert_eq!(result.required_pages_read, calls);
+            assert_eq!(backend.search_calls.load(Ordering::SeqCst), calls);
+            let mut budget =
+                RpcBudget::default_at(Some(dir.path().join(".search_rpc_budget.json")));
+            assert_eq!(budget.remaining(), available - calls);
+            if available >= 7 {
+                assert_eq!(result.capped_collections, ["Screenshots & recordings"]);
+            } else {
+                assert_eq!(result.capped_collections, Vec::<String>::new());
+            }
+            if available >= 8 {
+                assert_scan(&result, Complete, (3, 2, 2));
+                assert_eq!(
+                    backend.trashed.lock().unwrap().as_slice(),
+                    &["dk-a", "dk-b"]
+                );
+            } else {
+                assert_eq!(result.status, Partial);
+                assert!(!result.is_successful());
+                assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-a"]);
+            }
+            assert!(!db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
+            assert_eq!(
+                db.read_view().has_uploaded_dedup_key("dk-b").unwrap(),
+                available < 8
+            );
+        }
     }
 
     #[test]
-    fn optional_deepen_429_can_only_spend_the_call_left_after_required_collections() {
+    fn collection_auth_failure_cancels_changes_and_throttling_stops_further_reads() {
+        use w2g_sync::maint::search_trash::SearchScanStatus::Partial;
+        for status in [403, 429] {
+            let dir = TempDir::new().unwrap();
+            let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+            settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
+            settings.search_trash.collections = vec![
+                "Screenshots & recordings".to_owned(),
+                "Fixture Docs".to_owned(),
+            ];
+            record_budget_fixture(&db, "keyword", "dk-a");
+            let (backend, client) = search_fixture_backend(KeywordFixture::CollectionHttp(status));
+            let result = search_and_trash_pass_with_sleep(
+                &settings,
+                &db.db_path,
+                Some(&client),
+                false,
+                None,
+                false,
+            );
+            if status == 403 {
+                assert!(result.unwrap_err().is_google_auth_expired());
+                assert_eq!(backend.search_calls.load(Ordering::SeqCst), 4);
+                assert!(backend.trashed.lock().unwrap().is_empty());
+            } else {
+                let result = result.unwrap();
+                assert_scan(&result, Partial, (2, 1, 1));
+                assert_eq!(result.required_pages_read, 3);
+                assert_eq!(result.unavailable_collections, Vec::<String>::new());
+                // Two keyword reads, one empty collection page and three throttled attempts.
+                assert_eq!(backend.search_calls.load(Ordering::SeqCst), 6);
+                assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-a"]);
+            }
+        }
+    }
+
+    #[test]
+    fn collection_read_failures_skip_only_the_broken_collection() {
+        use w2g_sync::maint::search_trash::SearchScanStatus::{Stalled, Unavailable};
+
+        for (fixture, status, calls) in [
+            (KeywordFixture::CollectionCursorCycle, Stalled, 6),
+            (KeywordFixture::UnusableCollectionRows, Unavailable, 4),
+            (KeywordFixture::CollectionHttp(400), Unavailable, 5),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+            settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
+            settings.search_trash.collections = vec![
+                "Screenshots & recordings".to_owned(),
+                "Fixture Docs".to_owned(),
+            ];
+            record_budget_fixture(&db, "kw-item", "dk-a");
+            record_budget_fixture(&db, "overlap-item", "dk-overlap");
+            record_budget_fixture(&db, "other-collection", "dk-b");
+            let (backend, client) = search_fixture_backend(fixture);
+            let result = search_and_trash_pass_with_sleep(
+                &settings,
+                &db.db_path,
+                Some(&client),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+            let checked = if fixture == KeywordFixture::UnusableCollectionRows {
+                2
+            } else {
+                3
+            };
+            assert_scan(&result, status, (checked, 3, 3));
+            assert_eq!(result.completed_sources, 2);
+            assert_eq!(
+                result.required_pages_read,
+                if status == Stalled { calls } else { calls - 1 }
+            );
+            assert_eq!(backend.search_calls.load(Ordering::SeqCst), calls);
+            assert_eq!(
+                backend.trashed.lock().unwrap().as_slice(),
+                &["dk-a", "dk-overlap", "dk-b"]
+            );
+            assert!(!db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
+            assert!(!db.read_view().has_uploaded_dedup_key("dk-b").unwrap());
+        }
+    }
+
+    #[test]
+    fn optional_read_failures_preserve_completed_sources_or_cancel_explicitly() {
         use w2g_gphotos::search::SEARCH_RPC_LIMIT;
         use w2g_sync::maint::search_trash::SearchScanStatus::Complete;
+
+        for (mode, available, expected_attempts) in [
+            (KeywordFixture::OptionalHttp(429), 7, 7),
+            (KeywordFixture::OptionalHttp(429), 11, 9),
+            (KeywordFixture::OptionalHttp(400), 11, 7),
+            (KeywordFixture::OptionalHttp(401), 11, 7),
+            (KeywordFixture::OptionalAborted, 11, 7),
+        ] {
+            for dry_run in [true, false] {
+                let dir = TempDir::new().unwrap();
+                let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+                settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
+                settings.search_trash.collections = vec![
+                    "Screenshots & recordings".to_owned(),
+                    "Fixture Docs".to_owned(),
+                ];
+                record_budget_fixture(&db, "kw-item", "dk-a");
+                record_budget_fixture(&db, "overlap-item", "dk-overlap");
+                record_budget_fixture(&db, "col-only-item", "dk-col-only");
+                record_budget_fixture(&db, "second-col-item", "dk-b");
+
+                let (backend, client) = search_fixture_backend(mode);
+                let stop = Arc::new(StopEvent::new());
+                if mode == KeywordFixture::OptionalAborted {
+                    *backend.stop_on_fixture_event.lock().unwrap() = Some(Arc::clone(&stop));
+                }
+                set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - available);
+                let result = search_and_trash_pass_with_sleep(
+                    &settings,
+                    &db.db_path,
+                    Some(&client),
+                    dry_run,
+                    Some(&stop),
+                    false,
+                );
+                assert_eq!(
+                    backend.search_calls.load(Ordering::SeqCst),
+                    expected_attempts
+                );
+                if mode == KeywordFixture::OptionalHttp(401) {
+                    assert!(result.unwrap_err().is_google_auth_expired());
+                } else if mode == KeywordFixture::OptionalAborted {
+                    let summary = result.unwrap();
+                    assert_eq!(
+                        summary.status,
+                        w2g_sync::maint::search_trash::SearchScanStatus::Stopped
+                    );
+                    assert!(!summary.is_successful());
+                } else {
+                    let summary = result.unwrap();
+                    assert_scan(&summary, Complete, (3, 4, if dry_run { 0 } else { 4 }));
+                    assert_eq!(summary.completed_sources, 3);
+                    assert_eq!(summary.required_pages_read, 6);
+                    if !dry_run {
+                        let mut trashed = backend.trashed.lock().unwrap().clone();
+                        trashed.sort_unstable();
+                        assert_eq!(trashed, ["dk-a", "dk-b", "dk-col-only", "dk-overlap"]);
+                        assert_eq!(
+                            restore_test_source(&settings, &client, "search:poster", true).unwrap(),
+                            2
+                        );
+                        assert_eq!(
+                            restore_test_source(
+                                &settings,
+                                &client,
+                                "collection:Screenshots & recordings",
+                                true
+                            )
+                            .unwrap(),
+                            2
+                        );
+                        assert_eq!(
+                            restore_test_source(
+                                &settings,
+                                &client,
+                                "collection:Fixture Docs",
+                                true
+                            )
+                            .unwrap(),
+                            1
+                        );
+                        continue;
+                    }
+                }
+                assert!(backend.trashed.lock().unwrap().is_empty());
+                for key in ["dk-a", "dk-b", "dk-col-only", "dk-overlap"] {
+                    assert!(db.read_view().has_uploaded_dedup_key(key).unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_throttle_stops_further_reads_and_keeps_the_completed_keyword() {
+        use w2g_sync::maint::search_trash::SearchScanStatus::Partial;
 
         let dir = TempDir::new().unwrap();
         let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
         settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
-        settings.search_trash.collections = vec![
-            "Screenshots & recordings".to_owned(),
-            "Fixture Docs".to_owned(),
-        ];
-        record_budget_fixture(&db, "kw-item", "dk-a");
-        record_budget_fixture(&db, "overlap-item", "dk-overlap");
-        record_budget_fixture(&db, "col-only-item", "dk-col-only");
-        record_budget_fixture(&db, "second-col-item", "dk-b");
-
-        let (backend, client) =
-            search_fixture_backend(KeywordFixture::DeepenRetryWithOneSpareAndTwoSparseCollections);
-        // Only one call remains after the two keyword classes and two sparse collections.
-        set_recent_budget_usage(dir.path(), SEARCH_RPC_LIMIT - 7);
-        let summary = search_and_trash_pass_with_sleep(
+        settings.search_trash.collections = ["Missing A", "Missing B", "Screenshots & recordings"]
+            .map(str::to_owned)
+            .into();
+        record_budget_fixture(&db, "keyword", "dk-a");
+        let (backend, client) = search_fixture_backend(KeywordFixture::CatalogThrottled);
+        let result = search_and_trash_pass_with_sleep(
             &settings,
             &db.db_path,
             Some(&client),
@@ -3208,16 +3436,47 @@ mod tests {
             false,
         )
         .unwrap();
-
-        assert_scan(&summary, Complete, (3, 4, 4));
-        assert_eq!(summary.required_pages_read, 6);
-        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 7);
-        let mut trashed = backend.trashed.lock().unwrap().clone();
-        trashed.sort_unstable();
-        assert_eq!(trashed, ["dk-a", "dk-b", "dk-col-only", "dk-overlap"]);
+        assert_scan(&result, Partial, (1, 1, 1));
+        assert_eq!(result.completed_sources, 1);
+        assert_eq!(result.required_pages_read, 2);
+        // Two keyword classes, then exactly one exhausted catalog request; no second
+        // lookup, recognized-collection page, or optional keyword continuation.
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-a"]);
         assert_eq!(
             restore_test_source(&settings, &client, "search:poster", true).unwrap(),
-            2
+            1
+        );
+    }
+
+    #[test]
+    fn malformed_required_keyword_does_not_prevent_an_independent_collection() {
+        use w2g_sync::maint::search_trash::SearchScanStatus::Unavailable;
+        let dir = TempDir::new().unwrap();
+        let (mut settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        settings.search_trash.keywords = [("poster".to_owned(), KeywordScope::All)].into();
+        settings.search_trash.collections = vec!["Screenshots & recordings".to_owned()];
+        record_budget_fixture(&db, "keyword", "dk-a");
+        record_budget_fixture(&db, "collection", "dk-b");
+        let (backend, client) = search_fixture_backend(KeywordFixture::MalformedAfterFirst);
+        let result = search_and_trash_pass_with_sleep(
+            &settings,
+            &db.db_path,
+            Some(&client),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_scan(&result, Unavailable, (2, 1, 1));
+        assert_eq!(result.completed_sources, 1);
+        assert_eq!(result.required_pages_read, 2);
+        assert_eq!(backend.search_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk-b"]);
+        assert!(db.read_view().has_uploaded_dedup_key("dk-a").unwrap());
+        assert_eq!(
+            restore_test_source(&settings, &client, "search:poster", true).unwrap(),
+            0
         );
         assert_eq!(
             restore_test_source(
@@ -3227,10 +3486,6 @@ mod tests {
                 true
             )
             .unwrap(),
-            2
-        );
-        assert_eq!(
-            restore_test_source(&settings, &client, "collection:Fixture Docs", true).unwrap(),
             1
         );
     }
@@ -3343,7 +3598,7 @@ mod tests {
             keyword_fixture: KeywordFixture::Normal,
             trashed: Mutex::new(Vec::new()),
             archived: Mutex::new(Vec::new()),
-            stop_after_mutation: Mutex::default(),
+            stop_on_fixture_event: Mutex::default(),
         });
         let dyn_backend: Arc<dyn RpcBackend> = Arc::<MultiItemSearchBackend>::clone(&backend);
         let gp = GPhotosClient::with_backend("auth=mock", dyn_backend);
@@ -3423,7 +3678,7 @@ mod tests {
                 keyword_fixture: KeywordFixture::Normal,
                 trashed: Mutex::new(Vec::new()),
                 archived: Mutex::new(Vec::new()),
-                stop_after_mutation: Mutex::default(),
+                stop_on_fixture_event: Mutex::default(),
             });
             let gp = GPhotosClient::with_backend(
                 "auth=mock",

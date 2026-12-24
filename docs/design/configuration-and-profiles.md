@@ -218,26 +218,28 @@ Each keyword reads two result classes: most recent and most relevant (which
 includes archived items). An advancing token can require another keyword page
 even if the current page is empty or contains only known keys.
 
-Each collection follows fresh page tokens until it reaches the nonempty-page
-cap or the end of results. Every empty page uses search quota. A repeated
-token before the cap blocks the scan as `stalled`. A page with rows but no
-usable deduplication keys fails with a wire decode error.
+Search reads the required keyword pages first, then each eligible collection
+in order. Each collection stops at its first nonempty page, the end of
+results or **five pages total**, whichever comes first. If the fifth page
+still has a fresh cursor, `capped_collections` names that collection.
+This is a normal page limit. Later pages can still contain matches.
 
-A collection can read at most `SEARCH_RPC_LIMIT` pages per pass, even if the
-rolling quota refills. If either limit prevents a required read after the
-first page, the scan is `partial`.
-
-Search reads the required keyword pages and all eligible collections before
-it spends any remaining quota on optional keyword pages. See
-[Search completion and safe retry](#search-completion-and-safe-retry).
+Search spends any remaining quota on optional keyword pages. A recoverable
+read failure is logged and stops optional deepening without changing the
+required scan status. An explicit Stop, authentication failure or other fatal
+error still aborts before applying changes.
+A photo matched by multiple completed sources is processed once and keeps
+every matching source label for [recovery](#recovery).
 
 ### Budget and errors
 
 Preview and apply both spend the
 [shared rolling search budget](storage-and-run-safety.md#the-single-instance-lock).
-[RPC limits and pacing](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set)
-are documented separately. If quota runs out before required reads finish,
-[no search-driven changes are applied](#search-completion-and-safe-retry).
+Keywords and collections share [55 calls per rolling 45 minutes](../reference/gphotos-rpc.md#where-limits-and-pacing-are-set).
+Each search page attempt, including an empty page or a search retry, consumes
+one slot. Catalog lookups and transport-level authentication replay are not
+separately metered by this search budget. When quota runs out,
+[completed sources can still apply](#search-completion-and-safe-retry).
 
 ### Trash targets and scoping
 
@@ -307,24 +309,30 @@ permission.
 
 ### Search completion and safe retry
 
-A search-driven Trash or Archive command applies changes only after all required
-keyword classes and utility collections finish their configured first pass. JSON
-and TOON both report `status` alongside the existing counters: `complete`,
-`deferred` (quota prevented every required search read), `partial` (quota
-interrupted an unfinished scan after some reads), `unavailable` (a named
-collection could not be found), `stalled` (required pagination could not
-advance), or `stopped`. An unavailable collection is named in
-`unavailable_collections`. `required_pages_read` records actual required pages
-read, excluding optional deepening.
+Search & Trash and Search & Archive evaluate all required keyword classes as
+one group and each collection separately. If a required keyword read fails,
+its incomplete group cannot supply actionable matches; independent collections
+can still finish. A missing, unreadable or stalled collection does not discard
+other completed sources. Exhausted quota or persistent throttling stops further
+search reads, including collection lookups.
+An explicit stop during scanning or an authentication failure prevents the
+entire Search plan from applying.
 
-A blocked scan exits with code `1` and makes no search-driven photo changes,
-even if it observed candidates. A failed remote mutation batch after a complete
-scan also exits with code `1`; earlier successful batches stay applied. A dry
-run reports the observed count on an incomplete scan, not an exhaustive total.
-Ordinary configured page limits and optional keyword deepening are not errors.
+JSON and TOON report the overall `status` as `complete`, `deferred` (no page
+read before throttling), `partial` (quota interrupted the scan after some
+reads), `unavailable` (missing collection or unreadable source), `stalled`
+(required pagination could not advance), or `stopped`. Check
+`unavailable_collections` for names. `required_pages_read` counts decoded pages before optional deepening.
 
-If the user stops while applying a complete Search plan, the scan status
-stays `complete`. The result exits with code `1` and reports
+**An incomplete scan exits with code `1` and may have applied changes.** Check
+`completed_sources`, `trashed` or `archived`, and `failed` before retrying.
+Only finished sources contribute to the plan. With no completed sources,
+`matched` can show observed keyword candidates for diagnosis and no changes
+are made. A dry run never applies changes. Failed mutation batches also exit
+with code `1` and earlier successful batches stay applied.
+
+If the user stops during application, the scan status stays unchanged.
+The result exits with code `1` and reports
 `not_completed` for the remaining work, separately from confirmed changes and
 remote failures. Already confirmed changes stay applied. A request sent before
 the stop may have changed Google Photos even if its outcome was not confirmed.

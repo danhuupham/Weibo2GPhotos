@@ -57,14 +57,7 @@ verify_remembered_window_size() {
   phase='closing Studio after its normal resize'
   timeout 5 wmctrl -i -c "$xid"
   finish_studio
-  python3 -c '
-import json, sys
-size = json.load(sys.stdin)
-assert isinstance(size, dict) and set(size) == {"width", "height"}
-assert all(type(size[key]) in (int, float) and minimum <= size[key] <= 8192
-           for key, minimum in (("width", 960), ("height", 560)))
-assert (size["width"], size["height"]) != (1600, 900)
-' <"$saved"
+  python3 -I -B "$(dirname -- "${BASH_SOURCE[0]}")/check-linux-studio-window-size.py" <"$saved"
   cp -- "$saved" "$home/window-size.before"
 
   # Compare the same X11 client geometry on reopen, not logical JSON pixels
