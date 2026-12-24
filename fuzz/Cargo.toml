@@ -18,5 +18,9 @@ test = false
 doc = false
 bench = false
 
+[lints.rust]
+deprecated = "deny"
+future_incompatible = { level = "deny", priority = -1 }
+
 # Keep the fuzzing engine and nightly toolchain out of production builds.
 [workspace]

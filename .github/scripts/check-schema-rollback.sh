@@ -2,6 +2,7 @@
 # Offline release check for the schema v20 -> v21 transition. Both arguments
 # are trusted headless CLI binaries built from the corresponding revisions.
 set -euo pipefail
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 old=$(realpath -- "${1:?usage: check-schema-rollback.sh v20-binary v21-binary}")
 current=$(realpath -- "${2:?expected a schema v21 binary}")
@@ -38,43 +39,13 @@ snapshot() {
   cli "$binary" "$home" check-db --json >"$fixture/check.json"
   cli "$binary" "$home" album list --json >"$fixture/albums.json"
   cli "$binary" "$home" stats --json >"$fixture/stats.json"
-  python3 -I - "$fixture" "$home/state.sqlite3" "$schema" "$target" <<'PY'
-import json
-import sqlite3
-import sys
-from pathlib import Path
-
-root, db, schema, target = sys.argv[1:]
-root = Path(root)
-check = json.loads((root / "check.json").read_text())
-albums = json.loads((root / "albums.json").read_text())
-stats = json.loads((root / "stats.json").read_text())
-with sqlite3.connect(Path(db).as_uri() + "?mode=ro", uri=True) as conn:
-    assert conn.execute("PRAGMA user_version").fetchone() == (int(schema),)
-assert check["ok"] is True and check["integrity_ok"] is True and not check["issues"]
-assert albums["ok"] is True and albums["total"] == albums["count"] == 2
-assert {a["name"]: a["uids"] for a in albums["albums"]} == {
-    "Synthetic rollback Alpha": ["10001", "10002"],
-    "Synthetic rollback Beta": ["10003"],
-}
-assert stats["albums_count"] == 2 and stats["users_count"] == 3
-# Ignore the app-home-dependent db_path, but compare every album and stats field.
-Path(target).write_text(json.dumps({"albums": albums["albums"], "stats": stats}, sort_keys=True))
-PY
+  python3 -I -B "$script_dir/check-schema-rollback.py" snapshot "$fixture" "$home/state.sqlite3" "$schema" "$target"
 }
 
 phase='seeding real v20 database using the old CLI'
 cli "$old" "$live" album set --name 'Synthetic rollback Alpha' --uids 10001,10002 --json >"$fixture/seed-alpha.json"
 cli "$old" "$live" album set --name 'Synthetic rollback Beta' --uids 10003 --json >"$fixture/seed-beta.json"
-python3 -I - "$fixture/seed-alpha.json" "$fixture/seed-beta.json" <<'PY_SEED'
-import json, sys
-from pathlib import Path
-
-for count, path in enumerate(sys.argv[1:], 1):
-    result = json.loads(Path(path).read_text())
-    assert result["ok"] is True and result["count"] == count
-    assert result["remote_rename"]["attempted"] is False
-PY_SEED
+python3 -I -B "$script_dir/check-schema-rollback.py" seed "$fixture/seed-alpha.json" "$fixture/seed-beta.json"
 snapshot "$old" "$live" 20 "$fixture/before.json"
 
 phase='backing up the stopped fixture'
@@ -102,12 +73,7 @@ for command in check-db rebuild-indexes; do
   else
     test "$?" -eq 1
   fi
-  python3 -I -c '
-import json, sys
-report = json.load(sys.stdin)
-assert report["ok"] is False
-assert "uses schema v21;" in report["error"] and "requires v20" in report["error"]
-' <"$fixture/refused.json"
+  python3 -I -B "$script_dir/check-schema-rollback.py" refusal <"$fixture/refused.json"
 done
 # A refused downgrade must leave the v21 fixture readable and unchanged.
 snapshot "$current" "$live" 21 "$fixture/after-refusal.json"

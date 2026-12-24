@@ -78,7 +78,9 @@ winresource = "0.1"
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "warn", priority = -1 }
+deprecated = "deny"
 explicit_outlives_requirements = "warn"
+future_incompatible = { level = "deny", priority = -1 }
 macro_use_extern_crate = "warn"
 meta_variable_misuse = "warn"
 missing_debug_implementations = "warn"
