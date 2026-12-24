@@ -37,8 +37,9 @@ COMMIT = (50000, "Remove local profile")
 KEYS = {"albums": 0x35, "tab": 9, "enter": 13, "escape": 27}
 UIA_NAMES = tuple(name for _, name in (PROFILE, OPENER, REVIEW, CANCEL, COMMIT, DASHBOARD))
 
-# Read only matching names and focused elements under the launched HWND. Do not
-# use RootElement, global FocusedElement, UIA invocation, or any text/value pattern.
+# Read only matching names and focused elements under the launched HWND. Never
+# use RootElement, global FocusedElement, UIA invocation or arbitrary values.
+# The discard visual mode additionally reads the one exact focused synthetic timer.
 READ_UIA = uia.UIA_INIT + r"""
 Mark-Stage 'from_handle'
 $root = $A::FromHandle([IntPtr]([long]$env:W2G_UIA_HWND))
@@ -46,7 +47,11 @@ $owner = [int]$env:W2G_UIA_PID
 if ($null -eq $root -or $root.Current.ProcessId -ne $owner) { throw 'UIA root owner mismatch' }
 Mark-Stage 'conditions'
 [string[]]$names = $env:W2G_UIA_NAMES.Split([char]'|')
-if ($names.Length -ne 6) { throw 'Unexpected fixture name set' }
+$visual = $env:W2G_UIA_VISUAL -eq 'discard'
+if ((-not $visual -and $names.Length -ne 6) -or
+        ($visual -and ($names.Length -ne 7 -or $names[2] -ne 'Live Feed Watch interval in minutes'))) {
+    throw 'Unexpected fixture name set'
+}
 $conditions = @($P::new($A::HasKeyboardFocusProperty, $true))
 foreach ($name in $names) { $conditions += $P::new($A::NameProperty, $name) }
 $matching = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conditions)
@@ -72,6 +77,26 @@ function Read-Nodes($element, [string]$tag) {
         $runtimeId = $node.GetRuntimeId() -join ':'
         [string[]]$fields = @('UIA_ROW', $tag, $index.ToString($culture), $kind.ToString($culture),
             $visible.ToString($culture), $enabled.ToString($culture), $focused.ToString($culture), $runtimeId)
+        if ($visual) {
+            # Only the exact focused synthetic timer's value is read and only
+            # the fixed state index is emitted, not arbitrary provider text.
+            $value = -1
+            if ($index -eq 2 -and $kind -eq 50004 -and $focused -eq 1 -and $enabled -eq 1) {
+                $pattern = $null
+                if (-not $node.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -or
+                        $pattern.Current.IsReadOnly) { throw 'Synthetic timer not editable' }
+                $value = [Array]::IndexOf([string[]]@('30', '3', '31'), [string]$pattern.Current.Value)
+                if ($value -lt 0) { throw 'Unexpected synthetic timer state' }
+            }
+            [double[]]$box = @(0., 0., 0., 0.)
+            if ($visible -eq 1 -and (($index -eq 4 -and $kind -eq 50032) -or
+                    ($index -ge 5 -and $kind -eq 50000))) {
+                $rect = $current.BoundingRectangle
+                $box = @($rect.X, $rect.Y, $rect.Width, $rect.Height)
+            }
+            $fields += @($value.ToString($culture), $box[0].ToString('R', $culture),
+                $box[1].ToString('R', $culture), $box[2].ToString('R', $culture), $box[3].ToString('R', $culture))
+        }
         $records.Add([string]::Join('|', $fields))
     }
 }
@@ -89,7 +114,7 @@ foreach ($record in $records) { [Console]::Out.WriteLine($record) }
 """ + uia.UIA_END
 
 
-def parse_uia_rows(output):
+def parse_uia_rows(output, names=UIA_NAMES):
     lines = output.decode("utf-8-sig").splitlines()
     require(0 < len(lines) <= 1025 and lines[-1] == "UIA_OK", "invalid UIA response count or completion marker")
     state = {"all": [], "inside": []}
@@ -98,7 +123,7 @@ def parse_uia_rows(output):
         fields = line.split("|")
         require(len(fields) == 8 and fields[0] == "UIA_ROW", "invalid UIA row format")
         _, scope, index, kind, visible, enabled, focused, runtime_id = fields
-        require(scope in ("A", "D") and index in ("-1", *map(str, range(len(UIA_NAMES)))),
+        require(scope in ("A", "D") and index in ("-1", *map(str, range(len(names)))),
                 "unknown UIA scope or name index")
         require(kind.isascii() and kind.isdigit() and len(kind) == 5 and 50000 <= int(kind) <= 50040,
                 "invalid UIA control type")
@@ -112,7 +137,7 @@ def parse_uia_rows(output):
         require((scope, runtime_id) not in seen, "duplicate UIA runtime identity")
         seen.add((scope, runtime_id))
         state["all" if scope == "A" else "inside"].append(dict(
-            kind=int(kind), name=None if index == "-1" else UIA_NAMES[int(index)],
+            kind=int(kind), name=None if index == "-1" else names[int(index)],
             visible=visible == "1", enabled=enabled == "1", focused=focused == "1", id=runtime_id))
     return state
 
@@ -142,15 +167,18 @@ def owned_thread(api, hwnd, pid):
     return thread if api.GetWindowTextW(hwnd, title, len(title)) and title.value == TITLE else 0
 
 
-def foreground(api, hwnd, pid):
+def foreground_ready(api, hwnd, pid):
     thread = owned_thread(api, hwnd, pid)
     info = GuiThread()
     info.size = c.sizeof(info)
-    require(thread and api.GetForegroundWindow() == hwnd
-            and api.GetGUIThreadInfo(thread, c.byref(info))
-            and info.active == hwnd and info.focus == hwnd and not info.flags & 0x1E
-            and api.GetForegroundWindow() == hwnd,
-            "Studio demo is not the exact foreground input window")
+    return bool(thread and api.GetForegroundWindow() == hwnd
+                and api.GetGUIThreadInfo(thread, c.byref(info))
+                and info.active == hwnd and info.focus == hwnd and not info.flags & 0x1E
+                and api.GetForegroundWindow() == hwnd)
+
+
+def foreground(api, hwnd, pid):
+    require(foreground_ready(api, hwnd, pid), "Studio demo is not the exact foreground input window")
 
 
 def matches(nodes, target):
@@ -190,7 +218,11 @@ def send_key(api, hwnd, pid, key, state, target=None):
         require(review_ready(state), "Escape requires the exact synthetic review")
     else:
         require(not matches(state["all"], REVIEW), "navigation refused while review is open")
-    vk = KEYS[key]
+    send_pair(api, hwnd, pid, KEYS[key])
+
+
+def send_pair(api, hwnd, pid, vk):
+    """Send the one virtual key selected by the journey's semantic guard."""
     require(c.sizeof(probe.Input) == (40 if c.sizeof(probe.HANDLE) == 8 else 28),
             "unexpected INPUT ABI")
     events = (probe.Input * 2)()
@@ -229,12 +261,17 @@ def snapshot(home):
 
 
 class Journey:
+    names = UIA_NAMES
+    review_name = REVIEW[1]
+    read_uia = READ_UIA
+    parse_rows = staticmethod(parse_uia_rows)
+
     def __init__(self, api, process, hwnd, home, env):
         self.api, self.process, self.hwnd, self.home = api, process, hwnd, home
         self.deadline = time.monotonic() + 160
         self.marker = home / "uia-stage"
         self.env = dict(env, W2G_UIA_HWND=str(hwnd), W2G_UIA_PID=str(process.pid),
-                        W2G_UIA_NAMES="|".join(UIA_NAMES), W2G_UIA_REVIEW=REVIEW[1],
+                        W2G_UIA_NAMES="|".join(self.names), W2G_UIA_REVIEW=self.review_name,
                         W2G_UIA_STAGE_PATH=str(self.marker))
 
     def state(self, deadline=None):
@@ -253,7 +290,7 @@ class Journey:
             # A full timeout on the first read must not exhaust the deadline.
             limit = remaining * 2 / 3 if attempt == 0 else remaining
             try:
-                result = uia.uia_client(self.home, self.env, READ_UIA, min(limit, 20.))
+                result = uia.uia_client(self.home, self.env, self.read_uia, min(limit, 20.))
             except subprocess.TimeoutExpired:
                 # Read-only readiness query, never a retry of native keyboard input.
                 last_stage = uia.uia_timeout_stage(self.marker)
@@ -261,7 +298,7 @@ class Journey:
             require(result.returncode == 0, f"owned-window UI Automation query failed ({uia.uia_failure(result.stdout)})")
             require(time.monotonic() < deadline and self.process.poll() is None,
                     "UI Automation query exceeded deadline or Studio exited")
-            state = parse_uia_rows(result.stdout)
+            state = self.parse_rows(result.stdout)
             foreground(self.api, self.hwnd, self.process.pid)
             return state
         raise RuntimeError(f"owned-window UI Automation query timed out at {last_stage}")
@@ -313,11 +350,10 @@ class Journey:
         require(not list(self.home.glob("w2g-demo-*")), "demo home was not cleaned on Close")
 
 
-def run(binary):
-    uia.uia_preflight()
-    api = native_api()
+def run_demo(binary, api, journey_type, prefix):
+    """Launch one guarded, disposable offline demo journey on the hosted desktop."""
     probe.active_session(api, os.getpid())
-    with tempfile.TemporaryDirectory(prefix="w2g-windows-smoke-") as path:
+    with tempfile.TemporaryDirectory(prefix=prefix) as path:
         home = Path(path).resolve()
         # No inherited tokens, provider settings or a personal profile. The demo
         # itself uses an in-memory credential store and creates its own database.
@@ -329,12 +365,13 @@ def run(binary):
             deadline = time.monotonic() + 35
             while time.monotonic() < deadline and child.poll() is None:
                 hwnd = api.GetForegroundWindow()
-                if owned_thread(api, hwnd, child.pid):
-                    foreground(api, hwnd, child.pid)
+                # An owned foreground HWND can appear before its GUI-thread input focus settles.
+                if foreground_ready(api, hwnd, child.pid):
                     break
                 time.sleep(0.1)
             else:
-                raise RuntimeError("owned foreground Studio demo never appeared")
+                require(child.poll() is None, "Studio demo exited before foreground input was ready")
+                raise RuntimeError("owned Studio foreground input window was not ready before startup deadline")
             probe.active_session(api, child.pid)
             dpi = api.GetDpiForWindow(hwnd)
             context = api.GetWindowDpiAwarenessContext(hwnd)
@@ -345,11 +382,16 @@ def run(binary):
             pmv2 = bool(api.AreDpiAwarenessContextsEqual(context, probe.HANDLE(-4)))
             print(f"Observed Studio demo: {dpi} DPI, awareness={awareness}, per-monitor-v2={pmv2}, "
                   f"client {rect.right}x{rect.bottom}", flush=True)
-            Journey(api, child, hwnd, home, env).run()
+            return journey_type(api, child, hwnd, home, env).run()
         finally:
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=10)
+
+
+def run(binary):
+    uia.uia_preflight()
+    run_demo(binary, native_api(), Journey, "w2g-windows-smoke-")
     print("Windows Studio demo passed: scoped profile removal Escape/Enter Cancel, "
           "opener focus restored, synthetic fixture unchanged, clean Close. No tray or high-DPI claim.")
 

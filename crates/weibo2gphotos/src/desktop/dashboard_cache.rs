@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use w2g_core::lock_mutex;
-use w2g_core::paths::write_json_atomic;
+use w2g_core::paths::write_json_atomic_existing_parent;
 use w2g_db::queries::{
     AlbumRow, BacklogSummary, CaptionsSummary, DEFAULT_PER_PAGE, FailuresPayload, LiveSummary,
     MAX_PER_PAGE, OverviewPayload, OverviewSummary, PendingSummary, PhotoCursorDirection,
@@ -714,7 +714,8 @@ pub fn cached_overview(
 }
 
 /// Remember a freshly loaded overview so the next launch paints it before the query
-/// finishes. Failures are ignored: the cache is only a placeholder.
+/// finishes. Failures are ignored: the cache is only a placeholder and must not
+/// create an application home that was removed while a background query drained.
 pub fn remember_overview(path: &Path, payload: &OverviewPayload) {
     static WRITES: Mutex<()> = Mutex::new(());
     let _write = lock_mutex(&WRITES);
@@ -729,7 +730,7 @@ pub fn remember_overview(path: &Path, payload: &OverviewPayload) {
     let mut placeholder = payload.clone();
     placeholder.summary.recent_runs.clear();
     file.entries.insert(window_minutes, placeholder);
-    let _ = write_json_atomic(path, &file);
+    let _ = write_json_atomic_existing_parent(path, &file);
 }
 
 fn empty_overview_payload(db_path: &Path, days: i64, hours: Option<i64>) -> OverviewPayload {
@@ -785,6 +786,7 @@ fn empty_overview_payload(db_path: &Path, days: i64, hours: Option<i64>) -> Over
 #[cfg(test)]
 mod tests {
     use super::*;
+    use w2g_core::paths::write_json_atomic;
 
     fn search_key(q: &str) -> PhotosSearchCacheKey {
         PhotosSearchCacheKey {
@@ -934,6 +936,25 @@ mod tests {
         let mut expected = serde_json::to_value(&payload).unwrap();
         expected["recent_runs"] = serde_json::json!([]);
         assert_eq!(serde_json::to_value(&*hit).unwrap(), expected);
+    }
+
+    #[test]
+    fn late_overview_cache_write_does_not_recreate_a_removed_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("fixture-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cache = home.join("studio-dashboard-cache.json");
+        let db = home.join("state.sqlite3");
+        let payload = fixture_payload(&db, 4320);
+        remember_overview(&cache, &payload);
+        assert!(cached_overview(&cache, &db, 4320).is_some());
+
+        std::fs::remove_dir_all(&home).unwrap();
+        remember_overview(&cache, &payload);
+        assert!(
+            !home.exists(),
+            "late cache write recreated the removed home"
+        );
     }
 
     #[test]

@@ -9,6 +9,9 @@ on:
       - '.github/scripts/smoke-windows-studio.py'
       - '.github/scripts/smoke-windows-studio-minimized.py'
       - '.github/scripts/test-windows-studio-guard.py'
+      - '.github/scripts/smoke-windows-discard-visual.py'
+      - '.github/scripts/test-windows-discard-visual-guard.py'
+      - 'crates/weibo2gphotos/src/desktop/gpui_ui/**'
   workflow_dispatch:
 
 permissions:
@@ -47,6 +50,8 @@ jobs:
           persist-credentials: false
       - name: Verify Studio key and focus guard with stand-ins
         run: python -I -B .github/scripts/test-windows-studio-guard.py
+      - name: Verify owned discard capture and focus guards with stand-ins
+        run: python -I -B .github/scripts/test-windows-discard-visual-guard.py
       - name: Verify the local MTA UI Automation client before building
         timeout-minutes: 1
         run: python -I -B .github/scripts/smoke-windows-studio.py --uia-preflight
@@ -60,3 +65,13 @@ jobs:
       - name: Exercise actual native profile review and Cancel focus
         timeout-minutes: 5
         run: python -I -B .github/scripts/smoke-windows-studio.py target/debug/examples/studio-demo.exe
+      - name: Verify native discard journey and capture candidate client image
+        timeout-minutes: 5
+        run: python -I -B .github/scripts/smoke-windows-discard-visual.py --discard-visual target/debug/examples/studio-demo.exe
+      - name: Upload only the validated synthetic discard client image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-discard-dialog
+          path: ${{ runner.temp }}/w2g-discard-dialog-proof.png
+          if-no-files-found: error
+          retention-days: 3

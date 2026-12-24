@@ -22,8 +22,11 @@ and [GPUI Kit coding skill](../../.agents/skills/gpui-kit/SKILL.md).
 The resizable
 [Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs) initially
 starts at 1600 × 900 with a minimum size of 960 × 560. Normal exit remembers its
-last rendered normal window size in the app home's `studio-window-size.json`.
-Studio skips hidden windows when the platform reports their visibility.
+last visible normal window size in the app home's `studio-window-size.json`.
+Studio samples resize geometry and state together after queued events. If a
+resize is still pending at an accepted close, tray hide, or explicit quit, it
+captures the current normal size before the window stops presenting frames.
+Hidden, maximized, and fullscreen windows do not replace the remembered size.
 The next launch centers it on the current primary display, fitting the size to
 its available area within Studio's minimum size. Position, maximized or
 fullscreen state, and selections are not saved. Select a workspace from the left
@@ -36,10 +39,11 @@ controls. The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
 search for **Cycle color scheme** in Quick Launcher.
 
-The native X11 window-size smoke exercises a normal resize, restart and the
-maximized, fullscreen and minimized shutdown paths with disposable fixtures.
-It compares restored X11 client dimensions and confirms that those other window
-states do not replace the saved normal size.
+The native X11 window-size smoke closes after the window manager reports a
+normal resize, without deliberately waiting for another frame. It compares
+restored X11 client dimensions and confirms that maximized, fullscreen and
+minimized shutdown paths preserve the saved size. The GPUI window-size tests
+also cover a queued resize that has not been sampled by a frame.
 
 | Shortcut | Action |
 | :--- | :--- |
@@ -51,8 +55,12 @@ states do not replace the saved normal size.
 | `Ctrl+S` | Save the active workspace's eligible edits |
 
 Unsaved album or settings edits prompt before a workspace change discards
-them. Quick Launcher routes to the selected workspace or album; its sync
-actions use the same runtime as the visible controls.
+them. The centered discard dialog shows dimmed, noninteractive workspace
+context while the live controls are unmounted. **Keep editing** has visible
+initial focus; Escape keeps the draft and restores the previous input when
+available. Tab moves only between the two dialog actions, and clicking the
+backdrop does not discard. Quick Launcher routes to the selected workspace or
+album; its sync actions use the same runtime as the visible controls.
 
 #### Active jobs
 
@@ -374,9 +382,20 @@ uses fixed keyboard input to open the scoped Alpine light profile removal
 review. Cancel must receive focus, both Escape and Enter on Cancel must
 restore focus to the opener, and the synthetic configuration and logical
 library contents must stay unchanged. A targeted native Close must exit
-cleanly and remove the demo home. The job logs the actual window DPI and
-client size, and captures no screenshots. This tests the offline Studio
-workspaces, not the production shell, tray Open/Quit or active jobs; a
+cleanly and remove the demo home. This profile journey captures no images.
+
+The same job runs a fresh offline demo to edit one synthetic timer, request
+native Close and check the centered discard dialog and initial **Keep editing**
+focus under the owned window. It attempts one bounded client-only PrintWindow
+capture with composed content requested, with no desktop capture or fallback.
+Escape must restore the timer draft and focus; explicit Discard must close
+without saving. Only after the journey succeeds is
+the fixed synthetic candidate image retained for three days. Inspect its actual
+pixels separately: successful accessibility and geometry checks alone do not
+prove visible styling. Blank or unavailable capture fails this optional check.
+
+The job logs the actual window DPI and client size. These checks test offline
+Studio workspaces, not the production shell, tray Open/Quit or active jobs; a
 96 DPI run does not cover increased-DPI layout.
 
 ### Synthetic first-use and recovery checks
@@ -389,6 +408,12 @@ IDs and generated JPEGs. No account or existing library is needed.
   job or creating a library. The [album preview tests](../../crates/weibo2gphotos/src/desktop/runtime/album_preview.rs)
   inventory a saved profile's first page without staging photos, reading another
   source, or creating a sync record.
+- The [album workspace tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/mod.rs)
+  open New, save a local profile, review and cancel its first binding, and then
+  refresh after a separately verified mock binding. They check the exact
+  destination and source in Preview, a distinct peer profile, and cancellation
+  without starting a sync. The positive Studio binding callback uses a live
+  client and is not exercised by this fixture.
 - The [first-sync recovery test](../../crates/w2g-sync/tests/first_sync_recovery.rs)
   saves two profiles, verifies and binds only the chosen destination with a
   mock provider, and runs a one-page sync through the production runner. It then

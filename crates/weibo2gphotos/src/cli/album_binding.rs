@@ -282,7 +282,7 @@ fn emit_binding_report(report: &BindingReport<'_>, io: &mut CliIo<'_>) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::cli::OutputFormat;
     use std::sync::{Arc, Mutex};
@@ -385,6 +385,21 @@ mod tests {
         fn move_remote_media_to_trash(&self, _: &[String]) -> Result<(), RpcError> {
             unexpected_rpc()
         }
+    }
+
+    #[cfg(all(
+        feature = "gpui-ui-test",
+        debug_assertions,
+        any(windows, target_os = "linux")
+    ))]
+    pub(crate) fn readable_album_fixture(title: &str, id: &str) -> GPhotosClient {
+        GPhotosClient::with_backend(
+            "auth=mock",
+            Arc::new(Remote {
+                albums: Mutex::new(vec![album(title, id)]),
+                ..Remote::default()
+            }),
+        )
     }
 
     fn album(title: &str, id: &str) -> AlbumItem {

@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,7 +28,7 @@ use crate::rows::{get_album_by_num, get_photo, get_user};
 use crate::runs::RunsStore;
 use crate::schema::{
     META_NEXT_ALBUM_NUM, META_NEXT_RUN_ID, create_fresh, ensure_indexes, migrate_to_current,
-    open_reader, open_writer, open_writer_existing, verify_sqlite_schema,
+    not_sqlite_database, open_reader, open_writer, open_writer_existing, verify_sqlite_schema,
 };
 use crate::tx_mutations::set_meta_i64;
 
@@ -324,16 +323,6 @@ pub struct SyncDatabase {
     pub repair_jobs: RepairJobsStore,
 }
 
-const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
-
-fn has_sqlite_magic(path: &Path) -> bool {
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
-    };
-    let mut buf = [0_u8; 16];
-    file.read_exact(&mut buf).is_ok() && &buf == SQLITE_MAGIC
-}
-
 impl SyncDatabase {
     /// Open or create the SQLite state database at `db_path`. Hold the run
     /// lock for shared files, as this may upgrade the previous schema.
@@ -364,7 +353,19 @@ impl SyncDatabase {
             fs::create_dir_all(parent)?;
         }
 
-        let existing_meta = fs::metadata(&path).ok();
+        // SQLite's exact reserved memory name is not a filesystem path.
+        let existing_meta = if path.as_os_str() == ":memory:" {
+            None
+        } else {
+            match fs::metadata(&path) {
+                Ok(meta) => Some(meta),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            }
+        };
+        if existing_meta.as_ref().is_some_and(|meta| !meta.is_file()) {
+            return Err(not_sqlite_database(&path));
+        }
         if existing_meta.as_ref().is_some_and(|meta| meta.len() == 0) {
             return Err(DbError::Corrupt(format!(
                 "{} exists but is empty (0 bytes); refusing to initialize over it. \
@@ -376,19 +377,12 @@ impl SyncDatabase {
         if !allow_create && !existed_non_empty {
             return Err(DbError::NotFound(path.display().to_string()));
         }
-        if existed_non_empty && !has_sqlite_magic(&path) {
-            return Err(DbError::SchemaVersion(format!(
-                "{} is not a SQLite database; move it aside or restore a backup.",
-                path.display()
-            )));
-        }
-
-        // Existing-only mode opens without CREATE, so a file removed after the
-        // check above is reported as missing instead of being recreated.
-        let mut conn = if allow_create {
-            open_writer(&path)?
-        } else {
+        // Existing databases are validated by SQLite without CREATE, so a file
+        // removed after the check above is not recreated in any open mode.
+        let mut conn = if existed_non_empty {
             open_writer_existing(&path)?
+        } else {
+            open_writer(&path)?
         };
         if existed_non_empty {
             if upgrade {

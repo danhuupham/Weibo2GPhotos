@@ -194,15 +194,17 @@ impl IssuesPane {
             )))
             .child(
                 div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                // Use Kit's neutral foreground in both themes; text names each state.
-                .child(Tag::secondary().child(message("{} retrying", &[&failures.retrying_total])))
-                .child(Tag::secondary().child(message("{} failed", &[&failures.dead_total])))
-                .when(failures.truncated, |row| {
-                    row.child(note(tr("Showing a sample")))
-                }),
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    // Use Kit's neutral foreground in both themes; text names each state.
+                    .child(
+                        Tag::secondary().child(message("{} retrying", &[&failures.retrying_total])),
+                    )
+                    .child(Tag::secondary().child(message("{} failed", &[&failures.dead_total])))
+                    .when(failures.truncated, |row| {
+                        row.child(note(tr("Showing a sample")))
+                    }),
             );
         column.children(
             failures
