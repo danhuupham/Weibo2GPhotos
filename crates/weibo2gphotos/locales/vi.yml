@@ -809,3 +809,8 @@
 "Unavailable: {}.": "Không truy cập được: {}."
 "Reached the page limit for {}": "Đã đạt giới hạn số trang của {}"
 "Retry once quota is available. If it keeps happening, configure fewer sources or evaluate them separately.": "Hãy thử lại khi có hạn mức. Nếu vẫn xảy ra, hãy cấu hình ít nguồn hơn hoặc kiểm tra từng nguồn riêng."
+
+"General": "Chung"
+"Choose how Studio starts and behaves when its window closes.": "Chọn cách Studio khởi động và hoạt động khi đóng cửa sổ."
+"General settings saved.": "Đã lưu cài đặt chung."
+"Save General": "Lưu cài đặt chung"

@@ -419,7 +419,7 @@ fn studio_schedule_save_uses_the_same_validation_and_toml_editor() {
             live_watch_enabled: false,
             live_watch_interval_minutes: current_watch_interval,
             run_at_login: None,
-            close_to_tray: true,
+            close_to_tray: Some(true),
         };
         let err = runtime.update_schedule_sync(&req).unwrap_err();
         assert!(err.message.contains("nonzero interval"));

@@ -28,6 +28,20 @@ use crate::platform::desktop_config::{
 };
 use crate::platform::lock::{ProcessLock, acquire_config_lock, acquire_run_lock_for_db};
 
+/// A General save never copies values from a schedule snapshot. A Schedule
+/// save holds the same locks and can leave the current tray preference alone.
+#[derive(Clone, Copy)]
+pub(super) enum SettingsEdit<'a> {
+    General {
+        close_to_tray: Option<bool>,
+    },
+    Schedule {
+        desktop: &'a DesktopSettings,
+        cleanup: Option<&'a CleanupScheduleChange>,
+        close_to_tray: Option<bool>,
+    },
+}
+
 pub(super) const CLEANUP_SETTINGS_CHANGED: &str = "Cleanup settings changed on disk.";
 
 #[derive(Clone, Copy)]
@@ -356,14 +370,20 @@ impl ConfigService {
         &self,
         desktop: &DesktopSettings,
     ) -> Result<(), BackendError> {
-        self.save_schedule_settings(desktop, None, || Ok(()))
-            .map(|_| ())
+        self.save_settings(
+            SettingsEdit::Schedule {
+                desktop,
+                cleanup: None,
+                close_to_tray: None,
+            },
+            || Ok(()),
+        )
+        .map(|_| ())
     }
 
-    pub(crate) fn save_schedule_settings(
+    pub(super) fn save_settings(
         &self,
-        desktop: &DesktopSettings,
-        cleanup: Option<&CleanupScheduleChange>,
+        edit: SettingsEdit<'_>,
         before_commit: impl FnOnce() -> Result<(), ConfigError>,
     ) -> Result<DesktopSettings, BackendError> {
         let _cfg_guard = w2g_core::lock_mutex(&self.write_lock);
@@ -373,7 +393,20 @@ impl ConfigService {
             &self.config_path,
             false,
             |old, old_cleanup| {
+                let (desktop, cleanup, close_to_tray) = match edit {
+                    SettingsEdit::General { close_to_tray } => {
+                        let mut next = old.clone();
+                        next.close_to_tray = close_to_tray.unwrap_or(old.close_to_tray);
+                        return Ok((next, old_cleanup));
+                    }
+                    SettingsEdit::Schedule {
+                        desktop,
+                        cleanup,
+                        close_to_tray,
+                    } => (desktop, cleanup, close_to_tray),
+                };
                 let mut next = desktop.clone();
+                next.close_to_tray = close_to_tray.unwrap_or(old.close_to_tray);
                 preserve_unedited_times(&old.auto_sync_times, &mut next.auto_sync_times);
                 let mut next_cleanup = old_cleanup;
                 next.auto_trash_enabled = old.auto_trash_enabled;
@@ -521,7 +554,8 @@ pub(crate) fn validate_schedule_req(
             .map_err(|e| e.to_string())?;
 
     let desktop = DesktopSettings {
-        close_to_tray: req.close_to_tray,
+        // The locked config edit supplies the current value when omitted.
+        close_to_tray: req.close_to_tray.unwrap_or_default(),
         auto_sync_enabled: req.auto_sync_enabled,
         auto_sync_times: auto_sync_times.clone(),
         auto_sync_interval_hours,
@@ -621,20 +655,23 @@ mod tests {
             ScheduledCleanup::SearchAndTrash
         );
 
-        svc.save_schedule_settings(
-            &doc.desktop,
-            Some(&CleanupScheduleChange {
-                expected: crate::desktop::types::CleanupScheduleSnapshot {
-                    mode: CleanupModeSettings::from_config(&doc.search_trash),
-                    enabled: true,
-                    interval_hours: 1,
-                    ..Default::default()
-                },
-                mode: Some(ScheduledCleanup::Both),
-                enabled: None,
-                update_times: false,
-                update_interval: false,
-            }),
+        svc.save_settings(
+            SettingsEdit::Schedule {
+                desktop: &doc.desktop,
+                close_to_tray: None,
+                cleanup: Some(&CleanupScheduleChange {
+                    expected: crate::desktop::types::CleanupScheduleSnapshot {
+                        mode: CleanupModeSettings::from_config(&doc.search_trash),
+                        enabled: true,
+                        interval_hours: 1,
+                        ..Default::default()
+                    },
+                    mode: Some(ScheduledCleanup::Both),
+                    enabled: None,
+                    update_times: false,
+                    update_interval: false,
+                }),
+            },
             || Ok(()),
         )
         .unwrap();

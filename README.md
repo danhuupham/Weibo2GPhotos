@@ -286,8 +286,8 @@ share your choices.
 In **Settings** → **Sync & schedules**, enable
 [Scheduled Sync](docs/design/operations.md#built-in-scheduler-and-windows-startup),
 choose a time or interval and select **Save Schedule**. Keep Studio running for
-its schedules and Watch. On Windows, it can stay in the system tray; on Linux,
-closing its window exits Studio.
+its schedules and Watch. On Windows, configure login startup and close-to-tray
+in **Settings** → **General**. On Linux, closing its window exits Studio.
 
 > [!WARNING]
 > Scheduled cleanup defaults to Search & Trash only. Searching all tracked

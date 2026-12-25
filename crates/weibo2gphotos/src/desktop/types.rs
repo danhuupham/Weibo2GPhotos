@@ -658,7 +658,29 @@ pub struct ScheduleUpdateReq {
     pub live_watch_interval_minutes: u32,
     #[serde(default)]
     pub run_at_login: Option<bool>,
+    #[serde(default)]
+    pub close_to_tray: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GeneralSettings {
+    pub run_at_login: bool,
     pub close_to_tray: bool,
+}
+
+impl From<&ScheduleDto> for GeneralSettings {
+    fn from(saved: &ScheduleDto) -> Self {
+        Self {
+            run_at_login: saved.run_at_login,
+            close_to_tray: saved.close_to_tray,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GeneralUpdateReq {
+    pub run_at_login: Option<bool>,
+    pub close_to_tray: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

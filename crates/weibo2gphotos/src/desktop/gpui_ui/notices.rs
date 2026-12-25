@@ -18,6 +18,7 @@ use super::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NoticeSource {
+    General,
     Schedule,
     Credentials,
     Watch,
@@ -29,7 +30,7 @@ pub(super) enum NoticeSource {
 impl NoticeSource {
     const fn is_visible_in(self, workspace: Workspace) -> bool {
         match self {
-            Self::Schedule | Self::Credentials | Self::Watch | Self::Appearance => {
+            Self::General | Self::Schedule | Self::Credentials | Self::Watch | Self::Appearance => {
                 matches!(workspace, Workspace::Settings)
             }
             Self::Sync => true,
@@ -39,6 +40,7 @@ impl NoticeSource {
 
     const fn id(self) -> &'static str {
         match self {
+            Self::General => "general",
             Self::Schedule => "schedule",
             Self::Credentials => "credentials",
             Self::Watch => "watch",

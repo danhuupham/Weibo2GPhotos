@@ -69,6 +69,12 @@ looks right. The
 [format](design/desktop-studio-ui.md#appearance-and-language) includes only
 appearance and language, not your installed font list.
 
+On Windows, open **General** to change login startup or close-to-tray
+behavior. Select **Save General** to apply those choices or **Revert Draft**
+to restore their saved values. **Sync & schedules** has its own Save and
+Revert controls. Saving one group does not save another group's draft. On
+Linux, **General** explains why the app exits when its window closes.
+
 ## Review activity and recover photos
 
 Press **Ctrl+J** from any workspace to see all current jobs, the last result and

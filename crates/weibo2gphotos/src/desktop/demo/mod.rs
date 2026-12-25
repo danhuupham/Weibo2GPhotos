@@ -270,7 +270,7 @@ mod tests {
                     live_watch_enabled: false,
                     live_watch_interval_minutes: 30,
                     run_at_login: None,
-                    close_to_tray: false,
+                    close_to_tray: Some(false),
                 })
                 .unwrap_err(),
         ];
