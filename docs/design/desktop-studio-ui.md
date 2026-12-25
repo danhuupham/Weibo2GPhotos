@@ -62,7 +62,8 @@ available. Tab moves only between the two dialog actions, and clicking the
 backdrop does not discard. Quick Launcher routes to the selected workspace or
 album; its sync actions use the same runtime as the visible controls. If you Tab
 to the top-bar launcher button and press Enter, Escape returns focus to that
-button. Press Enter to reopen it or use a workspace shortcut to move on.
+button. Press Enter to reopen it or use a workspace shortcut to move on. The
+Activity toolbar button likewise retains keyboard focus after Escape or Ctrl+J.
 
 #### Active jobs
 
@@ -414,10 +415,12 @@ local SQLite VACUUM. With its writer still blocked, it sends one native Close
 to the original foreground Studio window and requires the same job to enter
 Stopping after the window closes. Only after releasing the writer may the
 process finish, having checked the run lock, history, fixture contents and
-database integrity. Failure reports include the exit code and at most the last
-4096 bytes of output from the synthetic fixture. This check needs neither
-keyboard input nor credentials; it does not exercise the production tray, a
-network job or display scaling.
+database integrity. The driver retains up to 4,096 raw output bytes from the
+synthetic fixture. Failure reports include the exit status and at most another
+4,096 bytes of rendered, escaped ASCII tail including prefixes and line
+endings. Incomplete capture emits no partial fixture text, and successful checks
+emit no child output. This check needs neither keyboard input nor credentials;
+it does not exercise the production tray, a network job or display scaling.
 
 ### Synthetic first-use and recovery checks
 

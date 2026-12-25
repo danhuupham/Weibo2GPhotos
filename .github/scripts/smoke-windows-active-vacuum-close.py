@@ -33,6 +33,29 @@ def drain_output(pipe, tail, errors):
         errors.append(True)
 
 
+def report_tail(tail):
+    # Retention and emission are both bounded: prefixes, escaped bytes and
+    # Windows CRLF count toward the rendered limit, not just the raw tail.
+    prefix = "Fixture | "
+    remaining = DIAGNOSTIC_LIMIT
+    rendered = []
+    for line in reversed(tail.decode("utf-8", errors="replace").splitlines()):
+        available = remaining - len(prefix) - 2
+        if available < 0:
+            break
+        line = line.encode("unicode_escape").decode("ascii")
+        # Treat fixture text as data, including legacy CI command markers.
+        line = line.replace("::", r"\x3a\x3a").replace("##[", r"\x23\x23[")
+        if len(line) > available:
+            if available:
+                rendered.append(prefix + line[-available:])
+            break
+        rendered.append(prefix + line)
+        remaining -= len(prefix) + len(line) + 2
+    for line in reversed(rendered):
+        print(line, file=sys.stderr)
+
+
 @contextmanager
 def capture_output(child):
     tail = bytearray()
@@ -57,8 +80,7 @@ def capture_output(child):
             if not succeeded or not drained:
                 print(f"Synthetic fixture exit code: {child.returncode}", file=sys.stderr)
                 if drained:
-                    for line in tail.decode("utf-8", errors="replace").splitlines():
-                        print(f"Fixture | {line}", file=sys.stderr)
+                    report_tail(tail)
                 else:
                     print("Synthetic fixture output capture incomplete.", file=sys.stderr)
         if succeeded:

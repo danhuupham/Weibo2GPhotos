@@ -4,11 +4,14 @@
 from contextlib import closing, redirect_stderr
 import importlib.util
 import io
+import os
 from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
+from threading import Thread, Timer
 import unittest
 from unittest.mock import Mock, patch
 
@@ -19,27 +22,133 @@ spec.loader.exec_module(driver)
 
 class CloseTests(unittest.TestCase):
     def test_fixture_output_is_bounded_and_only_reported_on_failure(self):
-        for exit_code in (0, 19):
-            output = b"discarded-start\n" + b"x" * (2 * driver.DIAGNOSTIC_LIMIT) + b"\nlast synthetic detail\n"
-            child = Mock(stdout=io.BytesIO(output), returncode=exit_code)
-            child.poll.return_value = exit_code
+        for body in (b"x" * (2 * driver.DIAGNOSTIC_LIMIT),
+                     b"\n" * (2 * driver.DIAGNOSTIC_LIMIT),
+                     b"\xff" * (2 * driver.DIAGNOSTIC_LIMIT),
+                     "漢字".encode() * driver.DIAGNOSTIC_LIMIT,
+                     b"::error::test\n##[error]test\x1b\x00"):
+            for exit_code in (0, 19):
+                with self.subTest(body=body[:24], exit_code=exit_code):
+                    output = b"discarded-start\n" + b"x" * driver.DIAGNOSTIC_LIMIT + body + b"\nlast synthetic detail\n"
+                    child = Mock(stdout=io.BytesIO(output), returncode=exit_code)
+                    child.poll.return_value = exit_code
+                    log = io.StringIO()
+                    with redirect_stderr(log):
+                        if exit_code:
+                            with self.assertRaisesRegex(RuntimeError, "synthetic failure"), driver.capture_output(child):
+                                raise RuntimeError("synthetic failure")
+                        else:
+                            with driver.capture_output(child):
+                                pass
+                    if exit_code:
+                        diagnostic = log.getvalue()
+                        self.assertIn("Synthetic fixture exit code: 19", diagnostic)
+                        self.assertIn("Fixture | last synthetic detail", diagnostic)
+                        self.assertNotIn("discarded-start", diagnostic)
+                        rendered = diagnostic.split("\n", 1)[1]
+                        self.assertLessEqual(len(rendered), driver.DIAGNOSTIC_LIMIT)
+                        # Account conservatively for Windows text-mode CRLF as well.
+                        self.assertLessEqual(len(rendered.replace("\n", "\r\n").encode("utf-8")),
+                                             driver.DIAGNOSTIC_LIMIT)
+                        self.assertTrue(all(line.startswith("Fixture | ") for line in rendered.splitlines()))
+                        self.assertLessEqual(len(diagnostic.replace("\n", "\r\n").encode("utf-8")),
+                                             driver.DIAGNOSTIC_LIMIT + 100)
+                        self.assertTrue(all(char == "\n" or " " <= char <= "~" for char in rendered))
+                        self.assertNotIn("::error::", rendered)
+                        self.assertNotIn("##[error]", rendered)
+                        self.assertNotIn("\x1b", rendered)
+                        self.assertNotIn("\x00", rendered)
+                        if body.startswith(b"::error::"):
+                            self.assertIn(r"\x3a\x3aerror\x3a\x3atest", rendered)
+                            self.assertIn(r"\x23\x23[error]test", rendered)
+                    else:
+                        self.assertEqual(log.getvalue(), "")
+                    self.assertTrue(child.stdout.closed)
+                    child.kill.assert_not_called()
+
+    def test_live_failed_child_is_killed_and_pipe_drained_without_losing_original_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            ready = root / "writer-ready"
+            script = (
+                "import pathlib, sys, time\n"
+                "sys.stdout.buffer.write(b'stale synthetic prefix\\n' + b'x' * 8192 + b'\\nlast live detail\\n')\n"
+                "sys.stdout.buffer.flush()\n"
+                "pathlib.Path(sys.argv[1]).touch()\n"
+                "time.sleep(60)\n"
+            )
+            child = subprocess.Popen([sys.executable, "-I", "-B", "-c", script, str(ready)], cwd=root,
+                                     env=driver.studio.uia.fixture_environment(root),
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     bufsize=0)
+            failure = RuntimeError("synthetic lifecycle failure")
             log = io.StringIO()
-            with redirect_stderr(log):
-                if exit_code:
-                    with self.assertRaisesRegex(RuntimeError, "synthetic failure"), driver.capture_output(child):
-                        raise RuntimeError("synthetic failure")
-                else:
-                    with driver.capture_output(child):
-                        pass
-            if exit_code:
+            try:
+                with (patch.object(child, "kill", wraps=child.kill) as kill,
+                      patch.object(child, "wait", wraps=child.wait) as wait,
+                      redirect_stderr(log), self.assertRaises(RuntimeError) as raised,
+                      driver.capture_output(child)):
+                    driver.wait_for(child, "synthetic writer readiness", ready.is_file, 10)
+                    self.assertIsNone(child.poll())
+                    raise failure
+                self.assertIs(raised.exception, failure)
+                kill.assert_called_once_with()
+                wait.assert_called_once_with(timeout=10)
+                self.assertIsNotNone(child.poll())
+                self.assertTrue(child.stdout.closed)
                 diagnostic = log.getvalue()
-                self.assertIn("Synthetic fixture exit code: 19", diagnostic)
-                self.assertIn("Fixture | last synthetic detail", diagnostic)
-                self.assertNotIn("discarded-start", diagnostic)
-                self.assertLess(len(diagnostic), driver.DIAGNOSTIC_LIMIT + 100)
-            else:
-                self.assertEqual(log.getvalue(), "")
-            child.kill.assert_not_called()
+                self.assertIn("Fixture | last live detail", diagnostic)
+                self.assertNotIn("stale synthetic prefix", diagnostic)
+                self.assertLessEqual(len(diagnostic.replace("\n", "\r\n").encode("utf-8")),
+                                     driver.DIAGNOSTIC_LIMIT + 100)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=5)
+                child.stdout.close()
+
+    def test_retained_real_pipe_writer_fails_closed_at_bounded_join(self):
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb", buffering=0) as pipe, os.fdopen(write_fd, "wb", buffering=0) as writer:
+            child = Mock(stdout=pipe, returncode=0)
+            child.poll.return_value = 0
+            threads = []
+            log = io.StringIO()
+
+            def tracked_thread(*args, **kwargs):
+                thread = Thread(*args, **kwargs)
+                thread.join = Mock(wraps=thread.join)
+                threads.append((thread, kwargs["args"][1]))
+                return thread
+
+            # If the tested join loses its timeout, release the intentionally
+            # retained writer later so the regression fails rather than hangs.
+            watchdog = Timer(10, writer.close)
+            watchdog.daemon = True
+            try:
+                writer.write(b"do not expose captured partial fixture output\n")
+                watchdog.start()
+                with (patch.object(driver, "Thread", side_effect=tracked_thread), redirect_stderr(log),
+                      self.assertRaisesRegex(RuntimeError, "output capture did not finish"),
+                      driver.capture_output(child)):
+                    pass
+                self.assertEqual(len(threads), 1)
+                thread, tail = threads[0]
+                thread.join.assert_called_once_with(timeout=5)
+                self.assertTrue(thread.is_alive())
+                self.assertIn(b"captured partial fixture output", tail)
+                self.assertIn("Synthetic fixture output capture incomplete.", log.getvalue())
+                self.assertNotIn("captured partial fixture output", log.getvalue())
+                child.kill.assert_not_called()
+            finally:
+                watchdog.cancel()
+                if watchdog.ident is not None:
+                    watchdog.join(timeout=1)
+                writer.close()
+                for thread, _ in threads:
+                    thread.join(timeout=5)
+                    self.assertFalse(thread.is_alive())
+                self.assertTrue(pipe.closed)
 
     def test_fixture_output_failure_is_bounded_and_does_not_expose_raw_error(self):
         class BrokenOutput(io.BytesIO):
