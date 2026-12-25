@@ -32,6 +32,7 @@ gpui-studio = [
     "dep:gpui-component",
     "dep:gpui-kit-assets",
     "dep:gpui_platform",
+    "dep:rust-embed",
     "dep:rust-i18n",
     "dep:sys-locale",
     "dep:unicode-segmentation",
@@ -69,6 +70,7 @@ gpui = { version = "=0.3.0", default-features = false, optional = true }
 gpui-component = { version = "=1.1.0", default-features = false, features = ["gpui-pre"], optional = true }
 gpui-kit-assets = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "bundled"], optional = true }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"], optional = true }
+rust-embed = { workspace = true, optional = true }
 rust-i18n = { version = "4.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
@@ -78,6 +80,7 @@ gpui-component = { version = "=1.1.0", default-features = false, features = ["gp
 gpui-kit-assets = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "bundled"] }
 gpui_platform = { version = "=0.3.0", default-features = false }
 raw-window-handle = "0.6"
+rust-embed.workspace = true
 rust-i18n = "4.2"
 sys-locale = "0.3"
 unicode-segmentation = "1"

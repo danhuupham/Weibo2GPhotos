@@ -8234,6 +8234,7 @@ dependencies = [
  "raw-window-handle",
  "reqwest 0.13.5",
  "rusqlite",
+ "rust-embed",
  "rust-i18n",
  "serde",
  "serde_json",
