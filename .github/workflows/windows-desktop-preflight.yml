@@ -11,6 +11,19 @@ on:
       - '.github/scripts/test-windows-studio-guard.py'
       - '.github/scripts/smoke-windows-discard-visual.py'
       - '.github/scripts/test-windows-discard-visual-guard.py'
+      - '.github/scripts/smoke-windows-active-vacuum-close.py'
+      - '.github/scripts/test-windows-active-vacuum-close.py'
+      - 'crates/weibo2gphotos/examples/studio-active-vacuum-close.rs'
+      - 'crates/weibo2gphotos/src/desktop/demo/**'
+      - 'crates/weibo2gphotos/src/desktop/runtime/**'
+      - 'crates/weibo2gphotos/src/desktop/jobs.rs'
+      - 'crates/weibo2gphotos/src/desktop/jobs_maintenance.rs'
+      - 'crates/weibo2gphotos/src/desktop/types.rs'
+      - 'crates/weibo2gphotos/src/desktop/config_service.rs'
+      - 'crates/weibo2gphotos/src/platform/lock.rs'
+      - 'crates/w2g-db/src/core.rs'
+      - 'crates/w2g-db/src/schema.rs'
+      - 'crates/weibo2gphotos/src/desktop/shell/window.rs'
       - 'crates/weibo2gphotos/src/desktop/gpui_ui/**'
   workflow_dispatch:
 
@@ -52,6 +65,8 @@ jobs:
         run: python -I -B .github/scripts/test-windows-studio-guard.py
       - name: Verify owned discard capture and focus guards with stand-ins
         run: python -I -B .github/scripts/test-windows-discard-visual-guard.py
+      - name: Verify owned Close and held-writer guards with stand-ins
+        run: python -I -B .github/scripts/test-windows-active-vacuum-close.py
       - name: Verify the local MTA UI Automation client before building
         timeout-minutes: 1
         run: python -I -B .github/scripts/smoke-windows-studio.py --uia-preflight
@@ -60,8 +75,11 @@ jobs:
         with:
           cache-bin: false
           cache-on-failure: true
-      - name: Build native offline Studio demo
-        run: cargo build --locked -p weibo2gphotos --features studio-demo --example studio-demo
+      - name: Build native offline Studio fixtures
+        run: cargo build --locked -p weibo2gphotos --features studio-demo --example studio-demo --example studio-active-vacuum-close
+      - name: Close native Windows Studio during a real offline VACUUM
+        timeout-minutes: 3
+        run: python -I -B .github/scripts/smoke-windows-active-vacuum-close.py target/debug/examples/studio-active-vacuum-close.exe
       - name: Exercise actual native profile review and Cancel focus
         timeout-minutes: 5
         run: python -I -B .github/scripts/smoke-windows-studio.py target/debug/examples/studio-demo.exe
