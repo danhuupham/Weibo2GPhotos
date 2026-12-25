@@ -25,9 +25,9 @@ desktop = load("desktop_probe", "check-windows-desktop.py")
 require = desktop.require
 DWORD, HANDLE, BOOL = desktop.DWORD, desktop.HANDLE, desktop.BOOL
 TRAY_CLASS = "tray_icon_app"
-# tray-icon 0.28.0: one TrayIconBuilder::new() consumes counter 1;
+# tray-icon 0.29.0: one TrayIconBuilder::new() consumes counter 1;
 # the Windows constructor consumes 2 for NOTIFYICONDATA.uID. No GUID is set.
-TRAY_VERSION, ICON_ID = "0.28.0", 2
+TRAY_VERSION, ICON_ID = "0.29.0", 2
 RIGHT_DOWN, RIGHT_UP = 0x0008, 0x0010
 INPUT_KEYS = (1, 2, 4, 5, 6, 0x10, 0x11, 0x12, 0x5B, 0x5C)
 

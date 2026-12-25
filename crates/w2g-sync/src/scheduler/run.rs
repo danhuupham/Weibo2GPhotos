@@ -34,6 +34,15 @@ use crate::scheduler::streaming_upload::{
     run_streaming_dry_run_loop,
 };
 
+/// Album recency order: newest first. Numeric ties (including `-0.0` vs `+0.0`, which
+/// `partial_cmp` treats as equal) fall back to config order via `idx`. `NaN` cannot occur
+/// (SQLite stores it as NULL) and would tie-break the same way.
+fn recency_cmp(a: (usize, f64), b: (usize, f64)) -> Ordering {
+    b.1.partial_cmp(&a.1)
+        .unwrap_or(Ordering::Equal)
+        .then_with(|| a.0.cmp(&b.0))
+}
+
 /// Sort albums newest-first by latest indexed post timestamp, putting unseen albums first
 /// (`f64::INFINITY`) and preserving config order on ties.
 #[must_use]
@@ -63,11 +72,7 @@ pub fn sort_albums_by_recency(
             (idx, ts, pair)
         })
         .collect();
-    keyed.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
-    });
+    keyed.sort_by(|a, b| recency_cmp((a.0, a.1), (b.0, b.1)));
     keyed.into_iter().map(|(_, _, p)| p.clone()).collect()
 }
 
@@ -583,4 +588,19 @@ pub fn sync_all_albums_discovery_first(cfg: SchedulerConfig) -> (SyncStats, Resu
         &post_batch,
         commit_err,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recency_cmp_ties_signed_zero_by_config_order() {
+        // -0.0 == +0.0 numerically, so config order (idx) decides in both directions.
+        assert_eq!(recency_cmp((0, -0.0), (1, 0.0)), Ordering::Less);
+        assert_eq!(recency_cmp((1, 0.0), (0, -0.0)), Ordering::Greater);
+        // Newest first still applies for distinct timestamps.
+        assert_eq!(recency_cmp((0, 2.0), (1, 1.0)), Ordering::Less);
+        assert_eq!(recency_cmp((1, 1.0), (0, 2.0)), Ordering::Greater);
+    }
 }

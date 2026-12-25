@@ -65,8 +65,8 @@ pub fn get_image_dimensions_from_bytes(data: &[u8]) -> Option<(u32, u32)> {
 
     // 1. PNG
     if data.starts_with(PNG_MAGIC) && data.len() >= PNG_HEADER_BYTES {
-        let w = u32::from_be_bytes(data[16..20].try_into().ok()?);
-        let h = u32::from_be_bytes(data[20..24].try_into().ok()?);
+        let w = u32::from_be_bytes(*data.get(16..)?.first_chunk::<4>()?);
+        let h = u32::from_be_bytes(*data.get(20..)?.first_chunk::<4>()?);
         if w > 0 && h > 0 {
             return Some((w, h));
         }
