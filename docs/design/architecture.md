@@ -118,10 +118,10 @@ server need not block unrelated work.
 ## Four-layer crate topology
 
 **Decision.** Organize the workspace into four acyclic application layers
-(`default-members` in [`Cargo.toml`](../../Cargo.toml)) plus standalone dev
-crates (`xtask` and `w2g-guard-hook`) under [`crates/`](../../crates/),
-isolating leaf primitives, single-purpose adapters, headless orchestration, and
-the Windows desktop host.
+(`default-members` in [`Cargo.toml`](../../Cargo.toml)), a Windows-only native
+information leaf below layer 0, and standalone dev crates (`xtask` and
+`w2g-guard-hook`) under [`crates/`](../../crates/), isolating leaf primitives,
+single-purpose adapters, headless orchestration, and the Windows desktop host.
 
 **Context.** This keeps GUI, SQLite, HTTP and Windows APIs out of shared core
 code and lets each adapter be tested independently.
@@ -139,6 +139,7 @@ flowchart TD
     host --> adapters
     host --> core
     sync --> core
+    core --> native["Native leaf · Windows time"]
 ```
 
 - **Layer 3** is the sole composition root. It combines the CLI, native Studio,
@@ -147,7 +148,10 @@ flowchart TD
   sharding.
 - **Layer 1** isolates adapters from one another. The network clients enable the
   core `net` feature for DNS and CDN primitives.
-- **Layer 0** has no internal workspace dependencies.
+- **Layer 0** has no internal application dependencies. The core's sole
+  lower-level exception is the Windows-only native time information leaf;
+  no other crate may depend directly on it. The leaf depends only on
+  `windows-sys` on Windows and is guarded to one read-only WinAPI call.
 
 ### Crate ownership and boundaries
 
@@ -156,7 +160,8 @@ inventories.
 
 | Layer | Crate | Depends on | Responsibility |
 | :--- | :--- | :--- | :--- |
-| 0 | [`w2g-core`](../../crates/w2g-core/Cargo.toml) | None | [Domain types and shared primitives](../../crates/w2g-core/src/lib.rs), configuration, credentials, pacing and shared helpers |
+| Native leaf | [`w2g-native-time`](../../crates/w2g-native-time/Cargo.toml) | None | [Read-only Windows zone flags and biases](../../crates/w2g-native-time/src/lib.rs), the sole safe FFI boundary below the app host |
+| 0 | [`w2g-core`](../../crates/w2g-core/Cargo.toml) | Native leaf on Windows only | [Domain types and shared primitives](../../crates/w2g-core/src/lib.rs), configuration, credentials, pacing and shared helpers |
 | 0 | [`w2g-motion-photo`](../../crates/w2g-motion-photo/Cargo.toml) | None | Dependency-free [JPEG Motion Photo muxing](media-formats.md#live-photo-muxing) |
 | 1 | [`w2g-db`](../../crates/w2g-db/Cargo.toml) | 0 | [SQLite stores](../../crates/w2g-db/src/lib.rs), schema, queries and transactions |
 | 1 | [`w2g-media`](../../crates/w2g-media/Cargo.toml) | 0 | [Image processing](../../crates/w2g-media/src/lib.rs), YuNet, screening, EXIF and perceptual hashes |
@@ -179,6 +184,9 @@ The developer crates sit outside `default-members`.
 - All `state.sqlite3` schema checks, SQL queries, and transactions stay inside
   `w2g-db`. Read-only consumers use `ReadOnlyDb` or `ReadOnlyPool`, while
   writers use `SyncDatabase`.
+- All existing non-host crates, including `w2g-core`, forbid unsafe code.
+  The native time leaf exposes only a safe record and guarded system query;
+  date calculations remain in the pure core.
 - `w2g-core` exposes `media_magic` so `w2g-media` and `w2g-weibo` share
   magic-byte sniffers and filename parsers without cross-layer dependencies.
 

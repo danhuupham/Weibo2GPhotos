@@ -13,8 +13,8 @@ w2g-gphotos = { path = "../w2g-gphotos" }
 w2g-media = { path = "../w2g-media" }
 w2g-motion-photo = { path = "../w2g-motion-photo" }
 w2g-weibo = { path = "../w2g-weibo" }
-chrono = { workspace = true, features = ["serde"] }
 crossbeam-channel.workspace = true
+jiff.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true

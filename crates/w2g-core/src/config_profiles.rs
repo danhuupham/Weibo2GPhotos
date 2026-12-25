@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use chrono::NaiveTime;
 use indexmap::IndexMap;
+use jiff::civil::Time;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -527,8 +527,8 @@ impl SearchTrashConfig {
 /// Validate a 24-hour `HH:MM` clock string (`00:00`..=`23:59`).
 pub fn validate_hhmm(value: &str) -> Result<String, ConfigError> {
     let trimmed = value.trim();
-    let parsed = NaiveTime::parse_from_str(trimmed, "%H:%M").ok();
-    if parsed.is_some_and(|t| t.format("%H:%M").to_string() == trimmed) {
+    let parsed = Time::strptime("%H:%M", trimmed).ok();
+    if parsed.is_some_and(|t| t.strftime("%H:%M").to_string() == trimmed) {
         return Ok(trimmed.to_owned());
     }
     Err(ConfigError::Validation(format!(

@@ -2,13 +2,16 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone};
+use jiff::tz::Offset;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use scraper::{Html, Node};
 use serde_json::Value;
 use url::Url;
 use w2g_core::constants::WEIBO_UTC_OFFSET_SECS;
-use w2g_core::datetime::{parse_iso_naive_datetime, parse_offset_datetime};
+use w2g_core::datetime::{
+    ArchiveTimestamp, parse_naive_datetime, parse_offset_datetime, parse_rfc2822_datetime,
+    parse_weibo_offset_datetime,
+};
 use w2g_core::sina_cdn::{is_safe_path_segment, is_weibo_media_url, photo_id, sina_url};
 
 use crate::models::{ImageWallItem, ImageWallPage, Post, WeiboError, first_json_str};
@@ -102,30 +105,13 @@ pub fn clean_html_text(raw: Option<&str>) -> String {
 
 /// Preserve the supplied offset, falling back to Weibo time for dates and naive timestamps.
 #[must_use]
-pub fn parse_weibo_datetime(raw: Option<&str>) -> Option<DateTime<FixedOffset>> {
+pub fn parse_weibo_datetime(raw: Option<&str>) -> Option<ArchiveTimestamp> {
     let text = raw?.trim();
-    if text.is_empty() {
-        return None;
-    }
-
-    // Weibo's standard `created_at` format: "Wed Nov 18 12:52:20 +0800 2026"
-    if let Ok(dt) = DateTime::parse_from_str(text, "%a %b %d %H:%M:%S %z %Y") {
-        return Some(dt);
-    }
-    if let Ok(dt) = DateTime::parse_from_rfc2822(text) {
-        return Some(dt);
-    }
-    if let Some(dt) = parse_offset_datetime(text) {
-        return Some(dt);
-    }
-
-    let tz = FixedOffset::east_opt(WEIBO_UTC_OFFSET_SECS)?;
-    if let Some(naive) = parse_iso_naive_datetime(text, &["%a %b %d %H:%M:%S %Y"]) {
-        return tz.from_local_datetime(&naive).single();
-    }
-    let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?;
-    let naive = date.and_hms_opt(0, 0, 0)?;
-    tz.from_local_datetime(&naive).single()
+    let offset = Offset::from_seconds(WEIBO_UTC_OFFSET_SECS).ok()?;
+    parse_weibo_offset_datetime(text)
+        .or_else(|| parse_rfc2822_datetime(text))
+        .or_else(|| parse_offset_datetime(text))
+        .or_else(|| parse_naive_datetime(text, offset, &["%a %b %d %H:%M:%S %Y", "%Y-%m-%d"]))
 }
 
 pub(crate) fn value_as_id_string(val: Option<&Value>) -> String {

@@ -198,7 +198,7 @@ fn parse_feed_status(raw: &Value) -> Option<FeedPostSummary> {
         });
     let numeric_id = post_id.parse::<i64>().ok();
     let created_ts = parse_weibo_datetime(obj.get("created_at").and_then(Value::as_str))
-        .map(|dt| dt.timestamp());
+        .map(w2g_core::datetime::ArchiveTimestamp::timestamp);
 
     Some(FeedPostSummary {
         post_id,

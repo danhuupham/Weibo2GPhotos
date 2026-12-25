@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use chrono::Local;
+use w2g_core::datetime::local_now;
 use w2g_core::lock_mutex;
 use w2g_core::logging::{LogFieldValue, LogLevel, log_debug, log_record};
 use w2g_core::shutdown::StopEvent;
@@ -62,7 +62,7 @@ impl ProgressReporter {
             inner: Arc::new(Mutex::new(ReporterInner {
                 db_path: db_path.as_ref().to_path_buf(),
                 db: None,
-                since: Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string(),
+                since: local_now().strftime("%Y-%m-%dT%H:%M:%S%:z").to_string(),
                 started: Instant::now(),
                 baseline_posts: None,
                 last_idle_counters: None,
@@ -83,7 +83,7 @@ impl ProgressReporter {
         }
         let mut inner = lock_mutex(&self.inner);
         inner.db = None;
-        inner.since = Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string();
+        inner.since = local_now().strftime("%Y-%m-%dT%H:%M:%S%:z").to_string();
         inner.started = Instant::now();
         inner.last_idle_counters = None;
         inner.db = ReadOnlyDb::open(&inner.db_path).ok();

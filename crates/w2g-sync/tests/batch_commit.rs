@@ -10,8 +10,8 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    use chrono::DateTime;
     use tempfile::TempDir;
+    use w2g_core::datetime::{ArchiveTimestamp, parse_offset_datetime};
     use w2g_core::shutdown::GracefulShutdown;
     use w2g_db::records::PostRecord;
     use w2g_sync::commit::batch::{
@@ -36,6 +36,63 @@ mod tests {
         MockFaceAnalyzer, MockMedia, MockMobileBackend, MockWeibo, make_committer,
         make_matched_result, make_patterned_jpeg, make_uploaded_record, temp_settings_and_db,
     };
+
+    #[test]
+    fn mock_upload_preserves_fractional_and_leap_second_epoch_base() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) =
+            temp_settings_and_db(dir.path(), vec![("Alb".to_owned(), vec!["100".to_owned()])]);
+        let backend = Arc::new(MockMobileBackend::default());
+        let gp = MockMobileBackend::client(Arc::clone(&backend));
+        let results = [
+            ("fraction", "1969-12-31T23:59:59.1234Z", 1),
+            ("leap", "2016-12-31T23:59:60.123Z", 2),
+        ]
+        .map(|(pid, stamp, seed)| {
+            let mut res = make_matched_result(
+                "synth_post",
+                pid,
+                &format!("{pid}.jpg"),
+                make_patterned_jpeg(160, 200, seed),
+                None,
+                90.0,
+            );
+            res.cand = res
+                .cand
+                .with_created_at(Some(parse_offset_datetime(stamp).unwrap()));
+            res
+        });
+        let mut stats = SyncStats::default();
+        let committer = make_committer(&gp, &db, None, None);
+        let (uploaded, _) = commit_batch(
+            &committer,
+            &CommitBatchInput {
+                uid: "100",
+                album_name: "Alb",
+                batch_num: 1,
+                seen_posts: &["synth_post".to_owned()],
+                results: &results,
+                post_records: &[PostRecord::new("synth_post")],
+                threads: 1,
+                force_upload: true,
+                staged: None,
+                favorite_min_score: None,
+            },
+            &mut stats,
+            &mut [],
+        )
+        .unwrap();
+        assert_eq!(uploaded, 2);
+        let mut observed = backend.committed_timestamps.lock().unwrap().clone();
+        observed.sort();
+        assert_eq!(
+            observed,
+            [
+                ("fraction.jpg".to_owned(), Some(-1)),
+                ("leap.jpg".to_owned(), Some(1_483_228_799)),
+            ]
+        );
+    }
 
     #[test]
     fn commit_batch_force_upload_false_defers_caption_and_reupload_keeps_caption() {
@@ -811,9 +868,7 @@ mod tests {
             Ok(Post {
                 id: "p_batch_1".to_owned(),
                 text: "Caption for batch 1".to_owned(),
-                created_at: Some(
-                    DateTime::parse_from_rfc3339("2026-04-02T10:00:00+08:00").unwrap(),
-                ),
+                created_at: Some(parse_offset_datetime("2026-04-02T10:00:00+08:00").unwrap()),
                 pic_urls: vec!["https://wx1.sinaimg.cn/large/b1_pic.jpg".to_owned()],
                 ..Post::default()
             }),
@@ -823,9 +878,7 @@ mod tests {
             Ok(Post {
                 id: "p_batch_2".to_owned(),
                 text: "Caption for batch 2".to_owned(),
-                created_at: Some(
-                    DateTime::parse_from_rfc3339("2026-04-01T10:00:00+08:00").unwrap(),
-                ),
+                created_at: Some(parse_offset_datetime("2026-04-01T10:00:00+08:00").unwrap()),
                 pic_urls: vec!["https://wx1.sinaimg.cn/large/b2_pic.jpg".to_owned()],
                 ..Post::default()
             }),
@@ -1086,8 +1139,7 @@ mod tests {
             50.0,
         );
         r_old.cand.created_at =
-            DateTime::from_timestamp(display_year_start_unix_secs(2019).unwrap() + 100, 0)
-                .map(|dt| dt.fixed_offset());
+            ArchiveTimestamp::from_unix_seconds(display_year_start_unix_secs(2019).unwrap() + 100);
 
         let img_new = make_patterned_jpeg(160, 200, 12);
         let mut r_new = make_matched_result(
@@ -1099,8 +1151,7 @@ mod tests {
             50.0,
         );
         r_new.cand.created_at =
-            DateTime::from_timestamp(display_year_start_unix_secs(2025).unwrap() + 100, 0)
-                .map(|dt| dt.fixed_offset());
+            ArchiveTimestamp::from_unix_seconds(display_year_start_unix_secs(2025).unwrap() + 100);
 
         let mut stats = SyncStats::default();
         let (uploaded, _) = commit_batch(
@@ -1174,8 +1225,7 @@ mod tests {
                 50.0,
             );
             r.cand.created_at =
-                DateTime::from_timestamp(display_year_start_unix_secs(year).unwrap(), 0)
-                    .map(|dt| dt.fixed_offset());
+                ArchiveTimestamp::from_unix_seconds(display_year_start_unix_secs(year).unwrap());
             let gp = MockMobileBackend::client(Arc::clone(&backend));
             commit_batch(
                 &make_committer(&gp, &db, None, None),

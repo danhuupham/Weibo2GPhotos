@@ -134,7 +134,10 @@ pub(crate) fn upload_item(r: &CandidateResult) -> Option<UploadItem> {
     Some(UploadItem {
         filename: r.filename.clone()?,
         data: Arc::clone(r.data.as_ref()?),
-        timestamp: r.cand.created_at.as_ref().map(chrono::DateTime::timestamp),
+        timestamp: r
+            .cand
+            .created_at
+            .map(w2g_core::datetime::ArchiveTimestamp::timestamp),
         hash_value: r.sha1.clone(),
         caption: r.cand.caption.clone(),
     })

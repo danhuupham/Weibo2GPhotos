@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chrono::Local;
 use gpui::{App, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px};
 use gpui_component::{
     ActiveTheme, Icon, IconName,
@@ -862,15 +861,12 @@ fn live_sync(job: &ActiveJobDto) -> GroupBox {
 }
 
 fn local_db_stamp(raw: &str) -> String {
-    parse_stored_datetime(raw).map_or_else(
-        || raw.to_owned(),
-        |stamp| {
-            stamp
-                .with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        },
-    )
+    parse_stored_datetime(raw)
+        .and_then(w2g_core::datetime::ArchiveTimestamp::in_local_zone)
+        .map_or_else(
+            || raw.to_owned(),
+            w2g_core::datetime::ArchiveTimestamp::minute_label,
+        )
 }
 
 fn error_preview(error: &str, open: bool) -> String {

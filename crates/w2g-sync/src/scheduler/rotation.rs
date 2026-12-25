@@ -483,7 +483,7 @@ fn run_completed_tier_walls(
             break;
         }
         let uid = ctx.with_discovery_tracks(|tracks| tracks[idx].uid.clone());
-        let now_secs = chrono::Utc::now().timestamp();
+        let now_secs = jiff::Timestamp::now().as_second();
         if should_skip_fresh_uid(
             &ctx.db,
             &uid,
@@ -631,7 +631,7 @@ fn handle_completed_feed_gap_free(
         return;
     }
 
-    let now_secs = chrono::Utc::now().timestamp();
+    let now_secs = jiff::Timestamp::now().as_second();
     let due_reconcile = select_reconcile_due_indices(
         &ctx.db,
         &reconcile_candidates,

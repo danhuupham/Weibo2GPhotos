@@ -1,9 +1,10 @@
 //! Reusable synthetic Studio libraries. Never open a caller's existing database.
 use std::path::Path;
 
-use chrono::{DateTime, Datelike, Utc};
+use jiff::{Timestamp, tz::Offset};
 use rusqlite::{Connection, params};
 use w2g_core::config_profiles::AlbumEntry;
+use w2g_core::datetime::ArchiveTimestamp;
 
 use crate::DbError;
 use crate::album_covers::PRIMARY_START_YEAR;
@@ -57,19 +58,19 @@ const TITLES: [&str; 20] = [
 ];
 
 /// Create a new library at an absolute path. A fixed anchor reproduces dates.
-pub fn create(path: &Path, scenario: Scenario, anchor: DateTime<Utc>) -> Result<(), DbError> {
+pub fn create(path: &Path, scenario: Scenario, anchor: Timestamp) -> Result<(), DbError> {
     create_library(path, scenario, anchor, false)
 }
 
 /// Create an isolated pre-History library for host upgrade and lock tests.
 pub fn create_v20(path: &Path) -> Result<(), DbError> {
-    create_library(path, Scenario::Normal, Utc::now(), true)
+    create_library(path, Scenario::Normal, Timestamp::now(), true)
 }
 
 fn create_library(
     path: &Path,
     scenario: Scenario,
-    anchor: DateTime<Utc>,
+    anchor: Timestamp,
     v20: bool,
 ) -> Result<(), DbError> {
     // SQLite can reinterpret relative names such as file:library as database URIs.
@@ -91,7 +92,12 @@ fn create_library(
     }
     let runs = if albums == 0 { 0 } else { 18 };
     for run in 1..=runs {
-        seed_run(&tx, run, scenario, anchor.timestamp())?;
+        seed_run(
+            &tx,
+            run,
+            scenario,
+            ArchiveTimestamp::from_timestamp(anchor).timestamp(),
+        )?;
     }
     set_meta_i64(&tx, META_NEXT_RUN_ID, runs + 1)?;
     // Bulk-load before indexing so the large library never needs a Rust collection of all photos.
@@ -109,7 +115,7 @@ fn seed_album(
     number: u32,
     title: &str,
     count: u32,
-    anchor: DateTime<Utc>,
+    anchor: Timestamp,
 ) -> Result<(), DbError> {
     let name = match (scenario, number) {
         (Scenario::Edge, 1) => "Ánh sáng · 春夏秋冬 · A very long album title with Vietnamese diacritics and repeated punctuation — Hà Nội (collection 01)".to_owned(),
@@ -128,14 +134,14 @@ fn seed_album(
         entry.overrides.favorite_min_score = Some(86.);
     }
     upsert_album_entry_tx(db, None, &entry)?;
-    let time = anchor.timestamp();
+    let time = ArchiveTimestamp::from_timestamp(anchor).timestamp();
     db.execute(
         "UPDATE albums SET album_id = CASE WHEN ?1 % 7 = 0 THEN '' ELSE 'demo-album-' || ?1 END,
         sort_synced = ?1 % 2 = 0 AND ?1 % 7 <> 0, created_at=datetime(?2,'unixepoch','-4 years'),
         updated_at=datetime(?2,'unixepoch') WHERE album_num = ?1",
         params![number, time],
     )?;
-    let shard_year = anchor.year() - 3;
+    let shard_year = i32::from(Offset::UTC.to_datetime(anchor).year()) - 3;
     if number.is_multiple_of(4) {
         db.execute(
             "INSERT INTO album_shards(album_num,start_year,end_year,album_id,created_at,updated_at)
@@ -237,15 +243,18 @@ mod tests {
 
     #[test]
     fn rejects_sqlite_uri_names_before_creating_any_file() {
-        let error = create(Path::new("file::memory:"), Scenario::Empty, Utc::now()).unwrap_err();
+        let error = create(
+            Path::new("file::memory:"),
+            Scenario::Empty,
+            Timestamp::now(),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("absolute file path"));
     }
 
     #[test]
     fn scenarios_exercise_real_dashboard_queries_and_reject_existing_files() {
-        let anchor = DateTime::parse_from_rfc3339("2026-06-01T12:00:00Z")
-            .unwrap()
-            .to_utc();
+        let anchor = "2026-06-01T12:00:00Z".parse::<Timestamp>().unwrap();
         assert_eq!(Scenario::Large.dimensions(), (100, 20_000));
         for scenario in [
             Scenario::Empty,

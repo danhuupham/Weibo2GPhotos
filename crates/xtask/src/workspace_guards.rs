@@ -2,7 +2,8 @@
 //!
 //! Verifies invariants that Clippy alone cannot protect from silent removal:
 //! - Every workspace crate inherits `[lints] workspace = true`.
-//! - Every non-host crate declares `#![forbid(unsafe_code)]`.
+//! - Every non-host crate declares `#![forbid(unsafe_code)]`, except the
+//!   one guarded Windows native time query.
 //! - Data/protocol crates (`w2g-core`, `w2g-db`, `w2g-gphotos`, `w2g-weibo`)
 //!   enable lossy integer cast warnings (`cast_possible_truncation`,
 //!   `cast_sign_loss`, `cast_possible_wrap`) via `#![warn(...)]` / `#![deny(...)]`
@@ -14,8 +15,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-/// The sole crate permitted to contain `unsafe` (Win32 lock, `EcoQoS`, IPC FFI).
+/// App host with platform FFI (Win32 lock, `EcoQoS`, IPC).
 const UNSAFE_ALLOWED_CRATE: &str = "weibo2gphotos";
+const NATIVE_TIME_SOURCE: &str = "crates/w2g-native-time/src/lib.rs";
+const NATIVE_TIME_UNSAFE_CALL: &str =
+    "unsafe { ::windows_sys::Win32::System::Time::GetDynamicTimeZoneInformation(&raw mut info) }";
 
 /// Data/protocol crates that enforce lossy integer cast warnings.
 const STRICT_CAST_CRATES: &[&str] = &["w2g-core", "w2g-db", "w2g-gphotos", "w2g-weibo"];
@@ -143,8 +147,46 @@ fn check_forbid_unsafe_in_root(rel: &str, content: &str) -> Option<String> {
         None
     } else {
         Some(format!(
-            "{rel} must declare `#![forbid(unsafe_code)]` (only `{UNSAFE_ALLOWED_CRATE}` allows unsafe)"
+            "{rel} must declare `#![forbid(unsafe_code)]` (only `{UNSAFE_ALLOWED_CRATE}` and the guarded native time query allow unsafe)"
         ))
+    }
+}
+
+/// The small native leaf is not a second general platform host. Only the
+/// exact Windows-only, read-only query may contain an unsafe token; adding
+/// another source file, external Rust inclusion or any other unsafe operation
+/// fails this guard.
+fn check_native_time_boundary(files: &[(String, String)]) -> Vec<String> {
+    let native: Vec<_> = files
+        .iter()
+        .filter(|(path, _)| path.starts_with("crates/w2g-native-time/"))
+        .collect();
+    let [(path, source)] = native.as_slice() else {
+        return vec!["w2g-native-time must contain exactly one Rust source file".to_owned()];
+    };
+    let lines: Vec<_> = source
+        .lines()
+        .map(strip_line_comment)
+        .map(str::trim)
+        .collect();
+    let mut tokens = lines
+        .iter()
+        .flat_map(|line| line.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_'));
+    let unsafe_tokens = tokens.clone().filter(|&token| token == "unsafe").count();
+    // Conservatively reject the include token, including imports/aliases,
+    // because the .rs collector cannot inspect arbitrary included Rust files.
+    let includes_rust = tokens.any(|token| token == "include");
+    let canonical = lines.join(" ");
+    if path != NATIVE_TIME_SOURCE
+        || !lines.contains(&"#![cfg(windows)]")
+        || !lines.contains(&"#![deny(unsafe_op_in_unsafe_fn)]")
+        || unsafe_tokens != 1
+        || includes_rust
+        || !canonical.contains(NATIVE_TIME_UNSAFE_CALL)
+    {
+        vec!["w2g-native-time may only contain the guarded Windows system-zone query".to_owned()]
+    } else {
+        Vec::new()
     }
 }
 
@@ -327,9 +369,10 @@ mod tests {
     use std::fs;
 
     use super::{
-        ALLOWED_IGNORED_TESTS, STRICT_CAST_CRATES, UNSAFE_ALLOWED_CRATE, check_cast_lints_in_root,
-        check_forbid_unsafe_in_root, check_ignore_allowlist,
-        check_manifest_inherits_workspace_lints, collect_rs_files,
+        ALLOWED_IGNORED_TESTS, NATIVE_TIME_SOURCE, NATIVE_TIME_UNSAFE_CALL, STRICT_CAST_CRATES,
+        UNSAFE_ALLOWED_CRATE, check_cast_lints_in_root, check_forbid_unsafe_in_root,
+        check_ignore_allowlist, check_manifest_inherits_workspace_lints,
+        check_native_time_boundary, collect_rs_files,
     };
     use crate::check_docs::display_rel;
     use crate::check_docs_guards::list_crate_dirs;
@@ -389,6 +432,86 @@ mod tests {
             check_cast_lints_in_root("crates/a/src/lib.rs", trailing_comment).len(),
             3
         );
+    }
+
+    #[test]
+    fn native_time_boundary_only_allows_single_windows_query() {
+        let valid = format!(
+            "#![cfg(windows)]\n#![deny(unsafe_op_in_unsafe_fn)]\n{NATIVE_TIME_UNSAFE_CALL}\n"
+        );
+        let source = |content: String| (NATIVE_TIME_SOURCE.to_owned(), content);
+        assert_eq!(
+            check_native_time_boundary(&[source(valid.clone())]),
+            Vec::<String>::new()
+        );
+        assert_ne!(
+            check_native_time_boundary(&[source(format!("{valid}unsafe {{ other_call() }};"))]),
+            Vec::<String>::new()
+        );
+        assert_ne!(
+            check_native_time_boundary(&[source(valid.replace(
+                NATIVE_TIME_UNSAFE_CALL,
+                "unsafe { GetDynamicTimeZoneInformation(&raw mut info) }"
+            ))]),
+            Vec::<String>::new()
+        );
+        assert_ne!(
+            check_native_time_boundary(&[source(valid.replace(
+                "GetDynamicTimeZoneInformation",
+                "SetDynamicTimeZoneInformation"
+            ))]),
+            Vec::<String>::new()
+        );
+        assert_ne!(
+            check_native_time_boundary(&[source(valid.replace("#![cfg(windows)]", ""))]),
+            Vec::<String>::new()
+        );
+        assert_ne!(
+            check_native_time_boundary(&[
+                source(valid),
+                (
+                    "crates/w2g-native-time/src/extra.rs".to_owned(),
+                    String::new()
+                )
+            ]),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn native_time_boundary_rejects_external_rust_includes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(NATIVE_TIME_SOURCE);
+        let src_dir = path.parent().unwrap();
+        fs::create_dir_all(src_dir).unwrap();
+        fs::write(src_dir.join("payload.inc"), "unsafe { other_call() };").unwrap();
+        let valid = format!(
+            "#![cfg(windows)]\n#![deny(unsafe_op_in_unsafe_fn)]\n{NATIVE_TIME_UNSAFE_CALL}\n"
+        );
+        for (extra, rejected) in [
+            ("// include!(\"payload.inc\");", false),
+            ("include!(\"payload.inc\");", true),
+            ("include /* external Rust */ ! { \"payload.inc\" }", true),
+            (
+                "use std::include as external; external!(\"payload.inc\");",
+                true,
+            ),
+        ] {
+            fs::write(&path, format!("{valid}{extra}")).unwrap();
+            let mut paths = Vec::new();
+            collect_rs_files(root.path(), &mut paths);
+            // The .inc is not scanned as Rust.
+            assert_eq!(paths.as_slice(), std::slice::from_ref(&path));
+            let loaded = paths
+                .iter()
+                .map(|p| (display_rel(root.path(), p), fs::read_to_string(p).unwrap()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                !check_native_time_boundary(&loaded).is_empty(),
+                rejected,
+                "{extra}"
+            );
+        }
     }
 
     #[test]
@@ -459,6 +582,7 @@ mod tests {
                 let rel = format!("crates/{crate_name}/src/{root_file}");
                 let content = fs::read_to_string(&candidate).unwrap();
                 if crate_name != UNSAFE_ALLOWED_CRATE
+                    && rel != NATIVE_TIME_SOURCE
                     && let Some(msg) = check_forbid_unsafe_in_root(&rel, &content)
                 {
                     issues.push(msg);
@@ -476,6 +600,7 @@ mod tests {
             .iter()
             .map(|p| (display_rel(&root, p), fs::read_to_string(p).unwrap()))
             .collect();
+        issues.extend(check_native_time_boundary(&loaded));
         issues.extend(check_ignore_allowlist(&loaded, ALLOWED_IGNORED_TESTS));
 
         assert!(

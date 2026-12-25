@@ -2768,7 +2768,7 @@ mod tests {
 
         let home = tempfile::tempdir().unwrap();
         let runtime = DesktopRuntime::demo(home.path(), Scenario::Normal);
-        create(runtime.db_path(), Scenario::Normal, chrono::Utc::now()).unwrap();
+        create(runtime.db_path(), Scenario::Normal, jiff::Timestamp::now()).unwrap();
         let (root, cx) =
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
         cx.simulate_resize(gpui::size(px(960.), px(560.)));

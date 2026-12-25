@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::desktop::types::{
     ActionRespDto, BackendError, ConnectionStatus, LiveWatchState, LiveWatchStatusDto, SyncStartReq,
 };
-use chrono::{Duration as ChronoDuration, Local};
+use jiff::{SignedDuration, Timestamp};
 use rand::RngExt;
 use w2g_core::config_profiles::{
     AlbumEntry, DEFAULT_WATCH_INTERVAL_MINUTES, MAX_WATCH_INTERVAL_MINUTES,
@@ -20,6 +20,7 @@ use w2g_core::config_profiles::{
 use w2g_core::credentials::{
     CredentialKey, ResolvedCredential, credential_generation, resolve_credential_with,
 };
+use w2g_core::datetime::{local_now, local_time_zone};
 use w2g_core::logging::{LogFieldValue, log_debug, log_info, log_warn};
 use w2g_core::shutdown::StopEvent;
 use w2g_core::{lock_mutex, wait_condvar_timeout};
@@ -69,13 +70,14 @@ fn random_watch_jitter() -> f64 {
 }
 
 fn format_local_now() -> String {
-    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    local_now().strftime("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 fn format_next_check_at(delay: Duration) -> String {
     let secs = i64::try_from(delay.as_secs()).unwrap_or(60);
-    (Local::now() + ChronoDuration::seconds(secs))
-        .format("%Y-%m-%d %H:%M:%S")
+    (Timestamp::now() + SignedDuration::from_secs(secs))
+        .to_zoned_datetime(local_time_zone())
+        .strftime("%Y-%m-%d %H:%M:%S")
         .to_string()
 }
 
@@ -901,7 +903,7 @@ impl LiveWatchLoop {
         let batch = WatchBatch {
             discovered: &fetch.posts,
             rechecked: &rechecked,
-            now: chrono::Utc::now().timestamp(),
+            now: Timestamp::now().as_second(),
         };
         if batch.is_empty() {
             return self.handle_empty_poll(session, outcome, ctx);
@@ -944,7 +946,7 @@ impl LiveWatchLoop {
             let db = ReadOnlyDb::open(ctx.deps.db_path)?;
             db.due_watch_rechecks(
                 ctx.configured_uids,
-                chrono::Utc::now().timestamp(),
+                Timestamp::now().as_second(),
                 WATCH_RECHECKS_PER_TICK,
             )?
         };

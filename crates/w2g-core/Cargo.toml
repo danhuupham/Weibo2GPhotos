@@ -7,10 +7,10 @@ publish = false
 description = "Pure core domain vocabulary, configuration, media magic, cover schema, pacing, and logging for Weibo2GPhotos"
 
 [dependencies]
-chrono = { workspace = true, features = ["serde"] }
 flate2.workspace = true
 httpdate.workspace = true
 indexmap.workspace = true
+jiff.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
 regex.workspace = true
@@ -22,6 +22,9 @@ thiserror.workspace = true
 toml = { workspace = true, features = ["preserve_order"] }
 toml_edit = { workspace = true, features = ["serde"] }
 url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+w2g-native-time = { path = "../w2g-native-time" }
 
 [features]
 default = []

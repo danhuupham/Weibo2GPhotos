@@ -2,9 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration as ChronoDuration};
-use w2g_core::datetime::parse_offset_datetime;
-use w2g_core::logging::log_debug;
+use w2g_core::datetime::{ArchiveTimestamp, parse_offset_datetime};
+use w2g_core::logging::{log_debug, log_warn};
 use w2g_core::models::PostStatus;
 use w2g_core::sina_cdn::{photo_id, sina_url, to_weibo_size};
 use w2g_db::records::{PendingPhoto, PostRecord};
@@ -16,11 +15,8 @@ use crate::models::Candidate;
 /// Capture post metadata for the `posts` table.
 #[must_use]
 pub fn post_record_from_post(post: &Post, status: PostStatus) -> PostRecord {
-    let posted_at = post.created_at.as_ref().map(DateTime::to_rfc3339);
-    let posted_ts = post
-        .created_at
-        .as_ref()
-        .map(|dt| dt.timestamp() as f64 + f64::from(dt.timestamp_subsec_nanos()) / 1e9);
+    let posted_at = post.created_at.map(ArchiveTimestamp::to_rfc3339);
+    let posted_ts = post.created_at.map(ArchiveTimestamp::timestamp_f64);
     PostRecord {
         post_id: post.id.clone(),
         bid: if post.bid.is_empty() {
@@ -83,10 +79,18 @@ pub fn collect_candidates(valid_posts: &[Post], seen_pids: &HashSet<String>) -> 
 
             // Reverse timestamps inside a post so the first picture (i01) becomes the newest
             // and the last picture keeps the post time under Google Photos' newest-first view.
-            let offset_seconds = (total_pics - pic_idx) as i64;
-            let cand_created_at = post
-                .created_at
-                .map(|dt| dt + ChronoDuration::seconds(offset_seconds));
+            let offset_seconds = total_pics - pic_idx;
+            let cand_created_at = post.created_at.map(|stamp| {
+                stamp.add_photo_seconds(offset_seconds).unwrap_or_else(|| {
+                    log_warn(
+                        "discovery.candidates",
+                        None,
+                        &[],
+                        "Photo ordering exceeds archive timestamp range; retaining source time.",
+                    );
+                    stamp
+                })
+            });
 
             let cand = Candidate::new(post.id.clone(), pid.clone(), large_url)
                 .with_preview_url(to_weibo_size(raw_pic_url, "mw1024"))
@@ -109,7 +113,7 @@ pub fn pending_from_candidates(candidates: &[Candidate]) -> Vec<PendingPhoto> {
         .map(|cand| PendingPhoto {
             pid: cand.pid.clone(),
             post_id: cand.post_id.clone(),
-            taken_at: cand.created_at.as_ref().map(DateTime::to_rfc3339),
+            taken_at: cand.created_at.map(ArchiveTimestamp::to_rfc3339),
             pic_idx: cand.pic_idx,
             total_pics: cand.total_pics,
             ext: photo_ext(&cand.large_url),

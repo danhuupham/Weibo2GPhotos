@@ -2113,12 +2113,8 @@ fn ledger_metadata(detail: &PhotoDetail) -> Div {
             p.uploaded_at
                 .as_deref()
                 .and_then(parse_stored_datetime)
-                .map(|stamp| {
-                    stamp
-                        .with_timezone(&chrono::Local)
-                        .format("%Y-%m-%d %H:%M")
-                        .to_string()
-                })
+                .and_then(w2g_core::datetime::ArchiveTimestamp::in_local_zone)
+                .map(w2g_core::datetime::ArchiveTimestamp::minute_label)
                 .or_else(|| p.uploaded_at.clone())
                 .unwrap_or_else(|| none.to_owned()),
         ),
