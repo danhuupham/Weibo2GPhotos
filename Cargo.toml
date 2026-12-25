@@ -57,6 +57,8 @@ rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled"] }
+# Studio must keep Kit SVGs when run outside the account that built it.
+rust-embed = { version = "8.14", features = ["debug-embed"] }
 scraper = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
