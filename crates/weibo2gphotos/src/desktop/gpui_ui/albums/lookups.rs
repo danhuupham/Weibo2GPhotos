@@ -397,6 +397,7 @@ impl AlbumsPane {
         let action = self.lookup_action(response.id);
         let body = div()
             .id(action.result_element_id("sino-result"))
+            .track_focus(&self.save_focus.sino_result)
             .flex()
             .flex_col()
             .gap_2()
@@ -536,7 +537,7 @@ impl AlbumsPane {
                     can_edit,
                     &self.draft.uids_text,
                     cx,
-                )),
+                ).track_focus(&self.save_focus.uid_result)),
             })
     }
 

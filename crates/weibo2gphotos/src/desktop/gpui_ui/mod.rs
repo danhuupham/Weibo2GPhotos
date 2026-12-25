@@ -1144,9 +1144,11 @@ impl Render for StudioRoot {
             }))
             .on_action(cx.listener(|root, _: &RefreshStudio, _, cx| root.refresh_status(cx)))
             .on_action(
-                cx.listener(|root, _: &SaveWorkspace, _, cx| match root.page {
+                cx.listener(|root, _: &SaveWorkspace, window, cx| match root.page {
                     Workspace::Settings => refresh(root.settings.as_ref(), cx, SettingsPane::save),
-                    Workspace::Albums => refresh(root.albums.as_ref(), cx, AlbumsPane::save),
+                    Workspace::Albums => refresh(root.albums.as_ref(), cx, |pane, cx| {
+                        pane.save_from_shortcut(window, cx);
+                    }),
                     _ => {}
                 }),
             )

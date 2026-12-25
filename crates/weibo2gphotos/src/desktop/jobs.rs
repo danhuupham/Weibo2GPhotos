@@ -461,6 +461,8 @@ pub(crate) struct JobRunner {
     pub(super) active_sync_bridge: Mutex<Option<ActiveSyncBridge>>,
     pub(super) cached_face_filter: Mutex<Option<CachedFaceFilter>>,
     pub(super) watch_fresh_posts: Mutex<HashSet<(String, String)>>,
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fixture_sync: Mutex<Option<super::jobs_sync::FixtureSyncPorts>>,
 }
 
 impl JobRunner {
@@ -497,6 +499,8 @@ impl JobRunner {
             active_sync_bridge: Mutex::new(None),
             cached_face_filter: Mutex::new(None),
             watch_fresh_posts: Mutex::new(HashSet::new()),
+            #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+            fixture_sync: Mutex::new(None),
         })
     }
 
