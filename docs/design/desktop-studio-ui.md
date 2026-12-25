@@ -235,8 +235,11 @@ QR…**
 ([`weibo_qr.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/weibo_qr.rs)) to
 establish an isolated personal Weibo session directly in the keyring. Linux
 shows [read-only mounted credentials](../../README.md#set-up-linux-sync). **Sync
-& schedules** offers recurring jobs. On Windows, **Startup and window** contains
-the tray and login options. **Advanced** shows local file paths. Search matches
+& schedules** offers recurring jobs. **General** contains startup and window
+preferences on Windows; on Linux it is informational. **Sync & schedules**
+is editable on both platforms. On Windows, the two editable groups have
+separate drafts, Save and Revert controls, and scoped Ctrl/Cmd+S.
+**Advanced** shows local file paths. Search matches
 groups in English and Vietnamese, including unaccented input. **Language**
 has its own searchable picker; **Appearance & accessibility** holds visual
 preferences. Each group marks its own unsaved edits.

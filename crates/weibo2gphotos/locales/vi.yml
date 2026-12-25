@@ -109,6 +109,7 @@
 "Completed syncs and Studio jobs will appear here.": "Các lần đồng bộ và job Studio đã xong sẽ hiện ở đây."
 "Configuration": "Cấu hình"
 "Configuration file": "Tệp cấu hình"
+"Configuration unavailable. Refresh Studio after fixing config.toml.": "Không đọc được cấu hình. Hãy làm mới Studio sau khi sửa config.toml."
 "Configuration parse warning": "Cảnh báo cấu hình"
 "Connection changes saved.": "Đã lưu thay đổi kết nối."
 "Configuration: {}": "Cấu hình · {}"
@@ -809,3 +810,8 @@
 "Unavailable: {}.": "Không truy cập được: {}."
 "Reached the page limit for {}": "Đã đạt giới hạn số trang của {}"
 "Retry once quota is available. If it keeps happening, configure fewer sources or evaluate them separately.": "Hãy thử lại khi có hạn mức. Nếu vẫn xảy ra, hãy cấu hình ít nguồn hơn hoặc kiểm tra từng nguồn riêng."
+
+"General": "Chung"
+"Choose how Studio starts and behaves when its window closes.": "Chọn cách Studio khởi động và hoạt động khi đóng cửa sổ."
+"General settings saved.": "Đã lưu cài đặt chung."
+"Save General": "Lưu cài đặt chung"

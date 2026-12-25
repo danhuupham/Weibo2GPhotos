@@ -661,8 +661,9 @@ backlog stays recorded while the policy is off.
 
 ### Windows startup
 
-- In **Settings** → **Sync & schedules** → **Startup and window**, select
-  **Start in the tray when I sign in to Windows**, then **Save Schedule**.
+- In **Settings** → **General**, select **Start in the tray when I sign in to
+  Windows** or **Keep Studio in the tray when I close the window**, then
+  **Save General**. Saving these preferences does not save schedule drafts.
 - `startup::set_run_at_login_with_home` manages the `Weibo2GPhotos` value under
   `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`. It
   registers `"<exe>" --home "<app_home>" --minimized`, preferring the sibling

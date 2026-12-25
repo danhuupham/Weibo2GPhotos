@@ -1,8 +1,8 @@
 //! Thin [`DesktopRuntime`] facade implementing [`AppBackend`] over focused headless collaborators.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use jiff::civil::DateTime;
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
@@ -42,7 +42,7 @@ use w2g_weibo::session::{normalize_weibo_cookie, personal_cookies, personal_logi
 
 use crate::desktop::auth_probe::AuthProbe;
 use crate::desktop::config_service::{
-    AlbumSave, ConfigService, RuntimeMode, validate_schedule_req,
+    AlbumSave, ConfigService, RuntimeMode, SettingsEdit, validate_schedule_req,
 };
 use crate::desktop::ipc_server::AppBackend;
 pub use crate::desktop::jobs::{DesktopJobError, TrayStatusSnapshot, TrayVisualState};
@@ -51,8 +51,9 @@ use crate::desktop::scheduler::{ScheduleLoop, next_combined_run};
 use crate::desktop::types::{
     ActionRespDto, AlbumDeleteReq, AlbumUpsertReq, AppStateDto, BackendError, CleanupScopeDto,
     ConfigViewDto, CredentialsUpdateReq, CredentialsUpdateResp, FindUidErrorDto, FindUidReq,
-    FindUidRespDto, FindUidUserDto, JobStartReq, LiveWatchState, LiveWatchStatusDto, ScheduleDto,
-    ScheduleUpdateReq, SinoLookupReq, SinoLookupRespDto, SyncStartReq, SyncStopReq,
+    FindUidRespDto, FindUidUserDto, GeneralSettings, GeneralUpdateReq, JobStartReq, LiveWatchState,
+    LiveWatchStatusDto, ScheduleDto, ScheduleUpdateReq, SinoLookupReq, SinoLookupRespDto,
+    SyncStartReq, SyncStopReq,
 };
 use crate::desktop::watcher::LiveWatchLoop;
 use crate::platform::SINGLETON_LOG_THREADS;
@@ -85,6 +86,7 @@ struct RuntimeInner {
     config: Arc<ConfigService>,
     auth: Arc<AuthProbe>,
     jobs: Arc<JobRunner>,
+    startup_edit: Mutex<()>,
     scheduler: Arc<ScheduleLoop>,
     watcher: Arc<LiveWatchLoop>,
     state_rev: Arc<AtomicU64>,
@@ -243,6 +245,7 @@ impl DesktopRuntime {
                 config,
                 auth,
                 jobs,
+                startup_edit: Mutex::new(()),
                 scheduler,
                 watcher,
                 state_rev,
@@ -348,7 +351,7 @@ impl DesktopRuntime {
             .config
             .require_live()
             .map_err(|err| DesktopJobError::Settings(err.message))?;
-        self.inner.jobs.toggle_run_at_login()
+        self.with_startup_edit(|| self.inner.jobs.toggle_run_at_login())
     }
 
     /// Toggle `[desktop].live_watch_enabled` from the tray menu and notify the live watcher.
@@ -502,9 +505,11 @@ impl DesktopRuntime {
         &self,
         req: &ScheduleUpdateReq,
     ) -> Result<ScheduleDto, BackendError> {
-        self.update_schedule_with_startup(req, is_run_at_login_enabled(), |enabled| {
-            let exe = std::env::current_exe()?;
-            set_run_at_login_with_home(enabled, &exe, &self.inner.app_home)
+        self.with_startup_edit(|| {
+            self.update_schedule_with_startup(req, is_run_at_login_enabled(), |enabled| {
+                let exe = std::env::current_exe()?;
+                set_run_at_login_with_home(enabled, &exe, &self.inner.app_home)
+            })
         })
     }
 
@@ -516,36 +521,16 @@ impl DesktopRuntime {
     ) -> Result<ScheduleDto, BackendError> {
         self.inner.config.require_live()?;
         let (desktop, _) = validate_schedule_req(req).map_err(BackendError::bad_request)?;
-        let run_at_login = req.run_at_login.unwrap_or(current_startup);
-        let mut startup_changed = false;
-        let saved =
-            self.inner
-                .config
-                .save_schedule_settings(&desktop, req.cleanup_change.as_ref(), || {
-                    if run_at_login != current_startup {
-                        set_startup(run_at_login).map_err(|error| {
-                            w2g_core::config_profiles::ConfigError::Validation(format!(
-                                "Failed to update startup registration: {error}"
-                            ))
-                        })?;
-                        startup_changed = true;
-                    }
-                    Ok(())
-                });
-        let desktop = match saved {
-            Ok(desktop) => desktop,
-            Err(error) => {
-                if startup_changed {
-                    self.inner.jobs.set_run_at_login_flag(run_at_login);
-                    (self.inner.notify_ui)();
-                    return Err(BackendError::internal(format!(
-                        "Run at login changed, but the schedule was not saved: {}",
-                        error.message
-                    )));
-                }
-                return Err(error);
-            }
-        };
+        let (desktop, run_at_login) = self.save_settings_with_startup(
+            SettingsEdit::Schedule {
+                desktop: &desktop,
+                cleanup: req.cleanup_change.as_ref(),
+                close_to_tray: req.close_to_tray,
+            },
+            req.run_at_login,
+            current_startup,
+            set_startup,
+        )?;
         let now = local_now().datetime();
         self.inner.jobs.set_run_at_login_flag(run_at_login);
         let (sync_anchor, trash_anchor) = self.inner.scheduler.sync_and_anchors(&desktop, now);
@@ -561,6 +546,87 @@ impl DesktopRuntime {
             config_error.is_none().then_some(&doc.search_trash),
             self.inner.db_path.is_file(),
         ))
+    }
+
+    /// Save only the selected device startup/window settings, never a schedule draft.
+    pub fn update_general_sync(
+        &self,
+        req: GeneralUpdateReq,
+    ) -> Result<GeneralSettings, BackendError> {
+        self.with_startup_edit(|| {
+            self.update_general_with_startup(req, is_run_at_login_enabled(), |enabled| {
+                let exe = std::env::current_exe()?;
+                set_run_at_login_with_home(enabled, &exe, &self.inner.app_home)
+            })
+        })
+    }
+
+    fn update_general_with_startup(
+        &self,
+        req: GeneralUpdateReq,
+        current_startup: bool,
+        set_startup: impl FnOnce(bool) -> std::io::Result<()>,
+    ) -> Result<GeneralSettings, BackendError> {
+        self.inner.config.require_live()?;
+        let (desktop, run_at_login) = self.save_settings_with_startup(
+            SettingsEdit::General {
+                close_to_tray: req.close_to_tray,
+            },
+            req.run_at_login,
+            current_startup,
+            set_startup,
+        )?;
+        self.inner.jobs.set_run_at_login_flag(run_at_login);
+        (self.inner.notify_ui)();
+        Ok(GeneralSettings {
+            run_at_login,
+            close_to_tray: desktop.close_to_tray,
+        })
+    }
+
+    // Tray and Settings both run off the UI thread. Hold this lock from the
+    // startup read through the config write and publication of the tray flag.
+    fn with_startup_edit<T>(&self, edit: impl FnOnce() -> T) -> T {
+        let _guard = w2g_core::lock_mutex(&self.inner.startup_edit);
+        edit()
+    }
+
+    fn save_settings_with_startup(
+        &self,
+        edit: SettingsEdit<'_>,
+        requested_startup: Option<bool>,
+        current_startup: bool,
+        set_startup: impl FnOnce(bool) -> std::io::Result<()>,
+    ) -> Result<(DesktopSettings, bool), BackendError> {
+        let label = match &edit {
+            SettingsEdit::General { .. } => "general settings were",
+            SettingsEdit::Schedule { .. } => "schedule was",
+        };
+        let run_at_login = requested_startup.unwrap_or(current_startup);
+        let mut startup_changed = false;
+        let saved = self.inner.config.save_settings(edit, || {
+            if run_at_login != current_startup {
+                set_startup(run_at_login).map_err(|error| {
+                    w2g_core::config_profiles::ConfigError::Validation(format!(
+                        "Failed to update startup registration: {error}"
+                    ))
+                })?;
+                startup_changed = true;
+            }
+            Ok(())
+        });
+        match saved {
+            Ok(desktop) => Ok((desktop, run_at_login)),
+            Err(error) if startup_changed => {
+                self.inner.jobs.set_run_at_login_flag(run_at_login);
+                (self.inner.notify_ui)();
+                Err(BackendError::internal(format!(
+                    "Run at login changed, but the {label} not saved: {}",
+                    error.message
+                )))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Validate, normalize, and persist or clear OS keyring credentials synchronously.
@@ -1174,7 +1240,7 @@ mod tests {
             live_watch_enabled: false,
             live_watch_interval_minutes: 61,
             run_at_login: None,
-            close_to_tray: true,
+            close_to_tray: Some(true),
         };
         (home, config, runtime, req)
     }
@@ -1263,6 +1329,168 @@ mod tests {
         assert_eq!(saved.search_trash.scheduled_cleanup, ScheduledCleanup::Both);
         assert!(saved.search_trash.scheduled_archive_allow_all_albums);
         assert_eq!(schedule.auto_trash_interval_hours, 24);
+    }
+
+    #[test]
+    fn general_save_changes_only_requested_fields_and_schedule_preserves_current_tray() {
+        let (_home, config, runtime, mut schedule) = schedule_fixture();
+        // Simulate an external schedule/cleanup edit after the draft opened.
+        crate::platform::desktop_config::edit_schedule_settings(&config, false, |old, _| {
+            let mut next = old.clone();
+            next.auto_trash_interval_hours = 24;
+            next.auto_trash_times = vec!["05:00".to_owned()];
+            next.live_watch_interval_minutes = 73;
+            next.close_to_tray = false;
+            Ok((next, CleanupModeSettings::selected(ScheduledCleanup::Both)))
+        })
+        .unwrap();
+        let before = std::fs::read_to_string(&config).unwrap();
+        let request = GeneralUpdateReq {
+            run_at_login: Some(true),
+            close_to_tray: Some(true),
+        };
+        let calls = std::cell::Cell::new(0);
+        let general = runtime
+            .update_general_with_startup(request, false, |enabled| {
+                assert!(enabled);
+                calls.set(calls.get() + 1);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            general,
+            GeneralSettings {
+                run_at_login: true,
+                close_to_tray: true
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            before.replace("close_to_tray = false", "close_to_tray = true")
+        );
+
+        // The stale schedule draft may save its own values but never the
+        // hidden General draft. Read the latest tray value under the same lock.
+        schedule.cleanup_change = None;
+        schedule.close_to_tray = None;
+        schedule.run_at_login = None;
+        schedule.live_watch_interval_minutes = 75;
+        let saved = runtime
+            .update_schedule_with_startup(&schedule, true, |_| {
+                panic!("schedule must not change startup registration");
+            })
+            .unwrap();
+        let doc = load_config_doc(&config).unwrap();
+        assert!(doc.desktop.close_to_tray);
+        assert!(saved.close_to_tray && saved.run_at_login);
+        assert_eq!(doc.desktop.live_watch_interval_minutes, 75);
+        assert_eq!(doc.desktop.auto_trash_interval_hours, 24);
+        assert_eq!(doc.desktop.auto_trash_times, ["05:00"]);
+        assert_eq!(doc.search_trash.scheduled_cleanup, ScheduledCleanup::Both);
+    }
+
+    #[test]
+    fn tray_startup_edit_is_ordered_with_general_save_omitting_startup() {
+        let (_home, _config, runtime, _) = schedule_fixture();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (attempt_tx, attempt_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let settings = &runtime;
+            scope.spawn(move || {
+                settings.with_startup_edit(|| {
+                    ready_tx.send(()).unwrap();
+                    attempt_rx.recv().unwrap();
+                    let saved = settings
+                        .update_general_with_startup(
+                            GeneralUpdateReq {
+                                run_at_login: None,
+                                close_to_tray: Some(false),
+                            },
+                            false,
+                            |_| panic!("omitted startup cannot write the registry"),
+                        )
+                        .unwrap();
+                    assert!(!saved.run_at_login);
+                });
+            });
+            let tray = runtime.clone();
+            scope.spawn(move || {
+                ready_rx.recv().unwrap();
+                assert!(tray.inner.startup_edit.try_lock().is_err());
+                attempt_tx.send(()).unwrap();
+                // Simulate the tray command's publication under the exact shared
+                // lock, with no real Registry interaction.
+                tray.with_startup_edit(|| tray.inner.jobs.set_run_at_login_flag(true));
+            });
+        });
+        assert!(runtime.app_state_sync().schedule.run_at_login);
+    }
+
+    #[test]
+    fn general_startup_failure_preserves_disk_and_partial_success_is_reported() {
+        let (_home, config, runtime, _schedule) = schedule_fixture();
+        crate::platform::desktop_config::edit_schedule_settings(&config, false, |old, mode| {
+            let mut next = old.clone();
+            next.close_to_tray = false;
+            Ok((next, mode))
+        })
+        .unwrap();
+        let before = std::fs::read(&config).unwrap();
+        let request = GeneralUpdateReq {
+            run_at_login: Some(true),
+            close_to_tray: Some(true),
+        };
+        let error = runtime
+            .update_general_with_startup(request, false, |enabled| {
+                assert!(enabled);
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "fixture denial",
+                ))
+            })
+            .unwrap_err();
+        assert!(error.message.contains("fixture denial"));
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+
+        let backup = config.with_extension("original");
+        let error = runtime
+            .update_general_with_startup(request, false, |enabled| {
+                assert!(enabled);
+                std::fs::rename(&config, &backup)?;
+                std::fs::create_dir_all(&config)
+            })
+            .unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("Run at login changed, but the general settings were not saved")
+        );
+        assert_eq!(std::fs::read(&backup).unwrap(), before);
+        let invalid = runtime.app_state_sync();
+        assert!(invalid.config_error.is_some());
+        assert!(invalid.schedule.run_at_login);
+        // The fallback happens to equal the desired but unsaved tray value.
+        assert!(invalid.schedule.close_to_tray);
+
+        std::fs::remove_dir(&config).unwrap();
+        std::fs::rename(&backup, &config).unwrap();
+        let restored = runtime.app_state_sync();
+        assert!(restored.config_error.is_none());
+        assert!(restored.schedule.run_at_login);
+        assert!(!restored.schedule.close_to_tray);
+        let saved = runtime
+            .update_general_with_startup(
+                GeneralUpdateReq {
+                    run_at_login: None,
+                    close_to_tray: Some(true),
+                },
+                true,
+                |_| panic!("retry must not rewrite the startup registration"),
+            )
+            .unwrap();
+        assert!(saved.run_at_login && saved.close_to_tray);
+        assert!(load_config_doc(&config).unwrap().desktop.close_to_tray);
     }
 
     #[test]
