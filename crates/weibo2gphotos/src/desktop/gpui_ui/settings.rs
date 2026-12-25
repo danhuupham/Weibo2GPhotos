@@ -1106,6 +1106,7 @@ pub(crate) struct SettingsPane {
     pickers: AppearancePickers,
     show_role_fonts: bool,
     section: Section,
+    section_focus: [gpui::FocusHandle; Section::ALL.len()],
     original: Option<Style>,
     appearance_error: Option<&'static str>,
     runtime: DesktopRuntime,
@@ -1120,6 +1121,7 @@ pub(crate) struct SettingsPane {
     schedule_dirty: bool,
     saving_settings: Option<Section>,
     general_error: Option<String>,
+    last_valid_tray: Option<bool>,
     schedule_error: Option<ScheduleProblem>,
     form_scroll: gpui::ScrollHandle,
     schedule_status_scroll: gpui::ScrollHandle,
@@ -1211,6 +1213,7 @@ impl SettingsPane {
             pickers,
             show_role_fonts: false,
             section: Section::Connections,
+            section_focus: std::array::from_fn(|_| cx.focus_handle()),
             original: None,
             appearance_error: None,
             runtime,
@@ -1225,6 +1228,7 @@ impl SettingsPane {
             schedule_dirty: false,
             saving_settings: None,
             general_error: None,
+            last_valid_tray: None,
             schedule_error: None,
             form_scroll: gpui::ScrollHandle::default(),
             schedule_status_scroll,
@@ -1344,7 +1348,7 @@ impl SettingsPane {
                     && this.saving_settings.is_none()
                     && !this.credentials.as_ref().is_some_and(|c| c.saving)
                 {
-                    this.reconcile_schedule(&app.schedule, cx);
+                    this.reconcile_schedule(&app.schedule, app.config_error.is_none(), cx);
                     this.app = Some(app);
                     this.refresh_dirty(cx);
                     cx.notify();
@@ -1357,8 +1361,13 @@ impl SettingsPane {
         .detach();
     }
 
-    fn reconcile_schedule(&mut self, dto: &ScheduleDto, cx: &mut Context<'_, Self>) {
-        self.reconcile_general(dto);
+    fn reconcile_schedule(
+        &mut self,
+        dto: &ScheduleDto,
+        tray_valid: bool,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.reconcile_general(dto, tray_valid);
         if !self.schedule_dirty {
             self.bind_schedule(dto, cx);
             return;
@@ -1402,21 +1411,40 @@ impl SettingsPane {
         }
     }
 
-    fn reconcile_general(&mut self, dto: &ScheduleDto) {
-        let next = GeneralSettings::from(dto);
-        if let Some(previous) = self
+    fn saved_tray(&self) -> Option<bool> {
+        self.app
+            .as_ref()
+            .filter(|app| app.config_error.is_none())
+            .map(|app| app.schedule.close_to_tray)
+            .or(self.last_valid_tray)
+    }
+
+    fn saved_general(&self) -> Option<GeneralSettings> {
+        Some(GeneralSettings {
+            run_at_login: self.app.as_ref()?.schedule.run_at_login,
+            close_to_tray: self.saved_tray()?,
+        })
+    }
+
+    fn reconcile_general(&mut self, dto: &ScheduleDto, tray_valid: bool) {
+        // Startup may already have changed even if the subsequent config write
+        // fails. Its actual flag remains trustworthy; a defaulted tray value
+        // from an unreadable config is not a saved preference.
+        let previous_tray = self.saved_tray();
+        if self
             .app
             .as_ref()
-            .map(|app| GeneralSettings::from(&app.schedule))
+            .is_none_or(|app| self.flags.start_at_login == app.schedule.run_at_login)
         {
-            if self.flags.start_at_login == previous.run_at_login {
-                self.flags.start_at_login = next.run_at_login;
+            self.flags.start_at_login = dto.run_at_login;
+        }
+        if tray_valid {
+            if previous_tray.is_none_or(|saved| self.flags.close_to_tray == saved) {
+                self.flags.close_to_tray = dto.close_to_tray;
             }
-            if self.flags.close_to_tray == previous.close_to_tray {
-                self.flags.close_to_tray = next.close_to_tray;
-            }
+            self.last_valid_tray = Some(dto.close_to_tray);
         } else {
-            self.flags.bind_general(next);
+            self.last_valid_tray = previous_tray;
         }
     }
 
@@ -1481,9 +1509,8 @@ impl SettingsPane {
     }
 
     fn general_dirty(&self) -> bool {
-        self.app
-            .as_ref()
-            .is_some_and(|app| self.flags.general() != GeneralSettings::from(&app.schedule))
+        self.saved_general()
+            .is_some_and(|saved| self.flags.general() != saved)
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
@@ -1531,12 +1558,11 @@ impl SettingsPane {
         if self.saving_settings == Some(Section::General) {
             return;
         }
-        if let Some(app) = self.app.as_ref() {
+        if let Some(saved) = self.saved_general() {
             if self.general_dirty() {
                 clear_notice(NoticeSource::General, cx);
             }
-            self.flags
-                .bind_general(GeneralSettings::from(&app.schedule));
+            self.flags.bind_general(saved);
         }
         self.general_error = None;
         cx.notify();
@@ -1643,7 +1669,7 @@ impl SettingsPane {
                 this.finish_settings_save(cx);
                 match result {
                     Ok(dto) => {
-                        this.reconcile_general(&dto);
+                        this.reconcile_general(&dto, true);
                         this.bind_schedule(&dto, cx);
                         if let Some(app) = this.app.as_mut() {
                             app.schedule = dto;
@@ -1682,22 +1708,22 @@ impl SettingsPane {
         }
     }
 
-    fn save_general(&mut self, cx: &mut Context<'_, Self>) {
-        if !cfg!(windows) || !self.general_dirty() || self.saving_settings.is_some() {
-            return;
-        }
-        let Some(saved) = self
-            .app
-            .as_ref()
-            .map(|app| GeneralSettings::from(&app.schedule))
-        else {
-            return;
-        };
+    fn general_request(&self) -> Option<GeneralUpdateReq> {
+        let saved = self.saved_general()?;
         let draft = self.flags.general();
-        let req = GeneralUpdateReq {
+        Some(GeneralUpdateReq {
             run_at_login: (draft.run_at_login != saved.run_at_login).then_some(draft.run_at_login),
             close_to_tray: (draft.close_to_tray != saved.close_to_tray)
                 .then_some(draft.close_to_tray),
+        })
+    }
+
+    fn save_general(&mut self, cx: &mut Context<'_, Self>) {
+        if !cfg!(windows) || !self.general_dirty() || !self.general_flags_editable() {
+            return;
+        }
+        let Some(req) = self.general_request() else {
+            return;
         };
         clear_notice(NoticeSource::General, cx);
         self.general_error = None;
@@ -1711,6 +1737,7 @@ impl SettingsPane {
                 match result {
                     Ok(saved) => {
                         this.flags.bind_general(saved);
+                        this.last_valid_tray = Some(saved.close_to_tray);
                         if let Some(app) = this.app.as_mut() {
                             app.schedule.run_at_login = saved.run_at_login;
                             app.schedule.close_to_tray = saved.close_to_tray;
@@ -2313,8 +2340,24 @@ impl SettingsPane {
         self.app.is_some() && self.saving_settings.is_none()
     }
 
+    fn general_flags_editable(&self) -> bool {
+        self.saving_settings.is_none()
+            && self
+                .app
+                .as_ref()
+                .is_some_and(|app| app.config_error.is_none())
+    }
+
+    fn flag_editable(&self, toggle: Toggle) -> bool {
+        if toggle.is_general() {
+            self.general_flags_editable()
+        } else {
+            self.schedule_flags_editable()
+        }
+    }
+
     fn set_schedule_flag(&mut self, toggle: Toggle, checked: bool, cx: &mut Context<'_, Self>) {
-        if self.schedule_flags_editable() && self.flags.selected(toggle) != checked {
+        if self.flag_editable(toggle) && self.flags.selected(toggle) != checked {
             self.flags.set(toggle, checked);
             self.refresh_dirty(cx);
             if toggle.is_general() {
@@ -2336,15 +2379,18 @@ impl SettingsPane {
         cx: &mut Context<'_, Self>,
     ) -> Switch {
         let checked = self.flags.selected(toggle);
-        let caption = self.app.as_ref().map_or_else(
+        let saved = if toggle == Toggle::CloseToTray {
+            self.saved_tray()
+        } else {
+            self.app
+                .as_ref()
+                .map(|app| SettingsFlags::from_dto(&app.schedule).selected(toggle))
+        };
+        let caption = saved.map_or_else(
             || label.to_owned(),
-            |app| {
+            |saved| {
                 let state = if checked { tr("On") } else { tr("Off") };
-                let suffix = if checked == SettingsFlags::from_dto(&app.schedule).selected(toggle) {
-                    ""
-                } else {
-                    tr(" (draft)")
-                };
+                let suffix = if checked == saved { "" } else { tr(" (draft)") };
                 format!("{label} · {state}{suffix}")
             },
         );
@@ -2352,7 +2398,7 @@ impl SettingsPane {
             .label(caption)
             .accessibility_label(label)
             .checked(checked)
-            .disabled(!self.schedule_flags_editable())
+            .disabled(!self.flag_editable(toggle))
             .on_change(cx.listener(move |this, checked, _, cx| {
                 this.set_schedule_flag(toggle, *checked, cx);
             }))
@@ -2393,7 +2439,16 @@ impl SettingsPane {
         let watch = self.app.as_ref().map(|a| &a.live_watch);
         let (status, color) = self.watch_status(watch);
         block()
-            .child(self.toggle_control("watch-toggle", tr("Live Feed Watch"), Toggle::Watch, cx))
+            .child(
+                div()
+                    .debug_selector(|| "settings-watch-switch".into())
+                    .child(self.toggle_control(
+                        "watch-toggle",
+                        tr("Live Feed Watch"),
+                        Toggle::Watch,
+                        cx,
+                    )),
+            )
             .child(
                 row()
                     .flex_wrap()
@@ -2569,10 +2624,20 @@ impl SettingsPane {
             tr("Choose how Studio starts and behaves when its window closes."),
         );
         if cfg!(windows) {
+            let unavailable = self
+                .app
+                .as_ref()
+                .is_some_and(|app| app.config_error.is_some());
             let (status, color) = if let Some(error) = &self.general_error {
                 (error.clone(), Tone::Warning)
             } else if self.saving_settings == Some(Section::General) {
                 (tr("Saving…").to_owned(), Tone::Muted)
+            } else if unavailable {
+                (
+                    tr("Configuration unavailable. Refresh Studio after fixing config.toml.")
+                        .to_owned(),
+                    Tone::Warning,
+                )
             } else if self.general_dirty() {
                 (tr("Unsaved preferences").to_owned(), Tone::Muted)
             } else if self.app.is_none() {
@@ -2580,7 +2645,9 @@ impl SettingsPane {
             } else {
                 (tr("Ready").to_owned(), Tone::Muted)
             };
-            let enabled = self.general_dirty() && self.saving_settings.is_none();
+            let can_save = self.general_dirty() && self.general_flags_editable();
+            let can_revert = (self.general_dirty() || self.general_error.is_some())
+                && self.saving_settings.is_none();
             result
                 .child(
                     block()
@@ -2612,7 +2679,7 @@ impl SettingsPane {
                             button(
                                 "save-general",
                                 tr("Save General"),
-                                enabled,
+                                can_save,
                                 cx.listener(|this, _, _, cx| this.save_general(cx)),
                             )
                             .primary()
@@ -2622,7 +2689,7 @@ impl SettingsPane {
                             button(
                                 "revert-general",
                                 tr("Revert Draft"),
-                                enabled,
+                                can_revert,
                                 cx.listener(|this, _, _, cx| this.revert_general(cx)),
                             )
                             .debug_selector(|| "settings-revert-general".into()),
@@ -2632,6 +2699,12 @@ impl SettingsPane {
                     note(gpui::text!(id = "settings-general-status", status))
                         .text_color(tone(color)),
                 )
+                .when(unavailable && self.general_error.is_some(), |card| {
+                    card.child(warning(gpui::text!(
+                        id = "settings-general-config-unavailable",
+                        tr("Configuration unavailable. Refresh Studio after fixing config.toml.")
+                    )))
+                })
         } else {
             result.child(note(gpui::text!(id = "settings-general-platform", tr("Recurring jobs run while Studio is open. Linux Studio has no tray or login launcher and quits when you close the window."))))
         }
@@ -3111,8 +3184,10 @@ impl SettingsPane {
                             "clear-setting-search",
                             tr("Clear"),
                             true,
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, window, cx| {
                                 this.search.update(cx, |input, cx| input.set_text("", cx));
+                                gpui::Focusable::focus_handle(this.search.read(cx), cx)
+                                    .focus(window, cx);
                                 cx.notify();
                             }),
                         )
@@ -3120,7 +3195,7 @@ impl SettingsPane {
                     )
                 }),
         );
-        for section in Section::ALL {
+        for (index, section) in Section::ALL.into_iter().enumerate() {
             let dirty = match section {
                 Section::General => self.general_dirty(),
                 Section::Connections => self.credentials.as_ref().is_some_and(|form| form.dirty),
@@ -3135,6 +3210,7 @@ impl SettingsPane {
             let selected = !searching && self.section == section;
             menu = menu.child(
                 with_role_font(Button::new(label), FontRole::Navigation)
+                    .track_focus(&self.section_focus[index])
                     .when_else(
                         selected,
                         |b| b.primary().icon(IconName::Check),
@@ -3151,7 +3227,12 @@ impl SettingsPane {
                     })
                     .toggled(selected)
                     .debug_selector(move || format!("settings-{section:?}"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_section(section, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_section(section, cx);
+                        // Kit Buttons intentionally do not focus on mouse down.
+                        // The former form control may have just been unmounted.
+                        this.section_focus[index].focus(window, cx);
+                    })),
             );
         }
         menu.when(self.is_dirty(), |menu| {
@@ -4220,6 +4301,149 @@ mod tests {
         }
 
         #[gpui::test]
+        fn clearing_settings_search_restores_focus_from_a_removed_switch(cx: &mut TestAppContext) {
+            assert_eq!(check_clear_result_focus(cx), Some(()));
+        }
+
+        fn check_clear_result_focus(cx: &mut TestAppContext) -> Option<()> {
+            let (studio, cx, _temp) = compact_settings(cx, Language::En)?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            let focus = pane.read_with(cx, |pane, app| {
+                gpui::Focusable::focus_handle(pane.search.read(app), app)
+            });
+            click(cx, "settings-General")?;
+            click(cx, "settings-search")?;
+            cx.simulate_input("watch");
+            redraw(cx);
+            click(cx, "settings-watch-switch")?;
+            click(cx, "settings-watch-switch")?;
+            assert!(!cx.update(|window, _| focus.is_focused(window)));
+            click(cx, "clear-setting-search")?;
+            assert!(cx.debug_bounds("settings-watch-switch").is_none());
+            assert!(
+                cx.update(|window, _| focus.is_focused(window)),
+                "clearing search must focus the persistent search input"
+            );
+            Some(())
+        }
+
+        #[gpui::test]
+        fn section_navigation_replaces_unmounted_switch_focus_for_the_save_shortcut(
+            cx: &mut TestAppContext,
+        ) {
+            assert_eq!(check_section_switch_focus(cx), Some(()));
+        }
+
+        fn check_section_switch_focus(cx: &mut TestAppContext) -> Option<()> {
+            let (studio, cx, temp) = compact_settings(cx, Language::En)?;
+            let config = temp.path().join("config.toml");
+            std::fs::write(
+                &config,
+                "[desktop]\nlive_watch_enabled = false\nlive_watch_interval_minutes = 60\n",
+            )
+            .ok()?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            click(cx, "settings-Schedule")?;
+            pane.update(cx, |pane, cx| {
+                let mut app = fixture();
+                app.schedule.live_watch_enabled = false;
+                app.schedule.live_watch_interval_minutes = 60;
+                pane.flags
+                    .bind_general(GeneralSettings::from(&app.schedule));
+                pane.bind_schedule(&app.schedule, cx);
+                pane.app = Some(app);
+                pane.timers[TimerField::WatchMinutes as usize]
+                    .update(cx, |input, cx| input.set_text("73", cx));
+                pane.refresh_dirty(cx);
+                cx.notify();
+            });
+            redraw(cx);
+            click(cx, "settings-watch-switch")?;
+            assert!(pane.read_with(cx, |pane, _| pane.flags.watch));
+            click(cx, "settings-watch-switch")?;
+            assert!(!pane.read_with(cx, |pane, _| pane.flags.watch));
+            let switch = cx.update(|window, app| window.focused(app))?;
+            click(cx, "settings-General")?;
+            assert!(
+                cx.update(|window, app| window.focused(app).is_some() && !switch.is_focused(window)),
+                "section navigation must replace the unmounted switch focus"
+            );
+            click(cx, "settings-Schedule")?;
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            });
+            redraw(cx);
+            let saved = w2g_core::config::load_config_doc(&config).ok()?.desktop;
+            assert_eq!(saved.live_watch_interval_minutes, 73);
+            assert!(!saved.live_watch_enabled);
+            Some(())
+        }
+
+        #[gpui::test]
+        fn general_partial_save_does_not_accept_an_unreadable_config_fallback(
+            cx: &mut TestAppContext,
+        ) {
+            let Some((studio, cx, _temp)) = compact_settings(cx, Language::En) else {
+                panic!("mount actual Settings");
+            };
+            let pane = studio
+                .read_with(cx, |studio, _| studio.settings.clone())
+                .unwrap();
+            pane.update(cx, |pane, cx| {
+                let mut initial = fixture();
+                initial.schedule.run_at_login = false;
+                initial.schedule.close_to_tray = false;
+                pane.flags.bind_general(GeneralSettings::from(&initial.schedule));
+                pane.bind_schedule(&initial.schedule, cx);
+                pane.app = Some(initial.clone());
+                pane.flags.start_at_login = true;
+                pane.flags.close_to_tray = true;
+                assert!(pane.general_dirty());
+                pane.general_error = Some("Run at login changed, but the general settings were not saved: fixture failure".to_owned());
+
+                // Registry now reflects the actual successful startup change,
+                // but the unreadable config reports the default tray value.
+                let mut invalid = initial.clone();
+                invalid.schedule.run_at_login = true;
+                invalid.schedule.close_to_tray = true;
+                invalid.config_error = Some("fixture config unreadable".to_owned());
+                pane.reconcile_schedule(&invalid.schedule, false, cx);
+                pane.app = Some(invalid);
+                pane.refresh_dirty(cx);
+                assert!(pane.general_dirty(), "unsaved tray must not look saved after a partial write");
+                assert!(!pane.general_flags_editable());
+                assert_eq!(pane.general_request(), Some(GeneralUpdateReq { run_at_login: None, close_to_tray: Some(true) }));
+
+                let mut restored = initial;
+                restored.schedule.run_at_login = true;
+                pane.reconcile_schedule(&restored.schedule, true, cx);
+                pane.app = Some(restored);
+                pane.refresh_dirty(cx);
+                assert!(pane.general_dirty() && pane.general_flags_editable());
+                assert_eq!(pane.general_request(), Some(GeneralUpdateReq { run_at_login: None, close_to_tray: Some(true) }));
+                pane.revert_general(cx);
+                assert!(!pane.general_dirty());
+                assert!(pane.flags.start_at_login);
+                assert!(!pane.flags.close_to_tray);
+                assert!(pane.general_error.is_none());
+
+                // A first snapshot from an unreadable config is not an editable baseline.
+                pane.app = None;
+                pane.last_valid_tray = None;
+                let mut unreadable = fixture();
+                unreadable.schedule.close_to_tray = true;
+                unreadable.config_error = Some("fixture initial unreadable config".to_owned());
+                pane.reconcile_schedule(&unreadable.schedule, false, cx);
+                pane.app = Some(unreadable);
+                assert!(pane.saved_general().is_none());
+                assert!(!pane.general_flags_editable());
+                assert!(!pane.general_dirty());
+            });
+        }
+
+        #[gpui::test]
         fn discarding_settings_reverts_the_unsent_group_during_another_save(
             cx: &mut TestAppContext,
         ) {
@@ -4349,8 +4573,34 @@ mod tests {
             click(cx, "settings-close-to-tray")?;
             assert!(pane.read_with(cx, |pane, _| pane.general_dirty()));
             click(cx, "settings-Schedule")?;
+            assert!(
+                pane.read_with(cx, |pane, app| {
+                    pane.section == Section::Schedule
+                        && pane.schedule_dirty
+                        && pane
+                            .schedule_request(app)
+                            .is_ok_and(|req| req.live_watch_interval_minutes == 73)
+                }),
+                "the visible Schedule draft must still be ready"
+            );
+            let focus = pane.read_with(cx, |pane, _| {
+                pane.section_focus[Section::ALL
+                    .iter()
+                    .position(|section| *section == Section::Schedule)
+                    .unwrap()]
+                .clone()
+            });
+            assert!(
+                cx.update(|window, _| focus.is_focused(window)),
+                "the Schedule navigation button must own focus"
+            );
             cx.simulate_keystrokes(save);
             redraw(cx);
+            assert!(
+                pane.read_with(cx, |pane, _| pane.schedule_error.is_none()
+                    && !pane.schedule_dirty),
+                "the actual Schedule save must complete"
+            );
             let saved = w2g_core::config::load_config_doc(config).ok()?.desktop;
             assert_eq!(saved.live_watch_interval_minutes, 73);
             assert!(!saved.close_to_tray);
@@ -4499,7 +4749,7 @@ mod tests {
                 app.schedule.close_to_tray = true;
                 app.schedule.auto_trash_interval_hours = 24;
                 app.schedule.auto_trash_times = vec!["05:00".to_owned()];
-                pane.reconcile_schedule(&app.schedule, cx);
+                pane.reconcile_schedule(&app.schedule, true, cx);
                 pane.app = Some(app);
                 pane.refresh_dirty(cx);
                 assert_eq!(pane.cleanup_mode_choice, ScheduledCleanup::SearchAndTrash);

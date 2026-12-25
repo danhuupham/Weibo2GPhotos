@@ -109,6 +109,7 @@
 "Completed syncs and Studio jobs will appear here.": "Các lần đồng bộ và job Studio đã xong sẽ hiện ở đây."
 "Configuration": "Cấu hình"
 "Configuration file": "Tệp cấu hình"
+"Configuration unavailable. Refresh Studio after fixing config.toml.": "Không đọc được cấu hình. Hãy làm mới Studio sau khi sửa config.toml."
 "Configuration parse warning": "Cảnh báo cấu hình"
 "Connection changes saved.": "Đã lưu thay đổi kết nối."
 "Configuration: {}": "Cấu hình · {}"

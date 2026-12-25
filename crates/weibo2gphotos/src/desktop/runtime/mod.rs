@@ -1430,10 +1430,16 @@ mod tests {
     #[test]
     fn general_startup_failure_preserves_disk_and_partial_success_is_reported() {
         let (_home, config, runtime, _schedule) = schedule_fixture();
+        crate::platform::desktop_config::edit_schedule_settings(&config, false, |old, mode| {
+            let mut next = old.clone();
+            next.close_to_tray = false;
+            Ok((next, mode))
+        })
+        .unwrap();
         let before = std::fs::read(&config).unwrap();
         let request = GeneralUpdateReq {
             run_at_login: Some(true),
-            close_to_tray: Some(false),
+            close_to_tray: Some(true),
         };
         let error = runtime
             .update_general_with_startup(request, false, |enabled| {
@@ -1461,7 +1467,30 @@ mod tests {
                 .contains("Run at login changed, but the general settings were not saved")
         );
         assert_eq!(std::fs::read(&backup).unwrap(), before);
-        assert!(runtime.app_state_sync().schedule.run_at_login);
+        let invalid = runtime.app_state_sync();
+        assert!(invalid.config_error.is_some());
+        assert!(invalid.schedule.run_at_login);
+        // The fallback happens to equal the desired but unsaved tray value.
+        assert!(invalid.schedule.close_to_tray);
+
+        std::fs::remove_dir(&config).unwrap();
+        std::fs::rename(&backup, &config).unwrap();
+        let restored = runtime.app_state_sync();
+        assert!(restored.config_error.is_none());
+        assert!(restored.schedule.run_at_login);
+        assert!(!restored.schedule.close_to_tray);
+        let saved = runtime
+            .update_general_with_startup(
+                GeneralUpdateReq {
+                    run_at_login: None,
+                    close_to_tray: Some(true),
+                },
+                true,
+                |_| panic!("retry must not rewrite the startup registration"),
+            )
+            .unwrap();
+        assert!(saved.run_at_login && saved.close_to_tray);
+        assert!(load_config_doc(&config).unwrap().desktop.close_to_tray);
     }
 
     #[test]
