@@ -1647,6 +1647,28 @@ mod tests {
     use crate::desktop::types::{AuthStatusDto, JobProgressDto, LiveWatchStatusDto, ScheduleDto};
 
     #[test]
+    fn dashboard_badges_embed_svg_bytes_without_the_builders_asset_tree() {
+        use gpui_component::IconNamed as _;
+        use rust_embed::RustEmbed;
+        use std::borrow::Cow;
+
+        for icon in [
+            IconName::CircleCheck,
+            IconName::Inbox,
+            IconName::TriangleAlert,
+        ] {
+            let path = icon.path();
+            let file = <gpui_kit_assets::Assets as RustEmbed>::get(&path)
+                .unwrap_or_else(|| panic!("missing Dashboard icon {path}"));
+            // RustEmbed returns owned bytes when it reads the builder's Cargo registry.
+            assert!(
+                matches!(file.data, Cow::Borrowed(svg) if svg.starts_with(b"<svg")),
+                "Dashboard icon {path} must be embedded SVG data"
+            );
+        }
+    }
+
+    #[test]
     fn library_figures_keep_grouping_and_scale_to_terabytes() {
         assert_eq!(backlog_eta(0.0001), "ETA 1 min");
         assert_eq!(backlog_eta(0.5), "ETA 12.0 h");
