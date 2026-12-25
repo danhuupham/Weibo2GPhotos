@@ -15,4 +15,5 @@ Thumbs.db
 /config.toml
 /studio-preferences.json
 /studio-window-size.json
+# Dashboard caches contain database paths and may live in nested app homes.
 studio-dashboard-cache.json
