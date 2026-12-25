@@ -30,11 +30,83 @@ use crate::desktop::types::{
 };
 use crate::platform::lock::ProcessLock;
 
+/// The test journey replaces only the provider ports, not the job lifecycle.
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+#[derive(Clone)]
+pub(super) struct FixtureSyncPorts {
+    pub(super) weibo: Arc<dyn w2g_sync::ports::WeiboClientOps>,
+    pub(super) media: Arc<dyn w2g_sync::ports::MediaDownloader>,
+    pub(super) gphotos: Arc<dyn w2g_gphotos::rpc::client::RpcBackend>,
+}
+
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+impl FixtureSyncPorts {
+    fn run(
+        self,
+        settings: &Settings,
+        db: Arc<SyncDatabase>,
+        shutdown: Arc<w2g_core::shutdown::GracefulShutdown>,
+        wall_pages: Option<u64>,
+        batch_progress: BatchProgress,
+        activity: RunActivity,
+        options: SyncRunOptions,
+    ) -> Result<SyncRunOutcome, SyncError> {
+        use w2g_gphotos::rpc::client::GPhotosClient;
+        use w2g_sync::progress::report::REPORT_INTERVAL_SECONDS;
+        use w2g_sync::sync_run::{SyncDeps, run_sync_with_deps_outcome, should_force_upload};
+
+        let gp_client = Arc::new(
+            GPhotosClient::with_backend(&settings.gp_auth_data, self.gphotos)
+                .with_retry_sleeps(false),
+        );
+        run_sync_with_deps_outcome(
+            settings,
+            SyncDeps {
+                db,
+                weibo: self.weibo,
+                gp_client,
+                media: self.media,
+                face_filter: None,
+                shutdown,
+                report_interval_secs: Some(REPORT_INTERVAL_SECONDS),
+                batch_progress: Some(batch_progress),
+                activity: Some(activity),
+            },
+            wall_pages,
+            should_force_upload(settings),
+            options,
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 enum SyncMode {
     Live,
     Preview,
     Watch,
+}
+
+fn desktop_sync_options(
+    settings: &Settings,
+    bridge_runner: &Arc<JobRunner>,
+    face_filter_override: Option<Arc<dyn FaceAnalyzer>>,
+) -> SyncRunOptions {
+    let on_bridge_ready = (!settings.scoped && !settings.dry_run).then(|| {
+        let br = Arc::clone(bridge_runner);
+        let cb: Arc<dyn Fn(ActiveSyncBridge) + Send + Sync> =
+            Arc::new(move |bridge: ActiveSyncBridge| {
+                *w2g_core::lock_mutex(&br.active_sync_bridge) = Some(bridge);
+            });
+        cb
+    });
+    SyncRunOptions {
+        trigger_name: None,
+        skip_discovery: false,
+        skip_startup_metadata: false,
+        pending_attempts_by_uid: None,
+        on_bridge_ready,
+        face_filter_override,
+    }
 }
 
 fn sync_summary(stats: &SyncStats, mode: SyncMode) -> JobText {
@@ -397,16 +469,35 @@ impl JobRunner {
                 let db = Arc::new(SyncDatabase::open(&settings.db_path)?);
                 let wall_pages =
                     (settings.max_wall_pages > 0).then_some(u64::from(settings.max_wall_pages));
+                #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+                let fixture = w2g_core::lock_mutex(&runner.fixture_sync).clone();
+                #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+                if fixture.is_some() && settings.screening.uses_face_screening() {
+                    return Err(DesktopJobError::Message(
+                        "The offline sync fixture requires all-photos screening.".to_owned(),
+                    ));
+                }
                 let face_filter_override =
                     runner.get_or_build_face_filter(&settings, download_yunet_model)?;
-                let on_bridge_ready = (!settings.scoped && !settings.dry_run).then(|| {
-                    let br = Arc::clone(&bridge_runner);
-                    let cb: Arc<dyn Fn(ActiveSyncBridge) + Send + Sync> =
-                        Arc::new(move |bridge: ActiveSyncBridge| {
-                            *w2g_core::lock_mutex(&br.active_sync_bridge) = Some(bridge);
-                        });
-                    cb
-                });
+                let options = desktop_sync_options(&settings, &bridge_runner, face_filter_override);
+                let mode = if settings.dry_run {
+                    SyncMode::Preview
+                } else {
+                    SyncMode::Live
+                };
+                #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+                if let Some(fixture) = fixture {
+                    let outcome = fixture.run(
+                        &settings,
+                        db,
+                        shutdown,
+                        wall_pages,
+                        batch_progress,
+                        activity,
+                        options,
+                    )?;
+                    return sync_completion(&outcome, mode);
+                }
                 let outcome = run_sync_with_outcome(
                     &settings,
                     runner.auth.credential_store(),
@@ -416,23 +507,9 @@ impl JobRunner {
                     Some(batch_progress),
                     Some(activity),
                     download_yunet_model,
-                    SyncRunOptions {
-                        trigger_name: None,
-                        skip_discovery: false,
-                        skip_startup_metadata: false,
-                        pending_attempts_by_uid: None,
-                        on_bridge_ready,
-                        face_filter_override,
-                    },
+                    options,
                 )?;
-                sync_completion(
-                    &outcome,
-                    if settings.dry_run {
-                        SyncMode::Preview
-                    } else {
-                        SyncMode::Live
-                    },
-                )
+                sync_completion(&outcome, mode)
             },
         )?;
 

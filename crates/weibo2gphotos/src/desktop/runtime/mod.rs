@@ -928,6 +928,18 @@ impl DesktopRuntime {
         Ok(())
     }
 
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn install_fixture_sync(&mut self, fixture: super::jobs_sync::FixtureSyncPorts) {
+        self.fixture_gphotos = Some(Arc::clone(&fixture.gphotos));
+        *w2g_core::lock_mutex(&self.inner.jobs.fixture_sync) = Some(fixture);
+    }
+
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn drain_fixture_workers(&self) {
+        self.inner.jobs.begin_shutdown();
+        self.inner.jobs.drain_worker_blocking();
+    }
+
     #[cfg(all(test, feature = "gpui-ui-test"))]
     fn fixture_gphotos_client(&self, auth: &str) -> Option<GPhotosClient> {
         self.fixture_gphotos.as_ref().map(|backend| {

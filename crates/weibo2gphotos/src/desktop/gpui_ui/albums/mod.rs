@@ -26,6 +26,8 @@ use super::{COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, StudioRoute, content_vie
 
 mod cover;
 mod draft;
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+mod keyboard_sync_test;
 mod lookups;
 
 use cover::CoverSheet;
@@ -460,7 +462,18 @@ impl AlbumsPane {
         self.load_covers(cx);
     }
 
-    pub(super) fn save(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn save_from_shortcut(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let focused_here = self.pane_focus.contains_focused(window, cx);
+        let writing = self.writing;
+        self.save(cx);
+        if focused_here && !writing && self.writing {
+            // The active form controls will be disabled while saving. Move
+            // focus synchronously, only for a write that actually started.
+            self.pane_focus.focus(window, cx);
+        }
+    }
+
+    fn save(&mut self, cx: &mut Context<'_, Self>) {
         if self.writing || self.config_error.is_some() || (!self.is_dirty() && !self.creating) {
             return;
         }
@@ -1805,6 +1818,8 @@ fn album_control(
     let action = Rc::new(
         move |pane: &mut AlbumsPane, window: &mut Window, cx: &mut Context<'_, AlbumsPane>| {
             let reviewing = pane.confirmation.is_some();
+            let writing = pane.writing;
+            let sync_starting = pane.sync_starting;
             action(pane, cx);
             if !reviewing
                 && matches!(
@@ -1820,6 +1835,11 @@ fn album_control(
                 pane.cancel_focus.focus(window, cx);
             } else if reviewing && pane.confirmation.is_none() {
                 pane.restore_review_focus(return_focus, window, cx);
+            } else if (!writing && pane.writing) || (!sync_starting && pane.sync_starting) {
+                // The dispatched control becomes disabled while the request is
+                // pending. Keep a mounted keyboard scope before its focus is
+                // lost, rather than reclaiming focus when the worker completes.
+                pane.pane_focus.focus(window, cx);
             }
         },
     );

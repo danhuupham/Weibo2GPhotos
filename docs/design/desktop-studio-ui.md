@@ -505,6 +505,22 @@ IDs and generated JPEGs. No account or existing library is needed.
   Activity after the selection controls disappear, including after a compact
   Vietnamese Restore. The mock provider and offline artwork never access real
   accounts or photos.
+- The [keyboard first-sync integration tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/keyboard_sync_test.rs)
+  use Alt+5, Tab, Enter, typed input and Ctrl+S (in a separate journey)
+  to create a new profile, verify its binding, review a read-only Preview,
+  and start its scoped Sync Album. Saving and sync dispatch keep a mounted
+  focus scope even when the initiating control becomes disabled. A held
+  disposable run lock rejects dispatch without provider calls or run rows.
+  Releasing the lock allows the real Studio job runner and shared sync
+  orchestration to process one generated JPEG through strictly scripted
+  provider ports. Ctrl+J opens Activity while the real worker is pending;
+  a shell-equivalent status notification refreshes the same mounted Activity
+  after settlement without stealing focus. The selected profile gets exactly
+  one real SQLite upload row, the runtime receipt carries its exact scope,
+  and SQLite history records one completed aggregate run. The other saved
+  profile and its account state stay unchanged. The GPUI tests simulate
+  keyboard input in a headless window; they do not validate native desktop
+  input or a live Weibo or Google Photos account.
 - The [first-sync recovery test](../../crates/w2g-sync/tests/first_sync_recovery.rs)
   saves two profiles, verifies and binds only the chosen destination with a
   mock provider, and runs a one-page sync through the production runner. It then
