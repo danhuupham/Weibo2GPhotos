@@ -62,7 +62,8 @@ available. Tab moves only between the two dialog actions, and clicking the
 backdrop does not discard. Quick Launcher routes to the selected workspace or
 album; its sync actions use the same runtime as the visible controls. If you Tab
 to the top-bar launcher button and press Enter, Escape returns focus to that
-button. Press Enter to reopen it or use a workspace shortcut to move on.
+button. Press Enter to reopen it or use a workspace shortcut to move on. The
+Activity toolbar button likewise retains keyboard focus after Escape or Ctrl+J.
 
 #### Active jobs
 

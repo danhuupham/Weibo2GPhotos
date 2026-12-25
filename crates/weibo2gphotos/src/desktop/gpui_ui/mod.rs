@@ -232,6 +232,7 @@ pub(crate) struct StudioRoot {
     launcher: Option<(Entity<Launcher>, Subscription)>,
     launcher_button_focus: FocusHandle,
     activity_open: bool,
+    activity_button_focus: FocusHandle,
     copied_activity: bool,
     activity_copy_focus: FocusHandle,
     activity_notice_focus: FocusHandle,
@@ -407,6 +408,7 @@ impl StudioRoot {
             launcher: None,
             launcher_button_focus: cx.focus_handle().tab_stop(true),
             activity_open: false,
+            activity_button_focus: cx.focus_handle().tab_stop(true),
             copied_activity: false,
             activity_copy_focus: cx.focus_handle(),
             activity_notice_focus: cx.focus_handle(),
@@ -888,6 +890,7 @@ impl StudioRoot {
                     )
                     .child(
                         Button::new("open-activity")
+                            .track_focus(&self.activity_button_focus)
                             .outline()
                             .icon(if library_locked {
                                 IconName::TriangleAlert
