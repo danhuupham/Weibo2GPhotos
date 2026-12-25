@@ -148,7 +148,7 @@ mod tests {
             ".githooks/pre-commit",
             ".agents/hooks.json",
             ".agents/hooks/guard_command.ps1",
-            ".opencode/plugins/w2g-guard/guard.js",
+            ".opencode/plugins/w2g-guard/guard-logic.js",
             "opencode.json",
         ] {
             let plan = classify_staged_files(&owned(&[path]));

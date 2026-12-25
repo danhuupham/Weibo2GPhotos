@@ -12,6 +12,9 @@ mkdir -p -- "$out_dir" "$staging/$package"
 install -m 0755 -- "$binary" "$staging/$package/weibo2gphotos"
 install -m 0644 -- LICENSE THIRD_PARTY_NOTICES.md README.md config.example.toml "$staging/$package/"
 
+mkdir -- "$staging/$package/support"
+install -m 0644 -- .github/requirements/{install-linux-ort.py,onnxruntime-linux-x86_64.txt} "$staging/$package/support/"
+
 tar -C "$staging" -czf "$out_dir/$package.tar.gz" "$package"
 (
   cd "$out_dir"

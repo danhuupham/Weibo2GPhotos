@@ -26,7 +26,7 @@ jobs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
     steps:
       - name: Checkout Git history for the diff
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -74,7 +74,7 @@ jobs:
     steps:
       - &checkout
         name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -107,7 +107,7 @@ jobs:
           cache-on-failure: true
 
       - name: Install dependency check tools
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-machete, cargo-deny
 
@@ -129,7 +129,7 @@ jobs:
       - *rust
       - *cargo-cache
       - name: Install nextest
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: nextest
 
@@ -194,10 +194,8 @@ jobs:
       - name: Install ONNX Runtime CPU library
         if: env.DOCS_ONLY != 'true'
         run: |
-          /usr/bin/python3 -m pip install --require-hashes --only-binary=:all: --no-deps \
-            --target "$RUNNER_TEMP/w2g-ort" -r .github/requirements/onnxruntime-linux-x86_64.txt
-          test -r "$RUNNER_TEMP/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0"
-          echo "ORT_DYLIB_PATH=$RUNNER_TEMP/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0" >> "$GITHUB_ENV"
+          lib=$(/usr/bin/python3 .github/requirements/install-linux-ort.py "$RUNNER_TEMP/w2g-ort")
+          echo "ORT_DYLIB_PATH=$lib" >> "$GITHUB_ENV"
       - name: Fetch and verify pinned YuNet model
         if: env.DOCS_ONLY != 'true'
         env:
@@ -245,7 +243,7 @@ jobs:
       - *rust
       - *cargo-cache
       - name: Install cargo-deny
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny@0.22.3
       - name: Check Linux Studio dependency licenses
@@ -349,11 +347,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout (full history)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Scan git history for secrets
         # --redact keeps matched secret values out of CI logs.
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" ghcr.io/betterleaks/betterleaks:v1.10.1 git /repo --redact --ignore-gitleaks-allow -i /tmp
+        # Betterleaks v1.10.1 (multi-platform image index).
+        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" ghcr.io/betterleaks/betterleaks@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3 git /repo --redact --ignore-gitleaks-allow -i /tmp

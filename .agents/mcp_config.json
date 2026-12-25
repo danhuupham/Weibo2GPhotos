@@ -2,7 +2,7 @@
   "mcpServers": {
     "rust-dev_analyzer": {
       "command": "rust-analyzer-mcp",
-      "args": ["--config", "check.command=clippy", "."],
+      "args": ["--config", "check.command=clippy", "--config", "check.extraArgs=[\"--\",\"-D\",\"warnings\"]", "."],
       "enabledTools": [
         "rust_analyzer_hover",
         "rust_analyzer_definition",

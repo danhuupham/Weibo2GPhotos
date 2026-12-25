@@ -264,6 +264,10 @@ cargo gate --checks-only   # All gate steps except tests and doctests
 cargo gate --tests-only    # Workspace tests and doctests
 ```
 
+Nextest does not run doctests, so the gate pairs it with
+`cargo test --workspace --doc`. Without nextest, `cargo test --workspace`
+already runs doctests; no second run is needed.
+
 The full gate includes workspace tests and docs, a no-default-feature lint
 for `w2g-core`, Markdown and fixture checks, and dependency checks
 (`cargo-machete` and [`cargo-deny`](../../deny.toml)).
