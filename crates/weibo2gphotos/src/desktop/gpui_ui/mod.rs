@@ -230,6 +230,7 @@ pub(crate) struct StudioRoot {
     settings: Option<Entity<SettingsPane>>,
     subscriptions: Vec<Subscription>,
     launcher: Option<(Entity<Launcher>, Subscription)>,
+    launcher_button_focus: FocusHandle,
     activity_open: bool,
     copied_activity: bool,
     activity_copy_focus: FocusHandle,
@@ -404,6 +405,7 @@ impl StudioRoot {
             settings: None,
             subscriptions: vec![route, controls, appearance, feedback],
             launcher: None,
+            launcher_button_focus: cx.focus_handle().tab_stop(true),
             activity_open: false,
             copied_activity: false,
             activity_copy_focus: cx.focus_handle(),
@@ -849,6 +851,7 @@ impl StudioRoot {
                     .gap_2()
                     .child(
                         Button::new("open-studio-launcher")
+                            .track_focus(&self.launcher_button_focus)
                             .outline()
                             .icon(IconName::Search)
                             .label(tr("Quick launcher"))
@@ -1794,6 +1797,52 @@ mod interaction_tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn escaping_keyboard_opened_launcher_restores_its_button_and_workspace_shortcuts(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let runtime = fixture_runtime(temp.path());
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+        cx.run_until_parked();
+        // Kit buttons activate on key-up; simulate_keystrokes sends only key-down.
+        let enter = |cx: &mut gpui::VisualTestContext| {
+            let keystroke = gpui::Keystroke::parse("enter").expect("valid activation key");
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        };
+        cx.simulate_keystrokes("alt-4 tab tab");
+        enter(cx);
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.launcher.is_some()));
+        cx.simulate_keystrokes("alt-5");
+        assert_eq!(
+            studio.read_with(cx, |studio, _| studio.page),
+            Workspace::Photos
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.launcher.is_none()));
+        enter(cx);
+        cx.run_until_parked();
+        assert!(
+            studio.read_with(cx, |studio, _| studio.launcher.is_some()),
+            "Enter must reopen the launcher from its restored button"
+        );
+        cx.simulate_keystrokes("escape alt-5");
+        cx.run_until_parked();
+        assert_eq!(
+            studio.read_with(cx, |studio, _| studio.page),
+            Workspace::Albums
+        );
     }
 
     #[gpui::test]

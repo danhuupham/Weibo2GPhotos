@@ -60,7 +60,9 @@ context while the live controls are unmounted. **Keep editing** has visible
 initial focus; Escape keeps the draft and restores the previous input when
 available. Tab moves only between the two dialog actions, and clicking the
 backdrop does not discard. Quick Launcher routes to the selected workspace or
-album; its sync actions use the same runtime as the visible controls.
+album; its sync actions use the same runtime as the visible controls. If you Tab
+to the top-bar launcher button and press Enter, Escape returns focus to that
+button. Press Enter to reopen it or use a workspace shortcut to move on.
 
 #### Active jobs
 
@@ -380,12 +382,17 @@ building and launching the real Studio GPUI
 window with the disposable Normal fixture at a requested logical 960×560
 size. It independently checks the input session and exact foreground owner,
 reads only matching UI Automation controls and focus under that window with a
-bounded numeric/name-index protocol (no raw provider output), and
-uses fixed keyboard input to open the scoped Alpine light profile removal
-review. Cancel must receive focus, both Escape and Enter on Cancel must
-restore focus to the opener, and the synthetic configuration and logical
-library contents must stay unchanged. A targeted native Close must exit
-cleanly and remove the demo home. This profile journey captures no images.
+bounded numeric/name-index protocol (no raw provider output). It first sends
+Alt+4 to open Photos, Tabs twice to the Quick Launcher button, opens it with
+Enter, and verifies that Escape restores focus to that button before Alt+5
+must open the Albums pane. Then it opens the scoped Alpine light profile
+removal review. Cancel must receive focus, both Escape and Enter on Cancel
+must restore focus to the opener, and the synthetic configuration and logical
+library contents must stay unchanged throughout. If a keyboard sequence is
+partially injected, only missing releases of its pressed keys are attempted
+after rechecking desktop and window ownership; the check still fails without
+retrying the command. A targeted native Close must exit cleanly and remove the
+demo home. This keyboard journey captures no images.
 
 The same job runs a fresh offline demo to edit one synthetic timer, request
 native Close and check the centered discard dialog and initial **Keep editing**
