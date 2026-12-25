@@ -293,6 +293,11 @@ impl LegacyStyle {
 }
 
 impl Style {
+    pub(super) fn with_language(mut self, language: Language) -> Self {
+        self.language = language;
+        self
+    }
+
     pub(super) fn current(cx: &App) -> Self {
         cx.try_global::<Self>().cloned().unwrap_or_default()
     }
@@ -384,7 +389,7 @@ fn luminance(rgb: u32) -> f32 {
 #[derive(Clone)]
 pub(super) enum Edit {
     Preview(Style),
-    Apply,
+    Apply(Style),
 }
 
 pub(super) struct PreferenceWrites {
@@ -465,9 +470,9 @@ impl StudioRoot {
         cx.refresh_windows();
     }
 
-    pub(super) fn save_style(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn save_style(&mut self, saved: Style, cx: &mut Context<'_, Self>) {
         let writes = Arc::clone(&self.preferences);
-        *lock_mutex(&writes.pending) = Some(Style::current(cx));
+        *lock_mutex(&writes.pending) = Some(saved);
         let previous = self.style_write.take();
         self.style_write = Some(cx.spawn(async move |root, cx| {
             if let Some(task) = previous {
