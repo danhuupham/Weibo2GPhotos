@@ -125,6 +125,13 @@ pub fn now_unix_seconds() -> i64 {
     Timestamp::now().as_second()
 }
 
+/// Current time as fractional Unix epoch seconds.
+#[must_use]
+pub fn now_unix_seconds_f64() -> f64 {
+    let ts = Timestamp::now();
+    ts.as_second() as f64 + f64::from(ts.subsec_nanosecond()) / 1e9
+}
+
 /// Offset-only timestamp as previously persisted by the archive. In a leap
 /// second, the epoch second is the preceding second and nanos include the
 /// inserted second. Jiff's ordinary timestamps cannot represent that pair.

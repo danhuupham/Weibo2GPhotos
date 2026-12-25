@@ -131,7 +131,7 @@ where
 }
 
 pub(crate) fn current_epoch_seconds() -> f64 {
-    w2g_core::datetime::now_unix_seconds() as f64
+    w2g_core::datetime::now_unix_seconds_f64()
 }
 
 /// Return the `.weibo_visitor_cache.json` path inside `app_home`.

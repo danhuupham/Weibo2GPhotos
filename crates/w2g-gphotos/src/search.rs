@@ -143,7 +143,7 @@ fn with_budget_file_lock<R>(state_path: &Path, f: impl FnOnce() -> R) -> Option<
 pub type ClockFn = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 fn system_clock() -> f64 {
-    w2g_core::datetime::now_unix_seconds() as f64
+    w2g_core::datetime::now_unix_seconds_f64()
 }
 
 /// Rolling-window counter keeping search RPC calls under Google Photos' 60-call / 45-min ceiling.
