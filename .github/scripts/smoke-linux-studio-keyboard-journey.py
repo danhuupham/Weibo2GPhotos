@@ -158,7 +158,7 @@ class Journey:
         self.keys("alt+4")
         opener = (BUTTON, "Activity")
         dialog = (Atspi.Role.DIALOG, "Activity")
-        self.observe("Photos workspace", lambda s: (Atspi.Role.HEADING, "Photos") in s.labels)
+        self.observe("Photos gallery", lambda s: (Atspi.Role.LANDMARK, "Photo results") in s.labels)
         self.tab_to("Activity toolbar button", lambda label: label == opener)
         for dismiss in ("Escape", "ctrl+j"):
             self.keys("Return")
