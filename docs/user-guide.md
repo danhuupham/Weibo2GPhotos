@@ -63,8 +63,9 @@ to their last saved values. When **Language** or **Appearance & accessibility**
 is the only visible group, **Ctrl+S** (**Cmd+S** on macOS) saves just that
 group and leaves the other preview pending. **Reset to defaults** previews
 appearance defaults without changing your language. To share a style, choose
-**Copy theme JSON** and paste it into a text file. On another device, copy that JSON, choose **Preview from clipboard**, then
-apply it if the result looks right. The
+**Copy theme JSON** and paste it into a text file. On another device, copy
+that JSON, choose **Preview from clipboard**, then apply it if the result
+looks right. The
 [format](design/desktop-studio-ui.md#appearance-and-language) includes only
 appearance and language, not your installed font list.
 

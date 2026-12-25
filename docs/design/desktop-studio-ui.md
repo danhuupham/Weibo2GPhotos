@@ -37,7 +37,8 @@ rows are available when Studio is shown. The top bar
 shows the workspace name, Quick Launcher, appearance, refresh, Activity and sync
 controls. The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
-search for **Cycle color scheme** in Quick Launcher.
+search for **Cycle color scheme** or **Refresh Studio** in Quick Launcher.
+Refresh reloads the current workspace just like the toolbar button.
 
 The native X11 window-size smoke closes after the window manager reports a
 normal resize, without deliberately waiting for another frame. It compares
@@ -261,9 +262,9 @@ falls back to the effective default. Album Status count cells use tabular digits
 in the table font when native shaping confirms equal advances; otherwise they
 try the bundled monospace face. Textual cells retain the chosen table font.
 Select **Apply appearance and language** to save both previews, or **Cancel
-preview** to return both groups to their last saved values. When only **Language** or
-**Appearance & accessibility** is visible, Ctrl/Cmd+S saves just that group;
-other drafts remain unsaved.
+preview** to return both groups to their last saved values. When only
+**Language** or **Appearance & accessibility** is visible, Ctrl/Cmd+S saves
+just that group; other drafts remain unsaved.
 Resetting appearance defaults does not reset the selected language.
 
 ```json
