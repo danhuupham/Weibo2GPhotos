@@ -62,28 +62,27 @@ unicode-width.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
-sys-locale = { version = "0.3", optional = true }
-async-channel = { version = "2.5", optional = true }
-unicode-segmentation = { version = "1", optional = true }
-gpui = { version = "=0.3.0", default-features = false, optional = true }
-# Kit's gpui-pre feature selects the official GPUI 0.3.0 engine.
-gpui-component = { version = "=1.1.0", default-features = false, features = ["gpui-pre"], optional = true }
-gpui-kit-assets = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "bundled"], optional = true }
-gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland", "x11"], optional = true }
+sys-locale = { workspace = true, optional = true }
+async-channel = { workspace = true, optional = true }
+unicode-segmentation = { workspace = true, optional = true }
+gpui = { workspace = true, optional = true }
+gpui-component = { workspace = true, optional = true }
+gpui-kit-assets = { workspace = true, optional = true }
+gpui_platform = { workspace = true, features = ["wayland", "x11"], optional = true }
 rust-embed = { workspace = true, optional = true }
-rust-i18n = { version = "4.2", optional = true }
+rust-i18n = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
-async-channel = "2.5"
-gpui = { version = "=0.3.0", default-features = false }
-gpui-component = { version = "=1.1.0", default-features = false, features = ["gpui-pre"] }
-gpui-kit-assets = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "bundled"] }
-gpui_platform = { version = "=0.3.0", default-features = false }
+async-channel.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+gpui-kit-assets.workspace = true
+gpui_platform.workspace = true
 raw-window-handle = "0.6"
 rust-embed.workspace = true
-rust-i18n = "4.2"
-sys-locale = "0.3"
-unicode-segmentation = "1"
+rust-i18n.workspace = true
+sys-locale.workspace = true
+unicode-segmentation.workspace = true
 muda.workspace = true
 tray-icon.workspace = true
 winreg.workspace = true
