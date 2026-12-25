@@ -32,6 +32,7 @@ use crate::desktop::gpui_ui::{observe_tray_language, tray_language};
 
 const WINDOW_TITLE: &str = "Weibo2GPhotos Studio";
 const MIN_WINDOW_SIZE: Size<Pixels> = size(px(960.), px(560.));
+const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1600.), px(900.));
 const MAX_WINDOW_DIMENSION: f32 = 8192.;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -62,10 +63,6 @@ impl RememberedSize {
         serde_json::from_slice::<Self>(&bytes).ok()?.validated()
     }
 
-    fn bounds(self, cx: &App) -> WindowBounds {
-        WindowBounds::centered(None, size(px(self.width), px(self.height)), cx)
-    }
-
     fn from_bounds(bounds: WindowBounds) -> Option<Self> {
         let WindowBounds::Windowed(bounds) = bounds else {
             return None;
@@ -89,6 +86,48 @@ impl RememberedSize {
             );
         }
     }
+}
+
+fn startup_bounds(
+    work_area: Option<Bounds<Pixels>>,
+    saved: Option<RememberedSize>,
+) -> WindowBounds {
+    let requested = saved.map(|saved| size(px(saved.width), px(saved.height)));
+    let Some(area) = work_area else {
+        // No display geometry is available. Start compact unless the user
+        // has a remembered size.
+        return WindowBounds::Windowed(Bounds::new(
+            gpui::point(px(0.), px(0.)),
+            requested.unwrap_or(MIN_WINDOW_SIZE),
+        ));
+    };
+
+    // GPUI gives us the usable display area in logical pixels. Keep room
+    // around the initial window when the minimum permits, rather than
+    // asking for a full-work-area client before platform decorations.
+    let preferred = area
+        .size
+        .map(|extent| (extent * 0.8).floor())
+        .max(&MIN_WINDOW_SIZE)
+        .min(&DEFAULT_WINDOW_SIZE)
+        .min(&area.size);
+    let requested = requested.map_or(preferred, |requested| {
+        // Retain a remembered axis if it doesn't consume the work area.
+        // Recover only the saturated/oversized axes on a smaller display.
+        size(
+            if requested.width < area.size.width {
+                requested.width
+            } else {
+                preferred.width
+            },
+            if requested.height < area.size.height {
+                requested.height
+            } else {
+                preferred.height
+            },
+        )
+    });
+    WindowBounds::Windowed(Bounds::centered_at(area.center(), requested))
 }
 
 #[derive(Default)]
@@ -260,11 +299,6 @@ pub(crate) fn window_options(cx: &App, minimized: bool) -> WindowOptions {
         .ok()
         .map(|logo| Arc::new(logo.to_rgba8()));
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1600.), px(900.)),
-            cx,
-        ))),
         window_min_size: Some(MIN_WINDOW_SIZE),
         titlebar: Some(TitlebarOptions {
             title: Some(WINDOW_TITLE.into()),
@@ -408,9 +442,10 @@ impl NativeLaunch {
                 StudioRoot::init_kit(cx);
                 install_preferences(cx);
                 let mut options = window_options(cx, self.minimized);
-                if let Some(saved_size) = saved_size {
-                    options.window_bounds = Some(saved_size.bounds(cx));
-                }
+                options.window_bounds = Some(startup_bounds(
+                    cx.primary_display().map(|display| display.visible_bounds()),
+                    saved_size,
+                ));
                 let runtime = self.runtime.clone();
                 let initially_visible = !self.minimized;
                 let opening = cx.open_window(options, move |window, cx| {
@@ -699,6 +734,125 @@ mod tests {
     }
 
     #[test]
+    fn startup_size_leaves_room_at_fractional_dpi_and_caps_large_displays() {
+        // Example physical work area (1920×1040); GPUI already converts it
+        // to logical coordinates before Studio chooses initial client bounds.
+        for (scale, expected) in [
+            (1.25, size(px(1228.), px(665.))),
+            (1.5, size(px(1024.), px(560.))),
+        ] {
+            let area = Bounds::new(
+                gpui::point(px(0.), px(0.)),
+                size(px(1920. / scale), px(1040. / scale)),
+            );
+            assert_eq!(
+                startup_bounds(Some(area), None),
+                WindowBounds::Windowed(Bounds::centered_at(area.center(), expected))
+            );
+            assert!(expected.width < area.size.width && expected.height < area.size.height);
+        }
+
+        let wide = Bounds::new(gpui::point(px(-1700.), px(48.)), size(px(3440.), px(1340.)));
+        assert_eq!(
+            startup_bounds(Some(wide), None),
+            WindowBounds::Windowed(Bounds::centered_at(wide.center(), DEFAULT_WINDOW_SIZE))
+        );
+    }
+
+    #[test]
+    fn startup_size_respects_compact_layout_and_requests_no_more_than_small_work_area() {
+        for (available, expected) in [
+            (size(px(1080.), px(640.)), MIN_WINDOW_SIZE),
+            (size(px(1200.), px(561.)), MIN_WINDOW_SIZE),
+            (size(px(800.), px(500.)), size(px(800.), px(500.))),
+        ] {
+            let area = Bounds::new(gpui::point(px(0.), px(0.)), available);
+            // When available is below the native minimum, the layout's
+            // existing minimum size may prevent full containment.
+            assert_eq!(
+                startup_bounds(Some(area), None),
+                WindowBounds::Windowed(Bounds::centered_at(area.center(), expected))
+            );
+        }
+        assert_eq!(
+            startup_bounds(None, None),
+            WindowBounds::Windowed(Bounds::new(gpui::point(px(0.), px(0.)), MIN_WINDOW_SIZE))
+        );
+    }
+
+    #[test]
+    fn startup_size_preserves_valid_saved_axes_and_recovers_saturated_axes() {
+        let area = Bounds::new(gpui::point(px(-1540.), px(30.)), size(px(1536.), px(832.)));
+        for (saved, expected) in [
+            (
+                RememberedSize {
+                    width: 1300.,
+                    height: 760.,
+                },
+                size(px(1300.), px(760.)),
+            ),
+            (
+                RememberedSize {
+                    width: 1535.,
+                    height: 760.,
+                },
+                size(px(1535.), px(760.)),
+            ),
+            (
+                RememberedSize {
+                    width: 1536.,
+                    height: 760.,
+                },
+                size(px(1228.), px(760.)),
+            ),
+            (
+                RememberedSize {
+                    width: 1537.,
+                    height: 760.,
+                },
+                size(px(1228.), px(760.)),
+            ),
+            (
+                RememberedSize {
+                    width: 1600.,
+                    height: 760.,
+                },
+                size(px(1228.), px(760.)),
+            ),
+            (
+                RememberedSize {
+                    width: 1300.,
+                    height: 832.,
+                },
+                size(px(1300.), px(665.)),
+            ),
+            (
+                RememberedSize {
+                    width: 1600.,
+                    height: 900.,
+                },
+                size(px(1228.), px(665.)),
+            ),
+        ] {
+            assert_eq!(
+                startup_bounds(Some(area), Some(saved)),
+                WindowBounds::Windowed(Bounds::centered_at(area.center(), expected))
+            );
+        }
+        let saved = RememberedSize {
+            width: 1300.,
+            height: 760.,
+        };
+        assert_eq!(
+            startup_bounds(None, Some(saved)),
+            WindowBounds::Windowed(Bounds::new(
+                gpui::point(px(0.), px(0.)),
+                size(px(saved.width), px(saved.height))
+            ))
+        );
+    }
+
+    #[test]
     fn maximized_and_fullscreen_bounds_are_not_normal_size() {
         let bounds = Bounds::new(gpui::point(px(500.), px(200.)), size(px(1400.), px(800.)));
         assert_eq!(
@@ -956,12 +1110,12 @@ mod tests {
         assert_eq!(saved, expected);
         cx.update(|_, app| {
             let requested = size(px(expected.width), px(expected.height));
-            let restored = saved.bounds(app).get_bounds();
             let display = app
                 .primary_display()
                 .expect("test display")
                 .visible_bounds();
-            assert_eq!(restored.size, requested.min(&display.size));
+            let restored = startup_bounds(Some(display), Some(saved)).get_bounds();
+            assert_eq!(restored.size, requested);
             assert_eq!(restored.center(), display.center());
         });
         assert!(!temp.path().join("studio-preferences.json").exists());
