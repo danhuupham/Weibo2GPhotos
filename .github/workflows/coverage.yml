@@ -36,7 +36,7 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.4
       - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+        run: bash .github/scripts/ensure-linux-cli-dependencies.sh
       # Keep the offline model and runtime identical to the headless CI job.
       - name: Install ONNX Runtime CPU library
         run: |

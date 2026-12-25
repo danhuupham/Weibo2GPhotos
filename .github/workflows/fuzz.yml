@@ -20,7 +20,14 @@ jobs:
       - name: Install the isolated fuzzing toolchain
         run: |
           rustup toolchain install nightly-2026-12-20 --profile minimal
-          cargo install --locked --version 0.13.2 cargo-fuzz
+          scratch=$(mktemp -d "$RUNNER_TEMP/w2g-fuzz.XXXXXX")
+          curl --fail --location --silent --show-error --retry 2 -o "$scratch/cargo-fuzz.tar.gz" \
+            https://github.com/rust-fuzz/cargo-fuzz/releases/download/0.13.2/cargo-fuzz-0.13.2-x86_64-unknown-linux-musl.tar.gz
+          echo "b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c  $scratch/cargo-fuzz.tar.gz" | sha256sum --check
+          tar -xOf "$scratch/cargo-fuzz.tar.gz" cargo-fuzz > "$scratch/cargo-fuzz"
+          chmod 700 "$scratch/cargo-fuzz"
+          "$scratch/cargo-fuzz" --version
+          echo "$scratch" >> "$GITHUB_PATH"
       - name: Check shard title round trips
         run: |
           cargo +nightly-2026-12-20 fetch --manifest-path fuzz/Cargo.toml --locked

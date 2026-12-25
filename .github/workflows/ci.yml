@@ -190,7 +190,7 @@ jobs:
       - *rust
       - *cargo-cache
       - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+        run: bash .github/scripts/ensure-linux-cli-dependencies.sh
       - name: Install ONNX Runtime CPU library
         if: env.DOCS_ONLY != 'true'
         run: |
@@ -354,5 +354,16 @@ jobs:
 
       - name: Scan git history for secrets
         # --redact keeps matched secret values out of CI logs.
-        # Betterleaks v1.10.1 (multi-platform image index).
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" ghcr.io/betterleaks/betterleaks@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3 git /repo --redact --ignore-gitleaks-allow -i /tmp
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          cd "$scratch"
+          curl --fail --location --silent --show-error --retry 2 -o betterleaks.tar.gz \
+            https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/betterleaks_1.10.1_linux_x64.tar.gz
+          echo 'c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  betterleaks.tar.gz' | sha256sum --check
+          tar -xOf betterleaks.tar.gz betterleaks > betterleaks-bin
+          chmod 700 betterleaks-bin
+          # Preserve the container's isolated environment and external ignore directory.
+          env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" LC_ALL=C \
+            ./betterleaks-bin git "$GITHUB_WORKSPACE" --redact --ignore-gitleaks-allow -i "$scratch"
