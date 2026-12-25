@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/windows-studio-minimized.yml'
+      - 'Cargo.lock' # Native dependency changes can invalidate the reviewed tray identity.
       - '.github/scripts/smoke-windows-studio-minimized.py'
       - '.github/scripts/smoke-windows-tray-capability.py'
       - '.github/scripts/test-windows-tray-capability-guard.py'

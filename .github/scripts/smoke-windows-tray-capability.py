@@ -36,6 +36,10 @@ INPUT_KEYS = (1, 2, 4, 5, 6, 0x10, 0x11, 0x12, 0x5B, 0x5C)
 READ_TRAY_UIA = uia.UIA_INIT + r"""
 Mark-Stage 'from_handle'
 $owner = [int]$env:W2G_UIA_PID
+function Write-IconBlocked([string]$reason) {
+    [Console]::Out.WriteLine('TRAY_ICON_BLOCKED|' + $reason)
+    exit 0
+}
 if ($env:W2G_TRAY_MODE -eq 'icon') {
     # Resolve Point through the already loaded, installed UIAutomationClient.
     # No assembly search or guessed WindowsBase installation path.
@@ -46,21 +50,25 @@ if ($env:W2G_TRAY_MODE -eq 'icon') {
         [object[]]@([double]$env:W2G_TRAY_X, [double]$env:W2G_TRAY_Y))
     $node = $A::FromPoint($point)
     Mark-Stage 'nodes'
-    if ($null -eq $node) { throw 'Tray hit unavailable' }
+    if ($null -eq $node) { Write-IconBlocked 'no-element' }
     $current = $node.Current
-    if ($current.ProcessId -ne $owner -or
-        $current.ControlType -ne [System.Windows.Automation.ControlType]::Button -or
-        $current.Name -cne 'Weibo2GPhotos Studio - Idle' -or
-        $current.IsOffscreen -or -not $current.IsEnabled -or
-        -not $current.BoundingRectangle.Contains($point)) {
-        throw 'Exact visible idle icon not proven'
+    if ($current.ProcessId -ne $owner) { Write-IconBlocked 'wrong-owner' }
+    # Diagnose a known overflow button only at the measured point. Do not
+    # open it, traverse the taskbar or emit the observed provider label.
+    if ($current.Name -ieq 'Show hidden icons') { Write-IconBlocked 'overflow-control' }
+    if ($current.ControlType -ne [System.Windows.Automation.ControlType]::Button) {
+        Write-IconBlocked 'wrong-role'
     }
+    if ($current.Name -cne 'Weibo2GPhotos Studio - Idle') { Write-IconBlocked 'wrong-name' }
+    if ($current.IsOffscreen) { Write-IconBlocked 'offscreen' }
+    if (-not $current.IsEnabled) { Write-IconBlocked 'disabled' }
+    if (-not $current.BoundingRectangle.Contains($point)) { Write-IconBlocked 'outside-bounds' }
     $clickable = [Activator]::CreateInstance($pointType)
     # This initial capability accepts only the measured center itself. An
     # alternate clickable point needs a new native and UIA hit proof.
-    if (-not $node.TryGetClickablePoint([ref]$clickable) -or
-        $clickable.X -ne $point.X -or $clickable.Y -ne $point.Y) {
-        throw 'Exact measured Shell center is not the UIA clickable point'
+    if (-not $node.TryGetClickablePoint([ref]$clickable)) { Write-IconBlocked 'no-clickable-point' }
+    if ($clickable.X -ne $point.X -or $clickable.Y -ne $point.Y) {
+        Write-IconBlocked 'different-clickable-point'
     }
     Mark-Stage 'serialize'
     [Console]::Out.WriteLine('TRAY_ICON_OK|' + ($node.GetRuntimeId() -join ':'))
@@ -220,6 +228,32 @@ def parse_icon_token(output):
     return text
 
 
+
+ICON_BLOCKERS = {
+    "no-element": "measured point has no UI Automation element",
+    "wrong-owner": "point element is not owned by the verified Shell",
+    "overflow-control": "measured Shell point hits the hidden-icons control",
+    "wrong-role": "point element is not a Button",
+    "wrong-name": "point button does not have the exact idle Studio name",
+    "offscreen": "point button is offscreen",
+    "disabled": "point button is disabled",
+    "outside-bounds": "measured point is outside the button bounds",
+    "no-clickable-point": "point button has no UI Automation clickable point",
+    "different-clickable-point": "UI Automation clickable point differs from the measured Shell center",
+}
+
+
+def icon_result(output):
+    token = parse_icon_token(output)
+    if token is not None:
+        return token, "exact idle icon identity"
+    text = output.decode("utf-8-sig", errors="replace").strip()
+    prefix = "TRAY_ICON_BLOCKED|"
+    code = text[len(prefix):] if text.startswith(prefix) else ""
+    # Never include unmatched provider text in an error or a log.
+    reason = ICON_BLOCKERS.get(code, "exact visible idle icon UI Automation identity unavailable")
+    return None, reason
+
 def gui_thread(api, thread):
     info = GuiThread()
     info.size = c.sizeof(info)
@@ -313,7 +347,7 @@ def probe(home, env, pid, still_hidden):
 
     def token_at(icon, deadline):
         point = icon.center()
-        return parse_icon_token(read_uia(home, env, deadline, W2G_TRAY_MODE="icon",
+        return icon_result(read_uia(home, env, deadline, W2G_TRAY_MODE="icon",
                                          W2G_UIA_PID=str(icon.shell_pid),
                                          W2G_TRAY_X=str(point.x), W2G_TRAY_Y=str(point.y)))
 
@@ -322,10 +356,11 @@ def probe(home, env, pid, still_hidden):
     while time.monotonic() < deadline:
         icon, reason = native_hit()
         if icon:
-            token = token_at(icon, deadline)
-            if token and native_hit()[0] == icon:
-                break
-            reason = "exact visible idle icon UI Automation identity unavailable"
+            token, reason = token_at(icon, deadline)
+            if token:
+                if native_hit()[0] == icon:
+                    break
+                reason = "Shell hit changed during point query"
         time.sleep(0.2)
     else:
         raise RuntimeError(reason + "; no mouse input")
@@ -340,7 +375,7 @@ def probe(home, env, pid, still_hidden):
 
     def verify_hit():
         require(native_hit()[0] == icon and cursor_at(api, point), "Shell hit changed before mouse input")
-        require(token_at(icon, time.monotonic() + 8) == token, "Shell UIA identity changed before mouse input")
+        require(token_at(icon, time.monotonic() + 8)[0] == token, "Shell UIA identity changed before mouse input")
         require(native_hit()[0] == icon and cursor_at(api, point), "Shell hit changed during UIA query")
 
     def verify():

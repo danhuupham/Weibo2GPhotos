@@ -3,6 +3,7 @@
 
 import ctypes as c
 import importlib.util
+from itertools import repeat
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -233,6 +234,20 @@ class GuardTests(unittest.TestCase):
             self.run_probe(api)
         self.assertEqual(api.sent, [(tray.RIGHT_DOWN, tray.RIGHT_UP)])
 
+    def test_sanitized_point_diagnostics_never_enable_input(self):
+        for code, reason in tray.ICON_BLOCKERS.items():
+            with self.subTest(code=code):
+                api = Api()
+                blocked = f"TRAY_ICON_BLOCKED|{code}".encode()
+                self.assertEqual(tray.icon_result(blocked), (None, reason))
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.run_probe(api, repeat(blocked))
+                self.assertEqual((api.moves, api.sent), ([], []))
+        for malformed in (b"TRAY_ICON_BLOCKED|unrecognized actual label", b"overflow-control",
+                          b"TRAY_ICON_BLOCKED|wrong-name\nextra text"):
+            self.assertEqual(tray.icon_result(malformed),
+                             (None, "exact visible idle icon UI Automation identity unavailable"))
+
     def test_foreign_or_unverified_menu_is_not_capability(self):
         for field, value in (("menu_owner", 800), ("foreign_popup", True)):
             api = Api()
@@ -244,6 +259,22 @@ class GuardTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "idle popup could not be proven"):
             self.run_probe(api, menu=b"TRAY_MENU_OK\nother")
         self.assertEqual(api.sent, [(tray.RIGHT_DOWN, tray.RIGHT_UP)])
+
+    def test_lockfile_change_triggers_native_capability_workflow(self):
+        workflow = Path(__file__).resolve().parents[1] / "workflows/windows-studio-minimized.yml"
+        lines = workflow.read_text(encoding="utf-8").splitlines()
+        start = lines.index("  pull_request:") + 1
+        end = lines.index("  workflow_dispatch:", start)
+        self.assertEqual(lines[start], "    paths:")
+        paths = [line.partition("#")[0].rstrip() for line in lines[start + 1:end]]
+        self.assertIn("      - 'Cargo.lock'", paths)
+
+    def test_unreviewed_or_ambiguous_tray_version_is_rejected(self):
+        for versions in ([], ["0.28.0"], ["0.30.0"], [tray.TRAY_VERSION, "0.28.0"]):
+            packages = [{"name": "tray-icon", "version": version} for version in versions]
+            with (patch.object(tray.tomllib, "loads", return_value={"package": packages}),
+                  self.assertRaisesRegex(RuntimeError, "unreviewed tray-icon identity version")):
+                tray.verify_pin()
 
     def test_point_response_accepts_numeric_identity_only(self):
         tray.verify_pin()
