@@ -38,6 +38,7 @@ use gpui_component::{
     ActiveTheme, Icon, IconName, Root, Theme,
     button::{Button, ButtonVariants},
     h_flex,
+    menu::DropdownMenu,
     sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
     tab::{Tab, TabBar},
     v_flex,
@@ -231,6 +232,7 @@ pub(crate) struct StudioRoot {
     subscriptions: Vec<Subscription>,
     launcher: Option<(Entity<Launcher>, Subscription)>,
     launcher_button_focus: FocusHandle,
+    menu_button_focus: FocusHandle,
     activity_open: bool,
     activity_button_focus: FocusHandle,
     copied_activity: bool,
@@ -303,8 +305,19 @@ impl StudioRoot {
         if self.pending_route.is_some() || window.has_active_prompt() {
             return false;
         }
+        let contexts = window.context_stack();
+        let in_menu = contexts
+            .iter()
+            .any(|context| context.contains("StudioMenu"))
+            && contexts.iter().any(|context| context.contains("PopupMenu"));
         self.close_review = Some(CloseReview {
-            previous_focus: window.focused(cx),
+            // Close review unmounts the transient menu. Return to its retained
+            // trigger instead of a focus handle that no longer has a node.
+            previous_focus: if in_menu {
+                Some(self.menu_button_focus.clone())
+            } else {
+                window.focused(cx)
+            },
         });
         self.discard_keep_focus.focus(window, cx);
         cx.notify();
@@ -331,15 +344,22 @@ impl StudioRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let scope = Some("Studio && !StudioLauncher && !StudioPhotoDialog");
-        let outside_input = Some("Studio && !StudioInput && !StudioLauncher && !StudioPhotoDialog");
+        let scope =
+            Some("Studio && !StudioLauncher && !StudioPhotoDialog && !(StudioMenu > PopupMenu)");
+        let outside_input = Some(
+            "Studio && !StudioInput && !StudioLauncher && !StudioPhotoDialog && !(StudioMenu > PopupMenu)",
+        );
         let (refresh_key, save_key, launcher_key) = if cfg!(target_os = "macos") {
             ("cmd-r", "cmd-s", "cmd-k")
         } else {
             ("ctrl-r", "ctrl-s", "ctrl-k")
         };
         // Kit Root owns Tab inside photo dialogs so traversal honors their focus traps.
-        let focus_scope = Some("(Studio || StudioDiscard || StudioActivity) && !StudioPhotoDialog");
+        let focus_scope = Some(
+            "(Studio || StudioDiscard || StudioActivity) && !StudioPhotoDialog && !(StudioMenu > PopupMenu)",
+        );
+        // A command menu uses arrow keys, not the underlying Studio or Kit Tab order.
+        let menu_scope = Some("StudioMenu > PopupMenu");
         cx.bind_keys([
             KeyBinding::new("1", DashboardTab, outside_input),
             KeyBinding::new("2", IssuesTab, outside_input),
@@ -358,10 +378,12 @@ impl StudioRoot {
             KeyBinding::new(
                 launcher_key,
                 ToggleLauncher,
-                Some("Studio && !StudioPhotoDialog"),
+                Some("Studio && !StudioPhotoDialog && !(StudioMenu > PopupMenu)"),
             ),
             KeyBinding::new("tab", FocusNext, focus_scope),
             KeyBinding::new("shift-tab", FocusPrev, focus_scope),
+            KeyBinding::new("tab", gpui::NoAction, menu_scope),
+            KeyBinding::new("shift-tab", gpui::NoAction, menu_scope),
             KeyBinding::new("escape", DismissDiscard, Some("StudioDiscard")),
             KeyBinding::new("ctrl-j", ToggleActivity, scope),
             KeyBinding::new("ctrl-j", ToggleActivity, Some("StudioActivity")),
@@ -407,6 +429,7 @@ impl StudioRoot {
             subscriptions: vec![route, controls, appearance, feedback],
             launcher: None,
             launcher_button_focus: cx.focus_handle().tab_stop(true),
+            menu_button_focus: cx.focus_handle().tab_stop(true),
             activity_open: false,
             activity_button_focus: cx.focus_handle().tab_stop(true),
             copied_activity: false,
@@ -820,7 +843,53 @@ impl StudioRoot {
             ))
     }
 
-    fn render_toolbar(&self, cx: &Context<'_, Self>) -> gpui::Div {
+    fn render_studio_menu(&self, compact: bool) -> impl IntoElement {
+        let focus = self.menu_button_focus.clone();
+        div()
+            .id("studio-menu")
+            .key_context("StudioMenu")
+            .flex_none()
+            .child(
+                Button::new("open-studio-menu")
+                    .track_focus(&focus)
+                    .ghost()
+                    .label(if compact {
+                        tr("Menu")
+                    } else {
+                        tr("Studio menu")
+                    })
+                    .accessibility_label(tr("Studio menu"))
+                    .tooltip(tr("Studio menu"))
+                    .dropdown_caret(true)
+                    .debug_selector(|| "open-studio-menu".to_owned())
+                    // Kit opens on mouse-down. Consume the companion click so AccessKit
+                    // advertises Click and its native activation takes that same path.
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+                        menu.accessibility_label(tr("Studio menu"))
+                            // Restore this persistent trigger before dispatch. The same
+                            // root handlers enforce draft guards and own destination focus.
+                            .action_context(focus.clone())
+                            .menu(tr(Workspace::Dashboard.label()), Box::new(DashboardTab))
+                            .menu(tr(Workspace::Issues.label()), Box::new(IssuesTab))
+                            .menu(tr(Workspace::History.label()), Box::new(HistoryTab))
+                            .menu(tr(Workspace::Photos.label()), Box::new(PhotosTab))
+                            .menu(tr(Workspace::Albums.label()), Box::new(AlbumsTab))
+                            .menu(tr(Workspace::Settings.label()), Box::new(SettingsTab))
+                            .separator()
+                            .menu(tr("Refresh Studio"), Box::new(RefreshStudio))
+                            .menu(tr("Activity"), Box::new(ToggleActivity))
+                            .menu(tr("Quick launcher"), Box::new(ToggleLauncher))
+                    }),
+            )
+    }
+
+    fn render_toolbar(
+        &self,
+        compact: bool,
+        dialog_open: bool,
+        cx: &Context<'_, Self>,
+    ) -> gpui::Div {
         let library_locked = self
             .dashboard
             .read(cx)
@@ -860,12 +929,18 @@ impl StudioRoot {
                             .outline()
                             .icon(IconName::Search)
                             .label(tr("Quick launcher"))
-                            .child(
-                                div()
-                                    .ml_3()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("Ctrl+K"),
+                            .when_else(
+                                compact,
+                                |button| button.tooltip(tr("Quick launcher (Ctrl+K)")),
+                                |button| {
+                                    button.child(
+                                        div()
+                                            .ml_3()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("Ctrl+K"),
+                                    )
+                                },
                             )
                             .on_click(cx.listener(|studio, _, window, cx| {
                                 studio.toggle_launcher(window, cx);
@@ -911,7 +986,10 @@ impl StudioRoot {
                                 cx.listener(|root, _, window, cx| root.toggle_activity(window, cx)),
                             ),
                     )
-                    .child(DashboardPane::controls(&self.dashboard, cx)),
+                    .child(DashboardPane::controls(&self.dashboard, cx))
+                    .when(!dialog_open, |toolbar| {
+                        toolbar.child(self.render_studio_menu(compact))
+                    }),
             )
     }
 
@@ -1073,7 +1151,7 @@ impl Render for StudioRoot {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(self.render_toolbar(cx).when(dialog_open, |toolbar| {
+                        .child(self.render_toolbar(compact, dialog_open, cx).when(dialog_open, |toolbar| {
                             toolbar
                                 .relative()
                                 .child(dialog_input_shield("studio-loupe-toolbar-shield"))
@@ -1578,8 +1656,13 @@ mod interaction_tests {
         cx.debug_bounds("dashboard-open-album-library")
             .expect("show a first-run navigation button at compact size");
 
-        // Sidebar, launcher, appearance, refresh, activity, global sync, then setup.
+        // Sidebar, launcher, appearance, refresh, activity, global sync,
+        // then the Studio menu, followed by the original first-run setup.
         cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+        cx.update(|window, app| {
+            assert!(studio.read(app).menu_button_focus.is_focused(window));
+        });
+        cx.simulate_keystrokes("tab");
         let keystroke = gpui::Keystroke::parse("enter").expect("valid activation key");
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
@@ -1750,6 +1833,10 @@ mod interaction_tests {
                 .read(cx);
             assert!(photos.has_loupe_detail("fixture-user", "fixture-photo"));
         });
+        assert!(
+            cx.debug_bounds("open-studio-menu").is_none(),
+            "Studio menu is unavailable during the photo dialog"
+        );
         let requests = w2g_core::lock_mutex(&artwork.0);
         assert!(!requests.is_empty());
         assert!(
@@ -1803,6 +1890,303 @@ mod interaction_tests {
                 );
             });
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn studio_menu_keyboard_routes_and_restores_focus(cx: &mut TestAppContext) {
+        use preferences::{Language, Style};
+
+        let _locale = locale::lock_component_locale_for_test();
+        for language in [Language::En, Language::Vi] {
+            cx.update(|app| {
+                let mut style = Style::current(app);
+                style.language = language;
+                style.size = 18;
+                app.set_global(style);
+            });
+            let temp = tempfile::tempdir().unwrap();
+            let runtime = fixture_runtime(temp.path());
+            let (root, cx) = cx.add_window_view(|window, cx| {
+                StudioRoot::in_kit(runtime.clone(), true, window, cx)
+            });
+            cx.simulate_resize(size(px(960.), px(560.)));
+            cx.simulate_accessibility_activation();
+            let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+            cx.simulate_keystrokes("alt-4");
+            let label = language.translate("Studio menu");
+            let trigger = focus_studio_menu(cx, label)
+                .expect("named Studio menu trigger is keyboard reachable");
+            let bounds = cx
+                .debug_bounds("open-studio-menu")
+                .expect("menu button is visible");
+            assert!(
+                bounds.left() >= px(0.)
+                    && bounds.right() <= px(960.)
+                    && bounds.top() >= px(0.)
+                    && bounds.bottom() <= px(560.)
+            );
+            let heading = cx
+                .debug_bounds("workspace-heading")
+                .expect("workspace heading");
+            assert!(
+                f32::from(bounds.center().y - heading.center().y).abs() <= 1.,
+                "the compact menu must not add a toolbar row: menu={bounds:?}, heading={heading:?}"
+            );
+            open_studio_menu(cx, label, "enter").expect("open Studio menu by keyboard");
+
+            let tree = menu_tree(cx).expect("paint Studio accessibility tree");
+            let items: Vec<_> = menu_nodes(&tree)
+                .filter(|node| node["role"] == "MenuItem")
+                .collect();
+            assert_eq!(items.len(), 9);
+            #[cfg(not(target_os = "macos"))]
+            assert!(
+                cx.debug_bounds("kbd:ctrl-k").is_some(),
+                "the compact menu preserves the launcher's visible shortcut hint"
+            );
+            for label in Workspace::MAIN.map(Workspace::label).into_iter().chain([
+                "Refresh Studio",
+                "Activity",
+                "Quick launcher",
+            ]) {
+                assert!(
+                    items
+                        .iter()
+                        .any(|item| item["label"] == language.translate(label))
+                );
+            }
+
+            // While a menu owns focus, outer workspace shortcuts and Tab must not
+            // act on the hidden keyboard path behind it.
+            cx.simulate_keystrokes("5 alt-5 ctrl-j ctrl-k tab shift-tab");
+            assert!(studio.read_with(cx, |root, _| {
+                root.page == Workspace::Photos && !root.activity_open && root.launcher.is_none()
+            }));
+            let tree = menu_tree(cx).expect("paint Studio accessibility tree");
+            let focus = tree["gpui_focus"]
+                .as_str()
+                .expect("menu owns keyboard focus");
+            assert_eq!(tree["nodes"][focus]["aria"]["role"], "Menu");
+            cx.simulate_keystrokes("escape");
+            assert!(
+                menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
+                    .all(|node| node["role"] != "Menu")
+            );
+            cx.update(|window, _| assert!(trigger.is_focused(window)));
+
+            open_studio_menu(cx, label, "space").expect("open Studio menu by keyboard");
+            choose_studio_menu_item(cx, language.translate("Dashboard"))
+                .expect("select and activate the requested menu item");
+            assert!(studio.read_with(cx, |root, _| root.page == Workspace::Dashboard));
+            cx.update(|window, app| {
+                assert!(
+                    studio.read(app).focus.is_focused(window),
+                    "destination owns focus"
+                );
+            });
+
+            let trigger = focus_studio_menu(cx, label)
+                .expect("named Studio menu trigger is keyboard reachable");
+            for (command, launcher) in [("Activity", false), ("Quick launcher", true)] {
+                open_studio_menu(cx, label, "enter").expect("open Studio menu by keyboard");
+                choose_studio_menu_item(cx, language.translate(command))
+                    .expect("select and activate the requested menu item");
+                assert!(studio.read_with(cx, |root, _| {
+                    root.activity_open != launcher && root.launcher.is_some() == launcher
+                }));
+                assert!(
+                    menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
+                        .all(|node| node["role"] != "Menu")
+                );
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+                cx.update(|window, _| assert!(trigger.is_focused(window)));
+            }
+            cx.simulate_keystrokes("alt-3");
+            assert!(studio.read_with(cx, |root, _| root.page == Workspace::History));
+            assert!(!temp.path().join("config.toml").exists());
+            assert!(runtime.app_state_sync().active_job.is_none());
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn studio_menu_refresh_and_dirty_navigation_use_workspace_actions(cx: &mut TestAppContext) {
+        let _locale = locale::lock_component_locale_for_test();
+        cx.update(|app| {
+            let mut style = preferences::Style::current(app);
+            style.language = preferences::Language::En;
+            app.set_global(style);
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let db = w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+        cx.simulate_keystrokes("alt-5");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("album-roster-row-0").is_none());
+        db.albums
+            .create_album_entry(&w2g_core::config_profiles::AlbumEntry::new(
+                "Menu refresh fixture",
+                vec!["99000001".to_owned()],
+            ))
+            .unwrap();
+
+        // Pointer and keyboard use the same menu path. Dismissal does not refresh.
+        click(cx, "open-studio-menu");
+        assert!(
+            menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
+                .any(|node| node["role"] == "Menu")
+        );
+        cx.simulate_keystrokes("ctrl-r");
+        assert!(
+            menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
+                .any(|node| node["role"] == "Menu")
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("album-roster-row-0").is_none());
+        focus_studio_menu(cx, "Studio menu")
+            .expect("named Studio menu trigger is keyboard reachable");
+        open_studio_menu(cx, "Studio menu", "enter").expect("open Studio menu by keyboard");
+        choose_studio_menu_item(cx, "Refresh Studio")
+            .expect("select and activate the requested menu item");
+        assert!(cx.debug_bounds("album-roster-row-0").is_some());
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Menu refresh fixture")));
+        assert!(studio.read_with(cx, |root, _| root.page == Workspace::Albums));
+
+        // Ordinary navigation does not replace a dirty Settings draft silently.
+        cx.simulate_keystrokes("alt-6");
+        click(cx, "settings-Schedule");
+        click(cx, "timer-1");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("12:34");
+        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
+        let trigger = focus_studio_menu(cx, "Studio menu")
+            .expect("named Studio menu trigger is keyboard reachable");
+        open_studio_menu(cx, "Studio menu", "enter").expect("open Studio menu by keyboard");
+        cx.simulate_keystrokes("ctrl-s");
+        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
+        assert!(!temp.path().join("config.toml").exists());
+
+        // Native Close can arrive with the transient popup focused. Canceling
+        // its dirty warning returns to the retained trigger, not a dead handle.
+        assert!(!cx.simulate_close());
+        assert!(studio.read_with(cx, |root, _| root.close_review.is_some()));
+        assert!(
+            menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
+                .all(|node| node["role"] != "Menu")
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, _| assert!(trigger.is_focused(window)));
+        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
+        assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
+
+        open_studio_menu(cx, "Studio menu", "enter").expect("open Studio menu by keyboard");
+        choose_studio_menu_item(cx, "Dashboard")
+            .expect("select and activate the requested menu item");
+        assert!(studio.read_with(cx, |root, _| {
+            root.pending_route == Some(StudioRoute::Workspace(Workspace::Dashboard))
+        }));
+        assert!(cx.debug_bounds("open-studio-menu").is_none());
+        assert!(
+            menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
+                .all(|node| node["role"] != "Menu")
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |root, app| {
+            root.page == Workspace::Settings
+                && root.pending_route.is_none()
+                && root.has_unsaved_form(app)
+        }));
+        assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
+        cx.simulate_keystrokes("ctrl-k");
+        assert!(studio.read_with(cx, |root, _| root.launcher.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert!(!temp.path().join("config.toml").exists());
+        assert!(runtime.app_state_sync().active_job.is_none());
+    }
+
+    #[cfg(debug_assertions)]
+    fn menu_tree(cx: &mut gpui::VisualTestContext) -> Option<serde_json::Value> {
+        let tree: serde_json::Value = serde_json::from_str(&screen(cx)?).ok()?;
+        tree["nodes"].as_object()?;
+        Some(tree)
+    }
+
+    #[cfg(debug_assertions)]
+    fn menu_nodes(tree: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
+        tree["nodes"]
+            .as_object()
+            .into_iter()
+            .flat_map(serde_json::Map::values)
+            .map(|node| &node["aria"])
+    }
+
+    #[cfg(debug_assertions)]
+    fn focus_studio_menu(cx: &mut gpui::VisualTestContext, label: &str) -> Option<FocusHandle> {
+        let tree = menu_tree(cx)?;
+        let trigger =
+            menu_nodes(&tree).find(|node| node["role"] == "Button" && node["label"] == label)?;
+        assert!(
+            trigger["on_action"].as_array().is_some_and(|actions| {
+                actions.iter().any(|action| action == "Click")
+                    && actions.iter().any(|action| action == "Focus")
+            }),
+            "the trigger advertises accessible Click and Focus"
+        );
+        for _ in 0..96 {
+            let tree = menu_tree(cx)?;
+            if let Some(id) = tree["gpui_focus"].as_str()
+                && tree["nodes"][id]["aria"]["role"] == "Button"
+                && tree["nodes"][id]["aria"]["label"] == label
+            {
+                return cx.update(|window, app| window.focused(app));
+            }
+            cx.simulate_keystrokes("tab");
+        }
+        None
+    }
+
+    #[cfg(debug_assertions)]
+    fn open_studio_menu(
+        cx: &mut gpui::VisualTestContext,
+        label: &str,
+        key: &'static str,
+    ) -> Option<()> {
+        let keystroke = gpui::Keystroke::parse(key).ok()?;
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        let tree = menu_tree(cx)?;
+        let focus = tree["gpui_focus"].as_str()?;
+        assert_eq!(tree["nodes"][focus]["aria"]["role"], "Menu");
+        assert_eq!(tree["nodes"][focus]["aria"]["label"], label);
+        Some(())
+    }
+
+    #[cfg(debug_assertions)]
+    fn choose_studio_menu_item(cx: &mut gpui::VisualTestContext, label: &str) -> Option<()> {
+        for _ in 0..9 {
+            cx.simulate_keystrokes("down");
+            if menu_nodes(&menu_tree(cx)?).any(|node| {
+                node["role"] == "MenuItem" && node["label"] == label && node["selected"] == true
+            }) {
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                return Some(());
+            }
+        }
+        None
     }
 
     #[gpui::test]

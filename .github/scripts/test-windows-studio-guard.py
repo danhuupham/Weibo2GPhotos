@@ -136,6 +136,81 @@ class GuardTests(unittest.TestCase):
             setattr(api, field, value)
             self.rejected(api, "alt-5", state(photos, button))
 
+    def test_studio_menu_only_opens_and_dismisses_exact_scoped_controls(self):
+        button, photos = node(smoke.STUDIO_MENU_BUTTON, True), node(smoke.PHOTOS_PANE)
+
+        def menu_view():
+            items = [node(item) for item in smoke.MENU_ITEMS]
+            return state(photos, node(smoke.STUDIO_MENU_BUTTON), node(smoke.STUDIO_MENU, True),
+                         *items, inside=items)
+
+        api = Desktop()
+        opened = menu_view()
+        self.assertTrue(smoke.menu_ready(opened))
+        smoke.send_key(api, 123, 456, "enter", state(photos, button), smoke.STUDIO_MENU_BUTTON)
+        smoke.send_key(api, 123, 456, "escape", opened, smoke.STUDIO_MENU)
+        self.assertEqual(api.sent, [[(1, 13, 0, 0), (1, 13, 2, 0)], [(1, 27, 0, 0), (1, 27, 2, 0)]])
+
+        for view in (state(button), state(photos, button, button),
+                     state(photos, dict(button, focused=False)),
+                     state(photos, dict(button, enabled=False)),
+                     state(photos, dict(button, visible=False)),
+                     state(photos, button, node(smoke.STUDIO_MENU)),
+                     state(photos, button, node(smoke.MENU_ITEMS[0]))):
+            self.rejected(Desktop(), "enter", view, smoke.STUDIO_MENU_BUTTON)
+        self.rejected(Desktop(), "enter", opened, smoke.MENU_ITEMS[0])
+        self.rejected(Desktop(), "escape", opened, None)
+        for key in ("tab", "alt-4", "alt-5"):
+            self.rejected(Desktop(), key, opened)
+        for partial in (node((smoke.MENU_KIND, None), True),
+                        node((smoke.MENU_KIND, "Unexpected"))):
+            background = state(photos, node(smoke.DASHBOARD), node(smoke.LAUNCHER_BUTTON, True),
+                               partial)
+            for key in ("tab", "alt-4", "alt-5"):
+                self.rejected(Desktop(), key, background)
+            self.rejected(Desktop(), "enter", state(photos, button, partial), smoke.STUDIO_MENU_BUTTON)
+        for field, value in (("owner", 999), ("foreground", 999), ("gui_focus", 999)):
+            api = Desktop()
+            setattr(api, field, value)
+            self.rejected(api, "enter", state(photos, button), smoke.STUDIO_MENU_BUTTON)
+            self.rejected(api, "escape", opened, smoke.STUDIO_MENU)
+
+        for change in (
+                lambda view: view["inside"].pop(),
+                lambda view: view["inside"].append(view["inside"][0]),
+                lambda view: view["inside"].__setitem__(0, dict(view["inside"][0], id="other")),
+                lambda view: view["inside"][0].update(enabled=False),
+                lambda view: view["inside"][0].update(visible=False),
+                lambda view: view["all"].append(node((smoke.MENU_KIND, "Unexpected"))),
+                lambda view: view["all"].append(node((smoke.MENU_ITEM_KIND, "Unexpected"))),
+                lambda view: view["all"].append(node(smoke.MENU_ITEMS[0], True)),
+                lambda view: view["all"].append(node(smoke.LAUNCHER_DIALOG)),
+                lambda view: view["all"].append(node(smoke.REVIEW))):
+            malformed = menu_view()
+            change(malformed)
+            self.assertFalse(smoke.menu_ready(malformed))
+            self.rejected(Desktop(), "escape", malformed, smoke.STUDIO_MENU)
+
+    def test_menu_uia_protocol_requires_nine_owned_scoped_menu_items(self):
+        self.assertEqual(len(smoke.UIA_NAMES), 17)
+        menu_index = smoke.UIA_NAMES.index(smoke.STUDIO_MENU[1])
+        records = [f"UIA_ROW|A|{menu_index}|50009|1|1|1|42:1"]
+        for identity, (kind, label) in enumerate(smoke.MENU_ITEMS, 2):
+            index = smoke.UIA_NAMES.index(label)
+            records.extend(f"UIA_ROW|{scope}|{index}|{kind}|1|1|0|42:{identity}"
+                           for scope in ("A", "D"))
+        response = lambda rows: ("\n".join(rows + ["UIA_OK"]) + "\n").encode("utf-8")
+        parsed = smoke.parse_uia_rows(response(records))
+        self.assertTrue(smoke.menu_ready(parsed))
+        self.assertFalse(smoke.menu_ready(smoke.parse_uia_rows(response(records[:-1]))))
+        mismatch = records[:-1] + [records[-1].rsplit("|", 1)[0] + "|99:1"]
+        self.assertFalse(smoke.menu_ready(smoke.parse_uia_rows(response(mismatch))))
+        with self.assertRaises(RuntimeError):
+            smoke.parse_uia_rows(response(records + ["UIA_ROW|D|-1|50011|1|1|0|99:2"]))
+        partial = smoke.parse_uia_rows(response(["UIA_ROW|A|-1|50009|1|1|1|99:3"]))
+        self.assertTrue(smoke.menu_present(partial["all"]))
+        self.rejected(Desktop(), "tab", partial)
+
     def test_wrong_native_owner_focus_menu_or_desktop_prevents_input(self):
         view = state(node(smoke.OPENER, True))
         for field, value in (("owner", 999), ("title", "Another window"), ("foreground", 999),
@@ -366,7 +441,7 @@ class GuardTests(unittest.TestCase):
             records + ["UIA_ROW|A|3|50000|1|1|0|42:9"])), smoke.CANCEL)
         for invalid in (response(records + records[:1]),
                         response(["UIA_ROW|X|3|50000|1|1|1|42:2"]),
-                        response(["UIA_ROW|A|10|50000|1|1|1|42:2"]),
+                        response([f"UIA_ROW|A|{len(smoke.UIA_NAMES)}|50000|1|1|1|42:2"]),
                         response(["UIA_ROW|A|3|unknown|1|1|1|42:2"]),
                         response(["UIA_ROW|A|3|50000|1|1|2|42:2"]),
                         response(["UIA_ROW|A|-1|50000|1|1|0|42:2"]),

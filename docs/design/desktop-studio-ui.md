@@ -35,7 +35,15 @@ local connection status. It collapses to icons in narrow windows. The rail
 waits for valid native window bounds during hidden startup so its navigation
 rows are available when Studio is shown. The top bar
 shows the workspace name, Quick Launcher, appearance, refresh, Activity and sync
-controls. The color-scheme control cycles through Dark, Light and System. System
+controls, followed by the **Studio menu** (**Menu** in compact windows).
+The menu groups the six workspaces, Refresh Studio, Activity and Quick Launcher
+using the same actions as their shortcuts. At compact widths, the Quick Launcher
+button keeps its label while its shortcut hint moves to its tooltip and the
+menu's shortcut column. Tab to the menu button, open it with Enter, select an
+item with the arrow keys and activate it with Enter. Escape dismisses the menu
+and returns keyboard focus to its button; workspace shortcuts do not run
+behind an open menu. Sync and save remain separate controls and commands.
+The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
 search for **Cycle color scheme** or **Refresh Studio** in Quick Launcher.
 Refresh reloads the current workspace just like the toolbar button.

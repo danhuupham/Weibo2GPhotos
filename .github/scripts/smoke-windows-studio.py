@@ -38,12 +38,22 @@ PHOTOS_PANE = (50026, "Photos")  # Pane's named Region maps to Group, not the si
 LAUNCHER_BUTTON = (50000, "Quick launcher")
 LAUNCHER_DIALOG = (50032, "Studio quick launcher")
 SEARCH = (50004, "Search Studio")
+STUDIO_MENU_BUTTON = (50000, "Studio menu")
+MENU_KIND = 50009  # UIA_MenuControlTypeId
+STUDIO_MENU = (MENU_KIND, "Studio menu")
+MENU_ITEM_KIND = 50011  # UIA_MenuItemControlTypeId
+MENU_ITEMS = tuple((MENU_ITEM_KIND, name) for name in (
+    "Dashboard", "Issues", "History", "Photos", "Albums", "Settings",
+    "Refresh Studio", "Activity", "Quick launcher"))
 KEYS = {"alt-4": 0x34, "alt-5": 0x35, "tab": 9, "enter": 13, "escape": 27}
-UIA_NAMES = tuple(name for _, name in (
-    PROFILE, OPENER, REVIEW, CANCEL, COMMIT, DASHBOARD, PHOTOS_PANE, LAUNCHER_BUTTON, LAUNCHER_DIALOG, SEARCH))
+UIA_NAMES = tuple(dict.fromkeys(name for _, name in (
+    PROFILE, OPENER, REVIEW, CANCEL, COMMIT, DASHBOARD, PHOTOS_PANE, LAUNCHER_BUTTON,
+    LAUNCHER_DIALOG, SEARCH, STUDIO_MENU_BUTTON, *MENU_ITEMS)))
 
-# Read only matching names and focused elements under the launched HWND. Never
-# use RootElement, global FocusedElement, UIA invocation or arbitrary values.
+# Read only matching names, focused elements and menu/menu-item roles under
+# the launched HWND. Unexpected menus/items fail closed; no arbitrary names leave
+# the client. Never use RootElement, global FocusedElement, UIA invocation or
+# arbitrary values.
 # The discard visual mode additionally reads the one exact focused synthetic timer.
 READ_UIA = uia.UIA_INIT + r"""
 Mark-Stage 'from_handle'
@@ -53,12 +63,16 @@ if ($null -eq $root -or $root.Current.ProcessId -ne $owner) { throw 'UIA root ow
 Mark-Stage 'conditions'
 [string[]]$names = $env:W2G_UIA_NAMES.Split([char]'|')
 $visual = $env:W2G_UIA_VISUAL -eq 'discard'
-if ((-not $visual -and $names.Length -ne 10) -or
+if ((-not $visual -and $names.Length -ne 17) -or
         ($visual -and ($names.Length -ne 7 -or $names[2] -ne 'Live Feed Watch interval in minutes'))) {
     throw 'Unexpected fixture name set'
 }
 $conditions = @($P::new($A::HasKeyboardFocusProperty, $true))
 foreach ($name in $names) { $conditions += $P::new($A::NameProperty, $name) }
+if (-not $visual) {
+    $conditions += $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Menu)
+    $conditions += $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem)
+}
 $matching = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conditions)
 $scope = [System.Windows.Automation.TreeScope]::Descendants
 $records = [Collections.Generic.List[string]]::new()
@@ -112,12 +126,18 @@ if (-not $visual) {
     $dialogName = [System.Windows.Automation.OrCondition]::new(
         $dialogName, $P::new($A::NameProperty, 'Studio quick launcher'))
 }
-$dialogCondition = [System.Windows.Automation.AndCondition]::new(
+$overlayCondition = [System.Windows.Automation.AndCondition]::new(
     $dialogName,
     $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window))
+if (-not $visual) {
+    $menuCondition = [System.Windows.Automation.AndCondition]::new(
+        $P::new($A::NameProperty, 'Studio menu'),
+        $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Menu))
+    $overlayCondition = [System.Windows.Automation.OrCondition]::new($overlayCondition, $menuCondition)
+}
 Mark-Stage 'find_all'
-$dialogs = $root.FindAll($scope, $dialogCondition)
-if ($dialogs.Count -eq 1) { Read-Nodes ($dialogs[0]) 'D' }
+$overlays = $root.FindAll($scope, $overlayCondition)
+if ($overlays.Count -eq 1) { Read-Nodes ($overlays[0]) 'D' }
 Mark-Stage 'serialize'
 foreach ($record in $records) { [Console]::Out.WriteLine($record) }
 [Console]::Out.WriteLine('UIA_OK')
@@ -207,6 +227,24 @@ def focused(nodes, target):
             and sum(n["focused"] for n in nodes) == 1)
 
 
+def menu_present(nodes):
+    # Even a partial menu tree blocks background or unintended input.
+    return any(n["kind"] in (MENU_KIND, MENU_ITEM_KIND) for n in nodes)
+
+
+def menu_ready(state):
+    nodes, inside = state["all"], state["inside"]
+    if (not focused(nodes, STUDIO_MENU) or matches(nodes, REVIEW) or matches(nodes, LAUNCHER_DIALOG)
+            or sum(n["kind"] == MENU_KIND for n in nodes) != 1
+            or any(sum(n["kind"] == MENU_ITEM_KIND for n in scope) != len(MENU_ITEMS)
+                   for scope in (nodes, inside))):
+        return False
+    return all(present(nodes, item) and present(inside, item)
+               and matches(nodes, item)[0]["enabled"] and matches(inside, item)[0]["enabled"]
+               and matches(nodes, item)[0]["id"] == matches(inside, item)[0]["id"]
+               for item in MENU_ITEMS)
+
+
 def review_ready(state):
     return (present(state["all"], REVIEW) and focused(state["all"], CANCEL)
             and focused(state["inside"], CANCEL) and present(state["inside"], COMMIT)
@@ -215,7 +253,7 @@ def review_ready(state):
 
 def launcher_ready(state):
     nodes, inside = state["all"], state["inside"]
-    return (present(nodes, LAUNCHER_DIALOG) and not matches(nodes, REVIEW)
+    return (present(nodes, LAUNCHER_DIALOG) and not matches(nodes, REVIEW) and not menu_present(nodes)
             and focused(nodes, SEARCH) and focused(inside, SEARCH)
             and matches(nodes, SEARCH)[0]["id"] == matches(inside, SEARCH)[0]["id"])
 
@@ -223,23 +261,29 @@ def launcher_ready(state):
 def send_key(api, hwnd, pid, key, state, target=None):
     require(key in KEYS, "unapproved key")
     nodes = state["all"]
-    no_dialog = not matches(nodes, REVIEW) and not matches(nodes, LAUNCHER_DIALOG)
-    # Enter never activates a launcher command or commits a profile removal.
+    no_menu = not menu_present(nodes)
+    no_overlay = no_menu and not matches(nodes, REVIEW) and not matches(nodes, LAUNCHER_DIALOG)
+    # Enter never activates a menu or launcher item or commits profile removal.
     if key == "enter":
-        require(target in (PROFILE, OPENER, CANCEL, LAUNCHER_BUTTON) and focused(nodes, target),
-                "Enter requires exact unambiguous intended control focus")
+        require(target in (PROFILE, OPENER, CANCEL, LAUNCHER_BUTTON, STUDIO_MENU_BUTTON)
+                and focused(nodes, target), "Enter requires exact unambiguous intended control focus")
         if target == CANCEL:
-            require(review_ready(state) and not matches(nodes, LAUNCHER_DIALOG),
+            require(review_ready(state) and no_menu and not matches(nodes, LAUNCHER_DIALOG),
                     "Cancel is not in the expected synthetic review")
         else:
-            require(no_dialog and (target != LAUNCHER_BUTTON or present(nodes, PHOTOS_PANE)),
-                    "expected the intended workspace with no dialog")
+            require(no_overlay and (target not in (LAUNCHER_BUTTON, STUDIO_MENU_BUTTON)
+                                    or present(nodes, PHOTOS_PANE)),
+                    "expected the intended workspace with no overlay")
     elif key == "escape":
-        require(launcher_ready(state) if target == LAUNCHER_DIALOG else
-                target is None and review_ready(state) and not matches(nodes, LAUNCHER_DIALOG),
-                "Escape requires the intended focused synthetic dialog")
+        if target == LAUNCHER_DIALOG:
+            ready = launcher_ready(state)
+        elif target == STUDIO_MENU:
+            ready = menu_ready(state)
+        else:
+            ready = target is None and review_ready(state) and no_menu and not matches(nodes, LAUNCHER_DIALOG)
+        require(ready, "Escape requires the intended focused synthetic overlay")
     else:
-        require(no_dialog, "navigation refused while a dialog is open")
+        require(no_overlay, "navigation refused while an overlay is open")
         if key == "alt-4":
             require(present(nodes, DASHBOARD) and present(nodes, LAUNCHER_BUTTON),
                     "Photos shortcut requires the owned Studio workspace")
@@ -368,7 +412,7 @@ class Journey:
         state = self.wait(target[1] + " to mount", lambda s: len(matches(s["all"], target)) == 1)
         for _ in range(48):
             if focused(state["all"], target):
-                return
+                return state
             old = {n["id"] for n in state["all"] if n["focused"]}
             self.key("tab")
             state = self.wait("Tab focus to advance", lambda s: any(
@@ -404,6 +448,20 @@ class Journey:
             self.wait("review dismissed and exact opener focus restored", lambda s:
                       not matches(s["all"], REVIEW) and focused(s["all"], OPENER))
             require(snapshot(self.home) == before, "cancelling review changed synthetic fixture")
+        # Preserve the launcher-to-Albums journey above. Return to the owned
+        # Photos workspace and exercise only the menu's open/dismiss contract.
+        self.key("alt-4")
+        self.wait("Photos pane for Studio menu", lambda s: present(s["all"], PHOTOS_PANE))
+        opener = self.tab_to(STUDIO_MENU_BUTTON)
+        opener_id = matches(opener["all"], STUDIO_MENU_BUTTON)[0]["id"]
+        self.key("enter", STUDIO_MENU_BUTTON)
+        self.wait("focused Studio menu with all nine exact menu items inside", menu_ready)
+        self.key("escape", STUDIO_MENU)
+        self.wait("Studio menu dismissed and exact Photos trigger refocused", lambda s:
+                  not menu_present(s["all"]) and present(s["all"], PHOTOS_PANE)
+                  and focused(s["all"], STUDIO_MENU_BUTTON)
+                  and matches(s["all"], STUDIO_MENU_BUTTON)[0]["id"] == opener_id)
+        require(snapshot(self.home) == before, "Studio menu changed synthetic fixture")
         # Normal native Close targets only this owned HWND; no IPC or generic Alt-F4.
         foreground(self.api, self.hwnd, self.process.pid)
         require(self.api.PostMessageW(self.hwnd, 0x10, 0, 0), "owned Close request failed")
@@ -453,8 +511,10 @@ def run_demo(binary, api, journey_type, prefix):
 def run(binary):
     uia.uia_preflight()
     run_demo(binary, native_api(), Journey, "w2g-windows-smoke-")
-    print("Windows Studio demo passed: Photos launcher focus restored and Alt+5 opened Albums, scoped profile removal Escape/Enter Cancel, "
-          "opener focus restored, synthetic fixture unchanged, clean Close. No tray or high-DPI claim.")
+    print("Windows Studio demo passed: Photos launcher focus restored and Alt+5 opened Albums, "
+          "scoped profile removal Escape/Enter Cancel, opener focus restored, "
+          "Studio menu nine scoped items and Escape trigger focus, "
+          "synthetic fixture unchanged, clean Close. No menu-item invocation, tray or high-DPI claim.")
 
 
 if __name__ == "__main__":
