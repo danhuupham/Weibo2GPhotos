@@ -1107,6 +1107,7 @@ pub(crate) struct SettingsPane {
     pickers: AppearancePickers,
     show_role_fonts: bool,
     section: Section,
+    last_visible_sections: Vec<Section>,
     section_focus: [gpui::FocusHandle; Section::ALL.len()],
     original: Option<Style>,
     appearance_error: Option<&'static str>,
@@ -1171,7 +1172,9 @@ impl SettingsPane {
             })
             .collect::<Vec<_>>();
         let search = cx.new(|cx| Input::new("", "Search settings", false, cx));
-        subscriptions.push(cx.subscribe(&search, |_, _, _: &InputChanged, cx| cx.notify()));
+        subscriptions.push(cx.subscribe(&search, |pane, _, _: &InputChanged, cx| {
+            pane.search_changed(cx);
+        }));
         let pickers = AppearancePickers::new(window, cx, &mut subscriptions);
         let (cleanup_mode_select, cleanup_mode_language) =
             Self::new_cleanup_mode_picker(window, cx, &mut subscriptions);
@@ -1214,6 +1217,7 @@ impl SettingsPane {
             pickers,
             show_role_fonts: false,
             section: Section::Connections,
+            last_visible_sections: vec![Section::Connections],
             section_focus: std::array::from_fn(|_| cx.focus_handle()),
             original: None,
             appearance_error: None,
@@ -1596,6 +1600,26 @@ impl SettingsPane {
             .then_some(self.section)
             .into_iter()
             .chain(search_sections(&query))
+    }
+
+    fn search_changed(&mut self, cx: &mut Context<'_, Self>) {
+        let sections = self.visible_sections(cx).collect::<Vec<_>>();
+        // A different result set has a different form. Do not carry its prior
+        // scroll offset into the new content, or disturb scrolling within an
+        // unchanged set when a query is refined.
+        if sections != self.last_visible_sections {
+            self.form_scroll.set_offset(gpui::Point::default());
+            self.last_visible_sections = sections;
+        }
+        cx.notify();
+    }
+
+    fn reset_search(&mut self, cx: &mut Context<'_, Self>) {
+        // Programmatic set_text does not emit InputChanged.
+        self.search.update(cx, |input, cx| input.set_text("", cx));
+        self.last_visible_sections.clear();
+        self.last_visible_sections.push(self.section);
+        self.form_scroll.set_offset(gpui::Point::default());
     }
 
     fn reset_secret(form: &mut CredentialsForm, service: Service, cx: &mut Context<'_, Self>) {
@@ -2172,8 +2196,7 @@ impl SettingsPane {
 
     pub(super) fn open_section(&mut self, section: Section, cx: &mut Context<'_, Self>) {
         self.section = section;
-        self.search.update(cx, |input, cx| input.set_text("", cx));
-        self.form_scroll.set_offset(gpui::Point::default());
+        self.reset_search(cx);
         cx.notify();
     }
 
@@ -3235,7 +3258,7 @@ impl SettingsPane {
                             tr("Clear"),
                             true,
                             cx.listener(|this, _, window, cx| {
-                                this.search.update(cx, |input, cx| input.set_text("", cx));
+                                this.reset_search(cx);
                                 gpui::Focusable::focus_handle(this.search.read(cx), cx)
                                     .focus(window, cx);
                                 cx.notify();
@@ -3425,6 +3448,13 @@ fn section_card(icon: IconName, heading: &str, subtitle: &str) -> Div {
 }
 
 fn section_card_with_subtitle(icon: IconName, heading: &str, subtitle: impl IntoElement) -> Div {
+    let heading_element = with_role_font(title(heading).text_lg(), FontRole::Headings);
+    #[cfg(all(test, debug_assertions, feature = "gpui-ui-test"))]
+    let heading_element = if heading == tr("Appearance & accessibility") {
+        heading_element.debug_selector(|| "settings-appearance-heading".to_owned())
+    } else {
+        heading_element
+    };
     card().min_w_0().child(
         div()
             .flex()
@@ -3433,7 +3463,7 @@ fn section_card_with_subtitle(icon: IconName, heading: &str, subtitle: impl Into
             .child(
                 row()
                     .child(Icon::new(icon).size_5().text_color(tone(Tone::Accent)))
-                    .child(with_role_font(title(heading).text_lg(), FontRole::Headings)),
+                    .child(heading_element),
             )
             .child(note(subtitle)),
     )
@@ -4391,6 +4421,222 @@ mod tests {
             "dismiss-studio-notice-appearance",
         );
         const SYNC: (&str, &str) = ("studio-notice-sync", "dismiss-studio-notice-sync");
+
+        #[gpui::test]
+        fn settings_search_scroll_resets_only_when_visible_groups_change(cx: &mut TestAppContext) {
+            for scale in [1.25, 1.5] {
+                assert_eq!(check_search_scroll(cx, scale), Some(()));
+            }
+        }
+
+        fn check_search_scroll(cx: &mut TestAppContext, scale: f32) -> Option<()> {
+            const CONFIG: &str = "[desktop]\nlive_watch_interval_minutes = 60\n";
+            let (studio, cx, temp) = scaled_compact_settings(cx, Language::En, scale)?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            let config = temp.path().join("config.toml");
+            std::fs::write(&config, CONFIG).ok()?;
+            pane.update(cx, |pane, cx| {
+                let mut app = fixture();
+                app.schedule.live_watch_interval_minutes = 60;
+                pane.flags
+                    .bind_general(GeneralSettings::from(&app.schedule));
+                pane.bind_schedule(&app.schedule, cx);
+                pane.app = Some(app);
+                pane.timers[TimerField::WatchMinutes as usize]
+                    .update(cx, |input, cx| input.set_text("73", cx));
+                pane.refresh_dirty(cx);
+                cx.notify();
+            });
+            redraw(cx);
+            click(cx, "settings-Schedule")?;
+            let scroll = pane.read_with(cx, |pane, _| pane.form_scroll.clone());
+            let focus = pane.read_with(cx, |pane, app| {
+                gpui::Focusable::focus_handle(pane.search.read(app), app)
+            });
+            // A small genuine wheel step can clip just the top of the next heading.
+            scroll_settings_form(cx, &scroll, -24.)?;
+            click(cx, "settings-search")?;
+            cx.simulate_input("appearance accessibility");
+            redraw(cx);
+            assert!(pane.read_with(cx, |pane, app| {
+                pane.visible_sections(app).eq([Section::Appearance])
+            }));
+            assert_appearance_heading_at_top(cx, &scroll, "new Search result")?;
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+            check_same_result_scroll(&pane, cx, &scroll, &focus)?;
+            assert!(pane.read_with(cx, |pane, app| {
+                pane.schedule_dirty
+                    && pane.timers[TimerField::WatchMinutes as usize]
+                        .read(app)
+                        .text()
+                        == "73"
+            }));
+            assert_eq!(std::fs::read(&config).ok()?.as_slice(), CONFIG.as_bytes());
+            assert!(!temp.path().join("studio-preferences.json").exists());
+            Some(())
+        }
+
+        fn check_same_result_scroll(
+            pane: &Entity<SettingsPane>,
+            cx: &mut VisualTestContext,
+            scroll: &gpui::ScrollHandle,
+            focus: &gpui::FocusHandle,
+        ) -> Option<()> {
+            scroll_settings_form(cx, scroll, -80.)?;
+            let previous = scroll.offset().y;
+            cx.update(|_, app| {
+                app.write_to_clipboard(gpui::ClipboardItem::new_string("theme".into()));
+            });
+            // Replace the query in one input edit: the matched group is unchanged.
+            cx.simulate_keystrokes("ctrl-a ctrl-v");
+            redraw(cx);
+            assert!(pane.read_with(cx, |pane, app| {
+                pane.visible_sections(app).eq([Section::Appearance])
+            }));
+            assert_eq!(
+                scroll.offset().y,
+                previous,
+                "refining to the same group must not reset intentional scrolling"
+            );
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-r"
+            } else {
+                "ctrl-r"
+            });
+            redraw(cx);
+            assert_eq!(
+                scroll.offset().y,
+                previous,
+                "passive status refresh must not reset scrolling"
+            );
+            pane.update(cx, |pane, cx| {
+                let mut style = Style::current(cx);
+                style.contrast = !style.contrast;
+                pane.preview(style, cx);
+            });
+            redraw(cx);
+            assert_eq!(
+                scroll.offset().y,
+                previous,
+                "style preview must not reset scrolling"
+            );
+            assert!(pane.read_with(cx, |pane, _| pane.previewing()));
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+            Some(())
+        }
+
+        #[gpui::test]
+        fn settings_clear_scroll_reveals_original_group_heading(cx: &mut TestAppContext) {
+            for scale in [1.25, 1.5] {
+                assert_eq!(check_clear_scroll(cx, scale), Some(()));
+            }
+        }
+
+        fn check_clear_scroll(cx: &mut TestAppContext, scale: f32) -> Option<()> {
+            let (studio, cx, temp) = scaled_compact_settings(cx, Language::Vi, scale)?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            let scroll = pane.read_with(cx, |pane, _| pane.form_scroll.clone());
+            let focus = pane.read_with(cx, |pane, app| {
+                gpui::Focusable::focus_handle(pane.search.read(app), app)
+            });
+            click(cx, "settings-Appearance")?;
+            pane.update(cx, |pane, cx| {
+                let mut style = Style::current(cx);
+                style.contrast = !style.contrast;
+                pane.preview(style, cx);
+            });
+            redraw(cx);
+            let preview = cx.update(|_, app| Style::current(app));
+            click(cx, "settings-search")?;
+            cx.simulate_input("theo doi bang tin");
+            redraw(cx);
+            assert!(pane.read_with(cx, |pane, app| {
+                pane.visible_sections(app).eq([Section::Schedule])
+            }));
+            scroll_settings_form(cx, &scroll, -24.)?;
+            click(cx, "clear-setting-search")?;
+            assert!(pane.read_with(cx, |pane, app| {
+                pane.visible_sections(app).eq([Section::Appearance])
+            }));
+            assert_appearance_heading_at_top(cx, &scroll, "Clear from scrolled Watch result")?;
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+
+            // Explicit Clear is an intentional return to the top even if search
+            // results already show the underlying group.
+            cx.simulate_input("giao dien va tro nang");
+            redraw(cx);
+            assert!(pane.read_with(cx, |pane, app| {
+                pane.visible_sections(app).eq([Section::Appearance])
+            }));
+            scroll_settings_form(cx, &scroll, -80.)?;
+            click(cx, "clear-setting-search")?;
+            assert_appearance_heading_at_top(cx, &scroll, "Clear with same group")?;
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+            scroll_settings_form(cx, &scroll, -80.)?;
+            click(cx, "settings-Schedule")?;
+            click(cx, "settings-Appearance")?;
+            assert_appearance_heading_at_top(cx, &scroll, "direct section navigation")?;
+            assert!(pane.read_with(cx, |pane, _| pane.previewing()));
+            assert_eq!(cx.update(|_, app| Style::current(app)), preview);
+            assert!(!temp.path().join("studio-preferences.json").exists());
+            assert!(!temp.path().join("config.toml").exists());
+            Some(())
+        }
+
+        fn scaled_compact_settings(
+            cx: &mut TestAppContext,
+            language: Language,
+            scale: f32,
+        ) -> Option<(
+            Entity<StudioRoot>,
+            &mut VisualTestContext,
+            tempfile::TempDir,
+        )> {
+            let (studio, cx, temp) = compact_settings(cx, language)?;
+            cx.simulate_scale_factor_change(scale);
+            redraw(cx);
+            let (viewport, actual_scale) =
+                cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
+            assert_eq!(viewport, size(px(960.), px(560.)));
+            assert_eq!(actual_scale, scale);
+            assert_eq!(cx.update(|_, app| Style::current(app).size), 18);
+            Some((studio, cx, temp))
+        }
+
+        fn scroll_settings_form(
+            cx: &mut VisualTestContext,
+            scroll: &gpui::ScrollHandle,
+            amount: f32,
+        ) -> Option<()> {
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            scroll_at(cx, form.center(), amount);
+            assert!(scroll.offset().y < px(0.));
+            Some(())
+        }
+
+        fn assert_appearance_heading_at_top(
+            cx: &mut VisualTestContext,
+            scroll: &gpui::ScrollHandle,
+            scenario: &str,
+        ) -> Option<()> {
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            let viewport = scroll.bounds();
+            let heading = cx.debug_bounds("settings-appearance-heading")?;
+            assert_eq!(form, viewport);
+            assert!(
+                heading.top() >= viewport.top() && heading.bottom() <= viewport.bottom(),
+                "{scenario}: Appearance heading outside viewport: heading={heading:?}, viewport={viewport:?}, offset={:?}",
+                scroll.offset()
+            );
+            assert_eq!(
+                scroll.offset().y,
+                px(0.),
+                "{scenario}: expected new result at top"
+            );
+            Some(())
+        }
 
         #[gpui::test]
         fn settings_notices_park_and_redact_a_late_credential_completion(cx: &mut TestAppContext) {

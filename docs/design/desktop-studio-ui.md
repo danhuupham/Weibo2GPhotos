@@ -251,6 +251,8 @@ separate drafts, Save and Revert controls, and scoped Ctrl/Cmd+S.
 sanitized report as Activity. **Advanced** shows the configuration file path
 without editing it. Quit Studio before editing the configuration file.
 Search matches groups in English and Vietnamese, including unaccented input.
+Changing the matching groups or clearing the search returns the form to the top.
+Refining a search with the same matching groups retains the scroll position.
 **Language** has its own searchable picker;
 **Appearance & accessibility** holds visual preferences. Each group marks its
 own unsaved edits.
