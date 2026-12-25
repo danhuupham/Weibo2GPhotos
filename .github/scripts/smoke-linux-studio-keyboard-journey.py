@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise native keyboard-only browsing in the real, offline Studio demo."""
+"""Exercise native keyboard browsing and menu accessibility in the offline Studio demo."""
 
 import hashlib
 import importlib
@@ -85,6 +85,8 @@ class Snapshot(NamedTuple):
     focus: Focus | None
     labels: set
     dialog_names: set
+    selected_menu_items: set
+    studio_menu_trigger: Atspi.Accessible | None
 
     @property
     def names(self):
@@ -110,6 +112,8 @@ class Journey:
         focused = []
         labels = set()
         dialog_names = set()
+        selected_menu_items = set()
+        studio_menu_trigger = None
         stack = [(matches[0], (), False)]
         while stack:
             node, path, in_dialog = stack.pop()
@@ -118,6 +122,12 @@ class Journey:
                 continue
             label = (node.get_role(), node.get_name() or "")
             labels.add(label)
+            if label == (BUTTON, "Studio menu"):
+                if studio_menu_trigger is not None:
+                    raise RuntimeError("expected one Studio menu trigger")
+                studio_menu_trigger = node
+            if label[0] == Atspi.Role.MENU_ITEM and states.contains(Atspi.StateType.SELECTED):
+                selected_menu_items.add(label[1])
             in_dialog = in_dialog or label == DIALOG
             if in_dialog:
                 dialog_names.add(label[1])
@@ -128,7 +138,8 @@ class Journey:
                     stack.append((child, (*path, i), in_dialog))
         if len(focused) > 1:
             return None
-        return Snapshot(focused[0] if focused else None, labels, dialog_names)
+        return Snapshot(focused[0] if focused else None, labels, dialog_names,
+                        selected_menu_items, studio_menu_trigger)
 
     def observe(self, description, predicate):
         def probe():
@@ -221,6 +232,84 @@ class Journey:
                      lambda s: not (ERRORS & s.names) and s.focus is not None
                      and s.focus.label == show)
 
+    def inspect_studio_menu(self):
+        # Use the same owned demo at Studio's real minimum client size.
+        command("wmctrl", "-i", "-r", str(self.window), "-e", "0,-1,-1,960,560")
+
+        def compact():
+            geometry = command("xdotool", "getwindowgeometry", "--shell", str(self.window))
+            return {"WIDTH=960", "HEIGHT=560"} <= set(geometry.splitlines())
+
+        wait("compact Studio client", compact, self.children)
+        opener = (BUTTON, "Studio menu")
+        menu = (Atspi.Role.MENU, "Studio menu")
+        commands = {
+            "Dashboard", "Issues", "History", "Photos", "Albums", "Settings",
+            "Refresh Studio", "Activity", "Quick launcher",
+        }
+
+        def observe_menu():
+            return self.observe("named Studio menu and its commands", lambda s: (
+                menu in s.labels
+                and {name for role, name in s.labels if role == Atspi.Role.MENU_ITEM} == commands
+            ))
+
+        def open_menu():
+            self.keys("Return")
+            return observe_menu()
+
+        def choose(name, state):
+            for _ in range(len(commands)):
+                if state.selected_menu_items == {name}:
+                    break
+                previous = state.selected_menu_items
+                self.keys("Down")
+                state = self.observe("menu selection to move", lambda s: (
+                    menu in s.labels and len(s.selected_menu_items) == 1
+                    and s.selected_menu_items != previous
+                ))
+            if state.selected_menu_items != {name}:
+                raise RuntimeError(f"did not select Studio menu command {name}")
+            self.keys("Return")
+
+        self.tab_to("Studio menu toolbar button", lambda label: label == opener)
+        open_menu()
+        self.keys("alt+4", "ctrl+k", "ctrl+j", "Tab")
+        self.observe("menu retains History after outer shortcuts", lambda s: (
+            menu in s.labels and "Run history" in s.names
+            and s.focus is not None and s.focus.label == menu
+        ))
+        self.keys("Escape")
+        self.observe("Studio menu dismissed and its trigger refocused", lambda s: (
+            menu not in s.labels and s.focus is not None and s.focus.label == opener
+        ))
+        choose("Photos", open_menu())
+        self.observe("Photos reached through Studio menu", lambda s: (
+            menu not in s.labels and (Atspi.Role.LANDMARK, "Photo results") in s.labels
+        ))
+        self.tab_to("Studio menu in Photos", lambda label: label == opener)
+        choose("Activity", open_menu())
+        activity = (Atspi.Role.DIALOG, "Activity")
+        self.observe("Activity reached through Studio menu", lambda s: (
+            menu not in s.labels and activity in s.labels
+        ))
+        self.keys("Escape")
+        state = self.observe("Activity returned to Studio menu trigger", lambda s: (
+            activity not in s.labels and s.focus is not None and s.focus.label == opener
+        ))
+
+        # Exercise the screen reader's action, not merely keyboard focus or an
+        # advertised interface. The synthetic accessible click must open Kit's menu.
+        action = state.studio_menu_trigger.get_action_iface() if state.studio_menu_trigger else None
+        if (action is None or action.get_n_actions() != 1
+                or action.get_action_name(0) != "click" or not action.do_action(0)):
+            raise RuntimeError("Studio menu trigger has no working accessible Click")
+        observe_menu()
+        self.keys("Escape")
+        self.observe("accessible menu activation dismissed", lambda s: (
+            menu not in s.labels and s.focus is not None and s.focus.label == opener
+        ))
+
 
 def library_snapshot():
     paths = list(Path(os.environ["TMPDIR"]).glob("w2g-demo-*/demo.sqlite3"))
@@ -270,13 +359,14 @@ def main():
         journey.inspect_activity()
         journey.inspect_album_photo()
         journey.inspect_history()
+        journey.inspect_studio_menu()
         if library_snapshot() != before:
             raise RuntimeError("read-only keyboard journey changed demo library or config")
         journey.keys("alt+F4")
         if app.wait(timeout=10) != 0 or before[0].parent.exists():
             raise RuntimeError("demo did not exit and remove its temporary library")
         print("Native X11 keyboard journey passed: Activity focus return, scoped album/photos, preview focus return, "
-              "History error disclosure, unchanged fixture and orderly exit.")
+              "History error disclosure, compact Studio menu actions, unchanged fixture and orderly exit.")
     finally:
         stop(app)
         stop(wm)
