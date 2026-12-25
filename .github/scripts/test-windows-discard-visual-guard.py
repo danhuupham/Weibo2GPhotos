@@ -170,7 +170,8 @@ class VisualGuardTests(unittest.TestCase):
             api.inserted = 1
             with self.assertRaises(RuntimeError):
                 visual.send_key(api, 123, 456, "one", timer(1))
-            self.assertEqual(len(api.sent), 1)
+            vk = visual.KEYS["one"]
+            self.assertEqual(api.sent, [[(1, vk, 0, 0), (1, vk, 2, 0)], [(1, vk, 2, 0)]])
 
     def test_owned_bitmap_is_read_after_deselection_and_blank_cannot_pass(self):
         box = (0, 0, 64, 64)

@@ -70,14 +70,14 @@ class GuardTests(unittest.TestCase):
     def test_only_fixed_pairs_and_exact_intended_focus(self):
         api = Desktop()
         for key, view, target in (
-                ("albums", state(), None), ("tab", state(), None),
+                ("tab", state(), None),
                 ("enter", state(node(smoke.PROFILE, True)), smoke.PROFILE),
                 ("enter", state(node(smoke.OPENER, True)), smoke.OPENER),
                 ("escape", review(), None), ("enter", review(), smoke.CANCEL)):
             smoke.send_key(api, 123, 456, key, view, target)
             vk = smoke.KEYS[key]
             self.assertEqual(api.sent[-1], [(1, vk, 0, 0), (1, vk, 2, 0)])
-        self.assertEqual(len(api.sent), 6)
+        self.assertEqual(len(api.sent), 5)
 
     def test_wrong_or_ambiguous_semantic_focus_cannot_activate(self):
         for view, target in (
@@ -93,10 +93,48 @@ class GuardTests(unittest.TestCase):
         mismatch = review()
         mismatch["inside"][0] = dict(mismatch["inside"][0], id="another-cancel")
         self.rejected(Desktop(), "enter", mismatch, smoke.CANCEL)
-        for key in ("tab", "albums"):
+        for key in ("tab", "alt-4", "alt-5"):
             self.rejected(Desktop(), key, review())
         self.rejected(Desktop(), "escape", state(node(smoke.CANCEL, True)))
         self.rejected(Desktop(), "delete", state())
+
+    def test_launcher_journey_sends_only_fixed_guarded_inputs(self):
+        button, photos = node(smoke.LAUNCHER_BUTTON, True), node(smoke.PHOTOS_PANE)
+        edit = node(smoke.SEARCH, True)
+        launcher = state(node(smoke.LAUNCHER_DIALOG), edit, inside=(edit,))
+        api = Desktop()
+        for key, view, target in (("alt-4", state(node(smoke.DASHBOARD), button), None),
+                                  ("enter", state(photos, button), smoke.LAUNCHER_BUTTON),
+                                  ("escape", launcher, smoke.LAUNCHER_DIALOG),
+                                  ("alt-5", state(photos, button), None)):
+            is_chord = key in ("alt-4", "alt-5")
+            api.inserted = 4 if is_chord else 2
+            smoke.send_key(api, 123, 456, key, view, target)
+            vk = smoke.KEYS[key]
+            expected = [(1, vk, 0, 0), (1, vk, 2, 0)]
+            if is_chord:
+                expected = [(1, 0x12, 0, 0), *expected, (1, 0x12, 2, 0)]
+            self.assertEqual(api.sent[-1], expected)
+        self.assertEqual(len(api.sent), 4)
+
+        for key, view, target in (
+                ("alt-4", state(button), None),
+                ("enter", state(button), smoke.LAUNCHER_BUTTON),
+                ("enter", state(photos, button, button), smoke.LAUNCHER_BUTTON),
+                ("enter", launcher, smoke.SEARCH),
+                ("escape", state(node(smoke.LAUNCHER_DIALOG), edit), smoke.LAUNCHER_DIALOG),
+                ("escape", state(node(smoke.LAUNCHER_DIALOG), edit, inside=(dict(edit, id="other"),)),
+                 smoke.LAUNCHER_DIALOG),
+                ("escape", launcher, None),
+                ("alt-5", state(button, node((50024, "Photos"))), None),  # Sidebar is not the pane.
+                ("alt-5", state(photos, dict(button, visible=False)), None),
+                ("alt-5", state(photos, button, node(smoke.LAUNCHER_DIALOG)), None)):
+            self.rejected(Desktop(), key, view, target)
+
+        for field, value in (("owner", 999), ("modifier", True), ("gui_focus", 999)):
+            api = Desktop()
+            setattr(api, field, value)
+            self.rejected(api, "alt-5", state(photos, button))
 
     def test_wrong_native_owner_focus_menu_or_desktop_prevents_input(self):
         view = state(node(smoke.OPENER, True))
@@ -241,12 +279,68 @@ class GuardTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(any(fnmatchcase(path, pattern) for pattern in patterns), expected)
 
-    def test_partial_pair_is_not_retried(self):
+    def test_partial_sequences_only_release_pressed_keys_and_fail(self):
+        alt, digit = 0x12, smoke.KEYS["alt-5"]
+        view = state(node(smoke.PHOTOS_PANE), node(smoke.LAUNCHER_BUTTON, True))
+        chord = [(1, alt, 0, 0), (1, digit, 0, 0), (1, digit, 2, 0), (1, alt, 2, 0)]
+        tab = [(1, smoke.KEYS["tab"], flags, 0) for flags in (0, 2)]
+        for key, workspace, events, missing in (
+                ("alt-5", view, chord, ([], [chord[3]], chord[2:], [chord[3]], [])),
+                ("tab", state(), tab, ([], [tab[1]], []))):
+            for prefix, releases in enumerate(missing):
+                with self.subTest(key=key, inserted_prefix=prefix):
+                    api = Desktop()
+                    insert = api.SendInput
+                    counts = iter((prefix, len(releases)))
+
+                    def input_prefix(count, native_events, size):
+                        api.inserted = next(counts)
+                        return insert(count, native_events, size)
+
+                    api.SendInput = input_prefix
+                    if prefix == len(events):
+                        smoke.send_key(api, 123, 456, key, workspace)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+                            smoke.send_key(api, 123, 456, key, workspace)
+                    self.assertEqual(api.sent, [events, releases] if releases else [events])
+
+    def test_cleanup_refuses_changed_native_foreground_or_desktop(self):
+        view = state(node(smoke.PHOTOS_PANE), node(smoke.LAUNCHER_BUTTON, True))
+        for field, value in (("owner", 999), ("foreground", 999), ("gui_focus", 999),
+                             ("active_window", 999), ("gui_flags", 4), ("title", "other HWND"),
+                             ("active", False), ("thread_active", False)):
+            with self.subTest(changed_field=field):
+                api = Desktop()
+                original = api.SendInput
+
+                def lose_desktop(count, events, size):
+                    api.inserted = 2  # Alt and the digit went down.
+                    result = original(count, events, size)
+                    setattr(api, field, value)
+                    return result
+
+                api.SendInput = lose_desktop
+                with self.assertRaises(RuntimeError):
+                    smoke.send_key(api, 123, 456, "alt-5", view)
+                self.assertEqual(len(api.sent), 1)
+
+    def test_partial_release_only_cleanup_fails_without_any_more_input(self):
         api = Desktop()
-        api.inserted = 1
-        with self.assertRaises(RuntimeError):
-            smoke.send_key(api, 123, 456, "tab", state())
-        self.assertEqual(len(api.sent), 1)
+        original = api.SendInput
+        counts = iter((2, 1))
+
+        def incomplete(count, events, size):
+            api.inserted = next(counts)
+            return original(count, events, size)
+
+        api.SendInput = incomplete
+        with self.assertRaisesRegex(RuntimeError, "release-only cleanup"):
+            smoke.send_key(api, 123, 456, "alt-5",
+                           state(node(smoke.PHOTOS_PANE), node(smoke.LAUNCHER_BUTTON, True)))
+        self.assertEqual(api.sent, [[(1, 0x12, 0, 0), (1, 0x35, 0, 0),
+                                    (1, 0x35, 2, 0), (1, 0x12, 2, 0)],
+                                   [(1, 0x35, 2, 0), (1, 0x12, 2, 0)]])
 
     def test_fixed_uia_protocol_preserves_exact_scope_and_unknown_focus(self):
         # Root dialog, exact Cancel/Remove, then matching descendants with the
@@ -270,7 +364,7 @@ class GuardTests(unittest.TestCase):
             records + ["UIA_ROW|A|3|50000|1|1|0|42:9"])), smoke.CANCEL)
         for invalid in (response(records + records[:1]),
                         response(["UIA_ROW|X|3|50000|1|1|1|42:2"]),
-                        response(["UIA_ROW|A|9|50000|1|1|1|42:2"]),
+                        response(["UIA_ROW|A|10|50000|1|1|1|42:2"]),
                         response(["UIA_ROW|A|3|unknown|1|1|1|42:2"]),
                         response(["UIA_ROW|A|3|50000|1|1|2|42:2"]),
                         response(["UIA_ROW|A|-1|50000|1|1|0|42:2"]),
