@@ -62,7 +62,7 @@ def enable_accessibility():
     Atspi.set_timeout(1500, 3000)
 
 
-def mapped_window(pid):
+def mapped_window(pid, title=TITLE):
     ids = command("xdotool", "search", "--all", "--onlyvisible", "--pid",
                   str(pid), "--name", "^Weibo2GPhotos Studio").split()
     if len(ids) != 1:
@@ -71,7 +71,7 @@ def mapped_window(pid):
     for line in command("wmctrl", "-u", "-lp").splitlines():
         fields = line.split(maxsplit=4)
         if (len(fields) == 5 and int(fields[0], 16) == xid
-                and fields[2] == str(pid) and fields[4] == TITLE):
+                and fields[2] == str(pid) and fields[4] == title):
             return xid
     return None
 
