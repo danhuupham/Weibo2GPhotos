@@ -51,7 +51,11 @@ fn keyboard_first_sync_on_owned_desktop() -> TestResult {
     let recorded = Rc::clone(&result);
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
-        .with_quit_mode(QuitMode::LastWindowClosed)
+        .with_quit_mode(if cfg!(windows) {
+            QuitMode::Explicit
+        } else {
+            QuitMode::LastWindowClosed
+        })
         .run(move |cx| {
             StudioRoot::init_kit(cx);
             StudioRoot::load_preferences(&fixture.runtime)(cx);
@@ -77,12 +81,27 @@ fn keyboard_first_sync_on_owned_desktop() -> TestResult {
                     // Match the shell's real state-change notification delivery;
                     // the input driver never forces or fabricates an Activity refresh.
                     let observed = studio.clone();
-                    let _refresh = cx.spawn(async move |cx| {
+                    let refresh = cx.spawn(async move |cx| {
                         while notifications.recv().await.is_ok() {
                             observed.update(cx, |root, cx| root.refresh_status(cx));
                         }
                     });
-                    checkpoints(fixture, reader, window, cx).await
+                    let result = checkpoints(fixture, reader, window, cx).await;
+                    drop(refresh);
+                    // On Windows the backend defers HWND/COM cleanup to the
+                    // foreground dispatcher when a GPUI window is removed.
+                    // Keep its message loop running until that work completes,
+                    // rather than quitting with a mounted Activity window.
+                    #[cfg(windows)]
+                    {
+                        let closed = retire_native_window(window, cx).await;
+                        result?;
+                        closed
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        result
+                    }
                 }
                 .await;
                 *recorded.borrow_mut() = Some(outcome);
@@ -94,6 +113,59 @@ fn keyboard_first_sync_on_owned_desktop() -> TestResult {
         .borrow_mut()
         .take()
         .ok_or("Native fixture closed before receipt")?
+}
+
+/// Retire the owned Windows fixture while its UI event loop is still alive.
+/// An invisible but live HWND is insufficient: GPUI hides before scheduling
+/// drag/drop revocation and native destruction on the foreground executor.
+#[cfg(windows)]
+async fn retire_native_window(
+    window: gpui::WindowHandle<Root>,
+    cx: &mut gpui::AsyncApp,
+) -> TestResult {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
+
+    let hwnd = window.update(cx, |_, window, _| -> TestResult<HWND> {
+        let handle = HasWindowHandle::window_handle(window)?;
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return Err("Native fixture has no Win32 window".into());
+        };
+        let hwnd = handle.hwnd.get() as HWND;
+        let mut owner = 0;
+        // SAFETY: only query the live HWND supplied by this GPUI window.
+        // Windows writes a process ID through a valid local pointer.
+        let owned =
+            unsafe { GetWindowThreadProcessId(hwnd, &raw mut owner) == GetCurrentThreadId() }
+                && owner == std::process::id();
+        require(owned, "Not the fixture's own native UI thread")?;
+        window.remove_window();
+        Ok(hwnd)
+    })??;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        // SAFETY: IsWindow is a read-only validity query; the old HWND can
+        // become invalid after destruction and is not dereferenced.
+        if unsafe { IsWindow(hwnd) } == 0 {
+            require(
+                cx.update(|app| app.windows().is_empty()),
+                "GPUI retained a window after native destruction",
+            )?;
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "Native fixture HWND destroyed before quitting")?;
+            out.flush()?;
+            return Ok(());
+        }
+        require(
+            Instant::now() < deadline,
+            "Native fixture window was not destroyed",
+        )?;
+        cx.background_executor()
+            .timer(Duration::from_millis(25))
+            .await;
+    }
 }
 
 async fn checkpoints(

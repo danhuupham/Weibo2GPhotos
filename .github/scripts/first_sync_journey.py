@@ -65,12 +65,12 @@ def run_journey(ui, check):
 def run_fixture(executable, env, attach):
     """Spawn exactly one libtest. Require every acknowledgement AND one test passed."""
     markers = Queue(maxsize=len(STEPS) + 2)
-    tail = deque(maxlen=16)
+    tail = deque(maxlen=48)
     with subprocess.Popen(
         [Path(executable).resolve(strict=True), "--ignored", "--exact", TEST, "--nocapture", "--test-threads=1"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        encoding="utf-8", errors="replace", cwd=env["HOME"], env={**env, "W2G_NATIVE_FIRST_SYNC": "isolated-driver"},
+        encoding="utf-8", errors="replace", cwd=env["HOME"], env={**env, "W2G_NATIVE_FIRST_SYNC": "isolated-driver", "RUST_BACKTRACE": "1"},
     ) as app:
         def read_output():
             for line in app.stdout:
