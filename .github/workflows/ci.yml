@@ -26,7 +26,7 @@ jobs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
     steps:
       - name: Checkout Git history for the diff
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -74,7 +74,7 @@ jobs:
     steps:
       - &checkout
         name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -107,7 +107,7 @@ jobs:
           cache-on-failure: true
 
       - name: Install dependency check tools
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-machete, cargo-deny
 
@@ -129,7 +129,7 @@ jobs:
       - *rust
       - *cargo-cache
       - name: Install nextest
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: nextest
 
@@ -190,14 +190,12 @@ jobs:
       - *rust
       - *cargo-cache
       - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+        run: bash .github/scripts/ensure-linux-cli-dependencies.sh
       - name: Install ONNX Runtime CPU library
         if: env.DOCS_ONLY != 'true'
         run: |
-          /usr/bin/python3 -m pip install --require-hashes --only-binary=:all: --no-deps \
-            --target "$RUNNER_TEMP/w2g-ort" -r .github/requirements/onnxruntime-linux-x86_64.txt
-          test -r "$RUNNER_TEMP/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0"
-          echo "ORT_DYLIB_PATH=$RUNNER_TEMP/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0" >> "$GITHUB_ENV"
+          lib=$(/usr/bin/python3 .github/requirements/install-linux-ort.py "$RUNNER_TEMP/w2g-ort")
+          echo "ORT_DYLIB_PATH=$lib" >> "$GITHUB_ENV"
       - name: Fetch and verify pinned YuNet model
         if: env.DOCS_ONLY != 'true'
         env:
@@ -245,7 +243,7 @@ jobs:
       - *rust
       - *cargo-cache
       - name: Install cargo-deny
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny@0.22.3
       - name: Check Linux Studio dependency licenses
@@ -349,11 +347,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout (full history)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Scan git history for secrets
         # --redact keeps matched secret values out of CI logs.
-        run: docker run --rm -v "$GITHUB_WORKSPACE:/repo:ro" ghcr.io/betterleaks/betterleaks:v1.10.1 git /repo --redact --ignore-gitleaks-allow -i /tmp
+        run: |
+          set -euo pipefail
+          # Betterleaks also consults source-root ignore files even with -i.
+          # Neither is used here; reject entries before they can be opened.
+          for ignore in .betterleaksignore .gitleaksignore; do
+            if [[ -L "$GITHUB_WORKSPACE/$ignore" || -e "$GITHUB_WORKSPACE/$ignore" ]]; then
+              echo 'Checkout-root secret-scan ignore entries are not permitted.' >&2
+              exit 1
+            fi
+          done
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          cd "$scratch"
+          curl --fail --location --silent --show-error --retry 2 -o betterleaks.tar.gz \
+            https://github.com/betterleaks/betterleaks/releases/download/v1.10.1/betterleaks_1.10.1_linux_x64.tar.gz
+          echo 'c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  betterleaks.tar.gz' | sha256sum --check
+          tar -xOf betterleaks.tar.gz betterleaks > betterleaks-bin
+          chmod 700 betterleaks-bin
+          # Preserve the container's isolated environment and external ignore directory.
+          env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" LC_ALL=C \
+            ./betterleaks-bin git "$GITHUB_WORKSPACE" --redact --ignore-gitleaks-allow -i "$scratch"

@@ -76,6 +76,14 @@ def mapped_window(pid, title=TITLE):
     return None
 
 
+def invoke_menu_click(action):
+    # AccessKit returns the same action name through both AT-SPI APIs; this
+    # fixture uses the C locale. The Python get_action_name binding is deprecated.
+    if (action is None or action.get_n_actions() != 1
+            or action.get_localized_name(0) != "click" or not action.do_action(0)):
+        raise RuntimeError("Studio menu trigger has no working accessible Click")
+
+
 class Focus(NamedTuple):
     label: tuple
     path: tuple
@@ -301,9 +309,7 @@ class Journey:
         # Exercise the screen reader's action, not merely keyboard focus or an
         # advertised interface. The synthetic accessible click must open Kit's menu.
         action = state.studio_menu_trigger.get_action_iface() if state.studio_menu_trigger else None
-        if (action is None or action.get_n_actions() != 1
-                or action.get_action_name(0) != "click" or not action.do_action(0)):
-            raise RuntimeError("Studio menu trigger has no working accessible Click")
+        invoke_menu_click(action)
         observe_menu()
         self.keys("Escape")
         self.observe("accessible menu activation dismissed", lambda s: (

@@ -425,6 +425,7 @@ expire after 14 days. From the directory containing the tarball and checksum:
 sha256sum -c weibo2gphotos-linux-x86_64.tar.gz.sha256 &&
   tar -xzf weibo2gphotos-linux-x86_64.tar.gz
 w2g="$PWD/weibo2gphotos-linux-x86_64/weibo2gphotos"
+ort_setup="$PWD/weibo2gphotos-linux-x86_64/support/install-linux-ort.py"
 ```
 
 Alternatively, install Git, `build-essential`, `pkg-config` and `libssl-dev`
@@ -435,6 +436,7 @@ git clone https://github.com/danhuupham/Weibo2GPhotos.git
 cd Weibo2GPhotos
 cargo build --release --locked -p weibo2gphotos --bin weibo2gphotos
 w2g="$PWD/target/release/weibo2gphotos"
+ort_setup="$PWD/.github/requirements/install-linux-ort.py"
 ```
 
 Keep the database, configuration and logs in a writable directory that persists
@@ -462,11 +464,13 @@ fi
 and the pinned YuNet model, including dry runs and syncs triggered by the
 scheduler or watcher. `all_photos` requires neither. The Linux binary does
 not bundle either dependency. In portrait mode, set `ORT_DYLIB_PATH` to the
-absolute path to the shared library. With Python and pip installed, for example:
+absolute path to the shared library. On Ubuntu 24.04 x86_64 with CPython 3.12
+and pip, install once into a new or empty directory. The helper verifies the
+wheel against the shipped requirements file, then prints the absolute path.
+Keep that path for later sessions; they do not need to reinstall the wheel.
 
 ```bash
-python3 -m pip install --no-deps --target "$HOME/.local/share/w2g-ort" onnxruntime==1.31.0
-export ORT_DYLIB_PATH="$HOME/.local/share/w2g-ort/onnxruntime/capi/libonnxruntime.so.1.31.0"
+ORT_DYLIB_PATH=$(python3 "$ort_setup" "$HOME/.local/share/w2g-ort") && export ORT_DYLIB_PATH
 ```
 
 The app downloads and verifies the pinned YuNet model on first use if it is

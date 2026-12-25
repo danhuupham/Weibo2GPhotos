@@ -6,8 +6,12 @@ binary=$(realpath -- "${1:?usage: smoke-linux-studio-keyboard-journey.sh path/to
 icd=${VK_DRIVER_FILES:?point VK_DRIVER_FILES at the lavapipe manifest}
 test -r "$icd"
 test -x "$binary"
+python_flags=()
 case "${2:-demo}" in
-  demo) driver_name=smoke-linux-studio-keyboard-journey.py ;;
+  demo)
+    driver_name=smoke-linux-studio-keyboard-journey.py
+    python_flags=(-W error::DeprecationWarning)
+    ;;
   first-sync) driver_name=smoke-linux-studio-first-sync.py ;;
   *) exit 2 ;;
 esac
@@ -21,4 +25,4 @@ env=(env -i PATH="$PATH" LC_ALL=C HOME="$home" XDG_CONFIG_HOME="$home"
 if [[ ${2:-demo} == first-sync ]]; then env+=("W2G_PRIVATE_FIRST_SYNC_DESKTOP=xvfb"); fi
 if [[ -n ${LD_LIBRARY_PATH:-} ]]; then env+=("LD_LIBRARY_PATH=$LD_LIBRARY_PATH"); fi
 "${env[@]}" xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' \
-  dbus-run-session -- timeout --kill-after=5 180 /usr/bin/python3 "$driver" "$binary"
+  dbus-run-session -- timeout --kill-after=5 180 /usr/bin/python3 "${python_flags[@]}" "$driver" "$binary"

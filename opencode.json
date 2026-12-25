@@ -12,7 +12,7 @@
     "servers": {
       "rust-dev_analyzer": {
         "type": "local",
-        "command": ["rust-analyzer-mcp", "--config", "check.command=clippy", "."],
+        "command": ["rust-analyzer-mcp", "--config", "check.command=clippy", "--config", "check.extraArgs=[\"--\",\"-D\",\"warnings\"]", "."],
         "cwd": ".",
         "protocol": "legacy"
       },

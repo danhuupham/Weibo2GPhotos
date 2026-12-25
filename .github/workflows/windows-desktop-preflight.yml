@@ -55,6 +55,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   hosted-input-desktop:
     # A fresh hosted VM only, never the user's desktop or a fork's code.
@@ -65,7 +69,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Verify input safety guard with stand-ins
@@ -83,7 +87,7 @@ jobs:
       # Do not cache code optimized for a different hosted VM CPU.
       RUSTFLAGS: '-C target-cpu=x86-64'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Verify Studio key and focus guard with stand-ins

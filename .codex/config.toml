@@ -1,6 +1,6 @@
 [mcp_servers.rust-dev_analyzer]
 command = "rust-analyzer-mcp"
-args = ["--config", "check.command=clippy", "."]
+args = ["--config", "check.command=clippy", "--config", 'check.extraArgs=["--","-D","warnings"]', "."]
 env_vars = ["CARGO_HOME", "RUSTUP_HOME"]
 enabled_tools = [
     "rust_analyzer_hover",

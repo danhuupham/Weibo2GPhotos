@@ -1,6 +1,8 @@
 [env]
 RUSTDOCFLAGS = "-D warnings"
 
+# Optimize local Windows builds for the host. Hosted jobs override this with
+# an explicit portable CPU baseline in RUSTFLAGS; Linux has no local override.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-cpu=native"]
 
