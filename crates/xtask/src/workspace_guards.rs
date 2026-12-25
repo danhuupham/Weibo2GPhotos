@@ -8,7 +8,7 @@
 //!   enable lossy integer cast warnings (`cast_possible_truncation`,
 //!   `cast_sign_loss`, `cast_possible_wrap`) via `#![warn(...)]` / `#![deny(...)]`
 //!   / `#![forbid(...)]`.
-//! - `#[ignore]` attributes only appear on explicitly allowlisted live-network
+//! - `#[ignore]` attributes only appear on explicitly allowlisted, separately run
 //!   tests and always carry a non-empty reason string (`#[ignore = "..."]`).
 
 use std::collections::BTreeMap;
@@ -31,7 +31,15 @@ const REQUIRED_CAST_LINTS: &[&str] = &[
 ];
 
 /// Exhaustive allowlist of `(repo-relative path, expected #[ignore] count)`.
-const ALLOWED_IGNORED_TESTS: &[(&str, usize)] = &[("crates/w2g-weibo/tests/feed.rs", 1)];
+const ALLOWED_IGNORED_TESTS: &[(&str, usize)] = &[
+    ("crates/w2g-weibo/tests/feed.rs", 1),
+    // The native keyboard fixture needs a separate, guarded OS input driver.
+    // The Windows and X11 jobs each run this exact ignored libtest by name.
+    (
+        "crates/weibo2gphotos/src/desktop/gpui_ui/albums/keyboard_sync_test/native.rs",
+        1,
+    ),
+];
 
 /// If a Rust string, raw string, or char/byte literal begins at `bytes[start]`,
 /// return the index immediately past its closing delimiter.
@@ -525,13 +533,21 @@ mod tests {
         let files = vec![
             ("crates/a/tests/ok.rs".to_owned(), attr_reason.to_owned()),
             (
+                "crates/d/tests/driver.rs".to_owned(),
+                [attr_reason, attr_reason].join("\n"),
+            ),
+            (
                 "crates/b/tests/bad.rs".to_owned(),
                 format!("{attr_same_line}\n{attr_empty}"),
             ),
         ];
         let issues = check_ignore_allowlist(
             &files,
-            &[("crates/a/tests/ok.rs", 1), ("crates/c/tests/stale.rs", 1)],
+            &[
+                ("crates/a/tests/ok.rs", 1),
+                ("crates/c/tests/stale.rs", 1),
+                ("crates/d/tests/driver.rs", 1),
+            ],
         );
         assert!(
             issues
@@ -549,6 +565,12 @@ mod tests {
             issues
                 .iter()
                 .any(|m| m.contains("crates/b/tests/bad.rs") && m.contains("unallowlisted")),
+            "{issues:?}"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|m| m.contains("crates/d/tests/driver.rs") && m.contains("expected 1")),
             "{issues:?}"
         );
         assert!(

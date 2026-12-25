@@ -27,6 +27,8 @@ use crate::desktop::jobs_sync::FixtureSyncPorts;
 use crate::desktop::types::{JobKind, JobOutcomeKind};
 use crate::platform::lock::ProcessLock;
 
+mod native;
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 struct WorkerGuard {
@@ -323,6 +325,10 @@ struct JourneyFixture {
 
 impl JourneyFixture {
     fn new() -> TestResult<Self> {
+        Self::with_notify(Arc::new(|| {}))
+    }
+
+    fn with_notify(notify: Arc<dyn Fn() + Send + Sync>) -> TestResult<Self> {
         let home = tempfile::tempdir()?;
         let config = home.path().join("config.toml");
         let mut doc = ConfigDocument::default();
@@ -351,7 +357,7 @@ impl JourneyFixture {
             config,
             home.path().join("state.sqlite3"),
             credentials,
-            Arc::new(|| {}),
+            notify,
             Arc::new(|| {}),
         );
         // A distinct saved peer is the only pre-existing library data. The

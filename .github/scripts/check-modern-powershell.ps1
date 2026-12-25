@@ -43,6 +43,7 @@ foreach ($file in $files) { Test-PowerShellSource $file '7.2' }
 foreach ($name in @('uia-preflight.ps1', 'uia-minimized.ps1', 'uia-profile.ps1')) {
     Test-PowerShellSource (Join-Path $EmbeddedDir $name) '5.1'
 }
+Test-PowerShellSource '.github/scripts/read-windows-first-sync-uia.ps1' '5.1'
 # Prove both the obsolete-command and embedded legacy-runtime checks are active.
 $fixture = Join-Path $EmbeddedDir 'syntax-fixture.ps1'
 Set-Content -LiteralPath $fixture -Value 'Get-ChildItem'
@@ -56,4 +57,4 @@ Test-PowerShellSource $fixture '7.2'
 if ('PSUseCompatibleSyntax' -notin (Get-PowerShellSourceIssues $fixture '5.1').RuleName) {
     throw 'PowerShell fixture failed to reject modern-only syntax for WinPS 5.1.'
 }
-Write-Output "PowerShell syntax passed: $($files.Count) pwsh scripts and 3 Windows PowerShell 5.1 probes."
+Write-Output "PowerShell syntax passed: $($files.Count) pwsh scripts and 4 Windows PowerShell 5.1 probes."

@@ -6,6 +6,10 @@ on:
       - '.github/workflows/windows-desktop-preflight.yml'
       - '.github/scripts/check-windows-desktop.py'
       - '.github/scripts/test-windows-desktop-guard.py'
+      - '.github/scripts/first_sync_journey.py'
+      - '.github/scripts/read-windows-first-sync-uia.ps1'
+      - '.github/scripts/smoke-windows-first-sync.py'
+      - '.github/scripts/test-windows-first-sync.py'
       - '.github/scripts/smoke-windows-studio.py'
       - '.github/scripts/smoke-windows-studio-minimized.py'
       - '.github/scripts/test-windows-studio-guard.py'
@@ -13,18 +17,39 @@ on:
       - '.github/scripts/test-windows-discard-visual-guard.py'
       - '.github/scripts/smoke-windows-active-vacuum-close.py'
       - '.github/scripts/test-windows-active-vacuum-close.py'
+      - '.cargo/config.toml'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'rust-toolchain.toml'
+      - 'crates/w2g-core/Cargo.toml'
+      - 'crates/w2g-core/src/**'
+      - 'crates/w2g-db/Cargo.toml'
+      - 'crates/w2g-db/src/**'
+      - 'crates/w2g-gphotos/Cargo.toml'
+      - 'crates/w2g-gphotos/src/**'
+      - 'crates/w2g-media/Cargo.toml'
+      - 'crates/w2g-media/src/**'
+      - 'crates/w2g-motion-photo/Cargo.toml'
+      - 'crates/w2g-motion-photo/src/**'
+      - 'crates/w2g-native-time/Cargo.toml'
+      - 'crates/w2g-native-time/src/**'
+      - 'crates/w2g-sync/Cargo.toml'
+      - 'crates/w2g-sync/src/**'
+      - 'crates/w2g-weibo/Cargo.toml'
+      - 'crates/w2g-weibo/src/**'
+      - 'crates/weibo2gphotos/Cargo.toml'
+      - 'crates/weibo2gphotos/build.rs'
+      - 'crates/weibo2gphotos/assets/**'
+      - 'crates/weibo2gphotos/locales/**'
       - 'crates/weibo2gphotos/examples/studio-active-vacuum-close.rs'
-      - 'crates/weibo2gphotos/src/desktop/demo/**'
-      - 'crates/weibo2gphotos/src/desktop/runtime/**'
-      - 'crates/weibo2gphotos/src/desktop/jobs.rs'
-      - 'crates/weibo2gphotos/src/desktop/jobs_maintenance.rs'
-      - 'crates/weibo2gphotos/src/desktop/types.rs'
-      - 'crates/weibo2gphotos/src/desktop/config_service.rs'
-      - 'crates/weibo2gphotos/src/platform/lock.rs'
-      - 'crates/w2g-db/src/core.rs'
-      - 'crates/w2g-db/src/schema.rs'
-      - 'crates/weibo2gphotos/src/desktop/shell/window.rs'
-      - 'crates/weibo2gphotos/src/desktop/gpui_ui/**'
+      - 'crates/weibo2gphotos/examples/studio-demo.rs'
+      - 'crates/weibo2gphotos/src/lib.rs'
+      - 'crates/weibo2gphotos/src/app_ops.rs'
+      - 'crates/weibo2gphotos/src/error.rs'
+      - 'crates/weibo2gphotos/src/formatting.rs'
+      - 'crates/weibo2gphotos/src/desktop/**'
+      - 'crates/weibo2gphotos/src/platform/**'
+      - 'crates/weibo2gphotos/src/services/**'
   workflow_dispatch:
 
 permissions:
@@ -80,6 +105,16 @@ jobs:
       - name: Close native Windows Studio during a real offline VACUUM
         timeout-minutes: 3
         run: python -I -B .github/scripts/smoke-windows-active-vacuum-close.py target/debug/examples/studio-active-vacuum-close.exe
+      - name: Verify guarded keyboard-first sync input with stand-ins
+        run: python -I -B .github/scripts/test-windows-first-sync.py
+      - name: Build isolated Studio keyboard-first sync test executable
+        run: |
+          $binary = python -I -B .github/scripts/first_sync_journey.py --binary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "W2G_FIRST_SYNC_LIBTEST=$binary" >> $env:GITHUB_ENV
+      - name: Run keyboard-only first sync on the hosted Windows desktop
+        timeout-minutes: 8
+        run: python -I -B .github/scripts/smoke-windows-first-sync.py "$env:W2G_FIRST_SYNC_LIBTEST"
       - name: Exercise actual native profile review and Cancel focus
         timeout-minutes: 5
         run: python -I -B .github/scripts/smoke-windows-studio.py target/debug/examples/studio-demo.exe
