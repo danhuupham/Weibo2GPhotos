@@ -21,14 +21,22 @@ and [GPUI Kit coding skill](../../.agents/skills/gpui-kit/SKILL.md).
 
 The resizable
 [Studio window](../../crates/weibo2gphotos/src/desktop/shell/window.rs) initially
-starts at 1600 × 900 with a minimum size of 960 × 560. Normal exit remembers its
-last visible normal window size in the app home's `studio-window-size.json`.
+starts centered, targeting 80% of the usable display area in each dimension
+(in logical pixels), up to 1600 × 900. It retains its minimum size of
+960 × 560. The 80% target leaves room for the window frame when the minimum
+size permits. Studio requests no more than the usable area, but that
+minimum can leave too little room for the frame or exceed the available
+display area. Normal exit remembers its last
+visible normal window size in the app home's `studio-window-size.json`.
 Studio samples resize geometry and state together after queued events. If a
 resize is still pending at an accepted close, tray hide, or explicit quit, it
 captures the current normal size before the window stops presenting frames.
 Hidden, maximized, and fullscreen windows do not replace the remembered size.
-The next launch centers it on the current primary display, fitting the size to
-its available area within Studio's minimum size. Position, maximized or
+The next launch centers it on the current primary display, retaining each
+remembered client dimension smaller than the usable area and using the
+first-launch size for a dimension that would fill or exceed the area.
+A near-full remembered client dimension may leave too little room for the
+native frame. Position, maximized or
 fullscreen state, and selections are not saved. Select a workspace from the left
 rail, or use the shortcuts below. The expanded rail shows number shortcuts and
 local connection status. It collapses to icons in narrow windows. The rail
