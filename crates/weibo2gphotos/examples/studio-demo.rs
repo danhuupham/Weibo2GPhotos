@@ -13,6 +13,23 @@ enum Library {
     Edge,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum NativeScale {
+    #[value(name = "125")]
+    Percent125,
+    #[value(name = "150")]
+    Percent150,
+}
+
+impl NativeScale {
+    const fn factor(self) -> f32 {
+        match self {
+            Self::Percent125 => 1.25,
+            Self::Percent150 => 1.5,
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(about = "Open a temporary Studio library offline. Large creates 2 million rows.")]
 struct Args {
@@ -27,12 +44,18 @@ struct Args {
     /// Check native numeric shaping and Han fallback with an installed proportional font.
     #[arg(long, conflicts_with = "check")]
     check_typography: Option<String>,
+    /// Require an actual native 125% or 150% scale, then wait for compositor Close.
+    #[arg(long, requires = "check_typography", value_enum)]
+    expect_native_scale: Option<NativeScale>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     if let Some(family) = args.check_typography {
-        return weibo2gphotos::desktop::demo::check_typography(family);
+        return weibo2gphotos::desktop::demo::check_typography(
+            family,
+            args.expect_native_scale.map(NativeScale::factor),
+        );
     }
     let scenario = match args.library {
         Library::Empty => Scenario::Empty,

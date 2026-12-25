@@ -364,6 +364,22 @@ owns GPUI startup and shutdown. The
 shared operations and the authenticated IPC backend.
 
 
+### Experimental Wayland fractional typography
+
+The optional [native Wayland workflow](../../.github/workflows/native-wayland-experimental.yml)
+also launches the offline typography example in two separate private Sway
+compositors. Physical 1280×800 at 125% and 1536×960 at 150% must both expose
+a logical 1024×640 output and the fractional-scale and viewporter protocols.
+The driver requires the same owned, mapped native xdg-shell view to report
+its actual GPUI scale and compact viewport after a render at those values.
+The native shaper checks the installed proportional Cabin font, aligned
+numeric fallback, and Vietnamese/Han glyphs with distinct Han fallback.
+The fixture exits only after the compositor closes its verified view; no
+production CLI, credential store, library or screenshot is used. This is
+a capability and native shaping check, not presented-pixel proof or a
+keyboard/dialog layout check at those scales. It does not establish Windows
+display scaling.
+
 ### Hosted Windows desktop capability
 
 The optional, path-filtered

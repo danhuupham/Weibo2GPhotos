@@ -5,6 +5,17 @@ on:
     paths:
       - '.github/workflows/native-wayland-experimental.yml'
       - '.github/scripts/smoke-linux-studio-wayland.py'
+      - '.github/scripts/test-wayland-fractional-typography.py'
+      - 'crates/weibo2gphotos/examples/studio-demo.rs'
+      - 'crates/weibo2gphotos/src/desktop/demo/mod.rs'
+      - 'crates/weibo2gphotos/src/desktop/gpui_ui/native_typography.rs'
+      - 'crates/weibo2gphotos/src/desktop/gpui_ui/theme.rs'
+      - 'crates/weibo2gphotos/src/desktop/gpui_ui/preferences.rs'
+      - 'crates/weibo2gphotos/src/platform/assets.rs'
+      - 'crates/weibo2gphotos/assets/fonts/**'
+      - 'crates/weibo2gphotos/src/desktop/shell/window.rs'
+      - 'crates/weibo2gphotos/Cargo.toml'
+      - 'Cargo.lock'
   workflow_dispatch:
 
 permissions:
@@ -22,6 +33,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Verify fractional typography guards with stand-ins
+        run: python -I -B .github/scripts/test-wayland-fractional-typography.py
       - name: Install native Wayland and GPUI build dependencies
         run: |
           sudo apt-get update
@@ -29,6 +42,7 @@ jobs:
             libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan1 \
             mesa-vulkan-drivers sway wayland-utils dbus-daemon at-spi2-core
       - name: Build native Studio
+        id: native-studio-build
         run: cargo build --locked -p weibo2gphotos --features gpui-studio --bins
       - name: Prove actual Wayland launch and clean compositor Close
         run: |
@@ -78,5 +92,34 @@ jobs:
                 W2G_CREDENTIALS_DIR="$home/no-credentials" VK_DRIVER_FILES="${icd[0]}" \
                 timeout --kill-after=5s 180s dbus-run-session -- /usr/bin/python3 \
                   .github/scripts/smoke-linux-studio-wayland.py target/debug/weibo2gphotos --dirty-close "$language"
+            )
+          done
+      # An unrelated legacy journey failure must not hide the fractional probe,
+      # and a fractional failure must not prevent those earlier journeys.
+      - name: Install fixture fonts
+        id: typography-fonts
+        if: ${{ !cancelled() && steps.native-studio-build.outcome == 'success' }}
+        run: sudo apt-get install -y --no-install-recommends fonts-cabin fonts-noto-cjk
+      - name: Build offline typography fixture
+        id: typography-build
+        if: ${{ !cancelled() && steps.typography-fonts.outcome == 'success' }}
+        run: cargo build --locked -p weibo2gphotos --features studio-demo --example studio-demo
+      - name: Prove native Wayland fractional typography at 125% and 150%
+        if: ${{ !cancelled() && steps.typography-build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icd[0]}"
+          for percent in 125 150; do
+            (
+              home=$(mktemp -d)
+              trap 'rm -rf -- "$home"' EXIT
+              mkdir -m 700 -- "$home/runtime" "$home/config" "$home/cache" "$home/data" "$home/tmp" "$home/no-credentials"
+              env -i PATH=/usr/bin:/bin HOME="$home" LC_ALL=C.UTF-8 \
+                XDG_RUNTIME_DIR="$home/runtime" XDG_CONFIG_HOME="$home/config" \
+                XDG_CACHE_HOME="$home/cache" XDG_DATA_HOME="$home/data" TMPDIR="$home/tmp" GSETTINGS_BACKEND=memory \
+                W2G_CREDENTIALS_DIR="$home/no-credentials" VK_DRIVER_FILES="${icd[0]}" \
+                timeout --kill-after=5s 120s dbus-run-session -- /usr/bin/python3 \
+                  .github/scripts/smoke-linux-studio-wayland.py target/debug/examples/studio-demo --fractional-typography "$percent"
             )
           done
