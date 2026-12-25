@@ -364,7 +364,7 @@ owns GPUI startup and shutdown. The
 shared operations and the authenticated IPC backend.
 
 
-### Experimental Wayland fractional typography
+### Experimental Wayland fractional typography and dirty Close
 
 The optional [native Wayland workflow](../../.github/workflows/native-wayland-experimental.yml)
 also launches the offline typography example in two separate private Sway
@@ -376,9 +376,19 @@ The native shaper checks the installed proportional Cabin font, aligned
 numeric fallback, and Vietnamese/Han glyphs with distinct Han fallback.
 The fixture exits only after the compositor closes its verified view; no
 production CLI, credential store, library or screenshot is used. This is
-a capability and native shaping check, not presented-pixel proof or a
-keyboard/dialog layout check at those scales. It does not establish Windows
-display scaling.
+a capability and native shaping check, not presented-pixel proof.
+
+A separate production Studio trial runs the existing disposable Settings
+dirty-Close keyboard/clipboard journey in English and Vietnamese at both
+fractional scales. It requires the actual compositor mode and scale, the
+original focused compact native client, and window-local AT-SPI device bounds
+for the unique dialog and both actions. The 540-logical-pixel dialog must
+measure 675 or 810 device pixels (within one pixel of rounding) respectively;
+both actions must fit inside it without overlap. Keep editing must preserve
+the draft and field focus, and explicit Discard must close without changing
+the fixture. This is actual accessibility geometry and focus evidence,
+not a direct scale getter from the production child, screenshot/presented
+pixels, visible focus-ring proof or Windows display scaling.
 
 ### Hosted Windows desktop capability
 

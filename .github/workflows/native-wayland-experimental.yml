@@ -11,6 +11,16 @@ on:
       - 'crates/weibo2gphotos/src/desktop/gpui_ui/native_typography.rs'
       - 'crates/weibo2gphotos/src/desktop/gpui_ui/theme.rs'
       - 'crates/weibo2gphotos/src/desktop/gpui_ui/preferences.rs'
+      - 'crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs'
+      - 'crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs'
+      - 'crates/weibo2gphotos/src/desktop/gpui_ui/input.rs'
+      - 'crates/weibo2gphotos/src/desktop/gpui_ui/locale.rs'
+      - 'crates/weibo2gphotos/src/desktop/config_service.rs'
+      - 'crates/weibo2gphotos/src/desktop/runtime/mod.rs'
+      - 'crates/weibo2gphotos/src/desktop/types.rs'
+      - 'crates/weibo2gphotos/src/platform/desktop_config.rs'
+      - 'crates/weibo2gphotos/locales/vi.yml'
+      - 'crates/weibo2gphotos/locales/ui.yml'
       - 'crates/weibo2gphotos/src/platform/assets.rs'
       - 'crates/weibo2gphotos/assets/fonts/**'
       - 'crates/weibo2gphotos/src/desktop/shell/window.rs'
@@ -33,7 +43,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - name: Verify fractional typography guards with stand-ins
+      - name: Verify fractional typography and dialog guards with stand-ins
         run: python -I -B .github/scripts/test-wayland-fractional-typography.py
       - name: Install native Wayland and GPUI build dependencies
         run: |
@@ -59,6 +69,8 @@ jobs:
             timeout --kill-after=5s 120s dbus-run-session -- /usr/bin/python3 \
               .github/scripts/smoke-linux-studio-wayland.py target/debug/weibo2gphotos
       - name: Install Wayland keyboard and clipboard capability tools
+        id: native-input-tools
+        if: ${{ !cancelled() && steps.native-studio-build.outcome == 'success' }}
         run: |
           sudo apt-get install -y --no-install-recommends wtype wl-clipboard python3-gi \
             gir1.2-atspi-2.0 libglib2.0-bin
@@ -93,6 +105,27 @@ jobs:
                 timeout --kill-after=5s 180s dbus-run-session -- /usr/bin/python3 \
                   .github/scripts/smoke-linux-studio-wayland.py target/debug/weibo2gphotos --dirty-close "$language"
             )
+          done
+      - name: Prove native Wayland fractional localized dirty Close at 125% and 150%
+        if: ${{ !cancelled() && steps.native-input-tools.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -r "${icd[0]}"
+          for percent in 125 150; do
+            for language in en vi; do
+              (
+                home=$(mktemp -d)
+                trap 'rm -rf -- "$home"' EXIT
+                mkdir -m 700 -- "$home/runtime" "$home/config" "$home/cache" "$home/data" "$home/tmp" "$home/no-credentials"
+                env -i PATH=/usr/bin:/bin HOME="$home" LC_ALL=C.UTF-8 \
+                  XDG_RUNTIME_DIR="$home/runtime" XDG_CONFIG_HOME="$home/config" \
+                  XDG_CACHE_HOME="$home/cache" XDG_DATA_HOME="$home/data" TMPDIR="$home/tmp" GSETTINGS_BACKEND=memory \
+                  W2G_CREDENTIALS_DIR="$home/no-credentials" VK_DRIVER_FILES="${icd[0]}" \
+                  timeout --kill-after=5s 180s dbus-run-session -- /usr/bin/python3 \
+                    .github/scripts/smoke-linux-studio-wayland.py target/debug/weibo2gphotos --fractional-dirty-close "$percent" "$language"
+              )
+            done
           done
       # An unrelated legacy journey failure must not hide the fractional probe,
       # and a fractional failure must not prevent those earlier journeys.
