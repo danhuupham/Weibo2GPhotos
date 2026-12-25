@@ -354,17 +354,54 @@ class GuardTests(unittest.TestCase):
                 ("crates/w2g-gphotos/src/rpc/client.rs", True),
                 ("crates/w2g-weibo/src/models.rs", True),
                 ("crates/w2g-core/src/config_profiles.rs", True),
+                ("crates/w2g-core/src/pacing.rs", True),
+                ("crates/w2g-core/src/shutdown.rs", True),
+                ("crates/w2g-core/src/sina_cdn.rs", True),
+                ("crates/w2g-core/src/net/mod.rs", True),
+                ("crates/w2g-gphotos/src/error.rs", True),
+                ("crates/w2g-weibo/src/lib.rs", True),
+                ("crates/w2g-media/Cargo.toml", True),
+                ("crates/w2g-motion-photo/Cargo.toml", True),
+                ("crates/w2g-native-time/Cargo.toml", True),
                 ("crates/w2g-sync/Cargo.toml", True),
+                ("crates/weibo2gphotos/examples/studio-demo.rs", True),
+                ("crates/weibo2gphotos/src/lib.rs", True),
+                ("crates/weibo2gphotos/src/app_ops.rs", True),
+                ("crates/weibo2gphotos/src/error.rs", True),
+                ("crates/weibo2gphotos/src/formatting.rs", True),
+                ("crates/weibo2gphotos/build.rs", True),
+                ("rust-toolchain.toml", True),
+                (".cargo/config.toml", True),
                 ("crates/weibo2gphotos/Cargo.toml", True),
                 ("crates/xtask/src/main.rs", False),
                 ("crates/weibo2gphotos/src/cli/mod.rs", False),
                 ("docs/design/desktop-studio-ui.md", False),
                 ("Cargo.lock", True),
                 ("Cargo.toml", True),
-                ("crates/weibo2gphotos/src/desktop/gpui_ui_extra/mod.rs", False),
+                ("crates/weibo2gphotos/src/desktop_extra/mod.rs", False),
+                ("crates/w2g-core/src_extra/future.rs", False),
+                ("crates/w2g-sync/tests/maintenance_tests.rs", False),
+                ("crates/w2g-motion-photo/README.md", False),
                 ("", False)):
             with self.subTest(path=path):
                 self.assertEqual(any(fnmatchcase(path, pattern) for pattern in patterns), expected)
+
+        # Exercise actual runtime sources and future nested modules. Manually
+        # listing imports missed newly reached provider and teardown paths.
+        repo = workflow.parents[2]
+        for source_dir in (
+                "crates/w2g-core/src", "crates/w2g-db/src", "crates/w2g-gphotos/src",
+                "crates/w2g-media/src", "crates/w2g-motion-photo/src", "crates/w2g-native-time/src",
+                "crates/w2g-sync/src", "crates/w2g-weibo/src",
+                "crates/weibo2gphotos/src/desktop", "crates/weibo2gphotos/src/platform",
+                "crates/weibo2gphotos/src/services", "crates/weibo2gphotos/assets",
+                "crates/weibo2gphotos/locales"):
+            files = [path.relative_to(repo).as_posix() for path in (repo / source_dir).rglob("*")
+                     if path.is_file()]
+            self.assertTrue(files, source_dir)
+            for path in (*files, f"{source_dir}/future/nested/module.rs"):
+                with self.subTest(path=path):
+                    self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns))
 
     def test_partial_sequences_only_release_pressed_keys_and_fail(self):
         alt, digit = 0x12, smoke.KEYS["alt-5"]
