@@ -154,6 +154,20 @@ class Journey:
                                  lambda s: s.focus is not None and s.focus != previous)
         raise RuntimeError("Tab did not reach " + description)
 
+    def inspect_activity(self):
+        self.keys("alt+4")
+        opener = (BUTTON, "Activity")
+        dialog = (Atspi.Role.DIALOG, "Activity")
+        self.observe("Photos workspace", lambda s: (Atspi.Role.HEADING, "Photos") in s.labels)
+        self.tab_to("Activity toolbar button", lambda label: label == opener)
+        for dismiss in ("Escape", "ctrl+j"):
+            self.keys("Return")
+            self.observe("Activity panel to open", lambda s: dialog in s.labels)
+            self.keys(dismiss)
+            self.observe("Activity dismissed and its button refocused", lambda s: (
+                dialog not in s.labels and s.focus is not None and s.focus.label == opener
+            ))
+
     def inspect_album_photo(self):
         self.keys("alt+5")
         self.observe("initial album heading",
@@ -253,6 +267,7 @@ def main():
         command("xdotool", "windowactivate", "--sync", str(window))
         before = library_snapshot()
         journey = Journey(app, window, wm)
+        journey.inspect_activity()
         journey.inspect_album_photo()
         journey.inspect_history()
         if library_snapshot() != before:
@@ -260,7 +275,7 @@ def main():
         journey.keys("alt+F4")
         if app.wait(timeout=10) != 0 or before[0].parent.exists():
             raise RuntimeError("demo did not exit and remove its temporary library")
-        print("Native X11 keyboard journey passed: scoped album/photos, preview focus return, "
+        print("Native X11 keyboard journey passed: Activity focus return, scoped album/photos, preview focus return, "
               "History error disclosure, unchanged fixture and orderly exit.")
     finally:
         stop(app)
