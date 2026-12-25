@@ -508,9 +508,12 @@ IDs and generated JPEGs. No account or existing library is needed.
 - The [keyboard first-sync integration tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/keyboard_sync_test.rs)
   use Alt+5, Tab, Enter, typed input and Ctrl+S (in a separate journey)
   to create a new profile, verify its binding, review a read-only Preview,
-  and start its scoped Sync Album. Saving and sync dispatch keep a mounted
-  focus scope even when the initiating control becomes disabled. A held
-  disposable run lock rejects dispatch without provider calls or run rows.
+  and start its scoped Sync Album. The first pending frame after Enter on
+  Save or Sync Album and Ctrl+S from a profile field retains mounted pane
+  focus when the initiating control becomes disabled. Ctrl+S from roster
+  search or a stage tab retains that control's focus through the save.
+  A held disposable run lock rejects dispatch without provider calls or run
+  rows.
   Releasing the lock allows the real Studio job runner and shared sync
   orchestration to process one generated JPEG through strictly scripted
   provider ports. Ctrl+J opens Activity while the real worker is pending;

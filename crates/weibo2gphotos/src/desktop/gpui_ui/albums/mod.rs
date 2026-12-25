@@ -8,8 +8,8 @@ use crate::desktop::gpui_ui::theme::{
     FontRole, Tone, card, paint_scope, section_title, tone, with_role_font,
 };
 use gpui::{
-    Context, Div, EventEmitter, KeyDownEvent, Render, Role, SharedString, Stateful, Subscription,
-    Window, div, prelude::*, px, uniform_list,
+    Context, Div, EventEmitter, Focusable, KeyDownEvent, Render, Role, SharedString, Stateful,
+    Subscription, Window, div, prelude::*, px, uniform_list,
 };
 use gpui_component::{ActiveTheme as _, scroll::ScrollableElement as _, skeleton::Skeleton};
 use w2g_core::shutdown::StopEvent;
@@ -185,6 +185,49 @@ type PreviewAlbum = Arc<
         + Sync,
 >;
 
+// Save invalidates profile edits and their draft-dependent actions, not the
+// whole Albums pane. Track the actual groups without adding new Tab stops.
+struct SaveFocusTargets {
+    new_profile: gpui::FocusHandle,
+    roster_rows: gpui::FocusHandle,
+    profile_fields: gpui::FocusHandle,
+    profile_actions: gpui::FocusHandle,
+    sync_album: gpui::FocusHandle,
+    sino_result: gpui::FocusHandle,
+    uid_result: gpui::FocusHandle,
+    review: gpui::FocusHandle,
+}
+
+impl SaveFocusTargets {
+    fn new(cx: &gpui::App) -> Self {
+        Self {
+            new_profile: cx.focus_handle().tab_stop(true),
+            roster_rows: cx.focus_handle(),
+            profile_fields: cx.focus_handle(),
+            profile_actions: cx.focus_handle(),
+            sync_album: cx.focus_handle().tab_stop(true),
+            sino_result: cx.focus_handle(),
+            uid_result: cx.focus_handle(),
+            review: cx.focus_handle(),
+        }
+    }
+
+    fn contains_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        [
+            &self.new_profile,
+            &self.roster_rows,
+            &self.profile_fields,
+            &self.profile_actions,
+            &self.sync_album,
+            &self.sino_result,
+            &self.uid_result,
+            &self.review,
+        ]
+        .into_iter()
+        .any(|scope| scope.contains_focused(window, cx))
+    }
+}
+
 pub(crate) struct AlbumsPane {
     runtime: DesktopRuntime,
     start_sync: StartScopedSync,
@@ -207,6 +250,7 @@ pub(crate) struct AlbumsPane {
     apply_cover_focus: gpui::FocusHandle,
     retry_cover_focus: gpui::FocusHandle,
     pane_focus: gpui::FocusHandle,
+    save_focus: SaveFocusTargets,
     destination: gpui::Entity<Input>,
     notice: Option<Result<AlbumReceipt, AlbumProblem>>,
     config_error: Option<String>,
@@ -299,6 +343,7 @@ impl AlbumsPane {
             apply_cover_focus: cx.focus_handle().tab_stop(true),
             retry_cover_focus: cx.focus_handle().tab_stop(true),
             pane_focus: cx.focus_handle(),
+            save_focus: SaveFocusTargets::new(cx),
             destination,
             notice: None,
             config_error: None,
@@ -463,12 +508,18 @@ impl AlbumsPane {
     }
 
     pub(super) fn save_from_shortcut(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let focused_here = self.pane_focus.contains_focused(window, cx);
+        let invalidates_focus = self.save_focus.contains_focused(window, cx)
+            || self.preview_focus.is_focused(window)
+            || self
+                .destination
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
         let writing = self.writing;
         self.save(cx);
-        if focused_here && !writing && self.writing {
-            // The active form controls will be disabled while saving. Move
-            // focus synchronously, only for a write that actually started.
+        if invalidates_focus && !writing && self.writing {
+            // Only controls disabled by the write or removed with the old
+            // draft need a replacement. Stable navigation stays focused.
             self.pane_focus.focus(window, cx);
         }
     }
@@ -847,6 +898,7 @@ impl AlbumsPane {
                     .collect()
             }),
         )
+        .track_focus(&self.save_focus.roster_rows)
         .flex_1()
         .w_full()
         .min_w_0()
@@ -873,6 +925,9 @@ impl AlbumsPane {
                     .child(
                         primary_button("add-album", tr("New"), !self.writing, cx, |pane, cx| {
                             pane.request_destination(Destination::New, cx);
+                        })
+                        .when(!self.writing, |button| {
+                            button.track_focus(&self.save_focus.new_profile)
                         })
                         .debug_selector(|| "add-album".into()),
                     ),
@@ -1071,7 +1126,7 @@ impl AlbumsPane {
             )
         };
         let can_edit = self.creating || self.draft.original_name.is_some();
-        let content = div().flex().flex_col().gap_3()
+        let content = div().track_focus(&self.save_focus.profile_fields).flex().flex_col().gap_3()
             .child(section_title(if self.creating { tr("Create local profile") } else { tr("Edit local profile") }))
             .child(div().text_sm().text_color(tone(Tone::Muted)).child(
                 if self.creating {
@@ -1167,6 +1222,7 @@ impl AlbumsPane {
         #[cfg(all(test, feature = "gpui-ui-test"))]
         let save = save.debug_selector(|| "save-profile".into());
         div()
+            .track_focus(&self.save_focus.profile_actions)
             .flex()
             .flex_wrap()
             .items_center()
@@ -1292,6 +1348,7 @@ impl AlbumsPane {
     fn render_album_tools(&self, cx: &mut Context<'_, Self>) -> Div {
         let has_selection = self.selected.is_some() && !self.creating;
         let preview_enabled = self.can_review_preview();
+        let sync_enabled = self.can_start_selected_sync() && self.confirmation.is_none();
         div()
             .flex()
             .flex_wrap()
@@ -1329,11 +1386,14 @@ impl AlbumsPane {
                 button(
                     "sync-selected-album",
                     tr("Sync Album"),
-                    self.can_start_selected_sync() && self.confirmation.is_none(),
+                    sync_enabled,
                     false,
                     cx,
                     Self::start_selected_sync,
                 )
+                .when(sync_enabled, |button| {
+                    button.track_focus(&self.save_focus.sync_album)
+                })
                 .debug_selector(|| "sync-selected-album".into()),
             )
             .child(button(
@@ -1465,6 +1525,7 @@ impl AlbumsPane {
         Some(
             card()
                 .id("album-review")
+                .track_focus(&self.save_focus.review)
                 .role(Role::Dialog)
                 .aria_label(detail.clone())
                 .border_color(tone(Tone::Warning))

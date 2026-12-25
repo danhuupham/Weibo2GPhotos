@@ -36,10 +36,10 @@ struct WorkerGuard {
 
 impl Drop for WorkerGuard {
     fn drop(&mut self) {
-        // Disconnect a held fixture before draining. Keep the disposable DB
-        // alive until its worker has exited, even on assertion failure.
-        drop(self.release.take());
-        self.runtime.drain_fixture_workers();
+        // Publish stop, disconnect the held fixture, then drain while the
+        // disposable database is still alive, even on assertion failure.
+        let release = self.release.take();
+        self.runtime.drain_fixture_workers(move || drop(release));
     }
 }
 
@@ -120,6 +120,73 @@ fn activate(cx: &mut VisualTestContext, label: &str) -> TestResult {
     Ok(())
 }
 
+fn pending_action_focus(
+    cx: &mut VisualTestContext,
+    pane: &Entity<AlbumsPane>,
+    key: &'static str,
+    pending: fn(&AlbumsPane) -> bool,
+    keep_original: bool,
+) -> TestResult<gpui::FocusHandle> {
+    cx.update(|window, app| {
+        let prior = window
+            .focused(app)
+            .ok_or("Initiating control not focused")?;
+        require(
+            window.dispatch_keystroke(gpui::Keystroke::parse(key)?, app),
+            "The actual keyboard action was not dispatched",
+        )?;
+        require(
+            pending(pane.read(app)),
+            "The request must actually be pending",
+        )?;
+        window.refresh();
+        window.draw(app).clear(app);
+        require(
+            pending(pane.read(app)),
+            "The first rendered frame must still be pending",
+        )?;
+        let current = window
+            .focused(app)
+            .ok_or("Pending action has no focused handle")?;
+        require(
+            current.is_rendered(window),
+            "Pending action lost mounted focus",
+        )?;
+        if keep_original {
+            require(
+                prior.is_rendered(window),
+                "The stable control must remain mounted",
+            )?;
+            require(
+                prior.is_focused(window),
+                "Save shortcut stole focus from a still-rendered control",
+            )?;
+        } else {
+            require(
+                !prior.is_rendered(window),
+                "Disabled initiating control must leave the focus tree",
+            )?;
+            require(
+                pane.read(app).pane_focus.is_focused(window),
+                "Disabled control must transfer focus to the mounted pane",
+            )?;
+        }
+        Ok(current)
+    })
+}
+
+fn activate_pending(
+    cx: &mut VisualTestContext,
+    pane: &Entity<AlbumsPane>,
+    label: &str,
+    pending: fn(&AlbumsPane) -> bool,
+) -> TestResult {
+    tab_to(cx, "Button", label)?;
+    pending_action_focus(cx, pane, "enter", pending, false)?;
+    cx.run_until_parked();
+    Ok(())
+}
+
 fn wait_until(
     cx: &mut VisualTestContext,
     description: &str,
@@ -151,6 +218,94 @@ fn keyboard_first_sync_runs_real_worker_and_persists_only_reviewed_profile(
 fn keyboard_save_shortcut_keeps_first_sync_journey_reachable(cx: &mut TestAppContext) {
     let result = keyboard_first_sync(cx, true);
     assert!(result.is_ok(), "{result:?}");
+}
+
+#[gpui::test]
+fn save_shortcut_preserves_roster_search_focus(cx: &mut TestAppContext) {
+    let result =
+        save_shortcut_from_control(cx, "TextInput", "Search titles, Han or Weibo UID", true);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[gpui::test]
+fn save_shortcut_preserves_stage_tab_focus(cx: &mut TestAppContext) {
+    let result = save_shortcut_from_control(cx, "Tab", "Profile", true);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[gpui::test]
+fn save_shortcut_transfers_disabled_profile_action_focus(cx: &mut TestAppContext) {
+    let result = save_shortcut_from_control(cx, "Button", "Save profile", false);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[gpui::test]
+fn save_shortcut_transfers_disabled_roster_row_focus(cx: &mut TestAppContext) {
+    let result = save_shortcut_from_control(
+        cx,
+        "Button",
+        "Peer synthetic profile · 1 Weibo source",
+        false,
+    );
+    assert!(result.is_ok(), "{result:?}");
+}
+
+fn save_shortcut_from_control(
+    cx: &mut TestAppContext,
+    role: &str,
+    label: &str,
+    keep_original: bool,
+) -> TestResult {
+    let _locale = locale::lock_component_locale_for_test();
+    let fixture = JourneyFixture::new()?;
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        StudioRoot::in_kit(fixture.runtime.clone(), true, window, cx)
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1200.)));
+    cx.update(|window, app| {
+        let mut style = Style::current(app);
+        style.language = Language::En;
+        style.reduce_motion = true;
+        theme::update(app, style, window.appearance());
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let studio = root
+        .read_with(cx, |root, _| StudioRoot::entity(root))
+        .ok_or("Studio root must be mounted")?;
+    cx.simulate_keystrokes("alt-5");
+    cx.run_until_parked();
+    let pane = studio
+        .read_with(cx, |studio, _| studio.albums.clone())
+        .ok_or("Albums did not open with Alt+5")?;
+
+    activate(cx, "New")?;
+    tab_to(cx, "TextInput", "Album name")?;
+    cx.simulate_input(FIRST);
+    tab_to(
+        cx,
+        "TextInput",
+        "Weibo UIDs (comma-separated, primary first)",
+    )?;
+    cx.simulate_input(SOURCE);
+    tab_to(cx, role, label)?;
+    let focus = pending_action_focus(cx, &pane, "ctrl-s", |pane| pane.writing, keep_original)?;
+    wait_until(cx, "saved profile via shortcut", |cx| {
+        Ok(pane.read_with(cx, |pane, _| {
+            !pane.creating && !pane.writing && !pane.loading
+        }))
+    })?;
+    require(
+        cx.update(|window, _| focus.is_focused(window) && focus.is_rendered(window)),
+        "Settled Save stole keyboard focus",
+    )?;
+    require(
+        fixture.db.albums.album_num_for_name(FIRST)?.is_some(),
+        "Shortcut must persist the new profile",
+    )?;
+    fixture.remote.assert_reads(&[]);
+    fixture.remote.assert_sync_calls(&[])?;
+    Ok(())
 }
 
 struct JourneyFixture {
@@ -249,6 +404,175 @@ impl JourneyFixture {
     }
 }
 
+fn start_held_fixture_worker(fixture: &JourneyFixture) -> TestResult<(u64, std::path::PathBuf)> {
+    let draft = AlbumDraft {
+        name: FIRST.to_owned(),
+        uids_text: SOURCE.to_owned(),
+        ..AlbumDraft::default()
+    };
+    fixture
+        .runtime
+        .create_album_sync(draft.to_upsert_req().map_err(|problem| problem.text())?)?;
+    let album_num = fixture
+        .db
+        .albums
+        .album_num_for_name(FIRST)?
+        .ok_or("Missing saved fixture")?;
+    fixture
+        .runtime
+        .bind_primary_sync(FIRST, album_num, DESTINATION)?;
+    let request = super::scoped_sync_request(FIRST)?;
+    require(
+        fixture
+            .runtime
+            .start_album_sync(&request, &[SOURCE.to_owned()])?
+            .ok,
+        "The actual fixture job must start",
+    )?;
+    fixture.wall_pending.recv_timeout(Duration::from_secs(5))?;
+    let state = fixture.runtime.app_state_sync();
+    let [job] = state.active_jobs.as_slice() else {
+        return Err("Expected the actual pending worker".into());
+    };
+    let job_id = job.id;
+    let lock_path = fixture.home.path().join(".weibo2gphotos.lock");
+    require(
+        ProcessLock::new(lock_path.clone()).probe(),
+        "Pending worker must hold the lock",
+    )?;
+
+    Ok((job_id, lock_path))
+}
+
+fn assert_interrupted_fixture_worker(
+    runtime: &DesktopRuntime,
+    db: &SyncDatabase,
+    remote: &FirstProfileFixture,
+    lock_path: std::path::PathBuf,
+    job_id: u64,
+) -> TestResult {
+    require(
+        !ProcessLock::new(lock_path).probe(),
+        "Guard must drain and release the run lock",
+    )?;
+    let state = runtime.app_state_sync();
+    require(
+        state.active_jobs.is_empty(),
+        "Guard must finish the pending job",
+    )?;
+    let last = state.last_outcome.ok_or("Missing drained worker outcome")?;
+    require_equal(&last.id, &job_id)?;
+    require_equal(&last.outcome_kind(), &JobOutcomeKind::Interrupted)?;
+    let runs = db.runs.get_recent_runs(2)?;
+    require_equal(&runs.len(), &1)?;
+    require_equal(&runs[0].status, &Some(RunStatus::Interrupted))?;
+    require(
+        runs[0].completed_at.is_some(),
+        "Drained run must be settled",
+    )?;
+    require_equal(&runs[0].photos_uploaded, &0)?;
+    require(
+        db.query_photo_detail(SOURCE, SYNC_PHOTO)?.is_none(),
+        "Guard abort must not upload a photo",
+    )?;
+    // Only the explicit binding verification occurred. The interrupted
+    // wall read never advanced to the upload-time destination check.
+    remote.assert_reads(&[DESTINATION]);
+    remote.assert_sync_calls(&["user", "wall"])?;
+    Ok(())
+}
+
+#[test]
+fn fixture_worker_guard_disconnects_pending_wall_before_drain() -> TestResult {
+    let fixture = JourneyFixture::new()?;
+    let (job_id, lock_path) = start_held_fixture_worker(&fixture)?;
+    // The actual RAII cleanup sends no release message and drains before
+    // the disposable database can be removed.
+    drop(fixture.worker);
+    assert_interrupted_fixture_worker(
+        &fixture.runtime,
+        &fixture.db,
+        &fixture.remote,
+        lock_path,
+        job_id,
+    )
+}
+
+fn wait_for_fixture_settlement(runtime: &DesktopRuntime, job_id: u64) -> TestResult {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = runtime.app_state_sync();
+        if state.active_jobs.is_empty()
+            && state
+                .last_outcome
+                .as_ref()
+                .is_some_and(|outcome| outcome.id == job_id)
+        {
+            return Ok(());
+        }
+        require(
+            Instant::now() < deadline,
+            "Worker must settle while cleanup is paused",
+        )?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn fixture_cleanup_publishes_stop_before_wall_disconnect() -> TestResult {
+    let mut fixture = JourneyFixture::new()?;
+    let (job_id, lock_path) = start_held_fixture_worker(&fixture)?;
+    let release = fixture
+        .worker
+        .release
+        .take()
+        .ok_or("Missing release sender")?;
+    let mut settled = Err("Disconnect callback did not run".into());
+    // Permit the actual worker to finish during a deliberate scheduling
+    // pause immediately after the sender is disconnected. A stop signal
+    // published only after this callback is too late for run finalization.
+    fixture.runtime.drain_fixture_workers(|| {
+        drop(release);
+        settled = wait_for_fixture_settlement(&fixture.runtime, job_id);
+    });
+    settled?;
+    assert_interrupted_fixture_worker(
+        &fixture.runtime,
+        &fixture.db,
+        &fixture.remote,
+        lock_path,
+        job_id,
+    )
+}
+
+#[test]
+fn fixture_wall_gate_disconnects_before_request() -> TestResult {
+    use w2g_sync::ports::WeiboClientOps;
+
+    let (fixture, pending, release) = FirstProfileFixture::for_keyboard_sync()?;
+    drop(release);
+    let (finished, result) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let aborted = fixture
+            .get_image_wall(SOURCE, None)
+            .is_err_and(|error| error.is_aborted());
+        finished.send((aborted, fixture.assert_sync_calls(&["wall"])))
+    });
+    pending.recv_timeout(Duration::from_secs(5))?;
+    let (aborted, calls) = result.recv_timeout(Duration::from_secs(5))?;
+    worker.join().map_err(|payload| {
+        let detail = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("non-string panic payload");
+        format!("Fixture wall worker panicked: {detail}")
+    })??;
+    require(aborted, "Disconnected gate must return a cancellation")?;
+    calls?;
+    Ok(())
+}
+
 fn keyboard_first_sync(cx: &mut TestAppContext, save_shortcut: bool) -> TestResult {
     let _locale = locale::lock_component_locale_for_test();
     let mut fixture = JourneyFixture::new()?;
@@ -319,35 +643,11 @@ fn prepare_profile(
     }
     cx.simulate_input(SOURCE);
     if save_shortcut {
-        // Dispatch the real shortcut before draining the scheduled write:
-        // the disabled input's first pending frame must still have a
-        // mounted focus target, not only recover after the write finishes.
-        cx.update(|window, app| -> TestResult {
-            require(
-                window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-s")?, app),
-                "Ctrl+S was not dispatched",
-            )?;
-            require(
-                pane.read(app).writing,
-                "the save request must actually be pending",
-            )?;
-            window.refresh();
-            window.draw(app).clear(app);
-            require(
-                pane.read(app).writing,
-                "The first rendered Save frame must still be pending",
-            )?;
-            require(
-                window
-                    .focused(app)
-                    .is_some_and(|handle| handle.is_rendered(window)),
-                "keyboard focus is lost in the pending Save frame",
-            )?;
-            Ok(())
-        })?;
+        // Check the first pending frame, not merely recovery after persistence.
+        pending_action_focus(cx, pane, "ctrl-s", |pane| pane.writing, false)?;
         cx.run_until_parked();
     } else {
-        activate(cx, "Save profile")?;
+        activate_pending(cx, pane, "Save profile", |pane| pane.writing)?;
     }
     wait_until(cx, "saved first profile", |cx| {
         Ok(pane.read_with(cx, |pane, _| {
@@ -502,7 +802,7 @@ fn run_and_observe(
     reject_locked_sync(cx, pane, fixture, before_sync)?;
     let lock_path = fixture.home.path().join(".weibo2gphotos.lock");
 
-    activate(cx, "Sync Album")?;
+    activate_pending(cx, pane, "Sync Album", |pane| pane.sync_starting)?;
     fixture
         .wall_pending
         .recv_timeout(Duration::from_secs(5))

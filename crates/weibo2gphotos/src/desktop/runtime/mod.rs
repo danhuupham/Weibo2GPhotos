@@ -935,8 +935,11 @@ impl DesktopRuntime {
     }
 
     #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
-    pub(super) fn drain_fixture_workers(&self) {
+    pub(super) fn drain_fixture_workers(&self, disconnect: impl FnOnce()) {
+        // Publish the run stop before waking a held provider request, and
+        // disconnect before joining so the request cannot block shutdown.
         self.inner.jobs.begin_shutdown();
+        disconnect();
         self.inner.jobs.drain_worker_blocking();
     }
 

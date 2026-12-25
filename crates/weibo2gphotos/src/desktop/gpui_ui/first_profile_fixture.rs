@@ -5,7 +5,6 @@ use std::io::Cursor;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
 
 use serde_json::Value;
 use w2g_core::net::sina_cdn::{CdnError, ThumbSize, sina_url};
@@ -467,10 +466,14 @@ impl WeiboClientOps for FirstProfileFixture {
             && sync.count("wall") == 1
         {
             let gate = w2g_core::lock_mutex(&sync.wall_gate).take();
-            if let Some((arrived, release)) = gate
-                && arrived.send(()).is_ok()
-                && release.recv_timeout(Duration::from_secs(10)).is_ok()
-            {
+            if let Some((arrived, release)) = gate {
+                // WorkerGuard owns the only release sender. It publishes
+                // stop and drops the sender before draining, including on
+                // assertion failure. Let the bounded UI wait own the
+                // deadline; a second timer could expire before Activity settles.
+                if arrived.send(()).is_err() || release.recv().is_err() {
+                    return Err(WeiboError::aborted("Keyboard sync fixture disconnected"));
+                }
                 return Ok(Self::sync_page());
             }
         }
