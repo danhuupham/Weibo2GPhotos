@@ -241,8 +241,9 @@ is editable on both platforms. On Windows, the two editable groups have
 separate drafts, Save and Revert controls, and scoped Ctrl/Cmd+S.
 **Storage & diagnostics** shows the local database path and offers the same
 sanitized report as Activity. **Advanced** shows the configuration file path
-without editing it. Search matches groups in English and Vietnamese, including
-unaccented input. **Language** has its own searchable picker;
+without editing it. Quit Studio before editing the configuration file.
+Search matches groups in English and Vietnamese, including unaccented input.
+**Language** has its own searchable picker;
 **Appearance & accessibility** holds visual preferences. Each group marks its
 own unsaved edits.
 If no command or saved album matches, Quick Launcher also searches Settings
