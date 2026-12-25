@@ -227,6 +227,8 @@ class GuardTests(unittest.TestCase):
                 ("crates/weibo2gphotos/src/desktop/gpui_ui/albums/mod.rs", True),
                 ("crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs", True),
                 ("crates/weibo2gphotos/src/desktop/gpui_ui/future/nested/component.rs", True),
+                ("crates/weibo2gphotos/src/desktop/types.rs", True),
+                ("crates/weibo2gphotos/src/desktop/config_service.rs", True),
                 (".github/workflows/windows-desktop-preflight.yml", True),
                 (".github/scripts/smoke-windows-studio.py", True),
                 (".github/scripts/test-windows-discard-visual-guard.py", True),

@@ -18,6 +18,8 @@ on:
       - 'crates/weibo2gphotos/src/desktop/runtime/**'
       - 'crates/weibo2gphotos/src/desktop/jobs.rs'
       - 'crates/weibo2gphotos/src/desktop/jobs_maintenance.rs'
+      - 'crates/weibo2gphotos/src/desktop/types.rs'
+      - 'crates/weibo2gphotos/src/desktop/config_service.rs'
       - 'crates/weibo2gphotos/src/platform/lock.rs'
       - 'crates/weibo2gphotos/src/desktop/shell/window.rs'
       - 'crates/weibo2gphotos/src/desktop/gpui_ui/**'
