@@ -356,6 +356,14 @@ jobs:
         # --redact keeps matched secret values out of CI logs.
         run: |
           set -euo pipefail
+          # Betterleaks also consults source-root ignore files even with -i.
+          # Neither is used here; reject entries before they can be opened.
+          for ignore in .betterleaksignore .gitleaksignore; do
+            if [[ -L "$GITHUB_WORKSPACE/$ignore" || -e "$GITHUB_WORKSPACE/$ignore" ]]; then
+              echo 'Checkout-root secret-scan ignore entries are not permitted.' >&2
+              exit 1
+            fi
+          done
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
           cd "$scratch"
