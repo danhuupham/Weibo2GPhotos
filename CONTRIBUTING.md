@@ -111,29 +111,30 @@ that Rust or GPUI behavior passed.
 For developer scripts, prefer modern stable syntax within their supported
 runtimes. The [script syntax check](.github/scripts/check-modern-syntax.sh)
 runs in the required CI classifier for the full CI path; docs-only changes
-leave source files and syntax policy unchanged. It uses Ruff
-0.17.8 pyupgrade (Python 3.12, the Ubuntu X11 system Python), Oxlint 1.99.0
-selected modern JavaScript rules (including the deprecated global `new Buffer()`
-constructor, not all Node API deprecations) with Node 22 syntax checking,
-ShellCheck 0.12.0 with the actual Bash or POSIX shell dialect, actionlint
-1.7.12 for workflow YAML, deprecated workflow commands and inline shell
-scripts, and PSScriptAnalyzer 1.25.0 for explicit cmdlet names, deprecated WMI cmdlets
-and syntax compatibility. PowerShell shims target 7.2 or newer; the literal
-WPF UI Automation probes deliberately target Windows PowerShell 5.1 and are
-statically extracted and parsed without executing them. Owned Python
-stand-ins treat syntax and deprecation warnings as errors. These checks
-do not require preview features, format files automatically, or change the
-native app's runtimes or dependencies. YAML, JSON, TOML and SQLite schema
+leave source files and syntax policy unchanged. It uses Ruff's pyupgrade checks
+(Python 3.12, the Ubuntu X11 system Python), Oxlint for selected modern
+JavaScript rules (including the deprecated global `new Buffer()` constructor,
+not all Node API deprecations) with Node 22 syntax checking, ShellCheck with
+the actual Bash or POSIX shell dialect, actionlint for workflow YAML,
+deprecated workflow commands and inline shell scripts, and PSScriptAnalyzer
+for explicit cmdlet names, deprecated WMI cmdlets and syntax compatibility.
+PowerShell shims target 7.2 or newer; the literal WPF UI Automation probes
+deliberately target Windows PowerShell 5.1 and are statically extracted and
+parsed without executing them.
+Owned Python stand-ins treat syntax and deprecation warnings as errors. These
+checks do not require preview features, format files automatically, or change
+the native app's runtimes or dependencies. YAML, JSON, TOML and SQLite schema
 data remain validated by their existing consumers and fixture checks.
 
 On Linux x86-64, `bash .github/scripts/check-modern-syntax.sh bootstrap`
 downloads only the pinned, SHA-256 verified linter releases into a disposable
-directory. Python 3.12+, Node 22, PowerShell 7.4.6+, Bash, Git, curl,
-sha256sum, tar, xz and unzip must already be present. On other platforms,
-install the listed linter versions and
-PSScriptAnalyzer, then run the command without `bootstrap` from Git Bash
-(set `PYTHON=python` if required). Without bootstrap, the check does not
-download tools; a missing tool fails the check. Both modes require Node 22.
+directory. Python 3.12+, Node 22, PowerShell 7.4.6+, Bash, Git, curl, sha256sum,
+tar, xz and unzip must already be present. On other platforms, install the
+linter versions pinned in the
+[bootstrap script](.github/scripts/check-modern-syntax.sh), including
+PSScriptAnalyzer, then run the command without `bootstrap` from Git Bash (set
+`PYTHON=python` if required). Without bootstrap, the check does not download
+tools; a missing tool fails the check. Both modes require Node 22.
 Keep substantive Python and PowerShell code in tracked script files rather
 than inline shell or workflow bodies, so the same checks validate it.
 
