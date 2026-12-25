@@ -1464,8 +1464,16 @@ impl SettingsPane {
         // The shortcut only submits an unambiguous visible form. Connections
         // always uses its explicit per-service Save buttons.
         match (sections.next(), sections.next()) {
-            (Some(Section::Appearance), None) => self.apply_style(cx),
             (Some(Section::Schedule), None) => self.save_schedule(cx),
+            (Some(section), None) => {
+                if let Some(saved) = self
+                    .original
+                    .as_ref()
+                    .and_then(|original| section.style_changes(original, &Style::current(cx)))
+                {
+                    self.apply_style(saved, cx);
+                }
+            }
             _ => {}
         }
     }
@@ -2537,14 +2545,16 @@ impl SettingsPane {
 pub(super) enum Section {
     Connections,
     Appearance,
+    Language,
     Schedule,
     Advanced,
 }
 
 impl Section {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Connections,
         Self::Appearance,
+        Self::Language,
         Self::Schedule,
         Self::Advanced,
     ];
@@ -2552,7 +2562,8 @@ impl Section {
     fn label_key(self) -> &'static str {
         match self {
             Self::Connections => "Connections",
-            Self::Appearance => "Appearance & language",
+            Self::Appearance => "Appearance & accessibility",
+            Self::Language => "Language",
             Self::Schedule => "Sync & schedules",
             Self::Advanced => "Advanced",
         }
@@ -2560,6 +2571,17 @@ impl Section {
 
     pub(super) fn label(self) -> &'static str {
         tr(self.label_key())
+    }
+
+    // Make the saved baseline advance only for fields owned by the visible group.
+    // The UI keeps previewing both groups until the remaining edits are resolved.
+    fn style_changes(self, original: &Style, preview: &Style) -> Option<Style> {
+        let saved = match self {
+            Self::Appearance => preview.clone().with_language(original.language),
+            Self::Language => original.clone().with_language(preview.language),
+            _ => return None,
+        };
+        (saved != *original).then_some(saved)
     }
 
     fn search_score(self, query: &str) -> Option<(usize, usize)> {
@@ -2571,11 +2593,12 @@ impl Section {
                  Kết nối tài khoản đăng nhập kho khóa hệ điều hành mã quét QR"
             }
             Self::Appearance => {
-                "Appearance & language font text size theme color scheme high contrast density accessibility compact cards \
-                 reduce motion light dark system English Vietnamese copy JSON preview clipboard reset defaults \
-                 Giao diện và ngôn ngữ phông chữ cỡ chữ chủ đề chế độ màu tương phản cao thu gọn thẻ giảm chuyển động \
-                 sáng tối hệ thống tiếng Việt sao chép xem thử bộ nhớ tạm đặt lại mặc định"
+                "Appearance & accessibility font text size theme color scheme high contrast density accessibility compact cards \
+                 reduce motion light dark system copy JSON preview clipboard reset defaults \
+                 Giao diện và trợ năng phông chữ cỡ chữ chủ đề chế độ màu tương phản cao thu gọn thẻ giảm chuyển động \
+                 sáng tối hệ thống sao chép xem thử bộ nhớ tạm đặt lại mặc định"
             }
+            Self::Language => "Language locale Vietnamese ngôn ngữ tiếng Anh",
             Self::Schedule => {
                 "Sync & schedules scheduled cleanup archive trash interval hours times live feed watch minutes \
                  startup and window tray sign in save schedule Đồng bộ và lịch chạy dọn dẹp định kỳ hẹn giờ \
@@ -2599,6 +2622,12 @@ impl Section {
         let keys = commands
             .iter()
             .copied()
+            .chain(
+                Language::CHOICES
+                    .iter()
+                    .filter(|_| self == Self::Language)
+                    .map(|&(_, label)| label),
+            )
             .chain((self == Self::Appearance).then_some("Color scheme"))
             .chain((self == Self::Appearance).then_some("Classic"))
             .chain(font_search_labels().filter(|_| self == Self::Appearance))
@@ -2667,7 +2696,7 @@ impl SettingsPane {
         self.original.is_some()
     }
 
-    fn preview(&mut self, style: Style, cx: &mut Context<'_, Self>) {
+    pub(super) fn preview(&mut self, style: Style, cx: &mut Context<'_, Self>) {
         let original = self.original.take().unwrap_or_else(|| Style::current(cx));
         self.original = (style != original).then_some(original);
         self.appearance_error = None;
@@ -2676,9 +2705,10 @@ impl SettingsPane {
         cx.notify();
     }
 
-    fn apply_style(&mut self, cx: &mut Context<'_, Self>) {
-        if self.original.take().is_some() {
-            cx.emit(Edit::Apply);
+    fn apply_style(&mut self, saved: Style, cx: &mut Context<'_, Self>) {
+        if self.original.is_some() {
+            self.original = (saved != Style::current(cx)).then(|| saved.clone());
+            cx.emit(Edit::Apply(saved));
             self.appearance_error = None;
             clear_notice(NoticeSource::Appearance, cx);
             cx.notify();
@@ -2705,6 +2735,23 @@ impl SettingsPane {
         }
     }
 
+    fn language(&self) -> Div {
+        section_card(
+            IconName::Globe,
+            tr("Language"),
+            tr("Preview changes throughout Studio. Apply to keep them on this computer."),
+        )
+        .child(picker_row(
+            "Language",
+            "style-language-picker",
+            Select::new(&self.pickers.interface_language)
+                .id("language-picker")
+                .w_full()
+                .accessibility_label(tr("Language"))
+                .search_placeholder(tr("Search options")),
+        ))
+    }
+
     fn appearance(&self, cx: &Context<'_, Self>) -> Div {
         let style = Style::current(cx);
         let search_options = tr("Search options");
@@ -2720,18 +2767,9 @@ impl SettingsPane {
         };
         section_card(
             IconName::Palette,
-            tr("Appearance & language"),
+            tr("Appearance & accessibility"),
             tr("Preview changes throughout Studio. Apply to keep them on this computer."),
         )
-        .child(picker_row(
-            "Language",
-            "style-language-picker",
-            Select::new(&self.pickers.interface_language)
-                .id("language-picker")
-                .w_full()
-                .accessibility_label(tr("Language"))
-                .search_placeholder(search_options),
-        ))
         .child(picker_row(
             "Color scheme",
             "style-color-scheme",
@@ -2818,7 +2856,12 @@ impl SettingsPane {
                         "reset-style",
                         tr(RESET_STYLE_LABEL),
                         true,
-                        cx.listener(|this, _, _, cx| this.preview(Style::default(), cx)),
+                        cx.listener(|this, _, _, cx| {
+                            this.preview(
+                                Style::default().with_language(Style::current(cx).language),
+                                cx,
+                            );
+                        }),
                     )
                     .debug_selector(|| "reset-style".into()),
                 ),
@@ -2848,7 +2891,7 @@ impl SettingsPane {
             })))
     }
 
-    fn settings_menu(&self, cx: &Context<'_, Self>) -> Div {
+    fn settings_menu(&self, style: &Style, cx: &Context<'_, Self>) -> Div {
         let searching = !self.search.read(cx).text().is_empty();
         let mut menu = div().flex().flex_col().gap_3().flex_none().child(
             row()
@@ -2877,7 +2920,10 @@ impl SettingsPane {
         for section in Section::ALL {
             let dirty = match section {
                 Section::Connections => self.credentials.as_ref().is_some_and(|form| form.dirty),
-                Section::Appearance => self.previewing(),
+                Section::Appearance | Section::Language => self
+                    .original
+                    .as_ref()
+                    .is_some_and(|original| section.style_changes(original, style).is_some()),
                 Section::Schedule => self.schedule_dirty,
                 Section::Advanced => false,
             };
@@ -2922,6 +2968,7 @@ impl Render for SettingsPane {
             found = true;
             body = body.child(match section {
                 Section::Appearance => self.appearance(cx),
+                Section::Language => self.language(),
                 Section::Connections => self.connections(cx),
                 Section::Schedule => self.schedule(cx),
                 Section::Advanced => self.local_paths(cx),
@@ -2977,7 +3024,7 @@ impl Render for SettingsPane {
                     .flex()
                     .flex_col()
                     .debug_selector(|| "settings-menu".into())
-                    .child(self.settings_menu(cx))
+                    .child(self.settings_menu(&style, cx))
                     .when_some(self.notices.clone(), |menu, notices| {
                         // The spare rail space is independent of the Settings
                         // scroll area and cannot cover the form or its actions.
@@ -3007,9 +3054,11 @@ impl Render for SettingsPane {
                                 .child(
                                     button(
                                         "apply-style",
-                                        tr("Apply appearance"),
+                                        tr("Apply appearance and language"),
                                         true,
-                                        cx.listener(|this, _, _, cx| this.apply_style(cx)),
+                                        cx.listener(|this, _, _, cx| {
+                                            this.apply_style(Style::current(cx), cx);
+                                        }),
                                     )
                                     .primary()
                                     .debug_selector(|| "apply-style".into()),
@@ -3017,7 +3066,7 @@ impl Render for SettingsPane {
                                 .child(
                                     button(
                                         "cancel-style",
-                                        tr("Cancel"),
+                                        tr("Cancel preview"),
                                         true,
                                         cx.listener(|this, _, _, cx| this.cancel_style(cx)),
                                     )
@@ -3154,10 +3203,21 @@ mod tests {
         for (section, terms) in [
             (Section::Connections, &["Connections", "ket noi"][..]),
             (
+                Section::Language,
+                &[
+                    "Language",
+                    "English",
+                    "Vietnamese",
+                    "ngon ngu",
+                    "Tiếng Việt",
+                    "tieng Anh",
+                ],
+            ),
+            (
                 Section::Appearance,
                 &[
-                    "Appearance & language",
-                    "Giao diện và ngôn ngữ",
+                    "Appearance & accessibility",
+                    "Giao diện và trợ năng",
                     "Color scheme",
                     "che do mau",
                     "Compact cards",
@@ -3214,19 +3274,20 @@ mod tests {
             ("syn", Section::Schedule),
             ("sch", Section::Schedule),
             ("goo", Section::Connections),
-            ("eng", Section::Appearance),
+            ("eng", Section::Language),
             ("sched clean", Section::Schedule),
             ("syn hou", Section::Schedule),
             ("goo tok", Section::Connections),
-            ("eng fon", Section::Appearance),
+            ("viet lan", Section::Language),
         ] {
             assert!(search_sections(query).eq([expected]), "{query}");
         }
         assert!(search_sections("syn goo").next().is_none());
-        for query in ["s", "ti"] {
+        assert!(search_sections("eng fon").next().is_none());
+        for (query, other) in [("s", Section::Appearance), ("ti", Section::Language)] {
             let short = search_sections(query).collect::<Vec<_>>();
             assert!(
-                short.contains(&Section::Schedule) && short.contains(&Section::Appearance),
+                short.contains(&Section::Schedule) && short.contains(&other),
                 "{query}"
             );
         }
@@ -4643,6 +4704,20 @@ mod tests {
             assert!(pane.read_with(cx, |pane, app| {
                 pane.previewing() && pane.search.read(app).text().is_empty()
             }));
+
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            });
+            redraw(cx);
+            cx.simulate_input("ngon ngu");
+            assert!(tree(cx)?.contains("Cài đặt · Ngôn ngữ"));
+            cx.simulate_keystrokes("enter");
+            redraw(cx);
+            assert!(cx.debug_bounds("style-language-picker").is_some());
+            assert!(cx.debug_bounds("style-color-scheme").is_none());
+            assert!(pane.read_with(cx, |pane, _| pane.previewing()));
             Some(())
         }
 
@@ -5014,8 +5089,8 @@ mod tests {
             scroll: &gpui::ScrollHandle,
         ) -> Option<()> {
             click(cx, "settings-search")?;
-            // Search -> the four Settings sections -> the notice viewport.
-            for _ in 0..5 {
+            // Tab through every section and once more into the notice viewport.
+            for _ in 0..=Section::ALL.len() {
                 cx.simulate_keystrokes("tab");
                 redraw(cx);
             }

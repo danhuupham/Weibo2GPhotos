@@ -457,13 +457,15 @@ impl StudioRoot {
     fn cycle_theme(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         let mut style = preferences::Style::current(cx);
         style.theme = style.theme.next();
-        self.change_style(style, window, cx);
-        if !self
+        if let Some(pane) = self
             .settings
             .as_ref()
-            .is_some_and(|pane| pane.read(cx).previewing())
+            .filter(|pane| pane.read(cx).previewing())
         {
-            self.save_style(cx);
+            pane.update(cx, |pane, cx| pane.preview(style, cx));
+        } else {
+            self.change_style(style.clone(), window, cx);
+            self.save_style(style, cx);
         }
     }
 
@@ -676,7 +678,7 @@ impl StudioRoot {
                             preferences::Edit::Preview(style) => {
                                 root.change_style(style.clone(), window, cx);
                             }
-                            preferences::Edit::Apply => root.save_style(cx),
+                            preferences::Edit::Apply(style) => root.save_style(style.clone(), cx),
                         },
                     ));
                     pane
@@ -2095,6 +2097,104 @@ mod interaction_tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn settings_shortcut_saves_only_the_visible_language_or_appearance_draft(
+        cx: &mut TestAppContext,
+    ) {
+        use preferences::{Language, Style};
+        let _locale = locale::lock_component_locale_for_test();
+        cx.update(|app| {
+            let mut original = Style::current(app);
+            original.language = Language::En;
+            app.set_global(original);
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let path = runtime.preferences_path();
+        let (_, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(960.), px(560.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("6");
+        let save = if cfg!(target_os = "macos") {
+            "cmd-s"
+        } else {
+            "ctrl-s"
+        };
+        let saved = || Style::parse(&std::fs::read(&path).unwrap()).unwrap();
+        click(cx, "settings-Appearance");
+        assert!(cx.debug_bounds("style-language-picker").is_none());
+        // The toolbar and Launcher share this command. Cycling from System
+        // back to the saved Dark scheme clears the draft without writing.
+        click(cx, "style-color-scheme");
+        click(cx, "style-option-System");
+        assert!(cx.debug_bounds("cancel-style").is_some());
+        click(cx, "studio-theme");
+        assert!(cx.debug_bounds("cancel-style").is_none());
+        assert_eq!(
+            cx.update(|_, app| Style::current(app).theme),
+            theme::Preference::Dark
+        );
+        assert!(!path.exists());
+        click(cx, "style-color-scheme");
+        click(cx, "style-option-Light");
+        click(cx, "settings-Language");
+        assert!(cx.debug_bounds("style-color-scheme").is_none());
+        // Saving an unchanged visible group never creates a file for the hidden draft.
+        cx.simulate_keystrokes(save);
+        cx.run_until_parked();
+        assert!(!path.exists());
+        click(cx, "style-language-picker");
+        click(cx, "style-option-Tiếng Việt");
+        cx.simulate_keystrokes(save);
+        cx.run_until_parked();
+        assert_eq!(saved().language, Language::Vi);
+        assert_eq!(saved().theme, theme::Preference::Dark);
+        assert_eq!(
+            cx.update(|_, app| Style::current(app).theme),
+            theme::Preference::Light
+        );
+        assert!(
+            screen(cx)
+                .is_some_and(|tree| tree.contains("Giao diện và trợ năng · Thay đổi chưa lưu"))
+        );
+        click(cx, "cancel-style");
+        assert_eq!(cx.update(|_, app| Style::current(app)), saved());
+
+        // Now the visible search result, not the selected Language tab,
+        // determines which part of a fresh two-group preview Ctrl+S saves.
+        click(cx, "style-language-picker");
+        click(cx, "style-option-English");
+        click(cx, "settings-search");
+        cx.simulate_input("color scheme");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("style-language-picker").is_none());
+        click(cx, "style-color-scheme");
+        click(cx, "style-option-Light");
+        cx.simulate_keystrokes(save);
+        cx.run_until_parked();
+        assert_eq!(saved().theme, theme::Preference::Light);
+        assert_eq!(saved().language, Language::Vi);
+        assert_eq!(
+            cx.update(|_, app| Style::current(app).language),
+            Language::En
+        );
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Language · Unsaved changes")));
+        click(cx, "settings-Appearance");
+        click_reset_appearance_defaults(cx);
+        assert_eq!(
+            cx.update(|_, app| Style::current(app).language),
+            Language::En
+        );
+        assert_eq!(saved().theme, theme::Preference::Light);
+        click(cx, "cancel-style");
+        assert_eq!(cx.update(|_, app| Style::current(app)), saved());
+        assert!(!temp.path().join("config.toml").exists());
+        assert!(!temp.path().join("state.sqlite3").exists());
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn localized_preferences_preview_cancel_and_apply_without_saving_jobs(cx: &mut TestAppContext) {
         use preferences::{Language, Style};
         let _locale = locale::lock_component_locale_for_test();
@@ -2112,7 +2212,7 @@ mod interaction_tests {
         cx.simulate_resize(size(px(960.), px(560.)));
         cx.run_until_parked();
         cx.simulate_keystrokes("6");
-        click(cx, "settings-Appearance");
+        click(cx, "settings-Language");
         pick_appearance_by_keyboard(
             cx,
             "style-language-picker",
@@ -2121,20 +2221,22 @@ mod interaction_tests {
             "style-option-Tiếng Việt",
             "style-option-English",
         );
-        assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và trợ năng")));
         assert_eq!(&*gpui_component::locale(), "vi");
         click(cx, "style-language-picker");
         assert_picker_search_prompt(cx, "Tìm tùy chọn");
         cx.simulate_keystrokes("escape");
+        click(cx, "settings-Appearance");
         click(cx, "style-color-scheme");
         click(cx, "style-option-Sáng");
         click(cx, "cancel-style");
         assert_eq!(&*gpui_component::locale(), "en");
+        click(cx, "settings-Language");
         click(cx, "style-language-picker");
         assert_picker_search_prompt(cx, "Search options");
         click(cx, "style-option-System");
         let system = Language::System.resolved();
-        let heading = system.translate("Appearance & language");
+        let heading = system.translate("Language");
         assert!(screen(cx).is_some_and(|tree| tree.contains(heading)));
         cx.update(|_, app| assert_eq!(Style::current(app).language, Language::System));
         assert_eq!(&*gpui_component::locale(), system.locale_id());
@@ -2143,8 +2245,10 @@ mod interaction_tests {
         assert!(!path.exists());
         for (width, height) in [(960., 560.), (1440., 900.), (1600., 900.)] {
             cx.simulate_resize(size(px(width), px(height)));
+            click(cx, "settings-Language");
             click(cx, "style-language-picker");
             click(cx, "style-option-Tiếng Việt");
+            click(cx, "settings-Appearance");
             click(cx, "style-color-scheme");
             click(cx, "style-option-Sáng");
             pick_appearance_by_keyboard(
@@ -2178,7 +2282,7 @@ mod interaction_tests {
         cx.simulate_keystrokes("ctrl-j");
         assert!(screen(cx).is_some_and(|tree| tree.contains("Sao chép chẩn đoán")));
         cx.simulate_keystrokes("ctrl-j");
-        assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và trợ năng")));
         cx.simulate_keystrokes("ctrl-j");
         click(cx, "copy-diagnostics");
         let report = cx.update(|_, cx| {
@@ -2188,7 +2292,7 @@ mod interaction_tests {
         });
         assert!(report.contains("Studio") && !report.contains("state.sqlite3"));
         cx.simulate_keystrokes("escape");
-        assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và ngôn ngữ")));
+        assert!(screen(cx).is_some_and(|tree| tree.contains("Giao diện và trợ năng")));
     }
 
     #[cfg(debug_assertions)]
@@ -2481,9 +2585,9 @@ mod interaction_tests {
         root.update(window, |studio, cx| {
             // Block the queue before the first save. Neither task can reach disk before quit.
             studio.style_write = Some(cx.spawn(async |_, _| std::future::pending().await));
-            studio.save_style(cx);
+            studio.save_style(Style::current(cx), cx);
             cx.set_global(latest.clone());
-            studio.save_style(cx);
+            studio.save_style(Style::current(cx), cx);
             cx.set_global(Style::default()); // A later uncommitted preview.
         });
         assert!(!path.exists());

@@ -46,21 +46,24 @@ inspect a running Studio session. **Clear** removes only the keyring entry.
 
 ## Customize Studio
 
-Press **5** outside a text field to open **Settings**. Search in English or
+Press **6** outside a text field to open **Settings**. Search in English or
 Vietnamese, with or without accents. A dot marks groups with unsaved edits. In
-**Appearance & language**, choose **Color scheme** (System, Light or Dark)
+**Appearance & accessibility**, choose **Color scheme** (System, Light or Dark)
 separately from **Theme**. Type in **Default font** to find an installed or
 bundled family. If a selected font is missing on this machine, Studio keeps your
 choice and uses the system font. Expand **Fonts by area** to override the
 default for headings, navigation, content and forms, or tables and logs. You can
-also change text size, contrast, card density and motion. **System** language
-follows the operating system at launch and falls back to English. Album names
-stay as entered.
+also change text size, contrast, card density and motion. Open **Language** to
+choose English, Vietnamese or **System**. System follows the operating system
+at launch and falls back to English. Album names stay as entered.
 
-**Apply appearance** saves the preview in `studio-preferences.json` in the app
-home. **Cancel** restores the previous look. **Reset to defaults** also starts a
-preview. To share a style, choose **Copy theme JSON** and paste it into a text
-file. On another device, copy that JSON, choose **Preview from clipboard**, then
+**Apply appearance and language** saves both previews in
+`studio-preferences.json` in the app home. **Cancel preview** restores both
+to their last saved values. When **Language** or **Appearance & accessibility**
+is the only visible group, **Ctrl+S** (**Cmd+S** on macOS) saves just that
+group and leaves the other preview pending. **Reset to defaults** previews
+appearance defaults without changing your language. To share a style, choose
+**Copy theme JSON** and paste it into a text file. On another device, copy that JSON, choose **Preview from clipboard**, then
 apply it if the result looks right. The
 [format](design/desktop-studio-ui.md#appearance-and-language) includes only
 appearance and language, not your installed font list.
