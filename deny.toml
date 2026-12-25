@@ -7,13 +7,6 @@
 # explicitly selects its own target and features.
 targets = ["x86_64-pc-windows-msvc"]
 
-[advisories]
-ignore = [
-    # chrono was declared unmaintained (2026-12); it has no known
-    # vulnerability. Migrating to jiff is a separate refactor.
-    { id = "RUSTSEC-2026-0543", reason = "chrono maintenance-mode notice, not a vulnerability; migration to jiff tracked separately" },
-]
-
 [licenses]
 allow = [
     "MIT",

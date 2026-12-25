@@ -44,10 +44,10 @@ w2g-db = { path = "../w2g-db" }
 w2g-gphotos = { path = "../w2g-gphotos" }
 w2g-sync = { path = "../w2g-sync" }
 w2g-weibo = { path = "../w2g-weibo" }
-chrono = { workspace = true, features = ["serde"] }
 clap.workspace = true
 ctrlc.workspace = true
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
+jiff.workspace = true
 keyring-core.workspace = true
 rand.workspace = true
 reqwest = { workspace = true, features = ["blocking", "form", "json", "native-tls"] }

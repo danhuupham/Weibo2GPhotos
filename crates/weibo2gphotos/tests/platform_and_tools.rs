@@ -10,7 +10,7 @@ use std::path::Path;
 #[cfg(windows)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde_json::json;
 use tempfile::TempDir;
 use w2g_core::config::{load_config_doc, save_config_doc};
@@ -351,40 +351,21 @@ fn test_desktop_config_persistence_and_clock_helpers() {
         assert!(validate_hhmm(bad).is_err(), "expected error for {bad:?}");
     }
 
-    let now = NaiveDate::from_ymd_opt(2026, 5, 1)
-        .unwrap()
-        .and_hms_opt(16, 35, 0)
-        .unwrap();
+    let now = Date::new(2026, 5, 1).unwrap().at(16, 35, 0, 0);
     let times = vec!["16:35".to_owned(), "23:05".to_owned(), "bad".to_owned()];
     assert_eq!(
         next_scheduled_run(&times, now),
-        Some(
-            NaiveDate::from_ymd_opt(2026, 5, 1)
-                .unwrap()
-                .and_hms_opt(23, 5, 0)
-                .unwrap()
-        )
+        Some(Date::new(2026, 5, 1).unwrap().at(23, 5, 0, 0))
     );
-    let late = NaiveDate::from_ymd_opt(2026, 5, 1)
-        .unwrap()
-        .and_hms_opt(23, 5, 30)
-        .unwrap();
+    let late = Date::new(2026, 5, 1).unwrap().at(23, 5, 30, 0);
     assert_eq!(
         next_scheduled_run(&times, late),
-        Some(
-            NaiveDate::from_ymd_opt(2026, 5, 2)
-                .unwrap()
-                .and_hms_opt(16, 35, 0)
-                .unwrap()
-        )
+        Some(Date::new(2026, 5, 2).unwrap().at(16, 35, 0, 0))
     );
     assert_eq!(next_scheduled_run(&["bad".to_owned()], now), None);
     assert_eq!(next_scheduled_run(&[], now), None);
 
-    let at_1635 = NaiveDate::from_ymd_opt(2026, 5, 1)
-        .unwrap()
-        .and_hms_opt(16, 35, 42)
-        .unwrap();
+    let at_1635 = Date::new(2026, 5, 1).unwrap().at(16, 35, 42, 0);
     assert_eq!(
         due_schedule_slot(&times, at_1635, None).as_deref(),
         Some("2026-05-01 16:35")
@@ -401,28 +382,15 @@ fn test_desktop_config_persistence_and_clock_helpers() {
     );
     assert!(validate_interval_hours(MAX_INTERVAL_HOURS + 1).is_err());
 
-    let anchor = NaiveDate::from_ymd_opt(2026, 5, 1)
-        .unwrap()
-        .and_hms_opt(12, 0, 0)
-        .unwrap();
+    let anchor = Date::new(2026, 5, 1).unwrap().at(12, 0, 0, 0);
     assert_eq!(
         next_interval_run(6, Some(anchor), now),
-        Some(
-            NaiveDate::from_ymd_opt(2026, 5, 1)
-                .unwrap()
-                .and_hms_opt(18, 0, 0)
-                .unwrap()
-        )
+        Some(Date::new(2026, 5, 1).unwrap().at(18, 0, 0, 0))
     );
     assert_eq!(next_interval_run(4, Some(anchor), now), Some(now));
     assert_eq!(
         next_combined_run(&times, 6, Some(anchor), now),
-        Some(
-            NaiveDate::from_ymd_opt(2026, 5, 1)
-                .unwrap()
-                .and_hms_opt(18, 0, 0)
-                .unwrap()
-        )
+        Some(Date::new(2026, 5, 1).unwrap().at(18, 0, 0, 0))
     );
     assert_eq!(next_combined_run(&[], 0, None, now), None);
 }

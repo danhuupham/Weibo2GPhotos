@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chrono::Local;
 use gpui::{
     App, Context, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px,
 };
@@ -158,7 +157,8 @@ impl HistoryEntry {
     }
 
     fn sort_key(&self) -> i64 {
-        parse_stored_datetime(&self.started_at).map_or(0, |stamp| stamp.timestamp_millis())
+        parse_stored_datetime(&self.started_at)
+            .map_or(0, w2g_core::datetime::ArchiveTimestamp::timestamp_millis)
     }
 
     fn summary_text(&self) -> String {
@@ -613,22 +613,19 @@ fn toggle<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, value: T) {
 }
 
 fn local_db_stamp(raw: &str) -> String {
-    parse_stored_datetime(raw).map_or_else(
-        || raw.to_owned(),
-        |stamp| {
-            stamp
-                .with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        },
-    )
+    parse_stored_datetime(raw)
+        .and_then(w2g_core::datetime::ArchiveTimestamp::in_local_zone)
+        .map_or_else(
+            || raw.to_owned(),
+            w2g_core::datetime::ArchiveTimestamp::minute_label,
+        )
 }
 
 /// Whole seconds between two stored UTC stamps, if both parse.
 fn elapsed_seconds(started: &str, finished: &str) -> Option<u64> {
     let start = parse_stored_datetime(started)?;
     let end = parse_stored_datetime(finished)?;
-    let millis = end.signed_duration_since(start).num_milliseconds();
+    let millis = end.duration_since(start).as_millis();
     u64::try_from(millis).ok().map(|millis| millis / 1000)
 }
 
@@ -678,6 +675,31 @@ mod tests {
     }
 
     #[test]
+    fn history_elapsed_uses_real_instants_and_truncates_duration() {
+        assert_eq!(
+            elapsed_seconds("2024-11-03T01:30:00-04:00", "2024-11-03T01:30:00-05:00"),
+            Some(3600)
+        );
+        assert_eq!(
+            elapsed_seconds("2024-03-10T01:59:00-05:00", "2024-03-10T03:00:00-04:00"),
+            Some(60)
+        );
+        assert_eq!(
+            elapsed_seconds("1970-01-01T00:00:00.000000001Z", "1970-01-01T00:00:01Z"),
+            Some(0)
+        );
+        assert_eq!(
+            elapsed_seconds("1970-01-01T00:00:00.000000001Z", "1970-01-01T00:00:00Z"),
+            Some(0)
+        );
+        assert_eq!(
+            elapsed_seconds("1970-01-01T00:00:01Z", "1970-01-01T00:00:00Z"),
+            None
+        );
+        assert_eq!(elapsed_seconds("malformed", "1970-01-01T00:00:00Z"), None);
+    }
+
+    #[test]
     fn merged_history_is_newest_first_and_skips_unknown_kinds() {
         let sync = vec![
             sync_run(1, "2026-12-23 10:00:00"),
@@ -721,7 +743,7 @@ mod tests {
         demo::create(
             &temp.path().join("demo.sqlite3"),
             Scenario::Errors,
-            chrono::Utc::now(),
+            jiff::Timestamp::now(),
         )
         .expect("seed demo history");
         let runtime = DesktopRuntime::demo(temp.path(), Scenario::Errors);

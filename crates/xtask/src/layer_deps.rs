@@ -2,15 +2,16 @@
 //!
 //! Encodes the layer rules from `docs/design/architecture.md`: direct
 //! (non-dev, non-build) dependencies flow strictly downward
-//! (Layer 0 leaf crates -> Layer 1 adapters -> Layer 2 `w2g-sync` ->
+//! (Windows-native leaf, Layer 0 shared crates -> Layer 1 adapters -> Layer 2 `w2g-sync` ->
 //! Layer 3 `weibo2gphotos`), `rusqlite` is confined to `w2g-db`, and the
 //! dev crates (`xtask`, `w2g-guard-hook`) are checked separately.
 
 use serde_json::Value;
 
 /// Architecture layer of an application crate, or `None` if not one.
-fn layer_of(name: &str) -> Option<u8> {
+fn layer_of(name: &str) -> Option<i8> {
     match name {
+        "w2g-native-time" => Some(-1),
         "w2g-core" | "w2g-motion-photo" => Some(0),
         "w2g-db" | "w2g-media" | "w2g-weibo" | "w2g-gphotos" => Some(1),
         "w2g-sync" => Some(2),
@@ -48,14 +49,30 @@ fn layer_violations(metadata: &Value) -> Vec<String> {
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
         for dep in deps {
-            // Only direct production dependencies are layer-checked;
-            // dev/build dependencies are treated separately.
-            if !dep.get("kind").is_none_or(Value::is_null) {
-                continue;
-            }
             let Some(dep_name) = dep.get("name").and_then(Value::as_str) else {
                 continue;
             };
+            let production = dep.get("kind").is_none_or(Value::is_null);
+            let windows = dep.get("target").and_then(Value::as_str) == Some("cfg(windows)");
+            // The safe native leaf has exactly one permitted dependency kind;
+            // only the core may consume it, and only for Windows.
+            if src == "w2g-native-time" {
+                if !production || !windows || dep_name != "windows-sys" {
+                    violations.push(format!(
+                        "{src} -> {dep_name} (native time leaf permits only Windows windows-sys)"
+                    ));
+                }
+                continue;
+            }
+            if dep_name == "w2g-native-time" && (!production || !windows || src != "w2g-core") {
+                violations.push(format!("{src} -> {dep_name} (native time leaf permits only the Windows core dependency)"));
+                continue;
+            }
+            // Other direct production dependencies are layer-checked;
+            // dev/build dependencies are treated separately.
+            if !production {
+                continue;
+            }
             if dep_name == "rusqlite" && src != "w2g-db" {
                 violations.push(format!(
                     "{src} -> rusqlite (rusqlite is confined to w2g-db)"
@@ -129,6 +146,44 @@ mod tests {
             pkg("xtask", &[("serde_json", None)]),
         ]);
         assert_eq!(layer_violations(&meta), Vec::<String>::new());
+    }
+
+    #[test]
+    fn native_time_leaf_is_only_a_windows_core_dependency() {
+        let legal = metadata(&[
+            json!({"name":"w2g-core","dependencies":[{"name":"w2g-native-time","kind":null,"target":"cfg(windows)"}]}),
+            json!({"name":"w2g-native-time","dependencies":[{"name":"windows-sys","kind":null,"target":"cfg(windows)"}]}),
+        ]);
+        assert_eq!(layer_violations(&legal), Vec::<String>::new());
+
+        let illegal = metadata(&[
+            pkg("w2g-core", &[("w2g-native-time", None)]),
+            json!({"name":"w2g-db","dependencies":[{"name":"w2g-native-time","kind":null,"target":"cfg(windows)"}]}),
+            pkg("w2g-sync", &[("w2g-native-time", Some("dev"))]),
+            pkg(
+                "w2g-native-time",
+                &[
+                    ("w2g-db", None),
+                    ("windows-sys", None),
+                    ("serde", Some("dev")),
+                ],
+            ),
+        ]);
+        let violations = layer_violations(&illegal);
+        assert_eq!(violations.len(), 6, "{violations:?}");
+        for edge in [
+            "w2g-core -> w2g-native-time",
+            "w2g-db -> w2g-native-time",
+            "w2g-sync -> w2g-native-time",
+            "w2g-native-time -> w2g-db",
+            "w2g-native-time -> windows-sys",
+            "w2g-native-time -> serde",
+        ] {
+            assert!(
+                violations.iter().any(|violation| violation.contains(edge)),
+                "{violations:?}"
+            );
+        }
     }
 
     #[test]
@@ -236,7 +291,14 @@ mod tests {
             .iter()
             .filter_map(|p| p.get("name").and_then(Value::as_str))
             .collect();
-        for expected in ["w2g-core", "w2g-db", "w2g-sync", "weibo2gphotos", "xtask"] {
+        for expected in [
+            "w2g-native-time",
+            "w2g-core",
+            "w2g-db",
+            "w2g-sync",
+            "weibo2gphotos",
+            "xtask",
+        ] {
             assert!(names.contains(&expected), "missing {expected} in {names:?}");
         }
         let violations = layer_violations(&meta);

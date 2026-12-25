@@ -9,9 +9,10 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use chrono::{Local, NaiveDate};
+use crate::datetime::{local_now, local_time_zone};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use jiff::{Timestamp, civil::Date};
 use regex::Regex;
 
 /// Default log file path relative to the workspace root.
@@ -467,17 +468,19 @@ pub struct FileLogger {
     file_level: LogLevel,
     enable_stderr: bool,
     backup_count: usize,
-    active_date: NaiveDate,
+    active_date: Date,
     file: Option<File>,
 }
 
 /// Return true when the active log has no records newer than `rolled_date`.
 ///
 /// Unreadable mtime counts as not stale so a concurrent writer's records are never discarded.
-fn log_is_stale_for_date(path: &Path, rolled_date: NaiveDate) -> bool {
+fn log_is_stale_for_date(path: &Path, rolled_date: Date) -> bool {
     fs::metadata(path)
         .and_then(|meta| meta.modified())
-        .is_ok_and(|mtime| chrono::DateTime::<Local>::from(mtime).date_naive() <= rolled_date)
+        .ok()
+        .and_then(|mtime| Timestamp::try_from(mtime).ok())
+        .is_some_and(|stamp| stamp.to_zoned_datetime(local_time_zone()).date() <= rolled_date)
 }
 
 impl FileLogger {
@@ -489,9 +492,10 @@ impl FileLogger {
             .ok()
             .filter(|meta| meta.len() > 0)
             .and_then(|meta| meta.modified().ok())
+            .and_then(|mtime| Timestamp::try_from(mtime).ok())
             .map_or_else(
-                || Local::now().date_naive(),
-                |mtime| chrono::DateTime::<Local>::from(mtime).date_naive(),
+                || local_now().date(),
+                |stamp| stamp.to_zoned_datetime(local_time_zone()).date(),
             );
         let file = OpenOptions::new()
             .create(true)
@@ -523,7 +527,7 @@ impl FileLogger {
     }
 
     /// Rotate if local date changed, or rotate explicitly against `rolled_date`.
-    pub fn rotate_if_needed(&mut self, today: NaiveDate) -> io::Result<()> {
+    pub fn rotate_if_needed(&mut self, today: Date) -> io::Result<()> {
         if today <= self.active_date {
             return Ok(());
         }
@@ -538,11 +542,11 @@ impl FileLogger {
 
     /// Record a failed rotation in the fresh log file (date still advances so
     /// every later line does not retry the same failing compression).
-    fn warn_rotation_failed(&mut self, rolled_date: NaiveDate) {
+    fn warn_rotation_failed(&mut self, rolled_date: Date) {
         let Some(file) = self.file.as_mut() else {
             return;
         };
-        let stamp = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        let stamp = local_now().strftime("%Y-%m-%d %H:%M:%S").to_string();
         let line = format_structured_line(
             &stamp,
             LogLevel::Warning,
@@ -560,11 +564,11 @@ impl FileLogger {
     /// Returns whether rotation fully succeeded (compressed or handled by
     /// another process); `false` means compression/clearing failed and the
     /// plaintext file was left in place.
-    pub fn rotate_for_date(&mut self, rolled_date: NaiveDate) -> io::Result<bool> {
+    pub fn rotate_for_date(&mut self, rolled_date: Date) -> io::Result<bool> {
         // Close our active handle before compressing/unlinking on Windows.
         self.file.take();
 
-        let date_suffix = rolled_date.format("%Y-%m-%d");
+        let date_suffix = rolled_date.strftime("%Y-%m-%d");
         let file_name = self.log_path.file_name().map_or_else(
             || "weibo2gphotos.log".to_owned(),
             |n| n.to_string_lossy().into_owned(),
@@ -683,8 +687,8 @@ impl FileLogger {
             return (None, None);
         }
 
-        let now = Local::now();
-        let _ = self.rotate_if_needed(now.date_naive());
+        let now = local_now();
+        let _ = self.rotate_if_needed(now.date());
         if self.file.is_none() {
             // Rotation closed the handle but failed to reopen it; keep appending instead of
             // silently dropping the record.
@@ -694,7 +698,7 @@ impl FileLogger {
                 .open(&self.log_path)
                 .ok();
         }
-        let stamp = now.format("%Y-%m-%d %H:%M:%S");
+        let stamp = now.strftime("%Y-%m-%d %H:%M:%S");
 
         let written_line = write_file.then(|| {
             let line = format_structured_line(
@@ -973,13 +977,15 @@ mod tests {
         let log_path = logger.log_path().to_path_buf();
         let file_name = log_path.file_name().unwrap().to_string_lossy().into_owned();
         let mtime_date = |path: &Path| {
-            chrono::DateTime::<Local>::from(fs::metadata(path).unwrap().modified().unwrap())
-                .date_naive()
+            Timestamp::try_from(fs::metadata(path).unwrap().modified().unwrap())
+                .unwrap()
+                .to_zoned_datetime(local_time_zone())
+                .date()
         };
-        let rolled = mtime_date(&log_path).pred_opt().unwrap();
+        let rolled = mtime_date(&log_path).yesterday().unwrap();
 
         // A concurrent process already produced yesterday's backup.
-        let gz = log_path.with_file_name(format!("{file_name}.{}.gz", rolled.format("%Y-%m-%d")));
+        let gz = log_path.with_file_name(format!("{file_name}.{}.gz", rolled.strftime("%Y-%m-%d")));
         fs::write(&gz, b"backup").unwrap();
 
         // The active log was written after the rolled date, so rotation must keep it.
@@ -997,7 +1003,7 @@ mod tests {
         // A stale active log (mtime on the rolled date) is cleared as before.
         let current = mtime_date(&log_path);
         let gz_today =
-            log_path.with_file_name(format!("{file_name}.{}.gz", current.format("%Y-%m-%d")));
+            log_path.with_file_name(format!("{file_name}.{}.gz", current.strftime("%Y-%m-%d")));
         fs::write(&gz_today, b"backup").unwrap();
         logger.rotate_for_date(current).unwrap();
         assert_eq!(fs::read_to_string(&log_path).unwrap(), "");
@@ -1010,11 +1016,12 @@ mod tests {
         let mut logger = FileLogger::open(dir.path(), LogLevel::Debug, false).unwrap();
         logger.write_record(LogLevel::Info, "test", None, &[], "first record", false);
         let log_path = logger.log_path().to_path_buf();
-        let rolled =
-            chrono::DateTime::<Local>::from(fs::metadata(&log_path).unwrap().modified().unwrap())
-                .date_naive()
-                .pred_opt()
-                .unwrap();
+        let rolled = Timestamp::try_from(fs::metadata(&log_path).unwrap().modified().unwrap())
+            .unwrap()
+            .to_zoned_datetime(local_time_zone())
+            .date()
+            .yesterday()
+            .unwrap();
 
         // Deny creating new files in the log directory (non-inherited write
         // deny for Everyone) so the compression temp file cannot be created;

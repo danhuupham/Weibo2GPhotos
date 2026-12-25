@@ -1,51 +1,44 @@
 //! Value normalizers, sortable float keys, timestamp parsers, and compact status tags.
 
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use jiff::{Timestamp, tz::Offset};
 use w2g_core::constants::MAX_ERROR_TEXT;
-use w2g_core::datetime::{parse_iso_naive_datetime, parse_offset_datetime};
+use w2g_core::datetime::{
+    ArchiveTimestamp, local_now, parse_naive_datetime, parse_offset_datetime,
+};
 use w2g_core::models::normalize_cursor_str;
 
 /// Format current UTC timestamp as `YYYY-MM-DD HH:MM:SS`.
 #[must_use]
 pub(crate) fn now_utc_sql() -> String {
-    Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    Timestamp::now().strftime("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 /// Format current local RFC-3339 timestamp matching `upsert_photos` (`YYYY-MM-DDTHH:MM:SS+HH:MM`).
 #[must_use]
 pub(crate) fn now_local_rfc3339() -> String {
-    Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string()
+    local_now().strftime("%Y-%m-%dT%H:%M:%S%:z").to_string()
 }
 
-/// Parse an ISO-8601 or `YYYY-MM-DD HH:MM:SS` UTC timestamp into `DateTime<Utc>`.
+/// Parse an ISO-8601 or `YYYY-MM-DD HH:MM:SS` UTC timestamp into an archive timestamp.
 #[must_use]
-pub(crate) fn parse_utc_datetime(value: Option<&str>) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_utc_datetime(value: Option<&str>) -> Option<ArchiveTimestamp> {
     let raw = value?.trim();
     if raw.is_empty() {
         return None;
     }
-    if let Some(dt) = parse_offset_datetime(raw) {
-        return Some(dt.with_timezone(&Utc));
-    }
-    if let Some(naive) = parse_iso_naive_datetime(raw, &[]) {
-        return Some(DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc));
-    }
-    let date = NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok()?;
-    let naive = date.and_hms_opt(0, 0, 0)?;
-    Some(DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc))
+    parse_offset_datetime(raw).or_else(|| parse_naive_datetime(raw, Offset::UTC, &["%Y-%m-%d"]))
 }
 
 /// Convert an ISO-8601 or `YYYY-MM-DD HH:MM:SS` timestamp to UTC epoch milliseconds.
 #[must_use]
 pub(crate) fn iso_to_epoch_ms(value: Option<&str>) -> Option<i64> {
-    parse_utc_datetime(value).map(|dt| dt.timestamp_millis())
+    parse_utc_datetime(value).map(ArchiveTimestamp::timestamp_millis)
 }
 
 /// Convert an ISO-8601 timestamp to epoch seconds, tolerating bad or naive input.
 #[must_use]
 pub(crate) fn iso_to_ts(value: Option<&str>) -> Option<f64> {
-    let dt = parse_utc_datetime(value)?;
-    Some(dt.timestamp() as f64 + f64::from(dt.timestamp_subsec_nanos()) / 1e9)
+    parse_utc_datetime(value).map(ArchiveTimestamp::timestamp_f64)
 }
 
 /// Return the epoch timestamp, deriving it from the ISO string when `ts` is `None`.
@@ -131,13 +124,57 @@ pub(crate) fn normalize_cursor(cursor: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
-
     use super::*;
 
     #[test]
+    fn archive_timestamp_derived_values_preserve_fraction_and_offset() {
+        for (raw, millis, seconds) in [
+            (
+                "1969-12-31T23:59:59.999999999Z",
+                -1,
+                -1.0_f64 + 999_999_999.0 / 1e9,
+            ),
+            ("1969-12-31T23:59:59.999Z", -1, -1.0 + 999_000_000.0 / 1e9),
+            (
+                "1969-12-31T23:59:59.123456789Z",
+                -877,
+                -1.0 + 123_456_789.0 / 1e9,
+            ),
+            (
+                "1969-12-31T18:29:59.999-05:30",
+                -1,
+                -1.0 + 999_000_000.0 / 1e9,
+            ),
+            ("1970-01-01", 0, 0.0),
+            ("1970-01-01 00:00:00.1234", 123, 123_400_000.0 / 1e9),
+            ("1970-01-01T08:00:00+08:00", 0, 0.0),
+            (
+                "2016-12-31T23:59:60.123Z",
+                1_483_228_800_123,
+                1_483_228_799.0 + 1_123_000_000.0 / 1e9,
+            ),
+        ] {
+            assert_eq!(iso_to_epoch_ms(Some(raw)), Some(millis), "{raw}");
+            assert_eq!(
+                iso_to_ts(Some(raw)).map(f64::to_bits),
+                Some(seconds.to_bits()),
+                "{raw}"
+            );
+        }
+        for raw in ["invalid", " ", "1970-01-01 00:00", "1970-02-30"] {
+            assert_eq!(iso_to_epoch_ms(Some(raw)), None, "{raw}");
+            assert_eq!(iso_to_ts(Some(raw)), None, "{raw}");
+        }
+        assert_eq!(iso_to_epoch_ms(None), None);
+        assert_eq!(
+            resolve_ts(Some(-1.25), Some("1970-01-01")).map(f64::to_bits),
+            Some((-1.25_f64).to_bits())
+        );
+    }
+
+    #[test]
     fn parses_utc_datetimes_and_normalizes_cursors() {
-        let expected = Utc.with_ymd_and_hms(2026, 11, 28, 4, 34, 56).unwrap();
+        let expected = ArchiveTimestamp::from_timestamp("2026-11-28T04:34:56Z".parse().unwrap());
         assert_eq!(
             parse_utc_datetime(Some("2026-11-28T12:34:56+08:00")),
             Some(expected)
@@ -148,7 +185,9 @@ mod tests {
         );
         assert_eq!(
             parse_utc_datetime(Some("2026-11-28")),
-            Some(Utc.with_ymd_and_hms(2026, 11, 28, 0, 0, 0).unwrap())
+            Some(ArchiveTimestamp::from_timestamp(
+                "2026-11-28T00:00:00Z".parse().unwrap()
+            ))
         );
         assert_eq!(parse_utc_datetime(Some("   ")), None);
         assert_eq!(parse_utc_datetime(None), None);

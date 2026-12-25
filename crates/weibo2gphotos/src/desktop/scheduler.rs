@@ -5,7 +5,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::desktop::types::{BackendError, BackendErrorKind, SyncStartReq};
-use chrono::{Duration as ChronoDuration, Local, NaiveDateTime, NaiveTime};
+use jiff::{
+    SignedDuration, Timestamp,
+    civil::{DateTime, Time},
+};
+use w2g_core::datetime::local_time_zone;
 use w2g_core::logging::log_warn;
 use w2g_core::shutdown::StopEvent;
 
@@ -14,6 +18,14 @@ use crate::desktop::jobs::JobRunner;
 use crate::platform::desktop_config::{DesktopSettings, MAX_INTERVAL_HOURS, validate_hhmm};
 
 const SCHEDULER_POLL_INTERVAL: Duration = Duration::from_secs(15);
+
+fn scheduler_local_time(stamp: Timestamp) -> DateTime {
+    // A civil slot may be only one minute long. Refresh Jiff's cached Unix
+    // zone at the existing 15-second scheduler poll, not on every UI render.
+    #[cfg(not(windows))]
+    jiff::tz::reset_system_time_zone_cache();
+    local_time_zone().to_datetime(stamp)
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum LaneOccupancy {
@@ -54,28 +66,28 @@ enum ScheduledJob {
     Repair,
 }
 
-/// Return the next repeating interval `NaiveDateTime` for `interval_hours`, or `None` when disabled.
+/// Return the next repeating interval `DateTime` for `interval_hours`, or `None` when disabled.
 #[must_use]
 pub fn next_interval_run(
     interval_hours: u32,
-    anchor: Option<NaiveDateTime>,
-    now: NaiveDateTime,
-) -> Option<NaiveDateTime> {
+    anchor: Option<DateTime>,
+    now: DateTime,
+) -> Option<DateTime> {
     if interval_hours == 0 || interval_hours > MAX_INTERVAL_HOURS {
         return None;
     }
-    let candidate = anchor.unwrap_or(now) + ChronoDuration::hours(i64::from(interval_hours));
+    let candidate = anchor.unwrap_or(now) + SignedDuration::from_hours(i64::from(interval_hours));
     Some(candidate.max(now))
 }
 
-/// Return the earliest scheduled local `NaiveDateTime` from either fixed `HH:MM` times or an hour interval.
+/// Return the earliest scheduled local `DateTime` from either fixed `HH:MM` times or an hour interval.
 #[must_use]
 pub fn next_combined_run(
     times: &[String],
     interval_hours: u32,
-    anchor: Option<NaiveDateTime>,
-    now: NaiveDateTime,
-) -> Option<NaiveDateTime> {
+    anchor: Option<DateTime>,
+    now: DateTime,
+) -> Option<DateTime> {
     match (
         next_scheduled_run(times, now),
         next_interval_run(interval_hours, anchor, now),
@@ -87,31 +99,31 @@ pub fn next_combined_run(
     }
 }
 
-/// Return the earliest scheduled local `NaiveDateTime` strictly after `now` for `times`.
+/// Return the earliest scheduled local `DateTime` strictly after `now` for `times`.
 #[must_use]
-pub fn next_scheduled_run(times: &[String], now: NaiveDateTime) -> Option<NaiveDateTime> {
+pub fn next_scheduled_run(times: &[String], now: DateTime) -> Option<DateTime> {
     times
         .iter()
         .filter_map(|raw| validate_hhmm(raw).ok())
-        .filter_map(|valid| NaiveTime::parse_from_str(&valid, "%H:%M").ok())
+        .filter_map(|valid| Time::strptime("%H:%M", &valid).ok())
         .map(|parsed| {
-            let mut candidate = now.date().and_time(parsed);
+            let mut candidate = DateTime::from_parts(now.date(), parsed);
             if candidate <= now {
-                candidate += ChronoDuration::days(1);
+                candidate += SignedDuration::from_hours(24);
             }
             candidate
         })
         .min()
 }
 
-/// Return `"YYYY-MM-DD HH:MM"` when `now.format("%H:%M")` matches `times` and wasn't already fired.
+/// Return `"YYYY-MM-DD HH:MM"` when `now.strftime("%H:%M")` matches `times` and wasn't already fired.
 #[must_use]
 pub fn due_schedule_slot(
     times: &[String],
-    now: NaiveDateTime,
+    now: DateTime,
     last_fired_slot: Option<&str>,
 ) -> Option<String> {
-    let hhmm = now.format("%H:%M").to_string();
+    let hhmm = now.strftime("%H:%M").to_string();
     let matched = times
         .iter()
         .filter_map(|raw| validate_hhmm(raw).ok())
@@ -119,7 +131,7 @@ pub fn due_schedule_slot(
     if !matched {
         return None;
     }
-    let slot = now.format("%Y-%m-%d %H:%M").to_string();
+    let slot = now.strftime("%Y-%m-%d %H:%M").to_string();
     if last_fired_slot == Some(slot.as_str()) {
         return None;
     }
@@ -130,12 +142,12 @@ pub fn due_schedule_slot(
 struct ScheduleTrack {
     last_slot: Option<String>,
     interval_hours: u32,
-    interval_anchor: Option<NaiveDateTime>,
+    interval_anchor: Option<DateTime>,
     pending: bool,
 }
 
 impl ScheduleTrack {
-    fn sync_anchor(&mut self, enabled: bool, interval_hours: u32, now: NaiveDateTime) {
+    fn sync_anchor(&mut self, enabled: bool, interval_hours: u32, now: DateTime) {
         if !enabled || interval_hours == 0 || interval_hours > MAX_INTERVAL_HOURS {
             self.interval_hours = 0;
             self.interval_anchor = None;
@@ -153,7 +165,7 @@ impl ScheduleTrack {
         can_run: bool,
         times: &[String],
         interval_hours: u32,
-        now: NaiveDateTime,
+        now: DateTime,
         is_same_job_active: bool,
     ) {
         if !enabled {
@@ -173,7 +185,7 @@ impl ScheduleTrack {
             self.pending = false;
             if interval_hours > 0
                 && let Some(anchor) = self.interval_anchor
-                && now >= anchor + ChronoDuration::hours(i64::from(interval_hours))
+                && now >= anchor + SignedDuration::from_hours(i64::from(interval_hours))
             {
                 self.interval_anchor = Some(now);
             }
@@ -189,7 +201,7 @@ impl ScheduleTrack {
 
         if interval_hours > 0
             && let Some(anchor) = self.interval_anchor
-            && now >= anchor + ChronoDuration::hours(i64::from(interval_hours))
+            && now >= anchor + SignedDuration::from_hours(i64::from(interval_hours))
         {
             self.interval_anchor = Some(now);
             if !is_same_job_active {
@@ -207,7 +219,7 @@ pub(crate) struct SchedulerTracker {
 
 impl SchedulerTracker {
     /// Synchronize interval anchors with updated schedule settings without firing jobs.
-    pub(crate) fn sync_anchors(&mut self, desktop: &DesktopSettings, now: NaiveDateTime) {
+    pub(crate) fn sync_anchors(&mut self, desktop: &DesktopSettings, now: DateTime) {
         self.sync.sync_anchor(
             desktop.auto_sync_enabled,
             desktop.auto_sync_interval_hours,
@@ -233,7 +245,7 @@ impl SchedulerTracker {
 
     /// Return the active interval anchors `(sync_anchor, trash_anchor)` for next-run previews.
     #[must_use]
-    pub(crate) fn anchors(&self) -> (Option<NaiveDateTime>, Option<NaiveDateTime>) {
+    pub(crate) fn anchors(&self) -> (Option<DateTime>, Option<DateTime>) {
         (self.sync.interval_anchor, self.trash.interval_anchor)
     }
 
@@ -242,7 +254,7 @@ impl SchedulerTracker {
         &mut self,
         desktop: &DesktopSettings,
         has_trash_targets: bool,
-        now: NaiveDateTime,
+        now: DateTime,
         slots: ActiveSlots,
     ) -> DueActions {
         self.sync.evaluate(
@@ -301,8 +313,8 @@ impl ScheduleLoop {
     pub(crate) fn sync_and_anchors(
         &self,
         desktop: &DesktopSettings,
-        now: NaiveDateTime,
-    ) -> (Option<NaiveDateTime>, Option<NaiveDateTime>) {
+        now: DateTime,
+    ) -> (Option<DateTime>, Option<DateTime>) {
         let mut tracker = w2g_core::lock_mutex(&self.tracker);
         tracker.sync_anchors(desktop, now);
         tracker.anchors()
@@ -356,7 +368,7 @@ impl ScheduleLoop {
                 continue;
             }
             let has_trash_targets = allow_maintenance && config.has_trash_targets(&doc);
-            let now = Local::now().naive_local();
+            let now = scheduler_local_time(Timestamp::now());
             let slots = jobs.scheduler_slots();
             let due = w2g_core::lock_mutex(&self.tracker).poll(
                 &doc.desktop,
@@ -440,15 +452,12 @@ impl ScheduleLoop {
 
 #[cfg(test)]
 mod tests {
-    use chrono::NaiveDate;
+    use jiff::civil::Date;
 
     use super::*;
 
-    fn dt(y: i32, m: u32, d: u32, hh: u32, mm: u32, ss: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(y, m, d)
-            .unwrap()
-            .and_hms_opt(hh, mm, ss)
-            .unwrap()
+    fn dt(y: i16, m: i8, d: i8, hh: i8, mm: i8, ss: i8) -> DateTime {
+        Date::new(y, m, d).unwrap().at(hh, mm, ss, 0)
     }
 
     fn settings(
@@ -469,6 +478,46 @@ mod tests {
             auto_trash_interval_hours: trash_hours,
             ..DesktopSettings::default()
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scheduler_observes_system_zone_change_before_next_wall_clock_slot() {
+        const CHILD: &str = "W2G_TEST_SCHEDULER_ZONE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let zone_dir = tempfile::tempdir().unwrap();
+            let zone_file = zone_dir.path().join("zone.tzif");
+            std::fs::copy("/usr/share/zoneinfo/UTC", &zone_file).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "desktop::scheduler::tests::scheduler_observes_system_zone_change_before_next_wall_clock_slot",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("TZ", &zone_file)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let instant: Timestamp = "2024-01-01T12:00:00Z".parse().unwrap();
+        let desktop = settings(true, &["07:00"], 0, false, &[], 0);
+        let mut tracker = SchedulerTracker::default();
+        let before = scheduler_local_time(instant);
+        assert_eq!(before, dt(2024, 1, 1, 12, 0, 0));
+        assert!(!tracker.poll(&desktop, false, before, IDLE).sync);
+        let zone_file = std::env::var_os("TZ").unwrap();
+        std::fs::copy("/usr/share/zoneinfo/America/New_York", zone_file).unwrap();
+        let after = scheduler_local_time(instant);
+        assert_eq!(after, dt(2024, 1, 1, 7, 0, 0));
+        assert!(tracker.poll(&desktop, false, after, IDLE).sync);
     }
 
     const IDLE: ActiveSlots = ActiveSlots {
@@ -507,6 +556,52 @@ mod tests {
         sync: true,
         search_and_trash: true,
     };
+
+    #[test]
+    fn civil_slots_keep_nominal_gap_and_repeated_fold_labels() {
+        let gap = vec!["02:30".to_owned()];
+        let before = dt(2024, 3, 10, 1, 59, 59);
+        let after = dt(2024, 3, 10, 3, 0, 0);
+        assert_eq!(
+            next_scheduled_run(&gap, before),
+            Some(dt(2024, 3, 10, 2, 30, 0))
+        );
+        assert_eq!(due_schedule_slot(&gap, before, None), None);
+        assert_eq!(due_schedule_slot(&gap, after, None), None);
+        assert_eq!(
+            next_scheduled_run(&gap, after),
+            Some(dt(2024, 3, 11, 2, 30, 0))
+        );
+
+        // These two actual instants are the two local 01:30 occurrences in a
+        // DST fold. The scheduler deliberately consumes civil wall time.
+        let first = "2024-11-03T01:30:00-04:00"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::offset(-4).to_time_zone());
+        let second = "2024-11-03T01:30:00-05:00"
+            .parse::<Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::offset(-5).to_time_zone());
+        assert_eq!(
+            second
+                .timestamp()
+                .duration_since(first.timestamp())
+                .as_secs(),
+            3600
+        );
+        let fold = vec!["01:30".to_owned()];
+        let fired = due_schedule_slot(&fold, first.datetime(), None).unwrap();
+        assert_eq!(fired, "2024-11-03 01:30");
+        assert_eq!(
+            due_schedule_slot(&fold, second.datetime(), Some(&fired)),
+            None
+        );
+        assert_eq!(
+            next_scheduled_run(&fold, second.datetime()),
+            Some(dt(2024, 11, 4, 1, 30, 0))
+        );
+    }
 
     #[test]
     fn foreground_dispatch_requires_maintenance_opt_in() {

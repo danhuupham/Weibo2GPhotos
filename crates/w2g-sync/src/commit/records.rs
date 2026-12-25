@@ -63,7 +63,10 @@ pub(super) fn photo_record_from_result(
     last_error: Option<String>,
     caption_applied: bool,
 ) -> PhotoRecord {
-    let taken_at = r.cand.created_at.as_ref().map(chrono::DateTime::to_rfc3339);
+    let taken_at = r
+        .cand
+        .created_at
+        .map(w2g_core::datetime::ArchiveTimestamp::to_rfc3339);
     let ext = photo_ext(&r.cand.large_url);
     PhotoRecord {
         pid: r.cand.pid.clone(),
@@ -129,8 +132,7 @@ impl OwnedPhotoFailure {
             taken_at: res
                 .cand
                 .created_at
-                .as_ref()
-                .map(chrono::DateTime::to_rfc3339),
+                .map(w2g_core::datetime::ArchiveTimestamp::to_rfc3339),
             taken_ts: res.cand.post_ts,
             live_video_url: res.cand.live_video_url.clone(),
         }

@@ -8,8 +8,8 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::Mutex;
 
-    use chrono::{DateTime, FixedOffset};
     use tempfile::TempDir;
+    use w2g_core::datetime::{ArchiveTimestamp, parse_offset_datetime};
     use w2g_core::models::{CaptionStatus, PhotoStatus, PostStatus};
     use w2g_core::shutdown::StopEvent;
     use w2g_media::face_filter::FaceVerdict;
@@ -36,8 +36,8 @@ mod tests {
         screening_ctx, temp_settings_and_db,
     };
 
-    fn dt(iso: &str) -> DateTime<FixedOffset> {
-        DateTime::parse_from_rfc3339(iso).expect("valid rfc3339")
+    fn dt(iso: &str) -> ArchiveTimestamp {
+        parse_offset_datetime(iso).expect("valid rfc3339")
     }
 
     #[test]
@@ -77,6 +77,111 @@ mod tests {
         assert_eq!(
             cands[1].live_video_url.as_deref(),
             Some("https://video.weibo.com/live/pid2.mov")
+        );
+    }
+
+    #[test]
+    fn candidate_timestamp_archive_roundtrip_preserves_subseconds_and_order() {
+        let post = Post {
+            id: "synth_post".to_owned(),
+            created_at: Some(dt("1970-01-01T07:59:59.1234+08:00")),
+            is_original: true,
+            pic_urls: ["synth1", "synth2", "synth3"]
+                .map(|pid| format!("https://wx1.sinaimg.cn/large/{pid}.jpg"))
+                .to_vec(),
+            ..Post::default()
+        };
+        let record = post_record_from_post(&post, PostStatus::Pending);
+        assert_eq!(
+            record.posted_at.as_deref(),
+            Some("1970-01-01T07:59:59.123400+08:00")
+        );
+        assert_eq!(
+            record.posted_ts.map(f64::to_bits),
+            Some((-1.0_f64 + 123_400_000.0 / 1e9).to_bits())
+        );
+
+        let candidates = collect_candidates(&[post], &HashSet::new());
+        let pending = pending_from_candidates(&candidates);
+        assert_eq!(candidates.len(), 3);
+        for ((candidate, row), (wire, epoch)) in candidates.iter().zip(&pending).zip([
+            ("1970-01-01T08:00:01.123400+08:00", 1.0_f64),
+            ("1970-01-01T08:00:00.123400+08:00", 0.0),
+            ("1970-01-01T07:59:59.123400+08:00", -1.0),
+        ]) {
+            let expected_bits = (epoch + 123_400_000.0 / 1e9).to_bits();
+            assert_eq!(candidate.post_ts.map(f64::to_bits), Some(expected_bits));
+            assert_eq!(row.taken_ts.map(f64::to_bits), Some(expected_bits));
+            assert_eq!(row.taken_at.as_deref(), Some(wire));
+            let serialized = serde_json::to_value(candidate).unwrap();
+            assert_eq!(serialized["created_at"], wire);
+            assert_eq!(
+                serde_json::from_value::<Candidate>(serialized).unwrap(),
+                *candidate
+            );
+            let restored = candidate_from_pending(row, None);
+            assert_eq!(restored.created_at, candidate.created_at);
+            assert_eq!(
+                restored
+                    .created_at
+                    .map(ArchiveTimestamp::to_rfc3339)
+                    .as_deref(),
+                Some(wire)
+            );
+            assert_eq!(restored.post_ts.map(f64::to_bits), Some(expected_bits));
+        }
+        // Instant equality alone would also accept a normalized UTC offset.
+        let normalized_utc = dt("1970-01-01T00:00:01.123400+00:00");
+        assert_eq!(Some(normalized_utc), candidates[0].created_at);
+        assert_ne!(
+            normalized_utc.to_rfc3339(),
+            pending[0].taken_at.as_deref().unwrap()
+        );
+
+        let mut row = pending[0].clone();
+        row.taken_ts = Some(-43.5);
+        assert_eq!(
+            candidate_from_pending(&row, None).post_ts.map(f64::to_bits),
+            Some((-43.5_f64).to_bits())
+        );
+
+        let zero = Candidate::new(
+            "synth_post",
+            "synth",
+            "https://wx1.sinaimg.cn/large/synth.jpg",
+        )
+        .with_created_at(Some(dt("1970-01-01T00:00:00.1Z")));
+        assert_eq!(
+            serde_json::to_value(&zero).unwrap()["created_at"],
+            "1970-01-01T00:00:00.100Z"
+        );
+        assert_eq!(
+            pending_from_candidates(&[zero])[0].taken_at.as_deref(),
+            Some("1970-01-01T00:00:00.100+00:00")
+        );
+        assert_eq!(
+            serde_json::to_value(Candidate::default()).unwrap()["created_at"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn archive_out_of_range_picture_order_keeps_source_timestamp() {
+        let post = Post {
+            id: "synth_post".to_owned(),
+            is_original: true,
+            created_at: Some(dt("+262142-12-31T23:59:59+00:00")),
+            pic_urls: ["synth1", "synth2"]
+                .map(|pid| format!("https://wx1.sinaimg.cn/large/{pid}.jpg"))
+                .to_vec(),
+            ..Post::default()
+        };
+        let candidates = collect_candidates(std::slice::from_ref(&post), &HashSet::new());
+        assert_eq!(candidates.len(), 2);
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate.created_at == post.created_at)
         );
     }
 

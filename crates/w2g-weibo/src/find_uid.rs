@@ -336,7 +336,9 @@ pub fn post_match_record(uid: &str, post: &Post) -> FindUidPostMatchRecord {
         url: format!("https://weibo.com/{uid}/{post_id}"),
         post_id,
         mid: post.id.clone(),
-        created_at: post.created_at.map(|t| t.to_rfc3339()),
+        created_at: post
+            .created_at
+            .map(w2g_core::datetime::ArchiveTimestamp::to_rfc3339),
         text: single_line(&post.text),
     }
 }

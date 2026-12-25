@@ -2,10 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Duration, Local, NaiveDateTime, Utc};
+use jiff::{
+    SignedDuration, Timestamp, ZonedDateTime,
+    civil::DateTime,
+    tz::{Offset, TimeZone},
+};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use w2g_core::constants::PHOTO_PENDING;
+use w2g_core::datetime::{ArchiveTimestamp, local_now};
 use w2g_core::models::PostStatus;
 
 use crate::core::scalar;
@@ -121,28 +126,28 @@ pub fn upload_step_minutes(window_minutes: i64) -> i64 {
 /// Build the contiguous bucket keys oldest-first on the local wall clock.
 #[must_use]
 pub fn uploads_axis(days: i64, hours: Option<i64>) -> (Vec<String>, &'static str, i64) {
-    uploads_axis_at(days, hours, Local::now().naive_local())
+    uploads_axis_at(days, hours, local_now().datetime())
 }
 
 #[must_use]
 pub fn uploads_axis_at(
     days: i64,
     hours: Option<i64>,
-    now_local: NaiveDateTime,
+    now_local: DateTime,
 ) -> (Vec<String>, &'static str, i64) {
     let window = upload_window_minutes(days, hours);
     let step = upload_step_minutes(window);
     let fmt = "%Y-%m-%d %H:%M";
     let seconds = step * 60;
-    let epoch = DateTime::UNIX_EPOCH.naive_utc();
-    let pseudo = now_local.signed_duration_since(epoch).num_seconds();
+    let epoch = Offset::UTC.to_datetime(Timestamp::UNIX_EPOCH);
+    let pseudo = now_local.duration_since(epoch).as_secs();
     let floored = pseudo - pseudo.rem_euclid(seconds);
-    let start = epoch + Duration::seconds(floored);
+    let start = epoch + SignedDuration::from_secs(floored);
     let count = (window / step).max(1);
     let mut keys = Vec::with_capacity(usize::try_from(count).unwrap_or(usize::MAX));
     for offset in (0..count).rev() {
-        let dt = start - Duration::minutes(step * offset);
-        keys.push(dt.format(fmt).to_string());
+        let dt = start - SignedDuration::from_mins(step * offset);
+        keys.push(dt.strftime(fmt).to_string());
     }
     (keys, fmt, step)
 }
@@ -213,7 +218,9 @@ pub(crate) fn query_overview_summary(conn: &Connection) -> Result<OverviewSummar
         0
     };
 
-    let seven_days_ago_ms = (Utc::now() - Duration::days(7)).timestamp_millis();
+    let seven_days_ago_ms =
+        ArchiveTimestamp::from_timestamp(Timestamp::now() - SignedDuration::from_hours(7 * 24))
+            .timestamp_millis();
     let processed_last_week: i64 = conn.query_row(
         "SELECT COUNT(*) FROM photos WHERE processed_ms >= ?1",
         params![seven_days_ago_ms],
@@ -299,44 +306,45 @@ pub(crate) fn query_overview_summary(conn: &Connection) -> Result<OverviewSummar
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct SeriesBucketer {
     first_bucket_sec: i64,
     step_seconds: i64,
     count: usize,
     fixed_offset_secs: Option<i64>,
     min_epoch_ms: i64,
+    zone: TimeZone,
 }
 
 impl SeriesBucketer {
     fn from_window(
         days: i64,
         hours: Option<i64>,
-        now_local: DateTime<Local>,
+        now_local: &ZonedDateTime,
     ) -> (Self, Vec<String>, i64, i64) {
-        let now_utc = now_local.with_timezone(&Utc);
-        let now_naive = now_local.naive_local();
+        let now_utc = now_local.timestamp();
+        let now_naive = now_local.datetime();
+        let zone = now_local.time_zone().clone();
         let (keys, _fmt, step) = uploads_axis_at(days, hours, now_naive);
         let window = upload_window_minutes(days, hours);
         let step_seconds = step * 60;
         let count = keys.len().max(1);
         let count_i64 = i64::try_from(count).unwrap_or(i64::MAX);
-        let epoch = DateTime::UNIX_EPOCH.naive_utc();
-        let pseudo_now = now_naive.signed_duration_since(epoch).num_seconds();
+        let epoch = Offset::UTC.to_datetime(Timestamp::UNIX_EPOCH);
+        let pseudo_now = now_naive.duration_since(epoch).as_secs();
         let floored = pseudo_now - pseudo_now.rem_euclid(step_seconds);
         let first_bucket_sec = floored - ((count_i64 - 1) * step_seconds);
 
-        let offset_at = |utc_dt: DateTime<Utc>| -> i64 {
-            i64::from(utc_dt.with_timezone(&Local).offset().local_minus_utc())
-        };
+        let offset_at = |utc_dt: Timestamp| -> i64 { i64::from(zone.to_offset(utc_dt).seconds()) };
         let off_now = offset_at(now_utc);
-        let off_mid = offset_at(now_utc - Duration::minutes(window / 2));
-        let off_old = offset_at(now_utc - Duration::minutes(window + 48 * 60));
+        let off_mid = offset_at(now_utc - SignedDuration::from_mins(window / 2));
+        let off_old = offset_at(now_utc - SignedDuration::from_mins(window + 48 * 60));
         let fixed_offset_secs = (off_now == off_mid && off_now == off_old).then_some(off_now);
         let min_epoch_ms = if let Some(off) = fixed_offset_secs {
             first_bucket_sec.saturating_sub(off).saturating_mul(1000)
         } else {
-            (now_utc - Duration::minutes(window + 48 * 60)).timestamp_millis()
+            ArchiveTimestamp::from_timestamp(now_utc - SignedDuration::from_mins(window + 48 * 60))
+                .timestamp_millis()
         };
 
         let bucketer = Self {
@@ -345,6 +353,7 @@ impl SeriesBucketer {
             count,
             fixed_offset_secs,
             min_epoch_ms,
+            zone,
         };
         (bucketer, keys, step, window)
     }
@@ -357,13 +366,12 @@ impl SeriesBucketer {
         let local_sec = if let Some(off) = self.fixed_offset_secs {
             epoch_ms.div_euclid(1000).checked_add(off)?
         } else {
-            let dt_utc = DateTime::<Utc>::from_timestamp_millis(epoch_ms)?;
-            let epoch = DateTime::UNIX_EPOCH.naive_utc();
-            dt_utc
-                .with_timezone(&Local)
-                .naive_local()
-                .signed_duration_since(epoch)
-                .num_seconds()
+            let dt_utc = Timestamp::from_millisecond(epoch_ms).ok()?;
+            let epoch = Offset::UTC.to_datetime(Timestamp::UNIX_EPOCH);
+            self.zone
+                .to_datetime(dt_utc)
+                .duration_since(epoch)
+                .as_secs()
         };
         if local_sec < self.first_bucket_sec {
             return None;
@@ -399,7 +407,7 @@ pub(crate) fn query_upload_series(
     days: i64,
     hours: Option<i64>,
 ) -> Result<UploadSeries, DbError> {
-    let (bucketer, keys, step, window) = SeriesBucketer::from_window(days, hours, Local::now());
+    let (bucketer, keys, step, window) = SeriesBucketer::from_window(days, hours, &local_now());
     let min_epoch_ms = bucketer.min_epoch_ms();
     let uploaded_counts = bucket_counts(conn, "uploaded_ms", min_epoch_ms, &bucketer, keys.len())?;
     let processed_counts =
@@ -426,6 +434,7 @@ pub(crate) fn query_upload_series(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use w2g_core::datetime::local_time_zone;
 
     fn legacy_bucket_label(
         epoch_ms: i64,
@@ -433,31 +442,81 @@ mod tests {
         key_fmt: &str,
         step: i64,
     ) -> Option<String> {
-        let dt_utc = DateTime::<Utc>::from_timestamp_millis(epoch_ms)?;
-        let local_naive = dt_utc.with_timezone(&Local).naive_local();
-        let local_full = local_naive.format("%Y-%m-%d %H:%M:%S").to_string();
+        let dt_utc = Timestamp::from_millisecond(epoch_ms).ok()?;
+        let local_naive = local_time_zone().to_datetime(dt_utc);
+        let local_full = local_naive.strftime("%Y-%m-%d %H:%M:%S").to_string();
         if local_full.as_str() < first_key {
             return None;
         }
         let step_seconds = step * 60;
-        let epoch = DateTime::UNIX_EPOCH.naive_utc();
-        let pseudo = local_naive.signed_duration_since(epoch).num_seconds();
+        let epoch = Offset::UTC.to_datetime(Timestamp::UNIX_EPOCH);
+        let pseudo = local_naive.duration_since(epoch).as_secs();
         let bucket = pseudo.div_euclid(step_seconds);
-        let floored = DateTime::from_timestamp(bucket * step_seconds, 0)?.naive_utc();
-        Some(floored.format(key_fmt).to_string())
+        let floored = Offset::UTC.to_datetime(Timestamp::from_second(bucket * step_seconds).ok()?);
+        Some(floored.strftime(key_fmt).to_string())
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn series_bucketer_preserves_dst_wall_clock_slots() {
+        const CHILD: &str = "W2G_TEST_SERIES_TZ_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "queries::overview::tests::series_bucketer_preserves_dst_wall_clock_slots",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("TZ", "America/New_York")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+
+        let utc = |text: &str| text.parse::<Timestamp>().unwrap();
+        let fold_a = utc("2024-11-03T01:30:00-04:00");
+        let fold_b = utc("2024-11-03T01:30:00-05:00");
+        assert_eq!(TimeZone::system().to_offset(fold_a).seconds(), -4 * 3600);
+        assert_eq!(TimeZone::system().to_offset(fold_b).seconds(), -5 * 3600);
+        let now = utc("2024-11-03T03:30:00-05:00").to_zoned_datetime(TimeZone::system());
+        let (bucketer, keys, _, _) = SeriesBucketer::from_window(1, Some(12), &now);
+        assert_eq!(bucketer.fixed_offset_secs, None);
+        let a = bucketer.bucket_index(fold_a.as_millisecond()).unwrap();
+        let b = bucketer.bucket_index(fold_b.as_millisecond()).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(keys[a], "2024-11-03 01:30");
+
+        let before = utc("2024-03-10T01:59:59-05:00");
+        let after = utc("2024-03-10T03:00:00-04:00");
+        let now = utc("2024-03-10T04:00:00-04:00").to_zoned_datetime(TimeZone::system());
+        let (bucketer, keys, _, _) = SeriesBucketer::from_window(1, Some(12), &now);
+        assert_eq!(bucketer.fixed_offset_secs, None);
+        let a = bucketer.bucket_index(before.as_millisecond()).unwrap();
+        let b = bucketer.bucket_index(after.as_millisecond()).unwrap();
+        assert_eq!(keys[a], "2024-03-10 01:30");
+        assert_eq!(keys[b], "2024-03-10 03:00");
+        assert_eq!(&keys[a + 1..b], ["2024-03-10 02:00", "2024-03-10 02:30"]);
     }
 
     #[test]
     fn series_bucketer_matches_axis_labels_across_edges() {
-        let now_local = Local::now();
-        let now_ms = now_local.timestamp_millis();
+        let now_local = local_now();
+        let now_ms = now_local.timestamp().as_millisecond();
 
         for (days, hours) in [(1_i64, Some(12_i64)), (14, None), (90, None)] {
             let (bucketer, keys, step, window) =
-                SeriesBucketer::from_window(days, hours, now_local);
+                SeriesBucketer::from_window(days, hours, &now_local);
             let fallback = SeriesBucketer {
                 fixed_offset_secs: None,
-                ..bucketer
+                ..bucketer.clone()
             };
             let first_key = keys.first().map_or("", String::as_str);
             let step_ms = step * 60 * 1000;

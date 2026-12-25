@@ -11,10 +11,10 @@ mod tests {
     use crate::support::{
         MockMedia, MockRpcBackend, MockWeibo, make_patterned_jpeg, temp_settings_and_db,
     };
-    use chrono::DateTime;
     use tempfile::TempDir;
     use w2g_core::config::resolve_albums;
     use w2g_core::config_profiles::{AlbumEntry, MetadataMode, ScreeningMode};
+    use w2g_core::datetime::parse_offset_datetime;
     use w2g_core::shutdown::GracefulShutdown;
     use w2g_db::{SyncDatabase, db_version_token};
     use w2g_gphotos::rpc::client::GPhotosClient;
@@ -40,9 +40,7 @@ mod tests {
                 post_id.clone(),
                 Ok(Post {
                     id: post_id,
-                    created_at: Some(
-                        DateTime::parse_from_rfc3339("2026-04-01T10:00:00+08:00").unwrap(),
-                    ),
+                    created_at: Some(parse_offset_datetime("2026-04-01T10:00:00+08:00").unwrap()),
                     pic_urls: vec![original.clone()],
                     ..Post::default()
                 }),

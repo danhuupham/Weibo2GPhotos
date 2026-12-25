@@ -11,8 +11,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use chrono::DateTime;
     use tempfile::TempDir;
+    use w2g_core::datetime::{ArchiveTimestamp, parse_offset_datetime};
     use w2g_core::logging::{
         LogFieldValue, LoggerInitOptions, setup_logging, shutdown_logging, with_log_context,
     };
@@ -407,9 +407,7 @@ mod tests {
             "p100".to_owned(),
             Ok(Post {
                 id: "p100".to_owned(),
-                created_at: Some(
-                    DateTime::parse_from_rfc3339("2026-04-01T10:00:00+08:00").unwrap(),
-                ),
+                created_at: Some(parse_offset_datetime("2026-04-01T10:00:00+08:00").unwrap()),
                 pic_urls: vec!["https://wx1.sinaimg.cn/large/pic100.jpg".to_owned()],
                 ..Post::default()
             }),
@@ -488,9 +486,7 @@ mod tests {
             "p_dry".to_owned(),
             Ok(Post {
                 id: "p_dry".to_owned(),
-                created_at: Some(
-                    DateTime::parse_from_rfc3339("2026-04-01T10:00:00+08:00").unwrap(),
-                ),
+                created_at: Some(parse_offset_datetime("2026-04-01T10:00:00+08:00").unwrap()),
                 pic_urls: vec!["https://wx1.sinaimg.cn/large/dry_pic.jpg".to_owned()],
                 ..Post::default()
             }),
@@ -583,9 +579,7 @@ mod tests {
             "p_pub".to_owned(),
             Ok(Post {
                 id: "p_pub".to_owned(),
-                created_at: Some(
-                    DateTime::parse_from_rfc3339("2026-04-02T10:00:00+08:00").unwrap(),
-                ),
+                created_at: Some(parse_offset_datetime("2026-04-02T10:00:00+08:00").unwrap()),
                 pic_urls: vec!["https://wx1.sinaimg.cn/large/pub_pic.jpg".to_owned()],
                 ..Post::default()
             }),
@@ -887,11 +881,11 @@ mod tests {
         );
         settings.discovery.wall_page_delay = 3.0;
         let mut post = PostRecord::new("p_recent");
-        post.posted_ts = Some((chrono::Utc::now().timestamp() - 3600) as f64);
+        post.posted_ts = Some((jiff::Timestamp::now().as_second() - 3600) as f64);
         db.discovery
             .record_discovery_page("1001", &["p_recent".to_owned()], &[], None, true, &[post])
             .unwrap();
-        let live_now = chrono::Utc::now().timestamp();
+        let live_now = jiff::Timestamp::now().as_second();
         db.discovery
             .record_uid_wall_checked("1001", live_now - 60, false)
             .unwrap();
@@ -1137,7 +1131,7 @@ mod tests {
     #[test]
     fn partial_destination_roster_keeps_group_watermark_until_binding_is_repaired() {
         let dir = TempDir::new().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let healthy: Vec<String> = (1..=10).map(|i| format!("u{i:02}")).collect();
         let omitted = "u11";
         let (mut settings, db) = temp_settings_and_db(
@@ -1233,7 +1227,7 @@ mod tests {
     #[test]
     fn fast_feed_initial_seed_runs_full_walls_and_persists_watermark() {
         let dir = TempDir::new().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let uids: Vec<String> = (1..=10).map(|i| format!("u{i:02}")).collect();
         let seeded = seed_completed_uids(dir.path(), &uids, now - 60, (now - 3600) as f64);
         let db = Arc::clone(&seeded.db);
@@ -1298,7 +1292,7 @@ mod tests {
     #[test]
     fn fast_feed_checks_saved_cursors_dirty_and_unfollowed_without_touching_clean_timestamps() {
         let dir = TempDir::new().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let clean_ts = now - 300;
         let uids: Vec<String> = (1..=11).map(|i| format!("u{i:02}")).collect();
         let seeded = seed_completed_uids(dir.path(), &uids, clean_ts, (now - 3600) as f64);
@@ -1398,7 +1392,7 @@ mod tests {
     #[test]
     fn fast_feed_dirty_failure_or_stop_prevents_watermark_advancement() {
         let dir = TempDir::new().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let uids: Vec<String> = (1..=10).map(|i| format!("u{i:02}")).collect();
         let seeded = seed_completed_uids(dir.path(), &uids, now - 100, (now - 3600) as f64);
         let db = Arc::clone(&seeded.db);
@@ -1466,7 +1460,7 @@ mod tests {
     #[test]
     fn fast_feed_depth_cap_falls_back_to_full_walls() {
         let dir = TempDir::new().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let uids: Vec<String> = (1..=10).map(|i| format!("u{i:02}")).collect();
         let seeded = seed_completed_uids(dir.path(), &uids, now - 100, (now - 3600) as f64);
         let db = Arc::clone(&seeded.db);
@@ -1514,7 +1508,7 @@ mod tests {
     #[test]
     fn fast_feed_reconcile_trickle_respects_budget() {
         let dir = TempDir::new().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let uids: Vec<String> = (1..=30).map(|i| format!("u{i:02}")).collect();
         let seeded =
             seed_completed_uids(dir.path(), &uids, now - 48 * 3_600, (now - 86_400) as f64);
@@ -1576,7 +1570,7 @@ mod tests {
     #[test]
     fn fast_feed_bypasses_when_scoped_disabled_visitor_or_wall_capped() {
         let dir = TempDir::new().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let uids: Vec<String> = (1..=10).map(|i| format!("u{i:02}")).collect();
 
         for (case_name, supports_feed, scoped_run, max_wall_pages, enabled) in [
@@ -1619,7 +1613,7 @@ mod tests {
     #[test]
     fn fast_feed_pinned_old_post_neither_corrupts_watermark_nor_triggers_closure() {
         let dir = TempDir::new().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let uids: Vec<String> = (1..=10).map(|i| format!("u{i:02}")).collect();
         let seeded = seed_completed_uids(dir.path(), &uids, now - 100, (now - 3600) as f64);
         let db = Arc::clone(&seeded.db);
@@ -1711,7 +1705,7 @@ mod tests {
     #[test]
     fn fast_feed_single_unflagged_old_post_neither_closes_early_nor_poisons_watermark() {
         let dir = TempDir::new().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let uids: Vec<String> = (1..=10).map(|i| format!("u{i:02}")).collect();
         let seeded = seed_completed_uids(dir.path(), &uids, now - 100, (now - 3600) as f64);
         let db = Arc::clone(&seeded.db);
@@ -1809,7 +1803,7 @@ mod tests {
     #[test]
     fn fast_feed_fallback_watermark_tolerates_isolated_non_dirty_failures() {
         let dir = TempDir::new().unwrap();
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let uids: Vec<String> = (1..=10).map(|i| format!("u{i:02}")).collect();
 
         // 1/10 (10%) non-dirty UID failing on initial seed still commits watermark.
@@ -2333,7 +2327,7 @@ mod tests {
             batch.results.truncate(1);
             let result = &mut batch.results[0];
             result.data = Some(Arc::from(b"same".as_slice()));
-            result.cand.created_at = DateTime::parse_from_rfc3339("2019-06-01T00:00:00Z").ok();
+            result.cand.created_at = parse_offset_datetime("2019-06-01T00:00:00Z");
         }
         // The first album already has the item under a different media key in a newer post.
         let mut photo = make_uploaded_dedup_photo("original", "previous", &key);
@@ -2803,7 +2797,7 @@ mod tests {
         let alb1 = group.batches.remove(1);
         group.batches.insert(0, alb1);
         group.batches[0].results[0].cand.created_at =
-            DateTime::from_timestamp(1_672_531_200, 0).map(|dt| dt.fixed_offset());
+            ArchiveTimestamp::from_unix_seconds(1_672_531_200);
 
         let (err, log_contents) =
             capture_group_log(dir.path(), || commit_prepared_group(&ctx, group));

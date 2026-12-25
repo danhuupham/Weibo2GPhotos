@@ -90,6 +90,154 @@ fn parse_weibo_datetime_handles_weibo_iso_naive_and_invalid() {
 }
 
 #[test]
+fn post_timestamp_wire_contract_preserves_offsets_and_autosi_precision() {
+    use w2g_weibo::models::Post;
+
+    for (raw, wire, durable) in [
+        (
+            "1970-01-01T00:00:00.1Z",
+            "1970-01-01T00:00:00.100Z",
+            "1970-01-01T00:00:00.100+00:00",
+        ),
+        (
+            "1970-01-01T08:00:00.1234+08:00",
+            "1970-01-01T08:00:00.123400+08:00",
+            "1970-01-01T08:00:00.123400+08:00",
+        ),
+        (
+            "1969-12-31T18:29:59.123456789-05:30",
+            "1969-12-31T18:29:59.123456789-05:30",
+            "1969-12-31T18:29:59.123456789-05:30",
+        ),
+        (
+            "1970-01-01T00:00:00.000+00:00",
+            "1970-01-01T00:00:00Z",
+            "1970-01-01T00:00:00+00:00",
+        ),
+        (
+            "1970-01-01",
+            "1970-01-01T00:00:00+08:00",
+            "1970-01-01T00:00:00+08:00",
+        ),
+    ] {
+        let post = Post {
+            created_at: parse_weibo_datetime(Some(raw)),
+            ..Post::default()
+        };
+        let serialized = serde_json::to_value(&post).unwrap();
+        assert_eq!(serialized["created_at"], wire, "{raw}");
+        assert_eq!(post.created_at.unwrap().to_rfc3339(), durable, "{raw}");
+        assert_eq!(serde_json::from_value::<Post>(serialized).unwrap(), post);
+    }
+    assert_eq!(
+        serde_json::to_value(Post::default()).unwrap()["created_at"],
+        serde_json::Value::Null
+    );
+}
+
+#[test]
+fn archive_parser_legacy_serde_and_rfc2822_edges() {
+    use w2g_weibo::models::Post;
+
+    // The persisted JSON reader is historically more relaxed than the
+    // public offset timestamp parser.
+    for (raw, canonical) in [
+        ("+10000-01-01T00:00:00Z", "+10000-01-01T00:00:00Z"),
+        ("-0001-01-01T00:00:00Z", "-0001-01-01T00:00:00Z"),
+        ("1970-1-1T0:0:0UTC", "1970-01-01T00:00:00Z"),
+        ("1970-01-01t00:00:00z", "1970-01-01T00:00:00Z"),
+        ("1970-01-01t00:00:00+0000", "1970-01-01T00:00:00Z"),
+        ("1970-1-1t0:0:0+0000", "1970-01-01T00:00:00Z"),
+        ("2012-12-12T12 :12:12Z", "2012-12-12T12:12:12Z"),
+        ("2012-12-12T12: 12:12Z", "2012-12-12T12:12:12Z"),
+        ("2012-12-12T12:12 :12Z", "2012-12-12T12:12:12Z"),
+        ("2012-12-12T12 :12:12−05:30", "2012-12-12T12:12:12-05:30"),
+        ("2012 -12-12T12:12:12Z", "2012-12-12T12:12:12Z"),
+        ("2012- 12-12T12:12:12Z", "2012-12-12T12:12:12Z"),
+        ("2012-12-12T12:12:12 UTC", "2012-12-12T12:12:12Z"),
+        ("1-1-1T0:0:0Z", "0001-01-01T00:00:00Z"),
+    ] {
+        let mut value = serde_json::to_value(Post::default()).unwrap();
+        value["created_at"] = serde_json::json!(raw);
+        let post = serde_json::from_value::<Post>(value).unwrap();
+        assert_eq!(
+            serde_json::to_value(post).unwrap()["created_at"],
+            canonical,
+            "{raw}"
+        );
+    }
+
+    for raw in [
+        "2012-12-12 T12:12:12Z",
+        "2012-12-12T12:12:12 .123Z",
+        "2012-12-12T12:12:12. 123Z",
+        "2012-12-12T12:12:12+000000",
+        "2012-12-12T12:12:12+00:00:00",
+        "2012-12-12T12:12:12+24:00",
+        "2012-12-12T12:12:12 UT",
+        "2012-12-12T12:12:12Z[UTC]",
+        "10000-01-01T00:00:00Z",
+    ] {
+        let mut value = serde_json::to_value(Post::default()).unwrap();
+        value["created_at"] = serde_json::json!(raw);
+        assert!(serde_json::from_value::<Post>(value).is_err(), "{raw}");
+    }
+
+    for raw in ["1970-01-01t00:00:00+0000", "2012-12-12T12 :12:12Z"] {
+        assert_eq!(
+            w2g_core::datetime::parse_offset_datetime(raw),
+            None,
+            "{raw}"
+        );
+    }
+
+    for (raw, canonical) in [
+        ("1 Jan 10000 00:00:00 +0000", "+10000-01-01T00:00:00+00:00"),
+        ("1 Jan 2020 00:00:00 A", "2020-01-01T00:00:00+00:00"),
+        ("1 Jan 2020 00:00:00 EST", "2020-01-01T00:00:00-05:00"),
+        (
+            "1 Jan 2020 00:00:00 GMT (comment)",
+            "2020-01-01T00:00:00+00:00",
+        ),
+        (
+            "1 Jan 2020 00:00:00 GMT (a) (b)",
+            "2020-01-01T00:00:00+00:00",
+        ),
+        (
+            r"1 Jan 2020 00:00:00 GMT (nested (a) \) x) (b)",
+            "2020-01-01T00:00:00+00:00",
+        ),
+        (
+            "1\u{a0}Jan\u{a0}2020\u{a0}00:00:00\u{a0}GMT",
+            "2020-01-01T00:00:00+00:00",
+        ),
+        ("Wed,1 Jan 2020 00:00:00 GMT", "2020-01-01T00:00:00+00:00"),
+        ("1 Jan 2020 00: 00:00 GMT", "2020-01-01T00:00:00+00:00"),
+    ] {
+        assert_eq!(
+            parse_weibo_datetime(Some(raw)).unwrap().to_rfc3339(),
+            canonical,
+            "{raw}"
+        );
+    }
+    for raw in [
+        "1 Jan 2020 00:00:00 XYZ",
+        "1 Jan 2020 00:00:00 UTC",
+        "1 Jan 2020 00:00:00 J",
+        "Wed , 1 Jan 2020 00:00:00 GMT",
+        "Tue, 1 Jan 2020 00:00:00 GMT",
+        "1 Jan 2020 00:00: 00 GMT",
+        "1 Jan 2020 00:00:00 GMT (a) trailing",
+        "1 Jan 2020 00:00:00 GMT (unbalanced",
+        "1 Jan 2020 00:00:00 +2400",
+        "10000-01-01T00:00:00+00:00",
+        "1970-01-01T00:00:00+00:00:00",
+    ] {
+        assert_eq!(parse_weibo_datetime(Some(raw)), None, "{raw}");
+    }
+}
+
+#[test]
 fn parse_followers_count_str_handles_suffixes_and_overflow_guards() {
     assert_eq!(parse_followers_count_str("42"), 42);
     assert_eq!(parse_followers_count_str("1,478"), 1478);

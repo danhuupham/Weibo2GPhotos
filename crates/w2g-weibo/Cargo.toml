@@ -7,9 +7,9 @@ publish = false
 description = "Weibo visitor/cookie session manager, desktop HTTP client, post/search parsers, and UID/follow services for Weibo2GPhotos"
 
 [dependencies]
-chrono = { workspace = true, features = ["serde"] }
 cookie.workspace = true
 cookie_store.workspace = true
+jiff.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
 regex.workspace = true

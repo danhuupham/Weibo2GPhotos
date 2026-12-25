@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use chrono::{Local, NaiveDateTime};
+use jiff::civil::DateTime;
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 use w2g_core::config::Settings;
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
@@ -15,6 +15,7 @@ use w2g_core::credentials::{
     default_credential_store, delete_credential_from, save_credential_if_unchanged,
     save_credential_to, snapshot_credential_baseline,
 };
+use w2g_core::datetime::local_now;
 use w2g_core::logging::{LoggerInitOptions, setup_logging, shutdown_logging};
 use w2g_core::pacing::sleep_with_stop;
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
@@ -545,7 +546,7 @@ impl DesktopRuntime {
                 return Err(error);
             }
         };
-        let now = Local::now().naive_local();
+        let now = local_now().datetime();
         self.inner.jobs.set_run_at_login_flag(run_at_login);
         let (sync_anchor, trash_anchor) = self.inner.scheduler.sync_and_anchors(&desktop, now);
         self.inner.watcher.sync_config_snapshot(
@@ -959,7 +960,7 @@ impl DesktopRuntime {
             #[cfg(feature = "studio-demo")]
             RuntimeMode::Demo(scenario) => super::demo::auth_status(scenario),
         };
-        let now = Local::now().naive_local();
+        let now = local_now().datetime();
         let (sync_anchor, trash_anchor) = self.inner.scheduler.sync_and_anchors(&doc.desktop, now);
         let job_snap = self.inner.jobs.snapshot_for_app_state();
         let db_exists = self.inner.db_path.is_file();
@@ -1054,9 +1055,9 @@ pub(crate) fn with_cleanup_scope(
 pub(crate) fn build_schedule_dto(
     desktop: &DesktopSettings,
     run_at_login: bool,
-    sync_anchor: Option<NaiveDateTime>,
-    trash_anchor: Option<NaiveDateTime>,
-    now: NaiveDateTime,
+    sync_anchor: Option<DateTime>,
+    trash_anchor: Option<DateTime>,
+    now: DateTime,
 ) -> ScheduleDto {
     let next_sync_at = if desktop.auto_sync_enabled {
         next_combined_run(
@@ -1065,7 +1066,7 @@ pub(crate) fn build_schedule_dto(
             sync_anchor,
             now,
         )
-        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+        .map(|dt| dt.strftime("%Y-%m-%d %H:%M").to_string())
     } else {
         None
     };
@@ -1076,7 +1077,7 @@ pub(crate) fn build_schedule_dto(
             trash_anchor,
             now,
         )
-        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+        .map(|dt| dt.strftime("%Y-%m-%d %H:%M").to_string())
     } else {
         None
     };

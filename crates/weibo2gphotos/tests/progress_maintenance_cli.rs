@@ -1346,7 +1346,7 @@ fn seed_operational_json_workspace() -> (TempDir, std::path::PathBuf, std::path:
         )
         .unwrap();
     db.albums.set_album_id("AlbHigh", "gp-aid-high").unwrap();
-    let now_ts = chrono::Utc::now().timestamp() as f64;
+    let now_ts = jiff::Timestamp::now().as_second() as f64;
     let mut photo = PhotoRecord::new("pid1", "p1", PhotoStatus::Uploaded);
     photo.media_key = Some("mk1".to_owned());
     photo.dedup_key = Some("dk1".to_owned());
