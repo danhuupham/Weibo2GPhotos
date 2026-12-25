@@ -34,8 +34,13 @@ OPENER = (50000, "Remove local profile…")
 REVIEW = (50032, f"Remove local profile “{ALBUM}”? Uploaded history and Google Photos items stay unchanged.")
 CANCEL = (50000, "Cancel")
 COMMIT = (50000, "Remove local profile")
-KEYS = {"albums": 0x35, "tab": 9, "enter": 13, "escape": 27}
-UIA_NAMES = tuple(name for _, name in (PROFILE, OPENER, REVIEW, CANCEL, COMMIT, DASHBOARD))
+PHOTOS_PANE = (50026, "Photos")  # Pane's named Region maps to Group, not the sidebar TreeItem.
+LAUNCHER_BUTTON = (50000, "Quick launcher")
+LAUNCHER_DIALOG = (50032, "Studio quick launcher")
+SEARCH = (50004, "Search Studio")
+KEYS = {"alt-4": 0x34, "alt-5": 0x35, "tab": 9, "enter": 13, "escape": 27}
+UIA_NAMES = tuple(name for _, name in (
+    PROFILE, OPENER, REVIEW, CANCEL, COMMIT, DASHBOARD, PHOTOS_PANE, LAUNCHER_BUTTON, LAUNCHER_DIALOG, SEARCH))
 
 # Read only matching names and focused elements under the launched HWND. Never
 # use RootElement, global FocusedElement, UIA invocation or arbitrary values.
@@ -48,7 +53,7 @@ if ($null -eq $root -or $root.Current.ProcessId -ne $owner) { throw 'UIA root ow
 Mark-Stage 'conditions'
 [string[]]$names = $env:W2G_UIA_NAMES.Split([char]'|')
 $visual = $env:W2G_UIA_VISUAL -eq 'discard'
-if ((-not $visual -and $names.Length -ne 6) -or
+if ((-not $visual -and $names.Length -ne 10) -or
         ($visual -and ($names.Length -ne 7 -or $names[2] -ne 'Live Feed Watch interval in minutes'))) {
     throw 'Unexpected fixture name set'
 }
@@ -102,8 +107,13 @@ function Read-Nodes($element, [string]$tag) {
 }
 Read-Nodes $root 'A'
 Mark-Stage 'conditions'
+$dialogName = $P::new($A::NameProperty, $env:W2G_UIA_REVIEW)
+if (-not $visual) {
+    $dialogName = [System.Windows.Automation.OrCondition]::new(
+        $dialogName, $P::new($A::NameProperty, 'Studio quick launcher'))
+}
 $dialogCondition = [System.Windows.Automation.AndCondition]::new(
-    $P::new($A::NameProperty, $env:W2G_UIA_REVIEW),
+    $dialogName,
     $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window))
 Mark-Stage 'find_all'
 $dialogs = $root.FindAll($scope, $dialogCondition)
@@ -203,38 +213,75 @@ def review_ready(state):
             and matches(state["all"], CANCEL)[0]["id"] == matches(state["inside"], CANCEL)[0]["id"])
 
 
+def launcher_ready(state):
+    nodes, inside = state["all"], state["inside"]
+    return (present(nodes, LAUNCHER_DIALOG) and not matches(nodes, REVIEW)
+            and focused(nodes, SEARCH) and focused(inside, SEARCH)
+            and matches(nodes, SEARCH)[0]["id"] == matches(inside, SEARCH)[0]["id"])
+
+
 def send_key(api, hwnd, pid, key, state, target=None):
     require(key in KEYS, "unapproved key")
-    # Enter only opens the exact Profile tab/review or cancels the exact known
-    # review. Missing/duplicate labels, wrong focus, or another review fail closed.
+    nodes = state["all"]
+    no_dialog = not matches(nodes, REVIEW) and not matches(nodes, LAUNCHER_DIALOG)
+    # Enter never activates a launcher command or commits a profile removal.
     if key == "enter":
-        require(target in (PROFILE, OPENER, CANCEL) and focused(state["all"], target),
+        require(target in (PROFILE, OPENER, CANCEL, LAUNCHER_BUTTON) and focused(nodes, target),
                 "Enter requires exact unambiguous intended control focus")
         if target == CANCEL:
-            require(review_ready(state), "Cancel is not in the expected synthetic review")
+            require(review_ready(state) and not matches(nodes, LAUNCHER_DIALOG),
+                    "Cancel is not in the expected synthetic review")
         else:
-            require(not matches(state["all"], REVIEW), "review already open")
+            require(no_dialog and (target != LAUNCHER_BUTTON or present(nodes, PHOTOS_PANE)),
+                    "expected the intended workspace with no dialog")
     elif key == "escape":
-        require(review_ready(state), "Escape requires the exact synthetic review")
+        require(launcher_ready(state) if target == LAUNCHER_DIALOG else
+                target is None and review_ready(state) and not matches(nodes, LAUNCHER_DIALOG),
+                "Escape requires the intended focused synthetic dialog")
     else:
-        require(not matches(state["all"], REVIEW), "navigation refused while review is open")
-    send_pair(api, hwnd, pid, KEYS[key])
+        require(no_dialog, "navigation refused while a dialog is open")
+        if key == "alt-4":
+            require(present(nodes, DASHBOARD) and present(nodes, LAUNCHER_BUTTON),
+                    "Photos shortcut requires the owned Studio workspace")
+        elif key == "alt-5":
+            require(present(nodes, PHOTOS_PANE) and focused(nodes, LAUNCHER_BUTTON),
+                    "Albums shortcut requires restored launcher-button focus in Photos")
+    send_pair(api, hwnd, pid, KEYS[key], alt=key in ("alt-4", "alt-5"))
 
 
-def send_pair(api, hwnd, pid, vk):
-    """Send the one virtual key selected by the journey's semantic guard."""
+def send_pair(api, hwnd, pid, vk, *, alt=False):
+    """Send one guarded key, optionally one of the two fixed workspace chords."""
+    require(not alt or vk in (0x34, 0x35), "unapproved Alt chord")
     require(c.sizeof(probe.Input) == (40 if c.sizeof(probe.HANDLE) == 8 else 28),
             "unexpected INPUT ABI")
-    events = (probe.Input * 2)()
-    for event, flags in zip(events, (0, 2)):
+    sequence = ((vk, 0), (vk, 2))
+    if alt:
+        sequence = ((0x12, 0), *sequence, (0x12, 2))
+    events = (probe.Input * len(sequence))()
+    for event, (key, flags) in zip(events, sequence, strict=True):
         event.kind = 1
-        event.payload.keyboard = probe.KeyboardInput(vk, 0, flags, 0, 0)
+        event.payload.keyboard = probe.KeyboardInput(key, 0, flags, 0, 0)
     probe.active_desktop(api)
     require(not any(api.GetAsyncKeyState(k) & 0x8000
                     for k in (0x10, 0x11, 0x12, 0x5B, 0x5C, vk)), "key or modifier already held")
     foreground(api, hwnd, pid)
-    require(api.SendInput(2, events, c.sizeof(probe.Input)) == 2,
-            "incomplete Studio key pair; no retry")
+    inserted = api.SendInput(len(events), events, c.sizeof(probe.Input))
+    if 0 < inserted < len(events):
+        # SendInput may have inserted only the prefix, leaving our Alt or
+        # action key held down. Attempt only those missing releases, once.
+        prefix = sequence[:inserted]
+        held = {key for key, flags in prefix if flags == 0}
+        held.difference_update(key for key, flags in prefix if flags == 2)
+        releases = [events[i] for i, (key, flags) in enumerate(sequence)
+                    if flags == 2 and key in held]
+        cleanup = (probe.Input * len(releases))(*releases)
+        # Neither a switch of foreground owner nor loss of the input desktop
+        # permits even release-only input. Never retry the original command.
+        probe.active_desktop(api)
+        foreground(api, hwnd, pid)
+        require(api.SendInput(len(cleanup), cleanup, c.sizeof(probe.Input)) == len(cleanup),
+                "incomplete Studio key sequence and release-only cleanup; no retry")
+    require(inserted == len(events), "incomplete Studio key sequence; no retry")
 
 
 def snapshot(home):
@@ -331,7 +378,21 @@ class Journey:
     def run(self):
         before = snapshot(self.home)
         self.wait("owned Dashboard accessibility tree", lambda s: present(s["all"], DASHBOARD), limit=30)
-        self.key("albums")  # Existing unmodified 5 shortcut outside inputs.
+        self.key("alt-4")
+        self.wait("Photos pane, not just its sidebar row", lambda s: present(s["all"], PHOTOS_PANE))
+        self.key("tab")
+        self.key("tab")
+        self.wait("tabbed Quick launcher button", lambda s: focused(s["all"], LAUNCHER_BUTTON))
+        self.key("enter", LAUNCHER_BUTTON)
+        self.wait("launcher with search focused inside", launcher_ready)
+        self.key("escape", LAUNCHER_DIALOG)
+        self.wait("launcher dismissed and its Photos toolbar button refocused", lambda s:
+                  not matches(s["all"], LAUNCHER_DIALOG) and present(s["all"], PHOTOS_PANE)
+                  and focused(s["all"], LAUNCHER_BUTTON))
+        self.key("alt-5")
+        self.wait("Albums Profile tab after Alt+5", lambda s:
+                  present(s["all"], PROFILE) and not matches(s["all"], PHOTOS_PANE))
+        require(snapshot(self.home) == before, "launcher keyboard journey changed synthetic fixture")
         self.tab_to(PROFILE)
         self.key("enter", PROFILE)
         self.tab_to(OPENER)
@@ -392,7 +453,7 @@ def run_demo(binary, api, journey_type, prefix):
 def run(binary):
     uia.uia_preflight()
     run_demo(binary, native_api(), Journey, "w2g-windows-smoke-")
-    print("Windows Studio demo passed: scoped profile removal Escape/Enter Cancel, "
+    print("Windows Studio demo passed: Photos launcher focus restored and Alt+5 opened Albums, scoped profile removal Escape/Enter Cancel, "
           "opener focus restored, synthetic fixture unchanged, clean Close. No tray or high-DPI claim.")
 
 
