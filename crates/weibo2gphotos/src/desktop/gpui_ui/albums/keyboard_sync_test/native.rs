@@ -129,18 +129,22 @@ async fn retire_native_window(
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
 
     let hwnd = window.update(cx, |_, window, _| -> TestResult<HWND> {
-        let handle = HasWindowHandle::window_handle(window)?;
+        let handle = HasWindowHandle::window_handle(window)
+            .map_err(|error| format!("Cannot read native fixture window handle: {error}"))?;
         let RawWindowHandle::Win32(handle) = handle.as_raw() else {
             return Err("Native fixture has no Win32 window".into());
         };
         let hwnd = handle.hwnd.get() as HWND;
-        let mut owner = 0;
+        let mut process_id = 0;
         // SAFETY: only query the live HWND supplied by this GPUI window.
         // Windows writes a process ID through a valid local pointer.
-        let owned =
-            unsafe { GetWindowThreadProcessId(hwnd, &raw mut owner) == GetCurrentThreadId() }
-                && owner == std::process::id();
-        require(owned, "Not the fixture's own native UI thread")?;
+        let window_thread = unsafe { GetWindowThreadProcessId(hwnd, &raw mut process_id) };
+        // SAFETY: queries the calling thread ID; no handle or pointer is accessed.
+        let current_ui = unsafe { GetCurrentThreadId() };
+        require(
+            window_thread == current_ui && process_id == std::process::id(),
+            "Not the fixture's own native UI thread",
+        )?;
         window.remove_window();
         Ok(hwnd)
     })??;
