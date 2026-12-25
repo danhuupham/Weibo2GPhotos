@@ -435,7 +435,7 @@ impl ReadyPool {
         let mut guard = lock_mutex(&self.state);
         guard.closed = true;
         guard.used_bytes = 0;
-        let items = guard.items.drain(..).collect();
+        let items = Vec::from(std::mem::take(&mut guard.items));
         let non_upload = std::mem::take(&mut guard.non_upload);
         drop(guard);
         self.space_cv.notify_all();

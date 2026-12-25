@@ -3,7 +3,6 @@
 //! Key items: `UploadQuality`, `ScottyTicket`, `CommitItem`, `MediaItem`.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use prost::bytes::{Buf, BufMut};
 use prost::encoding::{
@@ -537,11 +536,7 @@ struct LibraryClustersRespWire {
 }
 
 pub(crate) fn current_unix_secs() -> i64 {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    i64::try_from(secs).unwrap_or(i64::MAX)
+    w2g_core::datetime::now_unix_seconds()
 }
 
 fn device_info_wire(model: &str, make: &str, android_api_version: i64) -> DeviceInfoWire {

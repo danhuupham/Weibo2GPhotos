@@ -5,7 +5,6 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use cookie_store::{CookieDomain, CookieExpiration};
 use reqwest::cookie::CookieStore as ReqwestCookieStore;
@@ -132,9 +131,7 @@ where
 }
 
 pub(crate) fn current_epoch_seconds() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
+    w2g_core::datetime::now_unix_seconds_f64()
 }
 
 /// Return the `.weibo_visitor_cache.json` path inside `app_home`.

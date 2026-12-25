@@ -1,7 +1,7 @@
 //! Identify a bounded top-level ISO-BMFF/QuickTime container without decoding its tracks.
 
 pub(super) fn mime(mut bytes: &[u8]) -> Option<&'static str> {
-    let first: &[u8; 4] = bytes.get(4..8)?.try_into().ok()?;
+    let first = bytes.get(4..)?.first_chunk::<4>()?;
     let legacy_mov = matches!(first, b"mdat" | b"wide" | b"moov" | b"free" | b"skip");
     let mut brand = None;
     let mut movie = false;

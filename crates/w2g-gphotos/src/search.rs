@@ -6,7 +6,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -143,10 +143,7 @@ fn with_budget_file_lock<R>(state_path: &Path, f: impl FnOnce() -> R) -> Option<
 pub type ClockFn = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 fn system_clock() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64()
+    w2g_core::datetime::now_unix_seconds_f64()
 }
 
 /// Rolling-window counter keeping search RPC calls under Google Photos' 60-call / 45-min ceiling.
