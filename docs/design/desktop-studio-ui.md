@@ -229,7 +229,7 @@ the new read completes.
 
 #### Settings
 
-**Connections** checks status without fetching account data from either service.
+**Accounts** checks status without fetching account data from either service.
 Windows uses the OS keyring for editing credentials and offers **Sign in with
 QR…**
 ([`weibo_qr.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/weibo_qr.rs)) to
@@ -239,10 +239,13 @@ shows [read-only mounted credentials](../../README.md#set-up-linux-sync). **Sync
 preferences on Windows; on Linux it is informational. **Sync & schedules**
 is editable on both platforms. On Windows, the two editable groups have
 separate drafts, Save and Revert controls, and scoped Ctrl/Cmd+S.
-**Advanced** shows local file paths. Search matches
-groups in English and Vietnamese, including unaccented input. **Language**
-has its own searchable picker; **Appearance & accessibility** holds visual
-preferences. Each group marks its own unsaved edits.
+**Storage & diagnostics** shows the local database path and offers the same
+sanitized report as Activity. **Advanced** shows the configuration file path
+without editing it. Quit Studio before editing the configuration file.
+Search matches groups in English and Vietnamese, including unaccented input.
+**Language** has its own searchable picker;
+**Appearance & accessibility** holds visual preferences. Each group marks its
+own unsaved edits.
 If no command or saved album matches, Quick Launcher also searches Settings
 groups. For example, enter **cleanup mode** and select **Settings · Sync &
 schedules** to open that group without saving or discarding other Settings

@@ -1,4 +1,4 @@
-//! GPUI Settings: local connection readiness and editable schedule timers.
+//! GPUI Settings: local accounts, preferences, schedules and diagnostics.
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -24,6 +24,7 @@ use w2g_core::config_profiles::{
 };
 use w2g_core::shutdown::StopEvent;
 
+use super::activity::{DIAGNOSTICS_DISCLOSURE, diagnostics_clipboard};
 use super::appearance::Choice;
 use super::input::{Input, InputChanged};
 use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, Notices};
@@ -1570,7 +1571,7 @@ impl SettingsPane {
 
     pub(crate) fn save(&mut self, cx: &mut Context<'_, Self>) {
         let mut sections = self.visible_sections(cx);
-        // The shortcut only submits an unambiguous visible form. Connections
+        // The shortcut only submits an unambiguous visible form. Accounts
         // always uses its explicit per-service Save buttons.
         match (sections.next(), sections.next()) {
             (Some(Section::Schedule), None) => self.save_schedule(cx),
@@ -2191,7 +2192,7 @@ impl SettingsPane {
         } else {
             message("{} · Credential readiness checked locally", &[&backend])
         };
-        let mut content = section_card(IconName::Network, tr("Connections"), &subtitle)
+        let mut content = section_card(IconName::Network, Section::Connections.label(), &subtitle)
             .debug_selector(|| "settings-connections-content".to_owned());
         if self.credentials.is_none() && !self.runtime.is_demo() {
             content = content.child(note(tr(READ_ONLY)));
@@ -2770,68 +2771,101 @@ impl SettingsPane {
             )
     }
 
-    fn local_paths(&self, cx: &App) -> Div {
-        let mut card = section_card(
+    fn storage_diagnostics(&self, cx: &Context<'_, Self>) -> Div {
+        section_card_with_subtitle(
             IconName::HardDrive,
-            tr("Local files"),
-            tr("Studio stores its settings and photo history on this computer."),
-        );
-        for (label, id, path, status) in [
-            (
-                tr("Configuration file"),
-                "settings-config-path-pending",
-                self.app.as_ref().map(|app| app.config_path.as_str()),
-                Some(tr("Checking Studio status…")),
+            Section::Storage.label(),
+            gpui::text!(
+                id = "settings-storage-description",
+                tr("Local database for photo history and album profiles.")
             ),
-            (
-                tr("Local database"),
-                "settings-db-path-pending",
-                self.app.as_ref().map(|app| app.db_path.as_str()),
-                None,
+        )
+        .debug_selector(|| "settings-storage-content".to_owned())
+        .child(local_path(
+            tr("Local database"),
+            "settings-db-path-pending",
+            self.app.as_ref().map(|app| app.db_path.as_str()),
+            cx,
+        ))
+        .child(
+            block()
+                .child(title(tr("Diagnostics")))
+                .child(note(gpui::text!(
+                    id = "settings-diagnostics-disclosure",
+                    tr(DIAGNOSTICS_DISCLOSURE)
+                )))
+                .child(
+                    row().child(
+                        button(
+                            "settings-copy-diagnostics",
+                            tr("Copy diagnostics"),
+                            self.app.is_some(),
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(app) = &this.app {
+                                    cx.write_to_clipboard(diagnostics_clipboard(app));
+                                    show_notice(
+                                        NoticeSource::Diagnostics,
+                                        "Diagnostics copied.",
+                                        cx,
+                                    );
+                                }
+                            }),
+                        )
+                        .debug_selector(|| "settings-copy-diagnostics".to_owned()),
+                    ),
+                ),
+        )
+    }
+
+    fn advanced(&self, cx: &App) -> Div {
+        section_card_with_subtitle(
+            IconName::FileText,
+            Section::Advanced.label(),
+            gpui::text!(
+                id = "settings-advanced-description",
+                tr("Configuration file used by Studio. Quit Studio before editing it.")
             ),
-        ] {
-            let row = block().child(title(label));
-            card = card.child(if let Some(path) = path {
-                row.child(
-                    note(gpui::text!(id = id, path.to_owned()))
-                        .min_w_0()
-                        .whitespace_normal(),
-                )
-            } else {
-                row.child(pending_line(id, 180., status, cx))
-            });
-        }
-        card
+        )
+        .debug_selector(|| "settings-advanced-content".to_owned())
+        .child(local_path(
+            tr("Configuration file"),
+            "settings-config-path-pending",
+            self.app.as_ref().map(|app| app.config_path.as_str()),
+            cx,
+        ))
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Section {
     General,
-    Connections,
     Appearance,
     Language,
+    Connections,
     Schedule,
+    Storage,
     Advanced,
 }
 
 impl Section {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::General,
-        Self::Connections,
         Self::Appearance,
         Self::Language,
+        Self::Connections,
         Self::Schedule,
+        Self::Storage,
         Self::Advanced,
     ];
 
     fn label_key(self) -> &'static str {
         match self {
             Self::General => "General",
-            Self::Connections => "Connections",
+            Self::Connections => "Accounts",
             Self::Appearance => "Appearance & accessibility",
             Self::Language => "Language",
             Self::Schedule => "Sync & schedules",
+            Self::Storage => "Storage & diagnostics",
             Self::Advanced => "Advanced",
         }
     }
@@ -2851,15 +2885,23 @@ impl Section {
         (saved != *original).then_some(saved)
     }
 
-    fn search_score(self, query: &str) -> Option<(usize, usize)> {
+    fn search_score(self, query: &str) -> Option<(bool, usize, usize)> {
         let mut words = search_words(query).peekable();
         words.peek()?;
+        // A complete multi-word destination title is more specific than
+        // matching the same words separately in another group's controls.
+        // Single words still retain the existing broad/partial-match behavior.
+        let exact_title = search_words(query).nth(1).is_some()
+            && Language::CHOICES.iter().any(|&(language, _)| {
+                let label = vietnamese_fold(language.translate(self.label_key()));
+                search_words(&label).eq(search_words(query))
+            });
         let terms = match self {
             Self::General => {
                 "General startup window tray sign in close Windows login launch khởi động cửa sổ khay chung"
             }
             Self::Connections => {
-                "Connections Weibo Google Photos account cookie keyring credential login authentication token QR scan \
+                "Accounts Connections Weibo Google Photos account cookie keyring credential login authentication token QR scan \
                  Kết nối tài khoản đăng nhập kho khóa hệ điều hành mã quét QR"
             }
             Self::Appearance => {
@@ -2874,9 +2916,12 @@ impl Section {
                  save schedule Đồng bộ và lịch chạy dọn dẹp định kỳ hẹn giờ \
                  theo dõi bảng tin phút lưu lịch"
             }
+            Self::Storage => {
+                "Storage local files paths database SQLite diagnostics photo history \
+                 Lưu trữ cơ sở dữ liệu trên máy chẩn đoán"
+            }
             Self::Advanced => {
-                "Advanced storage local files paths database configuration SQLite diagnostics \
-                 Nâng cao tệp cấu hình lưu trữ cơ sở dữ liệu trên máy"
+                "Advanced configuration file config.toml local files paths Nâng cao tệp cấu hình"
             }
         };
         let commands: &[&str] = match self {
@@ -2893,6 +2938,8 @@ impl Section {
                 "Search & Trash",
                 "Archive to Trash",
             ],
+            Self::Storage => &["Local database", "Diagnostics", "Copy diagnostics"],
+            Self::Advanced => &["Configuration file"],
             _ => &[],
         };
         let keys = commands
@@ -2921,21 +2968,24 @@ impl Section {
         }
         let terms = vietnamese_fold(&terms);
         let titles = vietnamese_fold(&titles);
-        words.try_fold((0, 0), |(exact_hits, title_hits), query| {
-            // Keep one- and two-letter prefixes broad. Longer whole words
-            // outrank partial matches; only break partial ties with titles.
-            let long_word = query.chars().nth(2).is_some();
-            let exact = search_words(&terms)
-                .filter(|word| word.starts_with(query))
-                .map(|word| long_word && word == query)
-                .max()?;
-            let title_prefix =
-                long_word && !exact && search_words(&titles).any(|word| word.starts_with(query));
-            Some((
-                exact_hits + usize::from(exact),
-                title_hits + usize::from(title_prefix),
-            ))
-        })
+        let (exact_hits, title_hits) =
+            words.try_fold((0, 0), |(exact_hits, title_hits), query| {
+                // Keep one- and two-letter prefixes broad. Longer whole words
+                // outrank partial matches; only break partial ties with titles.
+                let long_word = query.chars().nth(2).is_some();
+                let exact = search_words(&terms)
+                    .filter(|word| word.starts_with(query))
+                    .map(|word| long_word && word == query)
+                    .max()?;
+                let title_prefix = long_word
+                    && !exact
+                    && search_words(&titles).any(|word| word.starts_with(query));
+                Some((
+                    exact_hits + usize::from(exact),
+                    title_hits + usize::from(title_prefix),
+                ))
+            })?;
+        Some((exact_title, exact_hits, title_hits))
     }
 }
 
@@ -3169,7 +3219,7 @@ impl SettingsPane {
 
     fn settings_menu(&self, style: &Style, cx: &Context<'_, Self>) -> Div {
         let searching = !self.search.read(cx).text().is_empty();
-        let mut menu = div().flex().flex_col().gap_3().flex_none().child(
+        let mut menu = div().flex().flex_col().gap_1().flex_none().child(
             row()
                 .child(
                     div()
@@ -3204,7 +3254,7 @@ impl SettingsPane {
                     .as_ref()
                     .is_some_and(|original| section.style_changes(original, style).is_some()),
                 Section::Schedule => self.schedule_dirty,
-                Section::Advanced => false,
+                Section::Storage | Section::Advanced => false,
             };
             let label = section.label();
             let selected = !searching && self.section == section;
@@ -3257,7 +3307,8 @@ impl Render for SettingsPane {
                 Section::Language => self.language(),
                 Section::Connections => self.connections(cx),
                 Section::Schedule => self.schedule(cx),
-                Section::Advanced => self.local_paths(cx),
+                Section::Storage => self.storage_diagnostics(cx),
+                Section::Advanced => self.advanced(cx),
             });
         }
         if !found {
@@ -3370,6 +3421,10 @@ fn display_stamp(raw: &str) -> String {
 }
 
 fn section_card(icon: IconName, heading: &str, subtitle: &str) -> Div {
+    section_card_with_subtitle(icon, heading, subtitle.to_owned())
+}
+
+fn section_card_with_subtitle(icon: IconName, heading: &str, subtitle: impl IntoElement) -> Div {
     card().min_w_0().child(
         div()
             .flex()
@@ -3380,7 +3435,7 @@ fn section_card(icon: IconName, heading: &str, subtitle: &str) -> Div {
                     .child(Icon::new(icon).size_5().text_color(tone(Tone::Accent)))
                     .child(with_role_font(title(heading).text_lg(), FontRole::Headings)),
             )
-            .child(note(subtitle.to_owned())),
+            .child(note(subtitle)),
     )
 }
 
@@ -3405,6 +3460,24 @@ fn title(text: &str) -> gpui::Stateful<Div> {
         .text_size(px(16.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(text.to_owned())
+}
+
+fn local_path(label: &str, id: &'static str, path: Option<&str>, cx: &App) -> Div {
+    let row = block().child(title(label));
+    if let Some(path) = path {
+        row.child(
+            note(gpui::text!(id = id, path.to_owned()))
+                .min_w_0()
+                .whitespace_normal(),
+        )
+    } else {
+        row.child(pending_line(
+            id,
+            180.,
+            Some(tr("Checking Studio status…")),
+            cx,
+        ))
+    }
 }
 
 // One animation/announcement for a related group of placeholder lines.
@@ -3487,7 +3560,10 @@ mod tests {
     #[test]
     fn search_finds_group_titles_and_controls_in_either_language() {
         for (section, terms) in [
-            (Section::Connections, &["Connections", "ket noi"][..]),
+            (
+                Section::Connections,
+                &["Accounts", "tai khoan", "Connections", "ket noi"][..],
+            ),
             (
                 Section::General,
                 &[
@@ -3531,8 +3607,12 @@ mod tests {
                 ],
             ),
             (
+                Section::Storage,
+                &["Storage & diagnostics", "Dữ liệu trên máy", "chan doan"],
+            ),
+            (
                 Section::Advanced,
-                &["Advanced", "Nâng cao", "Dữ liệu trên máy"],
+                &["Advanced", "Nâng cao", "Configuration file"],
             ),
         ] {
             for query in terms {
@@ -3543,6 +3623,36 @@ mod tests {
             }
         }
         assert!(search_sections("unknown fixture").next().is_none());
+    }
+
+    #[test]
+    fn storage_advanced_and_accounts_search_are_distinct() {
+        for (query, expected) in [
+            ("storage & diagnostics", "Storage & diagnostics"),
+            ("local database", "Storage & diagnostics"),
+            ("SQLite", "Storage & diagnostics"),
+            ("chan doan", "Storage & diagnostics"),
+            ("Dữ liệu trên máy", "Storage & diagnostics"),
+            ("Lưu trữ và chẩn đoán", "Storage & diagnostics"),
+            ("Copy diagnostics", "Storage & diagnostics"),
+            ("configuration file", "Advanced"),
+            ("config.toml", "Advanced"),
+            ("tệp cấu hình", "Advanced"),
+            ("nang cao", "Advanced"),
+            ("Nâng cao", "Advanced"),
+            ("giao dien va tro nang", "Appearance & accessibility"),
+            ("Accounts", "Accounts"),
+            ("Tài khoản", "Accounts"),
+            ("Connections", "Accounts"),
+            ("ket noi", "Accounts"),
+        ] {
+            assert!(
+                search_sections(&vietnamese_fold(query))
+                    .map(Section::label_key)
+                    .eq([expected]),
+                "{query} must open only {expected}"
+            );
+        }
     }
 
     #[test]
@@ -3863,6 +3973,12 @@ mod tests {
                 "settings-cleanup-scope-pending",
                 "Checking saved cleanup scope…",
                 "Saved cleanup scope is unavailable.",
+            ),
+            (
+                Section::Storage,
+                "settings-db-path-pending",
+                "Checking Studio status…",
+                "fixture/state.sqlite3",
             ),
             (
                 Section::Advanced,
@@ -4298,6 +4414,274 @@ mod tests {
                 check_rejected_schedule(cx).is_some(),
                 "use the real Settings save shortcut"
             );
+        }
+
+        #[gpui::test]
+        fn storage_diagnostics_waits_for_status_and_uses_the_activity_report(
+            cx: &mut TestAppContext,
+        ) {
+            assert_eq!(check_storage_diagnostics(cx), Some(()));
+        }
+
+        const DIAGNOSTICS_SENTINEL: &str = "clipboard before diagnostics";
+        const DIAGNOSTICS_DB: &str = "fixture-private-db/state.sqlite3";
+        const DIAGNOSTICS_CONFIG: &str = "fixture-private-config/config.toml";
+
+        fn check_storage_diagnostics(cx: &mut TestAppContext) -> Option<()> {
+            let (studio, cx, _temp) = compact_settings(cx, Language::En)?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            check_storage_menu(cx)?;
+            check_pending_storage_diagnostics(&pane, cx)?;
+            let mut app = diagnostics_snapshot();
+            app.db_path = DIAGNOSTICS_DB.into();
+            app.config_path = DIAGNOSTICS_CONFIG.into();
+            pane.update(cx, |pane, cx| {
+                pane.app = Some(app.clone());
+                // Preserve a usable loaded snapshot during an ongoing refresh.
+                cx.notify();
+            });
+            redraw(cx);
+            let storage = tree(cx)?;
+            assert!(storage.contains(DIAGNOSTICS_DB) && !storage.contains(DIAGNOSTICS_CONFIG));
+            assert!(storage.contains("Excludes names, paths, IDs and raw errors."));
+            assert!(cx.debug_bounds("settings-db-path-pending").is_none());
+            click(cx, "settings-copy-diagnostics")?;
+            let report = cx.update(|_, app| app.read_from_clipboard()?.text())?;
+            assert!(report.contains(
+                "Sync · uploading · preview=false · stopping=false · rejected=2 · failed=1"
+            ));
+            assert!(!report.contains("fixture-private") && !report.contains("987654321"));
+            assert_notice(cx, "studio-notice-diagnostics", "Diagnostics copied.", true)?;
+            assert!(!studio.read_with(cx, |studio, _| studio.copied_activity));
+
+            click(cx, "settings-Advanced")?;
+            let advanced = tree(cx)?;
+            assert!(advanced.contains(DIAGNOSTICS_CONFIG) && !advanced.contains(DIAGNOSTICS_DB));
+            assert!(advanced.contains("Quit Studio before editing it."));
+            assert!(cx.debug_bounds("settings-copy-diagnostics").is_none());
+            assert!(cx.debug_bounds("settings-save-schedule").is_none());
+            assert!(cx.debug_bounds("settings-save-general").is_none());
+            check_activity_copy_parity(&studio, cx, app, report)
+        }
+
+        fn check_storage_menu(cx: &mut VisualTestContext) -> Option<()> {
+            assert!(
+                cx.debug_bounds("settings-Storage").is_some(),
+                "Storage & diagnostics needs a distinct destination"
+            );
+            let menu = cx.debug_bounds("settings-menu")?;
+            let mut previous = None;
+            for id in [
+                "settings-General",
+                "settings-Appearance",
+                "settings-Language",
+                "settings-Connections",
+                "settings-Schedule",
+                "settings-Storage",
+                "settings-Advanced",
+            ] {
+                let bounds = cx.debug_bounds(id)?;
+                assert!(menu.contains(&bounds.center()));
+                assert!(
+                    previous.is_none_or(|bottom| bounds.top() >= bottom),
+                    "{id} is out of order"
+                );
+                previous = Some(bounds.bottom());
+            }
+            Some(())
+        }
+
+        fn check_pending_storage_diagnostics(
+            pane: &Entity<SettingsPane>,
+            cx: &mut VisualTestContext,
+        ) -> Option<()> {
+            pane.update(cx, |pane, cx| {
+                pane.app = None;
+                pane.refreshing = true;
+                cx.notify();
+            });
+            redraw(cx);
+            click(cx, "settings-Storage")?;
+            assert!(cx.debug_bounds("settings-db-path-pending").is_some());
+            assert!(cx.debug_bounds("settings-config-path-pending").is_none());
+            let pending = tree(cx)?;
+            assert!(pending.contains("Checking Studio status…"));
+            assert!(!pending.contains(DIAGNOSTICS_DB) && !pending.contains(DIAGNOSTICS_CONFIG));
+            cx.update(|_, app| {
+                app.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    DIAGNOSTICS_SENTINEL.into(),
+                ));
+            });
+            click(cx, "settings-copy-diagnostics")?;
+            assert_eq!(
+                cx.update(|_, app| app.read_from_clipboard()?.text())
+                    .as_deref(),
+                Some(DIAGNOSTICS_SENTINEL)
+            );
+            assert!(cx.debug_bounds("studio-notice-diagnostics").is_none());
+
+            Some(())
+        }
+
+        fn check_activity_copy_parity(
+            studio: &Entity<StudioRoot>,
+            cx: &mut VisualTestContext,
+            app: AppStateDto,
+            report: String,
+        ) -> Option<()> {
+            let dashboard = studio.read_with(cx, |studio, _| studio.dashboard.clone());
+            cx.simulate_keystrokes("ctrl-j");
+            redraw(cx);
+            dashboard.update(cx, |pane, cx| {
+                pane.app = Some(app);
+                cx.notify();
+            });
+            redraw(cx);
+            let active_viewport = cx.debug_bounds("scrollbar-overlay")?;
+            scroll_at(cx, active_viewport.center(), -1_500.);
+            cx.update(|_, app| {
+                app.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    DIAGNOSTICS_SENTINEL.into(),
+                ));
+            });
+            click(cx, "copy-diagnostics")?;
+            assert_eq!(
+                cx.update(|_, app| app.read_from_clipboard()?.text()),
+                Some(report)
+            );
+            assert!(studio.read_with(cx, |studio, _| studio.copied_activity));
+            assert!(cx.debug_bounds("studio-notice-diagnostics").is_none());
+            assert!(cx.debug_bounds("activity-copy-notice").is_some());
+            assert!(tree(cx)?.contains("Diagnostics copied."));
+            cx.simulate_keystrokes("ctrl-j");
+            redraw(cx);
+            assert!(!studio.read_with(cx, |studio, _| studio.copied_activity));
+            assert!(cx.debug_bounds("activity-copy-notice").is_none());
+            assert_notice(cx, "studio-notice-diagnostics", "Diagnostics copied.", true)?;
+            Some(())
+        }
+
+        fn diagnostics_snapshot() -> AppStateDto {
+            use crate::desktop::types::{ActiveJobDto, JobKind, JobPhase, JobProgressDto};
+            let mut app = fixture();
+            app.auth.gp_auth_detail = "fixture-private-token".into();
+            app.auth.weibo_detail = "fixture-private-cookie".into();
+            app.active_jobs.push(ActiveJobDto {
+                id: 987_654_321,
+                kind: JobKind::Sync,
+                started_at: "fixture-private-time".into(),
+                stop_requested: false,
+                dry_run: false,
+                scope: Some("fixture-private-scope".into()),
+                progress: JobProgressDto {
+                    phase: JobPhase::Uploading,
+                    message: "fixture-private-error".into(),
+                    album: Some("Album Mẫu fixture-private".into()),
+                    uid: Some("fixture-private-uid".into()),
+                    photos_rejected: 2,
+                    photos_failed: 1,
+                    ..JobProgressDto::default()
+                },
+            });
+            app.active_job = app.active_jobs.first().cloned();
+            app
+        }
+
+        #[gpui::test]
+        fn readonly_settings_routes_preserve_hidden_drafts_and_save_scope(cx: &mut TestAppContext) {
+            assert_eq!(check_readonly_routes(cx), Some(()));
+        }
+
+        fn check_readonly_routes(cx: &mut TestAppContext) -> Option<()> {
+            let (studio, cx, temp) = compact_settings(cx, Language::Vi)?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            let config = temp.path().join("config.toml");
+            let original = "[desktop]\nlive_watch_interval_minutes = 60\nclose_to_tray = false\n";
+            std::fs::write(&config, original).ok()?;
+            pane.update(cx, |pane, cx| {
+                let mut app = fixture();
+                app.schedule.live_watch_interval_minutes = 60;
+                app.schedule.close_to_tray = false;
+                pane.flags
+                    .bind_general(GeneralSettings::from(&app.schedule));
+                pane.bind_schedule(&app.schedule, cx);
+                pane.app = Some(app);
+                pane.flags.close_to_tray = true;
+                pane.timers[TimerField::WatchMinutes as usize]
+                    .update(cx, |input, cx| input.set_text("73", cx));
+                pane.refresh_dirty(cx);
+                let mut style = Style::current(cx);
+                style.theme = if style.theme == Preference::Light {
+                    Preference::Dark
+                } else {
+                    Preference::Light
+                };
+                pane.preview(style, cx);
+                assert!(pane.general_dirty() && pane.schedule_dirty && pane.previewing());
+            });
+            redraw(cx);
+            let preview = cx.update(|_, app| Style::current(app));
+            click(cx, "settings-search")?;
+            cx.simulate_input("chan doan");
+            redraw(cx);
+            assert!(cx.debug_bounds("settings-storage-content").is_some());
+            assert!(cx.debug_bounds("settings-advanced-content").is_none());
+            let save = if cfg!(target_os = "macos") {
+                "cmd-s"
+            } else {
+                "ctrl-s"
+            };
+            cx.simulate_keystrokes(save);
+            redraw(cx);
+            assert_eq!(std::fs::read(&config).ok()?.as_slice(), original.as_bytes());
+            let launcher = if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            };
+            for (query, label, visible, hidden) in [
+                (
+                    "tep cau hinh",
+                    "Cài đặt · Nâng cao",
+                    "settings-advanced-content",
+                    "settings-storage-content",
+                ),
+                (
+                    "local database",
+                    "Cài đặt · Lưu trữ và chẩn đoán",
+                    "settings-storage-content",
+                    "settings-advanced-content",
+                ),
+                (
+                    "ket noi",
+                    "Cài đặt · Tài khoản",
+                    "settings-connections-content",
+                    "settings-storage-content",
+                ),
+            ] {
+                cx.simulate_keystrokes(launcher);
+                redraw(cx);
+                cx.simulate_input(query);
+                assert!(tree(cx)?.contains(label), "Launcher must find {query}");
+                cx.simulate_keystrokes("enter");
+                redraw(cx);
+                assert!(cx.debug_bounds(visible).is_some() && cx.debug_bounds(hidden).is_none());
+                cx.simulate_keystrokes(save);
+                redraw(cx);
+                assert_eq!(std::fs::read(&config).ok()?.as_slice(), original.as_bytes());
+                assert!(pane.read_with(cx, |pane, app| {
+                    pane.general_dirty()
+                        && pane.schedule_dirty
+                        && pane.previewing()
+                        && pane.search.read(app).text().is_empty()
+                        && pane.timers[TimerField::WatchMinutes as usize]
+                            .read(app)
+                            .text()
+                            == "73"
+                }));
+                assert_eq!(cx.update(|_, app| Style::current(app)), preview);
+            }
+            Some(())
         }
 
         #[gpui::test]
@@ -5610,6 +5994,17 @@ mod tests {
         fn check_overflow(cx: &mut TestAppContext) -> Option<()> {
             const SYNC_ERROR: &str = "The sync job could not be cancelled because the current request timed out. Wait for the job to stop before trying again.";
             let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            pane.update(cx, |pane, cx| {
+                let app = fixture();
+                pane.bind_schedule(&app.schedule, cx);
+                pane.app = Some(app);
+                pane.timers[TimerField::WatchMinutes as usize]
+                    .update(cx, |input, cx| input.set_text("73", cx));
+                pane.refresh_dirty(cx);
+                assert!(pane.schedule_dirty);
+                cx.notify();
+            });
             click(cx, "settings-Appearance")?;
             let form = cx.debug_bounds("settings-form-viewport")?;
             scroll_at(cx, form.center(), -1_500.);

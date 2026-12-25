@@ -23,6 +23,7 @@ pub(super) enum NoticeSource {
     Credentials,
     Watch,
     Appearance,
+    Diagnostics,
     Sync,
     Photos,
 }
@@ -30,7 +31,12 @@ pub(super) enum NoticeSource {
 impl NoticeSource {
     const fn is_visible_in(self, workspace: Workspace) -> bool {
         match self {
-            Self::General | Self::Schedule | Self::Credentials | Self::Watch | Self::Appearance => {
+            Self::General
+            | Self::Schedule
+            | Self::Credentials
+            | Self::Watch
+            | Self::Appearance
+            | Self::Diagnostics => {
                 matches!(workspace, Workspace::Settings)
             }
             Self::Sync => true,
@@ -45,6 +51,7 @@ impl NoticeSource {
             Self::Credentials => "credentials",
             Self::Watch => "watch",
             Self::Appearance => "appearance",
+            Self::Diagnostics => "diagnostics",
             Self::Sync => "sync",
             Self::Photos => "photos",
         }

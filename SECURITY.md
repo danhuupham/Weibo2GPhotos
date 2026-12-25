@@ -16,7 +16,7 @@ details.
 ## Protect your account and library
 
 - Treat `GP_AUTH_DATA` and `WEIBO_COOKIE` like passwords. Store them in the OS
-  keyring on Windows (Desktop Studio **Settings → Connections** or
+  keyring on Windows (Desktop Studio **Settings → Accounts** or
   `weibo2gphotos auth set`). On Linux, mount them as [owner-only credential
   files](README.md#set-up-linux-sync) outside the checkout. If they are exposed,
   revoke the affected sessions at the provider and replace the credentials.

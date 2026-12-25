@@ -8,15 +8,15 @@
 
 ## Check your settings
 
-- **Windows:** Desktop Studio **Settings** → **Connections** and the
+- **Windows:** Desktop Studio **Settings** → **Accounts** and the
   `weibo2gphotos auth` CLI use Windows Credential Manager.
 - **Linux:** Use [the headless setup](../README.md#set-up-linux-sync) and mount
   credentials as owner-only files. `weibo2gphotos auth status` can read their
-  status. Studio shows them read-only in **Connections**. Neither Studio nor
+  status. Studio shows them read-only in **Accounts**. Neither Studio nor
   `auth set`/`auth qr-login`/`auth clear` can change the files.
 
 - **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On
-  Windows, choose **Sign in with QR…** in **Settings** → **Connections** (or run
+  Windows, choose **Sign in with QR…** in **Settings** → **Accounts** (or run
   `weibo2gphotos auth qr-login`) to sign in with the Weibo mobile app in an
   isolated session, or paste a browser `Cookie` header. Studio keeps only the
   essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
@@ -26,7 +26,7 @@
 
 Studio and `weibo2gphotos auth status` on either platform
 [check the settings locally](../crates/weibo2gphotos/src/desktop/auth_probe.rs).
-Opening Connections sends no requests to either service.
+Opening Accounts sends no requests to either service.
 
 | Status | What it means |
 |---|---|
@@ -74,6 +74,8 @@ behavior. Select **Save General** to apply those choices or **Revert Draft**
 to restore their saved values. **Sync & schedules** has its own Save and
 Revert controls. Saving one group does not save another group's draft. On
 Linux, **General** explains why the app exits when its window closes.
+**Storage & diagnostics** shows the database path; **Advanced** shows the
+configuration file path. Quit Studio before editing its configuration file.
 
 ## Review activity and recover photos
 
@@ -84,10 +86,11 @@ If a sync is interrupted, work it already completed is not rolled back. Check
 the reported counts and review the scope before making further changes. Studio
 omits unknown counts.
 
-For a sign-in problem, choose **Connections**. Choose **Copy diagnostics** to
-copy the app version, connection states, operation, phase, last outcome and
-known counts. The report excludes names, IDs, paths and raw provider messages.
-Review it before sharing. Studio does not send it anywhere.
+For a sign-in problem, choose **Accounts**. In **Activity** or **Settings** →
+**Storage & diagnostics**, choose **Copy diagnostics** to copy the app version,
+connection states, operation, phase, last outcome and known counts. The report
+excludes names, IDs, paths and raw provider messages. Review it before sharing.
+Studio does not send it anywhere.
 
 In **Issues**, expand a failure group and inspect the photo before choosing
 **Retry…**. Check both the Weibo UID and photo ID in the prompt. Confirming puts
@@ -106,11 +109,11 @@ successful request, the app can
 [save it in the Windows keyring](design/operations.md#personal-cookie-updates).
 On Linux, the CLI never updates mounted credential files.
 
-1. On Windows, open **Settings** → **Connections** and choose **Sign in with
+1. On Windows, open **Settings** → **Accounts** and choose **Sign in with
    QR…**, or run `weibo2gphotos auth qr-login`, then scan and confirm in the
    Weibo mobile app.
 2. Alternatively, sign in to Weibo in a browser, copy a fresh cookie, and paste
-   it into **Settings** → **Connections** (**Save Cookie**) or pipe it to
+   it into **Settings** → **Accounts** (**Save Cookie**) or pipe it to
    `weibo2gphotos auth set weibo-cookie`. On Linux, replace the mounted
    `WEIBO_COOKIE` file through the service that provides it.
 
@@ -127,9 +130,9 @@ assignment. Each UID belongs to one album.
 
 ### My album is missing
 
-Check the database path in **Settings** → **Connections**. Studio and the CLI
-need the same `state.sqlite3` to share albums. The CLI option `--db` selects the
-database file. Both `W2G_HOME` and `--home` can change the
+Check the database path in **Settings** → **Storage & diagnostics**. Studio and
+the CLI need the same `state.sqlite3` to share albums. The CLI option `--db`
+selects the database file. Both `W2G_HOME` and `--home` can change the
 [application home](../crates/w2g-core/src/paths.rs). Keep your
 [existing database](../README.md#state-database) and its upload history.
 

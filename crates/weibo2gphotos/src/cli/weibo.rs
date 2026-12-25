@@ -24,7 +24,8 @@ use crate::formatting::format_u64;
 const NAME_COLUMN_WIDTH: usize = 24;
 const DESCRIPTION_MAX_LEN: usize = 60;
 const POST_MATCH_PREVIEW_CHARS: usize = 200;
-const WEIBO_LOGIN_HINT: &str = "Configure WEIBO_COOKIE in Settings -> Connections or run 'weibo2gphotos auth set weibo-cookie'.";
+const WEIBO_LOGIN_HINT: &str =
+    "Configure WEIBO_COOKIE in Settings -> Accounts or run 'weibo2gphotos auth set weibo-cookie'.";
 
 /// CLI options for `find-uid`.
 #[derive(Debug, Clone, PartialEq, Eq)]

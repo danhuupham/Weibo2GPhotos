@@ -929,7 +929,7 @@ fn library_setup(entity: &Entity<DashboardPane>) -> Stateful<Div> {
         .child(empty_state(
             IconName::FolderOpen,
             tr("Set up your library"),
-            tr("Check Connections in Settings. In Albums, choose New, add your Weibo UIDs and save the profile. Link an existing Google Photos album in Profile, then preview one page before syncing."),
+            tr("Check Accounts in Settings. In Albums, choose New, add your Weibo UIDs and save the profile. Link an existing Google Photos album in Profile, then preview one page before syncing."),
         ))
         .child(
             div().flex().gap_2().justify_center().child(
@@ -944,7 +944,7 @@ fn library_setup(entity: &Entity<DashboardPane>) -> Stateful<Div> {
                         });
                     }),
             ).child({
-                Button::new("setup-connections").outline().label(tr("Check connections"))
+                Button::new("setup-connections").outline().label(tr("Check accounts"))
                     .debug_selector(|| "dashboard-check-connections".to_owned())
                     .on_click(move |_, _, cx| setup.update(cx, |_, cx| cx.emit(StudioRoute::Settings(Section::Connections))))
             }),

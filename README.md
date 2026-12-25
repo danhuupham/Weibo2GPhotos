@@ -117,7 +117,7 @@ if (-not (Test-Path config.toml) -and -not (Test-Path state.sqlite3)) {
 }
 ```
 
-On Windows, save credentials in **Settings** → **Connections** or with
+On Windows, save credentials in **Settings** → **Accounts** or with
 `weibo2gphotos auth`. Both use Windows Credential Manager.
 
 - **Weibo:** Leave `WEIBO_COOKIE` unset for public posts and account search in
@@ -268,7 +268,7 @@ summary, `uploaded` counts photos that would be uploaded.
 ### Desktop Studio
 
 1. Open Studio on [Windows](#open-desktop-studio) or
-   [Linux](#build-linux-studio) and check **Settings** → **Connections**. Look
+   [Linux](#build-linux-studio) and check **Settings** → **Accounts**. Look
    for **Visitor** or **Configured** for Weibo and **Configured** for Google
    Photos. [Check your settings](docs/user-guide.md#check-your-settings)
    explains each status.
@@ -527,7 +527,7 @@ Use the same app home, configuration and
 ```
 
 The sibling `weibo2gphotos-studio` takes the same `--home` option without
-`app`. **Settings** → **Connections** shows mounted credential status; rotate
+`app`. **Settings** → **Accounts** shows mounted credential status; rotate
 the files outside the app and restart. Do not run Studio, the foreground
 scheduler and a standalone watcher on the same state at the same time.
 
