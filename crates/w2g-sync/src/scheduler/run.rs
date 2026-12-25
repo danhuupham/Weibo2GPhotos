@@ -1,6 +1,5 @@
 //! Top-level discovery-first scheduler orchestrating discovery, prefetch, staging, and commit.
 
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -63,11 +62,7 @@ pub fn sort_albums_by_recency(
             (idx, ts, pair)
         })
         .collect();
-    keyed.sort_by(|a, b| {
-        b.1.partial_cmp(&a.1)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| a.0.cmp(&b.0))
-    });
+    keyed.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     keyed.into_iter().map(|(_, _, p)| p.clone()).collect()
 }
 

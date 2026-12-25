@@ -119,6 +119,12 @@ pub fn local_now() -> ZonedDateTime {
     Timestamp::now().to_zoned_datetime(local_time_zone())
 }
 
+/// Current time as whole Unix epoch seconds.
+#[must_use]
+pub fn now_unix_seconds() -> i64 {
+    Timestamp::now().as_second()
+}
+
 /// Offset-only timestamp as previously persisted by the archive. In a leap
 /// second, the epoch second is the preceding second and nanos include the
 /// inserted second. Jiff's ordinary timestamps cannot represent that pair.

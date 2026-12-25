@@ -70,13 +70,8 @@ pub(crate) fn download_yunet_model(url: &str, out: &mut dyn Write) -> Result<(),
     let mut resp = client
         .get(url)
         .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
         .map_err(|e| FaceFilterError::DownloadFailed(e.to_string()))?;
-    if !resp.status().is_success() {
-        return Err(FaceFilterError::DownloadFailed(format!(
-            "HTTP {} for {url}",
-            resp.status()
-        )));
-    }
     io::copy(&mut resp, out)?;
     Ok(())
 }
