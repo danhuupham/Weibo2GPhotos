@@ -414,8 +414,10 @@ local SQLite VACUUM. With its writer still blocked, it sends one native Close
 to the original foreground Studio window and requires the same job to enter
 Stopping after the window closes. Only after releasing the writer may the
 process finish, having checked the run lock, history, fixture contents and
-database integrity. This check needs neither keyboard input nor credentials;
-it does not exercise the production tray, a network job or display scaling.
+database integrity. Failure reports include the exit code and at most the last
+4096 bytes of output from the synthetic fixture. This check needs neither
+keyboard input nor credentials; it does not exercise the production tray, a
+network job or display scaling.
 
 ### Synthetic first-use and recovery checks
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Exercise the native Close driver's ownership and held-writer protocol without Windows input."""
 
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 import importlib.util
+import io
 from pathlib import Path
 import shutil
 import sqlite3
@@ -17,6 +18,44 @@ spec.loader.exec_module(driver)
 
 
 class CloseTests(unittest.TestCase):
+    def test_fixture_output_is_bounded_and_only_reported_on_failure(self):
+        for exit_code in (0, 19):
+            output = b"discarded-start\n" + b"x" * (2 * driver.DIAGNOSTIC_LIMIT) + b"\nlast synthetic detail\n"
+            child = Mock(stdout=io.BytesIO(output), returncode=exit_code)
+            child.poll.return_value = exit_code
+            log = io.StringIO()
+            with redirect_stderr(log):
+                if exit_code:
+                    with self.assertRaisesRegex(RuntimeError, "synthetic failure"), driver.capture_output(child):
+                        raise RuntimeError("synthetic failure")
+                else:
+                    with driver.capture_output(child):
+                        pass
+            if exit_code:
+                diagnostic = log.getvalue()
+                self.assertIn("Synthetic fixture exit code: 19", diagnostic)
+                self.assertIn("Fixture | last synthetic detail", diagnostic)
+                self.assertNotIn("discarded-start", diagnostic)
+                self.assertLess(len(diagnostic), driver.DIAGNOSTIC_LIMIT + 100)
+            else:
+                self.assertEqual(log.getvalue(), "")
+            child.kill.assert_not_called()
+
+    def test_fixture_output_failure_is_bounded_and_does_not_expose_raw_error(self):
+        class BrokenOutput(io.BytesIO):
+            def read(self, _size):
+                raise OSError("do not expose this raw fixture pipe error")
+
+        child = Mock(stdout=BrokenOutput(), returncode=0)
+        child.poll.return_value = 0
+        log = io.StringIO()
+        with (redirect_stderr(log),
+              self.assertRaisesRegex(RuntimeError, "output capture did not finish"), driver.capture_output(child)):
+            pass
+        self.assertIn("Synthetic fixture output capture incomplete.", log.getvalue())
+        self.assertNotIn("do not expose", log.getvalue())
+        child.kill.assert_not_called()
+
     def test_enumeration_scopes_title_to_exact_child_and_rejects_ambiguity(self):
         api = Mock()
         handles = {3: (7, driver.TITLE), 5: (8, "other"), 9: (8, driver.TITLE)}
@@ -118,7 +157,7 @@ class CloseTests(unittest.TestCase):
         for kwargs, reason in ((dict(sent=False), "WM_CLOSE failed"), (dict(next_id=74), "different VACUUM"),
                                (dict(next_id=None), "timed out"), (dict(close=False), "timed out"),
                                (dict(early_exit=True), "before the writer"), (dict(early_shutdown=True), "blocked"),
-                               (dict(exit_code=2), "post-shutdown")):
+                               (dict(exit_code=2), "post-shutdown.*code 2")):
             with self.subTest(kwargs=kwargs), self.assertRaisesRegex(RuntimeError, reason):
                 self.exercise(**kwargs)
             self.assertEqual(self.sent, 1)

@@ -21,6 +21,8 @@ on:
       - 'crates/weibo2gphotos/src/desktop/types.rs'
       - 'crates/weibo2gphotos/src/desktop/config_service.rs'
       - 'crates/weibo2gphotos/src/platform/lock.rs'
+      - 'crates/w2g-db/src/core.rs'
+      - 'crates/w2g-db/src/schema.rs'
       - 'crates/weibo2gphotos/src/desktop/shell/window.rs'
       - 'crates/weibo2gphotos/src/desktop/gpui_ui/**'
   workflow_dispatch:

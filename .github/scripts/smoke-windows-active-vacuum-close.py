@@ -4,12 +4,13 @@
 import ctypes
 import importlib.util
 import os
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import time
 
 spec = importlib.util.spec_from_file_location("windows_studio", Path(__file__).with_name("smoke-windows-studio.py"))
@@ -17,6 +18,51 @@ studio = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(studio)
 require = studio.require
 TITLE = "Weibo2GPhotos Studio - Offline active VACUUM fixture"
+DIAGNOSTIC_LIMIT = 4096
+
+
+def drain_output(pipe, tail, errors):
+    # A Windows anonymous pipe is blocking. Drain it on one worker so a
+    # verbose fixture cannot block the lifecycle or fill a temporary file.
+    try:
+        with pipe:
+            while chunk := pipe.read(DIAGNOSTIC_LIMIT):
+                tail.extend(chunk)
+                del tail[:-DIAGNOSTIC_LIMIT]
+    except (OSError, ValueError):
+        errors.append(True)
+
+
+@contextmanager
+def capture_output(child):
+    tail = bytearray()
+    errors = []
+    reader = None
+    succeeded = False
+    try:
+        require(child.stdout is not None, "synthetic fixture output pipe is unavailable")
+        reader = Thread(target=drain_output, args=(child.stdout, tail, errors), daemon=True)
+        reader.start()
+        yield
+        succeeded = True
+    finally:
+        try:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+        finally:
+            if reader is not None and reader.ident is not None:
+                reader.join(timeout=5)
+            drained = reader is not None and reader.ident is not None and not reader.is_alive() and not errors
+            if not succeeded or not drained:
+                print(f"Synthetic fixture exit code: {child.returncode}", file=sys.stderr)
+                if drained:
+                    for line in tail.decode("utf-8", errors="replace").splitlines():
+                        print(f"Fixture | {line}", file=sys.stderr)
+                else:
+                    print("Synthetic fixture output capture incomplete.", file=sys.stderr)
+        if succeeded:
+            require(drained, "synthetic fixture output capture did not finish")
 
 
 def wait_for(child, description, probe, seconds):
@@ -77,7 +123,8 @@ def close_while_blocked(child, api, hwnd, owned, gone, home):
         require(not (home / "shutdown-returned").exists(), "shutdown returned with a blocked VACUUM")
         # Close the Python SQLite handle as we release the writer. Windows must
         # not see a surviving test-driver handle during the Rust fixture's cleanup.
-    require(child.wait(timeout=15) == 0, "fixture failed its post-shutdown database or cleanup checks")
+    exit_code = child.wait(timeout=15)
+    require(exit_code == 0, f"fixture failed its post-shutdown database or cleanup checks (exit code {exit_code})")
     require(not home.exists(), "private fixture home remains after exit")
 
 
@@ -88,9 +135,9 @@ def run(binary):
     with tempfile.TemporaryDirectory(prefix="w2g-windows-vacuum-") as temp:
         root = Path(temp).resolve()
         child = subprocess.Popen([str(binary)], env=studio.uia.fixture_environment(root), cwd=root,
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
                                  creationflags=subprocess.CREATE_NO_WINDOW)
-        try:
+        with capture_output(child):
             def owned():
                 return studio.uia.owned_window(windows, callback, child.pid, expected_title=TITLE)
 
@@ -105,10 +152,6 @@ def run(binary):
                 return not api.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) or owner.value != child.pid
 
             close_while_blocked(child, api, hwnd, owned, gone, database(root).parent)
-        finally:
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=10)
     print("Native Windows owned WM_CLOSE drained the actual offline VACUUM after writer release. "
           "No production tray, live provider, or DPI claim.")
 
