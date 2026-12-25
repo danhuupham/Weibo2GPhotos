@@ -11,6 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::sync::LazyLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::constants::WEIBO_UTC_OFFSET_SECS;
 
@@ -117,6 +118,32 @@ fn windows_fixed_offset(info: &w2g_native_time::WindowsZoneInfo) -> Option<Offse
 #[must_use]
 pub fn local_now() -> ZonedDateTime {
     Timestamp::now().to_zoned_datetime(local_time_zone())
+}
+
+/// Current time as whole Unix epoch seconds. A pre-epoch clock reads as 0;
+/// values above `i64::MAX` saturate.
+#[must_use]
+pub fn now_unix_seconds() -> i64 {
+    unix_seconds_i64(SystemTime::now())
+}
+
+/// Current time as fractional Unix epoch seconds. A pre-epoch clock reads as 0.0.
+#[must_use]
+pub fn now_unix_seconds_f64() -> f64 {
+    unix_seconds_f64(SystemTime::now())
+}
+
+fn i64_from_duration(d: Duration) -> i64 {
+    i64::try_from(d.as_secs()).unwrap_or(i64::MAX)
+}
+
+fn unix_seconds_i64(now: SystemTime) -> i64 {
+    i64_from_duration(now.duration_since(UNIX_EPOCH).unwrap_or_default())
+}
+
+fn unix_seconds_f64(now: SystemTime) -> f64 {
+    now.duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// Offset-only timestamp as previously persisted by the archive. In a leap
@@ -801,6 +828,25 @@ pub fn parse_album_shard_title(title: &str) -> Option<(&str, (i32, i32))> {
 mod tests {
     use super::*;
     use crate::constants::{WEIBO_EXIF_OFFSET, WEIBO_EXIF_OFFSET_NUL};
+
+    #[test]
+    fn epoch_now_pre_epoch_reads_zero() {
+        let before = UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(unix_seconds_i64(before), 0);
+        assert_eq!(unix_seconds_f64(before), 0.0);
+    }
+
+    #[test]
+    fn epoch_now_fractional_and_whole_seconds() {
+        let t = UNIX_EPOCH + Duration::from_millis(1500);
+        assert_eq!(unix_seconds_i64(t), 1);
+        assert_eq!(unix_seconds_f64(t), 1.5);
+    }
+
+    #[test]
+    fn epoch_now_i64_saturates() {
+        assert_eq!(i64_from_duration(Duration::from_secs(u64::MAX)), i64::MAX);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

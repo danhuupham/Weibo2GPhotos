@@ -182,7 +182,7 @@ pub(crate) fn png_chunks(data: &[u8]) -> impl Iterator<Item = PngChunk<'_>> {
         if pos + 12 > data.len() {
             return None;
         }
-        let chunk_len = u32::from_be_bytes(data[pos..pos + 4].try_into().ok()?) as usize;
+        let chunk_len = u32::from_be_bytes(*data.get(pos..)?.first_chunk::<4>()?) as usize;
         let total = chunk_len.checked_add(12)?;
         let end = pos.checked_add(total)?;
         if end > data.len() {
