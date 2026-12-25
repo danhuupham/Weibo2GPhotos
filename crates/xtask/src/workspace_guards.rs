@@ -154,7 +154,8 @@ fn check_forbid_unsafe_in_root(rel: &str, content: &str) -> Option<String> {
 
 /// The small native leaf is not a second general platform host. Only the
 /// exact Windows-only, read-only query may contain an unsafe token; adding
-/// another source file or any other unsafe operation fails this guard.
+/// another source file, external Rust inclusion or any other unsafe operation
+/// fails this guard.
 fn check_native_time_boundary(files: &[(String, String)]) -> Vec<String> {
     let native: Vec<_> = files
         .iter()
@@ -168,16 +169,19 @@ fn check_native_time_boundary(files: &[(String, String)]) -> Vec<String> {
         .map(strip_line_comment)
         .map(str::trim)
         .collect();
-    let unsafe_tokens = lines
+    let mut tokens = lines
         .iter()
-        .flat_map(|line| line.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_'))
-        .filter(|&token| token == "unsafe")
-        .count();
+        .flat_map(|line| line.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_'));
+    let unsafe_tokens = tokens.clone().filter(|&token| token == "unsafe").count();
+    // Conservatively reject the include token, including imports/aliases,
+    // because the .rs collector cannot inspect arbitrary included Rust files.
+    let includes_rust = tokens.any(|token| token == "include");
     let canonical = lines.join(" ");
     if path != NATIVE_TIME_SOURCE
         || !lines.contains(&"#![cfg(windows)]")
         || !lines.contains(&"#![deny(unsafe_op_in_unsafe_fn)]")
         || unsafe_tokens != 1
+        || includes_rust
         || !canonical.contains(NATIVE_TIME_UNSAFE_CALL)
     {
         vec!["w2g-native-time may only contain the guarded Windows system-zone query".to_owned()]
@@ -472,6 +476,42 @@ mod tests {
             ]),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn native_time_boundary_rejects_external_rust_includes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(NATIVE_TIME_SOURCE);
+        let src_dir = path.parent().unwrap();
+        fs::create_dir_all(src_dir).unwrap();
+        fs::write(src_dir.join("payload.inc"), "unsafe { other_call() };").unwrap();
+        let valid = format!(
+            "#![cfg(windows)]\n#![deny(unsafe_op_in_unsafe_fn)]\n{NATIVE_TIME_UNSAFE_CALL}\n"
+        );
+        for (extra, rejected) in [
+            ("// include!(\"payload.inc\");", false),
+            ("include!(\"payload.inc\");", true),
+            ("include /* external Rust */ ! { \"payload.inc\" }", true),
+            (
+                "use std::include as external; external!(\"payload.inc\");",
+                true,
+            ),
+        ] {
+            fs::write(&path, format!("{valid}{extra}")).unwrap();
+            let mut paths = Vec::new();
+            collect_rs_files(root.path(), &mut paths);
+            // The .inc is not scanned as Rust.
+            assert_eq!(paths.as_slice(), std::slice::from_ref(&path));
+            let loaded = paths
+                .iter()
+                .map(|p| (display_rel(root.path(), p), fs::read_to_string(p).unwrap()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                !check_native_time_boundary(&loaded).is_empty(),
+                rejected,
+                "{extra}"
+            );
+        }
     }
 
     #[test]

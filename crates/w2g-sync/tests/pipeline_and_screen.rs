@@ -121,8 +121,23 @@ mod tests {
             );
             let restored = candidate_from_pending(row, None);
             assert_eq!(restored.created_at, candidate.created_at);
+            assert_eq!(
+                restored
+                    .created_at
+                    .map(ArchiveTimestamp::to_rfc3339)
+                    .as_deref(),
+                Some(wire)
+            );
             assert_eq!(restored.post_ts.map(f64::to_bits), Some(expected_bits));
         }
+        // Instant equality alone would also accept a normalized UTC offset.
+        let normalized_utc = dt("1970-01-01T00:00:01.123400+00:00");
+        assert_eq!(Some(normalized_utc), candidates[0].created_at);
+        assert_ne!(
+            normalized_utc.to_rfc3339(),
+            pending[0].taken_at.as_deref().unwrap()
+        );
+
         let mut row = pending[0].clone();
         row.taken_ts = Some(-43.5);
         assert_eq!(

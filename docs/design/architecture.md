@@ -119,9 +119,9 @@ server need not block unrelated work.
 
 **Decision.** Organize the workspace into four acyclic application layers
 (`default-members` in [`Cargo.toml`](../../Cargo.toml)), a Windows-only native
-information leaf below layer 0, and standalone dev crates (`xtask` and `w2g-guard-hook`) under [`crates/`](../../crates/),
-isolating leaf primitives, single-purpose adapters, headless orchestration, and
-the Windows desktop host.
+information leaf below layer 0, and standalone dev crates (`xtask` and
+`w2g-guard-hook`) under [`crates/`](../../crates/), isolating leaf primitives,
+single-purpose adapters, headless orchestration, and the Windows desktop host.
 
 **Context.** This keeps GUI, SQLite, HTTP and Windows APIs out of shared core
 code and lets each adapter be tested independently.
