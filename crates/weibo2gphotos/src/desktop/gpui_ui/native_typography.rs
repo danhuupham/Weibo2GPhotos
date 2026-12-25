@@ -1,10 +1,11 @@
 //! Developer-only probe of the actual platform text shaper, not GPUI's test double.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     error::Error,
     io::{self, Write},
     rc::Rc,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -25,10 +26,40 @@ use gpui::prelude::*;
 const SAMPLE: &str = "Tiếng Việt 漢字";
 const TEXT_SIZE: Pixels = px(18. * 0.875);
 
-struct Probe;
+const SCALE_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, PartialEq)]
+struct Observation {
+    scale: f32,
+    width: f32,
+    height: f32,
+}
+
+impl Observation {
+    fn sample(window: &Window) -> Self {
+        let viewport = window.viewport_size();
+        Self {
+            scale: window.scale_factor(),
+            width: f32::from(viewport.width),
+            height: f32::from(viewport.height),
+        }
+    }
+
+    fn matches(self, expected: f32, rendered: Option<Self>) -> bool {
+        self.scale.to_bits() == expected.to_bits()
+            && (960.0..=1024.0).contains(&self.width)
+            && (560.0..=640.0).contains(&self.height)
+            && rendered == Some(self)
+    }
+}
+
+struct Probe {
+    rendered: Rc<Cell<Option<Observation>>>,
+}
 
 impl Render for Probe {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.rendered.set(Some(Observation::sample(window)));
         let _palette = paint_scope(cx);
         div()
             .flex()
@@ -90,7 +121,7 @@ fn digit_spread(window: &Window, face: &Font) -> Result<f32, String> {
     Ok(max - min)
 }
 
-fn check(window: &Window, cx: &App, family: &str) -> Result<(), String> {
+fn check(window: &Window, cx: &App, family: &str) -> Result<(f32, f32), String> {
     let (selected, numeric) = native_data_faces(cx);
     if selected.as_str() != family {
         return Err("Requested fixture font is not installed".into());
@@ -131,13 +162,71 @@ fn check(window: &Window, cx: &App, family: &str) -> Result<(), String> {
             "Fixture text did not shape with a distinct Han fallback and non-missing glyphs".into(),
         );
     }
+    Ok((before, after))
+}
+
+fn report_default(window: &Window, cx: &App, family: &str) -> Result<(), String> {
+    let (before, after) = check(window, cx, family)?;
     writeln!(
         io::stdout(),
         "Native text shaping passed: six-digit spread {before:.2}px → {after:.2}px; Vietnamese/Han glyphs present with Han fallback."
     ).map_err(|err| err.to_string())
 }
 
-pub(crate) fn run(family: String) -> Result<(), Box<dyn Error>> {
+type ProbeResult = Rc<RefCell<Option<Result<(), String>>>>;
+
+struct ScaleProbe {
+    family: String,
+    expected: f32,
+    deadline: Instant,
+    rendered: Rc<Cell<Option<Observation>>>,
+    result: ProbeResult,
+}
+
+impl ScaleProbe {
+    fn observe(self, window: &mut Window, cx: &mut App) {
+        if self.result.borrow().is_some() {
+            return;
+        }
+        let actual = Observation::sample(window);
+        if Instant::now() >= self.deadline {
+            *self.result.borrow_mut() = Some(Err(
+                "Native fractional scale or viewport did not settle".into(),
+            ));
+            cx.quit();
+        } else if actual.matches(self.expected, self.rendered.get()) {
+            // The native renderer must already have entered Probe::render at
+            // these platform values, not just received a pending scale event.
+            let outcome = check(window, cx, &self.family).and_then(|(before, after)| {
+                let mut output = io::stdout().lock();
+                writeln!(
+                    output,
+                    "W2G_NATIVE_TYPOGRAPHY_OK {:.2} {:.2} {:.2} {before:.3} {after:.3}",
+                    actual.scale, actual.width, actual.height,
+                )
+                .and_then(|()| output.flush())
+                .map_err(|err| err.to_string())
+            });
+            let failed = outcome.is_err();
+            *self.result.borrow_mut() = Some(outcome);
+            if failed {
+                cx.quit();
+            }
+            // On success leave this exact native view mapped until the
+            // private compositor confirms ownership and sends xdg Close.
+        } else {
+            window.refresh();
+            window.on_next_frame(move |window, cx| self.observe(window, cx));
+        }
+    }
+}
+
+pub(crate) fn run(family: String, expected_scale: Option<f32>) -> Result<(), Box<dyn Error>> {
+    if expected_scale
+        .is_some_and(|scale| ![1.25_f32.to_bits(), 1.5_f32.to_bits()].contains(&scale.to_bits()))
+    {
+        return Err("Expected native scale must be 1.25 or 1.5".into());
+    }
     let result = Rc::new(RefCell::new(None));
     let completion = Rc::clone(&result);
     gpui_platform::application()
@@ -148,7 +237,11 @@ pub(crate) fn run(family: String) -> Result<(), Box<dyn Error>> {
             let mut options = window_options(cx, false);
             options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(600.), px(300.)),
+                if expected_scale.is_some() {
+                    size(px(960.), px(560.))
+                } else {
+                    size(px(600.), px(300.))
+                },
                 cx,
             )));
             let checked = Rc::clone(&completion);
@@ -163,13 +256,45 @@ pub(crate) fn run(family: String) -> Result<(), Box<dyn Error>> {
                     update(cx, style, window.appearance());
                     window.set_rem_size(px(18.));
                 });
+                let rendered = Rc::new(Cell::new(None));
+                let observation = Rc::clone(&rendered);
                 window.on_next_frame(move |window, cx| {
-                    *checked.borrow_mut() =
-                        Some(prepared.and_then(|()| check(window, cx, &family)));
-                    cx.quit();
+                    if checked.borrow().is_some() {
+                        return;
+                    }
+                    if let Err(error) = prepared {
+                        *checked.borrow_mut() = Some(Err(error));
+                        cx.quit();
+                    } else if let Some(expected) = expected_scale {
+                        ScaleProbe {
+                            family,
+                            expected,
+                            deadline: Instant::now() + SCALE_TIMEOUT,
+                            rendered: observation,
+                            result: checked,
+                        }
+                        .observe(window, cx);
+                    } else {
+                        *checked.borrow_mut() = Some(report_default(window, cx, &family));
+                        cx.quit();
+                    }
                 });
-                cx.new(|_| Probe)
+                cx.new(|_| Probe { rendered })
             });
+            if expected_scale.is_some() {
+                // Bound the experiment even if no next-frame callback arrives.
+                let watchdog = Rc::clone(&completion);
+                let timer = cx.background_executor().timer(SCALE_TIMEOUT);
+                cx.spawn(async move |cx| {
+                    timer.await;
+                    if watchdog.borrow().is_none() {
+                        *watchdog.borrow_mut() =
+                            Some(Err("Native fractional typography probe timed out".into()));
+                        cx.update(|app| app.quit());
+                    }
+                })
+                .detach();
+            }
             cx.spawn(async move |cx| {
                 if let Err(err) = opening.await {
                     *completion.borrow_mut() = Some(Err(err.to_string()));
@@ -182,4 +307,42 @@ pub(crate) fn run(family: String) -> Result<(), Box<dyn Error>> {
     outcome
         .ok_or_else(|| "Native typography window did not render".to_owned())?
         .map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Observation;
+
+    #[test]
+    fn fractional_observation_requires_the_same_rendered_scale_and_viewport() {
+        let actual = Observation {
+            scale: 1.25,
+            width: 960.,
+            height: 560.,
+        };
+        assert!(actual.matches(1.25, Some(actual)));
+        assert!(!actual.matches(1.25, None));
+        assert!(!actual.matches(1.5, Some(actual)));
+        for other in [
+            Observation {
+                scale: 1.,
+                ..actual
+            },
+            Observation {
+                scale: 2.,
+                ..actual
+            },
+            Observation {
+                width: 1024.,
+                ..actual
+            },
+        ] {
+            assert!(!actual.matches(1.25, Some(other)));
+        }
+        let too_large = Observation {
+            height: 641.,
+            ..actual
+        };
+        assert!(!too_large.matches(1.25, Some(too_large)));
+    }
 }

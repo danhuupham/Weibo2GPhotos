@@ -19,6 +19,8 @@ TITLE = "Weibo2GPhotos Studio"
 APP_ID = "weibo2gphotos-studio"
 ALBUM = "Synthetic Studio smoke"
 DRAFT = b"09:41, 20:27"
+FRACTIONAL_MODES = {"125": (1.25, 1280, 800), "150": (1.5, 1536, 960)}
+TYPOGRAPHY_REPORT_LIMIT = 128
 LABELS = {
     "en": ("Sync & schedules", "Daily sync times", "Discard unsaved changes?",
            "Keep editing", "Discard changes and close"),
@@ -106,6 +108,101 @@ def request_close(app, view, sway):
     # Sway kill sends xdg_toplevel.close for an xdg-shell view, not an OS signal.
     if not accepted_close(sway(f"[con_id={view}] kill")):
         raise FixtureError("the compositor rejected the targeted Close")
+
+
+def exact_rect(value):
+    if not isinstance(value, dict) or any(type(value.get(key)) is not int
+                                          for key in ("x", "y", "width", "height")):
+        raise FixtureError("invalid private compositor rectangle")
+    return tuple(value[key] for key in ("x", "y", "width", "height"))
+
+
+def fractional_capabilities(outputs, globals_, percent):
+    expected, width, height = FRACTIONAL_MODES[percent]
+    if not isinstance(outputs, list) or len(outputs) != 1 or not isinstance(outputs[0], dict):
+        raise FixtureError("expected exactly one private fractional output")
+    output = outputs[0]
+    mode = output.get("current_mode")
+    if (output.get("active") is not True
+            or not isinstance(output.get("name"), str) or not output["name"].startswith("HEADLESS-")
+            or type(output.get("scale")) not in (int, float) or output["scale"] != expected
+            or not isinstance(mode, dict) or (mode.get("width"), mode.get("height")) != (width, height)
+            or exact_rect(output.get("rect")) != (0, 0, 1024, 640)):
+        raise FixtureError("private output did not have the required physical mode, fractional scale and logical size")
+    if any(globals_.get(name, 0) < 1 for name in ("wp_fractional_scale_manager_v1", "wp_viewporter")):
+        raise FixtureError("required fractional-scale and viewporter protocols are missing")
+
+
+def read_typography_report(pipe, buffer):
+    chunk = pipe.read(TYPOGRAPHY_REPORT_LIMIT + 1 - len(buffer))
+    if chunk is None:
+        return None
+    if not chunk:
+        raise FixtureError("native typography child closed its report pipe")
+    buffer.extend(chunk)
+    if len(buffer) > TYPOGRAPHY_REPORT_LIMIT:
+        raise FixtureError("native typography report exceeded its bound")
+    if b"\n" not in buffer:
+        return None
+    match = re.fullmatch(
+        rb"W2G_NATIVE_TYPOGRAPHY_OK ([0-9]{1,2}\.[0-9]{2}) ([0-9]{1,4}\.[0-9]{2}) "
+        rb"([0-9]{1,4}\.[0-9]{2}) ([0-9]{1,4}\.[0-9]{3}) ([0-9]{1,4}\.[0-9]{3})\n",
+        buffer,
+    )
+    if match is None:
+        raise FixtureError("invalid native typography report")
+    return tuple(float(value) for value in match.groups())
+
+
+def verify_typography_report(report, percent, tree, pid, view):
+    scale, width, height, before, after = report
+    expected, _, _ = FRACTIONAL_MODES[percent]
+    if (scale != expected or not 960 <= width <= 1024 or not 560 <= height <= 640
+            or before <= 0.1 or not 0 <= after <= 0.1):
+        raise FixtureError("native typography report did not prove the requested scale, viewport and digit spread")
+    if studio_view(tree, pid) != view:
+        raise FixtureError("original native typography view disappeared")
+    node = next(node for node in tree_nodes(tree) if node["id"] == view)
+    x, y, outer_width, outer_height = exact_rect(node.get("rect"))
+    _, _, content_width, content_height = exact_rect(node.get("window_rect"))
+    if (x < 0 or y < 0 or outer_width <= 0 or outer_height <= 0
+            or x + outer_width > 1024 or y + outer_height > 640
+            or abs(width - content_width) > 1 or abs(height - content_height) > 1):
+        raise FixtureError("native typography viewport did not match its owned compositor geometry")
+
+
+def fractional_typography(binary, compositor, sway, env, percent, globals_):
+    print(f"Wayland fractional typography trial: required native {percent}% scale", flush=True)
+    fractional_capabilities(sway("-t", "get_outputs"), globals_, percent)
+    app = subprocess.Popen(
+        [str(binary), "--check-typography", "Cabin", "--expect-native-scale", percent],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+    )
+    try:
+        if app.stdout is None:
+            raise FixtureError("native typography report pipe is unavailable")
+        with app.stdout as pipe:
+            os.set_blocking(pipe.fileno(), False)
+            children = (app, compositor)
+            view = wait_for("owned native typography view",
+                            lambda: studio_view(sway("-t", "get_tree"), app.pid), children, 35)
+            buffer = bytearray()
+            report = wait_for("native typography report", lambda: read_typography_report(pipe, buffer),
+                              children, 20)
+            fractional_capabilities(sway("-t", "get_outputs"), globals_, percent)
+            verify_typography_report(report, percent, sway("-t", "get_tree"), app.pid, view)
+            request_close(app, view, sway)
+            if app.wait(timeout=10) != 0 or pipe.read(1) != b"":
+                raise FixtureError("native typography child did not close cleanly with exactly one report")
+        wait_for("closed typography view removal", lambda: not any(
+            node.get("id") == view or node.get("pid") == app.pid
+            for node in tree_nodes(sway("-t", "get_tree"))), (compositor,), 5)
+    finally:
+        stop(app)
+    scale, width, height, before, after = report
+    print(f"Native Wayland typography passed: actual scale={scale:.2f}, "
+          f"logical viewport={width:.2f}x{height:.2f}, digit spread {before:.3f}px -> {after:.3f}px, "
+          "Vietnamese/Han glyphs and Han fallback, owned native view and clean compositor Close.", flush=True)
 
 
 def database_snapshot(path):
@@ -353,12 +450,16 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
     keys("-k", "Return")
 
 
-def exercise(binary, keyboard=False, dirty_language=None):
+def exercise(binary, keyboard=False, dirty_language=None, fractional_percent=None):
     # The workflow creates a fresh home, private bus and runtime with no inherited display.
     if dirty_language is not None:
         if not keyboard or dirty_language not in LABELS:
             raise FixtureError("dirty Close requires keyboard mode and a supported fixture language")
         print(f"Wayland dirty-close trial: language {dirty_language}", flush=True)
+    if fractional_percent is not None and (
+            fractional_percent not in FRACTIONAL_MODES or keyboard or dirty_language is not None
+            or binary.name != "studio-demo" or not binary.is_file()):
+        raise FixtureError("fractional typography requires the offline Studio example and a supported scale")
     home = Path(os.environ["HOME"])
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     private_dirs = {"XDG_RUNTIME_DIR": "runtime", "XDG_CONFIG_HOME": "config",
@@ -391,8 +492,15 @@ def exercise(binary, keyboard=False, dirty_language=None):
         + (dirty_language or "en") + '","font":"sans",'
         '"size":18,"compact":false,"contrast":false,"reduce_motion":true}\n', encoding="utf-8")
     sway_config = fixture / "sway.conf"
-    sway_config.write_text("xwayland disable\noutput * mode --custom 1600x900@60Hz\n",
-                           encoding="utf-8")
+    if fractional_percent is None:
+        sway_config.write_text("xwayland disable\noutput * mode --custom 1600x900@60Hz\n",
+                               encoding="utf-8")
+    else:
+        scale, width, height = FRACTIONAL_MODES[fractional_percent]
+        sway_config.write_text(
+            f"xwayland disable\noutput * mode --custom {width}x{height}@60Hz\n"
+            f"output * pos 0 0\noutput * scale {scale}\n"
+            "default_border none\n", encoding="utf-8")
 
     # Do not expose app logs or IPC reports, even on failure.
     compositor = app = keyboard_holder = None
@@ -432,6 +540,10 @@ def exercise(binary, keyboard=False, dirty_language=None):
         missing = [name for name, version in required.items() if globals_.get(name, 0) < version]
         if missing:
             raise FixtureError("required Wayland protocol globals are missing: " + ", ".join(missing))
+
+        if fractional_percent is not None:
+            fractional_typography(binary, compositor, sway, env, fractional_percent, globals_)
+            return
 
         if keyboard:
             print("Wayland keyboard trial: checking virtual input and clipboard capabilities", flush=True)
@@ -519,10 +631,17 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupt)
     try:
         args = sys.argv[2:]
-        if len(sys.argv) < 2 or (args not in ([], ["--keyboard"]) and
-                                (len(args) != 2 or args[0] != "--dirty-close" or args[1] not in LABELS)):
-            raise FixtureError("expected Studio binary, optional --keyboard or --dirty-close en|vi")
-        exercise(Path(sys.argv[1]).resolve(strict=True), bool(args), args[1] if len(args) == 2 else None)
+        if len(sys.argv) < 2:
+            raise FixtureError("expected a Studio binary")
+        binary = Path(sys.argv[1]).resolve(strict=True)
+        if args in ([], ["--keyboard"]):
+            exercise(binary, bool(args))
+        elif len(args) == 2 and args[0] == "--dirty-close" and args[1] in LABELS:
+            exercise(binary, keyboard=True, dirty_language=args[1])
+        elif len(args) == 2 and args[0] == "--fractional-typography" and args[1] in FRACTIONAL_MODES:
+            exercise(binary, fractional_percent=args[1])
+        else:
+            raise FixtureError("expected optional --keyboard, --dirty-close en|vi or --fractional-typography 125|150")
     except FixtureError as error:
         raise SystemExit(f"Native Wayland experiment failed: {error}.") from None
     except (RuntimeError, OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, ImportError,
