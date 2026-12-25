@@ -333,7 +333,7 @@ def client_box(api, hwnd):
     return [origin.x, origin.y, end.x - origin.x, end.y - origin.y]
 
 
-def owned_window(api, callback, pid):
+def owned_window(api, callback, pid, *, expected_title=TITLE):
     windows = []
 
     @callback
@@ -341,7 +341,7 @@ def owned_window(api, callback, pid):
         owner = w.DWORD()
         if api.GetWindowThreadProcessId(hwnd, c.byref(owner)) and owner.value == pid:
             title = c.create_unicode_buffer(128)
-            if api.GetWindowTextW(hwnd, title, len(title)) and title.value == TITLE:
+            if api.GetWindowTextW(hwnd, title, len(title)) and title.value == expected_title:
                 windows.append(hwnd)
         return True
 

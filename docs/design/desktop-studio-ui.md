@@ -401,6 +401,15 @@ The job logs the actual window DPI and client size. These checks test offline
 Studio workspaces, not the production shell, tray Open/Quit or active jobs; a
 96 DPI run does not cover increased-DPI layout.
 
+The [Windows active VACUUM driver](../../.github/scripts/smoke-windows-active-vacuum-close.py)
+uses a separate disposable fixture, an in-memory credential store and a real
+local SQLite VACUUM. With its writer still blocked, it sends one native Close
+to the original foreground Studio window and requires the same job to enter
+Stopping after the window closes. Only after releasing the writer may the
+process finish, having checked the run lock, history, fixture contents and
+database integrity. This check needs neither keyboard input nor credentials;
+it does not exercise the production tray, a network job or display scaling.
+
 ### Synthetic first-use and recovery checks
 
 The offline acceptance tests use a fresh temporary database, synthetic source

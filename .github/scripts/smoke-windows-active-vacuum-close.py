@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Close one owned native Windows fixture while its actual offline VACUUM is blocked."""
+
+import ctypes
+import importlib.util
+import os
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+spec = importlib.util.spec_from_file_location("windows_studio", Path(__file__).with_name("smoke-windows-studio.py"))
+studio = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(studio)
+require = studio.require
+TITLE = "Weibo2GPhotos Studio - Offline active VACUUM fixture"
+
+
+def wait_for(child, description, probe, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        require(child.poll() is None, f"fixture exited before {description} (code {child.returncode})")
+        if value := probe():
+            return value
+        time.sleep(0.05)
+    raise RuntimeError(f"timed out waiting for {description}")
+
+
+def job_id(path):
+    if path.is_file():
+        value = path.read_bytes()
+        # fs::write can create the file before its ID is visible.
+        if value and value.isdigit() and 0 < int(value) < 2**64:
+            return int(value)
+    return None
+
+
+def database(root):
+    paths = list(root.glob("w2g-active-close-*/state.sqlite3"))
+    require(len(paths) == 1 and paths[0].is_file() and paths[0].resolve() == paths[0],
+            "expected one database directly inside the private fixture")
+    return paths[0]
+
+
+def close_while_blocked(child, api, hwnd, owned, gone, home):
+    # Holding a writer changes no rows; no initial marker or stale close counts.
+    with closing(sqlite3.connect((home / "state.sqlite3").as_uri() + "?mode=rw", uri=True, timeout=5)) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        require(conn.in_transaction, "fixture writer is not held")
+        for marker in ("vacuum-active", "vacuum-stopping", "shutdown-returned"):
+            require(not (home / marker).exists(), "stale fixture lifecycle marker")
+        (home / "writer-held").touch(exist_ok=False)
+        active = wait_for(child, "real active VACUUM and run lock", lambda: job_id(home / "vacuum-active"), 10)
+        studio.probe.active_session(api, child.pid)
+        require(not (home / "vacuum-stopping").exists() and not (home / "shutdown-returned").exists(),
+                "VACUUM was already stopping before native Close")
+        require(child.poll() is None and owned() == hwnd and api.GetForegroundWindow() == hwnd,
+                "original owned foreground fixture window changed before native Close")
+        require(api.PostMessageW(hwnd, 0x0010, 0, 0), "targeted native WM_CLOSE failed")  # One request, no retry.
+        print("Requested Close of the owned window with the writer still held.", flush=True)
+
+        def stopped():
+            stopping = job_id(home / "vacuum-stopping")
+            require(stopping is None or stopping == active, "different VACUUM entered Stopping")
+            return stopping == active and gone() and owned() is None
+
+        wait_for(child, "closed HWND and same VACUUM stopping", stopped, 10)
+        try:
+            child.wait(timeout=0.25)
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            raise RuntimeError("fixture exited before the writer was released")
+        require(not (home / "shutdown-returned").exists(), "shutdown returned with a blocked VACUUM")
+        # Close the Python SQLite handle as we release the writer. Windows must
+        # not see a surviving test-driver handle during the Rust fixture's cleanup.
+    require(child.wait(timeout=15) == 0, "fixture failed its post-shutdown database or cleanup checks")
+    require(not home.exists(), "private fixture home remains after exit")
+
+
+def run(binary):
+    api = studio.native_api()
+    windows, callback = studio.uia.native_api()
+    studio.probe.active_session(api, os.getpid())
+    with tempfile.TemporaryDirectory(prefix="w2g-windows-vacuum-") as temp:
+        root = Path(temp).resolve()
+        child = subprocess.Popen([str(binary)], env=studio.uia.fixture_environment(root), cwd=root,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            def owned():
+                return studio.uia.owned_window(windows, callback, child.pid, expected_title=TITLE)
+
+            def foreground():
+                hwnd = owned()
+                return hwnd if hwnd and windows.IsWindowVisible(hwnd) and api.GetForegroundWindow() == hwnd else None
+
+            hwnd = wait_for(child, "owned foreground fixture window", foreground, 35)
+
+            def gone():
+                owner = studio.probe.DWORD()
+                return not api.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) or owner.value != child.pid
+
+            close_while_blocked(child, api, hwnd, owned, gone, database(root).parent)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+    print("Native Windows owned WM_CLOSE drained the actual offline VACUUM after writer release. "
+          "No production tray, live provider, or DPI claim.")
+
+
+if __name__ == "__main__":
+    if (sys.platform != "win32" or os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("RUNNER_OS") != "Windows"
+            or os.environ.get("GITHUB_REPOSITORY", "").lower() != "danhuupham/weibo2gphotos"):
+        raise SystemExit("Refusing active VACUUM smoke outside a first-party GitHub-hosted Windows runner")
+    try:
+        require(len(sys.argv) == 2, "expected the offline active VACUUM fixture executable")
+        binary = Path(sys.argv[1]).resolve(strict=True)
+        require(binary.is_file() and binary.name == "studio-active-vacuum-close.exe", "unexpected fixture executable")
+        run(binary)
+    except RuntimeError as error:
+        raise SystemExit(f"Native Windows active VACUUM smoke: {error}") from None
+    except (OSError, ValueError, ctypes.ArgumentError, sqlite3.Error, subprocess.SubprocessError) as error:
+        raise SystemExit(f"Native Windows active VACUUM smoke: {type(error).__name__}") from None
