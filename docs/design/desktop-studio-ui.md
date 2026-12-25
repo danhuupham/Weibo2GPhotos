@@ -505,7 +505,7 @@ IDs and generated JPEGs. No account or existing library is needed.
   Activity after the selection controls disappear, including after a compact
   Vietnamese Restore. The mock provider and offline artwork never access real
   accounts or photos.
-- The [keyboard first-sync integration tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/keyboard_sync_test.rs)
+- The [keyboard first-sync integration tests](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/keyboard_sync_test/mod.rs)
   use Alt+5, Tab, Enter, typed input and Ctrl+S (in a separate journey)
   to create a new profile, verify its binding, review a read-only Preview,
   and start its scoped Sync Album. The first pending frame after Enter on
@@ -524,6 +524,16 @@ IDs and generated JPEGs. No account or existing library is needed.
   profile and its account state stay unchanged. The GPUI tests simulate
   keyboard input in a headless window; they do not validate native desktop
   input or a live Weibo or Google Photos account.
+- The [native first-sync host](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/keyboard_sync_test/native.rs)
+  is available only in the debug Studio test binary. The
+  [desktop journey](../../.github/scripts/first_sync_journey.py) types the
+  profile, cancels and confirms the exact binding, previews its source and
+  starts Sync Album with native keys. The worker stays pending until the
+  driver reads its scope in Activity; the same dialog must then show the
+  completed receipt. This uses X11/AT-SPI on a private X server or Windows
+  input/UI Automation on a fresh hosted runner, with synthetic providers
+  and a temporary SQLite database. A passing portable GPUI test does not
+  substitute for either platform result.
 - The [first-sync recovery test](../../crates/w2g-sync/tests/first_sync_recovery.rs)
   saves two profiles, verifies and binds only the chosen destination with a
   mock provider, and runs a one-page sync through the production runner. It then

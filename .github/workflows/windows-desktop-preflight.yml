@@ -6,6 +6,10 @@ on:
       - '.github/workflows/windows-desktop-preflight.yml'
       - '.github/scripts/check-windows-desktop.py'
       - '.github/scripts/test-windows-desktop-guard.py'
+      - '.github/scripts/first_sync_journey.py'
+      - '.github/scripts/read-windows-first-sync-uia.ps1'
+      - '.github/scripts/smoke-windows-first-sync.py'
+      - '.github/scripts/test-windows-first-sync.py'
       - '.github/scripts/smoke-windows-studio.py'
       - '.github/scripts/smoke-windows-studio-minimized.py'
       - '.github/scripts/test-windows-studio-guard.py'
@@ -17,12 +21,30 @@ on:
       - 'crates/weibo2gphotos/src/desktop/demo/**'
       - 'crates/weibo2gphotos/src/desktop/runtime/**'
       - 'crates/weibo2gphotos/src/desktop/jobs.rs'
+      - 'crates/weibo2gphotos/src/desktop/jobs_sync.rs'
       - 'crates/weibo2gphotos/src/desktop/jobs_maintenance.rs'
       - 'crates/weibo2gphotos/src/desktop/types.rs'
       - 'crates/weibo2gphotos/src/desktop/config_service.rs'
       - 'crates/weibo2gphotos/src/platform/lock.rs'
-      - 'crates/w2g-db/src/core.rs'
-      - 'crates/w2g-db/src/schema.rs'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'crates/weibo2gphotos/Cargo.toml'
+      - 'crates/w2g-core/Cargo.toml'
+      - 'crates/w2g-core/src/config.rs'
+      - 'crates/w2g-core/src/config_profiles.rs'
+      - 'crates/w2g-core/src/models.rs'
+      - 'crates/w2g-db/Cargo.toml'
+      - 'crates/w2g-db/src/**'
+      - 'crates/w2g-sync/Cargo.toml'
+      - 'crates/w2g-sync/src/**'
+      - 'crates/w2g-gphotos/Cargo.toml'
+      - 'crates/w2g-gphotos/src/collections.rs'
+      - 'crates/w2g-gphotos/src/dedup.rs'
+      - 'crates/w2g-gphotos/src/rpc/**'
+      - 'crates/w2g-gphotos/src/uploader.rs'
+      - 'crates/w2g-weibo/Cargo.toml'
+      - 'crates/w2g-weibo/src/lib.rs'
+      - 'crates/w2g-weibo/src/models.rs'
       - 'crates/weibo2gphotos/src/desktop/shell/window.rs'
       - 'crates/weibo2gphotos/src/desktop/gpui_ui/**'
   workflow_dispatch:
@@ -80,6 +102,16 @@ jobs:
       - name: Close native Windows Studio during a real offline VACUUM
         timeout-minutes: 3
         run: python -I -B .github/scripts/smoke-windows-active-vacuum-close.py target/debug/examples/studio-active-vacuum-close.exe
+      - name: Verify guarded keyboard-first sync input with stand-ins
+        run: python -I -B .github/scripts/test-windows-first-sync.py
+      - name: Build isolated Studio keyboard-first sync test executable
+        run: |
+          $binary = python -I -B .github/scripts/first_sync_journey.py --binary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "W2G_FIRST_SYNC_LIBTEST=$binary" >> $env:GITHUB_ENV
+      - name: Run keyboard-only first sync on the hosted Windows desktop
+        timeout-minutes: 8
+        run: python -I -B .github/scripts/smoke-windows-first-sync.py "$env:W2G_FIRST_SYNC_LIBTEST"
       - name: Exercise actual native profile review and Cancel focus
         timeout-minutes: 5
         run: python -I -B .github/scripts/smoke-windows-studio.py target/debug/examples/studio-demo.exe

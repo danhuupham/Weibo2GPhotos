@@ -299,6 +299,11 @@ jobs:
           test -r "${icd[0]}"
           VK_DRIVER_FILES="${icd[0]}" bash .github/scripts/smoke-linux-studio-keyboard-journey.sh \
             target/debug/examples/studio-demo
+      - name: Exercise keyboard-first scoped sync with strict synthetic providers on X11
+        run: |
+          icd=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          binary=$(python3 .github/scripts/first_sync_journey.py --binary)
+          VK_DRIVER_FILES="${icd[0]}" bash .github/scripts/smoke-linux-studio-keyboard-journey.sh "$binary" first-sync
       - name: Build offline active-Vacuum close fixture
         run: cargo build --locked -p weibo2gphotos --features studio-demo --example studio-active-vacuum-close
       - name: Exercise native Close with an actual active Vacuum
