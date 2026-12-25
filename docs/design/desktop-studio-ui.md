@@ -37,7 +37,8 @@ rows are available when Studio is shown. The top bar
 shows the workspace name, Quick Launcher, appearance, refresh, Activity and sync
 controls. The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
-search for **Cycle color scheme** in Quick Launcher.
+search for **Cycle color scheme** or **Refresh Studio** in Quick Launcher.
+Refresh reloads the current workspace just like the toolbar button.
 
 The native X11 window-size smoke closes after the window manager reports a
 normal resize, without deliberately waiting for another frame. It compares
