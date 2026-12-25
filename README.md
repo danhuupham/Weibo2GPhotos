@@ -278,8 +278,8 @@ summary, `uploaded` counts photos that would be uploaded.
 3. Press **Ctrl+J** for **Activity**, inspect photos in **Photos** and review
    retries in **Issues**.
 
-In **Settings** → **Appearance & language**, preview English or Vietnamese, a
-theme, a font and a text size.
+In **Settings**, preview English or Vietnamese under **Language**. Choose a
+theme, a font and a text size under **Appearance & accessibility**.
 [Customize Studio](docs/user-guide.md#customize-studio) explains how to save or
 share your choices.
 
