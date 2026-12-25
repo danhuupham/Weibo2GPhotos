@@ -462,6 +462,80 @@ mod gpui_tests {
     const TERMINAL_SCOPE: &str = "Synthetic selected album";
 
     #[gpui::test]
+    fn closing_activity_preserves_keyboard_and_pointer_callers(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().expect("temporary Studio");
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            temp.path().join("state.sqlite3"),
+            Arc::new(MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+        cx.run_until_parked();
+
+        // Root shortcuts keep the root focused after dismissal.
+        cx.simulate_keystrokes("alt-4 ctrl-j");
+        assert!(studio.read_with(cx, |studio, _| studio.activity_open));
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, app| assert!(studio.read(app).focus.is_focused(window)));
+
+        // A shortcut or pointer click from an input must still restore that input.
+        cx.simulate_keystrokes("alt-6");
+        click_activity(cx, "settings-search").expect("focus Settings search");
+        let input = cx.update(|window, app| window.focused(app).expect("focused search"));
+        for pointer in [false, true] {
+            if pointer {
+                click_activity(cx, "open-activity").expect("click Activity");
+            } else {
+                cx.simulate_keystrokes("ctrl-j");
+            }
+            assert!(studio.read_with(cx, |studio, _| studio.activity_open));
+            cx.simulate_keystrokes("escape");
+            cx.update(|window, _| {
+                assert!(input.is_focused(window));
+                assert!(
+                    window
+                        .context_stack()
+                        .iter()
+                        .any(|c| c.contains("StudioInput"))
+                );
+            });
+            cx.simulate_keystrokes("5");
+            assert_eq!(
+                studio.read_with(cx, |studio, _| studio.page),
+                Workspace::Settings
+            );
+        }
+
+        // Actual keyboard activation of the top-bar button, not Activity's shortcut.
+        cx.simulate_keystrokes("alt-4 tab tab tab tab tab");
+        let enter = gpui::Keystroke::parse("enter").expect("valid activation key");
+        press_enter(cx, &enter);
+        assert!(studio.read_with(cx, |studio, _| studio.activity_open));
+        cx.simulate_keystrokes("alt-5");
+        assert_eq!(
+            studio.read_with(cx, |studio, _| studio.page),
+            Workspace::Photos
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(!studio.read_with(cx, |studio, _| studio.activity_open));
+        press_enter(cx, &enter);
+        assert!(
+            studio.read_with(cx, |studio, _| studio.activity_open),
+            "Enter must reopen Activity from its restored button"
+        );
+        cx.simulate_keystrokes("ctrl-j alt-5");
+        assert_eq!(
+            studio.read_with(cx, |studio, _| studio.page),
+            Workspace::Albums
+        );
+    }
+
+    #[gpui::test]
     fn copy_diagnostics_floats_without_shifting_activity_or_leaking_to_other_routes(
         cx: &mut TestAppContext,
     ) {
