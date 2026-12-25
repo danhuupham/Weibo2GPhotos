@@ -404,6 +404,7 @@
 "Queue failed photo {} from Weibo UID {} for the next sync?": "Đưa ảnh lỗi {} từ UID Weibo {} vào hàng đợi cho lần đồng bộ tiếp theo?"
 "Queue retry": "Đưa vào hàng đợi"
 "Quick launcher": "Mở nhanh"
+"Quick launcher (Cmd+K)": "Mở nhanh (Cmd+K)"
 "Quick launcher (Ctrl+K)": "Mở nhanh (Ctrl+K)"
 "Read Error": "Lỗi khi đọc"
 "Reading album status…": "Đang đọc trạng thái album…"

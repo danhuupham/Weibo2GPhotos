@@ -566,12 +566,14 @@ impl StudioRoot {
         let replaces_draft =
             route.workspace() != self.page || matches!(route, StudioRoute::SelectAlbum(_));
         if replaces_draft && self.has_unsaved_form(cx) {
-            // Kit tabs are rebuilt after the dialog. Only Studio inputs retain their handle.
-            self.return_focus = window.focused(cx).filter(|_| {
-                window
-                    .context_stack()
-                    .iter()
-                    .any(|c| c.contains("StudioInput"))
+            // Kit tabs are rebuilt after the dialog. Studio inputs and the
+            // persistent menu trigger retain their focus handles.
+            self.return_focus = window.focused(cx).filter(|focus| {
+                focus == &self.menu_button_focus
+                    || window
+                        .context_stack()
+                        .iter()
+                        .any(|c| c.contains("StudioInput"))
             });
             self.pending_route = Some(route);
             self.discard_keep_focus.focus(window, cx);
@@ -896,6 +898,11 @@ impl StudioRoot {
             .app
             .as_ref()
             .is_some_and(|app| app.external_lock_holder.is_some());
+        let (launcher_hint, launcher_tooltip) = if cfg!(target_os = "macos") {
+            ("Cmd+K", tr("Quick launcher (Cmd+K)"))
+        } else {
+            ("Ctrl+K", tr("Quick launcher (Ctrl+K)"))
+        };
         let appearance = match self.theme {
             theme::Preference::Light => IconName::Sun,
             theme::Preference::Dark => IconName::Moon,
@@ -931,14 +938,14 @@ impl StudioRoot {
                             .label(tr("Quick launcher"))
                             .when_else(
                                 compact,
-                                |button| button.tooltip(tr("Quick launcher (Ctrl+K)")),
+                                |button| button.tooltip(launcher_tooltip),
                                 |button| {
                                     button.child(
                                         div()
                                             .ml_3()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Ctrl+K"),
+                                            .child(launcher_hint),
                                     )
                                 },
                             )
@@ -1915,6 +1922,19 @@ mod interaction_tests {
             let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
             cx.simulate_keystrokes("alt-4");
             let label = language.translate("Studio menu");
+            let tree = menu_tree(cx).expect("paint compact toolbar");
+            let launcher = menu_nodes(&tree)
+                .find(|node| {
+                    node["role"] == "Button"
+                        && node["label"] == language.translate("Quick launcher")
+                })
+                .expect("compact Quick launcher button");
+            let shortcut = if cfg!(target_os = "macos") {
+                "Quick launcher (Cmd+K)"
+            } else {
+                "Quick launcher (Ctrl+K)"
+            };
+            assert_eq!(launcher["description"], language.translate(shortcut));
             let trigger = focus_studio_menu(cx, label)
                 .expect("named Studio menu trigger is keyboard reachable");
             let bounds = cx
@@ -2106,6 +2126,14 @@ mod interaction_tests {
                 && root.has_unsaved_form(app)
         }));
         assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
+        cx.update(|window, _| {
+            assert!(
+                trigger.is_focused(window),
+                "canceling menu navigation must restore its trigger"
+            );
+        });
+        open_studio_menu(cx, "Studio menu", "enter").expect("reopen menu after Keep editing");
+        cx.simulate_keystrokes("escape");
         cx.simulate_keystrokes("ctrl-k");
         assert!(studio.read_with(cx, |root, _| root.launcher.is_some()));
         cx.simulate_keystrokes("escape");
