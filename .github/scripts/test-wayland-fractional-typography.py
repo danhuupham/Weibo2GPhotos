@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Stand-ins only: reject a compositor or child that does not prove real fractional scale."""
+"""Stand-ins only: reject fractional typography or dialog evidence without native scale and ownership."""
 
+from contextlib import redirect_stdout
 from fnmatch import fnmatchcase
 import importlib.util
 import io
 import os
 from pathlib import Path
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("wayland", Path(__file__).with_name("smoke-linux-studio-wayland.py"))
 driver = importlib.util.module_from_spec(spec)
@@ -48,7 +49,7 @@ class FractionalTests(unittest.TestCase):
             with self.assertRaises(driver.FixtureError):
                 driver.fractional_capabilities([expected, dict(expected, active=False)], GLOBALS, percent)
 
-    def test_workflow_path_filter_includes_typography_dependencies(self):
+    def test_workflow_path_filter_includes_typography_and_dialog_dependencies(self):
         workflow = Path(__file__).resolve().parents[1] / "workflows/native-wayland-experimental.yml"
         lines = workflow.read_text(encoding="utf-8").splitlines()
         start = lines.index("    paths:") + 1
@@ -65,6 +66,16 @@ class FractionalTests(unittest.TestCase):
                 "crates/weibo2gphotos/src/desktop/gpui_ui/native_typography.rs",
                 "crates/weibo2gphotos/src/desktop/gpui_ui/theme.rs",
                 "crates/weibo2gphotos/src/desktop/gpui_ui/preferences.rs",
+                "crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs",
+                "crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs",
+                "crates/weibo2gphotos/src/desktop/gpui_ui/input.rs",
+                "crates/weibo2gphotos/src/desktop/gpui_ui/locale.rs",
+                "crates/weibo2gphotos/src/desktop/config_service.rs",
+                "crates/weibo2gphotos/src/desktop/runtime/mod.rs",
+                "crates/weibo2gphotos/src/desktop/types.rs",
+                "crates/weibo2gphotos/src/platform/desktop_config.rs",
+                "crates/weibo2gphotos/locales/vi.yml",
+                "crates/weibo2gphotos/locales/ui.yml",
                 "crates/weibo2gphotos/src/desktop/shell/window.rs",
                 "crates/weibo2gphotos/src/platform/assets.rs",
                 "crates/weibo2gphotos/assets/fonts/IBMPlexMono-Regular.ttf",
@@ -129,6 +140,104 @@ class FractionalTests(unittest.TestCase):
                             dict(window_rect=rect(980, 560))):
                 with self.subTest(percent=percent, changes=changes), self.assertRaises(driver.FixtureError):
                     driver.verify_typography_report(valid, percent, tree(**changes), 7, 42)
+
+    def test_fractional_dialog_geometry_requires_real_owned_focus_and_scale(self):
+        for percent, scale in (("125", 1.25), ("150", 1.5)):
+            with self.subTest(percent=percent):
+                width = int(540 * scale)
+                dialog = (250, 180, width, 300)
+                keep = (300, 400, 100, 40)
+                discard = (440, 400, 230, 40)
+                view = tree(focused=True)
+                valid = (dialog, keep, discard)
+                self.assertEqual(driver.verify_fractional_dialog(percent, view, 7, 42, valid),
+                                 (960, 560, width))
+                # AccessKit truncates floating-point bounds to integer device pixels.
+                self.assertEqual(driver.verify_fractional_dialog(
+                    percent, view, 7, 42, ((250, 180, width - 1, 300), keep, discard)),
+                    (960, 560, width - 1))
+                for bad in (
+                        ((250, 180, 540, 300), keep, discard),  # integer-scale fallback
+                        ((100, 180, 1080, 300), keep, discard),
+                        ((250, 180, width + 2, 300), keep, discard),
+                        ((-1, 180, width, 300), keep, discard),
+                        ((1000, 180, width, 300), keep, discard),
+                        (dialog, (300, 400, 0, 40), discard),
+                        (dialog, (300, 400, True, 40), discard),
+                        (dialog, (300, 400, 100, 40), (350, 400, 230, 40)),
+                        (dialog, keep, (250 + width, 400, 230, 40))):
+                    with self.subTest(bounds=bad), self.assertRaises(driver.FixtureError):
+                        driver.verify_fractional_dialog(percent, view, 7, 42, bad)
+                for changes in (dict(pid=8), dict(id=43), dict(visible=False),
+                                dict(shell="xwayland"), dict(focused=False),
+                                dict(rect=rect(1025, 560)), dict(window_rect=rect(959, 560))):
+                    with self.subTest(changes=changes), self.assertRaises(driver.FixtureError):
+                        driver.verify_fractional_dialog(percent, tree(**({"focused": True} | changes)), 7, 42, valid)
+
+    def test_fractional_dialog_bounds_require_unique_scoped_components(self):
+        scope = ("dialog", "keep", "discard")
+        atspi = Mock()
+        nodes = [Mock() for _ in scope]
+        visible, showing = atspi.StateType.VISIBLE, atspi.StateType.SHOWING
+        for node in nodes:
+            node.get_state_set.return_value.contains.side_effect = lambda flag: flag in (visible, showing)
+            node.get_component_iface.return_value.get_extents.return_value = Mock(x=1, y=2, width=3, height=4)
+        matching = [(label, True, node) for label, node in zip(scope, nodes, strict=True)]
+        self.assertEqual(driver.fractional_dialog_bounds(scope, matching, atspi),
+                         ((1, 2, 3, 4),) * 3)
+        for node in nodes:
+            node.get_component_iface.return_value.get_extents.assert_called_once_with(atspi.CoordType.WINDOW)
+        for invalid in (matching[:-1], [*matching, matching[0]],
+                        [*matching, ("keep", False, nodes[1])],
+                        [*matching[:-1], ("discard", False, nodes[2])]):
+            with self.subTest(matches=len(invalid)), self.assertRaises(driver.FixtureError):
+                driver.fractional_dialog_bounds(scope, invalid, atspi)
+        nodes[2].get_component_iface.return_value.get_extents.return_value = None
+        with self.assertRaises(driver.FixtureError):
+            driver.fractional_dialog_bounds(scope, matching, atspi)
+        nodes[2].get_component_iface.return_value = None
+        with self.assertRaises(driver.FixtureError):
+            driver.fractional_dialog_bounds(scope, matching, atspi)
+
+    def test_fractional_dialog_bounds_require_visible_and_showing(self):
+        scope = ("dialog", "keep", "discard")
+        atspi = Mock()
+        nodes = [Mock() for _ in scope]
+        visible, showing = atspi.StateType.VISIBLE, atspi.StateType.SHOWING
+        for node in nodes:
+            node.get_state_set.return_value.contains.side_effect = lambda flag: flag in (visible, showing)
+            node.get_component_iface.return_value.get_extents.return_value = Mock(x=1, y=2, width=3, height=4)
+        matching = [(label, True, node) for label, node in zip(scope, nodes, strict=True)]
+        for node in nodes:
+            states = node.get_state_set.return_value
+            for missing in (visible, showing):
+                states.contains.side_effect = lambda flag, absent=missing: flag is not absent
+                self.assertIsNone(driver.fractional_dialog_bounds(scope, matching, atspi))
+            states.contains.side_effect = lambda flag: flag in (visible, showing)
+
+    def test_fractional_modes_reject_wrong_binary_and_mode_before_launch(self):
+        def binary(name, exists=True):
+            result = Mock()
+            result.name = name
+            result.is_file.return_value = exists
+            return result
+
+        demo = binary("studio-demo")
+        studio = binary("weibo2gphotos")
+        with (patch.dict(os.environ, {}, clear=True),
+              patch.object(driver.subprocess, "Popen") as launch,
+              redirect_stdout(io.StringIO())):
+            for executable, options in (
+                    (studio, dict(fractional_percent="125")),
+                    (demo, dict(keyboard=True, dirty_language="vi", fractional_percent="150")),
+                    (demo, dict(keyboard=True, fractional_percent="125")),
+                    (studio, dict(keyboard=True, dirty_language="en", fractional_percent="100")),
+                    (studio, dict(dirty_language="en", fractional_percent="125")),
+                    (binary("weibo2gphotos", False),
+                     dict(keyboard=True, dirty_language="en", fractional_percent="125"))):
+                with self.subTest(binary=executable.name, options=options), self.assertRaises(driver.FixtureError):
+                    driver.exercise(executable, **options)
+            launch.assert_not_called()
 
     def test_exited_child_cannot_supply_stale_success_record(self):
         probe = Mock(return_value=(1.25, 960., 560., 17.4, 0.))
