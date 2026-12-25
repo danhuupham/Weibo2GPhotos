@@ -44,6 +44,7 @@ pub(super) enum LauncherAction {
     Navigate(StudioRoute),
     Sync(LauncherJob),
     CycleTheme,
+    Refresh,
     Activity,
     Close,
 }
@@ -120,6 +121,14 @@ fn matching_entries(
                 ]
             }),
     );
+    // Keep an album that matches the same search ahead of the refresh command.
+    let refresh = "Refresh Studio";
+    if matches(refresh) || matches(tr(refresh)) {
+        entries.push(Entry {
+            text: tr(refresh).into(),
+            action: LauncherAction::Refresh,
+        });
+    }
     // Only use the fallback after the saved album lookup settles.
     if entries.is_empty() && albums.is_some() {
         entries.extend(
@@ -329,7 +338,7 @@ impl Launcher {
             .items(self.entries.iter().map(|entry| {
                 let icon = match &entry.action {
                     LauncherAction::Navigate(route) => route.workspace().icon(),
-                    LauncherAction::Sync(_) => IconName::RefreshCw,
+                    LauncherAction::Sync(_) | LauncherAction::Refresh => IconName::RefreshCw,
                     LauncherAction::CycleTheme => IconName::Palette,
                     LauncherAction::Activity => IconName::Calendar,
                     LauncherAction::Close => IconName::Close,
@@ -672,6 +681,32 @@ mod tests {
     }
 
     #[test]
+    fn refresh_is_available_during_lookup_without_displacing_a_matching_album() {
+        let name = "Refresh Studio";
+        let album = AlbumConfigDto {
+            name: name.into(),
+            han: None,
+            uids: Vec::new(),
+            overrides: AlbumOverrides::default(),
+        };
+        let actions = |albums| {
+            matching_entries(name, albums, None)
+                .into_iter()
+                .map(|entry| entry.action)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(actions(None), [LauncherAction::Refresh]);
+        assert_eq!(
+            actions(Some(&[album])),
+            [
+                LauncherAction::Navigate(StudioRoute::PhotosAlbum(name.into())),
+                LauncherAction::Navigate(StudioRoute::SelectAlbum(name.into())),
+                LauncherAction::Refresh,
+            ]
+        );
+    }
+
+    #[test]
     fn settings_fallback_does_not_append_to_existing_album_results() {
         use super::super::settings::Section;
 
@@ -725,7 +760,7 @@ mod interaction_tests {
     use crate::desktop::types::{AlbumOverrides, AlbumUpsertReq};
 
     #[gpui::test]
-    fn activity_and_theme_search_match_both_languages_in_vietnamese(cx: &mut TestAppContext) {
+    fn studio_commands_match_both_languages_in_vietnamese(cx: &mut TestAppContext) {
         use super::super::{
             preferences::{Language, Style},
             theme,
@@ -740,6 +775,8 @@ mod interaction_tests {
 
             let scheme = "Chuyển chế độ màu";
             for (query, label, action) in [
+                ("refresh studio", "Làm mới Studio", LauncherAction::Refresh),
+                ("lam moi studio", "Làm mới Studio", LauncherAction::Refresh),
                 ("activity", "Hoạt động", LauncherAction::Activity),
                 ("hoat dong", "Hoạt động", LauncherAction::Activity),
                 ("cycle color scheme", scheme, LauncherAction::CycleTheme),
@@ -754,7 +791,11 @@ mod interaction_tests {
             }
 
             let all = matching_entries("", Some(&[]), None);
-            for action in [LauncherAction::Activity, LauncherAction::CycleTheme] {
+            for action in [
+                LauncherAction::Activity,
+                LauncherAction::CycleTheme,
+                LauncherAction::Refresh,
+            ] {
                 assert!(all.iter().any(|entry| entry.action == action));
             }
             assert!(matching_entries("unmatched fixture query", Some(&[]), None).is_empty());

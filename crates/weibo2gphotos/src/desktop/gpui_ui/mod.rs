@@ -441,6 +441,7 @@ impl StudioRoot {
                 LauncherAction::Activity => root.toggle_activity(window, cx),
                 LauncherAction::Navigate(route) => root.navigate(route.clone(), window, cx),
                 LauncherAction::CycleTheme => root.cycle_theme(window, cx),
+                LauncherAction::Refresh => root.refresh_status(cx),
                 LauncherAction::Sync(job) => {
                     root.dashboard
                         .update(cx, |dashboard, cx| dashboard.run_launcher_job(*job, cx));
@@ -1923,6 +1924,57 @@ mod interaction_tests {
             cx.simulate_keystrokes("escape");
             assert!(studio.read_with(cx, |studio, _| studio.launcher.is_none()));
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn launcher_refresh_reloads_the_visible_album_roster_only_on_enter(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let db = w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3"))
+            .expect("open fixture database");
+        let runtime = fixture_runtime(temp.path());
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+        cx.simulate_accessibility_activation();
+        cx.simulate_keystrokes("alt-5");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Albums));
+        assert!(cx.debug_bounds("album-roster-row-0").is_none());
+
+        let name = "Refresh roster fixture";
+        db.albums
+            .create_album_entry(&w2g_core::config_profiles::AlbumEntry::new(
+                name,
+                vec!["99000001".to_owned()],
+            ))
+            .expect("add one synthetic album outside Studio");
+        let config = runtime.get_config_sync();
+        let launcher = if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        };
+        for key in ["escape", "enter"] {
+            cx.simulate_keystrokes(launcher);
+            cx.run_until_parked();
+            cx.simulate_input("Refresh Studio");
+            cx.run_until_parked();
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert!(
+                studio.read_with(cx, |studio, _| studio.launcher.is_none()),
+                "{key}"
+            );
+            assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Albums));
+            assert_eq!(
+                cx.debug_bounds("album-roster-row-0").is_some(),
+                key == "enter"
+            );
+        }
+        assert!(screen(cx).is_some_and(|tree| tree.contains(name)));
+        assert_eq!(runtime.get_config_sync(), config);
+        assert!(runtime.app_state_sync().active_job.is_none());
     }
 
     #[gpui::test]
