@@ -1225,6 +1225,8 @@ impl PhotosPane {
             .clone()
             .tab_stop(enabled);
         let opener = focus.downgrade();
+        let keyboard_focused =
+            enabled && focus.is_focused(window) && window.last_input_was_keyboard();
         // The card and media each have a 1 px border. The footer is separate:
         // the image's inner width and height must both be size minus both borders.
         let media_side = size - 2.;
@@ -1248,6 +1250,7 @@ impl PhotosPane {
             .role(Role::Button)
             .aria_label(message("Inspect {} {}", &[&identify, &album]))
             .when_some(description, StatefulInteractiveElement::aria_description)
+            .relative()
             .size(px(media_side))
             .flex_none()
             .overflow_hidden()
@@ -1256,10 +1259,28 @@ impl PhotosPane {
             .bg(tone(Tone::Inset))
             .track_focus(&focus)
             .child(preview)
+            .when(keyboard_focused, |el| {
+                // A two-tone inset frame stays distinct from selection's accent
+                // border and arbitrary image colors without changing tile layout.
+                el.child(
+                    div()
+                        .debug_selector(|| format!("photos-focus-ring-{index}"))
+                        .absolute()
+                        .inset_0()
+                        .border_2()
+                        .border_color(tone(Tone::Text))
+                        .child(
+                            div()
+                                .debug_selector(|| format!("photos-focus-contrast-{index}"))
+                                .size_full()
+                                .border_1()
+                                .border_color(tone(Tone::Canvas)),
+                        ),
+                )
+            })
             .when(enabled, |el| {
-                el.cursor_pointer()
-                    .focus_visible(|el| el.border_color(tone(Tone::Accent)))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                el.cursor_pointer().on_click(cx.listener(
+                    move |this, event: &ClickEvent, window, cx| {
                         let modifiers = event.modifiers();
                         if modifiers.shift || modifiers.control || modifiers.platform {
                             this.select_tile(&key, modifiers.shift, cx);
@@ -1267,7 +1288,8 @@ impl PhotosPane {
                         } else {
                             this.open_photo_from_tile(key.clone(), opener.clone(), cx);
                         }
-                    }))
+                    },
+                ))
             });
         div()
             .flex()

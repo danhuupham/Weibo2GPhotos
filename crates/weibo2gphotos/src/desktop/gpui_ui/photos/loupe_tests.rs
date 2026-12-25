@@ -1007,6 +1007,238 @@ fn cleanup_starts_on_cancel_and_blocks_shell_shortcuts(cx: &mut TestAppContext) 
     }
 }
 
+#[cfg(debug_assertions)]
+fn assert_photo_focus_frame(cx: &mut VisualTestContext, pending_thumbnail: bool) -> Option<()> {
+    use crate::desktop::gpui_ui::theme::{Tone, paint_scope, tone};
+
+    let media = cx.debug_bounds("photos-media-0")?;
+    let outer = cx.debug_bounds("photos-focus-ring-0")?;
+    let inner = cx.debug_bounds("photos-focus-contrast-0")?;
+    assert_eq!(outer.origin, media.origin + gpui::point(px(1.), px(1.)));
+    assert_eq!(outer.size, media.size - size(px(2.), px(2.)));
+    assert_eq!(inner.origin, outer.origin + gpui::point(px(2.), px(2.)));
+    assert_eq!(inner.size, outer.size - size(px(4.), px(4.)));
+    assert!(cx.debug_bounds("photos-focus-ring-1").is_none());
+
+    // GPUI paints square borders as four solid, clipped quad strips. Check
+    // their actual bounds, thickness and topmost color, not only style or
+    // accessibility focus. This is a simulated painted scene, not native pixels.
+    cx.update(|window, app| {
+        let _palette = paint_scope(app);
+        let scale = window.scale_factor();
+        assert_eq!(scale, 1.);
+        let quads = window.painted_quads();
+        if pending_thumbnail {
+            // The loaded thumbnail is a sprite, not a quad. Exercise the same
+            // preview-child paint order with an actual opaque loading square.
+            let skeleton = gpui_component::Theme::global(app).skeleton;
+            let center = outer.center().scale(scale);
+            assert!(skeleton.is_opaque());
+            assert!(
+                quads.iter().any(|quad| {
+                    quad.background.as_solid() == Some(skeleton)
+                        && quad.bounds.contains(&center)
+                        && quad.content_mask.bounds.contains(&center)
+                }),
+                "opaque pending thumbnail must actually be painted"
+            );
+        }
+        let colors = [tone(Tone::Text), tone(Tone::Canvas)];
+        for ((bounds, color), width) in [outer, inner].into_iter().zip(colors).zip([2., 1.]) {
+            let bounds = bounds.scale(scale);
+            let thickness = px(width).scale(scale);
+            let close = |a: gpui::ScaledPixels, b: gpui::ScaledPixels| (a.0 - b.0).abs() <= 0.5;
+            let strips = quads
+                .iter()
+                .filter(|quad| {
+                    quad.background.as_solid() == Some(color.into())
+                        && close(quad.bounds.left(), bounds.left())
+                        && close(quad.bounds.top(), bounds.top())
+                        && close(quad.bounds.right(), bounds.right())
+                        && close(quad.bounds.bottom(), bounds.bottom())
+                        && (quad.content_mask.bounds.size.width == thickness
+                            || quad.content_mask.bounds.size.height == thickness)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                strips.len(),
+                4,
+                "all four focus-frame edges must be painted"
+            );
+            assert_eq!(
+                strips
+                    .iter()
+                    .filter(|quad| { quad.content_mask.bounds.size.height == thickness })
+                    .count(),
+                2
+            );
+            for strip in strips {
+                let center = strip.content_mask.bounds.center();
+                let surface = quads
+                    .iter()
+                    .filter(|quad| {
+                        !quad.background.is_transparent()
+                            && quad.bounds.contains(&center)
+                            && quad.content_mask.bounds.contains(&center)
+                    })
+                    .max_by_key(|quad| quad.order)?;
+                assert_eq!(surface.background.as_solid(), Some(color.into()));
+            }
+        }
+        // The adjacent marker colors must contrast with one another even
+        // when unfamiliar image pixels or a low-contrast accent surround them.
+        let luminance = |color: gpui::Rgba| {
+            assert_eq!(color.a, 1.);
+            [color.r, color.g, color.b]
+                .into_iter()
+                .zip([0.2126, 0.7152, 0.0722])
+                .map(|(value, weight)| {
+                    weight
+                        * if value <= 0.04045 {
+                            value / 12.92
+                        } else {
+                            ((value + 0.055) / 1.055).powf(2.4)
+                        }
+                })
+                .sum::<f32>()
+        };
+        let [a, b] = colors.map(luminance);
+        assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 3.0);
+        Some(())
+    })
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn photo_keyboard_focus_paints_distinct_frame_without_tile_reflow(cx: &mut TestAppContext) {
+    use crate::desktop::gpui_ui::{
+        appearance::Choice,
+        locale,
+        preferences::{Language, Style},
+        theme::{self, Preference},
+    };
+
+    let _locale = locale::lock_component_locale_for_test();
+    let (_temp, studio, pane, cx) =
+        fixture(cx, COMPACT_VIEWPORT).expect("mount compact photo grid");
+    cx.simulate_scale_factor_change(1.);
+    let key = pane.update(cx, |pane, cx| {
+        let key = photo_key(&pane.page_items()[0]);
+        // Deliberately use pixels matching the original Ayu Light focus accent.
+        let image = image::RgbaImage::from_pixel(32, 32, image::Rgba([85, 180, 211, 255]));
+        pane.thumbnails.insert(
+            key.clone(),
+            Ok(Arc::new(gpui::RenderImage::new([image::Frame::new(image)]))),
+        );
+        cx.notify();
+        key
+    });
+
+    let layout = |cx: &mut VisualTestContext| {
+        [
+            "photos-media-0",
+            "photos-media-1",
+            "photos-select-0",
+            "photos-gallery",
+        ]
+        .map(|selector| cx.debug_bounds(selector).expect("compact tile layout"))
+    };
+    for (palette, scheme, name, contrast, selected, pending_thumbnail) in [
+        (
+            Choice::AyuLight,
+            Preference::Light,
+            "Ayu Light",
+            false,
+            false,
+            false,
+        ),
+        (
+            Choice::SolarizedDark,
+            Preference::Dark,
+            "Solarized Dark",
+            false,
+            true,
+            false,
+        ),
+        (
+            Choice::Classic,
+            Preference::Dark,
+            "Classic",
+            true,
+            true,
+            true,
+        ),
+    ] {
+        cx.update(|window, app| {
+            studio.update(app, |studio, cx| {
+                let mut style = Style::current(cx);
+                style.palette = palette;
+                style.theme = scheme;
+                style.language = Language::En;
+                style.contrast = contrast;
+                style.size = 18;
+                style.reduce_motion = true;
+                studio.change_style(style, window, cx);
+            });
+            assert_eq!(
+                theme::active_palette(app),
+                name,
+                "use the actual selected theme"
+            );
+        });
+        let selection = pane.update(cx, |pane, cx| {
+            if pending_thumbnail {
+                if let Some(Ok(image)) = pane.thumbnails.remove(&key) {
+                    cx.drop_image(image, None);
+                }
+                // The offline fixture never starts a CDN request. Keep the
+                // synthetic pending key ineligible for enqueue on refresh.
+                pane.fetching.insert(key.clone());
+            }
+            pane.selection.selected.clear();
+            if selected {
+                pane.selection
+                    .selected
+                    .insert(key.clone(), "uploaded".to_owned());
+            }
+            cx.notify();
+            pane.selection.selected.clone()
+        });
+        cx.run_until_parked();
+        let before = layout(cx);
+        let opener = open_first_tile(cx).expect("pointer opens the exact Inspect tile");
+        assert_photo(&pane, cx, "100");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(focused(cx).as_ref(), Some(&opener));
+        assert_photo_focus_frame(cx, pending_thumbnail).expect("keyboard focus frame");
+        assert_eq!(
+            layout(cx),
+            before,
+            "keyboard focus must not reflow media or selection controls"
+        );
+
+        cx.simulate_keystrokes("tab");
+        assert_ne!(focused(cx).as_ref(), Some(&opener));
+        assert!(cx.debug_bounds("photos-focus-ring-0").is_none());
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(cx).as_ref(), Some(&opener));
+        assert_photo_focus_frame(cx, pending_thumbnail).expect("keyboard focus frame");
+        cx.simulate_mouse_move(before[0].center(), None, Modifiers::none());
+        assert_eq!(focused(cx).as_ref(), Some(&opener));
+        assert!(
+            cx.debug_bounds("photos-focus-ring-0").is_none(),
+            "the marker is keyboard-only"
+        );
+        assert_eq!(layout(cx), before);
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.selection.selected, selection);
+            if pending_thumbnail {
+                assert!(!pane.thumbnails.contains_key(&key) && pane.fetching.contains(&key));
+            }
+        });
+    }
+}
+
 #[gpui::test]
 fn loupe_traps_real_tab_and_restores_the_original_tile_after_reorder(cx: &mut TestAppContext) {
     let (_temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).expect("mount Loupe fixture");

@@ -166,6 +166,8 @@ its full frame, identifiers and filename when available. **Copy PID**,
 **Copy Post ID** and **Copy Media key** copy the complete value even if
 the preview is truncated.
 Grid thumbnails are 1:1 visual crops, centered on a known face when available.
+A keyboard-focused photo has a wider two-tone inset frame separate from the
+selection border; its tile and controls keep the same size.
 Neither view changes the source file. Standard desktop windows size each page
 to complete rows that fit the visible gallery without scrolling; narrow or
 short windows scroll results alongside the collapsed filter bar, where
