@@ -237,7 +237,9 @@ establish an isolated personal Weibo session directly in the keyring. Linux
 shows [read-only mounted credentials](../../README.md#set-up-linux-sync). **Sync
 & schedules** offers recurring jobs. On Windows, **Startup and window** contains
 the tray and login options. **Advanced** shows local file paths. Search matches
-groups in English and Vietnamese, including unaccented input.
+groups in English and Vietnamese, including unaccented input. **Language**
+has its own searchable picker; **Appearance & accessibility** holds visual
+preferences. Each group marks its own unsaved edits.
 If no command or saved album matches, Quick Launcher also searches Settings
 groups. For example, enter **cleanup mode** and select **Settings · Sync &
 schedules** to open that group without saving or discarding other Settings
@@ -259,8 +261,11 @@ Default font; **System** always requests the system font. A missing area font
 falls back to the effective default. Album Status count cells use tabular digits
 in the table font when native shaping confirms equal advances; otherwise they
 try the bundled monospace face. Textual cells retain the chosen table font.
-Select **Apply appearance** to save a preview, or **Cancel** to restore your
-previous settings.
+Select **Apply appearance and language** to save both previews, or **Cancel
+preview** to return both groups to their last saved values. When only
+**Language** or **Appearance & accessibility** is visible, Ctrl/Cmd+S saves
+just that group; other drafts remain unsaved.
+Resetting appearance defaults does not reset the selected language.
 
 ```json
 {
@@ -358,6 +363,22 @@ owns GPUI startup and shutdown. The
 [desktop runtime](../../crates/weibo2gphotos/src/desktop/runtime/mod.rs) owns
 shared operations and the authenticated IPC backend.
 
+
+### Experimental Wayland fractional typography
+
+The optional [native Wayland workflow](../../.github/workflows/native-wayland-experimental.yml)
+also launches the offline typography example in two separate private Sway
+compositors. Physical 1280×800 at 125% and 1536×960 at 150% must both expose
+a logical 1024×640 output and the fractional-scale and viewporter protocols.
+The driver requires the same owned, mapped native xdg-shell view to report
+its actual GPUI scale and compact viewport after a render at those values.
+The native shaper checks the installed proportional Cabin font, aligned
+numeric fallback, and Vietnamese/Han glyphs with distinct Han fallback.
+The fixture exits only after the compositor closes its verified view; no
+production CLI, credential store, library or screenshot is used. This is
+a capability and native shaping check, not presented-pixel proof or a
+keyboard/dialog layout check at those scales. It does not establish Windows
+display scaling.
 
 ### Hosted Windows desktop capability
 

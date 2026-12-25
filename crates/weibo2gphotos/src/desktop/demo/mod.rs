@@ -73,8 +73,9 @@ pub(super) fn watch_status(scenario: Scenario) -> LiveWatchStatusDto {
 }
 
 /// Check shaping in a native Studio window without any database or accounts.
-pub fn check_typography(family: String) -> Result<(), Box<dyn Error>> {
-    super::gpui_ui::check_native_typography(family)
+/// An expected scale requires native observation and an explicit window Close.
+pub fn check_typography(family: String, expected_scale: Option<f32>) -> Result<(), Box<dyn Error>> {
+    super::gpui_ui::check_native_typography(family, expected_scale)
 }
 
 /// Launch the real GPUI workspaces in a private, disposable app home.
