@@ -13,7 +13,7 @@ Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use
 Choose one flag per command.
 
 On Windows, use Windows Credential Manager via Desktop Studio (**Settings** →
-**Connections**) or the `weibo2gphotos auth` CLI. On Linux, use the [read-only
+**Accounts**) or the `weibo2gphotos auth` CLI. On Linux, use the [read-only
 credential files](../../../README.md#set-up-linux-sync). Never put credentials
 in `config.toml` or repository files.
 
@@ -28,7 +28,7 @@ commands.
 
 ## Configure on Windows
 
-- **Desktop Studio:** Open **Settings** → **Connections**. For Weibo, choose
+- **Desktop Studio:** Open **Settings** → **Accounts**. For Weibo, choose
   **Sign in with QR…** to scan with the Weibo mobile app in an isolated session,
   or paste a cookie into the masked field and select **Save Cookie**. For Google
   Photos, paste into the masked field and select **Save Token** (or **Clear** to
@@ -103,7 +103,7 @@ to
 
 ## Check local configuration
 
-Open **Settings** → **Connections** in Desktop Studio or run
+Open **Settings** → **Accounts** in Desktop Studio or run
 `weibo2gphotos auth status --toon`. These
 [local checks](../../../crates/weibo2gphotos/src/desktop/auth_probe.rs) do not
 contact either service or confirm that credentials are still valid.

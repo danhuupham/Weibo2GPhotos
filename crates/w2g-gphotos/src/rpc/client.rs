@@ -1519,7 +1519,7 @@ fn resolve_auth_data(auth_data: &str) -> Result<String, RpcError> {
         return Ok(auth_data.to_owned());
     }
     Err(RpcError::InvalidAuthData(
-        "`GP_AUTH_DATA` is not configured. Save it in Settings -> Connections or run `weibo2gphotos auth set gp-auth`."
+        "`GP_AUTH_DATA` is not configured. Save it in Settings -> Accounts or run `weibo2gphotos auth set gp-auth`."
             .to_owned(),
     ))
 }

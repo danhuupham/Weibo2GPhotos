@@ -103,7 +103,7 @@ impl StudioRoot {
                     StudioRoute::PhotosStatus("trashed".into()),
                 ),
                 (
-                    tr("Connections"),
+                    Section::Connections.label(),
                     StudioRoute::Settings(Section::Connections),
                 ),
             ]
@@ -157,7 +157,7 @@ impl StudioRoot {
             .label(tr("Copy diagnostics"))
             .on_click(cx.listener(|root, _, _, cx| {
                 if let Some(state) = &root.dashboard.read(cx).app {
-                    cx.write_to_clipboard(ClipboardItem::new_string(diagnostics(state)));
+                    cx.write_to_clipboard(diagnostics_clipboard(state));
                     root.copied_activity = true;
                     cx.notify();
                 }
@@ -171,12 +171,9 @@ impl StudioRoot {
                 root.dashboard.update(cx, super::DashboardPane::reload);
                 cx.notify();
             }));
-        let disclosure = tr(
-            "Includes version, connection states, job phase and counts. Excludes names, paths, IDs and raw errors.",
-        );
         card()
             .child(tr("Diagnostics"))
-            .child(disclosure)
+            .child(tr(DIAGNOSTICS_DISCLOSURE))
             .child(h_flex().gap_2().flex_wrap().child(copy).child(refresh))
     }
 
@@ -387,6 +384,12 @@ pub(super) fn last_job_row(last: &LastJobOutcomeDto) -> gpui::Stateful<Div> {
                 )
             },
         )
+}
+
+pub(super) const DIAGNOSTICS_DISCLOSURE: &str = "Includes version, connection states, job phase and counts. Excludes names, paths, IDs and raw errors.";
+
+pub(super) fn diagnostics_clipboard(app: &AppStateDto) -> ClipboardItem {
+    ClipboardItem::new_string(diagnostics(app))
 }
 
 // Use only typed fields. Provider errors and progress messages can contain private data.
@@ -772,7 +775,7 @@ mod gpui_tests {
             check_terminal_states(&dashboard, cx).is_some(),
             "Activity must render every terminal state and its Copy diagnostics control"
         );
-        click_activity(cx, "activity-route-Kết nối").expect("Connections navigation");
+        click_activity(cx, "activity-route-Tài khoản").expect("Accounts navigation");
         assert!(!studio.read_with(cx, |studio, _| studio.activity_open));
         assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Settings));
         assert_eq!(

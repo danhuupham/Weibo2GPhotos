@@ -48,7 +48,7 @@ pub const DEFAULT_API_THROTTLE_COOLDOWN_BASE: Duration = Duration::from_secs(30)
 /// Default maximum cooldown shared across Weibo API requests after repeated HTTP 418/429 throttling.
 pub const DEFAULT_API_THROTTLE_COOLDOWN_MAX: Duration = Duration::from_secs(120);
 
-pub(crate) const FOLLOW_LOGIN_REQUIRED_MSG: &str = "weibo-follow requires a logged-in Weibo session; configure WEIBO_COOKIE in Settings -> Connections or via `weibo2gphotos auth set`.";
+pub(crate) const FOLLOW_LOGIN_REQUIRED_MSG: &str = "weibo-follow requires a logged-in Weibo session; configure WEIBO_COOKIE in Settings -> Accounts or via `weibo2gphotos auth set`.";
 
 /// Hard cap on one Weibo text/JSON response body.
 const MAX_WEIBO_TEXT_BYTES: usize = 32 * 1024 * 1024;
