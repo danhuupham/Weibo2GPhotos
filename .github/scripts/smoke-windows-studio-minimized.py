@@ -392,7 +392,7 @@ def uia_preflight():
     print("Local Framework UIA assembly preflight passed (no app launch).", flush=True)
 
 
-def run(binary):
+def run(binary, hidden_probe=None):
     uia_preflight()
     print("Phase: establish native probe", flush=True)
     api, callback = native_api()
@@ -454,8 +454,18 @@ def run(binary):
             else:
                 raise RuntimeError(f"hidden owned Studio window and authenticated IPC never became ready ({last_startup})")
 
-            require(owned_window(api, callback, child.pid) == hwnd and not api.IsWindowVisible(hwnd),
-                    "Studio is not the same hidden owned window before Show")
+            def still_hidden():
+                return (child.poll() is None and owned_window(api, callback, child.pid) == hwnd
+                        and not api.IsWindowVisible(hwnd))
+
+            require(still_hidden(), "Studio is not the same hidden owned window before Show")
+            if hidden_probe is not None:
+                hidden_probe(home, env, child.pid, still_hidden)
+                require(still_hidden() and snapshot(home) == before,
+                        "tray capability observation changed the synthetic fixture or window")
+                check_auth()
+                return  # Dispose only this known idle fixture in finally; no IPC Show/Quit.
+
             # This is a real duplicate GUI-host launch, exactly as the launcher
             # forwards it. Its contended instance lock sends authenticated Show.
             print("Phase: hidden IPC ready; send Show through duplicate launch", flush=True)

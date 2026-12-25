@@ -104,7 +104,7 @@ mkdir "$scratch/embedded"
 pwsh -NoProfile -NonInteractive -File .github/scripts/check-modern-powershell.ps1 -EmbeddedDir "$scratch/embedded"
 
 # Owned unit/stand-in entrypoints only; no native application or desktop input.
-for test in test-modern-python.py test-dev-check.py test-windows-desktop-guard.py test-windows-studio-guard.py test-linux-active-vacuum-close.py test-windows-active-vacuum-close.py; do
+for test in test-modern-python.py test-dev-check.py test-windows-desktop-guard.py test-windows-studio-guard.py test-windows-tray-capability-guard.py test-linux-active-vacuum-close.py test-windows-active-vacuum-close.py; do
     "$python_bin" "${python_flags[@]}" ".github/scripts/$test"
 done
 "$python_bin" "${python_flags[@]}" .github/scripts/smoke-windows-studio-minimized.py --self-test

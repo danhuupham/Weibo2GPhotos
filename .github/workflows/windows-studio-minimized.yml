@@ -5,6 +5,10 @@ on:
     paths:
       - '.github/workflows/windows-studio-minimized.yml'
       - '.github/scripts/smoke-windows-studio-minimized.py'
+      - '.github/scripts/smoke-windows-tray-capability.py'
+      - '.github/scripts/test-windows-tray-capability-guard.py'
+      - '.github/scripts/check-windows-desktop.py'
+      - 'crates/weibo2gphotos/src/desktop/shell/tray.rs'
       - 'crates/weibo2gphotos/src/desktop/gpui_ui/mod.rs'
       - 'crates/weibo2gphotos/src/desktop/shell/window.rs'
   workflow_dispatch:
@@ -31,6 +35,8 @@ jobs:
           persist-credentials: false
       - name: Verify navigation assertions with stand-ins
         run: python -I -B .github/scripts/smoke-windows-studio-minimized.py --self-test
+      - name: Verify tray observation guards with stand-ins
+        run: python -I -B .github/scripts/test-windows-tray-capability-guard.py
       - name: Preflight local MTA UI Automation assemblies
         timeout-minutes: 1
         run: python -I -B .github/scripts/smoke-windows-studio-minimized.py --uia-preflight
@@ -44,3 +50,11 @@ jobs:
       - name: Exercise minimized startup and authenticated Show
         timeout-minutes: 5
         run: python -I -B .github/scripts/smoke-windows-studio-minimized.py target/debug/weibo2gphotos.exe
+      - name: Observe hosted tray capability (non-gating; no menu command selection)
+        id: tray-capability
+        continue-on-error: true
+        timeout-minutes: 3
+        run: python -I -B .github/scripts/smoke-windows-tray-capability.py target/debug/weibo2gphotos.exe
+      - name: Record unavailable tray capability (not acceptance)
+        if: steps.tray-capability.outcome == 'failure'
+        run: Write-Output 'Native tray capability unavailable; Open and Quit remain untested.'

@@ -378,6 +378,23 @@ capability check, not native Studio layout, keyboard workflow, tray or
 active-job shutdown evidence. The separate guard tests use stand-ins and
 send no input.
 
+The optional minimized-host job also attempts a separate production-host
+tray capability observation **after** the existing authenticated Show/Quit
+journey. It starts another idle synthetic home and verifies the credential
+and fixture guards. Absence of a tray startup error does not prove that the
+Shell registered an icon. The probe checks the reviewed tray-icon version,
+the single owned tray callback and its exact Shell notification rectangle,
+then the visible idle icon and exact UI Automation clickable center on the
+primary taskbar. It refuses alternate points, overflow or ambiguous hits,
+never changes notification-area settings, and sends a single guarded real
+right-click only after revalidating the target.
+The popup must belong to the same app and thread and expose the expected
+idle menu items. The probe selects no menu item and disposes only its own
+fixture; there is no IPC Show/Quit substitute for tray input. If the icon
+or popup is unavailable, the optional observation records that gap without
+changing the existing minimized-host result. Even a successful observation
+does not verify tray menu Open/Quit, active-job shutdown or increased DPI.
+
 A separate optional native demo job reuses the minimized Studio smoke's
 locally installed Framework UI Automation client and MTA preflight before
 building and launching the real Studio GPUI
