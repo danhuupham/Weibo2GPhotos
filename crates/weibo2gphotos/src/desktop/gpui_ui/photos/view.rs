@@ -1002,7 +1002,7 @@ impl PhotosPane {
                     })
                     .when(enabled, |el| {
                         el.on_click(cx.listener(move |this, _, window, cx| {
-                            if this.accepts_rendered_action(generation) {
+                            if this.accepts_rendered_action(generation, window, cx) {
                                 this.request_action(kind, window, cx);
                             }
                         }))
@@ -1259,7 +1259,7 @@ impl PhotosPane {
             .when(enabled, |el| {
                 el.cursor_pointer().on_click(cx.listener(
                     move |this, event: &ClickEvent, window, cx| {
-                        if !this.accepts_rendered_action(generation) {
+                        if !this.accepts_rendered_action(generation, window, cx) {
                             return;
                         }
                         let modifiers = event.modifiers();

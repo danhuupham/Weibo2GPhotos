@@ -1789,6 +1789,125 @@ fn dispatch_departed_photos_click(
     })
 }
 
+// Shell overlays can open with Photos still mounted and its workspace
+// generation unchanged. Deliver the stale pointer release before another draw.
+fn dispatch_covered_photos_click(
+    cx: &mut VisualTestContext,
+    studio: &Entity<StudioRoot>,
+    pane: &Entity<PhotosPane>,
+    position: gpui::Point<gpui::Pixels>,
+    shortcut: &str,
+    sheet: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use gpui::{Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    use gpui_component::WindowExt as _;
+
+    let shortcut = Keystroke::parse(shortcut)?;
+    let modifiers = Modifiers::none();
+    cx.update(|window, app| {
+        let generation = pane.read(app).workspace_generation;
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            app,
+        );
+        require(
+            !pane.read(app).dialog_is_open(),
+            "press alone must not open a dialog",
+        )?;
+        window.dispatch_keystroke(shortcut, app);
+        require_equal(&studio.read(app).page, &Workspace::Photos)?;
+        require(
+            pane.read(app).workspace_active,
+            "Photos is still the workspace",
+        )?;
+        require_equal(&pane.read(app).workspace_generation, &generation)?;
+        require_equal(&window.has_active_sheet(app), &sheet)?;
+        require_equal(&window.has_active_dialog(app), &!sheet)?;
+        let release = gpui::point(position.x + px(1.), position.y);
+        let expected_focus = window.focused(app);
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: release,
+                pressed_button: Some(MouseButton::Left),
+                modifiers,
+            }),
+            app,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: release,
+                modifiers,
+                click_count: 1,
+            }),
+            app,
+        );
+        require(
+            !pane.read(app).dialog_is_open(),
+            "covered stale click opened a Photos dialog",
+        )?;
+        require(
+            !pane.read(app).busy,
+            "covered stale click dispatched a photo action",
+        )?;
+        require_equal(&window.has_active_sheet(app), &sheet)?;
+        require_equal(&window.has_active_dialog(app), &!sheet)?;
+        require_equal(&window.focused(app), &expected_focus)?;
+        Ok(())
+    })
+}
+
+#[gpui::test]
+fn shell_overlay_blocks_stale_rendered_photo_actions(cx: &mut TestAppContext) {
+    let _locale = crate::desktop::gpui_ui::locale::lock_component_locale_for_test();
+    let (temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).unwrap();
+    let db_path = temp.path().join("empty.sqlite3");
+    let targets = super::gpui_tests::seed_cleanup_pages(&db_path, 2).unwrap();
+    install_cleanup_selection(cx, &pane, &targets).unwrap();
+    let before = w2g_db::db_version_token(&db_path);
+    let launcher = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
+    for (selector, shortcut, sheet, status) in [
+        ("photos-media-0", "ctrl-j", true, "uploaded"),
+        (super::tr("Review Trash"), launcher, false, "uploaded"),
+        (super::tr("Restore"), "ctrl-j", true, "trashed"),
+    ] {
+        let selection = pane.update(cx, |pane, cx| {
+            for value in pane.selection.selected.values_mut() {
+                status.clone_into(value);
+            }
+            cx.notify();
+            pane.selection.selected.clone()
+        });
+        cx.run_until_parked();
+        let position = cx
+            .debug_bounds(selector)
+            .expect("rendered photo action")
+            .center();
+        dispatch_covered_photos_click(cx, &studio, &pane, position, shortcut, sheet).unwrap();
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.selection.selected, selection);
+            assert!(!pane.busy);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |root, _| {
+            root.page == Workspace::Photos && !root.activity_open && root.launcher.is_none()
+        }));
+        assert_eq!(w2g_db::db_version_token(&db_path), before);
+    }
+}
+
 #[gpui::test]
 fn departed_photos_tile_release_does_not_open_a_loupe(cx: &mut TestAppContext) {
     let (temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).unwrap();

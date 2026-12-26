@@ -883,8 +883,18 @@ impl PhotosPane {
         self.workspace_active = true;
     }
 
-    const fn accepts_rendered_action(&self, generation: u64) -> bool {
-        self.workspace_active && self.workspace_generation == generation
+    fn accepts_rendered_action(
+        &self,
+        generation: u64,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        // Shell overlays keep this route active. GPUI may still dispatch a
+        // pointer release from the previous frame after a native modal opens.
+        self.workspace_active
+            && self.workspace_generation == generation
+            && !window.has_active_dialog(cx)
+            && !window.has_active_sheet(cx)
     }
 
     pub(super) fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

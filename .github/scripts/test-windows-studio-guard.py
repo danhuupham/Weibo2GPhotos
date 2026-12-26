@@ -61,7 +61,8 @@ def state(*nodes, inside=()):
 
 def review():
     cancel, commit = node(smoke.CANCEL, True), node(smoke.COMMIT)
-    return state(node(smoke.REVIEW), cancel, commit, inside=(cancel, commit))
+    detail = node((50020, smoke.REVIEW_DETAIL))
+    return state(node(smoke.REVIEW), cancel, commit, detail, inside=(cancel, commit, detail))
 
 
 class GuardTests(unittest.TestCase):
@@ -479,11 +480,13 @@ class GuardTests(unittest.TestCase):
     def test_fixed_uia_protocol_preserves_exact_scope_and_unknown_focus(self):
         # Root dialog, exact Cancel/Remove, then matching descendants with the
         # same numeric runtime identity. No provider can emit arbitrary names.
-        records = ["UIA_ROW|A|2|50032|1|1|0|42:1",
+        records = ["UIA_ROW|A|4|50032|1|1|0|42:1",
                    "UIA_ROW|A|3|50000|1|1|1|42:2",
                    "UIA_ROW|A|4|50000|1|1|0|42:3",
                    "UIA_ROW|D|3|50000|1|1|1|42:2",
-                   "UIA_ROW|D|4|50000|1|1|0|42:3"]
+                   "UIA_ROW|D|4|50000|1|1|0|42:3",
+                   "UIA_ROW|A|2|50020|1|1|0|42:5",
+                   "UIA_ROW|D|2|50020|1|1|0|42:5"]
         response = lambda rows: ("\n".join(rows + ["UIA_OK"]) + "\n").encode("utf-8")
         parsed = smoke.parse_uia_rows(response(records))
         self.assertTrue(smoke.review_ready(parsed))
@@ -493,7 +496,10 @@ class GuardTests(unittest.TestCase):
         self.rejected(Desktop(), "enter", smoke.parse_uia_rows(response(
             records + ["UIA_ROW|A|-1|50025|1|1|1|42:4"])), smoke.CANCEL)
         self.rejected(Desktop(), "enter", smoke.parse_uia_rows(response(
-            [*records[:3], records[3].replace("42:2", "42:8"), records[4]])), smoke.CANCEL)
+            [*records[:3], records[3].replace("42:2", "42:8"), *records[4:]])), smoke.CANCEL)
+        self.rejected(Desktop(), "enter", smoke.parse_uia_rows(response(records[:-1])), smoke.CANCEL)
+        self.rejected(Desktop(), "enter", smoke.parse_uia_rows(response(
+            [*records[:-1], records[-1].replace("42:5", "42:8")])), smoke.CANCEL)
         self.rejected(Desktop(), "enter", smoke.parse_uia_rows(response(
             records + ["UIA_ROW|A|3|50000|1|1|0|42:9"])), smoke.CANCEL)
         for invalid in (response(records + records[:1]),

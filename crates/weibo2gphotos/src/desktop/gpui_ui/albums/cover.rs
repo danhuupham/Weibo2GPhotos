@@ -6,16 +6,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{card, eyebrow, paint_scope};
+use crate::desktop::gpui_ui::theme::{eyebrow, paint_scope};
 use gpui::{
     ClipboardItem, Context, Div, ElementId, ObjectFit, RenderImage, Role, SharedString, Stateful,
     Window, div, img, prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
-    button::Button,
+    button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    group_box::{GroupBox, GroupBoxVariants as _},
     scroll::ScrollableElement as _,
     skeleton::Skeleton,
     tooltip::Tooltip,
@@ -34,7 +35,8 @@ use crate::desktop::types::JobStartReq;
 use super::super::studio_input;
 use super::super::thumbnails::{cdn_fetcher, load_thumbnail};
 use super::{
-    AlbumsPane, Confirmation, RailFilter, album_read_status, button, matches_query, primary_button,
+    AlbumsPane, Confirmation, RailFilter, Stage, album_read_status, button, matches_query,
+    primary_button,
 };
 
 #[derive(Default)]
@@ -98,6 +100,7 @@ pub(super) struct CoverSheet {
     thumbnails_running: usize,
     thumbnail_queue: Vec<PickerCell>,
     thumbnails: HashMap<String, Option<Arc<RenderImage>>>,
+    tile_focus: HashMap<ElementId, gpui::FocusHandle>,
     loading: bool,
     picking: bool,
     applying: bool,
@@ -128,6 +131,7 @@ impl CoverSheet {
             thumbnails_running: 0,
             thumbnail_queue: Vec::new(),
             thumbnails: HashMap::new(),
+            tile_focus: HashMap::new(),
             loading: false,
             picking: false,
             applying: false,
@@ -179,6 +183,33 @@ impl CoverSheet {
         self.focused
             .targets()
             .find(|album| Some(album.start_year) == self.target)
+    }
+
+    pub(super) fn sync_tile_focus(&mut self, visible: bool, cx: &gpui::App) {
+        // Only retain handles for exact identities on the mounted page.
+        let ids: HashSet<_> = if visible {
+            self.current()
+                .into_iter()
+                .flat_map(|album| {
+                    let slot = CoverSlotKey {
+                        album_num: album.album_num,
+                        start_year: album.start_year,
+                    };
+                    self.page_slice(album)
+                        .2
+                        .iter()
+                        .map(move |cell| cover_tile_id(slot, cell))
+                })
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        self.tile_focus.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.tile_focus
+                .entry(id)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
     }
 
     fn page_slice<'a>(&self, album: &'a PickerAlbum) -> (usize, usize, &'a [PickerCell]) {
@@ -371,7 +402,7 @@ impl AlbumsPane {
     }
 
     fn next_thumbnail(&mut self, cx: &mut Context<'_, Self>) {
-        if self.stage != super::Stage::Covers {
+        if self.stage != Stage::Covers {
             return;
         }
         while self.covers.thumbnails_running < 4 {
@@ -498,7 +529,11 @@ impl AlbumsPane {
     }
 
     fn plan_cover_job(&mut self, dry_run: bool, cx: &mut Context<'_, Self>) {
-        if self.covers.applying || self.covers.picking || self.creating {
+        if self.confirmation.is_some()
+            || self.covers.applying
+            || self.covers.picking
+            || self.creating
+        {
             return;
         }
         let scope = if self.covers.all_albums {
@@ -517,9 +552,8 @@ impl AlbumsPane {
             Some(ExactCoverScope::LogicalAlbum { name, album_num })
         };
         if dry_run {
-            self.dismiss_review(cx);
             self.start_cover_job(scope, true, self.covers.force, cx);
-        } else if !matches!(self.confirmation, Some(Confirmation::ApplyCovers { .. })) {
+        } else {
             self.review_id = self.review_id.wrapping_add(1);
             self.confirmation = Some(Confirmation::ApplyCovers {
                 id: self.review_id,
@@ -593,12 +627,21 @@ impl AlbumsPane {
         self.next_thumbnail(cx);
     }
 
-    fn unbound_binding_target(&self) -> Option<u32> {
+    pub(super) fn unbound_binding_target(&self) -> Option<u32> {
         self.covers.focused.album_num.filter(|_| {
             self.covers.focus_error.is_none()
                 && self.covers.focused.primary_id.is_none()
                 && self.selected == self.covers.focus_name
         })
+    }
+
+    pub(super) fn can_review_binding(&self, cx: &gpui::App) -> bool {
+        self.unbound_binding_target().is_some()
+            && !self.loading
+            && !self.covers.loading
+            && !self.writing
+            && !self.is_dirty()
+            && !self.destination.read(cx).value().trim().is_empty()
     }
 
     pub(super) fn render_binding(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
@@ -639,7 +682,7 @@ impl AlbumsPane {
                         !refreshing && !self.writing && !self.is_dirty() && destination_nonempty,
                         false, cx, move |pane, _, cx| {
                             let Some(name) = pane.selected.clone() else { return };
-                            if pane.loading || pane.covers.loading || pane.writing || pane.is_dirty()
+                            if pane.confirmation.is_some() || !pane.can_review_binding(cx)
                                 || pane.unbound_binding_target() != Some(album_num) { return; }
                             let destination = pane.destination.read(cx).value().trim().to_owned();
                             if destination.is_empty() { return; }
@@ -648,7 +691,8 @@ impl AlbumsPane {
                                 id: pane.review_id, name, album_num, destination
                             });
                             cx.notify();
-                        }))
+                        })
+                        .when(self.can_review_binding(cx), |button| button.track_focus(&self.bind_focus)))
             })
             .child(tr("Changing the album title or sources here does not select a new Google Photos destination."))
             .child(tr("To inspect or bind, run weibo2gphotos album bind --name <exact saved title> --json."))
@@ -1192,6 +1236,26 @@ impl AlbumsPane {
             })
     }
 
+    pub(super) fn is_current_cover_review(
+        &self,
+        scope: Option<&ExactCoverScope>,
+        force: bool,
+    ) -> bool {
+        self.stage == Stage::Covers
+            && self.cover_scope_ready()
+            && self.covers.force == force
+            && match scope {
+                None => self.covers.all_albums,
+                Some(ExactCoverScope::LogicalAlbum { name, album_num }) => {
+                    !self.covers.all_albums
+                        && self.selected.as_ref() == Some(name)
+                        && self.covers.focus_name.as_ref() == Some(name)
+                        && self.covers.focused.album_num == Some(*album_num)
+                }
+                _ => false,
+            }
+    }
+
     pub(super) fn cover_scope_ready(&self) -> bool {
         (self.covers.all_albums
             || (self.covers.focused.album_num.is_some() && !self.covers.loading))
@@ -1200,13 +1264,20 @@ impl AlbumsPane {
             && !self.covers.picking
     }
 
-    pub(super) fn render_cover_actions(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn render_cover_actions(
+        &self,
+        compact: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> GroupBox {
         let scope_ready = self.cover_scope_ready();
-        card(cx)
+        GroupBox::new()
+            .id("album-cover-actions")
+            .outline()
             .flex_none()
-            .px_3()
-            .py_2()
-            .when(compact, Styled::p_2)
+            .content_style({
+                let mut style = div().px_3().py_2().when(compact, Styled::p_2);
+                std::mem::take(style.style())
+            })
             .child(
                 div()
                     .flex()
@@ -1310,8 +1381,7 @@ impl AlbumsPane {
             .checked(self.covers.force)
             .debug_selector(|| "cover-force".into())
             .on_change(cx.listener(|pane, checked, window, cx| {
-                pane.covers.force = *checked;
-                pane.dismiss_review(cx);
+                pane.change_cover_force(*checked, cx);
                 // Kit Checkbox intentionally does not take focus on pointer down;
                 // move focus off Preview/Apply so a subsequent Enter/Space cannot fire them.
                 if !window.last_input_was_keyboard() {
@@ -1319,6 +1389,14 @@ impl AlbumsPane {
                 }
                 cx.notify();
             }))
+    }
+
+    fn change_cover_force(&mut self, force: bool, cx: &mut Context<'_, Self>) {
+        if self.covers.force != force {
+            self.covers.force = force;
+            self.dismiss_review(cx);
+            cx.notify();
+        }
     }
 
     fn change_cover_scope(&mut self, all_albums: bool, cx: &mut Context<'_, Self>) {
@@ -1385,7 +1463,7 @@ impl AlbumsPane {
         tile_size: f32,
         pulse: bool,
         cx: &mut Context<'_, Self>,
-    ) -> Stateful<Div> {
+    ) -> gpui::AnyElement {
         let picked = cell_matches_saved_cover(album, cell);
         let reviewing = self.cover_review_open();
         let can_pick = !reviewing
@@ -1396,28 +1474,16 @@ impl AlbumsPane {
         let cell_num = cell.cell;
         // Key by target slot + photo identity so advancing shards/albums or replacing
         // cells drops stale pointer/keyboard state rather than activating another photo.
-        let slot_id = ElementId::from((
-            ElementId::from(SharedString::from(format!(
-                "cover-candidate:{}:{}",
-                expected_slot.album_num, expected_slot.start_year
-            ))),
-            cell.uid.clone(),
-        ));
-        let tile_id = ElementId::from((slot_id, cell.pid.clone()));
+        let tile_id = cover_tile_id(expected_slot, cell);
+        let focus = self.covers.tile_focus.get(&tile_id);
+        let label = if picked {
+            message("Cover candidate {}: local pick", &[&cell_num])
+        } else {
+            message("Cover candidate {}: pick locally", &[&cell_num])
+        };
         let tile = div()
-            .id(tile_id)
-            .debug_selector(move || format!("cover-candidate-{cell_num}"))
-            .when(!reviewing, |tile| {
-                tile.role(Role::Button)
-                    .aria_label(if picked {
-                        message("Cover candidate {}: local pick", &[&cell_num])
-                    } else {
-                        message("Cover candidate {}: pick locally", &[&cell_num])
-                    })
-                    .aria_toggled(picked.into())
-            })
             .relative()
-            .size(px(tile_size))
+            .size_full()
             .flex_none()
             .overflow_hidden()
             .rounded_md()
@@ -1449,27 +1515,60 @@ impl AlbumsPane {
                         .child(Icon::new(IconName::Check).size_3()),
                 )
             });
-        if !can_pick {
-            return tile;
+        if reviewing {
+            // The open modal owns interaction and accessibility; do not expose
+            // background pick controls until the exact review closes.
+            return div()
+                .id(tile_id)
+                .debug_selector(move || format!("cover-candidate-{cell_num}"))
+                .size(px(tile_size))
+                .flex_none()
+                .child(tile)
+                .into_any_element();
         }
+        let focus = focus.cloned().map(|focus| focus.tab_stop(true));
         let item = cell.clone();
-        let accent = cx.theme().primary;
-        let focus_border = if picked {
-            cx.theme().foreground
-        } else {
-            accent
-        };
-        // GPUI's focusable `on_click` natively handles pointer release plus unmodified
-        // Enter/Space key-up with focus-generation checking.
-        tile.focusable()
-            .tab_index(0)
-            .cursor_pointer()
-            .hover(move |style| style.border_color(accent))
-            .focus_visible(move |style| style.border_color(focus_border))
+        // Kit disables the existing named/toggled button during a read or
+        // write while retaining its focus if it was already focused.
+        Button::new(tile_id.clone())
+            .when_some(focus.as_ref(), Button::track_focus)
+            .disabled(!can_pick || focus.is_none())
+            .ghost()
+            .size(px(tile_size))
+            .p_0()
+            .flex_none()
+            .toggled(picked)
+            .accessibility_label(label.clone())
+            .tooltip(label)
+            .debug_selector(move || format!("cover-candidate-{cell_num}"))
+            .child(tile)
             .on_click(cx.listener(move |pane, _, window, cx| {
-                pane.pick_cover(item.clone(), expected_slot, window, cx);
+                // Kit intentionally does not focus a button on pointer-down.
+                // Transfer focus only after a complete, valid activation.
+                if let Some(focus) = &focus
+                    && pane.covers.tile_focus.get(&tile_id) == Some(focus)
+                    && !pane.cover_review_open()
+                    && !pane.covers.picking
+                    && !pane.covers.loading
+                    && !pane.covers.applying
+                {
+                    focus.focus(window, cx);
+                    pane.pick_cover(item.clone(), expected_slot, window, cx);
+                }
             }))
+            .into_any_element()
     }
+}
+
+fn cover_tile_id(slot: CoverSlotKey, cell: &PickerCell) -> ElementId {
+    let slot_id = ElementId::from((
+        ElementId::from(SharedString::from(format!(
+            "cover-candidate:{}:{}",
+            slot.album_num, slot.start_year
+        ))),
+        cell.uid.clone(),
+    ));
+    ElementId::from((slot_id, cell.pid.clone()))
 }
 
 const COVER_PAGE_SIZE: usize = 18;
@@ -1779,31 +1878,7 @@ mod tests {
             pane.covers.job_trace = Some(Vec::new());
         });
 
-        for selector in ["cover-all-albums", "cover-force", "apply-covers"] {
-            click_cover_control(cx, selector);
-        }
-        albums.read_with(cx, |pane, _| {
-            assert!(matches!(
-                pane.confirmation,
-                Some(Confirmation::ApplyCovers {
-                    scope: None,
-                    force: true,
-                    ..
-                })
-            ));
-        });
-        click_cover_control(cx, "cover-all-albums");
-        assert!(cx.debug_bounds("album-confirm").is_some(), "same scope");
-        click_cover_control(cx, "cover-this-album");
-        assert!(cx.debug_bounds("album-confirm").is_none(), "changed scope");
-        click_cover_control(cx, "apply-covers");
-        click_cover_control(cx, "cover-force");
-        assert!(cx.debug_bounds("album-confirm").is_none(), "changed force");
-        click_cover_control(cx, "apply-covers");
-        check_stage_scroll(cx, &albums);
-        let enter = Keystroke::parse("enter").expect("valid activation key");
-        cancel_cover_review_by_keyboard(cx, &albums, &enter)
-            .expect("Apply review keyboard controls and focus");
+        exercise_cover_review_scope(cx, &albums).expect("scope and focus guards");
         click_cover_control(cx, "apply-covers");
         cx.simulate_keystrokes("4");
         cx.run_until_parked();
@@ -1827,8 +1902,17 @@ mod tests {
             ));
         });
 
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         click_cover_control(cx, "cover-this-album");
         click_cover_control(cx, "apply-covers");
+        click_cover_control(cx, "preview-covers");
+        assert!(
+            cx.debug_bounds("album-confirm").is_some(),
+            "preview cannot dispatch through another review"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         click_cover_control(cx, "preview-covers");
         assert!(
             cx.debug_bounds("album-confirm").is_none(),
@@ -2184,30 +2268,23 @@ mod tests {
         footer: &[gpui::FocusHandle],
     ) -> Option<()> {
         let cancel = albums.read_with(cx, |pane, _| pane.cancel_focus.clone());
-        // Re-anchor without activating; a pointer click on the shield need not retain focus.
-        let focused = cover_test_focus(cx, &["album-confirm-cancel"])?;
-        assert_eq!(focused, [cancel]);
+        // The Kit modal owns both Tab directions, not just the gallery.
+        let controls = cover_test_focus(cx, &["album-confirm-cancel", "album-confirm"])?;
+        assert_eq!(controls[0], cancel);
+        cx.simulate_keystrokes("tab");
+        assert!(cx.update(|window, _| cancel.is_focused(window)));
         cx.simulate_keystrokes("shift-tab");
-        let previous = cx.update(|window, app| window.focused(app))?;
-        assert!(
-            !gallery.contains(&previous),
-            "Shift+Tab skips the shielded gallery"
-        );
-        let mut visited = Vec::new();
-        for _ in 0..64 {
+        assert!(cx.update(|window, _| controls[1].is_focused(window)));
+        for _ in 0..8 {
             cx.simulate_keystrokes("tab");
             let focus = cx.update(|window, app| window.focused(app))?;
-            assert!(!gallery.contains(&focus), "Tab skips the shielded gallery");
-            if visited.contains(&focus) {
-                assert!(
-                    footer.iter().all(|focus| visited.contains(focus)),
-                    "Force and Preview are still reachable"
-                );
-                return Some(());
-            }
-            visited.push(focus);
+            assert!(controls.contains(&focus), "Tab remains inside the modal");
+            assert!(
+                !gallery.contains(&focus) && !footer.contains(&focus),
+                "no underlying action receives focus"
+            );
         }
-        None
+        Some(())
     }
 
     fn reject_stale_gallery_actions(
@@ -2215,10 +2292,7 @@ mod tests {
         albums: &gpui::Entity<AlbumsPane>,
     ) -> Option<()> {
         albums.update_in(cx, |pane, window, cx| {
-            let review = pane
-                .confirmation
-                .as_ref()
-                .and_then(Confirmation::review_id)?;
+            let review = pane.confirmation.as_ref().map(Confirmation::review_id)?;
             let album = pane.covers.current()?;
             let cell = pane.covers.page_slice(album).2.first()?.clone();
             let slot = CoverSlotKey {
@@ -2233,7 +2307,7 @@ mod tests {
             assert_eq!(pane.covers.page, 1);
             assert_eq!(pane.covers.target, target);
             assert_eq!(
-                pane.confirmation.as_ref().and_then(Confirmation::review_id),
+                pane.confirmation.as_ref().map(Confirmation::review_id),
                 Some(review)
             );
             Some(())
@@ -2475,8 +2549,64 @@ mod tests {
         Some(())
     }
 
+    fn exercise_cover_review_scope(
+        cx: &mut VisualTestContext,
+        albums: &gpui::Entity<AlbumsPane>,
+    ) -> Option<()> {
+        for selector in ["cover-all-albums", "cover-force", "apply-covers"] {
+            click_cover_control(cx, selector);
+        }
+        albums.read_with(cx, |pane, _| {
+            assert!(matches!(
+                pane.confirmation,
+                Some(Confirmation::ApplyCovers {
+                    scope: None,
+                    force: true,
+                    ..
+                })
+            ));
+        });
+        click_cover_control(cx, "cover-all-albums");
+        assert!(cx.debug_bounds("album-confirm").is_some(), "same scope");
+        click_cover_control(cx, "cover-this-album");
+        assert!(
+            cx.debug_bounds("album-confirm").is_some(),
+            "modal blocks background scope click"
+        );
+        albums.update(cx, |pane, cx| pane.change_cover_scope(false, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("album-confirm").is_none(),
+            "changed scope invalidates review"
+        );
+        click_cover_control(cx, "apply-covers");
+        click_cover_control(cx, "cover-force");
+        assert!(
+            cx.debug_bounds("album-confirm").is_some(),
+            "modal blocks background force click"
+        );
+        albums.update(cx, |pane, cx| pane.change_cover_force(false, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("album-confirm").is_none(),
+            "changed force invalidates review"
+        );
+        click_cover_control(cx, "apply-covers");
+        check_stage_scroll(cx, albums);
+        let enter = Keystroke::parse("enter").ok()?;
+        cancel_cover_review_by_keyboard(cx, albums, &enter)
+    }
+
     fn check_stage_scroll(cx: &mut VisualTestContext, albums: &gpui::Entity<AlbumsPane>) {
         click_cover_control(cx, "album-stage-1");
+        assert!(
+            cx.debug_bounds("album-confirm").is_some(),
+            "modal blocks stage click"
+        );
+        albums.update_in(cx, |pane, window, cx| {
+            pane.change_stage(Stage::Profile, window, cx);
+        });
+        cx.run_until_parked();
         assert!(cx.debug_bounds("album-confirm").is_none(), "left Cover");
         cx.simulate_resize(size(px(960.), px(560.)));
         cx.run_until_parked();
@@ -2552,18 +2682,19 @@ mod tests {
         albums: &gpui::Entity<AlbumsPane>,
     ) -> Option<()> {
         let first_review = albums.read_with(cx, |pane, _| {
-            pane.confirmation.as_ref().and_then(Confirmation::review_id)
+            pane.confirmation.as_ref().map(Confirmation::review_id)
         })?;
         let pressed = cx.debug_bounds("album-confirm")?.center();
         cx.simulate_mouse_move(pressed, None, Modifiers::none());
         cx.simulate_mouse_down(pressed, MouseButton::Left, Modifiers::none());
         // Invalidate the review while the pointer is held, then reopen the
         // same scope before painting so only the review identity changes.
-        albums.update(cx, |pane, cx| {
+        albums.update_in(cx, |pane, window, cx| {
             pane.change_cover_scope(false, cx);
             assert!(pane.confirmation.is_none());
             pane.change_cover_scope(true, cx);
             pane.plan_cover_job(false, cx);
+            pane.present_confirmation(window, cx);
             assert!(matches!(
                 pane.confirmation,
                 Some(Confirmation::ApplyCovers {
@@ -2950,18 +3081,11 @@ mod tests {
         cx: &mut VisualTestContext,
         selector: &'static str,
     ) -> Option<()> {
-        // Cover candidate tiles focus on pointer press; Kit buttons intentionally
-        // ignore pointer-down focus and are reached via keyboard Tab traversal.
-        if selector.starts_with("cover-candidate-") {
-            let pos = cx.debug_bounds(selector)?.center();
-            let outside = point(px(2.), px(2.));
-            let mods = Modifiers::none();
-            cx.simulate_mouse_move(pos, None, mods);
-            cx.simulate_mouse_down(pos, MouseButton::Left, mods);
-            cx.simulate_mouse_move(outside, Some(MouseButton::Left), mods);
-            cx.simulate_mouse_up(outside, MouseButton::Left, mods);
-            return Some(());
-        }
+        // Navigate to the actual Kit button by keyboard, not pointer-down:
+        // pointer-down must never select or focus a cover.
+        let candidate = selector
+            .strip_prefix("cover-candidate-")
+            .and_then(|number| number.parse::<usize>().ok());
         cx.simulate_accessibility_activation();
         let expected_id = if let Some(rest) = selector.strip_prefix("cover-target-") {
             let idx = rest.parse::<usize>().ok()?;
@@ -2977,7 +3101,16 @@ mod tests {
                 let raw = window.debug_a11y_tree_json()?;
                 let tree: serde_json::Value = serde_json::from_str(&raw).ok()?;
                 let id = tree["gpui_focus"].as_str()?;
-                let element_id = tree["nodes"][id]["element_id"].as_str()?;
+                let node = &tree["nodes"][id];
+                if let Some(number) = candidate {
+                    let _palette = paint_scope(app);
+                    let label = node["aria"]["label"].as_str()?;
+                    return Some(
+                        label == message("Cover candidate {}: pick locally", &[&number])
+                            || label == message("Cover candidate {}: local pick", &[&number]),
+                    );
+                }
+                let element_id = node["element_id"].as_str()?;
                 Some(element_id == expected_id.as_str() || element_id.contains(&named_prefix))
             });
             if matched == Some(true) {
@@ -3140,6 +3273,73 @@ mod tests {
             });
         }
         assert_eq!(w2g_db::db_version_token(&db_path), db_token);
+    }
+
+    #[gpui::test]
+    fn pending_cover_tiles_keep_reviewed_identity_without_activation(cx: &mut TestAppContext) {
+        use crate::desktop::gpui_ui::preferences::{Language, Style};
+        const ALBUM: &str = "Synthetic pending tiles";
+        cx.update(|app| {
+            let mut style = Style::current(app);
+            style.language = Language::En;
+            app.set_global(style);
+        });
+        let (_home, db_path, albums, cx) =
+            open_cover_fixture(cx, &[(ALBUM, "222222")]).expect("mount offline cover");
+        seed_cover_sheet_candidates(&db_path, ALBUM, &albums, cx).expect("seed covers");
+        let db = w2g_db::SyncDatabase::open(&db_path).expect("fixture database");
+        db.albums
+            .set_cover_pick("222222", "cover-pid-01")
+            .expect("seed first pick");
+        drop(db);
+        albums.update_in(cx, AlbumsPane::refresh);
+        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        focus_control_without_click(cx, "cover-candidate-2").expect("focus second cover");
+        let focus = cx
+            .update(|window, app| window.focused(app))
+            .expect("cover focus");
+        let initial_token = w2g_db::db_version_token(&db_path);
+
+        albums.update(cx, |pane, cx| {
+            pane.covers.applying = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("cover tree");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("parse cover tree");
+        let nodes = tree["nodes"].as_object().expect("nodes");
+        for (label, toggled) in [
+            ("Cover candidate 1: local pick", "True"),
+            ("Cover candidate 2: pick locally", "False"),
+        ] {
+            let mut matches = nodes
+                .values()
+                .filter(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == label);
+            let node = matches
+                .next()
+                .expect("pending visible candidate retains its exact accessible name");
+            assert!(matches.next().is_none());
+            assert_eq!(node["aria"]["toggled"], toggled);
+            assert!(
+                !node["aria"]["on_action"]
+                    .as_array()
+                    .is_some_and(|actions| { actions.iter().any(|action| action == "Click") })
+            );
+        }
+        assert!(cx.update(|window, _| focus.is_focused(window)));
+        cx.simulate_keystrokes("enter");
+        click_cover_control(cx, "cover-candidate-2");
+        assert_eq!(w2g_db::db_version_token(&db_path), initial_token);
+        assert!(!albums.read_with(cx, |pane, _| pane.covers.picking));
+        albums.update(cx, |pane, cx| {
+            pane.covers.applying = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(focus_control_without_click(cx, "cover-candidate-2").is_some());
     }
 
     #[gpui::test]
@@ -3433,7 +3633,7 @@ mod tests {
 
         // 4. queue_thumbnails clears failed `None` entries while keeping valid cached thumbnails.
         albums.update(cx, |pane, cx| {
-            pane.stage = super::super::Stage::Profile;
+            pane.stage = Stage::Profile;
             pane.covers
                 .thumbnails
                 .insert("b-pid-01".to_owned(), Some(border_fixture(24, 24)));

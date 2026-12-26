@@ -32,7 +32,8 @@ DASHBOARD = (50024, "Dashboard")  # UIA_TreeItemControlTypeId
 PROFILE = (50019, "Profile")  # UIA_TabItemControlTypeId
 COVER = (50019, "Cover")  # UIA_TabItemControlTypeId
 OPENER = (50000, "Remove local profile…")
-REVIEW = (50032, f"Remove local profile “{ALBUM}”? Uploaded history and Google Photos items stay unchanged.")
+REVIEW = (50032, "Remove local profile")
+REVIEW_DETAIL = f"Remove local profile “{ALBUM}”? Uploaded history and Google Photos items stay unchanged."
 CANCEL = (50000, "Cancel")
 COMMIT = (50000, "Remove local profile")
 PHOTOS_PANE = (50026, "Photos")  # Pane's named Region maps to Group, not the sidebar TreeItem.
@@ -48,7 +49,7 @@ MENU_ITEMS = tuple((MENU_ITEM_KIND, name) for name in (
     "Refresh Studio", "Activity", "Quick launcher"))
 KEYS = {"alt-4": 0x34, "alt-5": 0x35, "tab": 9, "right": 0x27, "enter": 13, "escape": 27}
 UIA_NAMES = tuple(dict.fromkeys(name for _, name in (
-    PROFILE, OPENER, REVIEW, CANCEL, COMMIT, DASHBOARD, PHOTOS_PANE, LAUNCHER_BUTTON,
+    PROFILE, OPENER, (50020, REVIEW_DETAIL), CANCEL, COMMIT, DASHBOARD, PHOTOS_PANE, LAUNCHER_BUTTON,
     LAUNCHER_DIALOG, SEARCH, STUDIO_MENU_BUTTON, *MENU_ITEMS, COVER)))
 
 # Read only matching names, focused elements and menu/menu-item roles under
@@ -264,8 +265,19 @@ def menu_ready(state):
                for item in MENU_ITEMS)
 
 
+def scoped_detail_ready(state, detail):
+    def exact(nodes):
+        # The Kit text Label maps to a platform text control. Match the
+        # exact visible text and runtime identity, never a window title.
+        return [node for node in nodes if node["name"] == detail and node["kind"] == 50020]
+    root, inside = exact(state["all"]), exact(state["inside"])
+    return (len(root) == len(inside) == 1 and root[0]["visible"] and inside[0]["visible"]
+            and root[0]["id"] == inside[0]["id"])
+
+
 def review_ready(state):
-    return (present(state["all"], REVIEW) and focused(state["all"], CANCEL)
+    return (present(state["all"], REVIEW) and scoped_detail_ready(state, REVIEW_DETAIL)
+            and focused(state["all"], CANCEL)
             and focused(state["inside"], CANCEL) and present(state["inside"], COMMIT)
             and matches(state["all"], CANCEL)[0]["id"] == matches(state["inside"], CANCEL)[0]["id"])
 

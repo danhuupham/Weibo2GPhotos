@@ -381,6 +381,14 @@ impl StudioRoot {
         if self.close_review.is_some() {
             return false;
         }
+        if self.albums.as_ref().is_some_and(|albums| {
+            albums.update(cx, |pane, cx| pane.cancel_review_for_close(window, cx))
+        }) && (window.has_active_dialog(cx) || window.has_active_sheet(cx))
+        {
+            // The Albums review is gone; an unrelated owned overlay must
+            // not be covered by a competing window-close confirmation.
+            return false;
+        }
         if !self.has_unsaved_form(cx) {
             self.capture_pending_window_size(window);
             return true;
@@ -563,6 +571,7 @@ impl StudioRoot {
         let job = self.dashboard.read(cx).launcher_job();
         let loader = self.runtime.clone();
         self.return_focus = self.capture_return_focus(window, cx);
+        self.invalidate_album_actions(cx);
         let launcher = cx.new(|cx| Launcher::new(loader, job, window, cx));
         let subscription = cx.subscribe_in(&launcher, window, |root, _, action, window, cx| {
             let previous = root.return_focus.clone();
@@ -643,6 +652,7 @@ impl StudioRoot {
         if let Some(id) = self.launcher_dialog.take() {
             window.close_dialog_by_id(id, cx);
         }
+        self.invalidate_album_actions(cx);
         let previous_focus = self.return_focus.take();
         self.restore_return_focus(previous_focus, window, cx);
         cx.notify();
@@ -692,6 +702,16 @@ impl StudioRoot {
                 .notices
                 .update(cx, |notices, cx| notices.update(event, window, cx));
         })
+    }
+
+    fn invalidate_album_actions(&self, cx: &mut Context<'_, Self>) {
+        if self.page == Workspace::Albums {
+            refresh(
+                self.albums.as_ref(),
+                cx,
+                AlbumsPane::invalidate_workspace_actions,
+            );
+        }
     }
 
     fn project_notices(&self, window: &mut Window, cx: &mut App) {
@@ -801,6 +821,7 @@ impl StudioRoot {
     }
 
     fn open_discard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.invalidate_album_actions(cx);
         let owner = cx.weak_entity();
         let keep = self.discard_keep_focus.clone();
         let discard = self.discard_action_focus.clone();
@@ -891,6 +912,7 @@ impl StudioRoot {
     fn close_discard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(id) = self.discard_dialog.take() {
             window.close_dialog_by_id(id, cx);
+            self.invalidate_album_actions(cx);
         }
     }
 
@@ -957,7 +979,7 @@ impl StudioRoot {
             );
         }
         if self.page == Workspace::Albums && destination != Workspace::Albums {
-            refresh(self.albums.as_ref(), cx, AlbumsPane::dismiss_review);
+            refresh(self.albums.as_ref(), cx, AlbumsPane::leave_workspace);
         }
         self.page = destination;
         self.project_notices(window, cx);
@@ -982,6 +1004,7 @@ impl StudioRoot {
                     pane
                 });
                 pane.update(cx, |pane, cx| {
+                    pane.enter_workspace();
                     if let StudioRoute::SelectAlbum(album) = route {
                         pane.show_album(album, window, cx);
                     }

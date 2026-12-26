@@ -70,6 +70,7 @@ impl StudioRoot {
             return;
         }
         self.return_focus = previous;
+        self.invalidate_album_actions(cx);
         self.activity_open = true;
         self.copied_activity = false;
         let owner = cx.entity();
@@ -121,6 +122,7 @@ impl StudioRoot {
         }
         self.activity_open = false;
         self.copied_activity = false;
+        self.invalidate_album_actions(cx);
         let previous_focus = self.return_focus.take();
         self.restore_return_focus(previous_focus, window, cx);
         cx.notify();
