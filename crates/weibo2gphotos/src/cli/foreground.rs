@@ -66,6 +66,11 @@ pub(super) fn probe_foreground_service(lock_path: &Path) -> Option<ForegroundSer
     lock.probe().then_some(owner)
 }
 
+/// Return `true` when a foreground CLI `scheduler` or `watch` daemon holds the app lock for `db_path`.
+pub(crate) fn has_running_foreground_service(db_path: &Path) -> bool {
+    probe_foreground_service(&app_lock_path_for_db(db_path)).is_some()
+}
+
 pub(super) fn lock_foreground_app(
     db_path: &Path,
     mode: ForegroundMode,

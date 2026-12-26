@@ -253,10 +253,12 @@ QR…**
 ([`weibo_qr.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/weibo_qr.rs)) to
 establish an isolated personal Weibo session and **Connect Google Photos…**
 ([`google_auth.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/google_auth.rs))
-to exchange a Google Embedded Setup `oauth_token` cookie, verify live access,
-confirm the account (warning when replacing a different account), and save
-atomically into the keyring while keeping manual `GP_AUTH_DATA` entry as a
-compatibility path. Linux
+for an unofficial Embedded Setup compatibility flow (not a registered Google
+OAuth grant) that exchanges an `oauth_token` cookie into mobile `GP_AUTH_DATA`,
+verifies live access, blocks unproven or conflicting account switches while
+jobs, schedules, or local Google Photos library state are active, and completes
+the OS keyring write without dismissing mid-save while keeping manual
+`GP_AUTH_DATA` entry as a compatibility path. Linux
 shows [read-only mounted credentials](../../README.md#set-up-linux-sync). **Sync
 & schedules** offers recurring jobs. **General** contains startup and window
 preferences on Windows; on Linux it is informational. **Sync & schedules**

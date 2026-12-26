@@ -130,9 +130,10 @@ On Windows, save credentials in **Settings** → **Accounts** or with
 - **Google Photos:** A screening preview does not need `GP_AUTH_DATA`. To
   inspect or bind a destination and upload, choose **Connect Google Photos…**
   in Studio **Settings** → **Accounts** (or run
-  `weibo2gphotos auth google-login`) to exchange a Google Embedded Setup
-  `oauth_token` cookie, or paste `GP_AUTH_DATA` manually via Studio or
-  `weibo2gphotos auth set gp-auth`. See
+  `weibo2gphotos auth google-login`) for an unofficial Embedded Setup
+  compatibility flow that produces the same mobile `GP_AUTH_DATA` payload as
+  manual setup (not a registered Google OAuth app grant), or paste
+  `GP_AUTH_DATA` manually via Studio or `weibo2gphotos auth set gp-auth`. See
   [configure Google Photos](docs/user-guide.md#check-your-settings).
 
 ### Create your first album

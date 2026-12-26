@@ -6,7 +6,7 @@ pub(crate) mod auth;
 pub(crate) mod commands;
 pub(crate) mod covers;
 pub(crate) mod dispatch;
-mod foreground;
+pub(crate) mod foreground;
 mod headless;
 pub mod maintenance;
 pub(crate) mod photo;
@@ -836,7 +836,7 @@ pub struct AuthGoogleLoginArgs {
     pub expect_email: Option<String>,
     #[arg(
         long,
-        help = "Allow replacing an existing saved credential for a different Google account"
+        help = "Allow replacing an existing saved credential for a different Google account on a clean library with schedules paused"
     )]
     pub replace: bool,
     #[arg(

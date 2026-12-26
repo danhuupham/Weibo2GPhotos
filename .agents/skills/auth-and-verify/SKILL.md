@@ -31,10 +31,13 @@ commands.
 - **Desktop Studio:** Open **Settings** → **Accounts**. For Weibo, choose
   **Sign in with QR…** to scan with the Weibo mobile app in an isolated session,
   or paste a cookie into the masked field and select **Save Cookie**. For Google
-  Photos, choose **Connect Google Photos…** to sign in via Google Embedded Setup
-  (`oauth_token` cookie), verify live access, confirm the account, and save
-  atomically, or paste `GP_AUTH_DATA` into the masked field and select **Save
-  Token** (or **Clear** to delete either keyring entry).
+  Photos, choose **Connect Google Photos…** for the unofficial Google Embedded
+  Setup compatibility flow (`oauth_token` cookie -> mobile `GP_AUTH_DATA`, not
+  a registered Google OAuth grant), verify live access, confirm the account
+  (blocked while jobs are active or when switching to a different/unproven
+  account on a populated library), and save atomically, or paste `GP_AUTH_DATA`
+  into the masked field and select **Save Token** (or **Clear** to delete
+  either keyring entry).
 - **Windows CLI (reads from stdin so secrets stay out of command arguments):**
 
 ```powershell
@@ -45,7 +48,7 @@ cargo run --release -p weibo2gphotos -- auth status --toon
 cargo run --release -p weibo2gphotos -- auth qr-login --toon
 
 # Exchange a Google Embedded Setup oauth_token cookie from stdin, verify access, and save to keyring
-# Use --dry-run to verify without saving, --expect-email <addr> to guard identity, or --replace to switch accounts
+# Use --dry-run to verify without saving, --expect-email <addr> to guard identity, or --replace on a clean library with schedules paused
 cargo run --release -p weibo2gphotos -- auth google-login --toon
 
 # Save credentials from stdin (normalizes essential cookies / required fields)

@@ -23,9 +23,17 @@
   essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
 - **Google Photos** — On Windows, choose **Connect Google Photos…** in
   **Settings** → **Accounts** (or pipe a Google Embedded Setup `oauth_token`
-  cookie to `weibo2gphotos auth google-login`) to exchange, verify, and confirm
-  an account before saving to the keyring. Manual `GP_AUTH_DATA` paste remains
-  available using the
+  cookie to `weibo2gphotos auth google-login`) for an unofficial compatibility
+  flow that exchanges the cookie for the same mobile `GP_AUTH_DATA` format used
+  by manual setup (not a registered Google OAuth grant), verifies live access,
+  and confirms the account before saving to the keyring. Account updates are
+  blocked while sync, maintenance, or foreground watch/scheduler jobs are
+  active; replacing a connected account on a clean library also requires
+  disabling scheduled sync, cleanup, and Live Feed Watch in **Sync &
+  schedules**, and switching to a different or unproven account (including
+  after **Clear**) is blocked while the local library contains saved Google
+  Photos bindings, unfinished repair jobs, queued photos, or upload history.
+  Manual `GP_AUTH_DATA` paste remains available using the
   [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format).
   **Configured** means each required field has a value.
 

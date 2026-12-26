@@ -518,6 +518,26 @@ impl ReadOnlyDb {
             .dedup_keys_owned_by_albums(keys, included, excluded)
     }
 
+    /// Return `true` when this library already stores Google Photos destinations, upload history,
+    /// covers, unfinished repair jobs, or queued photos that must not silently switch accounts.
+    pub fn has_google_photos_account_state(&self) -> Result<bool, DbError> {
+        self.with_read(|conn| {
+            let has_state: i64 = conn.query_row(
+                "SELECT
+                    EXISTS(SELECT 1 FROM albums WHERE album_id <> '')
+                    OR EXISTS(SELECT 1 FROM album_shards WHERE album_id <> '')
+                    OR EXISTS(SELECT 1 FROM album_covers)
+                    OR EXISTS(SELECT 1 FROM album_repair_jobs WHERE state IN ('pending', 'running', 'failed'))
+                    OR EXISTS(SELECT 1 FROM photos WHERE media_key IS NOT NULL AND media_key <> '')
+                    OR EXISTS(SELECT 1 FROM photos WHERE dedup_key IS NOT NULL AND dedup_key <> '')
+                    OR EXISTS(SELECT 1 FROM photos WHERE status IN ('uploaded', 'trashed', 'pending'))",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(has_state != 0)
+        })
+    }
+
     /// Return true when any currently uploaded photo still references `dedup_key`.
     pub fn has_uploaded_dedup_key(&self, dedup_key: &str) -> Result<bool, DbError> {
         self.photos.has_uploaded_dedup_key(dedup_key)
@@ -889,5 +909,99 @@ mod tests {
             rw.reader().get_album_id("ViewAlb").unwrap().as_deref(),
             Some("ga-2")
         );
+    }
+
+    #[test]
+    fn has_google_photos_account_state_tracks_bindings_shards_and_photos() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db_path = dir.path().join("account_state.sqlite3");
+
+        // Fresh DB with only an unbound local album profile has no Google Photos account state.
+        let db = SyncDatabase::open(&db_path).unwrap();
+        db.albums
+            .create_album_entry(&AlbumEntry {
+                name: "Unbound".to_owned(),
+                han: None,
+                uids: vec!["1000000001".to_owned()],
+                overrides: w2g_core::config_profiles::AlbumOverrides::default(),
+            })
+            .unwrap();
+        assert!(!db.read_view().has_google_photos_account_state().unwrap());
+
+        // Binding a Google Photos album ID marks account-specific state present.
+        db.albums.set_album_id("Unbound", "ga-bound-1").unwrap();
+        assert!(db.read_view().has_google_photos_account_state().unwrap());
+        db.close();
+
+        // A queued pending photo also marks account-specific state present.
+        let db2_path = dir.path().join("pending_state.sqlite3");
+        let db2 = SyncDatabase::open(&db2_path).unwrap();
+        db2.discovery
+            .add_pending(
+                "1000000001",
+                &["post_1"],
+                &[crate::records::PendingPhoto::new(
+                    "pid_1", "post_1", None, 1, 1,
+                )],
+                &[],
+            )
+            .unwrap();
+        assert!(db2.read_view().has_google_photos_account_state().unwrap());
+        db2.close();
+
+        // An album shard destination also marks account-specific state present.
+        let db3_path = dir.path().join("shard_state.sqlite3");
+        let db3 = SyncDatabase::open(&db3_path).unwrap();
+        db3.albums
+            .create_album_entry(&AlbumEntry {
+                name: "Sharded".to_owned(),
+                han: None,
+                uids: vec!["1000000002".to_owned()],
+                overrides: w2g_core::config_profiles::AlbumOverrides::default(),
+            })
+            .unwrap();
+        db3.albums
+            .upsert_album_shard("Sharded", 2024, 2024, "ga-shard-2024", false)
+            .unwrap();
+        assert!(db3.read_view().has_google_photos_account_state().unwrap());
+        db3.close();
+
+        // A failed album repair job still holds retryable journal state until completed.
+        let db4_path = dir.path().join("repair_state.sqlite3");
+        let db4 = SyncDatabase::open(&db4_path).unwrap();
+        db4.albums
+            .create_album_entry(&AlbumEntry {
+                name: "Repairing".to_owned(),
+                han: None,
+                uids: vec!["1000000001".to_owned()],
+                overrides: w2g_core::config_profiles::AlbumOverrides::default(),
+            })
+            .unwrap();
+        let job = db4.repair_jobs.enqueue("Repairing", "split").unwrap();
+        assert!(db4.read_view().has_google_photos_account_state().unwrap());
+        let claimed = db4
+            .repair_jobs
+            .claim(job.job_id, job.generation, "worker-1")
+            .unwrap()
+            .unwrap();
+        assert!(
+            db4.repair_jobs
+                .fail(claimed.job_id, "worker-1", claimed.generation, "transient")
+                .unwrap()
+        );
+        assert!(db4.read_view().has_google_photos_account_state().unwrap());
+        let re_enqueued = db4.repair_jobs.enqueue("Repairing", "split").unwrap();
+        let reclaimed = db4
+            .repair_jobs
+            .claim(re_enqueued.job_id, re_enqueued.generation, "worker-2")
+            .unwrap()
+            .unwrap();
+        assert!(
+            db4.repair_jobs
+                .complete(reclaimed.job_id, "worker-2", reclaimed.generation)
+                .unwrap()
+        );
+        assert!(!db4.read_view().has_google_photos_account_state().unwrap());
+        db4.close();
     }
 }

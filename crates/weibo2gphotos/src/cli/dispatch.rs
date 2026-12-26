@@ -1270,13 +1270,13 @@ fn dispatch_restore_trash(
 }
 
 fn dispatch_auth_command(
-    app_home: &Path,
+    paths: &CliPaths,
     auth_cmd: &crate::cli::AuthCmdArgs,
     io: &mut CliIo<'_>,
 ) -> Result<i32, AppError> {
     let store = w2g_core::credentials::default_credential_store();
     match &auth_cmd.action {
-        AuthSubcommand::Status(_) => cmd_auth_status(app_home, store, io.format, io.out),
+        AuthSubcommand::Status(_) => cmd_auth_status(&paths.app_home, store, io.format, io.out),
         AuthSubcommand::Set(args) => {
             let stdin = std::io::stdin();
             let mut locked = stdin.lock();
@@ -1299,6 +1299,9 @@ fn dispatch_auth_command(
             let mut locked = stdin.lock();
             cmd_auth_google_login_with_reader(
                 store.as_ref(),
+                &paths.app_home,
+                &paths.config_path,
+                &paths.db_path,
                 args,
                 &mut locked,
                 &stop,
@@ -1397,7 +1400,7 @@ pub(super) fn dispatch_with_io(
             album_cmd,
             &mut io,
         ),
-        Commands::Auth(auth_cmd) => dispatch_auth_command(&paths.app_home, auth_cmd, &mut io),
+        Commands::Auth(auth_cmd) => dispatch_auth_command(&paths, auth_cmd, &mut io),
         Commands::Photo(photo_cmd) => {
             dispatch_photo_command(&paths.app_home, &paths.db_path, photo_cmd, &mut io)
         }

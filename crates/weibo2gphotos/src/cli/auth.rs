@@ -24,6 +24,10 @@ use w2g_weibo::session::{normalize_weibo_cookie, personal_cookies, personal_logi
 
 use crate::cli::{AuthClearTargetArg, AuthGoogleLoginArgs, AuthTargetArg, OutputFormat};
 use crate::desktop::auth_probe::AuthProbe;
+use crate::desktop::runtime::{
+    GoogleAccountDecision, acquire_google_auth_write_locks, evaluate_google_account_decision,
+    probe_google_auth_locks_busy,
+};
 use crate::desktop::types::ConnectionStatus;
 use crate::error::AppError;
 
@@ -584,9 +588,12 @@ fn cmd_auth_qr_login_loop(
 }
 
 /// Exchange a Google Embedded Setup `oauth_token` read from `reader`, verify live Google Photos
-/// access, confirm account expectations, and save atomically to `store` (unless `--dry-run`).
+/// access, enforce account-state/lock guards, and save atomically to `store` (unless `--dry-run`).
 pub(crate) fn cmd_auth_google_login_with_reader(
     store: &dyn CredentialStore,
+    app_home: &Path,
+    config_path: &Path,
+    db_path: &Path,
     args: &AuthGoogleLoginArgs,
     reader: &mut dyn BufRead,
     stop: &StopEvent,
@@ -595,6 +602,11 @@ pub(crate) fn cmd_auth_google_login_with_reader(
 ) -> Result<i32, AppError> {
     cmd_auth_google_login_with(
         store,
+        GoogleLoginPaths {
+            app_home,
+            config_path,
+            db_path,
+        },
         args,
         reader,
         stop,
@@ -602,6 +614,13 @@ pub(crate) fn cmd_auth_google_login_with_reader(
         format,
         out,
     )
+}
+
+#[derive(Clone, Copy)]
+struct GoogleLoginPaths<'a> {
+    app_home: &'a Path,
+    config_path: &'a Path,
+    db_path: &'a Path,
 }
 
 fn read_oauth_token_from_stdin(reader: &mut dyn BufRead) -> Result<String, AppError> {
@@ -624,11 +643,34 @@ fn read_oauth_token_from_stdin(reader: &mut dyn BufRead) -> Result<String, AppEr
 
 fn persist_google_login(
     store: &dyn CredentialStore,
+    paths: GoogleLoginPaths<'_>,
     baseline: &CredentialBaseline,
+    existing_email: Option<&str>,
     verified: &VerifiedGooglePhotosAuth,
-    replaced_email: Option<&str>,
+    allow_replace: bool,
     stop: &StopEvent,
-) -> Result<String, AppError> {
+) -> Result<(String, Option<String>), AppError> {
+    let _write_locks = acquire_google_auth_write_locks(paths.db_path, paths.app_home)
+        .map_err(AppError::InvalidInput)?;
+    let replaced_email = match evaluate_google_account_decision(
+        existing_email,
+        verified.email(),
+        paths.db_path,
+        paths.config_path,
+        false,
+    ) {
+        GoogleAccountDecision::Blocked(reason) => return Err(AppError::InvalidInput(reason)),
+        GoogleAccountDecision::ReplaceCleanLibrary { previous_email } => {
+            if !allow_replace {
+                return Err(AppError::InvalidInput(format!(
+                    "Google Photos is already connected as {previous_email}, not {}. Re-run with --replace to switch accounts on this clean library.",
+                    verified.email()
+                )));
+            }
+            Some(previous_email)
+        }
+        GoogleAccountDecision::ConnectFresh | GoogleAccountDecision::RefreshSameAccount => None,
+    };
     match save_credential_if_unchanged(
         store,
         CredentialKey::GpAuthData,
@@ -652,7 +694,7 @@ fn persist_google_login(
     CredentialKey::GpAuthData
         .login_id(verified.serialized())
         .set_rejected(false);
-    Ok(match replaced_email {
+    let msg = match replaced_email.as_deref() {
         Some(previous) => format!(
             "Connected Google Photos ({}, replaced {previous}) and saved to {}.",
             verified.email(),
@@ -663,7 +705,8 @@ fn persist_google_login(
             verified.email(),
             store.backend_label()
         ),
-    })
+    };
+    Ok((msg, replaced_email))
 }
 
 fn write_google_login_output(
@@ -694,8 +737,35 @@ fn write_google_login_output(
     Ok(())
 }
 
+fn format_dry_run_google_login(
+    verified_email: &str,
+    decision: GoogleAccountDecision,
+) -> (String, Option<String>) {
+    match decision {
+        GoogleAccountDecision::ReplaceCleanLibrary { previous_email } => (
+            format!(
+                "Verified Google Photos access for {verified_email} (dry run; would replace {previous_email}, keyring unchanged)."
+            ),
+            Some(previous_email),
+        ),
+        GoogleAccountDecision::Blocked(reason) => (
+            format!(
+                "Verified Google Photos access for {verified_email} (dry run; saving currently blocked: {reason})"
+            ),
+            None,
+        ),
+        GoogleAccountDecision::ConnectFresh | GoogleAccountDecision::RefreshSameAccount => (
+            format!(
+                "Verified Google Photos access for {verified_email} (dry run; keyring unchanged)."
+            ),
+            None,
+        ),
+    }
+}
+
 fn cmd_auth_google_login_with(
     store: &dyn CredentialStore,
+    paths: GoogleLoginPaths<'_>,
     args: &AuthGoogleLoginArgs,
     reader: &mut dyn BufRead,
     stop: &StopEvent,
@@ -750,37 +820,32 @@ fn cmd_auth_google_login_with(
         )));
     }
 
-    let replaced_email = existing_email
-        .as_deref()
-        .filter(|existing| !existing.eq_ignore_ascii_case(verified.email()));
-    if let Some(previous) = replaced_email
-        && !args.dry_run
-        && !args.replace
-    {
-        return Err(AppError::InvalidInput(format!(
-            "Google Photos is already connected as {previous}, not {}. Re-run with --replace to switch accounts (existing album bindings and local library stay unchanged).",
-            verified.email()
-        )));
-    }
-
-    let msg = match baseline.as_ref() {
-        None => match replaced_email {
-            Some(previous) => format!(
-                "Verified Google Photos access for {} (dry run; would replace {previous}, keyring unchanged).",
-                verified.email()
-            ),
-            None => format!(
-                "Verified Google Photos access for {} (dry run; keyring unchanged).",
-                verified.email()
-            ),
-        },
-        Some(baseline) => persist_google_login(store, baseline, &verified, replaced_email, stop)?,
+    let (msg, replaced_email) = match baseline.as_ref() {
+        None => {
+            let decision = evaluate_google_account_decision(
+                existing_email.as_deref(),
+                verified.email(),
+                paths.db_path,
+                paths.config_path,
+                probe_google_auth_locks_busy(paths.db_path, paths.app_home),
+            );
+            format_dry_run_google_login(verified.email(), decision)
+        }
+        Some(baseline) => persist_google_login(
+            store,
+            paths,
+            baseline,
+            existing_email.as_deref(),
+            &verified,
+            args.replace,
+            stop,
+        )?,
     };
 
     write_google_login_output(
         store,
         &verified,
-        replaced_email,
+        replaced_email.as_deref(),
         args.dry_run,
         &msg,
         format,
@@ -1379,11 +1444,25 @@ mod tests {
         }
     }
 
+    fn test_google_paths(dir: &TempDir) -> (std::path::PathBuf, std::path::PathBuf) {
+        (
+            dir.path().join("config.toml"),
+            dir.path().join("state.sqlite3"),
+        )
+    }
+
     #[test]
     fn auth_cli_google_login_verifies_dry_run_saves_and_formats_toon() {
         const OAUTH_CANARY: &str = "oauth2_4/0ASyntheticCliCanaryToken123";
         const MASTER_CANARY: &str = "aas_et/SyntheticCliMasterToken987";
 
+        let dir = TempDir::new().unwrap();
+        let (config_path, db_path) = test_google_paths(&dir);
+        let paths = GoogleLoginPaths {
+            app_home: dir.path(),
+            config_path: &config_path,
+            db_path: &db_path,
+        };
         let store = MemoryCredentialStore::new();
         let stop = StopEvent::new();
         let first_cred = sample_gp_auth_for("first@example.com", MASTER_CANARY);
@@ -1395,6 +1474,7 @@ mod tests {
         let mut reader = Cursor::new(format!("oauth_token={OAUTH_CANARY}\n"));
         let dry_code = cmd_auth_google_login_with(
             &store,
+            paths,
             &google_login_args(Some("FIRST@example.com"), false, true),
             &mut reader,
             &stop,
@@ -1423,6 +1503,7 @@ mod tests {
         let mut save_reader = Cursor::new(OAUTH_CANARY);
         let save_code = cmd_auth_google_login_with(
             &store,
+            paths,
             &google_login_args(None, false, false),
             &mut save_reader,
             &stop,
@@ -1443,6 +1524,7 @@ mod tests {
         let mut toon_reader = Cursor::new(OAUTH_CANARY);
         let toon_code = cmd_auth_google_login_with(
             &store,
+            paths,
             &google_login_args(None, false, true),
             &mut toon_reader,
             &stop,
@@ -1462,6 +1544,13 @@ mod tests {
     fn auth_cli_google_login_enforces_expect_email_and_replace_guards() {
         const OAUTH_CANARY: &str = "oauth2_4/0ASyntheticCliGuardToken123";
 
+        let dir = TempDir::new().unwrap();
+        let (config_path, db_path) = test_google_paths(&dir);
+        let paths = GoogleLoginPaths {
+            app_home: dir.path(),
+            config_path: &config_path,
+            db_path: &db_path,
+        };
         let store = MemoryCredentialStore::new();
         let stop = StopEvent::new();
         let first_cred = sample_gp_auth_for("first@example.com", "aas_et/FirstToken");
@@ -1479,6 +1568,7 @@ mod tests {
         let mut mismatch_reader = Cursor::new(OAUTH_CANARY);
         let mismatch_err = cmd_auth_google_login_with(
             &store,
+            paths,
             &google_login_args(Some("expected@example.com"), true, false),
             &mut mismatch_reader,
             &stop,
@@ -1494,7 +1584,7 @@ mod tests {
         );
         assert_eq!(mismatch_out, b"");
 
-        // 2. Switching to a different account requires --replace.
+        // 2. Switching to a different account on a clean library requires --replace.
         let second_cred = sample_gp_auth_for("second@example.com", "aas_et/SecondToken");
         let verified_second =
             VerifiedGooglePhotosAuth::from_verified_credential(&second_cred).unwrap();
@@ -1502,6 +1592,7 @@ mod tests {
         let mut blocked_reader = Cursor::new(OAUTH_CANARY);
         let blocked_err = cmd_auth_google_login_with(
             &store,
+            paths,
             &google_login_args(None, false, false),
             &mut blocked_reader,
             &stop,
@@ -1517,11 +1608,12 @@ mod tests {
             Some(verified_first.serialized())
         );
 
-        // 3. Passing --replace switches accounts and records replaced_email in JSON.
+        // 3. Passing --replace switches accounts on a clean library and records replaced_email.
         let mut switch_out = Vec::new();
         let mut switch_reader = Cursor::new(OAUTH_CANARY);
         let switch_code = cmd_auth_google_login_with(
             &store,
+            paths,
             &google_login_args(None, true, false),
             &mut switch_reader,
             &stop,
@@ -1537,6 +1629,229 @@ mod tests {
         assert_eq!(
             store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
             Some(verified_second.serialized())
+        );
+    }
+
+    #[test]
+    fn auth_cli_google_login_blocks_unproven_switch_on_populated_library_schedule_or_lock() {
+        const OAUTH_CANARY: &str = "oauth2_4/0ASyntheticCliStateGuard123";
+
+        let dir = TempDir::new().unwrap();
+        let (config_path, db_path) = test_google_paths(&dir);
+        let paths = GoogleLoginPaths {
+            app_home: dir.path(),
+            config_path: &config_path,
+            db_path: &db_path,
+        };
+        let store = MemoryCredentialStore::new();
+        let stop = StopEvent::new();
+        let first = VerifiedGooglePhotosAuth::from_verified_credential(&sample_gp_auth_for(
+            "first@example.com",
+            "aas_et/first_1",
+        ))
+        .unwrap();
+        let first_refresh = VerifiedGooglePhotosAuth::from_verified_credential(
+            &sample_gp_auth_for("first@example.com", "aas_et/first_2"),
+        )
+        .unwrap();
+        let second = VerifiedGooglePhotosAuth::from_verified_credential(&sample_gp_auth_for(
+            "second@example.com",
+            "aas_et/second_1",
+        ))
+        .unwrap();
+        save_credential_to(&store, CredentialKey::GpAuthData, first.serialized()).unwrap();
+
+        // 1. Clean library with enabled auto_sync blocks --replace.
+        std::fs::write(
+            &config_path,
+            "[desktop]\nauto_sync_enabled = true\nauto_sync_interval_hours = 6\n",
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        let mut r1 = Cursor::new(OAUTH_CANARY);
+        let sched_err = cmd_auth_google_login_with(
+            &store,
+            paths,
+            &google_login_args(None, true, false),
+            &mut r1,
+            &stop,
+            |_, _| Ok(second.clone()),
+            None,
+            &mut out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(sched_err.contains("Disable scheduled"), "{sched_err}");
+
+        // 2. Populated library blocks --replace to a different account and Clear-then-Connect.
+        std::fs::write(&config_path, "[desktop]\nauto_sync_enabled = false\n").unwrap();
+        let db = w2g_db::SyncDatabase::open(&db_path).unwrap();
+        db.albums.set_album_id("Bound", "ga-bound-1").unwrap();
+        db.close();
+
+        let mut r2 = Cursor::new(OAUTH_CANARY);
+        let pop_err = cmd_auth_google_login_with(
+            &store,
+            paths,
+            &google_login_args(None, true, false),
+            &mut r2,
+            &stop,
+            |_, _| Ok(second.clone()),
+            None,
+            &mut out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            pop_err.contains("saved Google Photos bindings"),
+            "{pop_err}"
+        );
+
+        // 3. Active run lock blocks even proven same-account refresh; releasing lock allows it.
+        let held = crate::platform::lock::acquire_run_lock_for_db(&db_path, dir.path()).unwrap();
+        let mut r3 = Cursor::new(OAUTH_CANARY);
+        let lock_err = cmd_auth_google_login_with(
+            &store,
+            paths,
+            &google_login_args(None, false, false),
+            &mut r3,
+            &stop,
+            |_, _| Ok(first_refresh.clone()),
+            None,
+            &mut out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(lock_err.contains("Stop active sync"), "{lock_err}");
+        drop(held);
+
+        let mut r4 = Cursor::new(OAUTH_CANARY);
+        let ok_code = cmd_auth_google_login_with(
+            &store,
+            paths,
+            &google_login_args(None, false, false),
+            &mut r4,
+            &stop,
+            |_, _| Ok(first_refresh.clone()),
+            None,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(ok_code, 0);
+        assert_eq!(
+            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(first_refresh.serialized())
+        );
+
+        // 4. Clear-then-Connect on populated library is blocked.
+        delete_credential_from(&store, CredentialKey::GpAuthData).unwrap();
+        let mut r5 = Cursor::new(OAUTH_CANARY);
+        let clear_err = cmd_auth_google_login_with(
+            &store,
+            paths,
+            &google_login_args(None, true, false),
+            &mut r5,
+            &stop,
+            |_, _| Ok(second),
+            None,
+            &mut out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(clear_err.contains("Cannot prove"), "{clear_err}");
+        assert_eq!(store.get(CredentialKey::GpAuthData).unwrap(), None);
+    }
+
+    #[test]
+    fn auth_cli_google_login_blocks_live_watch_schedule_and_foreground_watch() {
+        const OAUTH_CANARY: &str = "oauth2_4/0ASyntheticCliWatchGuard123";
+
+        let dir = TempDir::new().unwrap();
+        let (config_path, db_path) = test_google_paths(&dir);
+        let paths = GoogleLoginPaths {
+            app_home: dir.path(),
+            config_path: &config_path,
+            db_path: &db_path,
+        };
+        let store = MemoryCredentialStore::default();
+        let stop = StopEvent::new();
+        let first = VerifiedGooglePhotosAuth::from_verified_credential(&sample_gp_auth_for(
+            "first@example.com",
+            "aas_et/first_1",
+        ))
+        .unwrap();
+        let second = VerifiedGooglePhotosAuth::from_verified_credential(&sample_gp_auth_for(
+            "second@example.com",
+            "aas_et/second_1",
+        ))
+        .unwrap();
+        save_credential_to(&store, CredentialKey::GpAuthData, first.serialized()).unwrap();
+
+        // 1. live_watch_enabled alone blocks --replace on a clean library.
+        std::fs::write(
+            &config_path,
+            "[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = true\n",
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        let mut r1 = Cursor::new(OAUTH_CANARY);
+        let watch_err = cmd_auth_google_login_with(
+            &store,
+            paths,
+            &google_login_args(None, true, false),
+            &mut r1,
+            &stop,
+            |_, _| Ok(second.clone()),
+            None,
+            &mut out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(watch_err.contains("Live Feed Watch"), "{watch_err}");
+
+        // 2. Running foreground `mode=watch` blocks even same-account refresh when config schedules are off.
+        std::fs::write(
+            &config_path,
+            "[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n",
+        )
+        .unwrap();
+        let mut fg_lock = crate::platform::lock::ProcessLock::new(
+            crate::desktop::ipc::app_lock_path_for_db(&db_path),
+        );
+        fg_lock.acquire_with_metadata("mode=watch").unwrap();
+        let mut r2 = Cursor::new(OAUTH_CANARY);
+        let fg_err = cmd_auth_google_login_with(
+            &store,
+            paths,
+            &google_login_args(None, false, false),
+            &mut r2,
+            &stop,
+            |_, _| Ok(first),
+            None,
+            &mut out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(fg_err.contains("foreground watch/scheduler"), "{fg_err}");
+        drop(fg_lock);
+
+        // 3. Releasing the foreground watch lock lets clean-library --replace succeed.
+        let mut r3 = Cursor::new(OAUTH_CANARY);
+        let ok_code = cmd_auth_google_login_with(
+            &store,
+            paths,
+            &google_login_args(None, true, false),
+            &mut r3,
+            &stop,
+            |_, _| Ok(second.clone()),
+            None,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(ok_code, 0);
+        assert_eq!(
+            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(second.serialized())
         );
     }
 
@@ -1565,12 +1880,20 @@ mod tests {
         }
 
         const OAUTH_TOKEN: &str = "oauth2_4/0ASyntheticStaleTestToken123";
+        let dir = TempDir::new().unwrap();
+        let (config_path, db_path) = test_google_paths(&dir);
+        let paths = GoogleLoginPaths {
+            app_home: dir.path(),
+            config_path: &config_path,
+            db_path: &db_path,
+        };
         let stop = StopEvent::new();
         let mut out = Vec::new();
         let mut reader = Cursor::new(OAUTH_TOKEN);
         let mut verify_called = false;
         let ro_err = cmd_auth_google_login_with(
             &ReadOnlyStore,
+            paths,
             &google_login_args(None, false, false),
             &mut reader,
             &stop,
@@ -1601,6 +1924,7 @@ mod tests {
         let mut stale_reader = Cursor::new(OAUTH_TOKEN);
         let stale_err = cmd_auth_google_login_with(
             &store,
+            paths,
             &google_login_args(None, false, false),
             &mut stale_reader,
             &stop,
@@ -1625,6 +1949,7 @@ mod tests {
         let mut cancel_reader = Cursor::new(OAUTH_TOKEN);
         let cancel_err = cmd_auth_google_login_with(
             &store,
+            paths,
             &google_login_args(None, false, false),
             &mut cancel_reader,
             &cancel_stop,

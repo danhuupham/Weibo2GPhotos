@@ -16,14 +16,14 @@ messages.
 
 ## Authentication and request headers
 
-1. Optional Embedded Setup onboarding
+1. Optional unofficial Embedded Setup onboarding
    ([`embedded_auth.rs`](../../crates/w2g-gphotos/src/embedded_auth.rs))
    exchanges a user-supplied `oauth_token` cookie from
    `https://accounts.google.com/EmbeddedSetup` at
-   `https://android.clients.google.com/auth` (strictly rejecting redirects) for
-   an account email and Android master token, constructs canonical 11-field
-   `GP_AUTH_DATA`, and verifies live access with `bearer_token` +
-   `find_remote_media_by_hash` before saving.
+   `https://android.clients.google.com/auth` (strictly rejecting redirects; not
+   a registered Google OAuth grant) for an account email and Android master
+   token, constructs canonical 11-field `GP_AUTH_DATA`, and verifies live
+   access with `bearer_token` + `find_remote_media_by_hash` before saving.
 2. `RpcApi::fetch_auth_token` exchanges `GP_AUTH_DATA` (`REQUIRED_AUTH_KEYS`) at
    `https://android.googleapis.com/auth`. It sends
    `application/x-www-form-urlencoded` with

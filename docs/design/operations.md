@@ -200,9 +200,10 @@ also reject a session earlier.
   `QrPollOutcome`, and `QrLoginResult` for isolated first-party Weibo QR
   sign-in.
 - [`embedded_auth.rs`](../../crates/w2g-gphotos/src/embedded_auth.rs) owns
-  Option 1 Embedded Setup `oauth_token` exchange, canonical `GP_AUTH_DATA`
-  assembly, and live verification (`VerifiedGooglePhotosAuth`) before explicit
-  confirmation and baseline-checked keyring persistence.
+  unofficial Option 1 Embedded Setup `oauth_token` exchange into canonical
+  mobile `GP_AUTH_DATA` and live verification (`VerifiedGooglePhotosAuth`)
+  before active-job/library-state guards, explicit confirmation, and
+  baseline-checked keyring persistence.
 - [`credentials.rs`](../../crates/w2g-core/src/credentials.rs) resolves
   `WEIBO_COOKIE` and `GP_AUTH_DATA` through `CredentialStore`. The
   [Windows adapter](../../crates/weibo2gphotos/src/platform/keyring.rs) reads

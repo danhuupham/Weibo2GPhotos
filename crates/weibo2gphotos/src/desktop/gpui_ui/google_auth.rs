@@ -22,6 +22,7 @@ use w2g_gphotos::error::RpcError;
 use super::input::Input;
 use super::locale::{message, tr};
 use super::theme::{Tone, tone};
+use crate::desktop::runtime::GoogleAccountDecision;
 
 /// Exchange and verification abstraction so UI integration tests can drive every state offline.
 pub(super) trait GoogleAuthDriver: Send + Sync {
@@ -53,7 +54,7 @@ pub(super) enum GoogleAuthDialogPhase {
     Verifying,
     Confirming {
         verified: VerifiedGooglePhotosAuth,
-        existing_email: Option<String>,
+        decision: GoogleAccountDecision,
         baseline: CredentialBaseline,
     },
     Saving,
@@ -106,6 +107,7 @@ pub(super) fn render_google_auth_dialog(
         phase,
         GoogleAuthDialogPhase::Verifying | GoogleAuthDialogPhase::Saving
     );
+    let saving = matches!(phase, GoogleAuthDialogPhase::Saving);
     let has_token = !token_input.read(cx).text().trim().is_empty();
 
     let body = match phase {
@@ -122,13 +124,11 @@ pub(super) fn render_google_auth_dialog(
             cx,
         ),
         GoogleAuthDialogPhase::Confirming {
-            verified,
-            existing_email,
-            ..
-        } => render_confirm_body(verified.email(), existing_email.as_deref(), cx),
+            verified, decision, ..
+        } => render_confirm_body(verified.email(), decision, cx),
         GoogleAuthDialogPhase::Saving => render_working_body(
             "google-auth-saving-frame",
-            tr("Saving Google Photos connection…").to_owned(),
+            tr("Saving Google Photos connection… Wait for this step to finish.").to_owned(),
             cx,
         ),
     };
@@ -156,41 +156,44 @@ pub(super) fn render_google_auth_dialog(
                     .child(verify_btn),
             )
         }
-        GoogleAuthDialogPhase::Confirming {
-            verified,
-            existing_email,
-            ..
-        } => {
-            let replacing_different = existing_email
-                .as_deref()
-                .is_some_and(|prev| !prev.eq_ignore_ascii_case(verified.email()));
-            let confirm_label = if replacing_different {
-                tr("Replace account")
-            } else {
-                tr("Save connection")
-            };
+        GoogleAuthDialogPhase::Confirming { decision, .. } => {
             let back_btn = Button::new("google-auth-back")
                 .debug_selector(|| "google-auth-back".to_owned())
                 .label(tr("Back"))
                 .outline()
                 .on_click(move |event, window, cx| (actions.back)(event, window, cx));
-            let confirm_btn = Button::new("google-auth-confirm")
-                .debug_selector(|| "google-auth-confirm".to_owned())
-                .label(confirm_label)
-                .primary()
-                .on_click(move |event, window, cx| (actions.confirm)(event, window, cx));
-            DialogFooter::new().child(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap_2()
-                    .child(back_btn)
-                    .child(cancel_btn)
-                    .child(confirm_btn),
-            )
+            let confirm_label = match decision {
+                GoogleAccountDecision::ReplaceCleanLibrary { .. } => Some(tr("Replace account")),
+                GoogleAccountDecision::ConnectFresh | GoogleAccountDecision::RefreshSameAccount => {
+                    Some(tr("Save connection"))
+                }
+                GoogleAccountDecision::Blocked(_) => None,
+            };
+            let mut row = h_flex()
+                .w_full()
+                .justify_end()
+                .gap_2()
+                .child(back_btn)
+                .child(cancel_btn);
+            if let Some(label) = confirm_label {
+                let confirm_btn = Button::new("google-auth-confirm")
+                    .debug_selector(|| "google-auth-confirm".to_owned())
+                    .label(label)
+                    .primary()
+                    .on_click(move |event, window, cx| (actions.confirm)(event, window, cx));
+                row = row.child(confirm_btn);
+            }
+            DialogFooter::new().child(row)
         }
         GoogleAuthDialogPhase::Saving => {
-            DialogFooter::new().child(h_flex().w_full().justify_end().gap_2().child(cancel_btn))
+            // Once the OS keyring write starts, do not expose Cancel/Escape dismissal that
+            // could imply the irreversible commit was undone.
+            let saving_btn = Button::new("google-auth-saving")
+                .debug_selector(|| "google-auth-saving".to_owned())
+                .label(tr("Saving…"))
+                .primary()
+                .disabled(true);
+            DialogFooter::new().child(h_flex().w_full().justify_end().gap_2().child(saving_btn))
         }
     };
 
@@ -198,10 +201,11 @@ pub(super) fn render_google_auth_dialog(
         .title(tr("Connect Google Photos"))
         .centered()
         .w(rems(30.).to_pixels(window.rem_size()))
-        .keyboard(true)
-        .overlay_closable(true)
-        .close_button(true)
+        .keyboard(!saving)
+        .overlay_closable(!saving)
+        .close_button(!saving)
         .on_ok(|_, _, _| false)
+        .on_cancel(move |_, _, _| !saving)
         .on_close(move |event, window, cx| (actions.close)(event, window, cx))
         .child(body)
         .footer(footer)
@@ -270,6 +274,16 @@ fn render_input_body(
                         .whitespace_normal()
                         .child(tr(
                             "Sign in and select I agree (the page may stay on a spinner). Open browser DevTools → Application (or Storage) → Cookies → accounts.google.com, then copy the oauth_token cookie value.",
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .text_xs()
+                        .text_color(tone(Tone::Muted))
+                        .whitespace_normal()
+                        .child(tr(
+                            "Unofficial compatibility setup: exchanges a browser Embedded Setup cookie for the same GP_AUTH_DATA mobile token used by manual setup, not a registered Google OAuth grant.",
                         )),
                 ),
         )
@@ -354,15 +368,23 @@ fn render_working_body(
 
 fn render_confirm_body(
     verified_email: &str,
-    existing_email: Option<&str>,
+    decision: &GoogleAccountDecision,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let border = cx.theme().border;
     let secondary_bg = cx.theme().secondary;
     let verified_text = message("Verified Google Photos access for {}.", &[&verified_email]);
-    let replacing_different =
-        existing_email.filter(|prev| !prev.eq_ignore_ascii_case(verified_email));
-    let same_account = existing_email.is_some() && replacing_different.is_none();
+    let alert_banner: Option<(Tone, String)> = match decision {
+        GoogleAccountDecision::Blocked(reason) => Some((Tone::Danger, reason.clone())),
+        GoogleAccountDecision::ReplaceCleanLibrary { previous_email } => Some((
+            Tone::Warning,
+            message(
+                "This replaces the currently connected account ({}).",
+                &[previous_email],
+            ),
+        )),
+        GoogleAccountDecision::ConnectFresh | GoogleAccountDecision::RefreshSameAccount => None,
+    };
 
     v_flex()
         .id("google-auth-dialog-body")
@@ -382,9 +404,7 @@ fn render_confirm_body(
                 .border_1()
                 .border_color(border)
                 .bg(secondary_bg)
-                .child(
-                    Icon::new(IconName::CircleCheck).text_color(tone(Tone::Success)),
-                )
+                .child(Icon::new(IconName::CircleCheck).text_color(tone(Tone::Success)))
                 .child(
                     div()
                         .id("google-auth-verified-status")
@@ -398,51 +418,52 @@ fn render_confirm_body(
                         .child(verified_text),
                 ),
         )
-        .when_some(replacing_different, |body, previous| {
-            let warning_text = message(
-                "This replaces the currently connected account ({}). Existing album bindings, pending queue, and local library stay unchanged; verify album destinations before syncing.",
-                &[&previous],
-            );
+        .when_some(alert_banner, |body, (alert_tone, alert_text)| {
             body.child(
                 h_flex()
                     .id("google-auth-mismatch-warning")
                     .debug_selector(|| "google-auth-mismatch-warning".to_owned())
                     .role(gpui::Role::Alert)
-                    .aria_label(warning_text.clone())
+                    .aria_label(alert_text.clone())
                     .w_full()
                     .items_start()
                     .gap_3()
                     .p_3()
                     .rounded_md()
                     .border_1()
-                    .border_color(tone(Tone::Warning))
-                    .child(
-                        Icon::new(IconName::TriangleAlert).text_color(tone(Tone::Warning)),
-                    )
+                    .border_color(tone(alert_tone))
+                    .child(Icon::new(IconName::TriangleAlert).text_color(tone(alert_tone)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_sm()
-                            .text_color(tone(Tone::Warning))
+                            .text_color(tone(alert_tone))
                             .whitespace_normal()
-                            .child(warning_text),
+                            .child(alert_text),
                     ),
             )
         })
-        .when(replacing_different.is_none(), |body| {
-            let note_text = if same_account {
-                tr("This refreshes the saved credentials for this Google account.")
-            } else {
-                tr("Credentials will be saved to your OS keyring.")
-            };
-            body.child(
-                div()
-                    .w_full()
-                    .text_sm()
-                    .text_color(tone(Tone::Muted))
-                    .whitespace_normal()
-                    .child(note_text),
-            )
-        })
+        .when(
+            matches!(
+                decision,
+                GoogleAccountDecision::ConnectFresh | GoogleAccountDecision::RefreshSameAccount
+            ),
+            |body| {
+                let note_text = match decision {
+                    GoogleAccountDecision::RefreshSameAccount => {
+                        tr("This refreshes the saved credentials for this Google account.")
+                    }
+                    _ => tr("Credentials will be saved to your OS keyring."),
+                };
+                body.child(
+                    div()
+                        .w_full()
+                        .text_sm()
+                        .text_color(tone(Tone::Muted))
+                        .whitespace_normal()
+                        .child(note_text),
+                )
+            },
+        )
 }
