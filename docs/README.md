@@ -59,17 +59,12 @@ and schema definitions.
 
 ## For agents
 
-1. Start with [`AGENTS.md`](../AGENTS.md) for project rules, state protection
-   and verification. Select the [skill](#shared-agent-skills) that matches the
-   task.
-2. Find the task in [`docs/CODEBASE_MAP.md`](CODEBASE_MAP.md#task-map). Read the
-   linked decision and its **Where it lives** section for implementation
-   details.
-3. Check exact names against the [source files](#reference). Use the
-   [focused test commands](CODEBASE_MAP.md#focused-routes) or
-   [offline suites](CODEBASE_MAP.md#offline-tests) for the affected crate.
-4. For documentation changes, follow the [writing rules](#writing-rules) and run
-   `cargo check-docs`.
+Start with [project rules](../AGENTS.md), then choose a [skill](#shared-agent-skills).
+The [task map](CODEBASE_MAP.md#task-map) links code to design decisions.
+Check names against the [source](#reference) and use the
+[focused routes](CODEBASE_MAP.md#focused-routes) or
+[offline tests](CODEBASE_MAP.md#offline-tests) for verification. For docs, see
+[writing rules](#writing-rules) and run `cargo check-docs`.
 
 ## Shared agent skills
 
@@ -122,80 +117,32 @@ and cannot isolate other processes.
 
 ## How a decision is written
 
-Use this outline for each decision. Omit sections that have no content.
-For long rule lists, replace **Rules** with descriptive level-three headings.
-
-```markdown
-
-## Decision name
-
-**Decision.** State what the pipeline does in one or two sentences.
-
-**Context.** Explain the problem in one short paragraph.
-
-**Rules.**
-
-- State one invariant per bullet.
-
-**Tuning.**
-
-| Key | Default | Effect |
-| :--- | :--- | :--- |
-| `key` | `value` | What the setting changes |
-
-**Consequences.**
-
-- Describe one trade-off or limitation per bullet.
-
-**Where it lives.** Link to the source module and describe its responsibility.
-```
+State the decision, why it was made and where the code lives. Include rules,
+tuning or trade-offs only when they help explain what to implement or change.
+For an example, see the [architecture decisions](design/architecture.md).
 
 ## Writing rules
 
-Follow the project rules below, then the
-[Google developer documentation style guide](https://developers.google.com/style).
-Use Merriam-Webster for spelling questions that neither covers.
-
-Wrap prose at 80 columns; keep links, headings, tables and code intact. See the
-[Google Markdown style guide](https://google.github.io/styleguide/docguide/style.html#80).
+Use the [Google developer documentation style guide](https://developers.google.com/style)
+for general style. Wrap prose at 80 columns without splitting links, headings,
+tables or code.
 
 ### Keep facts in one place
 
-- **Link to the owner.** Keep the full default inventory on its canonical page:
-  link to [`config.example.toml`](../config.example.toml) for global defaults,
-  and keep crate lists and RPC constants on their owner pages. A decision-local
-  **Tuning** table may restate the values that decision owns. Skills may restate
-  operational constants only when standalone operability matters, each with a
-  link to the canonical owner; verify restated values against the owner when
-  editing.
-- **Avoid hardcoded counts.** Link to [`default-members`](../Cargo.toml) or
-  [CLI definitions](../crates/weibo2gphotos/src/cli/mod.rs) when describing what
-  the workspace includes.
-- **Explain decisions and contracts.** Put function details in Rustdoc (`///` or
-  `//!`) so `cargo doc` checks them.
+- Link to the source of truth: [global defaults](../config.example.toml),
+  [workspace members](../Cargo.toml) and
+  [CLI commands](../crates/weibo2gphotos/src/cli/mod.rs). Avoid copying counts
+  or lists that can go stale.
+- Keep RPC constants on their owner page. A decision can list the settings it
+  owns. A standalone skill may repeat operational values it needs; link to
+  their source and verify the values when editing.
+- Explain design decisions in Markdown and function contracts in Rustdoc.
 
 ### Make pages easy to scan
 
-- **Use [descriptive headings](https://developers.google.com/style/headings).**
-  Start tasks with a verb and name concepts directly. Keep the heading levels in
-  order.
-- **Keep [lists](https://developers.google.com/style/lists) parallel.** Number
-  steps when order matters. Give each bullet one idea and at most two sentences.
-- **Use [tables](https://developers.google.com/style/tables) for comparisons.**
-  Give thresholds, bounds, options and mappings short column names. Keep
-  runnable examples in separate code blocks.
-- **Highlight important warnings.** Reserve
-  [GitHub alerts](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#alerts)
-  for information that readers need before taking an action.
-- **Write [plain sentences](https://developers.google.com/style/highlights).**
-  Avoid chains of dashes, semicolons and historical asides.
-- **Keep raw Markdown useful.** Explain
-  [Mermaid diagrams](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-diagrams)
-  in nearby text. Keep command names, source paths and flags searchable in the
-  section that uses them.
-- **Check links and paths.** Use backticks for identifiers, keys and paths. Link
-  to current modules with relative links such as
-  [`config.rs`](../crates/w2g-core/src/config.rs).
+Put warnings before the action they affect. Use relative links to the current
+source, keep commands and flags searchable, and explain diagrams in nearby
+text.
 
 ### Automated drift checks (`cargo gate`)
 

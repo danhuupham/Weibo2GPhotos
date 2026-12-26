@@ -11,23 +11,9 @@ Use sample data and redact personal details.
 
 ## Branch names
 
-Follow
-[GitHub flow](https://docs.github.com/en/get-started/using-github/github-flow#create-a-branch)
-and
-[Microsoft's Git branching guidance](https://learn.microsoft.com/en-us/azure/devops/repos/git/git-branching-guidance#keep-your-branch-strategy-simple):
-start from the latest upstream `main`, give each change a short, descriptive
-branch name, and use separate branches for unrelated work.
-
-Use
-[simple names that work well in shells](https://docs.github.com/en/get-started/using-git/dealing-with-special-characters-in-branch-and-tag-names),
-such as `fix-weibo-timezone` or `fix/weibo-timezone`. Prefixes such as `fix/`
-and `docs/` are optional. Check names against
-[Git's reference syntax](https://git-scm.com/docs/git-check-ref-format).
-
-Keep each pull request focused on one logical change, as described in
-[Google's code review guidance](https://google.github.io/eng-practices/review/developer/small-cls.html).
-Follow the [review and merge process](#review-and-merge) for CI and branch
-cleanup.
+Start each change from the latest upstream `main`. Keep unrelated changes on
+separate branches. Choose a short, descriptive name such as
+`fix/weibo-timezone`; a prefix is optional.
 
 ## Prepare a change
 
@@ -40,17 +26,13 @@ cleanup.
 3. Use synthetic names, account IDs and media. Run tests with mocks and
    temporary databases. Keep real accounts and library data out of development
    and CI.
-4. While iterating, use a [scoped developer check](#development-tools) for the
-   affected package or test, rather than repeating the workspace gate after each
-   edit. For Rust changes, also run `cargo fmt --all --check` before committing.
-   For behavior changes, add an offline regression test and update the
-   [documentation](docs/README.md#writing-rules) in the same commit. Run the
-   full gate before pushing.
+4. Choose a [developer check](#development-tools) for the package or test
+   you changed. For Rust changes, run `cargo fmt --all --check` before
+   committing. For behavior changes, add an offline regression test and update
+   the [documentation](docs/README.md#writing-rules) in the same commit.
 
-On x86_64 Linux, follow the
-[headless build instructions](README.md#headless-linux-x86_64) and run
-`cargo test --locked --workspace`. Windows remains the validation target for
-Studio, its tray, and the Windows launcher.
+On x86_64 Linux, run `cargo test --locked --workspace`. Validate the Windows
+Studio, tray and launcher on Windows.
 
 For a Studio behavior or visual change, start with one user task and its
 expected result. Walk the whole task in the native app with synthetic data,
@@ -63,9 +45,7 @@ window size. Follow the
 checks separately. If native verification is unavailable, record which paths
 still need it.
 
-If a check blocks one task, record the blocker and who will follow it up. Move
-to independent work while the check runs rather than rerunning an unchanged
-build.
+Report any blocked verification and who will follow up.
 
 ## Development tools
 
@@ -138,13 +118,9 @@ tools; a missing tool fails the check. Both modes require Node 22.
 Keep substantive Python and PowerShell code in tracked script files rather
 than inline shell or workflow bodies, so the same checks validate it.
 
-Keep the build target, feature set, and toolchain stable throughout an editing
-session. The first build of a cold cache can be expensive; switching checkout
-paths or feature sets may recompile code. Avoid cleaning the Cargo target for
-routine edits, and use separate target directories for concurrent builds rather
-than competing for the same Cargo lock. Run the existing full `cargo gate`
-before pushing, keep the normal Git hooks enabled, and wait for all required
-hosted CI checks before merging. The scoped helper is not an alternate gate.
+To reuse Cargo's build cache, keep the checkout, target, feature set and
+toolchain stable between edits. Use separate target directories for concurrent
+builds to avoid waiting on the same lock.
 
 The full gate requires `cargo-machete` and `cargo-deny`. If you use
 `cargo-binstall`: `cargo binstall -y cargo-machete cargo-deny`. See the
