@@ -23,8 +23,9 @@ state, account data and credentials out of all reports.
   when reviewing its full shape matters. Inspect each diff before accepting any
   update. Never auto-accept snapshots during review.
 - For retries or RPC changes, assert the exact transport sequence, the committed
-  state after failure, and the behavior on retry. Use existing wire fixtures and
-  temporary stores.
+  state after failure, and the behavior on retry. For sync checkpoints, use
+  the [seeded recovery campaign](../../../docs/design/sync-recovery-tests.md).
+  Replay the failing seed before modifying the implementation.
 - For asynchronous work, control the order of events in the test. Verify that
   the latest user action takes effect even when background results arrive out of
   order.
