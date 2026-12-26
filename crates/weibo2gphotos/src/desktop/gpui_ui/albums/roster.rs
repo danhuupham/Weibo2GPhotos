@@ -37,6 +37,7 @@ pub(super) struct AlbumRoster {
     pub(super) snapshot: RosterSnapshot,
     cursor: Option<String>,
     pressed_title: Option<(String, u64)>,
+    pointer_release: bool,
 }
 
 impl AlbumRoster {
@@ -46,7 +47,17 @@ impl AlbumRoster {
             snapshot: RosterSnapshot::default(),
             cursor: None,
             pressed_title: None,
+            pointer_release: false,
         }
+    }
+
+    pub(super) fn begin_pointer_release(&mut self) {
+        self.pointer_release = true;
+    }
+
+    pub(super) fn clear_pointer_press(&mut self) {
+        self.pressed_title = None;
+        self.pointer_release = false;
     }
 
     fn entry(&self, ix: IndexPath) -> Option<&RosterEntry> {
@@ -111,14 +122,17 @@ impl ListDelegate for AlbumRoster {
             return;
         }
         let generation = self.snapshot.workspace_generation;
-        if !window.last_input_was_keyboard()
-            && !pressed.as_ref().is_some_and(|(title, pressed_generation)| {
-                title == &name && *pressed_generation == generation
-            })
-        {
-            // Kit positions can be reused after a refresh or workspace
-            // transition. A held click must not activate a new row or visit.
-            return;
+        // Mouse-up alone does not change GPUI's keyboard modality.
+        // A pending press is authoritative even after a keyboard event.
+        // A captured pointer release cannot activate without a press.
+        match pressed {
+            Some((title, pressed_generation)) => {
+                if title != name || pressed_generation != generation {
+                    return;
+                }
+            }
+            None if self.pointer_release || !window.last_input_was_keyboard() => return,
+            None => {}
         }
         let pane = self.pane.clone();
         // Do not mutate the pane while the retained list is being updated.
@@ -267,9 +281,8 @@ impl AlbumsPane {
                 return;
             }
             let active_changed = delegate.snapshot.active != snapshot.active;
-            if delegate.snapshot.workspace_generation != snapshot.workspace_generation {
-                delegate.pressed_title = None;
-            }
+            // Keep a held press across generation changes as a stale
+            // identity until its release or attempted confirmation.
             // Single-select ListState indexes are positional. Remap the
             // highlighted name through the new exact-title snapshot.
             let cursor = if active_changed {

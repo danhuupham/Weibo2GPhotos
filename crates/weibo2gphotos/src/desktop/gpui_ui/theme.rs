@@ -172,18 +172,6 @@ impl Drop for PaintScope {
     }
 }
 
-pub(super) fn card(cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().group_box)
-}
-
 pub(super) fn section_title(label: &'static str) -> Div {
     div()
         .text_lg()

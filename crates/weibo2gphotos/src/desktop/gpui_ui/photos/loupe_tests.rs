@@ -1796,7 +1796,7 @@ fn dispatch_covered_photos_click(
     studio: &Entity<StudioRoot>,
     pane: &Entity<PhotosPane>,
     position: gpui::Point<gpui::Pixels>,
-    shortcut: &str,
+    shortcut: &'static str,
     sheet: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gpui::{Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};

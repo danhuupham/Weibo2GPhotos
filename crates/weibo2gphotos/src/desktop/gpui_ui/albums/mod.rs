@@ -1083,6 +1083,29 @@ impl AlbumsPane {
         );
         let list = div()
             .track_focus(&self.save_focus.roster_rows)
+            // Capture the actual release before Kit's row click handler.
+            // Its last-input keyboard flag does not change on mouse-up.
+            .capture_any_mouse_up(cx.listener(|pane, event: &gpui::MouseUpEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    let roster = pane.roster.downgrade();
+                    pane.roster.update(cx, |state, _| {
+                        state.delegate_mut().begin_pointer_release();
+                    });
+                    cx.defer(move |cx| {
+                        let _ = roster.update(cx, |state, _| {
+                            state.delegate_mut().clear_pointer_press();
+                        });
+                    });
+                }
+            }))
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|pane, _, _, cx| {
+                    pane.roster.update(cx, |state, _| {
+                        state.delegate_mut().clear_pointer_press();
+                    });
+                }),
+            )
             .flex_1()
             .w_full()
             .min_w_0()
@@ -3956,10 +3979,26 @@ mod gpui_tests {
             click_count: 1,
             first_mouse: false,
         });
-        pane.update(cx, |pane, cx| {
-            pane.leave_workspace(cx);
-            pane.enter_workspace();
-            cx.notify();
+        cx.update(|window, app| {
+            let keystroke = gpui::Keystroke::parse("alt-1").expect("valid route key");
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                app,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                app,
+            );
+            assert!(window.last_input_was_keyboard());
+            pane.update(app, |pane, cx| {
+                pane.leave_workspace(cx);
+                pane.enter_workspace();
+                cx.notify();
+            });
         });
         cx.run_until_parked();
         assert!(
@@ -3992,6 +4031,7 @@ mod gpui_tests {
         assert_roster_draft_retained(&pane, cx);
 
         focus_second_roster_row(&pane, cx);
+        let before_review = pane.read_with(cx, |pane, _| pane.review_id);
         let overlay = cx.update(|window, app| {
             dispatch_roster_enter(window, app);
             assert!(
@@ -4006,6 +4046,7 @@ mod gpui_tests {
         });
         cx.run_until_parked();
         assert_roster_draft_retained(&pane, cx);
+        assert_eq!(pane.read_with(cx, |pane, _| pane.review_id), before_review);
         assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
         cx.update(|window, app| window.close_dialog_by_id(overlay, app));
         cx.run_until_parked();
