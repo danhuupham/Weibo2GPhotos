@@ -1,66 +1,136 @@
 //! Studio activity uses the same job snapshot as the toolbar.
 use super::{
-    StudioRoot, StudioRoute, Workspace,
+    ReturnFocus, StudioRoot, StudioRoute, Workspace,
     dashboard::{EXTERNAL_LIBRARY_LOCK_REASON, job_phase, render_activity},
     settings::Section,
-    theme::card,
 };
 use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::types::{
     ActiveJobDto, AppStateDto, JobKind, JobOutcomeCounts, JobOutcomeKind, JobText,
     LastJobOutcomeDto,
 };
-use gpui::{ClipboardItem, Context, Div, Role, Window, div, prelude::*, px};
+use gpui::{
+    ClipboardItem, Context, Div, Render, Role, Subscription, WeakEntity, Window, div, prelude::*,
+    px,
+};
 use gpui_component::{
-    ActiveTheme, Icon, IconName,
+    ActiveTheme, Icon, IconName, WindowExt,
     button::{Button, ButtonVariants},
+    group_box::{GroupBox, GroupBoxVariants},
     h_flex,
-    scroll::ScrollableElement,
     skeleton::Skeleton,
     v_flex,
 };
 
+// The overlay is a retained view. Observe the Studio owner because dashboard
+// snapshots and copy receipts can change while the sheet is already open.
+struct ActivityView {
+    owner: WeakEntity<StudioRoot>,
+    footer: bool,
+    _subscription: Subscription,
+}
+
+impl Render for ActivityView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let _locale = super::theme::paint_scope(cx);
+        self.owner
+            .update(cx, |root, cx| {
+                if self.footer {
+                    root.activity_copy_notice(cx).into_any_element()
+                } else {
+                    root.activity_panel(cx).into_any_element()
+                }
+            })
+            .unwrap_or_else(|_| gpui::Empty.into_any_element())
+    }
+}
+
 impl StudioRoot {
     pub(super) fn toggle_activity(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.pending_route.is_some() || self.launcher.is_some() {
+        if self.activity_open {
+            self.close_activity(window, cx);
             return;
         }
-        self.activity_open = !self.activity_open;
-        self.copied_activity = false;
-        if self.activity_open {
-            self.return_focus = window.focused(cx);
-            self.focus.focus(window, cx);
-            self.dashboard.update(cx, super::DashboardPane::refresh);
-        } else {
-            self.return_focus
-                .take()
-                .unwrap_or_else(|| self.focus.clone())
-                .focus(window, cx);
+        let previous = self.capture_return_focus(window, cx);
+        self.open_activity(previous, window, cx);
+    }
+
+    pub(super) fn open_activity(
+        &mut self,
+        previous: Option<ReturnFocus>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.activity_open
+            || self.discard_dialog.is_some()
+            || self.launcher.is_some()
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+        {
+            return;
         }
+        self.return_focus = previous;
+        self.invalidate_workspace_actions(cx);
+        self.activity_open = true;
+        self.copied_activity = false;
+        let owner = cx.entity();
+        let view = cx.new(|cx| ActivityView {
+            owner: owner.downgrade(),
+            footer: false,
+            _subscription: cx.observe(&owner, |_, _, cx| cx.notify()),
+        });
+        let footer = cx.new(|cx| ActivityView {
+            owner: owner.downgrade(),
+            footer: true,
+            _subscription: cx.observe(&owner, |_, _, cx| cx.notify()),
+        });
+        let owner = owner.downgrade();
+        let initial_focus = std::cell::Cell::new(true);
+        let focus = self.activity_panel_focus.clone();
+        window.open_sheet(cx, move |sheet, window, cx| {
+            let _locale = super::theme::paint_scope(cx);
+            if initial_focus.replace(false) {
+                focus.focus(window, cx);
+            }
+            let owner = owner.clone();
+            sheet
+                .title(tr("Activity"))
+                .size(px(860.).min(super::content_viewport(window).width * 0.92))
+                .overlay_closable(false)
+                .on_close(move |_, window, cx| {
+                    // Kit has already closed the sheet when this callback runs.
+                    let _ = owner.update(cx, |root, cx| root.finish_activity(window, cx));
+                })
+                .child(view.clone())
+                .footer(footer.clone())
+        });
+        self.project_notices(window, cx);
+        self.dashboard.update(cx, super::DashboardPane::refresh);
+        cx.notify();
+    }
+
+    pub(super) fn close_activity(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.activity_open {
+            window.close_sheet(cx);
+            self.finish_activity(window, cx);
+        }
+    }
+
+    fn finish_activity(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !self.activity_open {
+            return;
+        }
+        self.activity_open = false;
+        self.copied_activity = false;
+        self.invalidate_workspace_actions(cx);
+        let previous_focus = self.return_focus.take();
+        self.restore_return_focus(previous_focus, window, cx);
         cx.notify();
     }
 
     pub(super) fn activity_panel(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let app = self.dashboard.read(cx).app.as_ref();
-        let mut panel = v_flex()
-            .w_full()
-            .max_w(px(860.))
-            .mx_auto()
-            .gap_3()
-            .p_5()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(div().text_2xl().child(tr("Activity")))
-                    .child(
-                        Button::new("close-activity")
-                            .outline()
-                            .label(tr("Close"))
-                            .on_click(
-                                cx.listener(|root, _, window, cx| root.toggle_activity(window, cx)),
-                            ),
-                    ),
-            );
+        let mut panel = v_flex().w_full().max_w(px(860.)).mx_auto().gap_3().p_5();
         if let Some(app) = app {
             panel = panel.child(render_activity(app, false, cx));
             let locked = app.external_lock_holder.is_some();
@@ -110,25 +180,18 @@ impl StudioRoot {
                 .child(h_flex().gap_2().flex_wrap().children(links))
                 .child(self.activity_diagnostics(cx));
         } else {
-            panel = panel.child(activity_status_placeholder(cx.theme().skeleton, cx));
+            panel = panel.child(activity_status_placeholder(cx.theme().skeleton));
         }
+        // The native Sheet scrolls this intrinsic-height content. A nested
+        // full-height scroll view would push its footer beyond the client.
         div()
-            .id("studio-activity")
-            .role(Role::Dialog)
-            .aria_label(tr("Activity"))
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id("studio-activity-scroll")
-                    .debug_selector(|| "studio-activity-scroll".into())
-                    .flex_1()
-                    .min_h_0()
-                    .child(panel)
-                    .overflow_y_scrollbar(),
-            )
-            .child(self.activity_copy_notice(cx))
+            .id("studio-activity-scroll")
+            .debug_selector(|| "studio-activity-scroll".into())
+            .track_focus(&self.activity_panel_focus)
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .child(panel)
     }
 
     pub(super) fn activity_route_button(
@@ -141,12 +204,13 @@ impl StudioRoot {
             .label(label)
             .debug_selector(move || format!("activity-route-{label}"))
             .on_click(cx.listener(move |root, _, window, cx| {
-                root.toggle_activity(window, cx);
-                root.navigate(route.clone(), window, cx);
+                let previous = root.return_focus.clone();
+                root.close_activity(window, cx);
+                root.navigate_from(route.clone(), previous, window, cx);
             }))
     }
 
-    fn activity_diagnostics(&self, cx: &Context<'_, Self>) -> Div {
+    fn activity_diagnostics(&self, cx: &Context<'_, Self>) -> GroupBox {
         let copy = Button::new("copy-diagnostics")
             .primary()
             .track_focus(&self.activity_copy_focus)
@@ -168,8 +232,10 @@ impl StudioRoot {
                 root.dashboard.update(cx, super::DashboardPane::reload);
                 cx.notify();
             }));
-        card(cx)
-            .child(tr("Diagnostics"))
+        GroupBox::new()
+            .id("activity-diagnostics")
+            .outline()
+            .title(tr("Diagnostics"))
             .child(tr(DIAGNOSTICS_DISCLOSURE))
             .child(h_flex().gap_2().flex_wrap().child(copy).child(refresh))
     }
@@ -188,46 +254,51 @@ impl StudioRoot {
             .mx_auto()
             .when(self.copied_activity, |lane| {
                 lane.child(
-                    card(cx)
+                    div()
                         .id("activity-copy-notice")
                         .debug_selector(|| "activity-copy-notice".into())
                         .absolute()
                         .bottom_2()
                         .right_5()
                         .max_w(gpui::relative(0.9))
-                        .p_2()
-                        .shadow_md()
                         .occlude()
                         .child(
-                            h_flex()
-                                .gap_2()
+                            GroupBox::new()
+                                .id("activity-copy-group")
+                                .fill()
+                                .content_style(gpui::StyleRefinement::default().p_2())
                                 .child(
-                                    Icon::new(IconName::CircleCheck)
-                                        .size_4()
-                                        .text_color(cx.theme().success),
-                                )
-                                .child(
-                                    div()
-                                        .id("activity-copy-status")
-                                        .role(Role::Status)
-                                        .aria_label(tr("Diagnostics copied."))
-                                        .min_w_0()
-                                        .whitespace_normal()
-                                        .child(tr("Diagnostics copied.")),
-                                )
-                                .child(
-                                    Button::new("dismiss-activity-copy")
-                                        .ghost()
-                                        .track_focus(&self.activity_notice_focus)
-                                        .label(tr("Dismiss"))
-                                        .debug_selector(|| "dismiss-activity-copy".into())
-                                        .on_click(cx.listener(|root, _, window, cx| {
-                                            if root.activity_notice_focus.is_focused(window) {
-                                                root.activity_copy_focus.focus(window, cx);
-                                            }
-                                            root.copied_activity = false;
-                                            cx.notify();
-                                        })),
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(IconName::CircleCheck)
+                                                .size_4()
+                                                .text_color(cx.theme().success),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("activity-copy-status")
+                                                .role(Role::Status)
+                                                .aria_label(tr("Diagnostics copied."))
+                                                .min_w_0()
+                                                .whitespace_normal()
+                                                .child(tr("Diagnostics copied.")),
+                                        )
+                                        .child(
+                                            Button::new("dismiss-activity-copy")
+                                                .ghost()
+                                                .track_focus(&self.activity_notice_focus)
+                                                .label(tr("Dismiss"))
+                                                .debug_selector(|| "dismiss-activity-copy".into())
+                                                .on_click(cx.listener(|root, _, window, cx| {
+                                                    if root.activity_notice_focus.is_focused(window)
+                                                    {
+                                                        root.activity_copy_focus.focus(window, cx);
+                                                    }
+                                                    root.copied_activity = false;
+                                                    cx.notify();
+                                                })),
+                                        ),
                                 ),
                         ),
                 )
@@ -236,17 +307,22 @@ impl StudioRoot {
 }
 
 // A single Kit pulse leaves the rest of the initial Activity card static.
-fn activity_status_placeholder(fill: gpui::Hsla, cx: &gpui::App) -> gpui::Stateful<Div> {
-    card(cx)
+fn activity_status_placeholder(fill: gpui::Hsla) -> gpui::Stateful<Div> {
+    div()
         .id("activity-status-loading")
         .debug_selector(|| "activity-status-loading".to_owned())
         .role(Role::Status)
         .aria_label(tr("Checking Studio status…"))
-        .child(Skeleton::new().w(px(152.)).max_w_full().h_3().rounded_md())
-        .children(
-            [0.66, 0.42]
-                .into_iter()
-                .map(|width| div().w(gpui::relative(width)).h_3().rounded_md().bg(fill)),
+        .child(
+            GroupBox::new()
+                .id("activity-loading-group")
+                .outline()
+                .child(Skeleton::new().w(px(152.)).max_w_full().h_3().rounded_md())
+                .children(
+                    [0.66, 0.42]
+                        .into_iter()
+                        .map(|width| div().w(gpui::relative(width)).h_3().rounded_md().bg(fill)),
+                ),
         )
 }
 
@@ -478,12 +554,40 @@ mod gpui_tests {
         let (root, cx) =
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
         let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+        cx.simulate_accessibility_activation();
         cx.run_until_parked();
 
         // Root shortcuts keep the root focused after dismissal.
         cx.simulate_keystrokes("alt-4 ctrl-j");
         assert!(studio.read_with(cx, |studio, _| studio.activity_open));
         cx.simulate_keystrokes("escape");
+        cx.update(|window, app| assert!(studio.read(app).focus.is_focused(window)));
+
+        // The title-bar close control belongs to Kit, not the Activity body.
+        // Ctrl+J must still close the native Sheet from that focus path.
+        cx.simulate_keystrokes("ctrl-j");
+        for _ in 0..24 {
+            let focused_close = activity_tree(cx)
+                .and_then(|tree| serde_json::from_str::<serde_json::Value>(&tree).ok())
+                .is_some_and(|tree| {
+                    tree["gpui_focus"].as_str().is_some_and(|id| {
+                        tree["nodes"][id]["aria"]["label"].as_str() == Some("Close")
+                    })
+                });
+            if focused_close {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+        }
+        let tree: serde_json::Value =
+            serde_json::from_str(&activity_tree(cx).expect("native sheet tree")).unwrap();
+        let focused = tree["gpui_focus"].as_str().expect("focused Sheet close");
+        assert_eq!(
+            tree["nodes"][focused]["aria"]["label"].as_str(),
+            Some("Close")
+        );
+        cx.simulate_keystrokes("ctrl-j");
+        assert!(!studio.read_with(cx, |studio, _| studio.activity_open));
         cx.update(|window, app| assert!(studio.read(app).focus.is_focused(window)));
 
         // A shortcut or pointer click from an input must still restore that input.
@@ -999,8 +1103,8 @@ mod gpui_tests {
     }
 
     fn activity_geometry(cx: &mut VisualTestContext) -> Option<ActivityGeometry> {
-        // In the Activity-only frame, Kit's single scrollbar overlay fills the
-        // clipped area. The caller's selector instead tracks its scrolling content.
+        // Kit Sheet owns the single clipped body. Our selector tracks its
+        // intrinsic content; the copy receipt is in Kit's stationary footer.
         Some(ActivityGeometry {
             viewport: cx.debug_bounds("scrollbar-overlay")?,
             content: cx.debug_bounds("studio-activity-scroll")?,
@@ -1010,7 +1114,15 @@ mod gpui_tests {
 
     fn scrolled_activity_geometry(cx: &mut VisualTestContext) -> Option<ActivityGeometry> {
         let before = activity_geometry(cx)?;
-        assert_eq!(before.viewport.bottom(), before.lane.top());
+        let viewport_height = cx.update(|window, _| window.viewport_size().height);
+        assert!(
+            before.viewport.bottom() <= before.lane.top(),
+            "native Sheet body must stop before the fixed footer"
+        );
+        assert!(
+            before.lane.bottom() <= viewport_height,
+            "the fixed footer must remain inside the native client"
+        );
         assert!(
             before.content.bottom() > before.viewport.bottom(),
             "fixture overflows"

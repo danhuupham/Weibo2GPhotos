@@ -32,7 +32,8 @@ DASHBOARD = (50024, "Dashboard")  # UIA_TreeItemControlTypeId
 PROFILE = (50019, "Profile")  # UIA_TabItemControlTypeId
 COVER = (50019, "Cover")  # UIA_TabItemControlTypeId
 OPENER = (50000, "Remove local profile…")
-REVIEW = (50032, f"Remove local profile “{ALBUM}”? Uploaded history and Google Photos items stay unchanged.")
+REVIEW = (50032, "Remove local profile")
+REVIEW_DETAIL = f"Remove local profile “{ALBUM}”? Uploaded history and Google Photos items stay unchanged."
 CANCEL = (50000, "Cancel")
 COMMIT = (50000, "Remove local profile")
 PHOTOS_PANE = (50026, "Photos")  # Pane's named Region maps to Group, not the sidebar TreeItem.
@@ -48,7 +49,7 @@ MENU_ITEMS = tuple((MENU_ITEM_KIND, name) for name in (
     "Refresh Studio", "Activity", "Quick launcher"))
 KEYS = {"alt-4": 0x34, "alt-5": 0x35, "tab": 9, "right": 0x27, "enter": 13, "escape": 27}
 UIA_NAMES = tuple(dict.fromkeys(name for _, name in (
-    PROFILE, OPENER, REVIEW, CANCEL, COMMIT, DASHBOARD, PHOTOS_PANE, LAUNCHER_BUTTON,
+    PROFILE, OPENER, (50020, REVIEW_DETAIL), CANCEL, COMMIT, DASHBOARD, PHOTOS_PANE, LAUNCHER_BUTTON,
     LAUNCHER_DIALOG, SEARCH, STUDIO_MENU_BUTTON, *MENU_ITEMS, COVER)))
 
 # Read only matching names, focused elements and menu/menu-item roles under
@@ -65,7 +66,8 @@ Mark-Stage 'conditions'
 [string[]]$names = $env:W2G_UIA_NAMES.Split([char]'|')
 $visual = $env:W2G_UIA_VISUAL -eq 'discard'
 if ((-not $visual -and $names.Length -ne 18) -or
-        ($visual -and ($names.Length -ne 8 -or $names[7] -ne 'Accounts' -or $names[2] -ne 'Live Feed Watch interval in minutes'))) {
+        ($visual -and ($names.Length -ne 9 -or $names[7] -ne 'Accounts' -or
+            $names[8] -ne 'Your edits in this work area have not been saved.' -or $names[2] -ne 'Live Feed Watch interval in minutes'))) {
     throw 'Unexpected fixture name set'
 }
 $conditions = @($P::new($A::HasKeyboardFocusProperty, $true))
@@ -110,7 +112,8 @@ function Read-Nodes($element, [string]$tag) {
             }
             [double[]]$box = @(0., 0., 0., 0.)
             if ($visible -eq 1 -and (($index -eq 4 -and $kind -eq 50032) -or
-                    ($index -ge 5 -and $kind -eq 50000))) {
+                    (($index -eq 5 -or $index -eq 6) -and $kind -eq 50000) -or
+                    ($index -eq 8 -and $kind -eq 50026))) {
                 $rect = $current.BoundingRectangle
                 $box = @($rect.X, $rect.Y, $rect.Width, $rect.Height)
             }
@@ -138,7 +141,23 @@ if (-not $visual) {
 }
 Mark-Stage 'find_all'
 $overlays = $root.FindAll($scope, $overlayCondition)
-if ($overlays.Count -eq 1) { Read-Nodes ($overlays[0]) 'D' }
+if ($overlays.Count -eq 1) {
+    if ($visual) {
+        # The Kit dialog host spans the client. Only the named content Group
+        # and its two buttons belong to the drawable confirmation.
+        $groupCondition = [System.Windows.Automation.AndCondition]::new(
+            $P::new($A::NameProperty, $names[8]),
+            $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Group))
+        $groups = $overlays[0].FindAll($scope, $groupCondition)
+        $buttons = $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+        if ($groups.Count -eq 1 -and $overlays[0].FindAll($scope, $buttons).Count -eq 2 -and
+                $groups[0].FindAll($scope, $buttons).Count -eq 2) {
+            Read-Nodes ($overlays[0]) 'D'
+        }
+    } else {
+        Read-Nodes ($overlays[0]) 'D'
+    }
+}
 Mark-Stage 'serialize'
 foreach ($record in $records) { [Console]::Out.WriteLine($record) }
 [Console]::Out.WriteLine('UIA_OK')
@@ -246,8 +265,19 @@ def menu_ready(state):
                for item in MENU_ITEMS)
 
 
+def scoped_detail_ready(state, detail):
+    def exact(nodes):
+        # The Kit text Label maps to a platform text control. Match the
+        # exact visible text and runtime identity, never a window title.
+        return [node for node in nodes if node["name"] == detail and node["kind"] == 50020]
+    root, inside = exact(state["all"]), exact(state["inside"])
+    return (len(root) == len(inside) == 1 and root[0]["visible"] and inside[0]["visible"]
+            and root[0]["id"] == inside[0]["id"])
+
+
 def review_ready(state):
-    return (present(state["all"], REVIEW) and focused(state["all"], CANCEL)
+    return (present(state["all"], REVIEW) and scoped_detail_ready(state, REVIEW_DETAIL)
+            and focused(state["all"], CANCEL)
             and focused(state["inside"], CANCEL) and present(state["inside"], COMMIT)
             and matches(state["all"], CANCEL)[0]["id"] == matches(state["inside"], CANCEL)[0]["id"])
 

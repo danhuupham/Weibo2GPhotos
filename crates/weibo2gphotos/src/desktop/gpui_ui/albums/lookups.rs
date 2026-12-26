@@ -7,6 +7,7 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Disableable,
     checkbox::Checkbox,
+    group_box::{GroupBox, GroupBoxVariants as _},
     input::{InputEvent, InputState},
 };
 use w2g_core::config_profiles::split_comma_tokens;
@@ -307,7 +308,12 @@ impl AlbumsPane {
             .child(div().flex().flex_wrap().gap_4().child(sino).child(uid))
     }
 
-    fn render_sino(&self, can_edit: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+    fn render_sino(
+        &self,
+        can_edit: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> GroupBox {
         let enabled = !self.lookups.sino_busy;
         let reverse = self.lookups.sino_reverse;
         let mode = self.lookups.han_mode;
@@ -325,7 +331,12 @@ impl AlbumsPane {
             window,
             cx,
         );
-        card(tr("Hán–Việt name lookup"), cx)
+        GroupBox::new()
+            .id("album-sino-lookup")
+            .title(tr("Hán–Việt name lookup"))
+            .outline()
+            .flex_1()
+            .min_w(px(280.))
             .child(div().text_sm().child(tr(
                 "Sends the entered name to the Hán–Việt dictionary only when you choose Look up.",
             )))
@@ -525,7 +536,12 @@ impl AlbumsPane {
         }
     }
 
-    fn render_uid(&self, can_edit: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+    fn render_uid(
+        &self,
+        can_edit: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> GroupBox {
         let enabled = !self.lookups.uid_busy;
         let can_search = !self.lookups.uid_input.read(cx).value().trim().is_empty();
         let uid_input = studio_input(
@@ -536,7 +552,12 @@ impl AlbumsPane {
             window,
             cx,
         );
-        card(tr("Weibo UID Finder"), cx)
+        GroupBox::new()
+            .id("album-uid-lookup")
+            .title(tr("Weibo UID Finder"))
+            .outline()
+            .flex_1()
+            .min_w(px(280.))
             .child(div().text_sm().child(tr("Search Weibo by exact UID or name. Check the account details, then add the source explicitly.")))
             .child(
                 div()
@@ -661,20 +682,6 @@ impl AlbumsPane {
     }
 }
 
-fn card(title: &'static str, cx: &App) -> Div {
-    div()
-        .flex_1()
-        .min_w(px(280.))
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .border_1()
-        .rounded_md()
-        .border_color(cx.theme().border)
-        .child(div().font_weight(gpui::FontWeight::BOLD).child(title))
-}
-
 fn error_line(err: &str, cx: &App) -> Div {
     div()
         .text_sm()
@@ -685,6 +692,7 @@ fn error_line(err: &str, cx: &App) -> Div {
 #[cfg(test)]
 #[cfg(feature = "gpui-ui-test")]
 mod tests {
+    use super::super::test_window::{TestAlbumWindow, mount_album};
     use std::sync::Arc;
 
     use gpui::{
@@ -700,7 +708,7 @@ mod tests {
 
     async fn open_lookup_with_draft(
         cx: &mut TestAppContext,
-    ) -> (tempfile::TempDir, gpui::WindowHandle<AlbumsPane>) {
+    ) -> (tempfile::TempDir, TestAlbumWindow) {
         let temp = tempfile::tempdir().expect("isolated Studio home");
         let config = temp.path().join("config.toml");
         save_config_doc(&config, &ConfigDocument::default()).expect("seed config");
@@ -716,11 +724,16 @@ mod tests {
             .update(|cx| {
                 gpui_component::init(cx);
                 cx.open_window(gpui::WindowOptions::default(), |window, cx| {
-                    cx.new(|cx| AlbumsPane::new(runtime, window, cx))
+                    cx.new(|cx| {
+                        mount_album(window, cx, |window, cx| {
+                            AlbumsPane::new(runtime, window, cx)
+                        })
+                    })
                 })
             })
             .await
             .expect("open AlbumsPane test window");
+        let window = TestAlbumWindow(window);
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         visual.simulate_resize(size(px(1440.), px(900.)));
         visual.run_until_parked();
@@ -741,7 +754,7 @@ mod tests {
     ) {
         let (_temp, window) = open_lookup_with_draft(cx).await;
         let mut cx = VisualTestContext::from_window(window.into(), cx);
-        let pane = window.root(&mut cx).expect("mounted AlbumsPane");
+        let pane = window.root(&cx).expect("mounted AlbumsPane");
         let (sino_input, uid_input) = pane.read_with(&cx, |pane, _| {
             (
                 pane.lookups.sino_input.clone(),
@@ -803,7 +816,7 @@ mod tests {
         ) {
             let (_temp, window) = open_lookup_with_draft(cx).await;
             let mut cx = VisualTestContext::from_window(window.into(), cx);
-            let pane = window.root(&mut cx).expect("mounted AlbumsPane");
+            let pane = window.root(&cx).expect("mounted AlbumsPane");
             let input = pane.read_with(&cx, |pane, _| pane.lookups.uid_input.clone());
             edit_query(&mut cx, &input, "First account");
             let pending = hold_uid_lookup(&mut cx, &pane, "First account", false);
@@ -865,7 +878,7 @@ mod tests {
         async fn uid_lookup_distinguishes_no_match_from_errors(cx: &mut TestAppContext) {
             let (_temp, window) = open_lookup_with_draft(cx).await;
             let mut cx = VisualTestContext::from_window(window.into(), cx);
-            let pane = window.root(&mut cx).expect("mounted AlbumsPane");
+            let pane = window.root(&cx).expect("mounted AlbumsPane");
             let input = pane.read_with(&cx, |pane, _| pane.lookups.uid_input.clone());
             edit_query(&mut cx, &input, "Account");
             let pending = hold_uid_lookup(&mut cx, &pane, "Account", false);
@@ -896,7 +909,7 @@ mod tests {
         async fn sino_lookup_only_changes_draft_from_the_current_reading(cx: &mut TestAppContext) {
             let (_temp, window) = open_lookup_with_draft(cx).await;
             let mut cx = VisualTestContext::from_window(window.into(), cx);
-            let pane = window.root(&mut cx).expect("mounted AlbumsPane");
+            let pane = window.root(&cx).expect("mounted AlbumsPane");
             let input = pane.read_with(&cx, |pane, _| pane.lookups.sino_input.clone());
             edit_query(&mut cx, &input, "上海");
             let pending = hold_sino_lookup(&mut cx, &pane, "上海");
@@ -927,7 +940,7 @@ mod tests {
         async fn lookup_actions_require_the_draft_they_were_rendered_for(cx: &mut TestAppContext) {
             let (_temp, window) = open_lookup_with_draft(cx).await;
             let mut cx = VisualTestContext::from_window(window.into(), cx);
-            let pane = window.root(&mut cx).expect("mounted AlbumsPane");
+            let pane = window.root(&cx).expect("mounted AlbumsPane");
             prepare_both_lookups(&mut cx, &pane);
             let old_actions = current_actions(&cx, &pane);
             switch_draft_while_pressing_add(&mut cx, &pane);
@@ -966,7 +979,7 @@ mod tests {
         async fn passive_roster_refresh_keeps_a_pressed_lookup_action(cx: &mut TestAppContext) {
             let (_temp, window) = open_lookup_with_draft(cx).await;
             let mut cx = VisualTestContext::from_window(window.into(), cx);
-            let pane = window.root(&mut cx).expect("mounted AlbumsPane");
+            let pane = window.root(&cx).expect("mounted AlbumsPane");
             prepare_both_lookups(&mut cx, &pane);
             let (_, before) = current_actions(&cx, &pane);
             let prior_focus = cx.update(|window, app| window.focused(app));

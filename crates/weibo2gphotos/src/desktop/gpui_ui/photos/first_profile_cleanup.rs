@@ -171,13 +171,7 @@ fn review_archive_and_trash(
     click(cx, "photos-album")?;
     click(cx, "photos-picker-all")?;
     assert_review(pane, cx, Archive, 0, 1, 2)?;
-    let opener = pane
-        .read_with(cx, |pane, _| {
-            pane.cleanup_opener
-                .as_ref()
-                .and_then(gpui::WeakFocusHandle::upgrade)
-        })
-        .ok_or("retain the visible cleanup review opener")?;
+    let opener = pane.read_with(cx, |pane, _| pane.cleanup_triggers[1].clone());
     click(cx, "cleanup-cancel")?;
     cx.update(|window, _| {
         require(
@@ -204,7 +198,7 @@ fn review_archive_and_trash(
     open_activity(studio, pane, cx);
     cx.update(|window, app| {
         require(
-            studio.read(app).focus.is_focused(window),
+            studio.read(app).activity_panel_focus.is_focused(window),
             "Activity owns focus while Archive is pending",
         )
     })?;
@@ -213,7 +207,7 @@ fn review_archive_and_trash(
     cx.update(|window, app| {
         let root = studio.read(app);
         require(
-            root.activity_open && root.focus.is_focused(window),
+            root.activity_open && root.activity_panel_focus.is_focused(window),
             "Archive completion must not steal Activity focus",
         )?;
         require(
@@ -475,6 +469,10 @@ fn assert_review(
             PhotoActionKind::Trash => "Review Trash",
             _ => return Err("only destructive/reviewed actions belong here".into()),
         },
+    )?;
+    require(
+        cx.debug_bounds("dialog-layer").is_some(),
+        "Kit Root owns the actual cleanup review",
     )?;
     pane.read_with(cx, |pane, _| {
         let review = pane

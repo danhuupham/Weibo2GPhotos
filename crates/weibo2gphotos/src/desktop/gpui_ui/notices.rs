@@ -1,19 +1,20 @@
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
-    ClickEvent, Context, Empty, KeyDownEvent, Modifiers, Render, Role, ScrollHandle, Window, div,
-    point, prelude::*, px, relative,
+    Anchor, Context, Display, Empty, FocusHandle, Modifiers, Role, ScrollHandle, Window, div,
+    point, prelude::*, px, rems,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName,
+    ActiveTheme, Disableable, WindowExt,
     button::{Button, ButtonVariants},
-    h_flex,
-    scroll::ScrollableElement as _,
-    v_flex,
+    notification::{Notification, NotificationDelivery},
+    scroll::ScrollableElement,
 };
 
 use super::{
     Workspace,
     locale::{message, tr},
-    theme::{card, language, paint_scope},
+    theme::language,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,16 +64,6 @@ pub(super) enum NoticeLevel {
     Success,
     Warning,
     Error,
-}
-
-impl NoticeLevel {
-    fn style(self, cx: &gpui::App) -> (IconName, gpui::Hsla) {
-        match self {
-            Self::Success => (IconName::CircleCheck, cx.theme().success),
-            Self::Warning => (IconName::TriangleAlert, cx.theme().warning),
-            Self::Error => (IconName::CircleX, cx.theme().danger),
-        }
-    }
 }
 
 /// Successful Studio commands need no provider prose or job IDs on the toast.
@@ -179,257 +170,414 @@ impl NoticeText {
     }
 }
 
+/// All Studio notifications use this private ID namespace in the Kit window.
+struct NoticeTag;
+
 struct Notice {
     source: NoticeSource,
     level: NoticeLevel,
     message: NoticeText,
-    id: u64,
+    mounted: Option<Projection>,
+}
+
+struct Projection {
+    // One flag per projection, not per source: a previous Kit notification may
+    // still be painting its exit transition when a new one replaces it.
+    visible: Rc<Cell<bool>>,
+    dismiss_focus: FocusHandle,
+    message_focus: FocusHandle,
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    message_scroll: ScrollHandle,
+}
+
+/// Stable identity of a focused receipt control, independent of its mounted toast.
+#[derive(Clone, Copy)]
+pub(super) struct NoticeFocus {
+    source: NoticeSource,
+    control: NoticeControl,
+}
+
+#[derive(Clone, Copy)]
+enum NoticeControl {
+    Message,
+    Dismiss,
 }
 
 #[derive(Default)]
 pub(super) struct Notices {
     active: Vec<Notice>,
-    next_id: u64,
-    scroll: ScrollHandle,
     workspace: Workspace,
+    suspended: bool,
+    workspace_focus: Option<FocusHandle>,
 }
 
 impl Notices {
-    pub(super) fn set_workspace(&mut self, workspace: Workspace, cx: &mut Context<'_, Self>) {
-        if self.workspace != workspace {
-            self.workspace = workspace;
-            self.scroll.set_offset(gpui::Point::default());
-            cx.notify();
+    pub(super) fn new(workspace_focus: FocusHandle) -> Self {
+        Self {
+            workspace_focus: Some(workspace_focus),
+            ..Self::default()
         }
     }
 
-    fn visible(&self) -> impl Iterator<Item = &Notice> {
-        self.active
-            .iter()
-            .filter(|notice| notice.source.is_visible_in(self.workspace))
-    }
-
-    pub(super) fn update(&mut self, event: &NoticeEvent) {
-        let (source, level, message) = match event {
-            NoticeEvent::Show(source, level, text) => (*source, *level, text.clone()),
-            NoticeEvent::Clear(source) => {
-                self.dismiss(*source);
-                return;
-            }
-        };
-        self.dismiss(source);
-        self.next_id = self.next_id.wrapping_add(1);
-        self.active.insert(
-            0,
-            Notice {
-                source,
-                level,
-                message,
-                id: self.next_id,
-            },
-        );
-        self.scroll.set_offset(gpui::Point::default());
-    }
-
-    fn dismiss(&mut self, source: NoticeSource) {
-        self.active.retain(|notice| notice.source != source);
-    }
-
-    fn page_settings(
+    pub(super) fn project(
         &mut self,
-        event: &KeyDownEvent,
+        workspace: Workspace,
+        suspended: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if event.keystroke.modifiers != Modifiers::default() {
-            return;
+        self.workspace = workspace;
+        self.suspended = suspended;
+        self.reconcile(window, cx);
+    }
+
+    pub(super) fn update(
+        &mut self,
+        event: &NoticeEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match event {
+            NoticeEvent::Clear(source) => self.dismiss(*source, window, cx),
+            NoticeEvent::Show(source, level, message) => {
+                self.dismiss(*source, window, cx);
+                self.active.insert(
+                    0,
+                    Notice {
+                        source: *source,
+                        level: *level,
+                        message: message.clone(),
+                        mounted: None,
+                    },
+                );
+                self.reconcile(window, cx);
+            }
         }
-        let page = self.scroll.bounds().size.height;
-        let delta = match event.keystroke.key.as_str() {
-            "pageup" => page,
-            "pagedown" => -page,
-            _ => return,
-        };
-        let offset = self.scroll.offset();
-        let y = (offset.y + delta).clamp(-self.scroll.max_offset().y, px(0.));
-        if y != offset.y {
-            self.scroll.set_offset(point(offset.x, y));
-            window.refresh();
-        }
-        cx.stop_propagation();
+    }
+
+    pub(super) fn focused_control(&self, window: &Window) -> Option<NoticeFocus> {
+        self.active.iter().find_map(|notice| {
+            let projection = notice.mounted.as_ref()?;
+            let control = if projection.dismiss_focus.is_focused(window) {
+                NoticeControl::Dismiss
+            } else if projection.message_focus.is_focused(window) {
+                NoticeControl::Message
+            } else {
+                return None;
+            };
+            Some(NoticeFocus {
+                source: notice.source,
+                control,
+            })
+        })
+    }
+
+    pub(super) fn focus_for(&self, focus: NoticeFocus) -> Option<FocusHandle> {
+        let projection = self
+            .active
+            .iter()
+            .find(|notice| notice.source == focus.source)?
+            .mounted
+            .as_ref()?;
+        Some(match focus.control {
+            NoticeControl::Message => projection.message_focus.clone(),
+            NoticeControl::Dismiss => projection.dismiss_focus.clone(),
+        })
     }
 
     #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
-    pub(super) fn test_scroll_handle(&self) -> ScrollHandle {
-        self.scroll.clone()
+    pub(super) fn test_dismiss_focus(&self, source: NoticeSource) -> Option<FocusHandle> {
+        self.focus_for(NoticeFocus {
+            source,
+            control: NoticeControl::Dismiss,
+        })
+    }
+
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn test_message_focus(&self, source: NoticeSource) -> Option<FocusHandle> {
+        self.focus_for(NoticeFocus {
+            source,
+            control: NoticeControl::Message,
+        })
+    }
+
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn test_message_scroll(&self, source: NoticeSource) -> Option<ScrollHandle> {
+        Some(
+            self.active
+                .iter()
+                .find(|notice| notice.source == source)?
+                .mounted
+                .as_ref()?
+                .message_scroll
+                .clone(),
+        )
+    }
+
+    fn dismiss(&mut self, source: NoticeSource, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self
+            .active
+            .iter()
+            .filter(|notice| notice.source == source)
+            .any(|notice| {
+                notice.mounted.as_ref().is_some_and(|projection| {
+                    projection.dismiss_focus.is_focused(window)
+                        || projection.message_focus.is_focused(window)
+                })
+            })
+        {
+            // A Kit stack may disappear after its last receipt. Focus a
+            // surviving workspace node, not a retiring stack or toast.
+            if let Some(focus) = &self.workspace_focus {
+                focus.focus(window, cx);
+            } else {
+                window.focus_prev(cx);
+            }
+        }
+        self.active.retain_mut(|notice| {
+            if notice.source != source {
+                return true;
+            }
+            notice.unmount(window, cx);
+            false
+        });
+    }
+
+    fn reconcile(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let owner = cx.weak_entity();
+        for notice in &mut self.active {
+            if self.suspended || !notice.source.is_visible_in(self.workspace) {
+                notice.unmount(window, cx);
+            }
+        }
+        // Open older entries first; the newest receipt is the front toast in
+        // Kit's stack. Re-entering a workspace never replays a backend command.
+        for notice in self.active.iter_mut().rev() {
+            if self.suspended
+                || !notice.source.is_visible_in(self.workspace)
+                || notice.mounted.is_some()
+            {
+                continue;
+            }
+            notice.mount(owner.clone(), window, cx);
+        }
     }
 }
 
-impl Render for Notices {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        // Project visible sources without consuming a notice. Photo outcomes
-        // can contain private library details and stay inside Photos.
-        let in_settings = self.workspace == Workspace::Settings;
-        // Settings successes should not bury a global Sync failure.
-        let priority = if in_settings {
-            self.visible().find(|notice| {
-                matches!(
-                    (notice.source, notice.level),
-                    (NoticeSource::Sync, NoticeLevel::Error)
-                )
-            })
-        } else {
-            None
-        };
-        let priority_id = priority.map(|notice| notice.id);
-        let mut visible = priority
-            .into_iter()
-            .chain(
-                self.visible()
-                    .filter(|notice| Some(notice.id) != priority_id),
-            )
-            .peekable();
-        if visible.peek().is_none() {
-            return Empty.into_any_element();
-        }
-        let _palette = paint_scope(cx);
-        let focus_accent = cx.theme().primary;
-        // Kit window notifications paint above dialogs. Mount this host within
-        // Studio instead: above the Photos pager, or below the Settings pane.
-        let host = v_flex()
-            .id("studio-notices")
-            .debug_selector(|| "studio-notices".to_owned())
-            // Stop pointer input at the scroll viewport, not at its cards,
-            // so the host receives wheel events before they reach the workspace.
-            .occlude()
-            .when_else(
-                in_settings,
-                |host| {
-                    host.w_full()
-                        .max_h_full()
-                        .pr_3()
-                        .overflow_x_hidden()
-                        .focusable()
-                        .tab_stop(true)
-                        .role(Role::Region)
-                        .aria_label(tr("Settings notifications"))
-                        .border_1()
-                        .border_color(gpui::transparent_black())
-                        .focus_visible(move |style| style.border_color(focus_accent))
-                        .on_key_down(cx.listener(Self::page_settings))
-                },
-                |host| {
-                    host.absolute()
-                        .bottom_3()
-                        .right_3()
-                        .w(px(412.))
-                        .max_w(relative(0.9))
-                        .max_h(relative(0.7))
-                },
-            )
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .gap_2()
-            .children(visible.map(|notice| notice.render(in_settings, cx)));
-        if in_settings {
-            // The scrollbar is a sibling, outside of the scrolled content.
-            div()
-                .w_full()
-                .h_16()
-                .flex_none()
-                .relative()
-                .flex()
-                .flex_col()
-                .child(host)
-                .vertical_scrollbar(&self.scroll)
-                .into_any_element()
-        } else {
-            host.into_any_element()
-        }
-    }
+fn projection_visible(flag: &Cell<bool>, window: &mut Window, cx: &mut gpui::App) -> bool {
+    flag.get() && !window.has_active_dialog(cx) && !window.has_active_sheet(cx)
 }
 
 impl Notice {
-    fn render(&self, compact: bool, cx: &Context<'_, Notices>) -> impl IntoElement {
+    fn mount(
+        &mut self,
+        owner: gpui::WeakEntity<Notices>,
+        window: &mut Window,
+        cx: &mut Context<'_, Notices>,
+    ) {
         let source = self.source;
         let key = source.id();
-        let (icon, color) = self.level.style(cx);
-        let message = gpui::SharedString::from(self.message.text());
-        card(cx)
-            .id(("studio-notice", self.id))
-            .debug_selector(move || format!("studio-notice-{key}"))
-            .shadow_md()
-            .when(compact, |card| card.w_full().min_w_0().p_2())
-            .flex_none()
-            .child(
-                h_flex()
-                    .items_start()
-                    .gap_2()
-                    .child(Icon::new(icon).size_4().text_color(color))
-                    .child(
-                        div()
-                            .id("message")
-                            .debug_selector(move || format!("studio-notice-message-{key}"))
-                            .role(Role::Status)
-                            .aria_label(message.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .child(message),
-                    )
-                    .child(
-                        Button::new(("dismiss-studio-notice", self.id))
-                            .ghost()
-                            .when_else(
-                                compact,
-                                |button| button.icon(IconName::Close).tooltip(tr("Dismiss")),
-                                |button| button.label(tr("Dismiss")),
-                            )
-                            .debug_selector(move || format!("dismiss-studio-notice-{key}"))
-                            .on_click(cx.listener(
-                                move |notices, event: &ClickEvent, window, cx| {
-                                    if compact && event.is_keyboard() {
-                                        // Leave focus on a surviving control before removing this one.
-                                        window.focus_prev(cx);
-                                        if notices.visible().count() == 1 {
-                                            window.focus_prev(cx);
-                                        }
-                                    }
-                                    notices.dismiss(source);
-                                    cx.notify();
-                                },
-                            )),
-                    ),
-            )
+        let visible = Rc::new(Cell::new(true));
+        let content_visible = Rc::clone(&visible);
+        let action_visible = Rc::clone(&visible);
+        let dismiss_focus = cx.focus_handle().tab_stop(true);
+        let action_focus = dismiss_focus.clone();
+        let message_focus = cx.focus_handle().tab_stop(true);
+        let content_focus = message_focus.clone();
+        let scroll = ScrollHandle::default();
+        #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+        let test_scroll = scroll.clone();
+        let text = self.message.clone();
+        let target = owner;
+        // Do not put receipt text in Kit's immutable message/title fields.
+        // remove_notification1 starts an exit animation, not an immediate
+        // unmount. The per-projection flag redacts content, including the
+        // accessibility label, on the first frame after route departure.
+        let notification = match self.level {
+            NoticeLevel::Success => Notification::success(""),
+            NoticeLevel::Warning => Notification::warning(""),
+            NoticeLevel::Error => Notification::error(""),
+        }
+        .id1::<NoticeTag>(key)
+        .delivery(NotificationDelivery::InApp)
+        .placement(match source {
+            NoticeSource::Photos | NoticeSource::Sync => Anchor::RightCenter,
+            _ => Anchor::BottomLeft,
+        })
+        .autohide(false)
+        .closable(false)
+        .content(move |note, window, cx| {
+            let _locale = super::theme::paint_scope(cx);
+            // Kit orders notifications above dialogs. Read the actual
+            // window overlay state, including dialogs owned by individual
+            // workspaces, without coupling the shell to their flows.
+            // WindowState is an observed render dependency, and opening/
+            // closing a modal also refreshes the window via focus.
+            let visible = projection_visible(&content_visible, window, cx);
+            note.style().display = Some(if visible {
+                Display::Flex
+            } else {
+                Display::None
+            });
+            if !visible {
+                return Empty.into_any_element();
+            }
+            let page_scroll = scroll.clone();
+            let ring = cx.theme().ring;
+            let message = gpui::SharedString::from(text.text());
+            div()
+                .id(gpui::SharedString::from(format!("studio-notice-{key}")))
+                .debug_selector(move || format!("studio-notice-{key}"))
+                .w_full()
+                .min_w_0()
+                .child(
+                    div()
+                        .id("message")
+                        .debug_selector(move || format!("studio-notice-message-{key}"))
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .max_h(rems(8.))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .track_focus(&content_focus)
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus_visible(move |style| style.border_color(ring))
+                        .on_key_down(move |event, window, cx| {
+                            if event.keystroke.modifiers != Modifiers::none() {
+                                return;
+                            }
+                            let height = page_scroll.bounds().size.height;
+                            let delta = match event.keystroke.key.as_str() {
+                                "pageup" => height,
+                                "pagedown" => -height,
+                                _ => return,
+                            };
+                            let offset = page_scroll.offset();
+                            page_scroll.set_offset(point(
+                                offset.x,
+                                (offset.y + delta).clamp(-page_scroll.max_offset().y, px(0.)),
+                            ));
+                            window.refresh();
+                            cx.stop_propagation();
+                        })
+                        .child(message)
+                        .vertical_scrollbar(&scroll),
+                )
+                .into_any_element()
+        })
+        .action(move |_, window, cx| {
+            let _locale = super::theme::paint_scope(cx);
+            let target = target.clone();
+            let flag = Rc::clone(&action_visible);
+            let visible = projection_visible(&flag, window, cx);
+            Button::new(gpui::SharedString::from(format!(
+                "dismiss-studio-notice-{key}"
+            )))
+            .track_focus(&action_focus)
+            .ghost()
+            .icon(gpui_component::IconName::Close)
+            .tooltip(tr("Dismiss"))
+            .accessibility_label(tr("Dismiss"))
+            .disabled(!visible)
+            .when(visible, |button| {
+                button.debug_selector(move || format!("dismiss-studio-notice-{key}"))
+            })
+            .on_click(move |_, window, cx| {
+                // A stale action from an exiting toast cannot clear a
+                // later receipt from the same source.
+                if projection_visible(&flag, window, cx) {
+                    let _ = target.update(cx, |notices, cx| notices.dismiss(source, window, cx));
+                }
+            })
+        });
+        self.mounted = Some(Projection {
+            visible,
+            dismiss_focus,
+            message_focus,
+            #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+            message_scroll: test_scroll,
+        });
+        window.push_notification(notification, cx);
+    }
+
+    fn unmount(&mut self, window: &mut Window, cx: &mut Context<'_, Notices>) {
+        if let Some(projection) = self.mounted.take() {
+            projection.visible.set(false);
+            window.remove_notification1::<NoticeTag>(self.source.id(), cx);
+        }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 mod tests {
+    use super::super::{
+        locale,
+        preferences::{Language, Style},
+        theme,
+    };
     use super::*;
+    use gpui::{Entity, Render, TestAppContext, VisualTestContext};
+    use gpui_component::Root;
 
-    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
-    #[gpui::test]
-    fn accepted_sync_updates_its_visible_language_without_repeating_the_command(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use super::super::{
-            locale,
-            preferences::{Language, Style},
-            theme,
-        };
-        let _guard = locale::lock_component_locale_for_test();
+    struct Harness {
+        notices: Entity<Notices>,
+        focus: FocusHandle,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+            div()
+                .id("notice-harness")
+                .size_full()
+                .track_focus(&self.focus)
+        }
+    }
+
+    fn mount(cx: &mut TestAppContext) -> Option<(Entity<Notices>, &mut VisualTestContext)> {
         cx.update(gpui_component::init);
-        let (notices, cx) = cx.add_window_view(|_, _| Notices::default());
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle();
+            let notices = cx.new(|_| Notices::new(focus.clone()));
+            let view = cx.new(|_| Harness { notices, focus });
+            Root::new(view, window, cx)
+        });
+        let notices = root.read_with(cx, |root, app| {
+            root.view()
+                .clone()
+                .downcast::<Harness>()
+                .ok()
+                .map(|view| view.read(app).notices.clone())
+        })?;
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
-        notices.update(cx, |notices, cx| {
-            notices.update(&NoticeEvent::Show(
-                NoticeSource::Sync,
-                NoticeLevel::Success,
-                NoticeText::SyncAccepted(SyncAck::FinishingBatch),
-            ));
-            cx.notify();
+        Some((notices, cx))
+    }
+
+    fn update_notices<R>(
+        notices: &Entity<Notices>,
+        cx: &mut VisualTestContext,
+        f: impl FnOnce(&mut Notices, &mut Window, &mut Context<'_, Notices>) -> R,
+    ) -> R {
+        notices.update_in(cx, f)
+    }
+
+    #[gpui::test]
+    fn accepted_sync_updates_its_visible_language_without_repeating_the_command(
+        cx: &mut TestAppContext,
+    ) {
+        let _guard = locale::lock_component_locale_for_test();
+        let (notices, cx) = mount(cx).expect("mount a real Kit receipt fixture");
+        update_notices(&notices, cx, |notices, window, cx| {
+            notices.update(
+                &NoticeEvent::Show(
+                    NoticeSource::Sync,
+                    NoticeLevel::Success,
+                    NoticeText::SyncAccepted(SyncAck::FinishingBatch),
+                ),
+                window,
+                cx,
+            );
         });
         for (language, label) in [
             (
@@ -454,48 +602,113 @@ mod tests {
         notices.read_with(cx, |notices, _| assert_eq!(notices.active.len(), 1));
     }
 
-    #[test]
-    fn newest_notice_replaces_only_its_source_and_dismissals_are_independent() {
-        let mut notices = Notices::default();
-        notices.update(&NoticeEvent::Show(
-            NoticeSource::Sync,
-            NoticeLevel::Success,
-            "Started".into(),
-        ));
-        notices.update(&NoticeEvent::Show(
-            NoticeSource::Photos,
-            NoticeLevel::Warning,
-            "Skipped photo".into(),
-        ));
-        assert_eq!(
-            notices
-                .active
-                .iter()
-                .map(|n| n.message.text())
-                .collect::<Vec<_>>(),
-            ["Skipped photo", "Started"]
+    #[gpui::test]
+    fn unrelated_kit_dialog_hides_existing_and_late_receipts_before_the_first_frame(
+        cx: &mut TestAppContext,
+    ) {
+        let (notices, cx) = mount(cx).expect("mount a real Kit receipt fixture");
+        update_notices(&notices, cx, |notices, window, cx| {
+            notices.project(Workspace::Settings, false, window, cx);
+            notices.update(
+                &NoticeEvent::Show(
+                    NoticeSource::Diagnostics,
+                    NoticeLevel::Warning,
+                    "private synthetic diagnostic".into(),
+                ),
+                window,
+                cx,
+            );
+        });
+        let tree = |cx: &mut VisualTestContext| {
+            cx.update(|window, app| {
+                window.draw(app).clear(app);
+                window.debug_a11y_tree_json().unwrap()
+            })
+        };
+        assert!(tree(cx).contains("private synthetic diagnostic"));
+        let id = cx.update(|window, app| {
+            window.open_dialog(app, |dialog, _, _| {
+                dialog
+                    .title("Independent modal fixture")
+                    .entrance(gpui_component::dialog::DialogEntrance::None)
+            })
+        });
+        assert!(!tree(cx).contains("private synthetic diagnostic"));
+        update_notices(&notices, cx, |notices, window, cx| {
+            notices.update(
+                &NoticeEvent::Show(
+                    NoticeSource::Diagnostics,
+                    NoticeLevel::Success,
+                    "private late result".into(),
+                ),
+                window,
+                cx,
+            );
+        });
+        assert!(!tree(cx).contains("private late result"));
+        assert!(
+            cx.debug_bounds("studio-notice-diagnostics")
+                .is_none_or(|bounds| bounds.size.height == px(0.))
         );
-        let photos_id = notices.active[0].id;
+        cx.update(|window, app| window.close_dialog_by_id(id, app));
+        let screen = tree(cx);
+        assert!(screen.contains("private late result"));
+        assert!(!screen.contains("private synthetic diagnostic"));
+    }
 
-        notices.update(&NoticeEvent::Show(
-            NoticeSource::Sync,
-            NoticeLevel::Error,
-            "Could not stop".into(),
-        ));
-        assert_eq!(
-            notices
-                .active
-                .iter()
-                .map(|n| n.message.text())
-                .collect::<Vec<_>>(),
-            ["Could not stop", "Skipped photo"]
-        );
-        assert_eq!(
-            notices.active[1].id, photos_id,
-            "unrelated updates must keep the announcement identity"
-        );
-        notices.dismiss(NoticeSource::Sync);
-        assert_eq!(notices.active.len(), 1);
-        assert_eq!(notices.active[0].id, photos_id);
+    #[gpui::test]
+    fn newest_notice_replaces_only_its_source_and_dismissals_are_independent(
+        cx: &mut TestAppContext,
+    ) {
+        let (notices, cx) = mount(cx).expect("mount a real Kit receipt fixture");
+        update_notices(&notices, cx, |notices, window, cx| {
+            notices.project(Workspace::Photos, false, window, cx);
+            notices.update(
+                &NoticeEvent::Show(NoticeSource::Sync, NoticeLevel::Success, "Started".into()),
+                window,
+                cx,
+            );
+            notices.update(
+                &NoticeEvent::Show(
+                    NoticeSource::Photos,
+                    NoticeLevel::Warning,
+                    "Skipped photo".into(),
+                ),
+                window,
+                cx,
+            );
+            let previous = Rc::clone(&notices.active[0].mounted.as_ref().unwrap().visible);
+            notices.update(
+                &NoticeEvent::Show(
+                    NoticeSource::Sync,
+                    NoticeLevel::Error,
+                    "Could not stop".into(),
+                ),
+                window,
+                cx,
+            );
+            assert_eq!(
+                notices
+                    .active
+                    .iter()
+                    .map(|n| n.message.text())
+                    .collect::<Vec<_>>(),
+                ["Could not stop", "Skipped photo"]
+            );
+            assert!(Rc::ptr_eq(
+                &notices.active[1].mounted.as_ref().unwrap().visible,
+                &previous
+            ));
+            notices.update(&NoticeEvent::Clear(NoticeSource::Sync), window, cx);
+            assert_eq!(notices.active.len(), 1);
+            assert!(previous.get());
+            // Redaction is synchronous, before the next Kit render or its exit animation.
+            notices.project(Workspace::Dashboard, false, window, cx);
+            assert!(!previous.get());
+            assert_eq!(notices.active.len(), 1);
+            notices.project(Workspace::Photos, false, window, cx);
+            assert!(notices.active[0].mounted.as_ref().unwrap().visible.get());
+            assert!(!previous.get());
+        });
     }
 }

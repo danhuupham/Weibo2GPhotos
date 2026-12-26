@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn bundled_catalogs_cover_literal_studio_messages() {
-        let desktop = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop");
+        let desktop = Path::new("src/desktop");
         let mut paths = ["gpui_ui", "shell", "jobs_sync.rs", "jobs_maintenance.rs"]
             .into_iter()
             .map(|name| desktop.join(name))
@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn catalog_keys_are_unique_and_preserve_placeholders() {
-        let locales_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
+        let locales_dir = Path::new("locales");
         let available = rust_i18n::available_locales!();
         let mut first_catalog = None;
         for language in catalog_languages() {

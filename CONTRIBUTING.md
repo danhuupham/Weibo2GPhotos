@@ -59,10 +59,18 @@ when choosing a library or upgrading Rust and dependencies.
 | Iterating on one package | `python -B .github/scripts/dev-check.py check w2g-db` | Type-check that package and its dependencies, no final app/test binary link or test execution |
 | Focused regression | `python -B .github/scripts/dev-check.py test <package> <filter> --lib` | One explicitly selected test target and filter; fails if no test passes |
 | Studio regression | `python -B .github/scripts/dev-check.py studio <filter>` | Scoped Studio workspace tests with the same features as Windows CI |
+| Full Studio matrix | `python -B .github/scripts/dev-check.py studio --all` | All library tests enabled by the Windows Studio CI feature set |
 | Editing non-Rust scripts or workflow YAML | `bash .github/scripts/check-modern-syntax.sh` | Python, JavaScript, shell, PowerShell and Actions workflow syntax |
 | Broader local check | `cargo gate --fast` | Workspace formatting, Clippy, tests, docs and fixtures |
 | Diagnosing Rust or Cargo versions (optional) | `cargo check-versions` | [Online diagnostic](docs/design/architecture.md#local-version-check) for the stable toolchain, direct dependencies and the lockfile |
 | Before pushing | `cargo gate` | Full [quality gate](docs/design/architecture.md#quality-gate), including Rustdoc and dependency checks |
+
+Run the same Markdown and fixture privacy checks as a docs-only pull request
+with one command.
+
+```sh
+cargo gate --docs-only
+```
 
 The optional [Python 3 developer helper](.github/scripts/dev-check.py) uses the
 standard library, streams the selected Cargo command, and reports its elapsed
@@ -79,19 +87,20 @@ Select exactly one library, named binary, or named integration-test target;
 `python -B .github/scripts/dev-check.py test --help` lists the switches. Narrow
 the filter to the affected module or regression while editing. `check` does not
 execute tests; run the actual regression before considering a behavior change
-verified. `studio` requires a Studio-capable build and uses the same
-`gpui-ui-test,studio-demo` feature set as hosted Windows tests. Its result
-checks the Studio workspace test name, not whether the test uses the GPUI
-visual harness: choose an actual `#[gpui::test]` for rendered behavior. For
-other feature combinations or targets, invoke Cargo directly. To verify the helper
-without compiling Rust, run
+verified. Windows CI runs `studio --all` with `gpui-ui-test,studio-demo`
+after the workspace tests. It runs all enabled library tests, not just the
+`desktop::` tests, and requires zero filtered-out tests. Both Studio modes
+require at least one passing Studio workspace test. Choose an actual `#[gpui::test]`
+for rendered behavior. For other feature combinations or targets, invoke
+Cargo directly. To verify the helper without compiling Rust, run
 `python -B .github/scripts/test-dev-check.py`; these stand-ins are not evidence
 that Rust or GPUI behavior passed.
 
 For developer scripts, prefer modern stable syntax within their supported
 runtimes. The [script syntax check](.github/scripts/check-modern-syntax.sh)
-runs in the required CI classifier for the full CI path; docs-only changes
-leave source files and syntax policy unchanged. It uses Ruff's pyupgrade checks
+runs in the required CI classifier. CI skips this syntax check for
+verified edits limited to Rust sources, Cargo files, Rust tooling settings
+and allowlisted Markdown. It uses Ruff's pyupgrade checks
 (Python 3.12, the Ubuntu X11 system Python), Oxlint for selected modern
 JavaScript rules (including the deprecated global `new Buffer()` constructor,
 not all Node API deprecations) with Node 22 syntax checking, ShellCheck with
@@ -120,7 +129,8 @@ than inline shell or workflow bodies, so the same checks validate it.
 
 To reuse Cargo's build cache, keep the checkout, target, feature set and
 toolchain stable between edits. Use separate target directories for concurrent
-builds to avoid waiting on the same lock.
+builds to avoid waiting on the same lock. Resolve test fixtures relative to
+the package working directory so cached tests read the active checkout.
 
 The full gate requires `cargo-machete` and `cargo-deny`. If you use
 `cargo-binstall`: `cargo binstall -y cargo-machete cargo-deny`. See the

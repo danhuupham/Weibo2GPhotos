@@ -41,8 +41,8 @@ fullscreen state, and selections are not saved. Select a workspace from the left
 rail, or use the shortcuts below. The expanded rail shows number shortcuts and
 local connection status. It collapses to icons in narrow windows. The rail
 waits for valid native window bounds during hidden startup so its navigation
-rows are available when Studio is shown. The top bar
-shows the workspace name, Quick Launcher, appearance, refresh, Activity and sync
+rows are available when Studio is shown. A GPUI Kit toolbar groups
+the workspace name, Quick Launcher, appearance, refresh, Activity and sync
 controls, followed by the **Studio menu** (**Menu** in compact windows).
 The menu groups the six workspaces, Refresh Studio, Activity and Quick Launcher
 using the same actions as their shortcuts. At compact widths, the Quick Launcher
@@ -72,15 +72,18 @@ also cover a queued resize that has not been sampled by a frame.
 | `Ctrl+S` | Save the active workspace's eligible edits |
 
 Unsaved album or settings edits prompt before a workspace change discards
-them. The centered discard dialog shows dimmed, noninteractive workspace
-context while the live controls are unmounted. **Keep editing** has visible
+them. A centered GPUI Kit dialog shows dimmed, noninteractive workspace
+context without exposing background controls to keyboard or accessibility input. **Keep editing** has visible
 initial focus; Escape keeps the draft and restores the previous input when
 available. Tab moves only between the two dialog actions, and clicking the
-backdrop does not discard. Quick Launcher routes to the selected workspace or
+backdrop does not dismiss the dialog. Holding Enter cannot carry a discard
+into the next confirmation. Quick Launcher hosts command search in a separate
+Kit dialog and routes to the selected workspace or
 album; its sync actions use the same runtime as the visible controls. If you Tab
 to the top-bar launcher button and press Enter, Escape returns focus to that
 button. Press Enter to reopen it or use a workspace shortcut to move on. The
-Activity toolbar button likewise retains keyboard focus after Escape or Ctrl+J.
+Activity opens in a right-hand Kit sheet. If you open it from the toolbar,
+Escape or Ctrl+J returns focus to the Activity button.
 
 #### Active jobs
 
@@ -168,10 +171,11 @@ empty result. **Clear note search** removes only the note filter. Refreshing the
 same query keeps the settled gallery (including an empty result) and page count
 visible while the local read completes. A small indicator and the accessible
 page summary announce loading without replacing the saved count.
-The album and account menus open below their controls. Press Escape
-to close the menu and keep the current filter. Use **Select** on a tile or
-**Select page** to reveal the actions for selected photos. Shift-click
-extends a selection across the page.
+The filter group uses segmented sort and status tabs, with menus exposing the
+full set in a narrow window. The album and account menus open below their
+controls. Press Escape to close a menu and keep the current filter. Use
+**Select** on a tile or **Select page** to reveal the actions for selected
+photos. Shift-click extends a selection across the page.
 Each tile shows the album name when available. Open the photo for
 its full frame, identifiers and filename when available. **Copy PID**,
 **Copy Post ID** and **Copy Media key** copy the complete value even if
@@ -179,13 +183,19 @@ the preview is truncated.
 Grid thumbnails are 1:1 visual crops, centered on a known face when available.
 A keyboard-focused photo has a wider two-tone inset frame separate from the
 selection border; its tile and controls keep the same size.
+The preview is a Kit dialog with a fixed-size image and metadata panel. Its
+one-column metadata list preserves the local record and the independent Copy
+commands. Press Left or Right to inspect the neighboring result, or Escape
+for the original tile (or the Photos pane if the tile has disappeared).
 Neither view changes the source file. Standard desktop windows size each page
 to complete rows that fit the visible gallery without scrolling; narrow or
 short windows scroll results alongside the collapsed filter bar, where
-**More filters** holds sorting and status. In the viewer, **Set as cover** saves
-a local pick and requests an update to its exact Google Photos collection. In
-**Albums** → **Library** → **Cover**, picking only saves locally until you apply
-it.
+**More filters** holds sorting and status. The Kit pager offers page buttons
+and ellipsis menus on wide layouts, compact previous/next controls on narrow
+layouts, and a page field for direct navigation. In the viewer, **Set as
+cover** saves a local pick and requests an update to its exact Google Photos
+collection. In **Albums** → **Library** → **Cover**, picking only saves
+locally until you apply it.
 
 **Unarchive** and **Restore** act on eligible selections across pages. Their
 counts include eligible photos on other pages. Use **Open trash** in Activity
@@ -200,22 +210,31 @@ If a filter hides one of those entries, the visible entry is blocked even if
 the hidden entry is still selected. An item shared with an unselected tracked
 photo, or whose destination is also assigned to another saved album slot, is
 blocked. The preview checks
-local keys and bindings; it does not list albums added outside the app. Cancel
-makes no changes and returns focus to the review opener when it is still
-available. Applying a reviewed or direct photo action focuses the persistent
-Photos pane as work starts, keeping keyboard shortcuts available if the
-selection controls disappear after success. If the checked selection or its
-saved bindings change, preview it again.
+local keys and bindings; it does not list albums added outside the app. The Kit
+dialog opens with Cancel focused. Cancel and Escape make no changes and
+return focus to the review opener when it is still available. Leaving Photos
+invalidates a pending review. Applying a reviewed or direct photo action
+focuses the persistent Photos pane as work starts, keeping keyboard shortcuts
+available if the selection controls disappear after success. If the checked
+selection or its saved bindings change, preview it again.
 
 #### Albums
 
 Open **Albums** → **Library** to search profiles by title, Han name or Weibo
-UID. Switching between **Cover**, **Profile** and **Name and UID tools** starts
-at the top of that view. In **Profile**, **Save profile** and **Revert** stay
-visible while the fields scroll. **Remove local profile…** names the saved
-profile and focuses **Cancel** by default. Escape or activating Cancel returns
-focus to the removal button when it is available, otherwise to the Albums pane.
-Leaving Profile or Albums dismisses the removal review.
+UID. Tab to the Kit roster and use Up/Down to highlight a saved profile; Enter
+or a click selects it. Highlighting does not replace the active saved profile.
+Switching with unsaved edits requires explicit confirmation. Changing the
+filter or refreshing remaps the roster cursor by exact title, not row position.
+Switching between **Cover**, **Profile** and **Name and UID tools** starts at
+the top of that view. In **Profile**, **Save profile** and **Revert** stay
+visible while the fields scroll.
+
+The removal, discard, binding, sync preview, and cover-apply reviews are Kit
+modal dialogs with **Cancel** focused first. Tab and Shift+Tab stay inside the
+review until it closes. Escape and Cancel make no changes and return focus to
+the opener when it is available, otherwise to the Albums pane. The review
+names the exact saved scope. Long details scroll inside the dialog without
+moving its actions; workspace or stage changes invalidate the review.
 Use the top bar to refresh the library. In **Cover**, click or activate any
 square photo tile to save it as the local
 cover; standard desktop windows fit each page of candidates on one screen,
@@ -224,10 +243,11 @@ changing albums or year slots, and keeping a saved cover visible even when it
 lies outside the current page or ranked shortlist. Refresh keeps the loaded
 gallery (including an empty result), target and page visible until the focused
 read finishes. Select one album or all albums, then choose whether to force a
-re-apply. Preview and apply are separate
-actions. Changing the scope or **Force re-apply**, starting a preview or local
-pick, or leaving Cover closes an open Apply confirmation. Select **Apply
-covers…** again to review the current choice. **Sync Album** uses the saved
+re-apply. Preview and apply are separate actions. An open Apply review blocks
+background actions; cancel it before making another local pick, editing scope
+or starting a preview. A scope or force change from a refreshed state, or
+leaving Cover, invalidates an open review. Select **Apply covers…** again to
+review the current choice. **Sync Album** uses the saved
 selected album, not the current draft name. **Preview sync…** reads up to one
 Weibo wall page per saved source. It compares the photo IDs shown on those pages
 with the local library, without queuing pending items, advancing discovery, or
@@ -285,8 +305,13 @@ without editing it. Quit Studio before editing the configuration file.
 holds visual preferences. Each page marks its own unsaved edits. Ctrl/Cmd+S
 saves only the displayed page. Empty results and **Accounts** never submit a
 draft. Credential fields stay masked and require explicit per-service actions.
-Notifications scroll below the workspace so they leave the page controls
-available even while a preview is pending.
+Notifications use the Kit window stack, not a row below the page. They do
+not change the workspace layout or send system notifications. A newer
+receipt from the same source replaces its predecessor. Read longer messages
+by scrolling the message body; use **Dismiss** to clear a receipt. Settings
+receipts appear only in Settings, and photo receipts are hidden immediately
+upon leaving Photos. While a dialog or sheet is open, receipts stay hidden
+from both the screen and the accessibility tree.
 
 If no command or saved album matches, Quick Launcher also searches Settings
 pages. Enter **cleanup mode** and select **Settings · Sync & schedules** to
@@ -415,9 +440,10 @@ A separate production Studio trial runs the existing disposable Settings
 dirty-Close keyboard/clipboard journey in English and Vietnamese at both
 fractional scales. It requires the actual compositor mode and scale, the
 original focused compact native client, and window-local AT-SPI device bounds
-for the unique dialog and both actions. The 540-logical-pixel dialog must
-measure 675 or 810 device pixels (within one pixel of rounding) respectively;
-both actions must fit inside it without overlap. Keep editing must preserve
+for the unique dialog host, content group and both actions. Inside the
+540-logical-pixel surface, the 506-logical-pixel content group must measure
+632.5 or 759 device pixels respectively (within one pixel of rounding).
+Both actions must fit inside it without overlap, and the popup must be centered. Keep editing must preserve
 the draft and field focus, and explicit Discard must close without changing
 the fixture. This is actual accessibility geometry and focus evidence,
 not a direct scale getter from the production child, screenshot/presented
@@ -462,7 +488,9 @@ demo home. This keyboard journey captures no images.
 
 The same job runs a fresh offline demo to edit one synthetic timer, request
 native Close and check the centered discard dialog and initial **Keep editing**
-focus under the owned window. It attempts one bounded client-only PrintWindow
+focus under the owned window. The named content group, not the full-client Kit
+dialog host, supplies the popup geometry; the two actions must belong to
+that group. It attempts one bounded client-only PrintWindow
 capture with composed content requested, with no desktop capture or fallback.
 Escape must restore the timer draft and focus; explicit Discard must close
 without saving. Only after the journey succeeds is

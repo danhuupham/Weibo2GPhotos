@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 use serde_json::Value;
 use w2g_core::config::save_config_doc;
 use w2g_core::config_profiles::{AlbumEntry, ConfigDocument, MetadataMode, ScreeningMode};
@@ -272,13 +272,8 @@ fn save_shortcut_transfers_disabled_profile_action_focus(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn save_shortcut_transfers_disabled_roster_row_focus(cx: &mut TestAppContext) {
-    let result = save_shortcut_from_control(
-        cx,
-        "Button",
-        "Peer synthetic profile · 1 Weibo source",
-        false,
-    );
+fn save_shortcut_transfers_disabled_roster_focus(cx: &mut TestAppContext) {
+    let result = save_shortcut_from_control(cx, "List", "", false);
     assert!(result.is_ok(), "{result:?}");
 }
 
@@ -320,7 +315,20 @@ fn save_shortcut_from_control(
         "Weibo UIDs (comma-separated, primary first)",
     )?;
     cx.simulate_input(SOURCE);
-    tab_to(cx, role, label)?;
+    if role == "List" {
+        let focus = pane.read_with(cx, |pane, app| pane.roster.read(app).focus_handle(app));
+        for _ in 0..96 {
+            if cx.update(|window, _| focus.is_focused(window)) {
+                break;
+            }
+            cx.simulate_keystrokes("tab");
+        }
+        if !cx.update(|window, _| focus.is_focused(window)) {
+            return Err("Tab did not reach the mounted album roster".into());
+        }
+    } else {
+        tab_to(cx, role, label)?;
+    }
     let focus = pending_action_focus(cx, &pane, "ctrl-s", |pane| pane.writing, keep_original)?;
     wait_until(cx, "saved profile via shortcut", |cx| {
         Ok(pane.read_with(cx, |pane, _| {
@@ -723,6 +731,11 @@ fn prepare_profile(
     tab_to(cx, "TextInput", "Google Photos album ID")?;
     cx.simulate_input(DESTINATION);
     activate(cx, "Review destination…")?;
+    let cancel = pane.read_with(cx, |pane, _| pane.cancel_focus.clone());
+    require(
+        cx.update(|window, _| cancel.is_focused(window)),
+        "Binding review defaults to Cancel",
+    )?;
     require(
         pane.read_with(cx, |pane, _| {
             matches!(
@@ -758,6 +771,11 @@ fn preview_profile(
     let db = &fixture.db;
     let remote = &fixture.remote;
     activate(cx, "Preview sync…")?;
+    let cancel = pane.read_with(cx, |pane, _| pane.cancel_focus.clone());
+    require(
+        cx.update(|window, _| cancel.is_focused(window)),
+        "Preview review defaults to Cancel",
+    )?;
     require(
         pane.read_with(cx, |pane, _| {
             matches!(

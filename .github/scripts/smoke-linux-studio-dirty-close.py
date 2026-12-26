@@ -41,6 +41,7 @@ LABELS = {
         "Sync & schedules",
         "Daily sync times",
         "Discard unsaved changes?",
+        "Your edits in this work area have not been saved.",
         "Keep editing",
         "Discard changes and close",
     ),
@@ -48,6 +49,7 @@ LABELS = {
         "Đồng bộ và lịch chạy",
         "Giờ đồng bộ mỗi ngày",
         "Bỏ thay đổi chưa lưu?",
+        "Bạn chưa lưu các chỉnh sửa trong mục này.",
         "Tiếp tục sửa",
         "Bỏ thay đổi và đóng",
     ),
@@ -66,6 +68,18 @@ def command(*args, data=None):
     ).stdout
 
 
+def removal_review_ready(scopes, focused_count, dialog, detail, cancel, commit):
+    # Scope rows contain only showing, visible descendants. Refuse a hidden
+    # label, an outside/duplicate action, or focus outside the exact review.
+    if len(scopes) != 1 or scopes[0][0] != dialog or focused_count != 1:
+        return False
+    rows = scopes[0][1]
+    labels = [label for label, _ in rows]
+    return ([label for label in labels if label[1] == detail[1]] == [detail]
+            and labels.count(cancel) == 1 and labels.count(commit) == 1
+            and [label for label, focused in rows if focused] == [cancel])
+
+
 class DirtyClose:
     def __init__(self, pid, xid, home, language):
         self.pid = pid
@@ -74,18 +88,21 @@ class DirtyClose:
         self.original = (home / "config.before").read_bytes()
         self.preferences = home / "studio-preferences.json"
         self.original_preferences = (home / "preferences.before").read_bytes()
-        schedule, field, dialog, keep, discard = LABELS[language]
+        schedule, field, dialog, content, keep, discard = LABELS[language]
         self.accounts = (Atspi.Role.TREE_ITEM, "Tài khoản" if language == "vi" else "Accounts")
         self.schedule = (Atspi.Role.TREE_ITEM, schedule)
         self.field = (Atspi.Role.ENTRY, field)
         self.dialog = (Atspi.Role.DIALOG, dialog)
+        self.content = (Atspi.Role.PANEL, content)
         self.keep = (Atspi.Role.PUSH_BUTTON, keep)
         self.discard = (Atspi.Role.PUSH_BUTTON, discard)
         cover, profile, opener, review, cancel, remove = PROFILE_LABELS[language]
         self.cover = (Atspi.Role.PAGE_TAB, cover)
         self.profile = (Atspi.Role.PAGE_TAB, profile)
         self.remove_opener = (Atspi.Role.PUSH_BUTTON, opener)
-        self.remove_review = (Atspi.Role.DIALOG, review)
+        self.remove_review = (Atspi.Role.DIALOG, remove)
+        self.remove_detail = (Atspi.Role.LABEL, review)
+        self.remove_ready = ("scoped removal review ready",)
         self.remove_cancel = (Atspi.Role.PUSH_BUTTON, cancel)
         self.remove_commit = (Atspi.Role.PUSH_BUTTON, remove)
 
@@ -103,23 +120,48 @@ class DirtyClose:
             return None
 
         visible = set()
-        focused = None
-        stack = [app]
+        focused, dialog_nodes, buttons, removal_scopes = [], [], [], []
+        discard_scope = (self.dialog, self.content, self.keep, self.discard)
+        stack = [(app, False, False, None)]
         while stack:
-            node = stack.pop()
+            node, in_host, in_content, removal_scope = stack.pop()
             states = node.get_state_set()
             if states.contains(Atspi.StateType.DEFUNCT):
                 continue
             label = (node.get_role(), node.get_name())
+            showing = (states.contains(Atspi.StateType.VISIBLE)
+                       and states.contains(Atspi.StateType.SHOWING))
+            has_focus = states.contains(Atspi.StateType.FOCUSED)
+            if label[0] == Atspi.Role.DIALOG:
+                removal_scope = (label, []) if showing else None
+                if removal_scope is not None:
+                    removal_scopes.append(removal_scope)
+            elif removal_scope is not None and showing:
+                removal_scope[1].append((label, has_focus))
             visible.add(label)
-            if states.contains(Atspi.StateType.FOCUSED):
-                focused = label
+            in_host = in_host or label == self.dialog
+            in_content = in_content or (in_host and label == self.content)
+            if label in discard_scope:
+                dialog_nodes.append((label, in_host if label == self.dialog else in_content))
+            if in_host and label[0] == Atspi.Role.PUSH_BUTTON:
+                buttons.append(label)
+            if has_focus:
+                focused.append(label)
             stack.extend(
-                child
+                (child, in_host, in_content, removal_scope)
                 for i in range(node.get_child_count())
                 if (child := node.get_child_at_index(i)) is not None
             )
-        return focused, visible
+        if self.dialog in visible and (
+                len(dialog_nodes) != len(discard_scope)
+                or set(dialog_nodes) != {(label, True) for label in discard_scope}
+                or len(buttons) != 2 or set(buttons) != {self.keep, self.discard}
+                or {self.accounts, self.field, self.schedule} & visible):
+            return None
+        if removal_review_ready(removal_scopes, len(focused), self.remove_review,
+                                self.remove_detail, self.remove_cancel, self.remove_commit):
+            visible.add(self.remove_ready)
+        return focused[0] if len(focused) == 1 else None, visible
 
     def wait(self, description, predicate):
         deadline = time.monotonic() + 10
@@ -180,7 +222,7 @@ class DirtyClose:
         command("wmctrl", "-i", "-c", self.xid)
         self.wait(
             "localized close dialog with both actions and Keep editing focused",
-            lambda focus, shown: {self.dialog, self.keep, self.discard} <= shown
+            lambda focus, shown: {self.dialog, self.content, self.keep, self.discard} <= shown
             and focus == self.keep,
         )
         self.unchanged()
@@ -201,7 +243,7 @@ class DirtyClose:
             self.wait(
                 "scoped local removal review with Cancel focused",
                 lambda focus, shown: {
-                    heading, self.remove_review, self.remove_cancel, self.remove_commit
+                    heading, self.remove_ready
                 } <= shown and focus == self.remove_cancel,
             )
             self.unchanged()
@@ -217,7 +259,7 @@ class DirtyClose:
         self.keys("Return")
         self.wait(
             "removal review reopened",
-            lambda focus, shown: self.remove_review in shown and focus == self.remove_cancel,
+            lambda focus, shown: self.remove_ready in shown and focus == self.remove_cancel,
         )
         self.keys("alt+6")
         self.wait(

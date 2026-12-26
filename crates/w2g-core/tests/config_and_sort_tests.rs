@@ -55,7 +55,7 @@ fn missing_metadata_settings_keep_legacy_curation() {
 
 #[test]
 fn test_shipped_config_toml_loading() {
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo_root = std::env::current_dir().unwrap().join("../..");
     let example_path = repo_root.join("config.example.toml");
     assert!(
         example_path.is_file(),

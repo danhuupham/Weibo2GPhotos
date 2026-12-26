@@ -182,7 +182,13 @@ impl Launcher {
         let command = Some("StudioLauncher > Command");
         // Kit normally wraps selection and clears a nonempty query on Escape.
         // Studio clamps the ends and a single Escape always closes.
+        let toggle = if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        };
         cx.bind_keys([
+            KeyBinding::new(toggle, Close, Some("StudioLauncher")),
             KeyBinding::new("up", MoveUp, command),
             KeyBinding::new("down", MoveDown, command),
             KeyBinding::new("escape", Close, command),
@@ -366,22 +372,10 @@ impl Render for Launcher {
         let _palette = super::theme::paint_scope(cx);
         let compact = window.viewport_size().height <= px(720.);
         let lookup_mode = is_lookup_query(&self.query);
-        div()
-            .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .p_3()
-            .flex()
-            .items_start()
-            .when(!compact, |frame| frame.pt(px(85.)))
-            .justify_center()
-            .child(
-                v_flex()
-                    .id("studio-launcher")
-                    .debug_selector(|| "studio-launcher".into())
-                    .role(Role::Dialog)
-                    .aria_label(tr("Studio quick launcher"))
-                    .key_context("StudioLauncher")
+        v_flex()
+            .id("studio-launcher")
+            .debug_selector(|| "studio-launcher".into())
+            .key_context("StudioLauncher")
                     .on_action(cx.listener(|launcher, _: &MoveUp, window, cx| {
                         launcher.move_selection(false, window, cx);
                     }))
@@ -398,19 +392,12 @@ impl Render for Launcher {
                     .max_w(px(700.))
                     .min_h_0()
                     .max_h_full()
-                    .p_4()
-                    .rounded_xl()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .bg(cx.theme().group_box)
-                    .shadow_lg()
                     .gap_3()
                     .child(
                         div()
                             .flex()
-                            .justify_between()
+                            .justify_end()
                             .items_center()
-                            .child(super::theme::section_title(tr("Quick launcher")))
                             .child(
                                 Button::new("launcher-close")
                                     .small()
@@ -440,8 +427,7 @@ impl Render for Launcher {
                             .child(tr("↑/↓ Navigate    ·    Enter Open or run    ·    Esc Close"))
                             .child(tr("Alt+1–6 Workspaces    ·    Ctrl+J Activity    ·    Ctrl+R Refresh    ·    Ctrl+S Save"))
                             .child(tr("hv: sends lookup text to HVDic (hvdic.thivien.net).")),
-                    ),
-            )
+                    )
     }
 }
 

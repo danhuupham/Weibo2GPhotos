@@ -43,15 +43,7 @@ jobs:
           lib=$(/usr/bin/python3 .github/requirements/install-linux-ort.py "$RUNNER_TEMP/w2g-ort")
           echo "ORT_DYLIB_PATH=$lib" >> "$GITHUB_ENV"
       - name: Fetch and verify pinned YuNet model
-        env:
-          YUNET_MODEL: face_detection_yunet_2026may.onnx
-          YUNET_SHA256: ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0
-        run: |
-          mkdir -p models
-          curl --fail --silent --show-error --location \
-            https://media.githubusercontent.com/media/opencv/opencv_zoo/47534e27c9851bb1128ccc0102f1145e27f23f98/models/face_detection_yunet/face_detection_yunet_2026may.onnx \
-            --output "models/${YUNET_MODEL}"
-          echo "${YUNET_SHA256}  models/${YUNET_MODEL}" | sha256sum --check
+        run: bash .github/scripts/ensure-yunet.sh
       - name: Run workspace tests and generate LCOV
         run: |
           cargo llvm-cov --locked --workspace --lcov --output-path "$RUNNER_TEMP/lcov.info"

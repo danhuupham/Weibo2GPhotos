@@ -23,9 +23,9 @@ FRACTIONAL_MODES = {"125": (1.25, 1280, 800), "150": (1.5, 1536, 960)}
 TYPOGRAPHY_REPORT_LIMIT = 128
 LABELS = {
     "en": ("Sync & schedules", "Daily sync times", "Discard unsaved changes?",
-           "Keep editing", "Discard changes and close"),
+           "Your edits in this work area have not been saved.", "Keep editing", "Discard changes and close"),
     "vi": ("Đồng bộ và lịch chạy", "Giờ đồng bộ mỗi ngày", "Bỏ thay đổi chưa lưu?",
-           "Tiếp tục sửa", "Bỏ thay đổi và đóng"),
+           "Bạn chưa lưu các chỉnh sửa trong mục này.", "Tiếp tục sửa", "Bỏ thay đổi và đóng"),
 }
 
 
@@ -167,29 +167,33 @@ def verify_fractional_dialog(percent, tree, pid, view, bounds):
             or content_x + width > outer_width or content_y + height > outer_height
             or not 960 <= width <= 1024 or not 560 <= height <= 640):
         raise FixtureError("fractional dialog requires a compact owned compositor client")
-    if any(any(type(part) is not int for part in rect) or rect[2] <= 0 or rect[3] <= 0
-           for rect in bounds):
+    if len(bounds) != 4 or any(len(rect) != 4 or any(type(part) is not int for part in rect)
+                               or rect[2] <= 0 or rect[3] <= 0 for rect in bounds):
         raise FixtureError("fractional dialog requires positive device-pixel accessibility bounds")
-    dialog, keep, discard = bounds
+    host, content, keep, discard = bounds
 
     def contains(outer, inner):
         x, y, w, h = outer
         i, j, iw, ih = inner
         return x <= i and y <= j and i + iw <= x + w and j + ih <= y + h
 
-    # GPUI scales AccessKit element bounds by Window::scale_factor; the pinned
-    # AT-SPI adapter truncates window-local device coordinates to integers.
-    # The production dialog is capped at 540 logical pixels, well within this
-    # compact client. Allow one pixel for floating-point arithmetic/truncation,
-    # not an integer-scale fallback or undesired change to the dialog width.
-    if (abs(dialog[2] - 540 * scale) > 1
-            or not contains((0, 0, width * scale, height * scale), dialog)
-            or not contains(dialog, keep) or not contains(dialog, discard)):
+    # The Kit host spans the view; only the named content Group measures
+    # the popup. The 540px surface has two 1px borders and 16px left/right
+    # padding. Its title and gap add 1.75rem above this Group (18px fixture
+    # rem). Preserve absolute physical-pixel tolerances despite fractional DPI.
+    client = (0, 0, width * scale, height * scale)
+    cx = content[0] + content[2] / 2
+    cy = content[1] + content[3] / 2 - 0.875 * 18 * scale
+    if (abs(content[2] - 506 * scale) > 1
+            or any(abs(a - b) > 1 for a, b in zip(host, client, strict=True))
+            or not contains(host, content)
+            or abs(cx - client[2] / 2) > 2 or abs(cy - client[3] / 2) > 2
+            or not contains(content, keep) or not contains(content, discard)):
         raise FixtureError("fractional dialog device bounds do not match the required scale and client")
     if (keep[0] < discard[0] + discard[2] and discard[0] < keep[0] + keep[2]
             and keep[1] < discard[1] + discard[3] and discard[1] < keep[1] + keep[3]):
         raise FixtureError("fractional dialog action device bounds overlap")
-    return width, height, dialog[2]
+    return width, height, content[2]
 
 
 def read_typography_report(pipe, buffer):
@@ -336,7 +340,7 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
     except GLib.Error as error:
         raise FixtureError("could not initialize accessibility on the private bus") from error
     children = (app, compositor, keyboard_holder)
-    schedule_label, field_label, dialog_label, keep_label, discard_label = LABELS[dirty_language or "en"]
+    schedule_label, field_label, dialog_label, content_label, keep_label, discard_label = LABELS[dirty_language or "en"]
     accounts = (Atspi.Role.TREE_ITEM, "Tài khoản" if dirty_language == "vi" else "Accounts")
     schedule = (Atspi.Role.TREE_ITEM, schedule_label)
     field = (Atspi.Role.ENTRY, field_label)
@@ -362,26 +366,33 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
             visible = set()
             focused = []
             scope_matches = []
-            stack = [(node, False) for node in matches]
+            buttons = []
+            stack = [(node, False, False) for node in matches]
             while stack:
-                node, inside = stack.pop()
+                node, in_host, in_content = stack.pop()
                 states = node.get_state_set()
                 if states.contains(Atspi.StateType.DEFUNCT):
                     continue
                 label = (node.get_role(), node.get_name())
-                inside = inside or (scope is not None and label == scope[0])
+                in_host = in_host or (scope is not None and label == scope[0])
+                in_content = in_content or (scope is not None and in_host and label == scope[1])
+                inside = in_host if scope is not None and label == scope[0] else in_content
+                if in_host and label[0] == Atspi.Role.PUSH_BUTTON:
+                    buttons.append(label)
                 if scope is not None and label in scope:
                     scope_matches.append((label, inside, node))
                 visible.add(label)
                 if states.contains(Atspi.StateType.FOCUSED):
                     focused.append((label, inside))
-                stack.extend((child, inside) for i in range(node.get_child_count())
+                stack.extend((child, in_host, in_content) for i in range(node.get_child_count())
                              if (child := node.get_child_at_index(i)) is not None)
             # The close actions must both belong to the unique named dialog,
             # not another subtree containing similar labels.
-            if scope is not None and any(
-                    sum(candidate == label and inside for candidate, inside, _ in scope_matches) != 1
-                    for label in scope):
+            if scope is not None and (
+                    len(scope_matches) != len(scope) or len(buttons) != 2
+                    or set(buttons) != set(scope[2:]) or {accounts, schedule, field} & visible
+                    or any(sum(candidate == label and inside for candidate, inside, _ in scope_matches) != 1
+                           for label in scope)):
                 return None
             focus = (focused[0][0] if len(focused) == 1
                      and (scope is None or focused[0][1]) else None)
@@ -406,8 +417,8 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
                 width, height, dialog_width = verify_fractional_dialog(
                     fractional_percent, sway("-t", "get_tree"), app.pid, view, bounds)
                 print(f"Wayland fractional dirty-close geometry: compositor scale={FRACTIONAL_MODES[fractional_percent][0]:.2f}, "
-                      f"owned logical client={width}x{height}, accessible device dialog width={dialog_width}, "
-                      "both action bounds inside the dialog without overlap.", flush=True)
+                      f"owned logical client={width}x{height}, accessible device content width={dialog_width}, "
+                      "both action bounds inside the centered popup content without overlap.", flush=True)
             return current[:2]
 
         return wait_for(description, probe, children, 10)
@@ -492,7 +503,7 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
     dialog = (Atspi.Role.DIALOG, dialog_label)
     keep = (Atspi.Role.PUSH_BUTTON, keep_label)
     discard = (Atspi.Role.PUSH_BUTTON, discard_label)
-    scope = (dialog, keep, discard)
+    scope = (dialog, (Atspi.Role.PANEL, content_label), keep, discard)
 
     def close_prompt():
         observe("draft field focused before compositor Close without a dialog",

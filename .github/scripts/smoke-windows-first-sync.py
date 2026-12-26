@@ -30,7 +30,8 @@ DIALOGS = (*DIALOG_BUTTONS, "Activity")
 RECEIPTS = {"Studio menu": None, journey.BOUND: None, journey.PREVIEW_RECEIPT: None,
             journey.SCOPE: "Activity", journey.RECEIPT: "Activity"}
 NAMES = tuple(sorted(BUTTONS | {"Cancel", "Confirm", "Dashboard"} | set(DIALOGS)
-                     | set(RECEIPTS) | set(journey.TEXT_FIELDS)))
+                     | set(journey.REVIEW_TITLES.values()) | set(RECEIPTS)
+                     | set(journey.TEXT_FIELDS)))
 READ_UIA = (studio.uia.UIA_INIT
             + Path(__file__).with_name("read-windows-first-sync-uia.ps1").read_text(encoding="utf-8")
             + studio.uia.UIA_END)
@@ -40,8 +41,10 @@ def surface(state, dialog):
     overlays = [node for node in state["all"] if node["kind"] == WINDOW]
     if dialog is None:
         return not overlays and not state["inside"]
+    title = journey.REVIEW_TITLES.get(dialog, dialog)
     return (dialog in DIALOGS and len(overlays) == 1
-            and overlays[0]["name"] == dialog and overlays[0]["visible"])
+            and overlays[0]["name"] == title and overlays[0]["visible"]
+            and (dialog not in journey.REVIEW_TITLES or studio.scoped_detail_ready(state, dialog)))
 
 
 def scoped_focus(state, target, dialog):
@@ -51,6 +54,12 @@ def scoped_focus(state, target, dialog):
         return True
     return (studio.focused(state["inside"], target)
             and studio.matches(state["inside"], target)[0]["id"] == studio.matches(state["all"], target)[0]["id"])
+
+
+def default_cancel_ready(state, dialog):
+    return (dialog in DIALOG_BUTTONS
+            and scoped_focus(state, (BUTTON, "Cancel"), dialog)
+            and studio.present(state["inside"], (BUTTON, "Confirm")))
 
 
 def approve(key, target, dialog, state):
@@ -69,7 +78,8 @@ def approve(key, target, dialog, state):
             root_focus = [n["id"] for n in state["all"] if n["focused"]]
             inner_focus = [n["id"] for n in state["inside"] if n["focused"]]
             require((len(root_focus) == 1 and root_focus == inner_focus)
-                    or (not inner_focus and studio.focused(state["all"], (WINDOW, dialog))),
+                    or (not inner_focus and studio.focused(
+                        state["all"], (WINDOW, journey.REVIEW_TITLES.get(dialog, dialog)))),
                     "refusing modal Tab when focus is outside the intended dialog")
     elif key == "albums":
         require(dialog is None and studio.present(state["all"], studio.DASHBOARD),
@@ -192,6 +202,13 @@ class Windows:
         if key == "albums":
             self.wait("accessible Dashboard", lambda: studio.present(self.state()["all"], studio.DASHBOARD), seconds=25)
         self.send(key)
+
+    def default_cancel(self, dialog):
+        # Observe the real modal's initial settled focus before sending any
+        # Tab or Enter. Reaching Cancel by Tab is not default-focus evidence.
+        require(dialog in DIALOG_BUTTONS, "unknown first-sync review")
+        self.wait("review initially focused Cancel",
+                  lambda: default_cancel_ready(self.state(), dialog))
 
     def press_button(self, label, dialog=None):
         self.tab_to((BUTTON, label), dialog)

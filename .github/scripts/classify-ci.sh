@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Print true only for a verified diff of narrative Markdown; otherwise run full CI.
+# Skip script checks only for verified Markdown and Rust changes.
 set -euo pipefail
 
 same_readme_commands() {
@@ -10,8 +10,8 @@ same_readme_commands() {
   [[ $before == "$after" ]]
 }
 
-docs_only() (
-  local event=$1 base=$2 head=$3 changes meta path old_mode new_mode status seen=false
+classify() (
+  local event=$1 base=$2 head=$3 changes meta path old_mode new_mode status scope=docs
   [[ $base =~ ^[0-9a-f]{40}$ && $head =~ ^[0-9a-f]{40}$ ]] || return 1
   git cat-file -e "$base^{commit}" 2>/dev/null || return 1
   git cat-file -e "$head^{commit}" 2>/dev/null || return 1
@@ -31,6 +31,7 @@ docs_only() (
   # Disabling rename detection exposes the deleted path, which always takes the full path.
   git diff --raw -z --no-renames --no-ext-diff --ignore-submodules=none \
     "$base" "$head" -- >"$changes" || return 1
+  [[ -s $changes ]] || return 1
   while IFS= read -r -d '' meta; do
     IFS= read -r -d '' path || return 1
     read -r old_mode new_mode _old_sha _new_sha status <<< "$meta"
@@ -41,16 +42,12 @@ docs_only() (
     case "$path" in
       ACCESSIBILITY.md|CODE_OF_CONDUCT.md|CONTRIBUTING.md|SECURITY.md) ;;
       README.md) same_readme_commands "$base" "$head" || return 1 ;;
+      crates/*.rs|crates/*/Cargo.toml|Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|clippy.toml) scope=rust ;;
       *) [[ $path =~ ^docs/([A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.md$ ]] || return 1 ;;
     esac
-    seen=true
   done <"$changes"
-  [[ $seen == true ]]
+  echo "$scope"
 )
 
 export LC_ALL=C
-if docs_only "${1:-}" "${2:-}" "${3:-}"; then
-  echo true
-else
-  echo false
-fi
+classify "${1:-}" "${2:-}" "${3:-}" || echo full
