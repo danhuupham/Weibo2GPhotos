@@ -6468,7 +6468,7 @@ mod tests {
             cx.update(|window, app| {
                 notices.update(app, |notices, cx| {
                     notices.update(&NoticeEvent::Show(source, level, text.into()), window, cx);
-                })
+                });
             });
             redraw(cx);
         }
@@ -6505,7 +6505,8 @@ mod tests {
             })?;
             focus_by_tab(cx, &button);
             cx.simulate_keystrokes("shift-tab");
-            for _ in 0..(f32::from(max) / f32::from(message.size.height)).ceil() as usize + 1 {
+            let pages = (f32::from(max) / f32::from(message.size.height)).ceil() as usize;
+            for _ in 0..=pages {
                 cx.simulate_keystrokes("pageup");
                 redraw(cx);
             }

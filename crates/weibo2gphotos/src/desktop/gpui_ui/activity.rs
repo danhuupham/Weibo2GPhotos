@@ -1,6 +1,6 @@
 //! Studio activity uses the same job snapshot as the toolbar.
 use super::{
-    StudioRoot, StudioRoute, Workspace,
+    ReturnFocus, StudioRoot, StudioRoute, Workspace,
     dashboard::{EXTERNAL_LIBRARY_LOCK_REASON, job_phase, render_activity},
     settings::Section,
 };
@@ -51,14 +51,25 @@ impl StudioRoot {
             self.close_activity(window, cx);
             return;
         }
-        if self.discard_dialog.is_some()
+        let previous = self.capture_return_focus(window, cx);
+        self.open_activity(previous, window, cx);
+    }
+
+    pub(super) fn open_activity(
+        &mut self,
+        previous: Option<ReturnFocus>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.activity_open
+            || self.discard_dialog.is_some()
             || self.launcher.is_some()
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
         {
             return;
         }
-        self.return_focus = self.capture_return_focus(window, cx);
+        self.return_focus = previous;
         self.activity_open = true;
         self.copied_activity = false;
         let owner = cx.entity();
@@ -191,8 +202,9 @@ impl StudioRoot {
             .label(label)
             .debug_selector(move || format!("activity-route-{label}"))
             .on_click(cx.listener(move |root, _, window, cx| {
-                root.toggle_activity(window, cx);
-                root.navigate(route.clone(), window, cx);
+                let previous = root.return_focus.clone();
+                root.close_activity(window, cx);
+                root.navigate_from(route.clone(), previous, window, cx);
             }))
     }
 

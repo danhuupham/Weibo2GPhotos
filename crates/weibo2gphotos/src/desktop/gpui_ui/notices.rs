@@ -534,7 +534,7 @@ mod tests {
         }
     }
 
-    fn mount(cx: &mut TestAppContext) -> (Entity<Notices>, &mut VisualTestContext) {
+    fn mount(cx: &mut TestAppContext) -> Option<(Entity<Notices>, &mut VisualTestContext)> {
         cx.update(gpui_component::init);
         let (root, cx) = cx.add_window_view(|window, cx| {
             let focus = cx.focus_handle();
@@ -546,14 +546,12 @@ mod tests {
             root.view()
                 .clone()
                 .downcast::<Harness>()
-                .unwrap()
-                .read(app)
-                .notices
-                .clone()
-        });
+                .ok()
+                .map(|view| view.read(app).notices.clone())
+        })?;
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
-        (notices, cx)
+        Some((notices, cx))
     }
 
     fn update_notices<R>(
@@ -569,7 +567,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let _guard = locale::lock_component_locale_for_test();
-        let (notices, cx) = mount(cx);
+        let (notices, cx) = mount(cx).expect("mount a real Kit receipt fixture");
         update_notices(&notices, cx, |notices, window, cx| {
             notices.update(
                 &NoticeEvent::Show(
@@ -608,7 +606,7 @@ mod tests {
     fn unrelated_kit_dialog_hides_existing_and_late_receipts_before_the_first_frame(
         cx: &mut TestAppContext,
     ) {
-        let (notices, cx) = mount(cx);
+        let (notices, cx) = mount(cx).expect("mount a real Kit receipt fixture");
         update_notices(&notices, cx, |notices, window, cx| {
             notices.project(Workspace::Settings, false, window, cx);
             notices.update(
@@ -662,7 +660,7 @@ mod tests {
     fn newest_notice_replaces_only_its_source_and_dismissals_are_independent(
         cx: &mut TestAppContext,
     ) {
-        let (notices, cx) = mount(cx);
+        let (notices, cx) = mount(cx).expect("mount a real Kit receipt fixture");
         update_notices(&notices, cx, |notices, window, cx| {
             notices.project(Workspace::Photos, false, window, cx);
             notices.update(

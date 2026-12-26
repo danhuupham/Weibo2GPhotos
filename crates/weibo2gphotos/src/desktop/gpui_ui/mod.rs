@@ -277,8 +277,12 @@ actions!(
     ]
 );
 
+#[derive(Clone)]
 enum ReturnFocus {
-    Element(FocusHandle),
+    Element {
+        focus: FocusHandle,
+        draft_target: bool,
+    },
     Notice(NoticeFocus),
 }
 
@@ -384,7 +388,10 @@ impl StudioRoot {
         if self.pending_route.is_some() || window.has_active_prompt() {
             return false;
         }
-        // Review the dirty workspace, not a temporary overlay or its transient focus.
+        // Carry the already validated caller across synchronous overlay
+        // closure; its workspace control may not have painted again yet.
+        let closing_overlay = self.launcher.is_some() || self.activity_open;
+        let overlay_caller = self.return_focus.clone();
         if self.launcher.is_some() {
             self.close_launcher(window, cx);
         }
@@ -402,8 +409,13 @@ impl StudioRoot {
         self.close_review = Some(CloseReview {
             // Close review unmounts the transient menu. Return to its retained
             // trigger instead of a focus handle that no longer has a node.
-            previous_focus: if in_menu {
-                Some(ReturnFocus::Element(self.menu_button_focus.clone()))
+            previous_focus: if closing_overlay {
+                overlay_caller
+            } else if in_menu {
+                Some(ReturnFocus::Element {
+                    focus: self.menu_button_focus.clone(),
+                    draft_target: true,
+                })
             } else {
                 self.capture_return_focus(window, cx)
             },
@@ -553,11 +565,14 @@ impl StudioRoot {
         self.return_focus = self.capture_return_focus(window, cx);
         let launcher = cx.new(|cx| Launcher::new(loader, job, window, cx));
         let subscription = cx.subscribe_in(&launcher, window, |root, _, action, window, cx| {
+            let previous = root.return_focus.clone();
             root.close_launcher(window, cx);
             match action {
                 LauncherAction::Close => {}
-                LauncherAction::Activity => root.toggle_activity(window, cx),
-                LauncherAction::Navigate(route) => root.navigate(route.clone(), window, cx),
+                LauncherAction::Activity => root.open_activity(previous, window, cx),
+                LauncherAction::Navigate(route) => {
+                    root.navigate_from(route.clone(), previous, window, cx);
+                }
                 LauncherAction::CycleTheme => root.cycle_theme(window, cx),
                 LauncherAction::Refresh => root.refresh_status(window, cx),
                 LauncherAction::Sync(job) => {
@@ -698,7 +713,25 @@ impl StudioRoot {
             .read(cx)
             .focused_control(window)
             .map(ReturnFocus::Notice)
-            .or_else(|| window.focused(cx).map(ReturnFocus::Element))
+            .or_else(|| {
+                let focus = window.focused(cx)?;
+                // Only the actual Studio subtree owns retained element focus.
+                // Kit's outer per-anchor ToastStack is a separate focusable
+                // node and may disappear during suspension, even if the
+                // same receipts are projected again later.
+                if focus != self.focus && !self.focus.contains(&focus, window) {
+                    return None;
+                }
+                let draft_target = focus == self.menu_button_focus
+                    || window
+                        .context_stack()
+                        .iter()
+                        .any(|context| context.contains("Input"));
+                Some(ReturnFocus::Element {
+                    focus,
+                    draft_target,
+                })
+            })
     }
 
     fn restore_return_focus(
@@ -711,7 +744,7 @@ impl StudioRoot {
         // retired immediately, so reproject first and resolve its source.
         self.project_notices(window, cx);
         let focus = match previous {
-            Some(ReturnFocus::Element(focus)) => Some(focus),
+            Some(ReturnFocus::Element { focus, .. }) => Some(focus),
             Some(ReturnFocus::Notice(target)) => self.notices.read(cx).focus_for(target),
             None => None,
         };
@@ -735,6 +768,17 @@ impl StudioRoot {
     }
 
     fn navigate(&mut self, route: StudioRoute, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let previous = self.capture_return_focus(window, cx);
+        self.navigate_from(route, previous, window, cx);
+    }
+
+    fn navigate_from(
+        &mut self,
+        route: StudioRoute,
+        previous: Option<ReturnFocus>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.discard_dialog.is_some() {
             return;
         }
@@ -744,15 +788,10 @@ impl StudioRoot {
         if replaces_draft && self.has_unsaved_form(cx) {
             // Kit tabs are rebuilt after the dialog. Studio inputs and the
             // persistent menu trigger retain their focus handles.
-            self.return_focus =
-                self.capture_return_focus(window, cx)
-                    .filter(|target| match target {
-                        ReturnFocus::Notice(_) => true,
-                        ReturnFocus::Element(focus) => {
-                            focus == &self.menu_button_focus
-                                || window.context_stack().iter().any(|c| c.contains("Input"))
-                        }
-                    });
+            self.return_focus = previous.filter(|target| match target {
+                ReturnFocus::Notice(_) => true,
+                ReturnFocus::Element { draft_target, .. } => *draft_target,
+            });
             self.pending_route = Some(route);
             self.open_discard(window, cx);
             cx.notify();
@@ -2705,7 +2744,7 @@ mod interaction_tests {
             ));
         });
         assert_photo_notice_projection(cx, EARLY, true)?;
-        let mounted = cx.update(|window, app| window.notifications(app));
+        let mounted = cx.update(WindowExt::notifications);
         assert_eq!(mounted.len(), 2);
 
         cx.simulate_keystrokes("1");
@@ -3423,6 +3462,8 @@ mod interaction_tests {
     fn dirty_close_restores_the_reprojected_notice_control_or_workspace(cx: &mut TestAppContext) {
         use notices::{NoticeLevel, NoticeSource};
 
+        const RECEIPT: &str = "Synthetic schedule receipt";
+
         let temp = tempfile::tempdir().unwrap();
         let runtime = fixture_runtime(temp.path());
         let (root, cx) =
@@ -3445,7 +3486,6 @@ mod interaction_tests {
         let (settings, notices) = studio.read_with(cx, |root, _| {
             (root.settings.clone().unwrap(), root.notices.clone())
         });
-        const RECEIPT: &str = "Synthetic schedule receipt";
         settings.update(cx, |_, cx| {
             cx.emit(NoticeEvent::Show(
                 NoticeSource::Schedule,
@@ -3454,6 +3494,56 @@ mod interaction_tests {
             ));
         });
         cx.run_until_parked();
+
+        // Kit exposes a focusable outer anchor stack as well as the two
+        // receipt controls. Its focus handle is retired when the stack exits.
+        let (message, dismiss) = notices.read_with(cx, |notices, _| {
+            (
+                notices.test_message_focus(NoticeSource::Schedule).unwrap(),
+                notices.test_dismiss_focus(NoticeSource::Schedule).unwrap(),
+            )
+        });
+        let workspace = studio.read_with(cx, |root, _| root.focus.clone());
+        let stack = (0..100)
+            .find_map(|_| {
+                let focused = cx.update(|window, app| {
+                    window.focused(app).filter(|focus| {
+                        focus != &message
+                            && focus != &dismiss
+                            && focus.contains(&message, window)
+                            && focus.contains(&dismiss, window)
+                    })
+                });
+                if focused.is_none() {
+                    cx.simulate_keystrokes("tab");
+                    cx.run_until_parked();
+                }
+                focused
+            })
+            .expect("Tab reaches the native receipt stack");
+        assert!(cx.update(|window, _| {
+            stack.is_focused(window)
+                && stack.is_rendered(window)
+                && !workspace.contains(&stack, window)
+        }));
+        assert!(!cx.simulate_close(), "dirty Close requires review");
+        assert!(screen(cx).is_some_and(|tree| !tree.contains(RECEIPT)));
+        for _ in 0..3 {
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(400));
+            cx.update(Window::simulate_next_frame);
+            screen(cx).expect("settle the native receipt exit");
+        }
+        assert!(cx.update(|window, _| !stack.is_rendered(window)));
+        assert!(press_key(cx, "escape").is_some());
+        assert!(screen(cx).is_some_and(|tree| tree.contains(RECEIPT)));
+        assert!(
+            cx.update(|window, _| {
+                workspace.is_rendered(window) && workspace.is_focused(window)
+            }),
+            "a retired outer stack must restore live Studio focus"
+        );
+        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
 
         for (dismiss, key, clear) in [
             (false, "escape", false),
