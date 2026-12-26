@@ -337,7 +337,8 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
         raise FixtureError("could not initialize accessibility on the private bus") from error
     children = (app, compositor, keyboard_holder)
     schedule_label, field_label, dialog_label, keep_label, discard_label = LABELS[dirty_language or "en"]
-    schedule = (Atspi.Role.TOGGLE_BUTTON, schedule_label)
+    accounts = (Atspi.Role.TREE_ITEM, "Tài khoản" if dirty_language == "vi" else "Accounts")
+    schedule = (Atspi.Role.TREE_ITEM, schedule_label)
     field = (Atspi.Role.ENTRY, field_label)
 
     def foreground():
@@ -457,7 +458,9 @@ def keyboard_probe(app, compositor, keyboard_holder, view, sway, env, dirty_lang
             lambda _, shown: bool(shown) and schedule not in shown)
     print("Wayland keyboard trial: navigating to Settings with actual virtual keys", flush=True)
     keys("-M", "alt", "-k", "6", "-m", "alt")
-    tab_to(schedule)
+    tab_to(accounts)
+    keys("-k", "Down")
+    observe("focused schedule page", lambda focus, _: focus == schedule)
     keys("-k", "Return")
     tab_to(field)
 

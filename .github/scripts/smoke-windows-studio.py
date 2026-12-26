@@ -65,7 +65,7 @@ Mark-Stage 'conditions'
 [string[]]$names = $env:W2G_UIA_NAMES.Split([char]'|')
 $visual = $env:W2G_UIA_VISUAL -eq 'discard'
 if ((-not $visual -and $names.Length -ne 18) -or
-        ($visual -and ($names.Length -ne 7 -or $names[2] -ne 'Live Feed Watch interval in minutes'))) {
+        ($visual -and ($names.Length -ne 8 -or $names[7] -ne 'Accounts' -or $names[2] -ne 'Live Feed Watch interval in minutes'))) {
     throw 'Unexpected fixture name set'
 }
 $conditions = @($P::new($A::HasKeyboardFocusProperty, $true))

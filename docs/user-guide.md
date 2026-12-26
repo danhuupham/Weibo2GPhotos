@@ -62,7 +62,9 @@ inspect a running Studio session. **Clear** removes only the keyring entry.
 ## Customize Studio
 
 Press **6** outside a text field to open **Settings**. Search in English or
-Vietnamese, with or without accents. A dot marks groups with unsaved edits. In
+Vietnamese, with or without accents. Press **Tab** from search to reach the
+page list, use the arrow keys to move and press **Enter** to open a page.
+A dot before a page name marks unsaved changes. In
 **Appearance & accessibility**, choose **Color scheme** (System, Light or Dark)
 separately from **Theme** (GPUI Kit's Default theme or a bundled palette). Type
 in **Default font** to find an installed or bundled family. If a selected font
@@ -74,8 +76,8 @@ launch and falls back to English. Album names stay as entered.
 **Apply appearance and language** saves both previews in
 `studio-preferences.json` in the app home. **Cancel preview** restores both
 to their last saved values. When **Language** or **Appearance & accessibility**
-is the only visible group, **Ctrl+S** (**Cmd+S** on macOS) saves just that
-group and leaves the other preview pending. **Reset to defaults** previews
+is open, **Ctrl+S** (**Cmd+S** on macOS) saves just that
+page and leaves the other preview pending. **Reset to defaults** previews
 appearance defaults without changing your language. The
 [format](design/desktop-studio-ui.md#appearance-and-language) includes only
 appearance and language, not your installed font list.
@@ -83,7 +85,7 @@ appearance and language, not your installed font list.
 On Windows, open **General** to change login startup or close-to-tray
 behavior. Select **Save General** to apply those choices or **Revert Draft**
 to restore their saved values. **Sync & schedules** has its own Save and
-Revert controls. Saving one group does not save another group's draft. On
+Revert controls. Saving one page leaves other drafts untouched. On
 Linux, **General** explains why the app exits when its window closes.
 **Storage & diagnostics** shows the database path; **Advanced** shows the
 configuration file path. Quit Studio before editing its configuration file.
