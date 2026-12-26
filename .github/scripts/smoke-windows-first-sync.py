@@ -27,7 +27,7 @@ BUTTON, EDIT, WINDOW = 50000, 50004, 50032
 BUTTONS = {"New", "Save profile", "Review destination…", "Preview sync…", "Sync Album"}
 DIALOG_BUTTONS = {journey.BIND: {"Cancel", "Confirm"}, journey.PREVIEW: {"Confirm"}}
 DIALOGS = (*DIALOG_BUTTONS, "Activity")
-RECEIPTS = {"Studio menu": None, journey.BOUND: None, journey.PREVIEW_RECEIPT: None,
+RECEIPTS = {"Quick launcher": None, journey.BOUND: None, journey.PREVIEW_RECEIPT: None,
             journey.SCOPE: "Activity", journey.RECEIPT: "Activity"}
 NAMES = tuple(sorted(BUTTONS | {"Cancel", "Confirm", "Dashboard"} | set(DIALOGS)
                      | set(journey.REVIEW_TITLES.values()) | set(RECEIPTS)

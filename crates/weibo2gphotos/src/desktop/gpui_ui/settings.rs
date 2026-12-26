@@ -11,7 +11,7 @@ use gpui::{
     prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, IconName, WindowExt as _,
+    ActiveTheme, Disableable, IconName, Sizable, WindowExt as _,
     button::{Button, ButtonVariants},
     dialog::DialogId,
     form::{Field, Form},
@@ -505,7 +505,7 @@ impl TimerField {
     const fn input_width(self) -> f32 {
         match self {
             Self::SyncTimes | Self::CleanupTimes => 14.,
-            Self::WatchMinutes | Self::SyncHours | Self::CleanupHours => 7.,
+            Self::WatchMinutes | Self::SyncHours | Self::CleanupHours => 11.5,
         }
     }
 }
@@ -1477,7 +1477,7 @@ impl SettingsPane {
         match section {
             Section::Schedule => self.save_schedule(window, cx),
             Section::General => self.save_general(window, cx),
-            Section::Appearance | Section::Language => {
+            Section::Appearance => {
                 if let Some(saved) = self
                     .original
                     .as_ref()
@@ -3154,6 +3154,23 @@ impl SettingsPane {
             ))
             .child(
                 v_flex()
+                    .gap_1()
+                    .child(local_path(
+                        tr("Configuration file"),
+                        "settings-config-path-pending",
+                        self.app.as_ref().map(|app| app.config_path.as_str()),
+                        cx,
+                    ))
+                    .child(note(
+                        gpui::text!(
+                            id = "settings-config-note",
+                            tr("Quit Studio before editing it.")
+                        ),
+                        cx,
+                    )),
+            )
+            .child(
+                v_flex()
                     .gap_2()
                     .child(title(tr("Diagnostics")))
                     .child(note(
@@ -3185,39 +3202,24 @@ impl SettingsPane {
                     ),
             )
     }
-
-    fn advanced(&self, cx: &App) -> Div {
-        div()
-            .debug_selector(|| "settings-advanced-content".to_owned())
-            .child(local_path(
-                tr("Configuration file"),
-                "settings-config-path-pending",
-                self.app.as_ref().map(|app| app.config_path.as_str()),
-                cx,
-            ))
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Section {
     General,
     Appearance,
-    Language,
     Connections,
     Schedule,
     Storage,
-    Advanced,
 }
 
 impl Section {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 5] = [
         Self::General,
         Self::Appearance,
-        Self::Language,
         Self::Connections,
         Self::Schedule,
         Self::Storage,
-        Self::Advanced,
     ];
 
     fn label_key(self) -> &'static str {
@@ -3225,10 +3227,8 @@ impl Section {
             Self::General => "General",
             Self::Connections => "Accounts",
             Self::Appearance => "Appearance & accessibility",
-            Self::Language => "Language",
             Self::Schedule => "Sync & schedules",
             Self::Storage => "Storage & diagnostics",
-            Self::Advanced => "Advanced",
         }
     }
 
@@ -3236,15 +3236,8 @@ impl Section {
         tr(self.label_key())
     }
 
-    // Make the saved baseline advance only for fields owned by the visible group.
-    // The UI keeps previewing both groups until the remaining edits are resolved.
     fn style_changes(self, original: &Style, preview: &Style) -> Option<Style> {
-        let saved = match self {
-            Self::Appearance => preview.clone().with_language(original.language),
-            Self::Language => original.clone().with_language(preview.language),
-            _ => return None,
-        };
-        (saved != *original).then_some(saved)
+        (self == Self::Appearance && preview != original).then(|| preview.clone())
     }
 
     fn index(self) -> SelectIndex {
@@ -3279,11 +3272,10 @@ impl Section {
             }
             Self::Appearance => {
                 "Appearance & accessibility font text size theme color scheme accessibility \
-                 reduce motion light dark system reset defaults \
+                 reduce motion light dark system reset defaults language locale Vietnamese \
                  Giao diện và trợ năng phông chữ cỡ chữ chủ đề chế độ màu giảm chuyển động \
-                 sáng tối hệ thống đặt lại mặc định"
+                 sáng tối hệ thống đặt lại mặc định ngôn ngữ tiếng Anh"
             }
-            Self::Language => "Language locale Vietnamese ngôn ngữ tiếng Anh",
             Self::Schedule => {
                 "Sync & schedules scheduled cleanup archive trash interval hours times live feed watch minutes \
                  save schedule Đồng bộ và lịch chạy dọn dẹp định kỳ hẹn giờ \
@@ -3291,10 +3283,8 @@ impl Section {
             }
             Self::Storage => {
                 "Storage local files paths database SQLite diagnostics photo history \
-                 Lưu trữ cơ sở dữ liệu trên máy chẩn đoán"
-            }
-            Self::Advanced => {
-                "Advanced configuration file config.toml local files paths Nâng cao tệp cấu hình"
+                 Advanced configuration file config.toml \
+                 Lưu trữ cơ sở dữ liệu trên máy chẩn đoán nâng cao tệp cấu hình"
             }
         };
         let commands: &[&str] = match self {
@@ -3313,6 +3303,7 @@ impl Section {
                 "Clear Google Photos token…",
             ],
             Self::Appearance => &[
+                "Language",
                 DEFAULT_FONT_LABEL,
                 RESET_STYLE_LABEL,
                 "Text size",
@@ -3327,9 +3318,12 @@ impl Section {
                 "Search & Trash",
                 "Archive to Trash",
             ],
-            Self::Storage => &["Local database", "Diagnostics", "Copy diagnostics"],
-            Self::Advanced => &["Configuration file"],
-            Self::Language => &[],
+            Self::Storage => &[
+                "Local database",
+                "Configuration file",
+                "Diagnostics",
+                "Copy diagnostics",
+            ],
         };
         let keys = commands
             .iter()
@@ -3337,7 +3331,7 @@ impl Section {
             .chain(
                 Language::CHOICES
                     .iter()
-                    .filter(|_| self == Self::Language)
+                    .filter(|_| self == Self::Appearance)
                     .map(|&(_, label)| label),
             )
             .chain((self == Self::Appearance).then_some("Color scheme"))
@@ -3460,12 +3454,12 @@ impl SettingsPane {
         let dirty = match section {
             Section::General => self.general_dirty(),
             Section::Connections => self.credentials.as_ref().is_some_and(|form| form.dirty),
-            Section::Appearance | Section::Language => self
+            Section::Appearance => self
                 .original
                 .as_ref()
                 .is_some_and(|original| section.style_changes(original, style).is_some()),
             Section::Schedule => self.schedule_dirty,
-            Section::Storage | Section::Advanced => false,
+            Section::Storage => false,
         };
         let label = section.label();
         let visible = Rc::clone(&self.visible_page);
@@ -3555,29 +3549,12 @@ impl SettingsPane {
                 .icon(IconName::Palette)
                 .description(preview)
                 .group(self.appearance(cx)),
-            Section::Language => page.icon(IconName::Globe).description(preview).group(
-                group.item(
-                    picker(
-                        "Language",
-                        "style-language-picker",
-                        &self.pickers.interface_language,
-                        Some(tr("Search options")),
-                    )
-                    .keywords(section.keywords()),
-                ),
-            ),
             Section::Storage => page
                 .icon(IconName::HardDrive)
-                .description(tr("Local database for photo history and album profiles."))
+                .description(tr("Local database, configuration file and diagnostics."))
                 .group(group.item(custom("diagnostics", |pane, _, cx| {
                     pane.storage_diagnostics(cx)
                 }))),
-            Section::Advanced => page
-                .icon(IconName::FileText)
-                .description(tr(
-                    "Configuration file used by Studio. Quit Studio before editing it.",
-                ))
-                .group(group.item(custom("config", |pane, _, cx| pane.advanced(cx)))),
         }
     }
 
@@ -3611,6 +3588,12 @@ impl SettingsPane {
             })
             .id("active-palette"),
             picker(
+                "Language",
+                "style-language-picker",
+                &self.pickers.interface_language,
+                Some(tr("Search options")),
+            ),
+            picker(
                 DEFAULT_FONT_LABEL,
                 "style-font-picker",
                 &self.pickers.font.state,
@@ -3638,7 +3621,7 @@ impl SettingsPane {
             .id("reduce-motion"),
             SettingItem::render(move |_, _, cx| {
                 let _palette = paint_scope(cx);
-                reset.update(cx, |_, cx| {
+                h_flex().child(reset.update(cx, |_, cx| {
                     button(
                         "reset-style",
                         tr(RESET_STYLE_LABEL),
@@ -3650,8 +3633,9 @@ impl SettingsPane {
                             );
                         }),
                     )
+                    .outline()
                     .debug_selector(|| "reset-style".into())
-                })
+                }))
             })
             .id("reset"),
         ];
@@ -3770,7 +3754,7 @@ fn title(text: &str) -> gpui::Stateful<Div> {
     div()
         .id(gpui::SharedString::from(text.to_owned()))
         .role(gpui::Role::Heading)
-        .text_size(px(16.))
+        .text_base()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(text.to_owned())
 }
@@ -3778,10 +3762,37 @@ fn title(text: &str) -> gpui::Stateful<Div> {
 fn local_path(label: &str, id: &'static str, path: Option<&str>, cx: &App) -> Div {
     let row = v_flex().gap_2().child(title(label));
     if let Some(path) = path {
+        let copy_path = path.to_owned();
         row.child(
-            note(gpui::text!(id = id, path.to_owned()), cx)
-                .min_w_0()
-                .whitespace_normal(),
+            h_flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .p_2p5()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().secondary)
+                .child(
+                    note(gpui::text!(id = id, path.to_owned()), cx)
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal(),
+                )
+                .child(
+                    Button::new(gpui::SharedString::from(format!("copy-path-{id}")))
+                        .small()
+                        .ghost()
+                        .icon(IconName::Copy)
+                        .label(tr("Copy"))
+                        .accessibility_label(message("Copy {}", &[&label]))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                copy_path.clone(),
+                            ));
+                        }),
+                ),
         )
     } else {
         row.child(pending_line(
@@ -3916,21 +3927,16 @@ mod tests {
                 ],
             ),
             (
-                Section::Language,
+                Section::Appearance,
                 &[
+                    "Appearance & accessibility",
+                    "Giao diện và trợ năng",
                     "Language",
                     "English",
                     "Vietnamese",
                     "ngon ngu",
                     "Tiếng Việt",
                     "tieng Anh",
-                ],
-            ),
-            (
-                Section::Appearance,
-                &[
-                    "Appearance & accessibility",
-                    "Giao diện và trợ năng",
                     "Color scheme",
                     "che do mau",
                     "Default font",
@@ -3948,11 +3954,14 @@ mod tests {
             ),
             (
                 Section::Storage,
-                &["Storage & diagnostics", "Dữ liệu trên máy", "chan doan"],
-            ),
-            (
-                Section::Advanced,
-                &["Advanced", "Nâng cao", "Configuration file"],
+                &[
+                    "Storage & diagnostics",
+                    "Dữ liệu trên máy",
+                    "chan doan",
+                    "Advanced",
+                    "Nâng cao",
+                    "Configuration file",
+                ],
             ),
         ] {
             for query in terms {
@@ -3975,12 +3984,14 @@ mod tests {
             ("Dữ liệu trên máy", "Storage & diagnostics"),
             ("Lưu trữ và chẩn đoán", "Storage & diagnostics"),
             ("Copy diagnostics", "Storage & diagnostics"),
-            ("configuration file", "Advanced"),
-            ("config.toml", "Advanced"),
-            ("tệp cấu hình", "Advanced"),
-            ("nang cao", "Advanced"),
-            ("Nâng cao", "Advanced"),
+            ("configuration file", "Storage & diagnostics"),
+            ("config.toml", "Storage & diagnostics"),
+            ("tệp cấu hình", "Storage & diagnostics"),
+            ("nang cao", "Storage & diagnostics"),
+            ("Nâng cao", "Storage & diagnostics"),
             ("giao dien va tro nang", "Appearance & accessibility"),
+            ("Language", "Appearance & accessibility"),
+            ("ngon ngu", "Appearance & accessibility"),
             ("Accounts", "Accounts"),
             ("Tài khoản", "Accounts"),
             ("Connections", "Accounts"),
@@ -4020,17 +4031,17 @@ mod tests {
             ("syn", Section::Schedule),
             ("sch", Section::Schedule),
             ("goo", Section::Connections),
-            ("eng", Section::Language),
+            ("eng", Section::Appearance),
             ("sched clean", Section::Schedule),
             ("syn hou", Section::Schedule),
             ("goo tok", Section::Connections),
-            ("viet lan", Section::Language),
+            ("viet lan", Section::Appearance),
+            ("eng fon", Section::Appearance),
         ] {
             assert!(search_sections(query).eq([expected]), "{query}");
         }
         assert!(search_sections("syn goo").next().is_none());
-        assert!(search_sections("eng fon").next().is_none());
-        for (query, other) in [("s", Section::Appearance), ("ti", Section::Language)] {
+        for (query, other) in [("s", Section::Appearance), ("ti", Section::Appearance)] {
             let short = search_sections(query).collect::<Vec<_>>();
             assert!(
                 short.contains(&Section::Schedule) && short.contains(&other),
@@ -4052,8 +4063,8 @@ mod tests {
             let query = vietnamese_fold(query);
             assert!(search_sections(&query).eq([expected]), "{query}");
         }
-        // "Cao" matches "Nâng cao" (Advanced).
-        assert!(search_sections("cao").eq([Section::Advanced]));
+        // "Cao" matches "Nâng cao" (folded into Storage & diagnostics).
+        assert!(search_sections("cao").eq([Section::Storage]));
     }
 
     #[test]
@@ -4291,7 +4302,7 @@ mod tests {
                 "fixture/state.sqlite3",
             ),
             (
-                Section::Advanced,
+                Section::Storage,
                 "settings-config-path-pending",
                 "Checking Studio status…",
                 "fixture/config.toml",
@@ -4794,9 +4805,13 @@ mod tests {
             });
             redraw(cx);
             let storage = tree(cx)?;
-            assert!(storage.contains(DIAGNOSTICS_DB) && !storage.contains(DIAGNOSTICS_CONFIG));
+            assert!(storage.contains(DIAGNOSTICS_DB) && storage.contains(DIAGNOSTICS_CONFIG));
+            assert!(storage.contains("Quit Studio before editing it."));
             assert!(storage.contains("Excludes names, paths, IDs and raw errors."));
             assert!(cx.debug_bounds("settings-db-path-pending").is_none());
+            assert!(cx.debug_bounds("settings-config-path-pending").is_none());
+            assert!(cx.debug_bounds("settings-save-schedule").is_none());
+            assert!(cx.debug_bounds("settings-save-general").is_none());
             click(cx, "settings-copy-diagnostics")?;
             let report = cx.update(|_, app| app.read_from_clipboard()?.text())?;
             assert!(report.contains(
@@ -4805,14 +4820,6 @@ mod tests {
             assert!(!report.contains("fixture-private") && !report.contains("987654321"));
             assert_notice(cx, "studio-notice-diagnostics", "Diagnostics copied.", true)?;
             assert!(!studio.read_with(cx, |studio, _| studio.copied_activity));
-
-            select_page(cx, Section::Advanced);
-            let advanced = tree(cx)?;
-            assert!(advanced.contains(DIAGNOSTICS_CONFIG) && !advanced.contains(DIAGNOSTICS_DB));
-            assert!(advanced.contains("Quit Studio before editing it."));
-            assert!(cx.debug_bounds("settings-copy-diagnostics").is_none());
-            assert!(cx.debug_bounds("settings-save-schedule").is_none());
-            assert!(cx.debug_bounds("settings-save-general").is_none());
             check_activity_copy_parity(&studio, cx, app, report)
         }
 
@@ -4842,7 +4849,7 @@ mod tests {
             redraw(cx);
             select_page(cx, Section::Storage);
             assert!(cx.debug_bounds("settings-db-path-pending").is_some());
-            assert!(cx.debug_bounds("settings-config-path-pending").is_none());
+            assert!(cx.debug_bounds("settings-config-path-pending").is_some());
             let pending = tree(cx)?;
             assert!(pending.contains("Checking Studio status…"));
             assert!(!pending.contains(DIAGNOSTICS_DB) && !pending.contains(DIAGNOSTICS_CONFIG));
@@ -4981,15 +4988,15 @@ mod tests {
             for (query, label, visible, hidden) in [
                 (
                     "tep cau hinh",
-                    "Cài đặt · Nâng cao",
-                    "settings-advanced-content",
+                    "Cài đặt · Lưu trữ và chẩn đoán",
                     "settings-storage-content",
+                    "settings-connections-content",
                 ),
                 (
                     "local database",
                     "Cài đặt · Lưu trữ và chẩn đoán",
                     "settings-storage-content",
-                    "settings-advanced-content",
+                    "settings-connections-content",
                 ),
                 (
                     "ket noi",
@@ -6102,11 +6109,11 @@ mod tests {
             });
             redraw(cx);
             cx.simulate_input("ngon ngu");
-            assert!(tree(cx)?.contains("Cài đặt · Ngôn ngữ"));
+            assert!(tree(cx)?.contains("Cài đặt · Giao diện và trợ năng"));
             cx.simulate_keystrokes("enter");
             redraw(cx);
             assert!(cx.debug_bounds("style-language-picker").is_some());
-            assert!(cx.debug_bounds("style-color-scheme").is_none());
+            assert!(cx.debug_bounds("style-color-scheme").is_some());
             assert!(pane.read_with(cx, |pane, _| pane.previewing()));
             Some(())
         }
@@ -6395,7 +6402,10 @@ mod tests {
             })?;
             focus_search(cx);
             focus_by_tab(cx, &oldest);
-            assert_eq!(cx.debug_bounds("reset-style"), Some(reset));
+            // Recapture after Tab traversal settles the Settings scroll position
+            // so notice dismissal still proves notifications never shift the form.
+            let reset = cx.debug_bounds("reset-style")?;
+            assert!(form.contains(&reset.center()));
             press_enter(cx)?;
             assert!(cx.debug_bounds(SCHEDULE.0).is_none());
             assert!(cx.update(|window, app| window.focused(app).is_some() && !oldest.is_focused(window)));
@@ -6425,12 +6435,12 @@ mod tests {
             focus_search(cx);
             cx.simulate_keystrokes("tab end enter");
             redraw(cx);
-            assert!(cx.debug_bounds("settings-advanced-content").is_some());
+            assert!(cx.debug_bounds("settings-storage-content").is_some());
             cx.simulate_keystrokes("ctrl-j");
             redraw(cx);
             cx.simulate_keystrokes("ctrl-j");
             redraw(cx);
-            assert!(cx.debug_bounds("settings-advanced-content").is_some());
+            assert!(cx.debug_bounds("settings-storage-content").is_some());
             select_page(cx, Section::Appearance);
         }
 

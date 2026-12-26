@@ -1551,12 +1551,26 @@ fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext)
     cx.update(|window, app| pane.update(app, |pane, cx| pane.refresh(window, cx)));
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
-    for (selector, sort, status) in [
-        ("photos-sort-1", PhotoSortOrder::Oldest, ""),
-        ("photos-status-1", PhotoSortOrder::Oldest, "uploaded"),
+    for (trigger, option, sort, status) in [
+        (
+            "photos-sort",
+            "photos-sort-option-oldest",
+            PhotoSortOrder::Oldest,
+            "",
+        ),
+        (
+            "photos-status",
+            "photos-status-option-uploaded",
+            PhotoSortOrder::Oldest,
+            "uploaded",
+        ),
     ] {
-        let bounds = cx.debug_bounds(selector).expect("mounted Kit tab");
-        cx.simulate_click(bounds.center(), Modifiers::none());
+        let trigger_bounds = cx.debug_bounds(trigger).expect("mounted Kit select");
+        cx.simulate_click(trigger_bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, app| window.draw(app).clear(app));
+        let option_bounds = cx.debug_bounds(option).expect("opened Kit select option");
+        cx.simulate_click(option_bounds.center(), Modifiers::none());
         cx.run_until_parked();
         pane.read_with(cx, |pane, _| {
             assert_eq!(pane.filters.order, sort);
@@ -1564,24 +1578,35 @@ fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext)
             assert_eq!(pane.filters.page, 1);
         });
     }
-    focus_named_control(cx, "Tab", "Oldest taken").unwrap();
-    cx.simulate_keystrokes("left");
-    // Kit uses manual activation: moving focus does not reset the query.
+    let sort_trigger = cx.debug_bounds("photos-sort").expect("sort select");
+    cx.simulate_click(sort_trigger.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    // Moving highlight inside the popup does not reset the query until confirmed.
     pane.read_with(cx, |pane, _| {
         assert_eq!(pane.filters.order, PhotoSortOrder::Oldest);
     });
-    activate_focused_control(cx).unwrap();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
     pane.read_with(cx, |pane, _| {
         assert_eq!(pane.filters.order, PhotoSortOrder::Newest);
     });
-    focus_named_control(cx, "Tab", "Uploaded").unwrap();
-    cx.simulate_keystrokes("left");
+    let status_trigger = cx.debug_bounds("photos-status").expect("status select");
+    cx.simulate_click(status_trigger.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
     pane.read_with(cx, |pane, _| assert_eq!(pane.filters.status, "uploaded"));
-    activate_focused_control(cx).unwrap();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
     pane.read_with(cx, |pane, _| assert_eq!(pane.filters.status, ""));
-    focus_named_control(cx, "Tab", "All statuses").unwrap();
-    cx.simulate_keystrokes("right");
-    activate_focused_control(cx).unwrap();
+    let status_trigger = cx.debug_bounds("photos-status").expect("status select");
+    cx.simulate_click(status_trigger.center(), Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
     pane.read_with(cx, |pane, _| assert_eq!(pane.filters.status, "uploaded"));
     let key = pane.update(cx, |pane, cx| {
         let key = photo_key(&pane.page_items()[0]);
@@ -1592,6 +1617,30 @@ fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext)
         key
     });
     cx.run_until_parked();
+    // Pressing Escape on an open Status or Sort popup closes it without clearing selection.
+    for (trigger, option) in [
+        ("photos-status", "photos-status-option-uploaded"),
+        ("photos-sort", "photos-sort-option-newest"),
+    ] {
+        let bounds = cx.debug_bounds(trigger).expect("mounted select trigger");
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|window, app| window.draw(app).clear(app));
+        assert!(cx.debug_bounds(option).is_some(), "opened {trigger} popup");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, app| window.draw(app).clear(app));
+        assert!(
+            cx.debug_bounds(option).is_none(),
+            "Escape should close {trigger} popup"
+        );
+        pane.read_with(cx, |pane, _| {
+            assert!(
+                pane.selection.selected.contains_key(&key),
+                "Escape on {trigger} popup must not clear photo selection"
+            );
+        });
+    }
     for viewport in [[1440., 900.], COMPACT_VIEWPORT] {
         cx.simulate_resize(size(px(viewport[0]), px(viewport[1])));
         cx.run_until_parked();
@@ -1609,6 +1658,25 @@ fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext)
         activate_pager_button(cx, "Previous").unwrap();
         pane.read_with(cx, |pane, _| assert_eq!(pane.filters.page, previous_page));
     }
+    // Activating Clear or Reset filters unmounts those controls; focus must stay on Photos.
+    let clear = cx.debug_bounds("photos-clear").expect("mounted Clear");
+    cx.simulate_click(clear.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("photos-clear").is_none());
+    assert_eq!(
+        focused(cx),
+        Some(pane.read_with(cx, |pane, _| pane.focus.clone()))
+    );
+    let reset = cx
+        .debug_bounds("photos-reset-filters")
+        .expect("mounted Reset filters");
+    cx.simulate_click(reset.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("photos-reset-filters").is_none());
+    assert_eq!(
+        focused(cx),
+        Some(pane.read_with(cx, |pane, _| pane.focus.clone()))
+    );
     assert_eq!(w2g_db::db_version_token(&db_path), before);
 }
 
@@ -1666,17 +1734,13 @@ fn dashboard_unknown_status_route_never_selects_all_statuses(cx: &mut TestAppCon
             window.debug_a11y_tree_json()
         })
         .expect("Photos status controls are exposed");
-    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-    let all_statuses = tree["nodes"]
-        .as_object()
-        .unwrap()
-        .values()
-        .map(|node| &node["aria"])
-        .find(|aria| aria["role"] == "Tab" && aria["label"] == "All statuses")
-        .expect("actual Kit All statuses tab");
-    assert_eq!(
-        all_statuses["selected"], false,
+    assert!(
+        !tree.contains("All statuses"),
         "unknown status must not be presented as All statuses"
+    );
+    assert!(
+        tree.contains("future status"),
+        "unknown status should keep its formatted label in the status selector"
     );
     assert_eq!(w2g_db::db_version_token(&db_path), version);
 }

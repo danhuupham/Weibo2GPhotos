@@ -17,9 +17,10 @@ details.
 
 - Treat `GP_AUTH_DATA` and `WEIBO_COOKIE` like passwords. Store them in the OS
   keyring on Windows (Desktop Studio **Settings → Accounts** or
-  `weibo2gphotos auth set`). On Linux, mount them as [owner-only credential
-  files](README.md#set-up-linux-sync) outside the checkout. If they are exposed,
-  revoke the affected sessions at the provider and replace the credentials.
+  `weibo2gphotos auth set`). On Linux, mount them as
+  [owner-only credential files](docs/linux.md#set-up-linux-sync) outside the
+  checkout. If they are exposed, revoke the affected sessions at the provider
+  and replace the credentials.
 - Review changes from forks before approving CI or running local tools.
   Check workflows, build scripts, dependencies and agent or Git hooks.
   Test untrusted changes in an isolated environment without access to

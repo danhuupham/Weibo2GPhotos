@@ -18,8 +18,8 @@ separate branches. Choose a short, descriptive name such as
 ## Prepare a change
 
 1. Follow the [Windows](README.md#build) or
-   [headless Linux](README.md#headless-linux-x86_64) build instructions. If you
-   don't have write access,
+   [headless Linux](docs/linux.md#headless-linux-x86_64) build instructions.
+   If you don't have write access,
    [create a fork](https://docs.github.com/en/get-started/exploring-projects-on-github/contributing-to-a-project).
    Enable [Git hooks](README.md#run-checks) only in a trusted checkout.
 2. Create a branch following the [branch naming guidance](#branch-names).

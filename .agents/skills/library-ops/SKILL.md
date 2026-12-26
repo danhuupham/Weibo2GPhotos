@@ -31,7 +31,7 @@ add related accounts without a request. Find and verify UIDs, save the local
 album, bind the remote destination, then preview the sync.
 
 Before live sync, check the destination with
-[`album bind --name "<name>" --json`](../../../README.md#bind-a-google-photos-destination).
+[`album bind --name "<name>" --json`](../../../docs/cli-and-automation.md#bind-a-google-photos-destination).
 To verify a saved ID, use `--id` without `--apply`. A valid saved ID needs no
 change. Confirm an exact remote ID if the match is ambiguous. Use
 `--id … --apply` or `--create --apply` only for an explicit destination choice;
@@ -80,7 +80,7 @@ cargo run --release -p weibo2gphotos -- album remove --name "<name>" --toon
 
 Edit
 [per-album overrides](../../../docs/design/configuration-and-profiles.md#per-album-profiles)
-in **Albums** → **Edit Album**. Confirm saved membership and UID order with
+in **Albums** → **Profile**. Confirm saved membership and UID order with
 `album list --filter "<name>" --toon`.
 
 Use `weibo-follow --uid "<uids>" --toon` to check follow status with a personal
@@ -99,15 +99,15 @@ Photos target (primary album or year shard).
 ### Pick covers in Desktop Studio
 
 Launch Desktop Studio (`./target/release/weibo2gphotos.exe` or
-`cargo run --release -p weibo2gphotos -- app`) and open **Albums** → **Covers**
-(press `4` or use `Ctrl+K`).
+`cargo run --release -p weibo2gphotos -- app`) and open **Albums** → **Cover**
+(press `5` or use `Ctrl+K`).
 
 - Select the main album or year shard in the
   [cover review](../../../docs/design/metadata-and-covers.md#the-cover-review).
   Each target has its own shortlist and pick. Use Refresh to retry failed
   previews.
-- Picking a tile saves the selection locally. Use **Apply Dry-Run** to preview
-  and **Apply Covers** to publish picks.
+- Picking a tile saves the selection locally. Use **Apply covers…** to review
+  the exact scope and confirm **Apply Covers** to publish picks.
 - **Set as cover** in **Photo Loupe** selects an uploaded photo, resolves the
   target by
   [Weibo calendar year](../../../docs/design/uploading-and-albums.md#year-sharded-overflow-albums)
@@ -242,8 +242,8 @@ Live Feed Watch.
   and separate approval of its all-albums scope. Preview Search and Archive
   separately with `search-and-trash --dry-run` and `archive-to-trash --dry-run`.
 - For [Windows startup](../../../docs/design/operations.md#windows-startup),
-  select **Start in the tray when I sign in to Windows**, then **Save
-  Schedule**.
+  open **Settings** → **General**, select **Start in the tray when I sign in to
+  Windows**, then **Save General**.
 - Closing the window hides to the system tray when `close_to_tray = true`; quit
   cleanly via the tray menu.
 

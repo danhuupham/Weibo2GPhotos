@@ -185,13 +185,15 @@ pub(super) fn empty_state(
     detail: &'static str,
     cx: &App,
 ) -> Empty {
-    Empty::new().header(
+    // Kit's Empty defaults to `flex_1()`, which can collapse and clip its header
+    // inside content-sized containers such as GroupBox. Pin intrinsic sizing.
+    Empty::new().flex_none().py_6().header(
         EmptyHeader::new()
             .media(
                 EmptyMedia::new()
                     .size_12()
                     .rounded_lg()
-                    .bg(cx.theme().list_active)
+                    .bg(cx.theme().secondary)
                     .text_color(cx.theme().primary)
                     .child(Icon::new(icon).size_6()),
             )

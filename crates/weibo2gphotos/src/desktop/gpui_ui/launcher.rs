@@ -11,9 +11,11 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, IconName, IndexPath, Sizable,
     alert::Alert,
-    button::Button,
+    button::{Button, ButtonVariants as _},
     command::{Command, CommandItem, CommandState},
     empty::{Empty, EmptyDescription, EmptyHeader},
+    h_flex,
+    kbd::Kbd,
     scroll::ScrollableElement as _,
     skeleton::Skeleton,
     v_flex,
@@ -340,7 +342,7 @@ impl Launcher {
             .aria_label(tr("Search Studio"))
             .filterable(false)
             .bordered(true)
-            .max_h(px(345.))
+            .max_h(px(364.))
             .items(self.entries.iter().map(|entry| {
                 let icon = match &entry.action {
                     LauncherAction::Navigate(route) => route.workspace().icon(),
@@ -376,58 +378,78 @@ impl Render for Launcher {
             .id("studio-launcher")
             .debug_selector(|| "studio-launcher".into())
             .key_context("StudioLauncher")
-                    .on_action(cx.listener(|launcher, _: &MoveUp, window, cx| {
-                        launcher.move_selection(false, window, cx);
-                    }))
-                    .on_action(cx.listener(|launcher, _: &MoveDown, window, cx| {
-                        launcher.move_selection(true, window, cx);
-                    }))
-                    .on_action(cx.listener(|launcher, choice: &ChooseEntry, _, cx| {
-                        // GPUI delivers the item's typed action after releasing
-                        // CommandState; never resolve a deferred row index.
-                        launcher.choose(choice, cx);
-                    }))
-                    .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(LauncherAction::Close)))
-                    .w_full()
-                    .max_w(px(700.))
+            .on_action(cx.listener(|launcher, _: &MoveUp, window, cx| {
+                launcher.move_selection(false, window, cx);
+            }))
+            .on_action(cx.listener(|launcher, _: &MoveDown, window, cx| {
+                launcher.move_selection(true, window, cx);
+            }))
+            .on_action(cx.listener(|launcher, choice: &ChooseEntry, _, cx| {
+                // GPUI delivers the item's typed action after releasing
+                // CommandState; never resolve a deferred row index.
+                launcher.choose(choice, cx);
+            }))
+            .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(LauncherAction::Close)))
+            .w_full()
+            .max_w(px(700.))
+            .min_h_0()
+            .max_h_full()
+            .gap_2p5()
+            .child(
+                // GPUI retains mouse-down by element ID. Do not let a
+                // release click a different row after the model changes.
+                div()
+                    .id(("launcher-results-generation", self.generation))
+                    .debug_selector(|| "launcher-command-box".into())
                     .min_h_0()
-                    .max_h_full()
-                    .gap_3()
+                    .child(self.command(cx)),
+            )
+            .when(lookup_mode, |el| el.child(self.render_lookup(compact, cx)))
+            .child(self.render_status(lookup_mode, cx))
+            .child(
+                v_flex()
+                    .debug_selector(|| "launcher-shortcut-footer".into())
+                    .gap_1p5()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
                     .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .items_center()
+                        h_flex()
+                            .flex_wrap()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap_x_3()
+                                    .gap_y_1()
+                                    .child(shortcut_hint("↑/↓", tr("Navigate")))
+                                    .child(shortcut_hint("Enter", tr("Open or run")))
+                                    .child(shortcut_hint("Esc", tr("Close")))
+                                    .child(shortcut_hint("Alt+1–6", tr("Workspaces")))
+                                    .child(shortcut_hint(
+                                        if cfg!(target_os = "macos") {
+                                            "Cmd+R"
+                                        } else {
+                                            "Ctrl+R"
+                                        },
+                                        tr("Refresh"),
+                                    )),
+                            )
                             .child(
                                 Button::new("launcher-close")
-                                    .small()
-                                    .outline()
+                                    .xsmall()
+                                    .ghost()
                                     .label(tr("Close"))
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(LauncherAction::Close);
                                     })),
                             ),
                     )
-                    .child(
-                        // GPUI retains mouse-down by element ID. Do not let a
-                        // release click a different row after the model changes.
-                        div()
-                            .id(("launcher-results-generation", self.generation))
-                            .debug_selector(|| "launcher-command-box".into())
-                            .min_h_0()
-                            .child(self.command(cx)),
-                    )
-                    .when(lookup_mode, |el| el.child(self.render_lookup(compact, cx)))
-                    .child(self.render_status(lookup_mode, cx))
-                    .child(
-                        v_flex()
-                            .debug_selector(|| "launcher-shortcut-footer".into())
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(tr("↑/↓ Navigate    ·    Enter Open or run    ·    Esc Close"))
-                            .child(tr("Alt+1–6 Workspaces    ·    Ctrl+J Activity    ·    Ctrl+R Refresh    ·    Ctrl+S Save"))
-                            .child(tr("hv: sends lookup text to HVDic (hvdic.thivien.net).")),
-                    )
+                    .child(tr("hv: sends lookup text to HVDic (hvdic.thivien.net).")),
+            )
     }
 }
 
@@ -577,6 +599,10 @@ fn page_scroll(scroll: &ScrollHandle, event: &KeyDownEvent, window: &mut Window,
     scroll.set_offset(offset);
     cx.stop_propagation();
     window.refresh();
+}
+
+fn shortcut_hint(key: &'static str, label: &'static str) -> Div {
+    h_flex().gap_1().child(Kbd::label(key)).child(label)
 }
 
 fn pending_bar(id: &'static str, label: &str) -> gpui::Stateful<Div> {

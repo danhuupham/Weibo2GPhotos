@@ -33,7 +33,7 @@ STEPS = ("cancelled", "bound", "preview", "refused", "pending", "receipt")
 
 
 def run_journey(ui, check):
-    ui.show("Studio menu")
+    ui.show("Quick launcher")
     ui.shortcut("albums")
     ui.press_button("New")
     ui.fill("Album name")

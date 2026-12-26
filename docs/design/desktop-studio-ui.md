@@ -42,15 +42,11 @@ rail, or use the shortcuts below. The expanded rail shows number shortcuts and
 local connection status. It collapses to icons in narrow windows. The rail
 waits for valid native window bounds during hidden startup so its navigation
 rows are available when Studio is shown. A GPUI Kit toolbar groups
-the workspace name, Quick Launcher, appearance, refresh, Activity and sync
-controls, followed by the **Studio menu** (**Menu** in compact windows).
-The menu groups the six workspaces, Refresh Studio, Activity and Quick Launcher
-using the same actions as their shortcuts. At compact widths, the Quick Launcher
-button keeps its label while its shortcut hint moves to its tooltip and the
-menu's shortcut column. Tab to the menu button, open it with Enter, select an
-item with the arrow keys and activate it with Enter. Escape dismisses the menu
-and returns keyboard focus to its button; workspace shortcuts do not run
-behind an open menu. Sync and save remain separate controls and commands.
+the workspace name (along with the **Library** / **Album Status** segmented
+switcher on **Albums**), Quick Launcher, appearance, refresh, Activity and sync
+controls. At compact widths, the Quick Launcher button keeps its label while
+its shortcut hint moves to its tooltip. Sync and save remain separate controls
+and commands.
 The color-scheme control cycles through Dark, Light and System. System
 follows the window appearance reported by the operating system. You can also
 search for **Cycle color scheme** or **Refresh Studio** in Quick Launcher.
@@ -112,17 +108,15 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 #### Dashboard
 
 Dashboard cards open the corresponding Photos filter, Issues, or Albums.
-Use **Upload activity** to change the chart range or toggle the uploaded and
-filtered series. The area chart overlays the two independent counts rather
-than stacking them. Hover over a slot to compare its counts; assistive
-technology can read all visible series values without hover. Average, peak and
-active slots reflect the combined counts of the visible series.
+Use **Upload activity** to change the chart range. The bar chart shows uploaded
+photos per time slot. Hover over a bar to inspect its count; assistive
+technology can read every plotted slot without hover.
 Refreshing an already loaded chart range keeps its previous counts and chart
 visible. A small indicator beside the chart title marks the refresh; an
 unchanged status poll does not show it. A range with no cached overview uses
 loading placeholders while its data is read.
 **Photo status** shows the whole library. Select a row to see those photos.
-**Studio activity** lists the next watch check, sync and cleanup independently.
+Scheduled watch, sync and cleanup times appear in **Activity** (`Ctrl+J`).
 **Pending** estimates time from the recent processing rate. For a backlog
 under one day it shows hours or minutes, with a minimum of one minute.
 **Sync all albums** starts a full configured run regardless of the current
@@ -133,22 +127,20 @@ buckets, and the database path and size, never individual run records or their
 errors. Studio paints that placeholder at launch and replaces it when the fresh
 query finishes. The overview is not reloaded while a sync or maintenance job is
 active; it refreshes once the job goes idle.
-On first run, **Open album library** opens the local profiles without starting
-a job. Before uploading, use **Albums** or the CLI to
-[bind a destination](../../README.md#bind-a-google-photos-destination) and
-[preview one album](../../README.md#preview-one-album).
+On first run, the guided setup card shows account readiness, album creation,
+and link-and-preview steps; **Check accounts** opens **Settings** →
+**Accounts** and **Open album library** opens the local profiles without
+starting a job. Before uploading, use **Albums** or the CLI to
+[bind a destination](../cli-and-automation.md#bind-a-google-photos-destination)
+and [preview one album](../cli-and-automation.md#preview-one-album).
 
 #### Issues
 
-Inspect failed or rejected photos and review eligible retry or maintenance
-actions before dispatch. Read the result before widening the selection.
-**Sync history** lists each run’s outcome, counts, local start time and
-duration, scrolling locally inside its panel in wide windows while triage
-shortcuts and failure groups stay pinned in their own column. **View all
-history** opens the History workspace for the complete merged list. Expand
-**Show error details** to read a longer error. **Retry…** queues one failed
-photo after confirmation. A stale failure or an item with upload progress
-cannot be requeued here.
+Inspect failed photos grouped by error message across the full width of the
+workspace, and review eligible retries before dispatch. Read the result before
+widening the selection. Complete sync and maintenance run history lives in
+**History**. **Retry…** queues one failed photo after confirmation. A stale
+failure or an item with upload progress cannot be requeued here.
 
 #### History
 
@@ -171,11 +163,13 @@ empty result. **Clear note search** removes only the note filter. Refreshing the
 same query keeps the settled gallery (including an empty result) and page count
 visible while the local read completes. A small indicator and the accessible
 page summary announce loading without replacing the saved count.
-The filter group uses segmented sort and status tabs, with menus exposing the
-full set in a narrow window. The album and account menus open below their
+The single filter bar holds note search, searchable album and account pickers,
+status and sort dropdowns, **Reset filters** when a filter or non-default sort
+is active, and **Select page**. The album and account menus open below their
 controls. Press Escape to close a menu and keep the current filter. Use
-**Select** on a tile or **Select page** to reveal the actions for selected
-photos. Shift-click extends a selection across the page.
+**Select** on a tile or **Select page** to reveal the contextual bulk-action
+bar docked above pagination without shifting the photo grid. Shift-click
+extends a selection across the page.
 Each tile shows the album name when available. Open the photo for
 its full frame, identifiers and filename when available. **Copy PID**,
 **Copy Post ID** and **Copy Media key** copy the complete value even if
@@ -189,8 +183,8 @@ commands. Press Left or Right to inspect the neighboring result, or Escape
 for the original tile (or the Photos pane if the tile has disappeared).
 Neither view changes the source file. Standard desktop windows size each page
 to complete rows that fit the visible gallery without scrolling; narrow or
-short windows scroll results alongside the collapsed filter bar, where
-**More filters** holds sorting and status. The Kit pager offers page buttons
+short windows wrap the filter controls cleanly and scroll results inside the
+pane. The Kit pager offers page buttons
 and ellipsis menus on wide layouts, compact previous/next controls on narrow
 layouts, and a page field for direct navigation. In the viewer, **Set as
 cover** saves a local pick and requests an update to its exact Google Photos
@@ -225,9 +219,11 @@ UID. Tab to the Kit roster and use Up/Down to highlight a saved profile; Enter
 or a click selects it. Highlighting does not replace the active saved profile.
 Switching with unsaved edits requires explicit confirmation. Changing the
 filter or refreshing remaps the roster cursor by exact title, not row position.
-Switching between **Cover**, **Profile** and **Name and UID tools** starts at
-the top of that view. In **Profile**, **Save profile** and **Revert** stay
-visible while the fields scroll.
+Switching between **Cover** and **Profile** uses a segmented tab bar and starts
+at the top of that view. In **Profile**, **Screening and favorites** collapses
+under a disclosure button (auto-expanded when custom overrides are saved), and
+**Save profile** and **Revert** stay visible while the fields scroll. Name and
+UID lookups (`find-uid` and `sino-vietnamese`) remain available from the CLI.
 
 The removal, discard, binding, sync preview, and cover-apply reviews are Kit
 modal dialogs with **Cancel** focused first. Tab and Shift+Tab stay inside the
@@ -242,10 +238,11 @@ showing **Next** only when a second page exists, resetting to page 1 when
 changing albums or year slots, and keeping a saved cover visible even when it
 lies outside the current page or ranked shortlist. Refresh keeps the loaded
 gallery (including an empty result), target and page visible until the focused
-read finishes. Select one album or all albums, then choose whether to force a
-re-apply. Preview and apply are separate actions. An open Apply review blocks
-background actions; cancel it before making another local pick, editing scope
-or starting a preview. A scope or force change from a refreshed state, or
+read finishes. Select one album or all albums, choose whether to force a
+re-apply, and select **Apply covers…** to review the exact scope before
+starting the job. An open Apply review blocks
+background actions; cancel it before making another local pick or editing
+scope. A scope or force change from a refreshed state, or
 leaving Cover, invalidates an open review. Select **Apply covers…** again to
 review the current choice. **Sync Album** uses the saved
 selected album, not the current draft name. **Preview sync…** reads up to one
@@ -259,8 +256,8 @@ items. **Profile** can verify and link an existing Google Photos ID to an
 unbound primary slot after confirmation. Refresh keeps the destination field,
 draft text and focus for the same unbound profile; Review destination becomes
 available again when the local reads finish. Use the
-[binding CLI](../../README.md#bind-a-google-photos-destination) for discovery,
-creation and replacement.
+[binding CLI](../cli-and-automation.md#bind-a-google-photos-destination)
+for discovery, creation and replacement.
 
 In **Album Status**, the columns expand with the window. Use the left and
 right arrow keys to scroll when the columns no longer fit. Select a row and
@@ -292,17 +289,17 @@ post-Clear replacements across the shared Windows keyring namespace (permitting
 only fresh setup on an untouched keyring + clean library or proven same-account
 refresh), and completes the OS keyring write without dismissing mid-save while
 keeping manual `GP_AUTH_DATA` entry as a compatibility path. Linux
-shows [read-only mounted credentials](../../README.md#set-up-linux-sync). **Sync
+shows [read-only mounted credentials](../linux.md#set-up-linux-sync). **Sync
 & schedules** offers recurring jobs. **General** contains startup and window
 preferences on Windows; on Linux it is informational. **Sync & schedules**
 is editable on both platforms. On Windows, the two editable groups have
 separate drafts, Save and Revert controls, and scoped Ctrl/Cmd+S.
-**Storage & diagnostics** shows the local database path and offers the same
-sanitized report as Activity. **Advanced** shows the configuration file path
-without editing it. Quit Studio before editing the configuration file.
+**Storage & diagnostics** shows the local database path, the read-only
+configuration file path (quit Studio before editing it), and the same sanitized
+diagnostics report as Activity.
 
-**Language** has its own searchable picker. **Appearance & accessibility**
-holds visual preferences. Each page marks its own unsaved edits. Ctrl/Cmd+S
+**Appearance & accessibility** holds both visual preferences and the searchable
+**Language** picker, marking unsaved previews together. Ctrl/Cmd+S
 saves only the displayed page. Empty results and **Accounts** never submit a
 draft. Credential fields stay masked and require explicit per-service actions.
 Notifications use the Kit window stack, not a row below the page. They do
@@ -331,10 +328,9 @@ the system font without discarding your choice. Album Status count cells use
 tabular digits in the active font when native shaping confirms equal advances;
 otherwise they try the bundled monospace face or GPUI Kit's monospace family.
 Textual cells inherit the active font.
-Select **Apply appearance and language** to save both previews, or **Cancel
-preview** to restore both saved values. On **Language** or **Appearance &
-accessibility**, Ctrl/Cmd+S saves the current page and leaves the other
-preview pending.
+Select **Apply appearance and language** (or press Ctrl/Cmd+S on **Appearance
+& accessibility**) to save all pending previews, or **Cancel preview** to
+restore the last saved values.
 Resetting appearance defaults does not reset the selected language.
 
 ```json

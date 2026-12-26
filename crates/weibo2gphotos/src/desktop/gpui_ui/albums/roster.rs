@@ -8,11 +8,13 @@ use gpui_component::{
 };
 
 use super::{AlbumsPane, source_count};
+use crate::desktop::gpui_ui::locale::tr;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RosterEntry {
     name: String,
     detail: String,
+    cover_needs: Option<bool>,
     /// Kept only for deterministic existing synthetic UI test selectors.
     source_index: usize,
 }
@@ -69,7 +71,11 @@ impl AlbumRoster {
     }
 
     fn label(entry: &RosterEntry) -> SharedString {
-        format!("{} · {}", entry.name, entry.detail).into()
+        if entry.cover_needs == Some(true) {
+            format!("{} · {} · {}", entry.name, entry.detail, tr("Needs cover")).into()
+        } else {
+            format!("{} · {}", entry.name, entry.detail).into()
+        }
     }
 }
 
@@ -84,7 +90,8 @@ impl ListDelegate for AlbumRoster {
         }
     }
 
-    fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
+    fn item_accessibility_label(&self, ix: IndexPath, cx: &App) -> Option<SharedString> {
+        let _palette = super::paint_scope(cx);
         self.entry(ix).map(Self::label)
     }
 
@@ -160,6 +167,7 @@ impl ListDelegate for AlbumRoster {
         _: &mut Window,
         cx: &mut Context<'_, ListState<Self>>,
     ) -> Option<Self::Item> {
+        let _palette = super::paint_scope(cx);
         let entry = self.entry(ix)?.clone();
         let active = self.snapshot.active.as_ref() == Some(&entry.name);
         let title = entry.name.clone();
@@ -202,6 +210,7 @@ impl ListDelegate for AlbumRoster {
                         .gap_2()
                         .child(
                             div()
+                                .relative()
                                 .size(px(29.))
                                 .flex_none()
                                 .rounded_md()
@@ -211,7 +220,24 @@ impl ListDelegate for AlbumRoster {
                                 .bg(cx.theme().muted)
                                 .text_color(cx.theme().muted_foreground)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(monogram),
+                                .child(monogram)
+                                .when_some(entry.cover_needs, |badge, needs_cover| {
+                                    badge.child(
+                                        div()
+                                            .absolute()
+                                            .bottom(px(-2.))
+                                            .right(px(-2.))
+                                            .size_2()
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(cx.theme().sidebar)
+                                            .bg(if needs_cover {
+                                                cx.theme().warning
+                                            } else {
+                                                cx.theme().success
+                                            }),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -243,6 +269,7 @@ impl ListDelegate for AlbumRoster {
 impl AlbumsPane {
     pub(super) fn roster_snapshot(&self, cx: &Context<'_, Self>) -> RosterSnapshot {
         let _palette = super::paint_scope(cx);
+        let covers_loaded = !self.covers.roster.albums.is_empty();
         let rows = self
             .visible_albums(cx)
             .into_iter()
@@ -255,6 +282,7 @@ impl AlbumsPane {
                         .han
                         .as_ref()
                         .map_or_else(|| sources.clone(), |han| format!("{han} · {sources}")),
+                    cover_needs: covers_loaded.then(|| self.covers.needs_cover(&album.name)),
                     source_index,
                 }
             })

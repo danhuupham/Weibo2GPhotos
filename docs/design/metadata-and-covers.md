@@ -221,7 +221,7 @@ sticker, so the owner picks the cover visually in Desktop Studio.
 - A photo without a media key is left out, because a pick names its photo by
   that key.
 - `total` counts targets and `picked` counts targets with a cover row, so an
-  album with a pick but no shortlist still leaves `Needs Cover` and counts in
+  album with a pick but no shortlist still leaves `Needs cover` and counts in
   the progress meter.
 - The
   [Cover Sheet](../../crates/weibo2gphotos/src/desktop/gpui_ui/albums/cover.rs)

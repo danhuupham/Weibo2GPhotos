@@ -17,10 +17,9 @@ use gpui::{
     prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Sizable, Size, VirtualListScrollHandle,
+    ActiveTheme, IconName, Sizable, Size, VirtualListScrollHandle,
     alert::Alert,
     button::Button,
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     group_box::{GroupBox, GroupBoxVariants},
     skeleton::Skeleton,
     table::{DataTable, TableEvent, TableState},
@@ -428,21 +427,27 @@ impl AlbumStatusPane {
         GroupBox::new()
             .outline()
             .id("album-status-empty")
-            .child(
-                Empty::new().header(
-                    EmptyHeader::new()
-                        .title(EmptyTitle::new().child(title))
-                        .description(EmptyDescription::new().child(body)),
-                ),
-            )
+            .child(super::theme::empty_state(
+                if self.error.is_some() {
+                    IconName::TriangleAlert
+                } else {
+                    IconName::FolderOpen
+                },
+                title,
+                body,
+                cx,
+            ))
             .when(self.error.is_none(), |panel| {
                 panel.child(
-                    Button::new("status-open-library")
-                        .outline()
-                        .label(tr("Open Albums"))
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(StudioRoute::Workspace(super::Workspace::Albums));
-                        })),
+                    div().flex().justify_center().pb_4().child(
+                        Button::new("status-open-library")
+                            .outline()
+                            .icon(IconName::FolderOpen)
+                            .label(tr("Open Albums"))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(StudioRoute::Workspace(super::Workspace::Albums));
+                            })),
+                    ),
                 )
             })
     }
@@ -497,6 +502,7 @@ impl AlbumStatusPane {
                 )
             });
         let name = row.name.clone();
+        let photos_name = row.name.clone();
         Some(
             GroupBox::new()
                 .outline()
@@ -520,6 +526,15 @@ impl AlbumStatusPane {
                                 .truncate()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(name.clone()),
+                        )
+                        .child(
+                            Button::new("open-album-photos")
+                                .outline()
+                                .icon(IconName::GalleryVerticalEnd)
+                                .label(tr("View Photos"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(StudioRoute::PhotosAlbum(photos_name.clone()));
+                                })),
                         )
                         .child(
                             Button::new("open-album")

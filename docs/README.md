@@ -1,6 +1,7 @@
 # Documentation
 
 [Project home](../README.md) · [User guide](user-guide.md) ·
+[CLI & automation](cli-and-automation.md) · [Linux setup](linux.md) ·
 [Codebase map](CODEBASE_MAP.md) · [Design decisions](#design-decisions) ·
 [Reference](#reference) · [For agents](#for-agents) ·
 [Writing rules](#writing-rules)
@@ -9,8 +10,8 @@
 
 | I want to… | Start here |
 | :--- | :--- |
-| Set up the app | [Windows x64 Studio and CLI](../README.md#build) · [Linux x86_64 CLI](../README.md#headless-linux-x86_64) · [Linux Studio](../README.md#build-linux-studio) · [Check credentials](user-guide.md#check-your-settings) |
-| Run a sync | [Preview on Windows](../README.md#preview-one-album) · [Preview on Linux](../README.md#set-up-linux-sync) · [Schedules](../README.md#configure-schedules-and-windows-startup-from-the-cli) |
+| Set up the app | [Windows x64 Studio and CLI](../README.md#build) · [Linux x86_64 CLI](linux.md#headless-linux-x86_64) · [Linux Studio](linux.md#build-linux-studio) · [Check credentials](user-guide.md#check-your-settings) |
+| Run a sync | [Preview on Windows](cli-and-automation.md#preview-one-album) · [Preview on Linux](linux.md#set-up-linux-sync) · [Schedules](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli) |
 | Fix a problem | [Check settings](user-guide.md#check-your-settings) · [Troubleshooting](user-guide.md#troubleshooting) |
 | Manage a library | [Album commands](user-guide.md#inspect-albums-and-photos) · [Preview changes](user-guide.md#preview-album-and-photo-changes) · [State database](design/storage-and-run-safety.md#the-state-database) |
 | Change the code | [Find the owning module](CODEBASE_MAP.md#task-map) · [Choose offline tests](CODEBASE_MAP.md#offline-tests) · [Run checks](../README.md#run-checks) |

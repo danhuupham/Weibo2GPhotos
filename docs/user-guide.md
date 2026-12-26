@@ -1,8 +1,9 @@
 # User guide
 
 [Windows setup](../README.md#get-started) ·
-[Linux CLI](../README.md#headless-linux-x86_64) ·
-[Linux Studio](../README.md#build-linux-studio) ·
+[Linux CLI](linux.md#headless-linux-x86_64) ·
+[Linux Studio](linux.md#build-linux-studio) ·
+[CLI & automation](cli-and-automation.md) ·
 [Settings](#check-your-settings) · [Troubleshooting](#troubleshooting) ·
 [Album commands](#inspect-albums-and-photos) · [All docs](README.md)
 
@@ -10,7 +11,7 @@
 
 - **Windows:** Desktop Studio **Settings** → **Accounts** and the
   `weibo2gphotos auth` CLI use Windows Credential Manager.
-- **Linux:** Use [the headless setup](../README.md#set-up-linux-sync) and mount
+- **Linux:** Use [the headless setup](linux.md#set-up-linux-sync) and mount
   credentials as owner-only files. `weibo2gphotos auth status` can read their
   status. Studio shows them read-only in **Accounts**. Neither Studio nor
   `auth set`/`auth qr-login`/`auth google-login`/`auth clear` can change the
@@ -65,20 +66,19 @@ Press **6** outside a text field to open **Settings**. Search in English or
 Vietnamese, with or without accents. Press **Tab** from search to reach the
 page list, use the arrow keys to move and press **Enter** to open a page.
 A dot before a page name marks unsaved changes. In
-**Appearance & accessibility**, choose **Color scheme** (System, Light or Dark)
-separately from **Theme** (GPUI Kit's Default theme or a bundled palette). Type
-in **Default font** to find an installed or bundled family. If a selected font
-is missing on this machine, Studio keeps your choice and uses the system font.
-You can also change text size and reduce motion. Open **Language** to choose
-English, Vietnamese or **System**. System follows the operating system at
-launch and falls back to English. Album names stay as entered.
+**Appearance & accessibility**, choose **Color scheme** (System, Light or
+Dark) separately from **Theme** (GPUI Kit's Default theme or a bundled palette),
+and pick **Language** (English, Vietnamese or **System**). System follows the
+operating system at launch and falls back to English. Album names stay as
+entered. Type in **Default font** to find an installed or bundled family. If a
+selected font is missing on this machine, Studio keeps your choice and uses the
+system font. You can also change text size and reduce motion.
 
-**Apply appearance and language** saves both previews in
-`studio-preferences.json` in the app home. **Cancel preview** restores both
-to their last saved values. When **Language** or **Appearance & accessibility**
-is open, **Ctrl+S** (**Cmd+S** on macOS) saves just that
-page and leaves the other preview pending. **Reset to defaults** previews
-appearance defaults without changing your language. The
+**Apply appearance and language** saves all pending appearance and language
+previews in `studio-preferences.json` in the app home. **Cancel preview**
+restores them to their last saved values. While **Appearance & accessibility**
+is open, **Ctrl+S** (**Cmd+S** on macOS) applies the preview. **Reset to
+defaults** previews appearance defaults without changing your language. The
 [format](design/desktop-studio-ui.md#appearance-and-language) includes only
 appearance and language, not your installed font list.
 
@@ -87,8 +87,9 @@ behavior. Select **Save General** to apply those choices or **Revert Draft**
 to restore their saved values. **Sync & schedules** has its own Save and
 Revert controls. Saving one page leaves other drafts untouched. On
 Linux, **General** explains why the app exits when its window closes.
-**Storage & diagnostics** shows the database path; **Advanced** shows the
-configuration file path. Quit Studio before editing its configuration file.
+**Storage & diagnostics** shows the local database path, the configuration file
+path, and sanitized diagnostics. Quit Studio before editing its configuration
+file.
 
 ## Review activity and recover photos
 
@@ -135,11 +136,11 @@ entry or remove the Linux credential file to use Visitor mode.
 
 ### I can't find an account
 
-In **Albums** → **+ New**, try the exact Weibo name, pinyin or the numeric UID
-in **Weibo UID Finder**. Use **Org Only** only when you want to restrict results
-to organization accounts. Check the profile if several accounts have similar
-names. If a result already shows an album name, open that album to review the
-assignment. Each UID belongs to one album.
+Run `weibo2gphotos find-uid "<query>"` from the CLI with the exact Weibo name,
+pinyin or numeric UID. Pass `--org` only when you want to restrict results to
+organization accounts. Check the profile if several accounts have similar
+names. If an account already belongs to an album, open that album in Studio to
+review the assignment. Each UID belongs to one album.
 
 ### My album is missing
 
@@ -157,7 +158,7 @@ you specified another filename. In `status --json`, compare `db_path` with
 
 ### The preview reports uploads
 
-In a [CLI dry run](../README.md#preview-one-album), the
+In a [CLI dry run](cli-and-automation.md#preview-one-album), the
 [upload counter](../crates/w2g-sync/src/scheduler/streaming_upload.rs) counts
 photos that passed screening. No photos go to Google Photos. Discovery can still
 save the next page cursor and
@@ -182,10 +183,10 @@ retries temporary failures even when there are no new posts.
 Live sync uses the saved destination ID, not the title. If the saved
 destination is missing or unreadable, or if the album has not been bound,
 sync skips its uploads rather than choosing an album by title. Use
-[`album bind`](../README.md#bind-a-google-photos-destination) to inspect the
-candidates and explicitly bind the correct ID. When replacing a saved ID,
-verify the destination first and use `--replace`. Read access does not guarantee
-that Google Photos will allow an upload or album attachment.
+[`album bind`](cli-and-automation.md#bind-a-google-photos-destination) to
+inspect the candidates and explicitly bind the correct ID. When replacing a
+saved ID, verify the destination first and use `--replace`. Read access does not
+guarantee that Google Photos will allow an upload or album attachment.
 
 ### A schedule didn't run
 
@@ -198,10 +199,10 @@ while Studio is open, including in the Windows system tray. If Studio has quit,
 open it again before the next scheduled time.
 
 For terminal or cloud use, see the
-[headless CLI equivalents](../README.md#use-studio-workflows-from-the-cli). The
-foreground watcher does not use Studio's scheduler or run-at-login setting. Use
-the
-[schedule and startup CLI](../README.md#configure-schedules-and-windows-startup-from-the-cli)
+[headless CLI equivalents](cli-and-automation.md#use-studio-workflows-from-the-cli).
+The foreground watcher does not use Studio's scheduler or run-at-login setting.
+Use the
+[schedule and startup CLI](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli)
 to configure or run them without opening the settings panel.
 
 ## Set up an album with an agent
@@ -216,9 +217,10 @@ Never include cookies or credentials in prompts.
 2. Use `album set` to save the local title and sources. Setting an existing
    title replaces the source list, so review existing sources before changing
    it.
-3. Inspect and [explicitly bind](../README.md#bind-a-google-photos-destination)
+3. Inspect and
+   [explicitly bind](cli-and-automation.md#bind-a-google-photos-destination)
    the chosen Google Photos destination with `album bind`, then
-   [preview the sync](../README.md#preview-one-album) before uploading.
+   [preview the sync](cli-and-automation.md#preview-one-album) before uploading.
 
 ## Inspect albums and photos
 

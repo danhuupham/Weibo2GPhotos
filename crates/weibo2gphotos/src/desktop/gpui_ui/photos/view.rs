@@ -6,7 +6,7 @@ use crate::desktop::gpui_ui::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, number,
     preferences::Language,
     studio_input,
-    theme::{empty_state, eyebrow, language, paint_scope},
+    theme::{empty_state, eyebrow, language, numeric_font_in, paint_scope},
 };
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
@@ -24,9 +24,9 @@ use gpui_component::{
     pagination::Pagination,
     scroll::ScrollableElement as _,
     searchable_list::{SearchableListItem, SearchableVec},
+    select::{Select, SelectEvent, SelectItem, SelectState},
     skeleton::Skeleton,
     spinner::Spinner,
-    tab::{Tab, TabBar},
 };
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
@@ -41,7 +41,7 @@ const GRID_GAP: f32 = 10.;
 const PHOTO_GUTTER: f32 = 20.;
 const PHOTO_BOTTOM_INSET: f32 = 12.;
 const TILE_FOOTER_HEIGHT: f32 = 46.;
-const WIDE_CHROME_HEIGHT: f32 = 268.;
+const WIDE_CHROME_HEIGHT: f32 = 180.;
 const WIDE_MIN_TILE: f32 = 148.;
 const WIDE_MAX_TILE: f32 = 224.;
 const GRID_IMAGE_FIT: ObjectFit = ObjectFit::Cover;
@@ -183,6 +183,87 @@ impl SearchableListItem for PhotoChoice {
 
 type PhotoPickerList = SearchableVec<PhotoChoice>;
 
+#[derive(Clone)]
+struct StatusChoice {
+    value: &'static str,
+    label: &'static str,
+}
+
+impl SelectItem for StatusChoice {
+    type Value = &'static str;
+
+    fn title(&self) -> SharedString {
+        self.label.into()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let value = self.value;
+        div()
+            .debug_selector(move || {
+                if value.is_empty() {
+                    "photos-status-option-all".to_owned()
+                } else {
+                    format!("photos-status-option-{value}")
+                }
+            })
+            .child(self.label)
+    }
+}
+
+#[derive(Clone)]
+struct SortChoice {
+    value: PhotoSortOrder,
+    label: &'static str,
+}
+
+impl SelectItem for SortChoice {
+    type Value = PhotoSortOrder;
+
+    fn title(&self) -> SharedString {
+        self.label.into()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.value
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let slug = match self.value {
+            PhotoSortOrder::Newest => "newest",
+            PhotoSortOrder::Oldest => "oldest",
+            PhotoSortOrder::Uploads => "uploads",
+            PhotoSortOrder::Score => "score",
+        };
+        div()
+            .debug_selector(move || format!("photos-sort-option-{slug}"))
+            .child(self.label)
+    }
+}
+
+fn status_choices(lang: Language) -> Vec<StatusChoice> {
+    STATUSES
+        .iter()
+        .map(|(value, label)| StatusChoice {
+            value,
+            label: lang.translate(label),
+        })
+        .collect()
+}
+
+fn sort_choices(lang: Language) -> Vec<SortChoice> {
+    SORTS
+        .iter()
+        .map(|(value, label)| SortChoice {
+            value: *value,
+            label: lang.translate(label),
+        })
+        .collect()
+}
+
 #[derive(Clone, PartialEq, Eq)]
 struct PickerSnapshot {
     album: String,
@@ -195,6 +276,11 @@ pub(super) struct PhotoPickers {
     states: [Entity<ComboboxState<PhotoPickerList>>; 2],
     triggers: [FocusHandle; 2],
     scopes: [FocusHandle; 2],
+    status: Entity<SelectState<Vec<StatusChoice>>>,
+    status_trigger: FocusHandle,
+    sort: Entity<SelectState<Vec<SortChoice>>>,
+    sort_trigger: FocusHandle,
+    select_language: Language,
     retry_focus: FocusHandle,
     snapshots: [Option<PickerSnapshot>; 2],
 }
@@ -237,27 +323,79 @@ impl PhotoPickers {
             ));
             state
         });
+        let select_language = language();
+        let status_select = cx.new(|cx| {
+            let mut state = SelectState::new(status_choices(select_language), None, window, cx);
+            state.set_selected_value(&"", window, cx);
+            state
+        });
+        subscriptions.push(cx.subscribe_in(
+            &status_select,
+            window,
+            |pane, _, event: &SelectEvent<Vec<StatusChoice>>, window, cx| {
+                if let SelectEvent::Confirm(Some(next)) = event
+                    && !pane.dialog_is_open()
+                    && pane.filters.status != *next
+                {
+                    (*next).clone_into(&mut pane.filters.status);
+                    pane.change_filter(window, cx);
+                }
+            },
+        ));
+        let sort_select = cx.new(|cx| {
+            let mut state = SelectState::new(sort_choices(select_language), None, window, cx);
+            state.set_selected_value(&PhotoSortOrder::Newest, window, cx);
+            state
+        });
+        subscriptions.push(cx.subscribe_in(
+            &sort_select,
+            window,
+            |pane, _, event: &SelectEvent<Vec<SortChoice>>, window, cx| {
+                if let SelectEvent::Confirm(Some(next)) = event
+                    && !pane.dialog_is_open()
+                    && pane.filters.order != *next
+                {
+                    pane.filters.order = *next;
+                    pane.change_filter(window, cx);
+                }
+            },
+        ));
         let triggers = states
             .each_ref()
             .map(|state| state.read(cx).focus_handle(cx));
+        let status_trigger = status_select.read(cx).focus_handle(cx);
+        let sort_trigger = sort_select.read(cx).focus_handle(cx);
         Self {
             states,
             triggers,
             scopes,
+            status: status_select,
+            status_trigger,
+            sort: sort_select,
+            sort_trigger,
+            select_language,
             retry_focus: cx.focus_handle().tab_stop(true),
             snapshots: [None, None],
         }
     }
 
     fn contains_popup_focus(&self, window: &Window, cx: &App) -> bool {
-        self.states
+        let combobox_open = self
+            .states
             .iter()
             .zip(&self.triggers)
             .any(|(state, trigger)| {
                 let focus = state.read(cx).focus_handle(cx);
                 // The open picker reports its list focus; otherwise it reports its trigger.
                 focus != *trigger && focus.contains_focused(window, cx)
-            })
+            });
+        let select_open = [
+            (self.status.read(cx).focus_handle(cx), &self.status_trigger),
+            (self.sort.read(cx).focus_handle(cx), &self.sort_trigger),
+        ]
+        .into_iter()
+        .any(|(focus, trigger)| focus != *trigger && focus.contains_focused(window, cx));
+        combobox_open || select_open
     }
 }
 
@@ -330,7 +468,7 @@ fn gallery_width(viewport_width: f32) -> f32 {
     (viewport_width - rail - 2. * PHOTO_GUTTER).max(300.)
 }
 
-fn gallery_metrics(viewport_width: f32, viewport_height: f32) -> (i64, i64, f32, bool) {
+pub(super) fn gallery_metrics(viewport_width: f32, viewport_height: f32) -> (i64, i64, f32, bool) {
     let width = gallery_width(viewport_width);
     // Compact filters scroll with results, but leave room for a full initial
     // square plus the selection footer even inside the client-drawn frame.
@@ -344,7 +482,7 @@ fn gallery_metrics(viewport_width: f32, viewport_height: f32) -> (i64, i64, f32,
         let tile = ((width - GRID_GAP * (columns as f32 - 1.)) / columns as f32)
             .floor()
             .clamp(130., max_tile);
-        let visible_height = (viewport_height - 236.).max(180.);
+        let visible_height = (viewport_height - 176.).max(180.);
         let row_stride = tile + TILE_FOOTER_HEIGHT + GRID_GAP;
         let rows = ((visible_height / row_stride).ceil() as i64).clamp(2, 10);
         return (columns, rows, tile, true);
@@ -430,44 +568,7 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> GroupBox {
-        let mut spacing = div()
-            .px_3()
-            .py_2()
-            .gap_1p5()
-            .when(compact, |filters| filters.p_2().gap_1());
-        GroupBox::new()
-            .id("photos-filters")
-            .outline()
-            .content_style(spacing.style().clone())
-            .flex_none()
-            .child(
-                row()
-                    .justify_between()
-                    .child(
-                        self.filter_scope_row(compact, window, cx)
-                            .flex_1()
-                            .min_w(px(if compact { 240. } else { 380. })),
-                    )
-                    .when(!compact || self.compact_filters_open, |el| {
-                        el.child(self.sort_row(cx))
-                    }),
-            )
-            .when(!compact || self.compact_filters_open, |filters| {
-                filters.child(
-                    row()
-                        .justify_between()
-                        .child(self.status_row(cx))
-                        .child(Self::reset_filters_button(cx)),
-                )
-            })
-    }
-
-    fn filter_scope_row(
-        &self,
-        compact: bool,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Div {
+        let mut spacing = div().px_3().py_2().when(compact, Styled::p_2);
         let note_input = studio_input(
             &self.note,
             "Find by note…",
@@ -476,17 +577,71 @@ impl PhotosPane {
             window,
             cx,
         );
-        row()
+        let active_filters = self.has_filters() || self.filters.order != PhotoSortOrder::Newest;
+        let items = self.page_items();
+        let (visible, _) = self.selection.page_counts(items);
+        let page_selected = !items.is_empty() && visible == items.len();
+        GroupBox::new()
+            .id("photos-filters")
+            .outline()
+            .content_style(spacing.style().clone())
+            .flex_none()
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(if compact { 128. } else { 160. }))
-                    .child(note_input),
+                row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(if compact { 128. } else { 140. }))
+                            .child(note_input),
+                    )
+                    .child(self.picker_control(Picker::Album, compact))
+                    .child(self.picker_control(Picker::Account, compact))
+                    .child(self.status_select_control(compact))
+                    .child(self.sort_select_control(compact))
+                    .child(self.picker_retry_control(cx))
+                    .when(active_filters, |bar| {
+                        bar.child(Self::reset_filters_button(cx))
+                    })
+                    .child(self.select_page_button(page_selected, cx)),
             )
-            .child(self.picker_control(Picker::Album, compact))
-            .child(self.picker_control(Picker::Account, compact))
-            .when(compact, |el| el.child(self.compact_filters_button(cx)))
-            .child(self.picker_retry_control(cx))
+    }
+
+    fn status_select_control(&self, compact: bool) -> Div {
+        let placeholder = if self.filters.status.is_empty() {
+            tr("All statuses").to_owned()
+        } else {
+            photo_status_label(&self.filters.status).into_owned()
+        };
+        div()
+            .w(px(if compact { 128. } else { 140. }))
+            .max_w_full()
+            .flex_none()
+            .debug_selector(|| "photos-status".to_owned())
+            .child(
+                Select::new(&self.pickers.status)
+                    .id("photos-status-select")
+                    .w_full()
+                    .menu_width(px(220.))
+                    .placeholder(placeholder)
+                    .disabled(self.dialog_is_open())
+                    .accessibility_label(tr("Status")),
+            )
+    }
+
+    fn sort_select_control(&self, compact: bool) -> Div {
+        div()
+            .w(px(if compact { 132. } else { 144. }))
+            .max_w_full()
+            .flex_none()
+            .debug_selector(|| "photos-sort".to_owned())
+            .child(
+                Select::new(&self.pickers.sort)
+                    .id("photos-sort-select")
+                    .w_full()
+                    .menu_width(px(220.))
+                    .disabled(self.dialog_is_open())
+                    .accessibility_label(tr("Sort")),
+            )
     }
 
     fn picker_retry_control(&self, cx: &Context<'_, Self>) -> Div {
@@ -530,97 +685,18 @@ impl PhotosPane {
         true
     }
 
-    fn compact_filters_button(&self, cx: &mut Context<'_, Self>) -> Button {
-        let open = self.compact_filters_open;
-        let changed =
-            !self.filters.status.is_empty() || self.filters.order != PhotoSortOrder::Newest;
-        let label = match (open, changed) {
-            (true, _) => tr("Fewer filters"),
-            (false, true) => tr("More filters · active"),
-            (false, false) => tr("More filters"),
-        };
-        Button::new("photos-more-filters")
-            .label(label)
-            .selected(open || changed)
-            .aria_expanded(open)
-            .debug_selector(|| "photos-more-filters".to_owned())
-            .on_click(cx.listener(|pane, _, _, cx| {
-                pane.compact_filters_open = !pane.compact_filters_open;
-                cx.notify();
-            }))
-    }
-
     fn reset_filters_button(cx: &mut Context<'_, Self>) -> Button {
         Button::new("photos-reset")
-            .small()
+            .outline()
             .label(tr("Reset filters"))
             .debug_selector(|| "photos-reset-filters".to_owned())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.reset(window, cx);
+                // Reset unmounts this button; keep keyboard shortcuts attached to Photos.
+                this.focus.focus(window, cx);
                 // This changes the query even when a filtered page is still loading.
                 this.load(true, window, cx);
             }))
-    }
-
-    fn sort_row(&self, cx: &mut Context<'_, Self>) -> TabBar {
-        TabBar::new("photos-sort")
-            .segmented()
-            .small()
-            .menu(true)
-            .min_w_0()
-            .selected_index(
-                SORTS
-                    .iter()
-                    .position(|(order, _)| *order == self.filters.order)
-                    .unwrap_or_default(),
-            )
-            .children(SORTS.iter().enumerate().map(|(index, (_, label))| {
-                Tab::new()
-                    .label(tr(label))
-                    .debug_selector(move || format!("photos-sort-{index}"))
-            }))
-            .on_click(cx.listener(|this, index: &usize, window, cx| {
-                if let Some((order, _)) = SORTS.get(*index)
-                    && this.filters.order != *order
-                {
-                    this.filters.order = *order;
-                    this.change_filter(window, cx);
-                }
-            }))
-    }
-
-    fn status_row(&self, cx: &mut Context<'_, Self>) -> Div {
-        row()
-            .flex_1()
-            .min_w_0()
-            .child(eyebrow(tr("STATUS"), cx).mr_1())
-            .child(
-                TabBar::new("photos-status")
-                    .segmented()
-                    .small()
-                    .menu(true)
-                    .flex_1()
-                    .min_w_0()
-                    .when_some(
-                        STATUSES
-                            .iter()
-                            .position(|(status, _)| *status == self.filters.status),
-                        TabBar::selected_index,
-                    )
-                    .children(STATUSES.iter().enumerate().map(|(index, (_, label))| {
-                        Tab::new()
-                            .label(tr(label))
-                            .debug_selector(move || format!("photos-status-{index}"))
-                    }))
-                    .on_click(cx.listener(|this, index: &usize, window, cx| {
-                        if let Some((status, _)) = STATUSES.get(*index)
-                            && this.filters.status != *status
-                        {
-                            (*status).clone_into(&mut this.filters.status);
-                            this.change_filter(window, cx);
-                        }
-                    })),
-            )
     }
 
     fn picker_control(&self, picker: Picker, compact: bool) -> Stateful<Div> {
@@ -650,7 +726,7 @@ impl PhotosPane {
             .debug_selector(move || id.to_owned())
             .role(Role::Group)
             .aria_label(tr(picker.field_label()))
-            .w(px(if compact { 128. } else { 176. }))
+            .w(px(if compact { 128. } else { 148. }))
             .max_w_full()
             .flex_none()
             .child(
@@ -811,6 +887,43 @@ impl PhotosPane {
                 }
             });
         }
+        let current_language = language();
+        let lang_changed = self.pickers.select_language != current_language;
+        if lang_changed {
+            self.pickers.select_language = current_language;
+        }
+        let expected_status = STATUSES
+            .iter()
+            .find(|(id, _)| *id == self.filters.status)
+            .map(|(id, _)| *id);
+        if lang_changed || self.pickers.status.read(cx).selected_value().copied() != expected_status
+        {
+            self.pickers.status.update(cx, |state, cx| {
+                if lang_changed {
+                    state.set_items(status_choices(current_language), window, cx);
+                }
+                if state.selected_value().copied() != expected_status {
+                    if let Some(status) = expected_status {
+                        state.set_selected_value(&status, window, cx);
+                    } else {
+                        state.set_selected_index(None, window, cx);
+                    }
+                }
+            });
+        }
+        let expected_sort = self.filters.order;
+        if lang_changed
+            || self.pickers.sort.read(cx).selected_value().copied() != Some(expected_sort)
+        {
+            self.pickers.sort.update(cx, |state, cx| {
+                if lang_changed {
+                    state.set_items(sort_choices(current_language), window, cx);
+                }
+                if state.selected_value().copied() != Some(expected_sort) {
+                    state.set_selected_value(&expected_sort, window, cx);
+                }
+            });
+        }
     }
 
     fn apply_picker(
@@ -853,7 +966,7 @@ impl PhotosPane {
     fn select_page_button(&self, page_selected: bool, cx: &Context<'_, Self>) -> Button {
         let can_select = !self.loading && !self.busy && !self.page_items().is_empty();
         Button::new("photos-select-page")
-            .small()
+            .outline()
             .label(if page_selected {
                 tr("Deselect page")
             } else {
@@ -874,7 +987,6 @@ impl PhotosPane {
     fn selection_bar(&self, cx: &mut Context<'_, Self>) -> Div {
         let items = self.page_items();
         let (visible, uploaded) = self.selection.page_counts(items);
-        let page_selected = !items.is_empty() && visible == items.len();
         let count = self.selection.selected.len();
         let selected_label = if count > visible {
             message(
@@ -884,21 +996,18 @@ impl PhotosPane {
         } else {
             message("{} selected", &[&count])
         };
-        let select = self.select_page_button(page_selected, cx);
-        if count == 0 && !self.busy {
-            return row().flex_none().child(select).child(hint(
-                tr("Click a photo to inspect it. Shift-click to select a range."),
-                cx,
-            ));
-        }
         let clear = Button::new("photos-clear")
             .small()
+            .outline()
             .label(tr("Clear"))
             .accessibility_label(tr("Clear selection"))
+            .debug_selector(|| "photos-clear".to_owned())
             .disabled(self.busy)
             .when(!self.busy, |el| {
-                el.on_click(cx.listener(|this, _, _, cx| {
+                el.on_click(cx.listener(|this, _, window, cx| {
                     this.selection.clear();
+                    // Clearing hides the selection bar; keep focus mounted on Photos.
+                    this.focus.focus(window, cx);
                     cx.notify();
                 }))
             });
@@ -906,9 +1015,14 @@ impl PhotosPane {
             .flex_none()
             .flex_wrap()
             .justify_between()
+            .px_3()
+            .py_1p5()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().primary.opacity(0.35))
+            .bg(cx.theme().list_active)
             .child(
                 row()
-                    .child(select)
                     .child(
                         div()
                             .id("photos-selection-count")
@@ -1159,6 +1273,9 @@ impl PhotosPane {
         window: &Window,
         cx: &Context<'_, Self>,
     ) -> Stateful<Div> {
+        if !self.selection.selected.is_empty() || self.busy {
+            return gallery;
+        }
         let prior = self.wide_gallery_chrome;
         let viewport = content_viewport(window);
         let pane = cx.weak_entity();
@@ -1222,6 +1339,8 @@ impl PhotosPane {
         };
         let identify = photo.filename.as_deref().unwrap_or(&photo.pid);
         let album = photo.album_name.as_deref().unwrap_or_default();
+        let select_button =
+            Self::tile_select_button(index, key.clone(), identify, selected, enabled, cx);
         let open = div()
             .id(tile_id)
             .debug_selector(|| format!("photos-media-{index}"))
@@ -1257,20 +1376,18 @@ impl PhotosPane {
                 )
             })
             .when(enabled, |el| {
-                el.cursor_pointer().on_click(cx.listener(
-                    move |this, event: &ClickEvent, window, cx| {
-                        if !this.accepts_rendered_action(generation, window, cx) {
-                            return;
-                        }
-                        let modifiers = event.modifiers();
-                        if modifiers.shift || modifiers.control || modifiers.platform {
-                            this.select_tile(&key, modifiers.shift, cx);
-                            this.focus.focus(window, cx);
-                        } else {
-                            this.open_photo_from_tile(key.clone(), opener.clone(), window, cx);
-                        }
-                    },
-                ))
+                el.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if !this.accepts_rendered_action(generation, window, cx) {
+                        return;
+                    }
+                    let modifiers = event.modifiers();
+                    if modifiers.shift || modifiers.control || modifiers.platform {
+                        this.select_tile(&key, modifiers.shift, cx);
+                        this.focus.focus(window, cx);
+                    } else {
+                        this.open_photo_from_tile(key.clone(), opener.clone(), window, cx);
+                    }
+                }))
             });
         div()
             .flex()
@@ -1291,14 +1408,44 @@ impl PhotosPane {
                 cx.theme().border
             })
             .child(open)
-            .child(Self::tile_footer(index, photo, enabled, selected, cx))
+            .child(Self::tile_footer(photo, select_button, cx))
+    }
+
+    fn tile_select_button(
+        index: usize,
+        select_key: (String, String),
+        identify: &str,
+        selected: bool,
+        enabled: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> Button {
+        let select_label = if selected {
+            tr("Deselect")
+        } else {
+            tr("Select")
+        };
+        Button::new(("photos-checkbox", index))
+            .xsmall()
+            .compact()
+            .rounded_full()
+            .when(selected, |btn| btn.icon(IconName::Check))
+            .selected(selected)
+            .toggled(selected)
+            .disabled(!enabled)
+            .when_else(selected, ButtonVariants::primary, Button::outline)
+            .accessibility_label(format!("{select_label} {identify}"))
+            .tooltip(select_label)
+            .debug_selector(|| format!("photos-select-{index}"))
+            .when(enabled, |el| {
+                el.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    this.select_tile(&select_key, event.modifiers().shift, cx);
+                }))
+            })
     }
 
     fn tile_footer(
-        index: usize,
         photo: &PhotoItem,
-        enabled: bool,
-        selected: bool,
+        select_button: Button,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
         let identify = photo.filename.as_deref().unwrap_or(&photo.pid);
@@ -1307,16 +1454,17 @@ impl PhotosPane {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(identify);
-        let label = if selected {
-            tr("Deselect")
-        } else {
-            tr("Select")
-        };
         let key = photo_key(photo);
         let footer_id = ElementId::from((
-            ElementId::from((ElementId::from("photo-tile-footer"), key.0.clone())),
-            key.1.clone(),
+            ElementId::from((ElementId::from("photo-tile-footer"), key.0)),
+            key.1,
         ));
+        let status_dot = match photo.status.as_str() {
+            "uploaded" => cx.theme().success,
+            "pending" => cx.theme().warning,
+            "failed" => cx.theme().danger,
+            _ => cx.theme().muted_foreground,
+        };
         let flags = format!(
             "{:.1}{}{}",
             photo.photo_score,
@@ -1338,6 +1486,7 @@ impl PhotosPane {
             .flex_none()
             .flex_col()
             .justify_center()
+            .gap_0p5()
             .px_1p5()
             .child(
                 div()
@@ -1353,7 +1502,8 @@ impl PhotosPane {
                     .justify_between()
                     .gap_1()
                     .min_w_0()
-                    .child(
+                    .child(div().size_1p5().flex_none().rounded_full().bg(status_dot))
+                    .child(numeric_font_in(
                         div()
                             .min_w_0()
                             .flex_1()
@@ -1368,23 +1518,9 @@ impl PhotosPane {
                                 "{} · {flags}",
                                 photo_status_label(&photo.status)
                             ))),
-                    )
-                    .child(
-                        Button::new(("photos-checkbox", index))
-                            .xsmall()
-                            .compact()
-                            .label(label)
-                            .selected(selected)
-                            .toggled(selected)
-                            .disabled(!enabled)
-                            .accessibility_label(format!("{label} {identify}"))
-                            .debug_selector(|| format!("photos-select-{index}"))
-                            .when(enabled, |el| {
-                                el.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                    this.select_tile(&key, event.modifiers().shift, cx);
-                                }))
-                            }),
-                    ),
+                        cx,
+                    ))
+                    .child(select_button),
             )
     }
 
@@ -1511,7 +1647,8 @@ impl PhotosPane {
             self.dialog_is_open(),
             window,
             cx,
-        );
+        )
+        .small();
         row()
             .child(
                 Pagination::new("photos-pages")
@@ -1527,9 +1664,11 @@ impl PhotosPane {
                         }
                     })),
             )
-            .child(div().w(px(75.)).child(jump_input))
+            .child(div().w(px(72.)).child(jump_input))
             .child(
                 Button::new("photos-page-go")
+                    .small()
+                    .outline()
                     .label(tr("Go"))
                     .accessibility_label(tr("Go to page"))
                     .debug_selector(|| "photos-page-go".into())
@@ -1733,10 +1872,12 @@ impl PhotosPane {
             .and_then(|detail| detail.item.filename.clone())
             .unwrap_or_else(|| format!("{uid} / {pid}"));
         let nav = [(-1, tr("Previous (←)")), (1, tr("Next (→)"))];
-        let max_height = (f32::from(content_viewport(window).height) * 0.75).max(180.);
+        let viewport = content_viewport(window);
+        let max_height = (f32::from(viewport.height) * 0.78).max(180.);
+        let dialog_width = (viewport.width - px(48.)).clamp(px(560.), px(1100.));
         dialog
             .title(tr("Photo preview"))
-            .w(px(1100.))
+            .w(dialog_width)
             .centered()
             .entrance(DialogEntrance::None)
             .close_button(false)
@@ -1889,7 +2030,15 @@ impl PhotosPane {
                             }),
                     ),
             )
-            .child(self.loupe_details(detail, cx))
+            .child(
+                div()
+                    .relative()
+                    .w(px(320.))
+                    .h_full()
+                    .flex_none()
+                    .child(self.loupe_details(detail, cx))
+                    .vertical_scrollbar(&self.loupe_details_scroll.handle),
+            )
     }
 
     fn loupe_details(
@@ -1903,13 +2052,14 @@ impl PhotosPane {
             .debug_selector(|| LOUPE_DETAILS_SELECTOR.to_owned())
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_1p5()
             .overflow_y_scroll()
             .track_scroll(&scroll.handle)
-            .w(px(300.))
-            .h_full()
-            .p_2()
-            .child(eyebrow(tr("LOCAL RECORD"), cx).mb_1());
+            .size_full()
+            .pl_2()
+            .pr_4()
+            .py_1()
+            .child(eyebrow(tr("LOCAL RECORD"), cx));
         let Some(detail) = detail else {
             return if let Some(error) = &self.loupe.error {
                 panel.child(
@@ -1959,11 +2109,14 @@ impl PhotosPane {
                     .debug_selector(|| LOUPE_DETAILS_ACTIONS_SELECTOR.to_owned())
                     .child(
                         Button::new("photos-loupe-cover")
+                            .small()
+                            .outline()
                             .label(if self.loupe.cover_busy {
                                 tr("Setting cover…")
                             } else {
                                 tr("Set as cover")
                             })
+                            .tooltip(tr("Saves locally and updates Google Photos."))
                             .disabled(!can_pick)
                             .track_focus(&scroll.actions[0])
                             .tab_stop(can_pick)
@@ -1974,6 +2127,9 @@ impl PhotosPane {
                     .when(!self.runtime.is_demo(), |row| {
                         row.child(
                             Button::new("photos-loupe-weibo")
+                                .small()
+                                .outline()
+                                .icon(IconName::ExternalLink)
                                 .label(tr("Open on Weibo"))
                                 .track_focus(&scroll.actions[1])
                                 .on_click(move |_, _, cx| cx.open_url(&weibo_url)),
@@ -2248,7 +2404,10 @@ fn ledger_copy_rows(
         let value = value?.clone();
         Some(
             Button::new(SharedString::from(format!("photos-copy-{label}")))
+                .small()
+                .outline()
                 .w_full()
+                .icon(IconName::Copy)
                 .track_focus(handle)
                 .debug_selector(move || selector.to_owned())
                 .accessibility_label(message("Copy {}: {}", &[&label, &value]))
@@ -2272,17 +2431,40 @@ fn ledger_copy_rows(
 fn ledger_tail(detail: &PhotoDetail, cx: &App) -> impl Iterator<Item = Div> {
     let photo = &detail.item;
     let error = photo.last_error.as_ref().map(|error| {
-        div().text_color(cx.theme().danger).child(message(
-            "Last error (attempt {}): {}",
-            &[&photo.attempts, &error],
-        ))
+        div()
+            .mt_1()
+            .p_2()
+            .rounded_md()
+            .bg(cx.theme().danger.opacity(0.10))
+            .text_xs()
+            .text_color(cx.theme().danger)
+            .child(message(
+                "Last error (attempt {}): {}",
+                &[&photo.attempts, &error],
+            ))
     });
-    error.into_iter().chain(
-        detail
-            .post_content
-            .clone()
-            .map(|post| div().p_2().child(post)),
-    )
+    let border = cx.theme().border;
+    let muted = cx.theme().muted_foreground;
+    error
+        .into_iter()
+        .chain(detail.post_content.clone().map(move |post| {
+            div()
+                .mt_2()
+                .pt_2()
+                .border_t_1()
+                .border_color(border)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(muted)
+                        .child(tr("Weibo post")),
+                )
+                .child(div().text_sm().whitespace_normal().child(post))
+        }))
 }
 
 impl Render for PhotosPane {
@@ -2314,11 +2496,8 @@ impl Render for PhotosPane {
             .gap_2()
             .when(!compact, Styled::size_full)
             .child(self.filter_card(compact, window, cx))
-            .when(
-                !self.page_items().is_empty() || !self.selection.selected.is_empty() || self.busy,
-                |content| content.child(self.selection_bar(cx)),
-            )
             .child(self.gallery(columns, tile, compact, window, cx));
+        let show_selection_bar = !self.selection.selected.is_empty() || self.busy;
         div()
             .id("photos-pane")
             .track_focus(&self.focus)
@@ -2353,6 +2532,9 @@ impl Render for PhotosPane {
                     )
                     .when(compact, |wrap| wrap.vertical_scrollbar(&self.body_scroll)),
             )
+            .when(show_selection_bar, |pane| {
+                pane.child(self.selection_bar(cx))
+            })
             .child(self.footer(compact, window, cx))
     }
 }
@@ -2763,10 +2945,10 @@ mod tests {
         for (width, height, expected_columns, expected_rows) in [
             (960., 560., 4, 2),
             (1024., 768., 5, 3),
-            (1280., 720., 6, 2),
-            (1440., 900., 7, 3),
-            (1600., 900., 8, 3),
-            (1920., 1080., 7, 3),
+            (1280., 720., 5, 2),
+            (1440., 900., 6, 3),
+            (1600., 900., 7, 3),
+            (1920., 1080., 9, 4),
         ] {
             let (columns, rows, tile, compact) = gallery_metrics(width, height);
             assert_eq!(
@@ -2791,12 +2973,12 @@ mod tests {
     #[test]
     fn wide_tiles_fit_the_measured_height_without_repaginating() {
         let (cols, rows, estimate, compact) = gallery_metrics(1280., 720.);
-        assert_eq!((cols, rows, compact), (6, 2, false));
-        assert_eq!(px(estimate), px(165.));
+        assert_eq!((cols, rows, compact), (5, 2, false));
+        assert_eq!(px(estimate), px(200.));
         let width = gallery_width(1280.);
-        let measured = 419.5;
+        let measured = 480.0;
         let fitted = fit_wide_tile(width, measured, cols, rows, estimate);
-        assert_eq!(px(fitted), px(158.));
+        assert_eq!(px(fitted), px(189.));
         assert!(rows as f32 * (fitted + TILE_FOOTER_HEIGHT) + GRID_GAP <= measured);
         assert!(fit_wide_tile(width, measured - 28., cols, rows, estimate) < fitted);
         assert_eq!(

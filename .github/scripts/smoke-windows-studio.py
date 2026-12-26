@@ -40,17 +40,12 @@ PHOTOS_PANE = (50026, "Photos")  # Pane's named Region maps to Group, not the si
 LAUNCHER_BUTTON = (50000, "Quick launcher")
 LAUNCHER_DIALOG = (50032, "Studio quick launcher")
 SEARCH = (50004, "Search Studio")
-STUDIO_MENU_BUTTON = (50000, "Studio menu")
 MENU_KIND = 50009  # UIA_MenuControlTypeId
-STUDIO_MENU = (MENU_KIND, "Studio menu")
 MENU_ITEM_KIND = 50011  # UIA_MenuItemControlTypeId
-MENU_ITEMS = tuple((MENU_ITEM_KIND, name) for name in (
-    "Dashboard", "Issues", "History", "Photos", "Albums", "Settings",
-    "Refresh Studio", "Activity", "Quick launcher"))
 KEYS = {"alt-4": 0x34, "alt-5": 0x35, "tab": 9, "right": 0x27, "enter": 13, "escape": 27}
 UIA_NAMES = tuple(dict.fromkeys(name for _, name in (
     PROFILE, OPENER, (50020, REVIEW_DETAIL), CANCEL, COMMIT, DASHBOARD, PHOTOS_PANE, LAUNCHER_BUTTON,
-    LAUNCHER_DIALOG, SEARCH, STUDIO_MENU_BUTTON, *MENU_ITEMS, COVER)))
+    LAUNCHER_DIALOG, SEARCH, COVER)))
 
 # Read only matching names, focused elements and menu/menu-item roles under
 # the launched HWND. Unexpected menus/items fail closed; no arbitrary names leave
@@ -65,7 +60,7 @@ if ($null -eq $root -or $root.Current.ProcessId -ne $owner) { throw 'UIA root ow
 Mark-Stage 'conditions'
 [string[]]$names = $env:W2G_UIA_NAMES.Split([char]'|')
 $visual = $env:W2G_UIA_VISUAL -eq 'discard'
-if ((-not $visual -and $names.Length -ne 18) -or
+if ((-not $visual -and $names.Length -ne 11) -or
         ($visual -and ($names.Length -ne 9 -or $names[7] -ne 'Accounts' -or
             $names[8] -ne 'Your edits in this work area have not been saved.' -or $names[2] -ne 'Live Feed Watch interval in minutes'))) {
     throw 'Unexpected fixture name set'
@@ -133,12 +128,6 @@ if (-not $visual) {
 $overlayCondition = [System.Windows.Automation.AndCondition]::new(
     $dialogName,
     $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window))
-if (-not $visual) {
-    $menuCondition = [System.Windows.Automation.AndCondition]::new(
-        $P::new($A::NameProperty, 'Studio menu'),
-        $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Menu))
-    $overlayCondition = [System.Windows.Automation.OrCondition]::new($overlayCondition, $menuCondition)
-}
 Mark-Stage 'find_all'
 $overlays = $root.FindAll($scope, $overlayCondition)
 if ($overlays.Count -eq 1) {
@@ -252,19 +241,6 @@ def menu_present(nodes):
     return any(n["kind"] in (MENU_KIND, MENU_ITEM_KIND) for n in nodes)
 
 
-def menu_ready(state):
-    nodes, inside = state["all"], state["inside"]
-    if (not focused(nodes, STUDIO_MENU) or matches(nodes, REVIEW) or matches(nodes, LAUNCHER_DIALOG)
-            or sum(n["kind"] == MENU_KIND for n in nodes) != 1
-            or any(sum(n["kind"] == MENU_ITEM_KIND for n in scope) != len(MENU_ITEMS)
-                   for scope in (nodes, inside))):
-        return False
-    return all(present(nodes, item) and present(inside, item)
-               and matches(nodes, item)[0]["enabled"] and matches(inside, item)[0]["enabled"]
-               and matches(nodes, item)[0]["id"] == matches(inside, item)[0]["id"]
-               for item in MENU_ITEMS)
-
-
 def scoped_detail_ready(state, detail):
     def exact(nodes):
         # The Kit text Label maps to a platform text control. Match the
@@ -296,20 +272,17 @@ def send_key(api, hwnd, pid, key, state, target=None):
     no_overlay = no_menu and not matches(nodes, REVIEW) and not matches(nodes, LAUNCHER_DIALOG)
     # Enter never activates a menu or launcher item or commits profile removal.
     if key == "enter":
-        require(target in (PROFILE, OPENER, CANCEL, LAUNCHER_BUTTON, STUDIO_MENU_BUTTON)
+        require(target in (PROFILE, OPENER, CANCEL, LAUNCHER_BUTTON)
                 and focused(nodes, target), "Enter requires exact unambiguous intended control focus")
         if target == CANCEL:
             require(review_ready(state) and no_menu and not matches(nodes, LAUNCHER_DIALOG),
                     "Cancel is not in the expected synthetic review")
         else:
-            require(no_overlay and (target not in (LAUNCHER_BUTTON, STUDIO_MENU_BUTTON)
-                                    or present(nodes, PHOTOS_PANE)),
+            require(no_overlay and (target != LAUNCHER_BUTTON or present(nodes, PHOTOS_PANE)),
                     "expected the intended workspace with no overlay")
     elif key == "escape":
         if target == LAUNCHER_DIALOG:
             ready = launcher_ready(state)
-        elif target == STUDIO_MENU:
-            ready = menu_ready(state)
         else:
             ready = target is None and review_ready(state) and no_menu and not matches(nodes, LAUNCHER_DIALOG)
         require(ready, "Escape requires the intended focused synthetic overlay")
@@ -485,20 +458,6 @@ class Journey:
             self.wait("review dismissed and exact opener focus restored", lambda s:
                       not matches(s["all"], REVIEW) and focused(s["all"], OPENER))
             require(snapshot(self.home) == before, "cancelling review changed synthetic fixture")
-        # Preserve the launcher-to-Albums journey above. Return to the owned
-        # Photos workspace and exercise only the menu's open/dismiss contract.
-        self.key("alt-4")
-        self.wait("Photos pane for Studio menu", lambda s: present(s["all"], PHOTOS_PANE))
-        opener = self.tab_to(STUDIO_MENU_BUTTON)
-        opener_id = matches(opener["all"], STUDIO_MENU_BUTTON)[0]["id"]
-        self.key("enter", STUDIO_MENU_BUTTON)
-        self.wait("focused Studio menu with all nine exact menu items inside", menu_ready)
-        self.key("escape", STUDIO_MENU)
-        self.wait("Studio menu dismissed and exact Photos trigger refocused", lambda s:
-                  not menu_present(s["all"]) and present(s["all"], PHOTOS_PANE)
-                  and focused(s["all"], STUDIO_MENU_BUTTON)
-                  and matches(s["all"], STUDIO_MENU_BUTTON)[0]["id"] == opener_id)
-        require(snapshot(self.home) == before, "Studio menu changed synthetic fixture")
         # Normal native Close targets only this owned HWND; no IPC or generic Alt-F4.
         foreground(self.api, self.hwnd, self.process.pid)
         require(self.api.PostMessageW(self.hwnd, 0x10, 0, 0), "owned Close request failed")
@@ -550,8 +509,7 @@ def run(binary):
     run_demo(binary, native_api(), Journey, "w2g-windows-smoke-")
     print("Windows Studio demo passed: Photos launcher focus restored and Alt+5 opened Albums, "
           "scoped profile removal Escape/Enter Cancel, opener focus restored, "
-          "Studio menu nine scoped items and Escape trigger focus, "
-          "synthetic fixture unchanged, clean Close. No menu-item invocation, tray or high-DPI claim.")
+          "synthetic fixture unchanged, clean Close. No tray or high-DPI claim.")
 
 
 if __name__ == "__main__":

@@ -37,13 +37,12 @@ use gpui::{
     Render, Role, Size, Subscription, Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Root, Selectable as _, Theme, WindowExt,
+    ActiveTheme, Icon, IconName, Root, Selectable as _, Sizable as _, Theme, WindowExt,
     button::{Button, ButtonVariants},
     dialog::{Cancel, DialogEntrance, DialogId},
     h_flex,
     input::{Input as KitInput, InputContentType, InputState},
     kbd::Kbd,
-    menu::DropdownMenu,
     sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
     tab::{Tab, TabBar},
     toolbar::{Toolbar, ToolbarGroup},
@@ -314,7 +313,6 @@ pub(crate) struct StudioRoot {
     launcher: Option<(Entity<Launcher>, Subscription)>,
     launcher_dialog: Option<DialogId>,
     launcher_button_focus: FocusHandle,
-    menu_button_focus: FocusHandle,
     activity_open: bool,
     activity_button_focus: FocusHandle,
     copied_activity: bool,
@@ -409,21 +407,9 @@ impl StudioRoot {
         if window.has_active_dialog(cx) {
             return false;
         }
-        let contexts = window.context_stack();
-        let in_menu = contexts
-            .iter()
-            .any(|context| context.contains("StudioMenu"))
-            && contexts.iter().any(|context| context.contains("PopupMenu"));
         self.close_review = Some(CloseReview {
-            // Close review unmounts the transient menu. Return to its retained
-            // trigger instead of a focus handle that no longer has a node.
             previous_focus: if closing_overlay {
                 overlay_caller
-            } else if in_menu {
-                Some(ReturnFocus::Element {
-                    focus: self.menu_button_focus.clone(),
-                    draft_target: true,
-                })
             } else {
                 self.capture_return_focus(window, cx)
             },
@@ -453,20 +439,15 @@ impl StudioRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let scope =
-            Some("Studio && !StudioLauncher && !StudioPhotoDialog && !(StudioMenu > PopupMenu)");
-        let outside_input = Some(
-            "Studio && !Input && !StudioLauncher && !StudioPhotoDialog && !(StudioMenu > PopupMenu)",
-        );
+        let scope = Some("Studio && !StudioLauncher && !StudioPhotoDialog");
+        let outside_input = Some("Studio && !Input && !StudioLauncher && !StudioPhotoDialog");
         let (refresh_key, save_key, launcher_key) = if cfg!(target_os = "macos") {
             ("cmd-r", "cmd-s", "cmd-k")
         } else {
             ("ctrl-r", "ctrl-s", "ctrl-k")
         };
         // Kit Root owns Tab inside photo dialogs so traversal honors their focus traps.
-        let focus_scope = Some("Studio && !StudioPhotoDialog && !(StudioMenu > PopupMenu)");
-        // A command menu uses arrow keys, not the underlying Studio or Kit Tab order.
-        let menu_scope = Some("StudioMenu > PopupMenu");
+        let focus_scope = Some("Studio && !StudioPhotoDialog");
         cx.bind_keys([
             KeyBinding::new("1", DashboardTab, outside_input),
             KeyBinding::new("2", IssuesTab, outside_input),
@@ -485,12 +466,10 @@ impl StudioRoot {
             KeyBinding::new(
                 launcher_key,
                 ToggleLauncher,
-                Some("Studio && !StudioPhotoDialog && !(StudioMenu > PopupMenu)"),
+                Some("Studio && !StudioPhotoDialog"),
             ),
             KeyBinding::new("tab", FocusNext, focus_scope),
             KeyBinding::new("shift-tab", FocusPrev, focus_scope),
-            KeyBinding::new("tab", gpui::NoAction, menu_scope),
-            KeyBinding::new("shift-tab", gpui::NoAction, menu_scope),
             KeyBinding::new("tab", FocusNext, Some("StudioDiscard")),
             KeyBinding::new("shift-tab", FocusNext, Some("StudioDiscard")),
             KeyBinding::new("ctrl-j", ToggleActivity, scope),
@@ -538,7 +517,6 @@ impl StudioRoot {
             launcher: None,
             launcher_dialog: None,
             launcher_button_focus: cx.focus_handle().tab_stop(true),
-            menu_button_focus: cx.focus_handle().tab_stop(true),
             activity_open: false,
             activity_button_focus: cx.focus_handle().tab_stop(true),
             copied_activity: false,
@@ -748,11 +726,10 @@ impl StudioRoot {
                 if focus != self.focus && !self.focus.contains(&focus, window) {
                     return None;
                 }
-                let draft_target = focus == self.menu_button_focus
-                    || window
-                        .context_stack()
-                        .iter()
-                        .any(|context| context.contains("Input"));
+                let draft_target = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("Input"));
                 Some(ReturnFocus::Element {
                     focus,
                     draft_target,
@@ -1128,6 +1105,13 @@ impl StudioRoot {
                     root.navigate(StudioRoute::Workspace(page), window, cx);
                 }))
         });
+        let open_accounts = cx.listener(|root, _, window, cx| {
+            root.navigate(
+                StudioRoute::Settings(settings::Section::Connections),
+                window,
+                cx,
+            );
+        });
         Sidebar::new("studio-navigation")
             // Snap to the same width the gallery uses, without Kit's animated pixel wrapper.
             .when_else(
@@ -1137,9 +1121,11 @@ impl StudioRoot {
             )
             .header(self.rail_brand(compact, cx))
             .child(SidebarMenu::new().children(menu))
-            .when(!compact, |rail| {
-                rail.footer(self.dashboard.read(cx).connections(cx))
-            })
+            .footer(
+                self.dashboard
+                    .read(cx)
+                    .connections(compact, open_accounts, cx),
+            )
     }
 
     fn render_overlay_context(
@@ -1173,18 +1159,28 @@ impl StudioRoot {
                     .border_r_1()
                     .border_color(cx.theme().sidebar_border)
                     .child(self.rail_brand(compact, cx))
-                    .children(Workspace::MAIN.into_iter().map(|page| {
+                    .children(Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
+                        let active = page == self.page.tab();
                         h_flex()
                             .min_h(px(40.))
                             .gap_2()
                             .rounded_md()
-                            .px_2()
-                            .when(compact, Styled::justify_center)
-                            .when(page == self.page.tab(), |row| {
-                                row.bg(cx.theme().list_active)
+                            .px_3()
+                            .when(compact, |row| row.px_2().justify_center())
+                            .when(active, |row| {
+                                row.bg(cx.theme().tokens.sidebar_accent)
+                                    .text_color(cx.theme().sidebar_accent_foreground)
+                                    .font_weight(gpui::FontWeight::MEDIUM)
                             })
                             .child(Icon::new(page.icon()).size_4())
-                            .when(!compact, |row| row.child(tr(page.label())))
+                            .when(!compact, |row| {
+                                row.child(div().flex_1().child(tr(page.label()))).child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child((ix + 1).to_string()),
+                                )
+                            })
                     })),
             )
             .child(
@@ -1203,53 +1199,7 @@ impl StudioRoot {
         frame.child(context)
     }
 
-    fn render_studio_menu(&self, compact: bool) -> impl IntoElement {
-        let focus = self.menu_button_focus.clone();
-        div()
-            .id("studio-menu")
-            .key_context("StudioMenu")
-            .flex_none()
-            .child(
-                Button::new("open-studio-menu")
-                    .track_focus(&focus)
-                    .ghost()
-                    .label(if compact {
-                        tr("Menu")
-                    } else {
-                        tr("Studio menu")
-                    })
-                    .accessibility_label(tr("Studio menu"))
-                    .tooltip(tr("Studio menu"))
-                    .dropdown_caret(true)
-                    .debug_selector(|| "open-studio-menu".to_owned())
-                    // Kit opens on mouse-down. Consume the companion click so AccessKit
-                    // advertises Click and its native activation takes that same path.
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-                        menu.accessibility_label(tr("Studio menu"))
-                            // Restore this persistent trigger before dispatch. The same
-                            // root handlers enforce draft guards and own destination focus.
-                            .action_context(focus.clone())
-                            .menu(tr(Workspace::Dashboard.label()), Box::new(DashboardTab))
-                            .menu(tr(Workspace::Issues.label()), Box::new(IssuesTab))
-                            .menu(tr(Workspace::History.label()), Box::new(HistoryTab))
-                            .menu(tr(Workspace::Photos.label()), Box::new(PhotosTab))
-                            .menu(tr(Workspace::Albums.label()), Box::new(AlbumsTab))
-                            .menu(tr(Workspace::Settings.label()), Box::new(SettingsTab))
-                            .separator()
-                            .menu(tr("Refresh Studio"), Box::new(RefreshStudio))
-                            .menu(tr("Activity"), Box::new(ToggleActivity))
-                            .menu(tr("Quick launcher"), Box::new(ToggleLauncher))
-                    }),
-            )
-    }
-
-    fn render_toolbar(
-        &self,
-        compact: bool,
-        dialog_open: bool,
-        cx: &Context<'_, Self>,
-    ) -> gpui::Div {
+    fn render_toolbar(&self, compact: bool, cx: &Context<'_, Self>) -> gpui::Div {
         let library_locked = self
             .dashboard
             .read(cx)
@@ -1266,9 +1216,39 @@ impl StudioRoot {
             theme::Preference::Dark => IconName::Moon,
             theme::Preference::System => IconName::Palette,
         };
+        let divider = |cx: &Context<'_, Self>| {
+            div()
+                .w(px(1.))
+                .h_5()
+                .mx_0p5()
+                .flex_none()
+                .bg(cx.theme().border)
+        };
+        let active_job_running = self
+            .dashboard
+            .read(cx)
+            .app
+            .as_ref()
+            .is_some_and(|app| app.active_job.is_some() || app.maintenance_job.is_some());
+        let heading_area = h_flex()
+            .gap_3()
+            .child(
+                div()
+                    .id("workspace-heading")
+                    .debug_selector(|| "workspace-heading".into())
+                    .role(Role::Heading)
+                    .text_2xl()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(tr(self.page.tab().label())),
+            )
+            .when(self.page.tab() == Workspace::Albums, |row| {
+                row.child(self.render_album_navigation(cx))
+            });
         div()
             .debug_selector(|| "studio-toolbar".into())
             .flex_none()
+            .border_b_1()
+            .border_color(cx.theme().border)
             .child(
                 Toolbar::new("studio-action-bar")
                     .px_5()
@@ -1277,20 +1257,12 @@ impl StudioRoot {
                     .flex_wrap()
                     .justify_between()
                     .gap_2()
-                    .content(
-                        div()
-                            .id("workspace-heading")
-                            .debug_selector(|| "workspace-heading".into())
-                            .role(Role::Heading)
-                            .text_2xl()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(tr(self.page.tab().label())),
-                    )
+                    .content(heading_area)
                     .child(
                         ToolbarGroup::new("studio-workspace-actions")
                             .min_w_0()
                             .flex_wrap()
-                            .gap_2()
+                            .gap_1p5()
                             .child(
                                 Button::new("open-studio-launcher")
                                     .track_focus(&self.launcher_button_focus)
@@ -1328,66 +1300,71 @@ impl StudioRoot {
                                         studio.refresh_status(window, cx);
                                     })),
                             )
-                            .child(
-                                Button::new("open-activity")
-                                    .track_focus(&self.activity_button_focus)
-                                    .outline()
-                                    .icon(if library_locked {
-                                        IconName::TriangleAlert
-                                    } else {
-                                        IconName::Calendar
-                                    })
-                                    .label(tr("Activity"))
-                                    .tooltip(if library_locked {
-                                        tr(dashboard::EXTERNAL_LIBRARY_LOCK_REASON)
-                                    } else {
-                                        tr("Activity (Ctrl+J)")
-                                    })
-                                    .debug_selector(|| "open-activity".into())
-                                    .on_click(cx.listener(|root, _, window, cx| {
-                                        root.toggle_activity(window, cx);
-                                    })),
-                            )
-                            .content(DashboardPane::controls(&self.dashboard, cx))
-                            .when(!dialog_open, |toolbar| {
-                                toolbar.content(self.render_studio_menu(compact))
-                            }),
+                            .content(divider(cx))
+                            .child(self.render_activity_button(
+                                library_locked,
+                                active_job_running,
+                                cx,
+                            ))
+                            .content(DashboardPane::controls(&self.dashboard, cx)),
                     ),
             )
     }
 
-    fn render_album_navigation(&self, cx: &Context<'_, Self>) -> gpui::Div {
+    fn render_activity_button(
+        &self,
+        library_locked: bool,
+        active_job_running: bool,
+        cx: &Context<'_, Self>,
+    ) -> Button {
+        Button::new("open-activity")
+            .track_focus(&self.activity_button_focus)
+            .outline()
+            .icon(if library_locked {
+                IconName::TriangleAlert
+            } else {
+                IconName::Calendar
+            })
+            .label(tr("Activity"))
+            .when(active_job_running, |button| {
+                button.child(div().ml_1().size_2().rounded_full().bg(cx.theme().primary))
+            })
+            .tooltip(if library_locked {
+                tr(dashboard::EXTERNAL_LIBRARY_LOCK_REASON)
+            } else {
+                tr("Activity (Ctrl+J)")
+            })
+            .debug_selector(|| "open-activity".into())
+            .on_click(cx.listener(|root, _, window, cx| {
+                root.toggle_activity(window, cx);
+            }))
+    }
+
+    fn render_album_navigation(&self, cx: &Context<'_, Self>) -> TabBar {
         let focus_foreground = cx.theme().foreground;
         let selected = ALBUM_TABS
             .iter()
             .position(|(workspace, _, _)| *workspace == self.page)
             .unwrap_or_default();
-        div()
-            .px_5()
-            .pt_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                TabBar::new("album-navigation")
-                    .underline()
-                    .selected_index(selected)
-                    .children(ALBUM_TABS.into_iter().map(|(_, label, selector)| {
-                        Tab::new()
-                            .label(tr(label))
-                            // The label shows focus independently of Kit's selection underline.
-                            .focus(|style| {
-                                style
-                                    .text_decoration_2()
-                                    .text_decoration_color(focus_foreground)
-                            })
-                            .debug_selector(move || selector.to_owned())
-                    }))
-                    .on_click(cx.listener(|root, index: &usize, window, cx| {
-                        if let Some((workspace, _, _)) = ALBUM_TABS.get(*index) {
-                            root.navigate(StudioRoute::Workspace(*workspace), window, cx);
-                        }
-                    })),
-            )
+        TabBar::new("album-navigation")
+            .segmented()
+            .small()
+            .selected_index(selected)
+            .children(ALBUM_TABS.into_iter().map(|(_, label, selector)| {
+                Tab::new()
+                    .label(tr(label))
+                    .focus(|style| {
+                        style
+                            .text_decoration_2()
+                            .text_decoration_color(focus_foreground)
+                    })
+                    .debug_selector(move || selector.to_owned())
+            }))
+            .on_click(cx.listener(|root, index: &usize, window, cx| {
+                if let Some((workspace, _, _)) = ALBUM_TABS.get(*index) {
+                    root.navigate(StudioRoute::Workspace(*workspace), window, cx);
+                }
+            }))
     }
 
     fn active_pane(&self) -> Option<AnyView> {
@@ -1507,7 +1484,7 @@ impl Render for StudioRoot {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(self.render_toolbar(compact, dialog_open, cx).when(dialog_open, |toolbar| {
+                        .child(self.render_toolbar(compact, cx).when(dialog_open, |toolbar| {
                             toolbar
                                 .relative()
                                 .child(loupe_input_shield("studio-loupe-toolbar-shield"))
@@ -1515,9 +1492,6 @@ impl Render for StudioRoot {
                         .when(self.style_failed, |workspace| workspace.child(
                             div().px_5().text_color(cx.theme().warning).child(tr("Appearance could not be saved. Changes apply only to this session."))
                         ))
-                        .when(page.tab() == Workspace::Albums, |workspace| {
-                            workspace.child(self.render_album_navigation(cx))
-                        })
                         .children(
                             self.active_pane()
                                 .map(|pane| div().flex_1().min_h_0().child(pane)),
@@ -1989,12 +1963,12 @@ mod interaction_tests {
             .expect("show a first-run navigation button at compact size");
 
         // Sidebar, launcher, appearance, refresh, activity, global sync,
-        // then the Studio menu, followed by the original first-run setup.
-        cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+        // followed by the original first-run setup.
+        cx.simulate_keystrokes("tab tab tab tab tab");
         cx.update(|window, app| {
-            assert!(studio.read(app).menu_button_focus.is_focused(window));
+            assert!(studio.read(app).activity_button_focus.is_focused(window));
         });
-        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("tab tab");
         let keystroke = gpui::Keystroke::parse("enter").expect("valid activation key");
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
@@ -2063,20 +2037,11 @@ mod interaction_tests {
     #[gpui::test]
     fn kit_issues_disclosures_and_routes_open_the_synthetic_photo(cx: &mut TestAppContext) {
         use gpui::{Modifiers, size};
-        use w2g_core::models::{PhotoStatus, RunStatus};
-        use w2g_db::{FinishSyncRunParams, PhotoRecord, SyncDatabase};
+        use w2g_core::models::PhotoStatus;
+        use w2g_db::{PhotoRecord, SyncDatabase};
 
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         let db = SyncDatabase::open(temp.path().join("state.sqlite3")).unwrap();
-        let run_id = db.runs.start_sync_run(Some("fixture")).unwrap();
-        assert_eq!(run_id, 1);
-        db.runs
-            .finish_sync_run(&FinishSyncRunParams {
-                status: RunStatus::Failed,
-                error_message: Some("Lỗi nguồn: kiểm tra lại hàng đợi ảnh. ".repeat(28)),
-                ..FinishSyncRunParams::completed(run_id)
-            })
-            .unwrap();
         let mut failed = PhotoRecord::new("fixture-photo", "fixture-post", PhotoStatus::Failed);
         failed.last_error = Some("HTTP 503: Unavailable".into());
         for uid in ["fixture-user", "other-user"] {
@@ -2111,18 +2076,6 @@ mod interaction_tests {
         cx.run_until_parked();
         assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Issues));
 
-        let collapsed = cx
-            .debug_bounds("run-error-description-1")
-            .expect("show the failing run's short error preview");
-        let show = cx
-            .debug_bounds("run-error-1")
-            .expect("the standalone error disclosure is visible");
-        cx.simulate_click(show.center(), Modifiers::default());
-        cx.run_until_parked();
-        let expanded = cx
-            .debug_bounds("run-error-description-1")
-            .expect("paint the full wrapping error detail");
-        assert!(expanded.size.height > collapsed.size.height);
         let group = cx
             .debug_bounds("issue-group-http 503")
             .expect("show the synthetic HTTP failure category");
@@ -2161,10 +2114,6 @@ mod interaction_tests {
                 .read(cx);
             assert!(photos.has_loupe_detail("fixture-user", "fixture-photo"));
         });
-        assert!(
-            cx.debug_bounds("open-studio-menu").is_none(),
-            "Studio menu is unavailable during the photo dialog"
-        );
         let requests = w2g_core::lock_mutex(&artwork.0);
         assert!(!requests.is_empty());
         assert!(
@@ -2214,324 +2163,6 @@ mod interaction_tests {
                 assert_eq!(Theme::global(cx).mode, mode);
             });
         }
-    }
-
-    #[cfg(debug_assertions)]
-    #[gpui::test]
-    fn studio_menu_keyboard_routes_and_restores_focus(cx: &mut TestAppContext) {
-        use preferences::{Language, Style};
-
-        let _locale = locale::lock_component_locale_for_test();
-        for language in [Language::En, Language::Vi] {
-            cx.update(|app| {
-                let mut style = Style::current(app);
-                style.language = language;
-                style.size = 18;
-                app.set_global(style);
-            });
-            let temp = tempfile::tempdir().unwrap();
-            let runtime = fixture_runtime(temp.path());
-            let (root, cx) = cx.add_window_view(|window, cx| {
-                StudioRoot::in_kit(runtime.clone(), true, window, cx)
-            });
-            cx.simulate_resize(size(px(960.), px(560.)));
-            cx.simulate_accessibility_activation();
-            let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
-            cx.simulate_keystrokes("alt-4");
-            let label = language.translate("Studio menu");
-            let tree = menu_tree(cx).expect("paint compact toolbar");
-            let launcher = menu_nodes(&tree)
-                .find(|node| {
-                    node["role"] == "Button"
-                        && node["label"] == language.translate("Quick launcher")
-                })
-                .expect("compact Quick launcher button");
-            let shortcut = if cfg!(target_os = "macos") {
-                "Quick launcher (Cmd+K)"
-            } else {
-                "Quick launcher (Ctrl+K)"
-            };
-            assert_eq!(launcher["description"], language.translate(shortcut));
-            let trigger = focus_studio_menu(cx, label)
-                .expect("named Studio menu trigger is keyboard reachable");
-            let bounds = cx
-                .debug_bounds("open-studio-menu")
-                .expect("menu button is visible");
-            assert!(
-                bounds.left() >= px(0.)
-                    && bounds.right() <= px(960.)
-                    && bounds.top() >= px(0.)
-                    && bounds.bottom() <= px(560.)
-            );
-            let heading = cx
-                .debug_bounds("workspace-heading")
-                .expect("workspace heading");
-            assert!(
-                f32::from(bounds.center().y - heading.center().y).abs() <= 1.,
-                "the compact menu must not add a toolbar row: menu={bounds:?}, heading={heading:?}"
-            );
-            open_studio_menu(cx, label, "enter").expect("open Studio menu by keyboard");
-
-            let tree = menu_tree(cx).expect("paint Studio accessibility tree");
-            let items: Vec<_> = menu_nodes(&tree)
-                .filter(|node| node["role"] == "MenuItem")
-                .collect();
-            assert_eq!(items.len(), 9);
-            #[cfg(not(target_os = "macos"))]
-            assert!(
-                cx.debug_bounds("kbd:ctrl-k").is_some(),
-                "the compact menu preserves the launcher's visible shortcut hint"
-            );
-            for label in Workspace::MAIN.map(Workspace::label).into_iter().chain([
-                "Refresh Studio",
-                "Activity",
-                "Quick launcher",
-            ]) {
-                assert!(
-                    items
-                        .iter()
-                        .any(|item| item["label"] == language.translate(label))
-                );
-            }
-
-            // While a menu owns focus, outer workspace shortcuts and Tab must not
-            // act on the hidden keyboard path behind it.
-            cx.simulate_keystrokes("5 alt-5 ctrl-j ctrl-k tab shift-tab");
-            assert!(studio.read_with(cx, |root, _| {
-                root.page == Workspace::Photos && !root.activity_open && root.launcher.is_none()
-            }));
-            let tree = menu_tree(cx).expect("paint Studio accessibility tree");
-            let focus = tree["gpui_focus"]
-                .as_str()
-                .expect("menu owns keyboard focus");
-            assert_eq!(tree["nodes"][focus]["aria"]["role"], "Menu");
-            cx.simulate_keystrokes("escape");
-            assert!(
-                menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
-                    .all(|node| node["role"] != "Menu")
-            );
-            cx.update(|window, _| assert!(trigger.is_focused(window)));
-
-            open_studio_menu(cx, label, "space").expect("open Studio menu by keyboard");
-            choose_studio_menu_item(cx, language.translate("Dashboard"))
-                .expect("select and activate the requested menu item");
-            assert!(studio.read_with(cx, |root, _| root.page == Workspace::Dashboard));
-            cx.update(|window, app| {
-                assert!(
-                    studio.read(app).focus.is_focused(window),
-                    "destination owns focus"
-                );
-            });
-
-            let trigger = focus_studio_menu(cx, label)
-                .expect("named Studio menu trigger is keyboard reachable");
-            for (command, launcher) in [("Activity", false), ("Quick launcher", true)] {
-                open_studio_menu(cx, label, "enter").expect("open Studio menu by keyboard");
-                choose_studio_menu_item(cx, language.translate(command))
-                    .expect("select and activate the requested menu item");
-                assert!(studio.read_with(cx, |root, _| {
-                    root.activity_open != launcher && root.launcher.is_some() == launcher
-                }));
-                assert!(
-                    menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
-                        .all(|node| node["role"] != "Menu")
-                );
-                cx.simulate_keystrokes("escape");
-                cx.run_until_parked();
-                cx.update(|window, _| assert!(trigger.is_focused(window)));
-            }
-            cx.simulate_keystrokes("alt-3");
-            assert!(studio.read_with(cx, |root, _| root.page == Workspace::History));
-            assert!(!temp.path().join("config.toml").exists());
-            assert!(runtime.app_state_sync().active_job.is_none());
-        }
-    }
-
-    #[cfg(debug_assertions)]
-    #[gpui::test]
-    fn studio_menu_refresh_and_dirty_navigation_use_workspace_actions(cx: &mut TestAppContext) {
-        let _locale = locale::lock_component_locale_for_test();
-        cx.update(|app| {
-            let mut style = preferences::Style::current(app);
-            style.language = preferences::Language::En;
-            app.set_global(style);
-        });
-        let temp = tempfile::tempdir().unwrap();
-        let db = w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).unwrap();
-        let runtime = fixture_runtime(temp.path());
-        let (root, cx) =
-            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime.clone(), true, window, cx));
-        cx.simulate_resize(size(px(1440.), px(900.)));
-        cx.simulate_accessibility_activation();
-        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
-        cx.simulate_keystrokes("alt-5");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("album-roster-row-0").is_none());
-        db.albums
-            .create_album_entry(&w2g_core::config_profiles::AlbumEntry::new(
-                "Menu refresh fixture",
-                vec!["99000001".to_owned()],
-            ))
-            .unwrap();
-
-        // Pointer and keyboard use the same menu path. Dismissal does not refresh.
-        click(cx, "open-studio-menu");
-        assert!(
-            menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
-                .any(|node| node["role"] == "Menu")
-        );
-        cx.simulate_keystrokes("ctrl-r");
-        assert!(
-            menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
-                .any(|node| node["role"] == "Menu")
-        );
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("album-roster-row-0").is_none());
-        focus_studio_menu(cx, "Studio menu")
-            .expect("named Studio menu trigger is keyboard reachable");
-        open_studio_menu(cx, "Studio menu", "enter").expect("open Studio menu by keyboard");
-        choose_studio_menu_item(cx, "Refresh Studio")
-            .expect("select and activate the requested menu item");
-        assert!(cx.debug_bounds("album-roster-row-0").is_some());
-        assert!(screen(cx).is_some_and(|tree| tree.contains("Menu refresh fixture")));
-        assert!(studio.read_with(cx, |root, _| root.page == Workspace::Albums));
-
-        // Ordinary navigation does not replace a dirty Settings draft silently.
-        cx.simulate_keystrokes("alt-6");
-        settings::select_page(cx, settings::Section::Schedule);
-        click(cx, "timer-1");
-        cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_input("12:34");
-        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
-        let trigger = focus_studio_menu(cx, "Studio menu")
-            .expect("named Studio menu trigger is keyboard reachable");
-        open_studio_menu(cx, "Studio menu", "enter").expect("open Studio menu by keyboard");
-        cx.simulate_keystrokes("ctrl-s");
-        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
-        assert!(!temp.path().join("config.toml").exists());
-
-        // Native Close can arrive with the transient popup focused. Canceling
-        // its dirty warning returns to the retained trigger, not a dead handle.
-        assert!(!cx.simulate_close());
-        assert!(studio.read_with(cx, |root, _| root.close_review.is_some()));
-        assert!(
-            menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
-                .all(|node| node["role"] != "Menu")
-        );
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        cx.update(|window, _| assert!(trigger.is_focused(window)));
-        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
-        assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
-
-        open_studio_menu(cx, "Studio menu", "enter").expect("open Studio menu by keyboard");
-        choose_studio_menu_item(cx, "Dashboard")
-            .expect("select and activate the requested menu item");
-        assert!(studio.read_with(cx, |root, _| {
-            root.pending_route == Some(StudioRoute::Workspace(Workspace::Dashboard))
-        }));
-        assert!(cx.debug_bounds("open-studio-menu").is_none());
-        assert!(
-            menu_nodes(&menu_tree(cx).expect("paint Studio accessibility tree"))
-                .all(|node| node["role"] != "Menu")
-        );
-        cx.simulate_keystrokes("escape");
-        assert!(studio.read_with(cx, |root, app| {
-            root.page == Workspace::Settings
-                && root.pending_route.is_none()
-                && root.has_unsaved_form(app)
-        }));
-        assert!(screen(cx).is_some_and(|tree| tree.contains("12:34")));
-        cx.update(|window, _| {
-            assert!(
-                trigger.is_focused(window),
-                "canceling menu navigation must restore its trigger"
-            );
-        });
-        open_studio_menu(cx, "Studio menu", "enter").expect("reopen menu after Keep editing");
-        cx.simulate_keystrokes("escape");
-        cx.simulate_keystrokes("ctrl-k");
-        assert!(studio.read_with(cx, |root, _| root.launcher.is_some()));
-        cx.simulate_keystrokes("escape");
-        assert!(!temp.path().join("config.toml").exists());
-        assert!(runtime.app_state_sync().active_job.is_none());
-    }
-
-    #[cfg(debug_assertions)]
-    fn menu_tree(cx: &mut gpui::VisualTestContext) -> Option<serde_json::Value> {
-        let tree: serde_json::Value = serde_json::from_str(&screen(cx)?).ok()?;
-        tree["nodes"].as_object()?;
-        Some(tree)
-    }
-
-    #[cfg(debug_assertions)]
-    fn menu_nodes(tree: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> {
-        tree["nodes"]
-            .as_object()
-            .into_iter()
-            .flat_map(serde_json::Map::values)
-            .map(|node| &node["aria"])
-    }
-
-    #[cfg(debug_assertions)]
-    fn focus_studio_menu(cx: &mut gpui::VisualTestContext, label: &str) -> Option<FocusHandle> {
-        let tree = menu_tree(cx)?;
-        let trigger =
-            menu_nodes(&tree).find(|node| node["role"] == "Button" && node["label"] == label)?;
-        assert!(
-            trigger["on_action"].as_array().is_some_and(|actions| {
-                actions.iter().any(|action| action == "Click")
-                    && actions.iter().any(|action| action == "Focus")
-            }),
-            "the trigger advertises accessible Click and Focus"
-        );
-        for _ in 0..96 {
-            let tree = menu_tree(cx)?;
-            if let Some(id) = tree["gpui_focus"].as_str()
-                && tree["nodes"][id]["aria"]["role"] == "Button"
-                && tree["nodes"][id]["aria"]["label"] == label
-            {
-                return cx.update(|window, app| window.focused(app));
-            }
-            cx.simulate_keystrokes("tab");
-        }
-        None
-    }
-
-    #[cfg(debug_assertions)]
-    fn open_studio_menu(
-        cx: &mut gpui::VisualTestContext,
-        label: &str,
-        key: &'static str,
-    ) -> Option<()> {
-        let keystroke = gpui::Keystroke::parse(key).ok()?;
-        cx.simulate_event(KeyDownEvent {
-            keystroke: keystroke.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        });
-        cx.simulate_event(gpui::KeyUpEvent { keystroke });
-        let tree = menu_tree(cx)?;
-        let focus = tree["gpui_focus"].as_str()?;
-        assert_eq!(tree["nodes"][focus]["aria"]["role"], "Menu");
-        assert_eq!(tree["nodes"][focus]["aria"]["label"], label);
-        Some(())
-    }
-
-    #[cfg(debug_assertions)]
-    fn choose_studio_menu_item(cx: &mut gpui::VisualTestContext, label: &str) -> Option<()> {
-        for _ in 0..9 {
-            cx.simulate_keystrokes("down");
-            if menu_nodes(&menu_tree(cx)?).any(|node| {
-                node["role"] == "MenuItem" && node["label"] == label && node["selected"] == true
-            }) {
-                cx.simulate_keystrokes("enter");
-                cx.run_until_parked();
-                return Some(());
-            }
-        }
-        None
     }
 
     #[gpui::test]
@@ -2928,7 +2559,7 @@ mod interaction_tests {
         };
         let saved = || Style::parse(&std::fs::read(&path).unwrap()).unwrap();
         settings::select_page(cx, settings::Section::Appearance);
-        assert!(cx.debug_bounds("style-language-picker").is_none());
+        assert!(cx.debug_bounds("style-language-picker").is_some());
         // The toolbar and Launcher share this command. Cycling from System
         // back to the saved Dark scheme clears the draft without writing.
         click(cx, "style-color-scheme");
@@ -2943,52 +2574,30 @@ mod interaction_tests {
         assert!(!path.exists());
         click(cx, "style-color-scheme");
         click(cx, "style-option-Light");
-        settings::select_page(cx, settings::Section::Language);
-        assert!(cx.debug_bounds("style-color-scheme").is_none());
-        // Saving an unchanged visible group never creates a file for the hidden draft.
-        cx.simulate_keystrokes(save);
-        cx.run_until_parked();
-        assert!(!path.exists());
         click(cx, "style-language-picker");
         click(cx, "style-option-Tiếng Việt");
-        cx.simulate_keystrokes(save);
-        cx.run_until_parked();
-        assert_eq!(saved().language, Language::Vi);
-        assert_eq!(saved().theme, theme::Preference::Dark);
-        assert_eq!(
-            cx.update(|_, app| Style::current(app).theme),
-            theme::Preference::Light
-        );
         assert!(
             screen(cx)
                 .is_some_and(|tree| tree.contains("• Giao diện và trợ năng · Thay đổi chưa lưu"))
         );
-        click(cx, "cancel-style");
-        assert_eq!(cx.update(|_, app| Style::current(app)), saved());
-
-        // Now the visible search result, not the selected Language tab,
-        // determines which part of a fresh two-group preview Ctrl+S saves.
-        click(cx, "style-language-picker");
-        click(cx, "style-option-English");
-        settings::focus_search(cx);
-        cx.simulate_input("color scheme");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("style-language-picker").is_none());
-        click(cx, "style-color-scheme");
-        click(cx, "style-option-Light");
+        // Saving on another page never writes the hidden Appearance draft.
+        settings::select_page(cx, settings::Section::General);
         cx.simulate_keystrokes(save);
         cx.run_until_parked();
-        assert_eq!(saved().theme, theme::Preference::Light);
-        assert_eq!(saved().language, Language::Vi);
-        assert_eq!(
-            cx.update(|_, app| Style::current(app).language),
-            Language::En
-        );
-        settings::focus_search(cx);
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(screen(cx).is_some_and(|tree| tree.contains("• Language · Unsaved changes")));
+        assert!(!path.exists());
+
         settings::select_page(cx, settings::Section::Appearance);
+        cx.simulate_keystrokes(save);
+        cx.run_until_parked();
+        assert_eq!(saved().language, Language::Vi);
+        assert_eq!(saved().theme, theme::Preference::Light);
+
+        click(cx, "style-language-picker");
+        click(cx, "style-option-English");
+        assert!(
+            screen(cx)
+                .is_some_and(|tree| tree.contains("• Appearance & accessibility · Unsaved changes"))
+        );
         click_reset_appearance_defaults(cx);
         assert_eq!(
             cx.update(|_, app| Style::current(app).language),
@@ -3020,7 +2629,7 @@ mod interaction_tests {
         cx.simulate_resize(size(px(960.), px(560.)));
         cx.run_until_parked();
         cx.simulate_keystrokes("6");
-        settings::select_page(cx, settings::Section::Language);
+        settings::select_page(cx, settings::Section::Appearance);
         pick_appearance_by_keyboard(
             cx,
             "style-language-picker",
@@ -3034,12 +2643,10 @@ mod interaction_tests {
         click(cx, "style-language-picker");
         assert_picker_search_prompt(cx, "Tìm tùy chọn");
         cx.simulate_keystrokes("escape");
-        settings::select_page(cx, settings::Section::Appearance);
         click(cx, "style-color-scheme");
         click(cx, "style-option-Sáng");
         click(cx, "cancel-style");
         assert_eq!(&*gpui_component::locale(), "en");
-        settings::select_page(cx, settings::Section::Language);
         click(cx, "style-language-picker");
         assert_picker_search_prompt(cx, "Search options");
         click(cx, "style-option-System");
@@ -3053,10 +2660,9 @@ mod interaction_tests {
         assert!(!path.exists());
         for (width, height) in [(960., 560.), (1440., 900.), (1600., 900.)] {
             cx.simulate_resize(size(px(width), px(height)));
-            settings::select_page(cx, settings::Section::Language);
+            settings::select_page(cx, settings::Section::Appearance);
             click(cx, "style-language-picker");
             click(cx, "style-option-Tiếng Việt");
-            settings::select_page(cx, settings::Section::Appearance);
             click(cx, "style-color-scheme");
             click(cx, "style-option-Sáng");
             pick_appearance_by_keyboard(

@@ -13,9 +13,9 @@ Prefer `--toon` when reading CLI reports as an agent, especially long lists. Use
 Choose one flag per command.
 
 On Windows, use Windows Credential Manager via Desktop Studio (**Settings** →
-**Accounts**) or the `weibo2gphotos auth` CLI. On Linux, use the [read-only
-credential files](../../../README.md#set-up-linux-sync). Never put credentials
-in `config.toml` or repository files.
+**Accounts**) or the `weibo2gphotos auth` CLI. On Linux, use the
+[read-only credential files](../../../docs/linux.md#set-up-linux-sync). Never
+put credentials in `config.toml` or repository files.
 
 | Service | Configuration | Used for |
 | :--- | :--- | :--- |
@@ -66,7 +66,7 @@ cargo run --release -p weibo2gphotos -- auth clear all --toon
 ## Configure on Linux
 
 Mount already-authorized values as
-[owner-only files](../../../README.md#set-up-linux-sync) and run
+[owner-only files](../../../docs/linux.md#set-up-linux-sync) and run
 `weibo2gphotos auth status --toon`. Rotate or remove mounted files at their
 source, not with `auth set`, `auth qr-login`, `auth google-login` or `auth clear`.
 

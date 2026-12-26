@@ -50,7 +50,7 @@ still abort the run instead of silently skipping accounts.
 `WeiboClient` selects the session from `WEIBO_COOKIE` in the host credential
 backend (Windows Credential Manager via
 [`keyring.rs`](../../crates/weibo2gphotos/src/platform/keyring.rs), or an
-[owner-only mounted file on Linux](../../README.md#set-up-linux-sync)). The host
+[owner-only mounted file on Linux](../linux.md#set-up-linux-sync)). The host
 binary installs the backend, so offline tests never touch live credentials. On
 Windows, Studio **Sign in with QR…** and `weibo2gphotos auth qr-login`
 ([`qr_login.rs`](../../crates/w2g-weibo/src/qr_login.rs)) can establish an
@@ -105,7 +105,7 @@ for each service, using the
 [connection status names](../../crates/weibo2gphotos/src/desktop/types.rs) in
 `snake_case`. The top-level `writable` flag identifies a backend that supports
 credential writes. On Linux,
-[mounted credentials](../../README.md#headless-linux-x86_64) are reported as
+[mounted credentials](../linux.md#headless-linux-x86_64) are reported as
 `source: "credential_file"`, and `writable` is `false`. The `keyring_configured`
 field identifies entries in an actual keyring only. Update or remove Linux
 credential files at their source; `auth set`, `auth qr-login`,
@@ -498,7 +498,7 @@ hides the records it draws over.
 ## Desktop Studio lifecycle and IPC control
 
 Windows ships native GPUI Studio and a windowless launcher. The Linux CLI is
-headless by default; the [opt-in GPUI build](../../README.md#build-linux-studio)
+headless by default; the [opt-in GPUI build](../linux.md#build-linux-studio)
 runs Studio in a graphical session. The CLI controls the resident Studio over
 authenticated loopback IPC, not a separate worker service.
 
