@@ -234,6 +234,7 @@ fn commit_inputs<'a>(
         // A batch may attach a library item shared with an out-of-scope account.
         // Leave automatic metadata to the next run's ownership-filtered startup.
         curate_metadata: !ctx.scoped_run && ctx.default_filters.metadata_mode.curates(),
+        selected_album_uids: Some(&batch.uids),
     };
     let input = CommitAlbumBatchInput {
         album_name: &batch.album_name,
@@ -467,7 +468,6 @@ fn preattach_group_albums(
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
-                let store = DbAlbumStore(&ctx.db);
                 loop {
                     if auth_aborted.load(Ordering::Acquire) {
                         break;
@@ -476,6 +476,7 @@ fn preattach_group_albums(
                     let Some(task) = tasks.get(idx) else {
                         break;
                     };
+                    let store = DbAlbumStore(&ctx.db, Some(&batches[task.batch_idx].uids));
                     let res = match attach_uploaded_items_to_album(
                         &ctx.gp_client,
                         AttachAlbumRequest {

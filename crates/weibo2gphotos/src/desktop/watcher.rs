@@ -31,6 +31,7 @@ use w2g_sync::discovery::watch::{
     WATCH_RECHECKS_PER_TICK, WatchBatch, WatchPollOutcome, WatchPollRequest, WatchRecheckUpdate,
     fetch_watch_posts_details, fetch_watch_rechecks, poll_watch_feed,
 };
+use w2g_sync::run_plan::PlanOrigin;
 use w2g_weibo::client::WeiboClient;
 
 use crate::desktop::auth_probe::AuthProbe;
@@ -1047,7 +1048,10 @@ impl LiveWatchLoop {
         interval_minutes: u32,
     ) -> Duration {
         if !deps.jobs.scheduler_slots().sync.is_busy()
-            && deps.jobs.start_sync(&SyncStartReq::default()).is_ok()
+            && deps
+                .jobs
+                .start_sync_from(&SyncStartReq::default(), None, PlanOrigin::Watch)
+                .is_ok()
         {
             session.consecutive_errors = 0;
             log_info(

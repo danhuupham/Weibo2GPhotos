@@ -18,6 +18,34 @@ pub(in crate::desktop) struct AlbumPreview {
 }
 
 impl DesktopRuntime {
+    /// Offline inspection only: never start a job or use a credential-bearing settings loader.
+    pub(in crate::desktop) fn inspect_saved_sync_plan(
+        &self,
+        selection: Option<(String, Vec<String>)>,
+    ) -> Result<w2g_sync::run_plan::SyncRunPlan, BackendError> {
+        let args = w2g_core::config::LoadSettingsArgs {
+            config: self.inner.config_path.clone(),
+            db: self.db_path().to_path_buf(),
+            album: selection.as_ref().map(|(name, _)| name.clone()),
+            ..Default::default()
+        };
+        let plan = w2g_sync::run_plan::inspect_sync_plan(
+            &args,
+            &self.inner.app_home,
+            w2g_sync::run_plan::PlanOrigin::Studio,
+        )
+        .map_err(|error| BackendError::bad_request(error.to_string()))?;
+        if let Some((name, sources)) = selection
+            && !matches!(plan.albums.as_slice(), [album]
+                if !sources.is_empty() && album.local_name == name && album.uids == sources)
+        {
+            return Err(BackendError::conflict(
+                "The saved sources changed. Refresh the album and review it again.",
+            ));
+        }
+        Ok(plan)
+    }
+
     pub(in crate::desktop) fn preview_album(
         &self,
         album: &str,

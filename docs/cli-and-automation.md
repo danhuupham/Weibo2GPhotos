@@ -58,6 +58,32 @@ Keep the same app home and album name for the following steps. In PowerShell,
 
 ## Preview one album
 
+**Inspect the plan without running anything.** In Studio, choose **Inspect
+sync plan** in the Quick launcher for all sources, or **Inspect plan** in an
+album for that saved profile. The equivalent CLI commands are:
+
+```console
+weibo2gphotos sync --plan
+weibo2gphotos sync --plan --album "Event Archive" --wall-pages 1 --json
+weibo2gphotos sync --plan --uids "100,200" --album "Event Archive" --toon
+```
+
+The plan reads local state only: it does not read provider credentials, start a
+job, update the queue or verify remote access. Local album numbers and saved
+Google album IDs are shown separately. Pending counts are a snapshot, not a
+prediction. Missing or conflicting bindings block remote writes; a saved ID
+must still pass the access check at execution. Add `--dry-run` to `--plan`
+to inspect dry-run permissions **without** starting discovery. JSON and TOON
+use the discriminator `kind: "sync_run_plan"`; these reports are not
+execution receipts.
+With explicit `--uids`, the request targets one local album. For UIDs
+already saved under an album, name that same album. UIDs saved under different
+albums require separate explicit-UID runs, or select the albums themselves.
+An omitted `--album` targets `Weibo Photos`; it does not silently relocate
+an existing UID to that album. The plan reports the image-wall page ceiling
+(the CLI default and `--wall-pages 0` mean no explicit cap). This is not
+the number of pages that discovery will find.
+
 In Studio, select the saved profile under **Albums** and choose **Preview
 sync…**. Check the saved sources and destination, then confirm. Studio reads the
 first Weibo wall page per saved source. It counts untracked photo IDs, IDs
@@ -114,10 +140,12 @@ time to the post, add descriptions and qualifying favorites, and retry pending
 metadata edits on tracked items. Switching modes does not revisit old uploads or
 consume pending caption/favorite work while in preserve mode. It does not
 disable Motion Photo muxing, deduplication or other library policies and is not
-a byte-for-byte archival guarantee. A scoped curate run leaves new caption and
-favorite edits pending, as does an item whose album destination cannot be
-verified. A later curate run can apply them; a later scoped run checks that
-every tracked owner of each item is in scope.
+a byte-for-byte archival guarantee. An explicitly scoped curate run leaves new
+caption and favorite edits pending, as does a partial run identified from
+missing or conflicting local bindings. If a saved destination instead fails a
+live access check during a full run, other verified destinations can still
+curate their fresh, exclusively owned items. Shared aliases remain protected.
+A later scoped repair checks that every tracked owner is in scope.
 
 ## Keep your existing curation setup
 

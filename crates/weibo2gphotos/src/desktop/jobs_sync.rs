@@ -14,6 +14,7 @@ use w2g_sync::discovery::watch::{
 use w2g_sync::models::SyncStats;
 use w2g_sync::ports::FaceAnalyzer;
 use w2g_sync::progress::counters::{BatchProgress, RunActivity};
+use w2g_sync::run_plan::PlanOrigin;
 use w2g_sync::sync_run::{
     ActiveSyncBridge, ModelDownloader, SyncRunOptions, SyncRunOutcome, build_face_filter,
     run_sync_with_outcome,
@@ -88,6 +89,7 @@ enum SyncMode {
 
 fn desktop_sync_options(
     settings: &Settings,
+    origin: PlanOrigin,
     bridge_runner: &Arc<JobRunner>,
     face_filter_override: Option<Arc<dyn FaceAnalyzer>>,
 ) -> SyncRunOptions {
@@ -100,6 +102,7 @@ fn desktop_sync_options(
         cb
     });
     SyncRunOptions {
+        origin,
         trigger_name: None,
         skip_discovery: false,
         skip_startup_metadata: false,
@@ -285,9 +288,13 @@ impl JobRunner {
         let attempts = self
             .watch_pending_attempts(&db.read_view(), |uid| uid_to_album.contains_key(uid))
             .map_err(|e| BackendError::internal(format!("Failed to read watch queue: {e}")))?;
-        settings
-            .albums
-            .retain(|(_, uids)| uids.iter().any(|uid| attempts.contains_key(uid)));
+        // A Watch drain owns only eligible accounts, not every sibling in their album.
+        // Keep the per-post attempt filter too: most untouched history is not Watch work.
+        settings.scoped = true;
+        settings.albums.retain_mut(|(_, uids)| {
+            uids.retain(|uid| attempts.contains_key(uid));
+            !uids.is_empty()
+        });
         Ok((db, commit, attempts))
     }
 
@@ -345,6 +352,7 @@ impl JobRunner {
                     Some(activity),
                     download_yunet_model,
                     SyncRunOptions {
+                        origin: PlanOrigin::Watch,
                         trigger_name: Some("watch"),
                         skip_discovery: true,
                         skip_startup_metadata: true,
@@ -404,6 +412,15 @@ impl JobRunner {
         self: &Arc<Self>,
         req: &SyncStartReq,
         expected_sources: Option<&[String]>,
+    ) -> Result<ActionRespDto, BackendError> {
+        self.start_sync_from(req, expected_sources, PlanOrigin::Studio)
+    }
+
+    pub(super) fn start_sync_from(
+        self: &Arc<Self>,
+        req: &SyncStartReq,
+        expected_sources: Option<&[String]>,
+        origin: PlanOrigin,
     ) -> Result<ActionRespDto, BackendError> {
         self.config.require_live()?;
         let mut lock = self.config.acquire_run_lock()?;
@@ -479,7 +496,8 @@ impl JobRunner {
                 }
                 let face_filter_override =
                     runner.get_or_build_face_filter(&settings, download_yunet_model)?;
-                let options = desktop_sync_options(&settings, &bridge_runner, face_filter_override);
+                let options =
+                    desktop_sync_options(&settings, origin, &bridge_runner, face_filter_override);
                 let mode = if settings.dry_run {
                     SyncMode::Preview
                 } else {

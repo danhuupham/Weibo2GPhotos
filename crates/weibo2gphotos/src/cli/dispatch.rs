@@ -559,6 +559,20 @@ fn handle_sync(
     run_sync: SyncRunner,
 ) -> Result<i32, AppError> {
     let load_args = build_load_args(cli, &paths.config_path, &paths.db_path, false);
+    // Deliberately before any job, lock, schema upgrade, desktop IPC or credential lookup.
+    if sync.plan {
+        let plan = w2g_sync::run_plan::inspect_sync_plan(
+            &load_args,
+            &paths.app_home,
+            w2g_sync::run_plan::PlanOrigin::Cli,
+        )?;
+        if let Some(format) = io.format {
+            format.write(io.out, &plan)?;
+        } else {
+            write!(io.out, "{}", plan.human_summary())?;
+        }
+        return Ok(0);
+    }
 
     #[cfg(not(windows))]
     if sync.background {

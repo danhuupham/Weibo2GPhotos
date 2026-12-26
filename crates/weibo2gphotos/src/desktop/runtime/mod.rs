@@ -1434,7 +1434,9 @@ impl AppBackend for DesktopRuntime {
     }
 
     fn start_sync(&self, req: SyncStartReq) -> Result<ActionRespDto, BackendError> {
-        self.start_sync_sync(&req)
+        self.inner
+            .jobs
+            .start_sync_from(&req, None, w2g_sync::run_plan::PlanOrigin::Cli)
     }
 
     fn stop_sync(&self, req: SyncStopReq) -> Result<ActionRespDto, BackendError> {

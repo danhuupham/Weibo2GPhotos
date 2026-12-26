@@ -15,8 +15,8 @@ use w2g_core::models::RunStatus;
 use w2g_core::shutdown::{GracefulShutdown, StopEvent};
 use w2g_db::{PendingAttemptsByUid, SyncDatabase};
 use w2g_gphotos::metadata::MetadataStore as GpMetadataStore;
-use w2g_gphotos::metadata::captions::{CAPTION_WORKERS, backfill_dedup_keys};
-use w2g_gphotos::metadata::favorites::{apply_favorite_rows, apply_favorites};
+use w2g_gphotos::metadata::captions::{CAPTION_WORKERS, backfill_selected_dedup_keys};
+use w2g_gphotos::metadata::favorites::apply_favorite_rows;
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_media::face_filter::ClearFaceFilter;
 pub use w2g_media::face_filter::FaceFilterError;
@@ -24,20 +24,20 @@ use w2g_media::phash_index::AlbumHashIndex;
 use w2g_weibo::cdn::ReqwestTransport;
 use w2g_weibo::client::WeiboClient;
 
-use crate::album_bindings::{self, DestinationPlan};
-use crate::commit::caption_format::{
-    apply_captions_for_photos, caption_entries_from_rows, sync_missing_captions,
-};
+use crate::album_bindings;
+use crate::commit::caption_format::{apply_captions_for_photos, caption_entries_from_rows};
 use crate::commit::metadata::DbMetadataStore;
 use crate::dedup::retire::{TrashTarget, trash_displaced_targets};
 use crate::discovery::feed::FeedDiscoveryConfig;
 use crate::error::SyncError;
-use crate::maint::album_split::enqueue_drifted_album_repairs;
+use crate::execution_scope::ExecutionScope;
+use crate::maint::album_split::enqueue_selected_album_repairs;
 use crate::models::{AlbumFilters, AlbumProfileFilters, SyncStats};
 use crate::ports::{FaceAnalyzer, MediaDownloader, WeiboClientOps};
 use crate::post_batch::StartupMetadataBacklog;
 use crate::progress::counters::{BatchProgress, RunActivity};
 use crate::progress::report::{ProgressReporter, REPORT_INTERVAL_SECONDS};
+use crate::run_plan::{PlanOperation, SyncRunPlan};
 use crate::scheduler::run::{SchedulerConfig, sync_all_albums_discovery_first};
 pub use crate::scheduler::state::ActiveSyncBridge;
 
@@ -128,12 +128,17 @@ pub fn sync_missing_metadata(
     max_pages: usize,
     defer_backlog: bool,
 ) -> Result<Option<StartupMetadataBacklog>, SyncError> {
+    if settings.dry_run || settings.albums.iter().all(|(_, uids)| uids.is_empty()) {
+        return Ok(None);
+    }
     let meta_store = DbMetadataStore(db);
-
     let recovered = if settings.scoped {
         0
     } else {
-        backfill_dedup_keys(gp_client, &meta_store, 0, max_pages)?
+        let selected: HashSet<_> = settings.albums.iter().flat_map(|(_, uids)| uids).collect();
+        let mut rows = db.metadata.get_photos_missing_dedup_key(0)?;
+        rows.retain(|row| selected.contains(&row.uid));
+        backfill_selected_dedup_keys(gp_client, &meta_store, rows, max_pages)?
     };
     let displaced_trash = if settings.safety.trash_displaced_duplicates {
         db.photos
@@ -157,88 +162,66 @@ pub fn sync_missing_metadata(
         }
     }
 
-    if defer_backlog || settings.scoped {
-        let captions = if settings.metadata_mode.curates() {
-            let rows = meta_store
-                .get_photos_needing_caption(0)
-                .map_err(SyncError::from_gphotos)?;
-            caption_entries_from_rows(&rows)
-        } else {
-            Vec::new()
-        };
-        let favorites = if album_min_scores.is_empty() {
-            Vec::new()
-        } else {
-            db.metadata.get_favorite_candidates(
-                settings.favorites.min_score,
-                None,
-                Some(&album_min_scores),
-            )?
-        };
-        let mut backlog = StartupMetadataBacklog {
-            displaced_trash,
-            captions,
-            favorites,
-        };
-        if settings.scoped {
-            restrict_startup_backlog(db, settings, &mut backlog)?;
-        }
-        if !defer_backlog {
-            retry_displaced_trash(gp_client, db, &backlog.displaced_trash, stop_event)?;
-            apply_captions_for_photos(
-                gp_client,
-                &meta_store,
-                &backlog.captions,
-                stop_event,
-                CAPTION_WORKERS,
-            )?;
-            apply_favorite_rows(gp_client, &meta_store, &backlog.favorites, stop_event)?;
-            return Ok(None);
-        }
-        let backlog = (!backlog.is_empty()).then_some(backlog);
-        let trash_len = backlog.as_ref().map_or(0, |b| b.displaced_trash.len());
-        let cap_len = backlog.as_ref().map_or(0, |b| b.captions.len());
-        let fav_len = backlog.as_ref().map_or(0, |b| b.favorites.len());
-        let level = if backlog.is_some() || recovered > 0 {
-            LogLevel::Info
-        } else {
-            LogLevel::Debug
-        };
-        log_record(
-            level,
-            "sync_run",
-            Some("startup_metadata"),
-            &[
-                ("displaced_trash", LogFieldValue::Int(trash_len as i64)),
-                ("captions", LogFieldValue::Int(cap_len as i64)),
-                ("favorites", LogFieldValue::Int(fav_len as i64)),
-                ("dedup_recovered", LogFieldValue::Int(recovered as i64)),
-            ],
-            &format!(
-                "Startup Google Photos metadata check: {cap_len} caption(s) queued for background repair, {fav_len} favorite candidate(s), {trash_len} displaced trash retry(s), {recovered} dedup key(s) recovered."
-            ),
-            true,
-        );
-        return Ok(backlog);
+    let captions = if settings.metadata_mode.curates() {
+        let rows = meta_store
+            .get_photos_needing_caption(0)
+            .map_err(SyncError::from_gphotos)?;
+        caption_entries_from_rows(&rows)
+    } else {
+        Vec::new()
+    };
+    let favorites = if !settings.metadata_mode.curates() || album_min_scores.is_empty() {
+        Vec::new()
+    } else {
+        db.metadata.get_favorite_candidates(
+            settings.favorites.min_score,
+            None,
+            Some(&album_min_scores),
+        )?
+    };
+    let mut backlog = StartupMetadataBacklog {
+        displaced_trash,
+        captions,
+        favorites,
+    };
+    restrict_startup_backlog(db, settings, &mut backlog)?;
+    if !defer_backlog {
+        retry_displaced_trash(gp_client, db, &backlog.displaced_trash, stop_event)?;
+        apply_captions_for_photos(
+            gp_client,
+            &meta_store,
+            &backlog.captions,
+            stop_event,
+            CAPTION_WORKERS,
+        )?;
+        apply_favorite_rows(gp_client, &meta_store, &backlog.favorites, stop_event)?;
+        return Ok(None);
     }
-
-    retry_displaced_trash(gp_client, db, &displaced_trash, stop_event)?;
-
-    if settings.metadata_mode.curates() {
-        sync_missing_captions(gp_client, &meta_store, 0, stop_event, CAPTION_WORKERS)?;
-        if !album_min_scores.is_empty() {
-            apply_favorites(
-                gp_client,
-                &meta_store,
-                settings.favorites.min_score,
-                None,
-                stop_event,
-                Some(&album_min_scores),
-            )?;
-        }
-        report_pending_metadata(db);
-    }
-    Ok(None)
+    let backlog = (!backlog.is_empty()).then_some(backlog);
+    let trash_len = backlog.as_ref().map_or(0, |b| b.displaced_trash.len());
+    let cap_len = backlog.as_ref().map_or(0, |b| b.captions.len());
+    let fav_len = backlog.as_ref().map_or(0, |b| b.favorites.len());
+    let level = if backlog.is_some() || recovered > 0 {
+        LogLevel::Info
+    } else {
+        LogLevel::Debug
+    };
+    log_record(
+        level,
+        "sync_run",
+        Some("startup_metadata"),
+        &[
+            ("displaced_trash", LogFieldValue::Int(trash_len as i64)),
+            ("captions", LogFieldValue::Int(cap_len as i64)),
+            ("favorites", LogFieldValue::Int(fav_len as i64)),
+            ("dedup_recovered", LogFieldValue::Int(recovered as i64)),
+        ],
+        &format!(
+            "Startup Google Photos metadata check: {cap_len} caption(s) queued for background repair, {fav_len} favorite candidate(s), {trash_len} displaced trash retry(s), {recovered} dedup key(s) recovered."
+        ),
+        true,
+    );
+    Ok(backlog)
 }
 
 fn restrict_startup_backlog(
@@ -369,6 +352,25 @@ pub struct SyncDeps {
     pub activity: Option<RunActivity>,
 }
 
+impl SyncDeps {
+    fn start_progress_reporter(
+        &self,
+        batch: &BatchProgress,
+        activity: &RunActivity,
+    ) -> Option<ProgressReporter> {
+        self.report_interval_secs.map(|interval| {
+            let reporter = ProgressReporter::new(
+                &self.db.db_path,
+                Some(batch.clone()),
+                Some(activity.clone()),
+                interval,
+            );
+            reporter.start();
+            reporter
+        })
+    }
+}
+
 impl fmt::Debug for SyncDeps {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SyncDeps")
@@ -393,9 +395,9 @@ fn finish_recorded_run(
     run_status: RunStatus,
     stats: &SyncStats,
     error_message: Option<String>,
-) {
+) -> Result<(), SyncError> {
     let Some(id) = run_id else {
-        return;
+        return Ok(());
     };
     let params = stats.to_finish_params(
         id,
@@ -403,24 +405,38 @@ fn finish_recorded_run(
         Some(started_at.elapsed().as_secs_f64()),
         error_message,
     );
-    if let Err(err) = db.runs.finish_sync_run(&params) {
-        log_warn(
-            "sync",
-            Some("finish_sync_run_failed"),
-            &[
-                ("run_id", LogFieldValue::Int(id)),
-                ("error", LogFieldValue::Str(err.to_string())),
-            ],
-            &format!("Failed to record sync run {id} completion: {err}"),
-        );
-    }
+    db.runs
+        .finish_sync_run(&params)
+        .inspect_err(|err| {
+            log_warn(
+                "sync",
+                Some("finish_sync_run_failed"),
+                &[
+                    ("run_id", LogFieldValue::Int(id)),
+                    ("error", LogFieldValue::Str(err.to_string())),
+                ],
+                &format!("Failed to record sync run {id} completion: {err}"),
+            );
+        })
+        .map_err(Into::into)
 }
 
 fn prepare_startup_metadata(
     settings: &Settings,
     deps: &SyncDeps,
+    options: &SyncRunOptions,
+    plan: &SyncRunPlan,
 ) -> Result<Option<StartupMetadataBacklog>, SyncError> {
-    if settings.dry_run {
+    if settings.dry_run
+        || options.skip_startup_metadata
+        || ![
+            PlanOperation::RecoverDedupKeys,
+            PlanOperation::RepairMetadata,
+            PlanOperation::TrashDisplaced,
+        ]
+        .into_iter()
+        .any(|op| plan.permits(op))
+    {
         return Ok(None);
     }
     match sync_missing_metadata(
@@ -448,6 +464,7 @@ fn prepare_startup_metadata(
 /// Optional overrides for watch-triggered drains and active-sync injection.
 #[derive(Default)]
 pub struct SyncRunOptions {
+    pub origin: crate::run_plan::PlanOrigin,
     pub trigger_name: Option<&'static str>,
     pub skip_discovery: bool,
     pub skip_startup_metadata: bool,
@@ -459,6 +476,7 @@ pub struct SyncRunOptions {
 impl fmt::Debug for SyncRunOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SyncRunOptions")
+            .field("origin", &self.origin)
             .field("trigger_name", &self.trigger_name)
             .field("skip_discovery", &self.skip_discovery)
             .field("skip_startup_metadata", &self.skip_startup_metadata)
@@ -519,6 +537,13 @@ pub fn run_sync_with_deps_outcome(
     options: SyncRunOptions,
 ) -> Result<SyncRunOutcome, SyncError> {
     let started_at = std::time::Instant::now();
+    let inventory = deps.db.read_view().sync_plan_inventory(false, None)?;
+    let plan = SyncRunPlan::resolve(settings, &inventory, &options, false, max_wall_pages)?;
+    if plan.albums.is_empty() {
+        return Err(SyncError::InvalidInput(
+            "The sync plan selects no source accounts.".into(),
+        ));
+    }
     let trigger = options.trigger_name.unwrap_or("sync");
     let run_id = if settings.dry_run {
         None
@@ -530,58 +555,54 @@ pub fn run_sync_with_deps_outcome(
     }
     set_log_run_id(run_id);
     let _log_run_guard = LogRunIdGuard;
-    let (destinations, _binding_guard) = prepare_run_destinations(
-        settings,
-        &deps.db,
-        &deps.gp_client,
-        &deps.shutdown,
-        run_id,
-        started_at,
-    )?;
+    let ExecutionScope {
+        settings: effective,
+        binding_guard: _binding_guard,
+        mut blocked,
+    } = ExecutionScope::admit(settings, &plan, &deps.gp_client, &deps.shutdown.stop_event)
+        .inspect_err(|err| {
+            // Preserve the original error; a simultaneous receipt failure is logged.
+            let _ = finish_recorded_run(
+                &deps.db,
+                run_id,
+                started_at,
+                if deps.shutdown.is_stopping() {
+                    RunStatus::Interrupted
+                } else {
+                    RunStatus::Failed
+                },
+                &SyncStats::default(),
+                Some(err.to_string()),
+            );
+        })?;
+    let settings = &effective;
     let blocked_destinations = Arc::new(Mutex::new(Vec::new()));
     let batch_progress = deps.batch_progress.clone().unwrap_or_default();
     let activity = deps.activity.clone().unwrap_or_default();
-    let reporter = deps.report_interval_secs.map(|interval| {
-        let r = ProgressReporter::new(
-            &deps.db.db_path,
-            Some(batch_progress.clone()),
-            Some(activity.clone()),
-            interval,
-        );
-        r.start();
-        r
-    });
-
-    let startup_metadata = if options.skip_startup_metadata {
-        None
-    } else {
-        match prepare_startup_metadata(settings, &deps) {
-            Ok(backlog) => backlog,
-            Err(err) => {
-                if let Some(ref rep) = reporter {
-                    rep.stop();
-                }
-                finish_recorded_run(
-                    &deps.db,
-                    run_id,
-                    started_at,
-                    RunStatus::Failed,
-                    &SyncStats::default(),
-                    Some(err.to_string()),
-                );
-                return Err(err);
+    let reporter = deps.start_progress_reporter(&batch_progress, &activity);
+    let startup_metadata =
+        prepare_startup_metadata(settings, &deps, &options, &plan).inspect_err(|err| {
+            if let Some(ref rep) = reporter {
+                rep.stop();
             }
-        }
-    };
+            let _ = finish_recorded_run(
+                &deps.db,
+                run_id,
+                started_at,
+                RunStatus::Failed,
+                &SyncStats::default(),
+                Some(err.to_string()),
+            );
+        })?;
 
     let (default_filters, profile_filters) = build_run_filters(settings);
 
     // A local binding failure leaves the group roster incomplete. Advancing its
     // global watermark would discard feed entries for the omitted accounts.
     let mut feed_discovery = FeedDiscoveryConfig::from_discovery_config(&settings.discovery);
-    feed_discovery.enabled &= destinations.blocked.is_empty();
+    feed_discovery.enabled &= blocked.is_empty();
     let (stats, sched_res) = sync_all_albums_discovery_first(SchedulerConfig {
-        albums: destinations.albums,
+        albums: settings.albums.clone(),
         db: Arc::clone(&deps.db),
         weibo: deps.weibo,
         gp_client: Arc::clone(&deps.gp_client),
@@ -594,7 +615,7 @@ pub fn run_sync_with_deps_outcome(
         shutdown: Arc::clone(&deps.shutdown),
         batch_progress,
         activity,
-        max_wall_pages,
+        max_wall_pages: plan.max_wall_pages_per_uid,
         scoped_run: settings.scoped,
         feed_discovery,
         force_upload,
@@ -603,7 +624,7 @@ pub fn run_sync_with_deps_outcome(
         startup_metadata,
         run_id,
         started_at,
-        skip_discovery: options.skip_discovery,
+        skip_discovery: !plan.permits(PlanOperation::Discover),
         pending_attempts_by_uid: options.pending_attempts_by_uid,
         on_bridge_ready: options.on_bridge_ready,
         blocked_destinations: Arc::clone(&blocked_destinations),
@@ -613,7 +634,6 @@ pub fn run_sync_with_deps_outcome(
         rep.stop();
     }
 
-    let mut blocked = destinations.blocked;
     blocked.extend(std::mem::take(&mut *w2g_core::lock_mutex(
         &blocked_destinations,
     )));
@@ -621,13 +641,11 @@ pub fn run_sync_with_deps_outcome(
     blocked.dedup();
 
     if sched_res.is_ok()
-        && !settings.dry_run
-        && !settings.scoped
+        && plan.permits(PlanOperation::ScanShardDrift)
         && blocked.is_empty()
         && !deps.shutdown.stop_event.is_set()
-        && !options.skip_discovery
     {
-        rebalance_shards_best_effort(&deps.db, &deps.shutdown.stop_event);
+        rebalance_shards_best_effort(&deps.db, settings, &deps.shutdown.stop_event);
     }
 
     let sched_res = sched_res.and_then(|()| album_bindings::blocked_destination_result(&blocked));
@@ -638,62 +656,22 @@ pub fn run_sync_with_deps_outcome(
         &stats,
         &sched_res,
     );
-    finish_recorded_run(&deps.db, run_id, started_at, run_status, &stats, err_text);
-    sched_res.map(|()| SyncRunOutcome {
+    let receipt = finish_recorded_run(&deps.db, run_id, started_at, run_status, &stats, err_text);
+    sched_res?; // Preserve the lifecycle failure if both operations failed.
+    receipt?;
+    Ok(SyncRunOutcome {
         stats,
         status: run_status,
     })
 }
 
-fn prepare_run_destinations<'a>(
-    settings: &Settings,
-    db: &SyncDatabase,
-    client: &'a GPhotosClient,
-    shutdown: &GracefulShutdown,
-    run_id: Option<i64>,
-    started_at: std::time::Instant,
-) -> Result<
-    (
-        DestinationPlan,
-        Option<w2g_gphotos::rpc::client::AlbumBindingGuard<'a>>,
-    ),
-    SyncError,
-> {
-    let result = (|| {
-        let plan =
-            DestinationPlan::prepare(&settings.albums, db, settings.dry_run, &shutdown.stop_event)?;
-        if plan.albums.is_empty() {
-            album_bindings::blocked_destination_result(&plan.blocked)?;
-        }
-        let guard = if settings.dry_run {
-            None
-        } else {
-            Some(
-                client
-                    .begin_album_bindings()
-                    .map_err(SyncError::from_gphotos)?,
-            )
-        };
-        Ok((plan, guard))
-    })();
-    result.inspect_err(|err: &SyncError| {
-        finish_recorded_run(
-            db,
-            run_id,
-            started_at,
-            if shutdown.is_stopping() {
-                RunStatus::Interrupted
-            } else {
-                RunStatus::Failed
-            },
-            &SyncStats::default(),
-            Some(err.to_string()),
-        );
-    })
-}
-
-fn rebalance_shards_best_effort(db: &SyncDatabase, stop_event: &StopEvent) {
-    match enqueue_drifted_album_repairs(db, ALBUM_SPLIT_THRESHOLD, Some(stop_event)) {
+fn rebalance_shards_best_effort(db: &SyncDatabase, settings: &Settings, stop_event: &StopEvent) {
+    match enqueue_selected_album_repairs(
+        db,
+        settings.albums.iter().map(|(name, _)| name.as_str()),
+        ALBUM_SPLIT_THRESHOLD,
+        Some(stop_event),
+    ) {
         Ok(enqueued) if !enqueued.is_empty() => log_info(
             "sync_run",
             Some("album_repairs_enqueued"),

@@ -68,9 +68,16 @@ user asked to start a sync.
 
 ### Scope a sync
 
+Inspect the offline plan with `sync --plan`, optionally passing the same album
+and UID flags plus `--json` or `--toon`. The read-only plan does not call
+either provider or update discovery state. A saved destination still needs a
+run-time access check; future discoveries and uploads are unknown.
+
 - `--album "Name"` selects a configured album. With `--uids`, it names the
-  destination (default `Weibo Photos`). Only a matching configured name supplies
-  [album overrides](../../../docs/design/configuration-and-profiles.md#resolution-and-cli-management).
+  single destination (default `Weibo Photos` for ad-hoc/unconfigured UIDs). For
+  a UID already saved under another local album, pass that exact album name;
+  use separate runs for UIDs with different owners. A matching configured name
+  supplies [album overrides](../../../docs/design/configuration-and-profiles.md#resolution-and-cli-management).
 - `--uids "<uid1>,<uid2>"` limits discovery and queued uploads to those
   accounts. A live sync can still upload previously queued photos from the
   selected accounts. Configure and bind the target local album before a live
@@ -84,8 +91,9 @@ user asked to start a sync.
   respect the selected album and account scope. Only the separately enabled
   `[safety].trash_displaced_duplicates` permits sync to move displaced
   duplicates to Trash; existing queued work stays pending when it is off.
-- `--wall-pages N` caps image-wall pages per account (`0` means unlimited). A
-  saved cursor on an indexed account resumes incremental discovery and stops at
+- `--wall-pages N` caps image-wall pages per account (`0` or omission means no
+  cap). The offline plan reports this ceiling, not a forecast of pages found.
+  A saved cursor on an indexed account resumes incremental discovery and stops at
   the known-post limit. A live sync can still upload previously queued photos.
 - `--dry-run` leaves Google Photos unchanged. Discovery can still save
   [pending photos and page cursors](../../../docs/design/storage-and-run-safety.md#the-queue)
