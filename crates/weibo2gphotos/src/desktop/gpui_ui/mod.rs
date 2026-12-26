@@ -3458,6 +3458,67 @@ mod interaction_tests {
     }
 
     #[cfg(debug_assertions)]
+    fn assert_retired_toast_stack_focus(
+        cx: &mut gpui::VisualTestContext,
+        studio: &Entity<StudioRoot>,
+        notices: &Entity<Notices>,
+        receipt: &str,
+    ) -> Option<()> {
+        use notices::NoticeSource;
+
+        // Kit exposes a focusable outer anchor stack as well as the two
+        // receipt controls. Its focus handle is retired when the stack exits.
+        let (message, dismiss) = notices.read_with(cx, |notices, _| {
+            Some((
+                notices.test_message_focus(NoticeSource::Schedule)?,
+                notices.test_dismiss_focus(NoticeSource::Schedule)?,
+            ))
+        })?;
+        let workspace = studio.read_with(cx, |root, _| root.focus.clone());
+        let stack = (0..100).find_map(|_| {
+            let focused = cx.update(|window, app| {
+                window.focused(app).filter(|focus| {
+                    focus != &message
+                        && focus != &dismiss
+                        && focus.contains(&message, window)
+                        && focus.contains(&dismiss, window)
+                })
+            });
+            if focused.is_none() {
+                cx.simulate_keystrokes("tab");
+                cx.run_until_parked();
+            }
+            focused
+        });
+        assert!(stack.is_some(), "Tab reaches the native receipt stack");
+        let stack = stack?;
+        assert!(cx.update(|window, _| {
+            stack.is_focused(window)
+                && stack.is_rendered(window)
+                && !workspace.contains(&stack, window)
+        }));
+        assert!(!cx.simulate_close(), "dirty Close requires review");
+        assert!(screen(cx).is_some_and(|tree| !tree.contains(receipt)));
+        for _ in 0..3 {
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(400));
+            cx.update(Window::simulate_next_frame);
+            screen(cx)?;
+        }
+        assert!(cx.update(|window, _| !stack.is_rendered(window)));
+        assert!(press_key(cx, "escape").is_some());
+        assert!(screen(cx).is_some_and(|tree| tree.contains(receipt)));
+        assert!(
+            cx.update(|window, _| {
+                workspace.is_rendered(window) && workspace.is_focused(window)
+            }),
+            "a retired outer stack must restore live Studio focus"
+        );
+        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
+        Some(())
+    }
+
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn dirty_close_restores_the_reprojected_notice_control_or_workspace(cx: &mut TestAppContext) {
         use notices::{NoticeLevel, NoticeSource};
@@ -3495,55 +3556,8 @@ mod interaction_tests {
         });
         cx.run_until_parked();
 
-        // Kit exposes a focusable outer anchor stack as well as the two
-        // receipt controls. Its focus handle is retired when the stack exits.
-        let (message, dismiss) = notices.read_with(cx, |notices, _| {
-            (
-                notices.test_message_focus(NoticeSource::Schedule).unwrap(),
-                notices.test_dismiss_focus(NoticeSource::Schedule).unwrap(),
-            )
-        });
-        let workspace = studio.read_with(cx, |root, _| root.focus.clone());
-        let stack = (0..100)
-            .find_map(|_| {
-                let focused = cx.update(|window, app| {
-                    window.focused(app).filter(|focus| {
-                        focus != &message
-                            && focus != &dismiss
-                            && focus.contains(&message, window)
-                            && focus.contains(&dismiss, window)
-                    })
-                });
-                if focused.is_none() {
-                    cx.simulate_keystrokes("tab");
-                    cx.run_until_parked();
-                }
-                focused
-            })
-            .expect("Tab reaches the native receipt stack");
-        assert!(cx.update(|window, _| {
-            stack.is_focused(window)
-                && stack.is_rendered(window)
-                && !workspace.contains(&stack, window)
-        }));
-        assert!(!cx.simulate_close(), "dirty Close requires review");
-        assert!(screen(cx).is_some_and(|tree| !tree.contains(RECEIPT)));
-        for _ in 0..3 {
-            cx.background_executor
-                .advance_clock(std::time::Duration::from_millis(400));
-            cx.update(Window::simulate_next_frame);
-            screen(cx).expect("settle the native receipt exit");
-        }
-        assert!(cx.update(|window, _| !stack.is_rendered(window)));
-        assert!(press_key(cx, "escape").is_some());
-        assert!(screen(cx).is_some_and(|tree| tree.contains(RECEIPT)));
-        assert!(
-            cx.update(|window, _| {
-                workspace.is_rendered(window) && workspace.is_focused(window)
-            }),
-            "a retired outer stack must restore live Studio focus"
-        );
-        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
+        assert_retired_toast_stack_focus(cx, &studio, &notices, RECEIPT)
+            .expect("verify focus after the exact native toast stack retires");
 
         for (dismiss, key, clear) in [
             (false, "escape", false),
