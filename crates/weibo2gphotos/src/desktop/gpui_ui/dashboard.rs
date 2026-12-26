@@ -1561,6 +1561,9 @@ fn upload_chart(
         .y_axis(true)
         .y_tick_count(5)
         .y_domain(0., ceiling)
+        // Kit spaces grid lines across the full plot height. Remove its
+        // default headroom so the five integer labels and plotted values align.
+        .y_padding(0., 0.)
         .y_tick_format(|value| number(value.round() as i64))
         .accessibility_label(upload_chart_label(buckets, uploaded, filtered))
         .tooltip_title(|bucket| bucket.day.clone().into())
@@ -2692,6 +2695,89 @@ mod tests {
                     .map(|quad| quad.bounds.center().y)
             })
         })
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn painted_upload_tick_positions(
+        cx: &mut gpui::VisualTestContext,
+        plot: gpui::Bounds<gpui::Pixels>,
+    ) -> ([f32; 5], f32) {
+        cx.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+            let scale = window.scale_factor();
+            let plot = plot.scale(scale);
+            let tolerance = px(2.).scale(scale).0;
+            let mut rows = window
+                .painted_quads()
+                .iter()
+                .filter(|quad| {
+                    quad.background.as_solid() == Some(app.theme().chart_grid)
+                        && quad.bounds.size.height <= px(2.).scale(scale)
+                        && quad.bounds.size.width >= px(3.).scale(scale)
+                        && quad.bounds.left() >= plot.left()
+                        && quad.bounds.right() <= plot.right()
+                        && quad.bounds.center().y.0 >= plot.top().0 - tolerance
+                        && quad.bounds.center().y <= plot.bottom()
+                        && quad.content_mask.bounds.contains(&quad.bounds.center())
+                })
+                .map(|quad| quad.bounds.center().y.0)
+                .collect::<Vec<_>>();
+            rows.sort_by(f32::total_cmp);
+            rows.dedup();
+            let [top, three, two, one]: [f32; 4] = rows
+                .try_into()
+                .expect("four painted grid rows above the x-axis baseline");
+            // The four horizontal grids and baseline share the evenly
+            // spaced tick positions used to place the Kit's value labels.
+            // Kit paints the baseline as a path, not a quad.
+            let step = (one - top) / 3.;
+            assert!((three - top - step).abs() <= tolerance);
+            assert!((two - three - step).abs() <= tolerance);
+            assert!((one - two - step).abs() <= tolerance);
+            ([one + step, one, two, three, top], tolerance)
+        })
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn dashboard_integer_upload_ticks_align_with_painted_dots(cx: &mut gpui::TestAppContext) {
+        let (home, _studio, pane, cx) =
+            studio_loader_fixture(cx, gpui::size(px(1440.), px(900.))).unwrap();
+        let mut overview = empty_dashboard_overview(&home.path().join("fixture.sqlite3")).unwrap();
+        Arc::make_mut(&mut overview).series.uploads_per_day = (0..=4)
+            .map(|count| UploadBucket {
+                day: format!("2026-01-{:02}", count + 1),
+                count,
+                processed: count,
+            })
+            .collect();
+        let mut app = hydrated_loader_app();
+        app.album_count = 1;
+        pane.update(cx, |pane, cx| {
+            pane.app = Some(app);
+            pane.overview = Some(overview);
+            pane.show_filtered = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let plot = cx
+            .debug_bounds("dashboard-upload-plot")
+            .expect("native Kit plot for counts 0 through 4");
+        let (ticks, tolerance) = painted_upload_tick_positions(cx, plot);
+        let labels = studio_loader_labels(cx).expect("read the chart without hover");
+        for (value, fraction) in [0.08, 0.28, 0.52, 0.76, 0.995].into_iter().enumerate() {
+            assert!(labels.contains(&format!("2026-01-{:02} · Uploaded: {value}", value + 1)));
+            let [Some(dot), None] = painted_upload_dots(cx, plot, fraction) else {
+                panic!("one visible dot for upload count {value}");
+            };
+            assert!(
+                (dot.0 - ticks[value]).abs() <= tolerance,
+                "the dot for {value} must sit on its value-axis grid line: dot {dot:?}, line {}",
+                ticks[value]
+            );
+        }
+        assert!(!home.path().join("state.sqlite3").exists());
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
