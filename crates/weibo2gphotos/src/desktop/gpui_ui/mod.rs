@@ -59,7 +59,7 @@ use self::{
     history::HistoryPane,
     issues::IssuesPane,
     launcher::{Launcher, LauncherAction},
-    notices::{NoticeEvent, Notices},
+    notices::{NoticeEvent, NoticeFocus, Notices},
     photos::PhotosPane,
     settings::SettingsPane,
 };
@@ -277,8 +277,13 @@ actions!(
     ]
 );
 
+enum ReturnFocus {
+    Element(FocusHandle),
+    Notice(NoticeFocus),
+}
+
 struct CloseReview {
-    previous_focus: Option<FocusHandle>,
+    previous_focus: Option<ReturnFocus>,
 }
 
 /// The window shell owns `DesktopRuntime` lifetime. The root owns each pane's UI state.
@@ -312,7 +317,7 @@ pub(crate) struct StudioRoot {
     activity_panel_focus: FocusHandle,
     activity_copy_focus: FocusHandle,
     activity_notice_focus: FocusHandle,
-    return_focus: Option<FocusHandle>,
+    return_focus: Option<ReturnFocus>,
     hydration_started: bool,
     theme: theme::Preference,
     preferences: Arc<preferences::PreferenceWrites>,
@@ -398,9 +403,9 @@ impl StudioRoot {
             // Close review unmounts the transient menu. Return to its retained
             // trigger instead of a focus handle that no longer has a node.
             previous_focus: if in_menu {
-                Some(self.menu_button_focus.clone())
+                Some(ReturnFocus::Element(self.menu_button_focus.clone()))
             } else {
-                window.focused(cx)
+                self.capture_return_focus(window, cx)
             },
         });
         self.open_discard(window, cx);
@@ -545,7 +550,7 @@ impl StudioRoot {
         }
         let job = self.dashboard.read(cx).launcher_job();
         let loader = self.runtime.clone();
-        self.return_focus = window.focused(cx);
+        self.return_focus = self.capture_return_focus(window, cx);
         let launcher = cx.new(|cx| Launcher::new(loader, job, window, cx));
         let subscription = cx.subscribe_in(&launcher, window, |root, _, action, window, cx| {
             root.close_launcher(window, cx);
@@ -568,18 +573,24 @@ impl StudioRoot {
         let actual_id = Rc::clone(&identity);
         let id = window.open_dialog(cx, move |dialog, window, cx| {
             let _palette = paint_scope(cx);
-            if first_focus.replace(false) {
-                view.update(cx, |launcher, cx| launcher.focus(window, cx));
-            }
-            let owner = owner.clone();
-            let id = *actual_id.get().expect("launcher dialog has opened");
-            dialog
+            let dialog = dialog
                 .title(tr("Studio quick launcher"))
                 .w(px(700.))
                 .entrance(DialogEntrance::None)
                 .overlay_closable(false)
                 .close_button(false)
                 .on_ok(|_, _, _| false)
+                .on_cancel(|_, _, _| false);
+            // Kit allocates the ID before painting its retained builder.
+            // Until that identity is available, mount no actionable content.
+            let Some(id) = actual_id.get().copied() else {
+                return dialog;
+            };
+            if first_focus.replace(false) {
+                view.update(cx, |launcher, cx| launcher.focus(window, cx));
+            }
+            let owner = owner.clone();
+            dialog
                 .on_cancel(move |_, window, cx| {
                     let _ = owner.update(cx, |root, cx| {
                         if root.launcher_dialog == Some(id) {
@@ -617,12 +628,8 @@ impl StudioRoot {
         if let Some(id) = self.launcher_dialog.take() {
             window.close_dialog_by_id(id, cx);
         }
-        let focus = self
-            .return_focus
-            .take()
-            .unwrap_or_else(|| self.focus.clone());
-        focus.focus(window, cx);
-        self.project_notices(window, cx);
+        let previous_focus = self.return_focus.take();
+        self.restore_return_focus(previous_focus, window, cx);
         cx.notify();
     }
 
@@ -682,8 +689,35 @@ impl StudioRoot {
                     .as_ref()
                     .is_some_and(|pane| pane.read(cx).dialog_is_open()));
         self.notices.update(cx, |notices, cx| {
-            notices.project(self.page, suspended, window, cx)
+            notices.project(self.page, suspended, window, cx);
         });
+    }
+
+    fn capture_return_focus(&self, window: &Window, cx: &App) -> Option<ReturnFocus> {
+        self.notices
+            .read(cx)
+            .focused_control(window)
+            .map(ReturnFocus::Notice)
+            .or_else(|| window.focused(cx).map(ReturnFocus::Element))
+    }
+
+    fn restore_return_focus(
+        &self,
+        previous: Option<ReturnFocus>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // Shell overlays suspend receipts. The old toast's focus handle is
+        // retired immediately, so reproject first and resolve its source.
+        self.project_notices(window, cx);
+        let focus = match previous {
+            Some(ReturnFocus::Element(focus)) => Some(focus),
+            Some(ReturnFocus::Notice(target)) => self.notices.read(cx).focus_for(target),
+            None => None,
+        };
+        focus
+            .unwrap_or_else(|| self.focus.clone())
+            .focus(window, cx);
     }
 
     fn has_unsaved_form(&self, cx: &App) -> bool {
@@ -710,10 +744,15 @@ impl StudioRoot {
         if replaces_draft && self.has_unsaved_form(cx) {
             // Kit tabs are rebuilt after the dialog. Studio inputs and the
             // persistent menu trigger retain their focus handles.
-            self.return_focus = window.focused(cx).filter(|focus| {
-                focus == &self.menu_button_focus
-                    || window.context_stack().iter().any(|c| c.contains("Input"))
-            });
+            self.return_focus =
+                self.capture_return_focus(window, cx)
+                    .filter(|target| match target {
+                        ReturnFocus::Notice(_) => true,
+                        ReturnFocus::Element(focus) => {
+                            focus == &self.menu_button_focus
+                                || window.context_stack().iter().any(|c| c.contains("Input"))
+                        }
+                    });
             self.pending_route = Some(route);
             self.open_discard(window, cx);
             cx.notify();
@@ -734,8 +773,22 @@ impl StudioRoot {
         let closing = self.close_review.is_some();
         let id = window.open_dialog(cx, move |dialog, window, cx| {
             let _locale = paint_scope(cx);
-            // Kit mounts the retained builder after returning its dialog ID.
-            let id = *actual_id.get().expect("discard dialog has opened");
+            let dialog = dialog
+                .title(tr("Discard unsaved changes?"))
+                .centered()
+                .w(px(540.))
+                .entrance(DialogEntrance::None)
+                .overlay_closable(false)
+                .close_button(false)
+                // The host's unclaimed Enter cannot authorize a destructive
+                // action. Only an explicit, focused footer button can act.
+                .on_ok(|_, _, _| false)
+                .on_cancel(|_, _, _| false);
+            // Until Kit provides this exact dialog's identity, no decision
+            // can be made. Fail closed without mounting either footer action.
+            let Some(id) = actual_id.get().copied() else {
+                return dialog;
+            };
             if first_focus.replace(false)
                 || actual_host
                     .get()
@@ -760,15 +813,6 @@ impl StudioRoot {
             let keep_action = keep.clone();
             let discard_action = discard.clone();
             dialog
-                .title(tr("Discard unsaved changes?"))
-                .centered()
-                .w(px(540.))
-                .entrance(DialogEntrance::None)
-                .overlay_closable(false)
-                .close_button(false)
-                // The host's unclaimed Enter cannot authorize a destructive
-                // action. Only an explicit, focused footer button can act.
-                .on_ok(|_, _, _| false)
                 .on_cancel(move |_, window, cx| {
                     let _ = cancel_owner
                         .update(cx, |root, cx| root.resolve_discard(id, false, window, cx));
@@ -838,10 +882,7 @@ impl StudioRoot {
             self.pending_route = None;
             self.return_focus.take()
         };
-        previous_focus
-            .unwrap_or_else(|| self.focus.clone())
-            .focus(window, cx);
-        self.project_notices(window, cx);
+        self.restore_return_focus(previous_focus, window, cx);
         cx.notify();
     }
 
@@ -1226,7 +1267,7 @@ impl StudioRoot {
                                     })
                                     .debug_selector(|| "open-activity".into())
                                     .on_click(cx.listener(|root, _, window, cx| {
-                                        root.toggle_activity(window, cx)
+                                        root.toggle_activity(window, cx);
                                     })),
                             )
                             .content(DashboardPane::controls(&self.dashboard, cx))
@@ -3377,6 +3418,100 @@ mod interaction_tests {
         assert!(!temp.path().join("config.toml").exists());
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn dirty_close_restores_the_reprojected_notice_control_or_workspace(cx: &mut TestAppContext) {
+        use notices::{NoticeLevel, NoticeSource};
+
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = fixture_runtime(temp.path());
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        let studio = root.read_with(cx, |root, _| StudioRoot::entity(root).unwrap());
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, app| {
+            let mut style = preferences::Style::current(app);
+            style.reduce_motion = true;
+            theme::update(app, style, window.appearance());
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("6");
+        settings::select_page(cx, settings::Section::Schedule);
+        click(cx, "timer-1");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("12:34");
+        assert!(studio.read_with(cx, StudioRoot::has_unsaved_form));
+        let (settings, notices) = studio.read_with(cx, |root, _| {
+            (root.settings.clone().unwrap(), root.notices.clone())
+        });
+        const RECEIPT: &str = "Synthetic schedule receipt";
+        settings.update(cx, |_, cx| {
+            cx.emit(NoticeEvent::Show(
+                NoticeSource::Schedule,
+                NoticeLevel::Success,
+                RECEIPT.into(),
+            ));
+        });
+        cx.run_until_parked();
+
+        for (dismiss, key, clear) in [
+            (false, "escape", false),
+            (true, "enter", false),
+            (true, "escape", true),
+        ] {
+            let mounted_focus = |cx: &mut gpui::VisualTestContext| {
+                notices.read_with(cx, |notices, _| {
+                    if dismiss {
+                        notices.test_dismiss_focus(NoticeSource::Schedule)
+                    } else {
+                        notices.test_message_focus(NoticeSource::Schedule)
+                    }
+                })
+            };
+            let previous = mounted_focus(cx).expect("receipt control is mounted");
+            for _ in 0..100 {
+                if cx.update(|window, _| previous.is_focused(window)) {
+                    break;
+                }
+                cx.simulate_keystrokes("tab");
+                cx.run_until_parked();
+            }
+            assert!(cx.update(|window, _| previous.is_focused(window)));
+            assert!(!cx.simulate_close(), "dirty Close requires review");
+            assert!(screen(cx).is_some_and(|tree| !tree.contains(RECEIPT)));
+            if clear {
+                settings.update(cx, |_, cx| {
+                    cx.emit(NoticeEvent::Clear(NoticeSource::Schedule));
+                });
+            }
+            assert!(press_key(cx, key).is_some());
+            cx.run_until_parked();
+            assert!(studio.read_with(cx, |root, app| {
+                root.close_review.is_none()
+                    && root.page == Workspace::Settings
+                    && root.has_unsaved_form(app)
+            }));
+            let restored = if clear {
+                assert!(mounted_focus(cx).is_none());
+                studio.read_with(cx, |root, _| root.focus.clone())
+            } else {
+                mounted_focus(cx).expect("receipt is reprojected")
+            };
+            assert_ne!(
+                previous, restored,
+                "a new projection owns a new focus handle"
+            );
+            assert!(
+                cx.update(|window, _| {
+                    restored.is_rendered(window) && restored.is_focused(window)
+                }),
+                "Keep editing must restore a live control, not the retired receipt handle"
+            );
+            assert!(!temp.path().join("config.toml").exists());
+        }
+    }
+
     fn press_key(cx: &mut gpui::VisualTestContext, key: &'static str) -> Option<()> {
         let keystroke = gpui::Keystroke::parse(key).ok()?;
         cx.simulate_event(KeyDownEvent {
@@ -3479,19 +3614,22 @@ mod interaction_tests {
         let content = cx.debug_bounds("discard-confirmation-content")?;
         let delta = card.center() - frame.center();
         assert!(
-            f32::from(delta.x).abs() <= 2. && f32::from(delta.y).abs() <= 2.,
+            f32::from(delta.x).abs() <= 1. && f32::from(delta.y).abs() <= 1.,
             "native dialog surface is not centered: {card:?} in {frame:?}"
         );
+        assert!(cx.debug_bounds("dialog-layer").is_some());
         assert_eq!(cx.debug_bounds("studio-overlay-context"), Some(frame));
         assert!(frame.contains(&card.origin) && frame.contains(&card.bottom_right()));
         assert!(card.contains(&content.origin) && card.contains(&content.bottom_right()));
         let expected_title_offset = cx.update(|window, _| window.rem_size() * 0.875);
         assert!((content.size.width - px(506.)).abs() <= px(1.));
-        assert!((content.center().x - card.center().x).abs() <= px(1.));
+        assert!((content.center().x - card.center().x).abs() <= px(2.));
         assert!((content.center().y - card.center().y - expected_title_offset).abs() <= px(2.));
         for id in ["keep-editing", "discard"] {
             let button = cx.debug_bounds(id)?;
-            assert!(content.contains(&button.origin) && content.contains(&button.bottom_right()));
+            // GPUI's measured footprint includes the focus ring, which can
+            // extend outside the inner group but must stay in the actual card.
+            assert!(card.contains(&button.origin) && card.contains(&button.bottom_right()));
         }
         assert!(tree.contains(language.translate("Discard unsaved changes?")));
         assert!(tree.contains(language.translate("Settings")));

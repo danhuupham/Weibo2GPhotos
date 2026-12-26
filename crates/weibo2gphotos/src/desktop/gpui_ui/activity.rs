@@ -58,7 +58,7 @@ impl StudioRoot {
         {
             return;
         }
-        self.return_focus = window.focused(cx);
+        self.return_focus = self.capture_return_focus(window, cx);
         self.activity_open = true;
         self.copied_activity = false;
         let owner = cx.entity();
@@ -110,11 +110,8 @@ impl StudioRoot {
         }
         self.activity_open = false;
         self.copied_activity = false;
-        self.return_focus
-            .take()
-            .unwrap_or_else(|| self.focus.clone())
-            .focus(window, cx);
-        self.project_notices(window, cx);
+        let previous_focus = self.return_focus.take();
+        self.restore_return_focus(previous_focus, window, cx);
         cx.notify();
     }
 

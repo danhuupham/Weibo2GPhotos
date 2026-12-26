@@ -2390,6 +2390,7 @@ mod tests {
             studio_loader_fixture(cx, gpui::size(px(1440.), px(900.))).expect("mount Studio");
         dashboard.update(cx, |pane, cx| {
             pane.overview_task = Some(cx.spawn(async |_, _| std::future::pending().await));
+            pane.state_task = Some(cx.spawn(async |_, _| std::future::pending().await));
             cx.notify();
         });
         cx.run_until_parked();
@@ -2407,12 +2408,9 @@ mod tests {
         assert!(cx.debug_bounds("studio-controls-loading").is_some());
         assert!(cx.debug_bounds(ALL_ALBUMS_SYNC_LABEL).is_none());
 
-        cx.update(|window, app| {
-            studio.update(app, |studio, cx| {
-                // Open the real Sheet, preserving the pending loader fixture.
-                studio.toggle_activity(window, cx);
-            });
-        });
+        // Open the real Sheet before either staged snapshot can settle.
+        cx.simulate_keystrokes("ctrl-j");
+        assert!(studio.read_with(cx, |studio, _| studio.activity_open));
         let activity = studio_loader_labels(cx).expect("read the pending Activity panel");
         assert!(activity.contains("Checking Studio status…"));
         assert!(cx.debug_bounds("activity-status-loading").is_some());
@@ -2420,6 +2418,7 @@ mod tests {
         dashboard.update(cx, |pane, cx| {
             pane.app = Some(hydrated_loader_app());
             pane.overview_task = None;
+            pane.state_task = None;
             cx.notify();
         });
         let activity = studio_loader_labels(cx).expect("read the loaded Activity panel");
@@ -2427,9 +2426,8 @@ mod tests {
         assert!(cx.debug_bounds("activity-status-loading").is_none());
         assert!(cx.debug_bounds("copy-diagnostics").is_some());
 
-        cx.update(|window, app| {
-            studio.update(app, |studio, cx| studio.close_activity(window, cx));
-        });
+        cx.simulate_keystrokes("escape");
+        assert!(studio.read_with(cx, |studio, _| !studio.activity_open));
         cx.run_until_parked();
         assert!(cx.debug_bounds("dashboard-chart-3D").is_some());
         assert!(cx.debug_bounds("studio-controls-loading").is_none());

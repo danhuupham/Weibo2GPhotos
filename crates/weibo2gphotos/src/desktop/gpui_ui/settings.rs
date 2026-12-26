@@ -6390,18 +6390,25 @@ mod tests {
                 cx,
             );
             assert_notice(cx, APPEARANCE.0, "Appearance reset fixture", true)?;
-            expand_stack(cx, APPEARANCE.0)?;
             let oldest = notices.read_with(cx, |notices, _| {
                 notices.test_dismiss_focus(NoticeSource::Schedule)
             })?;
+            focus_search(cx);
             focus_by_tab(cx, &oldest);
             assert_eq!(cx.debug_bounds("reset-style"), Some(reset));
             press_enter(cx)?;
             assert!(cx.debug_bounds(SCHEDULE.0).is_none());
             assert!(cx.update(|window, app| window.focused(app).is_some() && !oldest.is_focused(window)));
             assert_notice(cx, APPEARANCE.0, "Appearance reset fixture", true)?;
-            for ids in [SYNC, APPEARANCE, WATCH, CREDENTIALS] {
+            dismiss(cx, SYNC)?;
+            for (ids, label) in [
+                (APPEARANCE, "Appearance reset fixture"),
+                (WATCH, "Watch completion fixture"),
+                (CREDENTIALS, "Credentials completion fixture"),
+            ] {
+                assert_notice(cx, ids.0, label, true)?;
                 dismiss(cx, ids)?;
+                assert_eq!(cx.debug_bounds("reset-style"), Some(reset));
             }
             for ids in [SCHEDULE, SYNC, APPEARANCE, WATCH, CREDENTIALS] {
                 assert!(cx.debug_bounds(ids.0).is_none());
@@ -6561,10 +6568,16 @@ mod tests {
             let host = cx.update(|window, _| window.fully_visible_bounds());
             assert!(
                 host.contains(&control.center()),
-                "{button} must be reachable"
+                "{button} must be reachable: control={control:?}, viewport={host:?}"
             );
             click(cx, button)?;
             assert!(cx.debug_bounds(id).is_none(), "{id} remains after Dismiss");
+            // Prove redaction before allowing Kit's actual exit/reflow to settle.
+            cx.background_executor
+                .advance_clock(std::time::Duration::from_millis(400));
+            redraw(cx);
+            cx.update(Window::simulate_next_frame);
+            redraw(cx);
             Some(())
         }
 

@@ -190,6 +190,19 @@ struct Projection {
     message_scroll: ScrollHandle,
 }
 
+/// Stable identity of a focused receipt control, independent of its mounted toast.
+#[derive(Clone, Copy)]
+pub(super) struct NoticeFocus {
+    source: NoticeSource,
+    control: NoticeControl,
+}
+
+#[derive(Clone, Copy)]
+enum NoticeControl {
+    Message,
+    Dismiss,
+}
+
 #[derive(Default)]
 pub(super) struct Notices {
     active: Vec<Notice>,
@@ -242,17 +255,50 @@ impl Notices {
         }
     }
 
+    pub(super) fn focused_control(&self, window: &Window) -> Option<NoticeFocus> {
+        self.active.iter().find_map(|notice| {
+            let projection = notice.mounted.as_ref()?;
+            let control = if projection.dismiss_focus.is_focused(window) {
+                NoticeControl::Dismiss
+            } else if projection.message_focus.is_focused(window) {
+                NoticeControl::Message
+            } else {
+                return None;
+            };
+            Some(NoticeFocus {
+                source: notice.source,
+                control,
+            })
+        })
+    }
+
+    pub(super) fn focus_for(&self, focus: NoticeFocus) -> Option<FocusHandle> {
+        let projection = self
+            .active
+            .iter()
+            .find(|notice| notice.source == focus.source)?
+            .mounted
+            .as_ref()?;
+        Some(match focus.control {
+            NoticeControl::Message => projection.message_focus.clone(),
+            NoticeControl::Dismiss => projection.dismiss_focus.clone(),
+        })
+    }
+
     #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
     pub(super) fn test_dismiss_focus(&self, source: NoticeSource) -> Option<FocusHandle> {
-        Some(
-            self.active
-                .iter()
-                .find(|notice| notice.source == source)?
-                .mounted
-                .as_ref()?
-                .dismiss_focus
-                .clone(),
-        )
+        self.focus_for(NoticeFocus {
+            source,
+            control: NoticeControl::Dismiss,
+        })
+    }
+
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+    pub(super) fn test_message_focus(&self, source: NoticeSource) -> Option<FocusHandle> {
+        self.focus_for(NoticeFocus {
+            source,
+            control: NoticeControl::Message,
+        })
     }
 
     #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
