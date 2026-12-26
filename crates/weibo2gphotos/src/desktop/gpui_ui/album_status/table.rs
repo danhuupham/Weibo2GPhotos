@@ -15,7 +15,7 @@ use gpui_component::{
 
 use crate::desktop::gpui_ui::{
     preferences::{Language, Style},
-    theme::{FontRole, numeric_font_in, paint_scope, role_font_in},
+    theme::{numeric_font_in, paint_scope},
 };
 
 use super::{
@@ -146,15 +146,11 @@ impl StatusColumn {
 
     fn cell(self, row: &AlbumStatus, cx: &App) -> Stateful<Div> {
         let (label, tooltip) = self.labels(row);
-        let cell = role_font_in(
-            with_tooltip(div().id("status-cell"), tooltip),
-            FontRole::Data,
-            cx,
-        )
-        .w_full()
-        .min_w_0()
-        .text_sm()
-        .when(self.numeric(), |cell| numeric_font_in(cell, cx));
+        let cell = with_tooltip(div().id("status-cell"), tooltip)
+            .w_full()
+            .min_w_0()
+            .text_sm()
+            .when(self.numeric(), |cell| numeric_font_in(cell, cx));
         match self {
             Self::Album => cell
                 .flex()
@@ -279,18 +275,14 @@ impl TableDelegate for StatusTable {
             StatusColumn::Overrides => SharedString::from(tr("Custom")),
             _ => full_label.clone(),
         };
-        role_font_in(
-            with_tooltip(div().id(("status-column", col_ix)), full_label.to_string()),
-            FontRole::Data,
-            cx,
-        )
-        .w_full()
-        .min_w_0()
-        .text_sm()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(cx.theme().foreground)
-        .truncate()
-        .child(label)
+        with_tooltip(div().id(("status-column", col_ix)), full_label.to_string())
+            .w_full()
+            .min_w_0()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(cx.theme().foreground)
+            .truncate()
+            .child(label)
     }
 
     fn render_tr(
@@ -385,8 +377,12 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             let mut style = Style::default();
-            style.set_font_override(FontRole::Data, Some(Typeface::Serif));
+            style.font = Typeface::Serif;
             theme::update(cx, style, gpui::WindowAppearance::Dark);
+            assert_eq!(
+                gpui_component::Theme::global(cx).font_family.as_ref(),
+                "IBM Plex Serif"
+            );
             let _palette = paint_scope(cx);
             let row = AlbumStatus {
                 name: "Synthetic album".into(),
@@ -407,7 +403,11 @@ mod tests {
             {
                 let mut cell = column.cell(&row, cx);
                 let text = cell.text_style();
-                assert_eq!(text.font_family.as_deref(), Some("IBM Plex Serif"));
+                if numeric {
+                    assert_eq!(text.font_family.as_deref(), Some("IBM Plex Serif"));
+                } else {
+                    assert_eq!(text.font_family, None);
+                }
                 let tabular = text.font_features.as_ref().is_some_and(|features| {
                     features
                         .tag_value_list()

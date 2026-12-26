@@ -566,9 +566,9 @@ def exercise(binary, keyboard=False, dirty_language=None, fractional_percent=Non
                       + ('auto_sync_times = ["08:30"]\n' if keyboard else ""), encoding="utf-8")
     preferences = fixture / "studio-preferences.json"
     preferences.write_text(
-        '{"version":4,"theme":"dark","palette":"classic","language":"'
+        '{"version":5,"theme":"dark","palette":"default","language":"'
         + (dirty_language or "en") + '","font":"sans",'
-        '"size":18,"compact":false,"contrast":false,"reduce_motion":true}\n', encoding="utf-8")
+        '"size":18,"reduce_motion":true}\n', encoding="utf-8")
     sway_config = fixture / "sway.conf"
     if fractional_percent is None:
         sway_config.write_text("xwayland disable\noutput * mode --custom 1600x900@60Hz\n",

@@ -16,7 +16,7 @@ use gpui::{
 use super::{
     StudioRoot,
     preferences::{Style, Typeface},
-    theme::{FontRole, native_data_faces, numeric_font_in, paint_scope, role_font_in, update},
+    theme::{native_data_faces, numeric_font_in, paint_scope, update},
 };
 use crate::desktop::shell::window::window_options;
 use gpui::prelude::*;
@@ -68,8 +68,9 @@ impl Render for Probe {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .font_family(cx.theme().font_family.clone())
             .text_sm()
-            .child(role_font_in(div(), FontRole::Data, cx).child(SAMPLE))
+            .child(div().child(SAMPLE))
             .child(numeric_font_in(div(), cx).child("111111"))
             .child(numeric_font_in(div(), cx).child("888888"))
     }
@@ -250,8 +251,7 @@ pub(crate) fn run(family: String, expected_scale: Option<f32>) -> Result<(), Box
                 let prepared = selection.map_err(|err| err.to_string()).map(|face| {
                     let mut style = Style::default();
                     style.size = 18;
-                    style.font = Typeface::Sans;
-                    style.set_font_override(FontRole::Data, Some(face));
+                    style.font = face;
                     update(cx, style, window.appearance());
                     window.set_rem_size(px(18.));
                 });

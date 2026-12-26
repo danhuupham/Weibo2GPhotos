@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::desktop::gpui_ui::locale::{message, tr};
-use crate::desktop::gpui_ui::theme::{FontRole, card, paint_scope, with_role_font};
+use crate::desktop::gpui_ui::theme::{card, paint_scope};
 use gpui::{
     App, ClickEvent, Context, Div, Entity, IntoElement, Render, Subscription, Window, div,
     prelude::*, px,
@@ -11,7 +11,6 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, InteractiveElementExt as _, WindowExt as _,
     button::{Button, ButtonVariants},
-    collapsible::Collapsible,
     dialog::DialogId,
     empty::{Empty, EmptyDescription, EmptyHeader},
     input::{InputEvent, InputState},
@@ -57,12 +56,8 @@ const ARCHIVE_WARNING: &str = "Archive to Trash covers all tracked uploads in Ar
 
 const WATCH_CHECK_LABEL: &str = "Check Now";
 const CLEANUP_MODE_LABEL: &str = "Cleanup mode";
-const COPY_THEME_LABEL: &str = "Copy theme JSON";
-const PREVIEW_THEME_LABEL: &str = "Preview from clipboard";
 const RESET_STYLE_LABEL: &str = "Reset to defaults";
 const DEFAULT_FONT_LABEL: &str = "Default font";
-const FONT_AREAS_LABEL: &str = "Fonts by area";
-const INHERIT_FONT_LABEL: &str = "Use default font";
 const TEXT_SIZES: [(u8, &str); 3] = [(14, "Small"), (16, "Default"), (18, "Large")];
 #[derive(Clone)]
 struct PickerItem<T> {
@@ -149,19 +144,19 @@ fn saved_cleanup(dto: &ScheduleDto) -> CleanupScheduleSnapshot {
 
 #[derive(Clone)]
 struct FontItem {
-    value: Option<Typeface>,
+    value: Typeface,
     label: gpui::SharedString,
     unavailable: bool,
 }
 
 impl SelectItem for FontItem {
-    type Value = Option<Typeface>;
+    type Value = Typeface;
 
     fn title(&self) -> gpui::SharedString {
         self.label.clone()
     }
 
-    fn value(&self) -> &Option<Typeface> {
+    fn value(&self) -> &Typeface {
         &self.value
     }
 
@@ -176,7 +171,6 @@ struct AppearancePickers {
     interface_language: Entity<SelectState<AppearanceList<Language>>>,
     text_size: Entity<SelectState<AppearanceList<u8>>>,
     font: FontPicker,
-    role_fonts: [FontPicker; 4],
     language: Language,
 }
 
@@ -186,19 +180,14 @@ struct FontPicker {
 }
 
 impl FontPicker {
-    fn new(
-        style: &Style,
-        role: Option<FontRole>,
-        window: &mut Window,
-        cx: &mut Context<'_, SettingsPane>,
-    ) -> Self {
-        let current = font_choice(style, role);
+    fn new(style: &Style, window: &mut Window, cx: &mut Context<'_, SettingsPane>) -> Self {
+        let current = &style.font;
         let catalog = FontCatalog::get(cx);
         let missing = missing_font(catalog, current);
-        let items = font_items(style.language.resolved(), catalog, role, missing.as_ref());
+        let items = font_items(style.language.resolved(), catalog, missing.as_ref());
         let state = cx.new(|cx| {
             let mut state = SelectState::new(items, None, window, cx).searchable(true);
-            state.set_selected_value(&current.cloned(), window, cx);
+            state.set_selected_value(current, window, cx);
             state
         });
         Self { state, missing }
@@ -207,24 +196,23 @@ impl FontPicker {
     fn sync(
         &mut self,
         style: &Style,
-        role: Option<FontRole>,
         language_changed: bool,
         window: &mut Window,
         cx: &mut Context<'_, SettingsPane>,
     ) {
-        let current = font_choice(style, role);
+        let current = &style.font;
         let catalog = FontCatalog::get(cx);
         let missing = missing_font(catalog, current);
         if language_changed || self.missing != missing {
-            let items = font_items(style.language.resolved(), catalog, role, missing.as_ref());
+            let items = font_items(style.language.resolved(), catalog, missing.as_ref());
             self.missing = missing;
             self.state
                 .update(cx, |state, cx| state.set_items(items, window, cx));
         }
         // Kit clears the search query on programmatic selection, so leave it alone unless changed.
-        if self.state.read(cx).selected_value().map(Option::as_ref) != Some(current) {
+        if self.state.read(cx).selected_value() != Some(current) {
             self.state.update(cx, |state, cx| {
-                state.set_selected_value(&current.cloned(), window, cx);
+                state.set_selected_value(current, window, cx);
             });
         }
     }
@@ -242,70 +230,31 @@ impl FontPicker {
     }
 }
 
-fn font_choice(style: &Style, role: Option<FontRole>) -> Option<&Typeface> {
-    role.map_or(Some(&style.font), |role| style.font_override(role))
+fn missing_font(catalog: &FontCatalog, value: &Typeface) -> Option<Typeface> {
+    value.unavailable(catalog).then(|| value.clone())
 }
 
-fn missing_font(catalog: &FontCatalog, value: Option<&Typeface>) -> Option<Typeface> {
-    value.filter(|font| font.unavailable(catalog)).cloned()
-}
-
-fn font_items(
-    language: Language,
-    catalog: &FontCatalog,
-    role: Option<FontRole>,
-    missing: Option<&Typeface>,
-) -> FontList {
-    let inherit = role.map(|_| FontItem {
-        value: None,
-        label: language.translate(INHERIT_FONT_LABEL).into(),
-        unavailable: false,
-    });
+fn font_items(language: Language, catalog: &FontCatalog, missing: Option<&Typeface>) -> FontList {
     let installed = catalog.choices().map(|value| {
         let label = match &value {
             Typeface::System => language.translate("System").into(),
             _ => value.family(),
         };
         FontItem {
-            value: Some(value),
+            value,
             label,
             unavailable: false,
         }
     });
     let missing = missing.map(|font| FontItem {
-        value: Some(font.clone()),
+        value: font.clone(),
         label: language
-            .translate(if role.is_some() {
-                "Missing font: {} (using default)"
-            } else {
-                "Missing font: {} (using System)"
-            })
+            .translate("Missing font: {} (using System)")
             .replacen("{}", font.family().as_str(), 1)
             .into(),
         unavailable: true,
     });
-    SearchableVec::new(
-        inherit
-            .into_iter()
-            .chain(installed)
-            .chain(missing)
-            .collect::<Vec<_>>(),
-    )
-}
-
-fn role_label(role: FontRole) -> (&'static str, &'static str) {
-    match role {
-        FontRole::Headings => ("Headings", "style-font-headings"),
-        FontRole::Navigation => ("Navigation", "style-font-navigation"),
-        FontRole::Body => ("Body and forms", "style-font-body"),
-        FontRole::Data => ("Tables and logs", "style-font-data"),
-    }
-}
-
-fn font_search_labels() -> impl Iterator<Item = &'static str> {
-    [DEFAULT_FONT_LABEL, FONT_AREAS_LABEL, INHERIT_FONT_LABEL]
-        .into_iter()
-        .chain(FontRole::ALL.into_iter().map(|role| role_label(role).0))
+    SearchableVec::new(installed.chain(missing).collect::<Vec<_>>())
 }
 
 fn scheme_items(language: Language) -> SchemeList {
@@ -322,11 +271,11 @@ fn scheme_items(language: Language) -> SchemeList {
 }
 
 fn theme_items(language: Language) -> ThemeList {
-    let classic = PickerItem {
-        value: Choice::Classic,
-        label: language.translate("Classic"),
+    let default = PickerItem {
+        value: Choice::Default,
+        label: language.translate("Default"),
     };
-    let items = std::iter::once(classic)
+    let items = std::iter::once(default)
         .chain(Choice::variants().map(|variant| PickerItem {
             value: variant.id,
             label: variant.name,
@@ -433,23 +382,7 @@ impl AppearancePickers {
             cx,
             subscriptions,
         );
-        let font = FontPicker::new(&style, None, window, cx);
-        let role_fonts = FontRole::ALL.map(|role| {
-            let picker = FontPicker::new(&style, Some(role), window, cx);
-            subscriptions.push(cx.subscribe(
-                &picker.state,
-                move |pane, _, event: &SelectEvent<FontList>, cx| {
-                    if let SelectEvent::Confirm(Some(next)) = event {
-                        let mut style = Style::current(cx);
-                        if style.font_override(role) != next.as_ref() {
-                            style.set_font_override(role, next.clone());
-                            pane.preview(style, cx);
-                        }
-                    }
-                },
-            ));
-            picker
-        });
+        let font = FontPicker::new(&style, window, cx);
         subscriptions.push(cx.subscribe(
             &scheme,
             |pane, _, event: &SelectEvent<SchemeList>, cx| {
@@ -476,7 +409,7 @@ impl AppearancePickers {
         subscriptions.push(cx.subscribe(
             &font.state,
             |pane, _, event: &SelectEvent<FontList>, cx| {
-                if let SelectEvent::Confirm(Some(Some(next))) = event {
+                if let SelectEvent::Confirm(Some(next)) = event {
                     let mut style = Style::current(cx);
                     if style.font != *next {
                         style.font = next.clone();
@@ -491,7 +424,6 @@ impl AppearancePickers {
             interface_language,
             text_size,
             font,
-            role_fonts,
             language,
         }
     }
@@ -533,10 +465,7 @@ impl AppearancePickers {
             window,
             cx,
         );
-        self.font.sync(style, None, language_changed, window, cx);
-        for role in FontRole::ALL {
-            self.role_fonts[role.index()].sync(style, Some(role), language_changed, window, cx);
-        }
+        self.font.sync(style, language_changed, window, cx);
     }
 }
 
@@ -1111,12 +1040,10 @@ fn schedule_status_slot(
 pub(crate) struct SettingsPane {
     search: Entity<InputState>,
     pickers: AppearancePickers,
-    show_role_fonts: bool,
     section: Section,
     last_visible_sections: Vec<Section>,
     section_focus: [gpui::FocusHandle; Section::ALL.len()],
     original: Option<Style>,
-    appearance_error: Option<&'static str>,
     runtime: DesktopRuntime,
     app: Option<AppStateDto>,
     timers: [Entity<InputState>; 5],
@@ -1237,12 +1164,10 @@ impl SettingsPane {
         let mut pane = Self {
             search,
             pickers,
-            show_role_fonts: false,
             section: Section::Connections,
             last_visible_sections: vec![Section::Connections],
             section_focus: std::array::from_fn(|_| cx.focus_handle()),
             original: None,
-            appearance_error: None,
             runtime,
             app: None,
             timers,
@@ -3472,10 +3397,10 @@ impl Section {
                  Kết nối tài khoản đăng nhập kho khóa hệ điều hành mã quét QR"
             }
             Self::Appearance => {
-                "Appearance & accessibility font text size theme color scheme high contrast density accessibility compact cards \
-                 reduce motion light dark system copy JSON preview clipboard reset defaults \
-                 Giao diện và trợ năng phông chữ cỡ chữ chủ đề chế độ màu tương phản cao thu gọn thẻ giảm chuyển động \
-                 sáng tối hệ thống sao chép xem thử bộ nhớ tạm đặt lại mặc định"
+                "Appearance & accessibility font text size theme color scheme accessibility \
+                 reduce motion light dark system reset defaults \
+                 Giao diện và trợ năng phông chữ cỡ chữ chủ đề chế độ màu giảm chuyển động \
+                 sáng tối hệ thống đặt lại mặc định"
             }
             Self::Language => "Language locale Vietnamese ngôn ngữ tiếng Anh",
             Self::Schedule => {
@@ -3498,7 +3423,7 @@ impl Section {
                 "Keep Studio in the tray when I close the window",
                 "Save General",
             ],
-            Self::Appearance => &[COPY_THEME_LABEL, PREVIEW_THEME_LABEL, RESET_STYLE_LABEL],
+            Self::Appearance => &[DEFAULT_FONT_LABEL, RESET_STYLE_LABEL],
             Self::Schedule => &[
                 WATCH_CHECK_LABEL,
                 CLEANUP_MODE_LABEL,
@@ -3519,8 +3444,7 @@ impl Section {
                     .map(|&(_, label)| label),
             )
             .chain((self == Self::Appearance).then_some("Color scheme"))
-            .chain((self == Self::Appearance).then_some("Classic"))
-            .chain(font_search_labels().filter(|_| self == Self::Appearance))
+            .chain((self == Self::Appearance).then_some("Default"))
             .chain(
                 Choice::variants()
                     .filter(|_| self == Self::Appearance)
@@ -3592,7 +3516,6 @@ impl SettingsPane {
     pub(super) fn preview(&mut self, style: Style, cx: &mut Context<'_, Self>) {
         let original = self.original.take().unwrap_or_else(|| Style::current(cx));
         self.original = (style != original).then_some(original);
-        self.appearance_error = None;
         clear_notice(NoticeSource::Appearance, cx);
         cx.emit(Edit::Preview(style));
         cx.notify();
@@ -3602,7 +3525,6 @@ impl SettingsPane {
         if self.original.is_some() {
             self.original = (saved != Style::current(cx)).then(|| saved.clone());
             cx.emit(Edit::Apply(saved));
-            self.appearance_error = None;
             clear_notice(NoticeSource::Appearance, cx);
             cx.notify();
         }
@@ -3613,19 +3535,7 @@ impl SettingsPane {
             cx.emit(Edit::Preview(style));
             clear_notice(NoticeSource::Appearance, cx);
         }
-        self.appearance_error = None;
         cx.notify();
-    }
-
-    fn copy_style(&mut self, cx: &mut Context<'_, Self>) {
-        if let Ok(json) = serde_json::to_string_pretty(&Style::current(cx)) {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(json));
-            self.appearance_error = None;
-            show_notice(NoticeSource::Appearance, "Appearance copied", cx);
-            cx.notify();
-        } else {
-            clear_notice(NoticeSource::Appearance, cx);
-        }
     }
 
     fn language(&self, cx: &App) -> Div {
@@ -3707,86 +3617,29 @@ impl SettingsPane {
                 .accessibility_label(tr("Text size"))
                 .search_placeholder(search_options),
         ))
+        .child(block(cx).items_start().child(toggle(
+            "Reduce motion",
+            style.reduce_motion,
+            |s, v| {
+                s.reduce_motion = v;
+            },
+        )))
         .child(
-            block(cx)
-                .items_start()
-                .child(toggle("High contrast", style.contrast, |s, v| {
-                    s.contrast = v;
-                }))
-                .child(toggle("Compact cards", style.compact, |s, v| s.compact = v))
-                .child(toggle("Reduce motion", style.reduce_motion, |s, v| {
-                    s.reduce_motion = v;
-                })),
-        )
-        .child(
-            row()
-                .flex_wrap()
-                .child(
-                    button(
-                        "copy-style",
-                        tr(COPY_THEME_LABEL),
-                        true,
-                        cx.listener(|this, _, _, cx| this.copy_style(cx)),
-                    )
-                    .debug_selector(|| "copy-style".into()),
-                )
-                .child(button(
-                    "paste-style",
-                    tr(PREVIEW_THEME_LABEL),
+            row().flex_wrap().child(
+                button(
+                    "reset-style",
+                    tr(RESET_STYLE_LABEL),
                     true,
                     cx.listener(|this, _, _, cx| {
-                        if let Some(style) = cx
-                            .read_from_clipboard()
-                            .and_then(|item| item.text())
-                            .and_then(|text| Style::parse(text.as_bytes()))
-                        {
-                            this.preview(style, cx);
-                        } else {
-                            clear_notice(NoticeSource::Appearance, cx);
-                            this.appearance_error =
-                                Some("Invalid theme. Use a supported Studio theme JSON document.");
-                            cx.notify();
-                        }
+                        this.preview(
+                            Style::default().with_language(Style::current(cx).language),
+                            cx,
+                        );
                     }),
-                ))
-                .child(
-                    button(
-                        "reset-style",
-                        tr(RESET_STYLE_LABEL),
-                        true,
-                        cx.listener(|this, _, _, cx| {
-                            this.preview(
-                                Style::default().with_language(Style::current(cx).language),
-                                cx,
-                            );
-                        }),
-                    )
-                    .debug_selector(|| "reset-style".into()),
-                ),
+                )
+                .debug_selector(|| "reset-style".into()),
+            ),
         )
-        .child(self.role_font_controls(cx))
-        .children(self.appearance_error.map(|error| note(tr(error), cx)))
-    }
-
-    fn role_font_controls(&self, cx: &Context<'_, Self>) -> Collapsible {
-        Collapsible::new()
-            .w_full()
-            .open(self.show_role_fonts)
-            .child(
-                Button::new("style-font-areas")
-                    .ghost()
-                    .aria_expanded(self.show_role_fonts)
-                    .label(tr(FONT_AREAS_LABEL))
-                    .debug_selector(|| "style-font-areas".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_role_fonts = !this.show_role_fonts;
-                        cx.notify();
-                    })),
-            )
-            .content(block(cx).children(FontRole::ALL.map(|role| {
-                let (label, id) = role_label(role);
-                self.pickers.role_fonts[role.index()].row(label, id)
-            })))
     }
 
     fn settings_menu(&self, style: &Style, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
@@ -3839,7 +3692,7 @@ impl SettingsPane {
             let label = section.label();
             let selected = !searching && self.section == section;
             menu = menu.child(
-                with_role_font(Button::new(label), FontRole::Navigation)
+                Button::new(label)
                     .track_focus(&self.section_focus[index])
                     .when_else(
                         selected,
@@ -4010,10 +3863,12 @@ fn section_card_with_subtitle(
     subtitle: impl IntoElement,
     cx: &App,
 ) -> Div {
-    let heading_element = with_role_font(title(heading).text_lg(), FontRole::Headings);
+    let heading_element = title(heading).text_lg();
     #[cfg(all(test, debug_assertions, feature = "gpui-ui-test"))]
     let heading_element = if heading == tr("Appearance & accessibility") {
         heading_element.debug_selector(|| "settings-appearance-heading".to_owned())
+    } else if heading == tr("Schedule") {
+        heading_element.debug_selector(|| "settings-schedule-heading".to_owned())
     } else {
         heading_element
     };
@@ -4187,8 +4042,7 @@ mod tests {
                     "Giao diện và trợ năng",
                     "Color scheme",
                     "che do mau",
-                    "Compact cards",
-                    "Thu gọn thẻ",
+                    "Default font",
                     "Reduce motion",
                     "Giảm chuyển động",
                 ],
@@ -4254,11 +4108,11 @@ mod tests {
     fn search_matches_rendered_labels_in_both_languages_without_substring_noise() {
         for (section, label) in [
             (Section::Schedule, WATCH_CHECK_LABEL),
-            (Section::Appearance, PREVIEW_THEME_LABEL),
+            (Section::Appearance, DEFAULT_FONT_LABEL),
+            (Section::Appearance, RESET_STYLE_LABEL),
         ]
         .into_iter()
         .chain(Choice::variants().map(|variant| (Section::Appearance, variant.name)))
-        .chain(font_search_labels().map(|label| (Section::Appearance, label)))
         {
             for language in [Language::En, Language::Vi] {
                 let label = language.translate(label);
@@ -4307,8 +4161,8 @@ mod tests {
             let query = vietnamese_fold(query);
             assert!(search_sections(&query).eq([expected]), "{query}");
         }
-        // "Cao" is a whole word in both "Tương phản cao" and "Nâng cao".
-        assert!(search_sections("cao").eq([Section::Appearance, Section::Advanced]));
+        // "Cao" matches "Nâng cao" (Advanced).
+        assert!(search_sections("cao").eq([Section::Advanced]));
     }
 
     #[test]
@@ -5026,7 +4880,12 @@ mod tests {
             assert!(pane.read_with(cx, |pane, app| {
                 pane.visible_sections(app).eq([Section::Appearance])
             }));
-            assert_appearance_heading_at_top(cx, &scroll, "new Search result")?;
+            assert_heading_at_top(
+                cx,
+                &scroll,
+                "settings-appearance-heading",
+                "new Search result",
+            )?;
             assert!(cx.update(|window, _| focus.is_focused(window)));
             check_same_result_scroll(&pane, cx, &scroll, &focus)?;
             assert!(pane.read_with(cx, |pane, app| {
@@ -5047,16 +4906,24 @@ mod tests {
             scroll: &gpui::ScrollHandle,
             focus: &gpui::FocusHandle,
         ) -> Option<()> {
+            cx.update(|_, app| {
+                app.write_to_clipboard(gpui::ClipboardItem::new_string("live feed".into()));
+            });
+            cx.simulate_keystrokes("ctrl-a ctrl-v");
+            redraw(cx);
+            assert!(pane.read_with(cx, |pane, app| {
+                pane.visible_sections(app).eq([Section::Schedule])
+            }));
             scroll_settings_form(cx, scroll, -80.)?;
             let previous = scroll.offset().y;
             cx.update(|_, app| {
-                app.write_to_clipboard(gpui::ClipboardItem::new_string("theme".into()));
+                app.write_to_clipboard(gpui::ClipboardItem::new_string("cleanup".into()));
             });
             // Replace the query in one input edit: the matched group is unchanged.
             cx.simulate_keystrokes("ctrl-a ctrl-v");
             redraw(cx);
             assert!(pane.read_with(cx, |pane, app| {
-                pane.visible_sections(app).eq([Section::Appearance])
+                pane.visible_sections(app).eq([Section::Schedule])
             }));
             assert_eq!(
                 scroll.offset().y,
@@ -5078,7 +4945,7 @@ mod tests {
             );
             pane.update(cx, |pane, cx| {
                 let mut style = Style::current(cx);
-                style.contrast = !style.contrast;
+                style.reduce_motion = !style.reduce_motion;
                 pane.preview(style, cx);
             });
             redraw(cx);
@@ -5109,7 +4976,7 @@ mod tests {
             click(cx, "settings-Appearance")?;
             pane.update(cx, |pane, cx| {
                 let mut style = Style::current(cx);
-                style.contrast = !style.contrast;
+                style.reduce_motion = !style.reduce_motion;
                 pane.preview(style, cx);
             });
             redraw(cx);
@@ -5125,24 +4992,41 @@ mod tests {
             assert!(pane.read_with(cx, |pane, app| {
                 pane.visible_sections(app).eq([Section::Appearance])
             }));
-            assert_appearance_heading_at_top(cx, &scroll, "Clear from scrolled Watch result")?;
+            assert_heading_at_top(
+                cx,
+                &scroll,
+                "settings-appearance-heading",
+                "Clear from scrolled Watch result",
+            )?;
             assert!(cx.update(|window, _| focus.is_focused(window)));
 
             // Explicit Clear is an intentional return to the top even if search
             // results already show the underlying group.
-            cx.simulate_input("giao dien va tro nang");
+            click(cx, "settings-Schedule")?;
+            click(cx, "settings-search")?;
+            cx.simulate_input("theo doi bang tin");
             redraw(cx);
             assert!(pane.read_with(cx, |pane, app| {
-                pane.visible_sections(app).eq([Section::Appearance])
+                pane.visible_sections(app).eq([Section::Schedule])
             }));
             scroll_settings_form(cx, &scroll, -80.)?;
             click(cx, "clear-setting-search")?;
-            assert_appearance_heading_at_top(cx, &scroll, "Clear with same group")?;
+            assert_heading_at_top(
+                cx,
+                &scroll,
+                "settings-schedule-heading",
+                "Clear with same group",
+            )?;
             assert!(cx.update(|window, _| focus.is_focused(window)));
             scroll_settings_form(cx, &scroll, -80.)?;
-            click(cx, "settings-Schedule")?;
             click(cx, "settings-Appearance")?;
-            assert_appearance_heading_at_top(cx, &scroll, "direct section navigation")?;
+            click(cx, "settings-Schedule")?;
+            assert_heading_at_top(
+                cx,
+                &scroll,
+                "settings-schedule-heading",
+                "direct section navigation",
+            )?;
             assert!(pane.read_with(cx, |pane, _| pane.previewing()));
             assert_eq!(cx.update(|_, app| Style::current(app)), preview);
             assert!(!temp.path().join("studio-preferences.json").exists());
@@ -5181,18 +5065,19 @@ mod tests {
             Some(())
         }
 
-        fn assert_appearance_heading_at_top(
+        fn assert_heading_at_top(
             cx: &mut VisualTestContext,
             scroll: &gpui::ScrollHandle,
+            selector: &'static str,
             scenario: &str,
         ) -> Option<()> {
             let form = cx.debug_bounds("settings-form-viewport")?;
             let viewport = scroll.bounds();
-            let heading = cx.debug_bounds("settings-appearance-heading")?;
+            let heading = cx.debug_bounds(selector)?;
             assert_eq!(form, viewport);
             assert!(
                 heading.top() >= viewport.top() && heading.bottom() <= viewport.bottom(),
-                "{scenario}: Appearance heading outside viewport: heading={heading:?}, viewport={viewport:?}, offset={:?}",
+                "{scenario}: {selector} outside viewport: heading={heading:?}, viewport={viewport:?}, offset={:?}",
                 scroll.offset()
             );
             assert_eq!(
@@ -6491,12 +6376,10 @@ mod tests {
                 ("color sch", false),
                 ("Chế độ màu", false),
                 ("Solarized", false),
-                ("Fonts by area", false),
-                ("Phông chữ theo khu vực", false),
-                ("phong chu theo khu vuc", false),
-                ("dieu huong", false),
-                ("Tables and logs", false),
-                ("Bang va nhat ky", false),
+                ("Default font", false),
+                ("Phông chữ mặc định", false),
+                ("phong chu mac dinh", false),
+                ("Reset to defaults", false),
             ] {
                 // Use the real Search input with the test platform's Unicode clipboard.
                 cx.update(|_, app| {
@@ -6823,33 +6706,19 @@ mod tests {
                 cx.notify();
             });
             click(cx, "settings-Appearance")?;
+            pane.update(cx, |pane, cx| {
+                let mut style = Style::current(cx);
+                style.palette = Choice::AyuDark;
+                pane.preview(style, cx);
+            });
+            redraw(cx);
             let form = cx.debug_bounds("settings-form-viewport")?;
             scroll_at(cx, form.center(), -1_500.);
-            let copy = cx.debug_bounds("copy-style")?;
-            assert!(form.contains(&copy.center()));
+            let reset = cx.debug_bounds("reset-style")?;
+            assert!(form.contains(&reset.center()));
 
             let notices = studio.read_with(cx, |studio, _| studio.notices.clone());
-            notices.update(cx, |notices, cx| {
-                // Make the global failure older than all four Settings successes.
-                notices.update(&NoticeEvent::Show(
-                    NoticeSource::Sync,
-                    NoticeLevel::Error,
-                    SYNC_ERROR.into(),
-                ));
-                for (source, label) in [
-                    (NoticeSource::Schedule, "Schedule completion fixture"),
-                    (NoticeSource::Credentials, "Credentials completion fixture"),
-                    (NoticeSource::Watch, "Watch completion fixture"),
-                    (NoticeSource::Appearance, "Appearance completion fixture"),
-                ] {
-                    notices.update(&NoticeEvent::Show(
-                        source,
-                        NoticeLevel::Success,
-                        label.into(),
-                    ));
-                }
-                cx.notify();
-            });
+            seed_overflow_notices(&notices, SYNC_ERROR, cx);
             redraw(cx);
 
             let host = cx.debug_bounds("studio-notices")?;
@@ -6858,26 +6727,35 @@ mod tests {
             let scroll = notices.read_with(cx, |notices, _| notices.test_scroll_handle());
             check_priority_text(cx, &scroll, SYNC_ERROR)?;
 
-            assert_eq!(cx.debug_bounds("copy-style"), Some(copy));
-            click(cx, "copy-style")?;
+            assert_eq!(cx.debug_bounds("reset-style"), Some(reset));
+            click(cx, "reset-style")?;
+            assert_eq!(
+                cx.update(|_, app| Style::current(app).palette),
+                Choice::Default,
+                "the Settings button remains operable with five notices"
+            );
+            assert!(!tree(cx)?.contains("Appearance completion fixture"));
+            // Resetting restores the default 16px text size; recapture the
+            // steady button bounds so subsequent notice scrolling and
+            // dismissal still prove the form does not move.
+            let reset = cx.debug_bounds("reset-style")?;
+            assert!(form.contains(&reset.center()));
+            notices.update(cx, |notices, cx| {
+                notices.update(&NoticeEvent::Show(
+                    NoticeSource::Appearance,
+                    NoticeLevel::Success,
+                    "Appearance reset fixture".into(),
+                ));
+                cx.notify();
+            });
+            redraw(cx);
             // The long priority error can occupy the first viewport. Reveal the next
             // card before checking the announcement, without moving the form.
             let priority = cx.debug_bounds(SYNC.0)?;
             scroll_at(cx, host.center(), -f32::from(priority.size.height));
-            let copied_notice = cx.debug_bounds("studio-notice-message-appearance")?;
-            assert!(scroll.bounds().contains(&copied_notice.center()));
-            assert_notice(cx, APPEARANCE.0, "Đã sao chép giao diện", true)?;
-            assert!(!tree(cx)?.contains("Appearance completion fixture"));
-            let copied = cx.update(|_, app| {
-                app.read_from_clipboard()
-                    .and_then(|item| item.text())
-                    .and_then(|text| Style::parse(text.as_bytes()))
-                    == Some(Style::current(app))
-            });
-            assert!(
-                copied,
-                "the Settings button remains operable with five notices"
-            );
+            let appearance_notice = cx.debug_bounds("studio-notice-message-appearance")?;
+            assert!(scroll.bounds().contains(&appearance_notice.center()));
+            assert_notice(cx, APPEARANCE.0, "Appearance reset fixture", true)?;
 
             scroll_at(cx, host.center(), 1_500.);
             assert!(
@@ -6895,15 +6773,51 @@ mod tests {
             assert_eq!(scroll.offset().y, px(0.));
             scroll_at(cx, host.center(), -1_500.);
             assert!(scroll.offset().y < px(0.));
-            assert_eq!(cx.debug_bounds("copy-style"), Some(copy));
+            assert_eq!(cx.debug_bounds("reset-style"), Some(reset));
             dismiss_oldest_by_keyboard(cx)?;
-            for ids in [SYNC, APPEARANCE, WATCH, CREDENTIALS] {
+            dismiss_remaining_notices(cx, [SYNC, APPEARANCE, WATCH, CREDENTIALS])?;
+            assert!(cx.debug_bounds("studio-notices").is_none());
+            assert_eq!(cx.debug_bounds("reset-style"), Some(reset));
+            Some(())
+        }
+
+        fn seed_overflow_notices(
+            notices: &Entity<Notices>,
+            sync_error: &str,
+            cx: &mut VisualTestContext,
+        ) {
+            notices.update(cx, |notices, cx| {
+                // Make the global failure older than all four Settings successes.
+                notices.update(&NoticeEvent::Show(
+                    NoticeSource::Sync,
+                    NoticeLevel::Error,
+                    sync_error.into(),
+                ));
+                for (source, label) in [
+                    (NoticeSource::Schedule, "Schedule completion fixture"),
+                    (NoticeSource::Credentials, "Credentials completion fixture"),
+                    (NoticeSource::Watch, "Watch completion fixture"),
+                    (NoticeSource::Appearance, "Appearance completion fixture"),
+                ] {
+                    notices.update(&NoticeEvent::Show(
+                        source,
+                        NoticeLevel::Success,
+                        label.into(),
+                    ));
+                }
+                cx.notify();
+            });
+        }
+
+        fn dismiss_remaining_notices(
+            cx: &mut VisualTestContext,
+            notices: [(&'static str, &'static str); 4],
+        ) -> Option<()> {
+            for ids in notices {
                 let host = cx.debug_bounds("studio-notices")?;
                 scroll_at(cx, host.center(), 1_500.);
                 dismiss(cx, ids)?;
             }
-            assert!(cx.debug_bounds("studio-notices").is_none());
-            assert_eq!(cx.debug_bounds("copy-style"), Some(copy));
             Some(())
         }
 

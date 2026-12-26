@@ -28,7 +28,7 @@ use crate::desktop::gpui_ui::locale::tr;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use self::theme::{FontRole, card, paint_scope, with_role_font};
+use self::theme::{card, paint_scope};
 use gpui::{
     AnyView, App, Context, Decorations, Entity, EventEmitter, FocusHandle, KeyBinding, Pixels,
     Render, Role, Size, Subscription, Window, actions, div, prelude::*, px, size,
@@ -813,7 +813,7 @@ impl StudioRoot {
 
     fn render_rail(&self, compact: bool, cx: &Context<'_, Self>) -> Sidebar<SidebarMenu> {
         let menu = Workspace::MAIN.into_iter().enumerate().map(|(ix, page)| {
-            with_role_font(SidebarMenuItem::new(tr(page.label())), FontRole::Navigation)
+            SidebarMenuItem::new(tr(page.label()))
                 .id(page.label())
                 .icon(Icon::new(page.icon()).size_4())
                 .when(!compact, |item| item.min_h(px(40.)).text_base().px_3())
@@ -874,7 +874,7 @@ impl StudioRoot {
                     .border_color(cx.theme().sidebar_border)
                     .child(self.rail_brand(compact, cx))
                     .children(Workspace::MAIN.into_iter().map(|page| {
-                        with_role_font(h_flex(), FontRole::Navigation)
+                        h_flex()
                             .min_h(px(40.))
                             .gap_2()
                             .rounded_md()
@@ -888,7 +888,7 @@ impl StudioRoot {
                     })),
             )
             .child(
-                with_role_font(div(), FontRole::Headings)
+                div()
                     .id("discard-workspace-heading")
                     .role(Role::Heading)
                     .aria_label(tr(self.page.tab().label()))
@@ -987,7 +987,7 @@ impl StudioRoot {
             .justify_between()
             .gap_2()
             .child(
-                with_role_font(div(), FontRole::Headings)
+                div()
                     .id("workspace-heading")
                     .debug_selector(|| "workspace-heading".into())
                     .role(Role::Heading)
@@ -996,7 +996,7 @@ impl StudioRoot {
                     .child(tr(self.page.tab().label())),
             )
             .child(
-                with_role_font(h_flex(), FontRole::Navigation)
+                h_flex()
                     .min_w_0()
                     .flex_wrap()
                     .gap_2()
@@ -1080,7 +1080,7 @@ impl StudioRoot {
                     .underline()
                     .selected_index(selected)
                     .children(ALBUM_TABS.into_iter().map(|(_, label, selector)| {
-                        with_role_font(Tab::new(), FontRole::Navigation)
+                        Tab::new()
                             .label(tr(label))
                             // The label shows focus independently of Kit's selection underline.
                             .focus(|style| {
@@ -1135,7 +1135,7 @@ fn refresh_in<T: 'static>(
 impl Render for StudioRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
-        let frame = with_role_font(div(), FontRole::Body)
+        let frame = div()
             .id("studio")
             .debug_selector(|| "studio-frame".into())
             .key_context("Studio")
@@ -1928,22 +1928,19 @@ mod interaction_tests {
 
     #[gpui::test]
     fn theme_control_cycles_and_changes_the_active_palette(cx: &mut TestAppContext) {
-        use gpui::{Modifiers, WindowAppearance};
+        use gpui::Modifiers;
+        use gpui_component::{ThemeMode, ThemeRegistry};
 
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         let runtime = fixture_runtime(temp.path());
         let (studio, cx) =
             cx.add_window_view(|window, cx| StudioRoot::new(runtime, true, window, cx));
         cx.run_until_parked();
-        let system_appearance = cx.update(|window, _| window.appearance());
-        let system_background = match system_appearance {
-            WindowAppearance::Light | WindowAppearance::VibrantLight => 0x00f3_f5fb,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => 0x000f_131d,
-        };
-        for (expected, background) in [
-            (theme::Preference::Light, 0x00f3_f5fb),
-            (theme::Preference::System, system_background),
-            (theme::Preference::Dark, 0x000f_131d),
+        let system_mode = ThemeMode::from(cx.update(|window, _| window.appearance()));
+        for (expected, mode) in [
+            (theme::Preference::Light, ThemeMode::Light),
+            (theme::Preference::System, system_mode),
+            (theme::Preference::Dark, ThemeMode::Dark),
         ] {
             let button = cx
                 .debug_bounds("studio-theme")
@@ -1952,20 +1949,20 @@ mod interaction_tests {
             studio.update(cx, |studio, cx| {
                 let _palette = paint_scope(cx);
                 assert_eq!(studio.theme, expected);
+                let mut kit_default = Theme::default();
+                let config = match mode {
+                    ThemeMode::Light => ThemeRegistry::global(cx).default_light_theme(),
+                    ThemeMode::Dark => ThemeRegistry::global(cx).default_dark_theme(),
+                };
+                kit_default.apply_config(config);
                 let kit = cx.theme();
-                let canvas = gpui::Hsla::from(gpui::rgb(background));
-                assert_eq!(kit.background, canvas, "{expected:?}");
-                assert_eq!(kit.tokens.background.color, canvas, "{expected:?}");
-                assert_eq!(kit.button_primary, kit.primary);
+                assert_eq!(kit.background, kit_default.background, "{expected:?}");
                 assert_eq!(
-                    Theme::global(cx).mode,
-                    match expected {
-                        theme::Preference::Dark => gpui_component::ThemeMode::Dark,
-                        theme::Preference::Light => gpui_component::ThemeMode::Light,
-                        theme::Preference::System =>
-                            gpui_component::ThemeMode::from(system_appearance),
-                    }
+                    kit.tokens.background.color, kit_default.tokens.background.color,
+                    "{expected:?}"
                 );
+                assert_eq!(kit.button_primary, kit_default.button_primary);
+                assert_eq!(Theme::global(cx).mode, mode);
             });
         }
     }
@@ -2483,11 +2480,11 @@ mod interaction_tests {
         cx.simulate_keystrokes("enter");
         studio.update(cx, |studio, cx| {
             let _palette = paint_scope(cx);
+            let mut expected_light = Theme::default();
+            expected_light
+                .apply_config(gpui_component::ThemeRegistry::global(cx).default_light_theme());
             assert_eq!(studio.theme, theme::Preference::Light);
-            assert_eq!(
-                cx.theme().background,
-                gpui::Hsla::from(gpui::rgb(0x00f3_f5fb))
-            );
+            assert_eq!(cx.theme().background, expected_light.background);
             assert_eq!(studio.page, Workspace::Settings);
             assert!(studio.launcher.is_none());
         });
@@ -2869,14 +2866,6 @@ mod interaction_tests {
             style
         });
         assert!(!path.exists());
-        click(cx, "copy-style");
-        let clipboard = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
-        assert!(!clipboard.contains(UNCHOSEN));
-        assert_eq!(
-            Style::parse(clipboard.as_bytes()).as_ref(),
-            Some(&previewed)
-        );
-        assert!(!path.exists());
 
         click(cx, "cancel-style");
         assert_eq!(
@@ -2894,145 +2883,7 @@ mod interaction_tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn area_font_dropdowns_preview_cancel_and_apply_independently(cx: &mut TestAppContext) {
-        use preferences::{FontCatalog, Style};
-
-        const PICKS: [(FontRole, &str, &str); 4] = [
-            (
-                FontRole::Headings,
-                "style-font-headings",
-                "Fixture display face",
-            ),
-            (
-                FontRole::Navigation,
-                "style-font-navigation",
-                "Fixture menu face",
-            ),
-            (FontRole::Body, "style-font-body", "Fixture paragraph face"),
-            (FontRole::Data, "style-font-data", "Fixture log face"),
-        ];
-        cx.update(|cx| {
-            FontCatalog::get_or_load(cx, |_| PICKS.map(|(_, _, name)| name.to_owned()).to_vec());
-        });
-        let temp = tempfile::tempdir().unwrap();
-        let runtime = fixture_runtime(temp.path());
-        let path = runtime.preferences_path();
-        let (_, cx) =
-            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
-        cx.simulate_resize(size(px(1600.), px(1200.)));
-        cx.run_until_parked();
-        cx.simulate_keystrokes("6");
-        click(cx, "settings-Appearance");
-        let original = cx.update(|_, cx| Style::current(cx));
-        let changed = |cx: &mut gpui::VisualTestContext| {
-            for (_, id, name) in PICKS {
-                pick_font(cx, id, name);
-            }
-        };
-
-        assert!(cx.debug_bounds("style-font-body").is_none());
-        click(cx, "style-font-areas");
-        changed(cx);
-        let preview = cx.update(|_, cx| Style::current(cx));
-        assert_eq!(preview.font, original.font);
-        for (role, _, name) in PICKS {
-            assert_eq!(preview.font_override(role).unwrap().family(), name);
-        }
-        assert!(!path.exists());
-        click(cx, "cancel-style");
-        assert_eq!(cx.update(|_, cx| Style::current(cx)), original);
-        assert!(!path.exists());
-
-        changed(cx);
-        click(cx, "apply-style");
-        assert_eq!(Style::parse(&std::fs::read(path).unwrap()), Some(preview));
-    }
-
-    #[cfg(debug_assertions)]
-    fn pick_font(cx: &mut gpui::VisualTestContext, control: &'static str, query: &str) {
-        click(cx, control);
-        cx.simulate_input(query);
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down enter");
-        cx.run_until_parked();
-    }
-
-    #[cfg(debug_assertions)]
-    fn assert_activity_route_font(
-        root: &Entity<StudioRoot>,
-        cx: &mut gpui::VisualTestContext,
-        expected: &str,
-    ) {
-        root.update(cx, |_, cx| {
-            let _scope = paint_scope(cx);
-            let mut action = StudioRoot::activity_route_button(
-                tr("History"),
-                StudioRoute::Workspace(Workspace::History),
-                cx,
-            );
-            assert_eq!(action.text_style().font_family.as_deref(), Some(expected));
-        });
-    }
-
-    #[cfg(debug_assertions)]
-    #[gpui::test]
-    fn navigation_can_follow_a_custom_default_or_use_system_explicitly(cx: &mut TestAppContext) {
-        use preferences::{FontCatalog, Language, Style, Typeface};
-
-        const DEFAULT: &str = "Fixture Default Family";
-        cx.update(|app| {
-            let mut style = Style::default();
-            style.language = Language::En;
-            app.set_global(style);
-            FontCatalog::get_or_load(app, |_| vec![DEFAULT.to_owned()]);
-        });
-        let temp = tempfile::tempdir().unwrap();
-        let runtime = fixture_runtime(temp.path());
-        let path = runtime.preferences_path();
-        let (root, cx) =
-            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
-        let studio = root
-            .read_with(cx, |root, _| StudioRoot::entity(root))
-            .expect("Kit hosts the typed Studio view");
-        cx.simulate_resize(size(px(1600.), px(1200.)));
-        cx.run_until_parked();
-        cx.simulate_keystrokes("6");
-        click(cx, "settings-Appearance");
-        pick_font(cx, "style-font-picker", DEFAULT);
-        click(cx, "apply-style");
-        let saved = std::fs::read(&path).unwrap();
-        assert_activity_route_font(&studio, cx, DEFAULT);
-
-        click(cx, "style-font-areas");
-        pick_font(cx, "style-font-navigation", "System");
-        cx.update(|_, app| {
-            let style = Style::current(app);
-            assert_eq!(style.font.family(), DEFAULT);
-            assert_eq!(
-                style.font_override(FontRole::Navigation),
-                Some(&Typeface::System)
-            );
-        });
-        assert_activity_route_font(&studio, cx, ".SystemUIFont");
-        cx.simulate_keystrokes("ctrl-j");
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("activity-route-History").is_some());
-        cx.simulate_keystrokes("ctrl-j");
-        cx.run_until_parked();
-
-        pick_font(cx, "style-font-navigation", "Use default font");
-        cx.update(|_, app| {
-            let style = Style::current(app);
-            assert_eq!(style.font.family(), DEFAULT);
-            assert_eq!(style.font_override(FontRole::Navigation), None);
-        });
-        assert_activity_route_font(&studio, cx, DEFAULT);
-        assert_eq!(std::fs::read(path).unwrap(), saved);
-    }
-
-    #[cfg(debug_assertions)]
-    #[gpui::test]
-    fn community_preview_and_reset_restore_the_actual_classic_colors(cx: &mut TestAppContext) {
+    fn community_preview_and_reset_restore_the_actual_default_colors(cx: &mut TestAppContext) {
         use preferences::{Style, Typeface};
         let temp = tempfile::tempdir().unwrap();
         let runtime = fixture_runtime(temp.path());
@@ -3047,17 +2898,17 @@ mod interaction_tests {
         let color = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| (cx.theme().background, Style::current(cx)))
         };
-        let classic = color(cx);
+        let default = color(cx);
         click(cx, "style-theme-picker");
         cx.simulate_input("Ayu Dark");
         cx.run_until_parked();
         click(cx, "style-option-Ayu Dark");
         let (kit_bg, preview) = color(cx);
-        assert_ne!(kit_bg, classic.0);
+        assert_ne!(kit_bg, default.0);
         assert_eq!(preview.palette, appearance::Choice::AyuDark);
         assert_eq!(preview.font, Typeface::System);
         click(cx, "cancel-style");
-        assert_eq!(color(cx), classic);
+        assert_eq!(color(cx), default);
         assert!(!path.exists());
 
         click(cx, "style-theme-picker");
@@ -3068,9 +2919,9 @@ mod interaction_tests {
         let saved = Style::parse(&std::fs::read(&path).unwrap()).unwrap();
         let saved_appearance = color(cx);
         assert_eq!(saved_appearance.1, saved);
-        assert_ne!(saved_appearance.0, classic.0);
+        assert_ne!(saved_appearance.0, default.0);
         click_reset_appearance_defaults(cx);
-        assert_eq!(color(cx), classic);
+        assert_eq!(color(cx), default);
         click(cx, "cancel-style");
         assert_eq!(color(cx), saved_appearance);
         assert_eq!(Style::parse(&std::fs::read(&path).unwrap()), Some(saved));
@@ -3209,9 +3060,9 @@ mod interaction_tests {
         let keep = cx.debug_bounds("keep-editing").unwrap().center();
         let discard = cx.debug_bounds("discard").unwrap().center();
         cx.simulate_mouse_move(keep, None, gpui::Modifiers::none());
-        assert_discard_surface(cx, "keep-editing", |t| t.list_active)
+        assert_discard_surface(cx, "keep-editing", |t| t.button_active)
             .expect("discard action painted");
-        assert_discard_surface(cx, "discard", |t| t.group_box).expect("discard action painted");
+        assert_discard_surface(cx, "discard", |t| t.button).expect("discard action painted");
         cx.simulate_keystrokes("tab");
         // GPUI may clear hover during keyboard traversal. A real mouse
         // move inside the now-unfocused action still shows its hover surface.
@@ -3220,21 +3071,20 @@ mod interaction_tests {
             None,
             gpui::Modifiers::none(),
         );
-        assert_discard_surface(cx, "keep-editing", |t| t.list_hover)
+        assert_discard_surface(cx, "keep-editing", |t| t.button_hover)
             .expect("discard action painted");
-        assert_discard_surface(cx, "discard", |t| t.list_active).expect("discard action painted");
+        assert_discard_surface(cx, "discard", |t| t.button_active).expect("discard action painted");
         cx.simulate_mouse_move(discard, None, gpui::Modifiers::none());
-        assert_discard_surface(cx, "discard", |t| t.list_active).expect("discard action painted");
-        assert_discard_surface(cx, "keep-editing", |t| t.group_box)
-            .expect("discard action painted");
+        assert_discard_surface(cx, "discard", |t| t.button_active).expect("discard action painted");
+        assert_discard_surface(cx, "keep-editing", |t| t.button).expect("discard action painted");
         cx.simulate_keystrokes("shift-tab");
         cx.simulate_mouse_move(
             discard + gpui::point(px(1.), px(0.)),
             None,
             gpui::Modifiers::none(),
         );
-        assert_discard_surface(cx, "discard", |t| t.list_hover).expect("discard action painted");
-        assert_discard_surface(cx, "keep-editing", |t| t.list_active)
+        assert_discard_surface(cx, "discard", |t| t.button_hover).expect("discard action painted");
+        assert_discard_surface(cx, "keep-editing", |t| t.button_active)
             .expect("discard action painted");
         cx.simulate_keystrokes("escape");
         assert!(!temp.path().join("config.toml").exists());

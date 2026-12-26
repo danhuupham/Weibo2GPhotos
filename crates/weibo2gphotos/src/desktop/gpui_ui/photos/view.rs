@@ -6,7 +6,7 @@ use crate::desktop::gpui_ui::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, number,
     preferences::Language,
     studio_input,
-    theme::{FontRole, card, empty_state, eyebrow, language, paint_scope, with_role_font},
+    theme::{card, empty_state, eyebrow, language, paint_scope},
 };
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
@@ -1698,7 +1698,7 @@ impl PhotosPane {
                                     .gap_1()
                                     .child(eyebrow(tr("PHOTO DETAILS"), cx))
                                     .child(
-                                        with_role_font(div(), FontRole::Headings)
+                                        div()
                                             .id("photos-loupe-title")
                                             .role(Role::Heading)
                                             .aria_label(title.clone())

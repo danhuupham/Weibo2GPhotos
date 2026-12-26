@@ -3,7 +3,7 @@ use super::{
     StudioRoot, StudioRoute, Workspace,
     dashboard::{EXTERNAL_LIBRARY_LOCK_REASON, job_phase, render_activity},
     settings::Section,
-    theme::{FontRole, card, with_role_font},
+    theme::card,
 };
 use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::types::{
@@ -42,7 +42,7 @@ impl StudioRoot {
 
     pub(super) fn activity_panel(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let app = self.dashboard.read(cx).app.as_ref();
-        let mut panel = with_role_font(v_flex(), FontRole::Data)
+        let mut panel = v_flex()
             .w_full()
             .max_w(px(860.))
             .mx_auto()
@@ -51,13 +51,9 @@ impl StudioRoot {
             .child(
                 h_flex()
                     .justify_between()
+                    .child(div().text_2xl().child(tr("Activity")))
                     .child(
-                        with_role_font(div(), FontRole::Headings)
-                            .text_2xl()
-                            .child(tr("Activity")),
-                    )
-                    .child(
-                        with_role_font(Button::new("close-activity"), FontRole::Navigation)
+                        Button::new("close-activity")
                             .outline()
                             .label(tr("Close"))
                             .on_click(
@@ -140,7 +136,7 @@ impl StudioRoot {
         route: StudioRoute,
         cx: &Context<'_, Self>,
     ) -> Button {
-        with_role_font(Button::new(label), FontRole::Navigation)
+        Button::new(label)
             .outline()
             .label(label)
             .debug_selector(move || format!("activity-route-{label}"))
