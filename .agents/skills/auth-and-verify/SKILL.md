@@ -31,8 +31,14 @@ commands.
 - **Desktop Studio:** Open **Settings** → **Accounts**. For Weibo, choose
   **Sign in with QR…** to scan with the Weibo mobile app in an isolated session,
   or paste a cookie into the masked field and select **Save Cookie**. For Google
-  Photos, paste into the masked field and select **Save Token** (or **Clear** to
-  delete either keyring entry).
+  Photos, choose **Connect Google Photos…** for the unofficial Google Embedded
+  Setup compatibility flow (`oauth_token` cookie -> mobile `GP_AUTH_DATA`, not
+  a registered Google OAuth grant), verify live access, confirm the account
+  (permitting first-time setup on an untouched keyring + clean library or
+  proven same-account refresh while idle; rejecting cross-account or post-Clear
+  replacements across the shared Windows keyring namespace), and save
+  atomically, or paste `GP_AUTH_DATA` into the masked field and select **Save
+  Token** (or **Clear** to delete either keyring entry).
 - **Windows CLI (reads from stdin so secrets stay out of command arguments):**
 
 ```powershell
@@ -41,6 +47,11 @@ cargo run --release -p weibo2gphotos -- auth status --toon
 
 # Sign in to Weibo by scanning a QR code in the terminal (saves essential cookies to keyring)
 cargo run --release -p weibo2gphotos -- auth qr-login --toon
+
+# Exchange a Google Embedded Setup oauth_token cookie from stdin, verify access, and save to keyring
+# Use --dry-run to verify without saving or --expect-email <addr> to guard identity
+# Cross-account or post-Clear replacements are rejected while Windows Credential Manager shares one GP_AUTH_DATA entry across homes
+cargo run --release -p weibo2gphotos -- auth google-login --toon
 
 # Save credentials from stdin (normalizes essential cookies / required fields)
 cargo run --release -p weibo2gphotos -- auth set gp-auth --toon
@@ -57,7 +68,7 @@ cargo run --release -p weibo2gphotos -- auth clear all --toon
 Mount already-authorized values as
 [owner-only files](../../../README.md#set-up-linux-sync) and run
 `weibo2gphotos auth status --toon`. Rotate or remove mounted files at their
-source, not with `auth set`, `auth qr-login` or `auth clear`.
+source, not with `auth set`, `auth qr-login`, `auth google-login` or `auth clear`.
 
 ## `GP_AUTH_DATA` format
 

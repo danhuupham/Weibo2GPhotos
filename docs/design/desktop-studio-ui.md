@@ -248,10 +248,18 @@ the new read completes.
 #### Settings
 
 **Accounts** checks status without fetching account data from either service.
-Windows uses the OS keyring for editing credentials and offers **Sign in with
+Windows uses the OS keyring for editing credentials, offering **Sign in with
 QR…**
 ([`weibo_qr.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/weibo_qr.rs)) to
-establish an isolated personal Weibo session directly in the keyring. Linux
+establish an isolated personal Weibo session and **Connect Google Photos…**
+([`google_auth.rs`](../../crates/weibo2gphotos/src/desktop/gpui_ui/google_auth.rs))
+for an unofficial Embedded Setup compatibility flow (not a registered Google
+OAuth grant) that exchanges an `oauth_token` cookie into mobile `GP_AUTH_DATA`,
+verifies live access, blocks active jobs/locks and cross-account or unproven
+post-Clear replacements across the shared Windows keyring namespace (permitting
+only fresh setup on an untouched keyring + clean library or proven same-account
+refresh), and completes the OS keyring write without dismissing mid-save while
+keeping manual `GP_AUTH_DATA` entry as a compatibility path. Linux
 shows [read-only mounted credentials](../../README.md#set-up-linux-sync). **Sync
 & schedules** offers recurring jobs. **General** contains startup and window
 preferences on Windows; on Linux it is informational. **Sync & schedules**

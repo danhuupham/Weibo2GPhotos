@@ -6,7 +6,7 @@ pub(crate) mod auth;
 pub(crate) mod commands;
 pub(crate) mod covers;
 pub(crate) mod dispatch;
-mod foreground;
+pub(crate) mod foreground;
 mod headless;
 pub mod maintenance;
 pub(crate) mod photo;
@@ -186,6 +186,7 @@ impl Commands {
                 AuthSubcommand::Status(args) | AuthSubcommand::QrLogin(args) => args,
                 AuthSubcommand::Set(args) => &args.output,
                 AuthSubcommand::Clear(args) => &args.output,
+                AuthSubcommand::GoogleLogin(args) => &args.output,
             },
             Self::Photo(cmd) => match &cmd.action {
                 PhotoSubcommand::List(args) => &args.output,
@@ -814,6 +815,32 @@ pub enum AuthSubcommand {
         doc = "Sign in to Weibo by scanning a QR code with the Weibo mobile app and save to the OS keyring."
     )]
     QrLogin(OutputArgs),
+    #[cfg_attr(
+        target_os = "linux",
+        doc = "Verify a Google Embedded Setup `oauth_token` with `--dry-run`; saving is unavailable on Linux because mounted credential files are read-only."
+    )]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        doc = "Exchange a Google Embedded Setup `oauth_token` cookie from stdin, verify Google Photos access, and save to the OS keyring."
+    )]
+    GoogleLogin(AuthGoogleLoginArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AuthGoogleLoginArgs {
+    #[arg(
+        long,
+        value_name = "EMAIL",
+        help = "Require the verified Google account email to match before saving"
+    )]
+    pub expect_email: Option<String>,
+    #[arg(
+        long,
+        help = "Exchange and verify the oauth_token without saving to the OS keyring"
+    )]
+    pub dry_run: bool,
+    #[command(flatten)]
+    pub output: OutputArgs,
 }
 
 #[derive(Debug, Args)]

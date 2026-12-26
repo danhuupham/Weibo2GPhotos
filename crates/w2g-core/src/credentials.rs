@@ -375,6 +375,27 @@ pub struct CredentialBaseline {
     revision: u64,
 }
 
+impl CredentialBaseline {
+    /// Return `true` when a non-empty credential value was present in the snapshot.
+    #[must_use]
+    pub const fn has_value(&self) -> bool {
+        self.value.is_some()
+    }
+
+    /// Return the monotonic store revision captured in this snapshot (`0` means untouched).
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Project non-secret metadata (such as an account email) from the snapshotted value without
+    /// re-reading the store outside the write lock.
+    #[must_use]
+    pub fn map_value<T>(&self, f: impl FnOnce(&str) -> T) -> Option<T> {
+        self.value.as_deref().map(f)
+    }
+}
+
 impl fmt::Debug for CredentialBaseline {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CredentialBaseline")

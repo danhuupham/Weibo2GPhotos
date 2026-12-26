@@ -39,6 +39,19 @@ pub fn missing_auth_keys(auth_map: &HashMap<String, String>) -> Vec<&'static str
         .collect()
 }
 
+/// Return the decoded `Email` field from a `GP_AUTH_DATA` payload when present and non-empty.
+#[must_use]
+pub fn extract_gp_auth_email(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    parse_auth_data_map(trimmed)
+        .remove("Email")
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 /// Validate `GP_AUTH_DATA` form-encoded key completeness without making network calls.
 #[must_use]
 pub fn validate_gp_auth_locally(raw: &str) -> (bool, String) {

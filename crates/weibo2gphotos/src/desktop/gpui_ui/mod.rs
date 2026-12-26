@@ -7,6 +7,7 @@ mod appearance;
 mod dashboard;
 #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 mod first_profile_fixture;
+mod google_auth;
 mod history;
 mod input;
 mod issues;

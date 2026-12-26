@@ -25,6 +25,8 @@ pub enum AppError {
     Db(#[from] w2g_db::error::DbError),
     #[error("Weibo API error: {0}")]
     Weibo(#[from] w2g_weibo::models::WeiboError),
+    #[error("Google Photos error: {0}")]
+    GPhotos(#[from] w2g_gphotos::error::RpcError),
     #[error("Media error: {0}")]
     Media(#[from] w2g_weibo::cdn::MediaFetchError),
     #[error("JSON error: {0}")]

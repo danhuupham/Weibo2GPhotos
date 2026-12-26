@@ -128,9 +128,13 @@ On Windows, save credentials in **Settings** → **Accounts** or with
   cookie. If Weibo rejects the session,
   [sign in again](docs/user-guide.md#weibo-asks-me-to-sign-in-again).
 - **Google Photos:** A screening preview does not need `GP_AUTH_DATA`. To
-  inspect or bind a destination and upload,
-  [configure Google Photos](docs/user-guide.md#check-your-settings) in Studio or
-  use `weibo2gphotos auth set gp-auth`.
+  inspect or bind a destination and upload, choose **Connect Google Photos…**
+  in Studio **Settings** → **Accounts** (or run
+  `weibo2gphotos auth google-login`) for an unofficial Embedded Setup
+  compatibility flow that produces the same mobile `GP_AUTH_DATA` payload as
+  manual setup (not a registered Google OAuth app grant), or paste
+  `GP_AUTH_DATA` manually via Studio or `weibo2gphotos auth set gp-auth`. See
+  [configure Google Photos](docs/user-guide.md#check-your-settings).
 
 ### Create your first album
 
@@ -485,7 +489,8 @@ regular files (mode `0400` or `0600`) named `GP_AUTH_DATA` and, optionally,
 `W2G_CREDENTIALS_DIR` to its path or use systemd's `CREDENTIALS_DIRECTORY`. The
 CLI reads these files without writing back. Check readiness with
 `"$w2g" auth status`; rotate or remove the files through the service that
-mounted them, not through `auth set`, `auth qr-login` or `auth clear`. Never put
+mounted them, not through `auth set`, `auth qr-login`, `auth google-login` or
+`auth clear`. Never put
 the files in the repository or the app configuration.
 
 Choose [screening](#choose-a-photo-screening-mode) and
