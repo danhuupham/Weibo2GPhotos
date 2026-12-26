@@ -3,7 +3,7 @@
 use crate::desktop::gpui_ui::locale::{message, tr};
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{FontRole, card, paint_scope, section_title, with_role_font};
+use crate::desktop::gpui_ui::theme::{card, paint_scope, section_title};
 use gpui::{
     Context, Div, EventEmitter, Focusable, KeyDownEvent, Render, Role, SharedString, Stateful,
     Subscription, Window, div, prelude::*, px, uniform_list,
@@ -1407,7 +1407,7 @@ impl AlbumsPane {
                             .gap_x_2()
                             .gap_y_0p5()
                             .child(
-                                with_role_font(div(), FontRole::Headings)
+                                div()
                                     .id("selected-album-heading")
                                     .role(Role::Heading)
                                     .aria_label(title.clone())
@@ -1515,7 +1515,7 @@ impl AlbumsPane {
             .underline()
             .selected_index(selected)
             .children(STAGES.into_iter().enumerate().map(|(idx, (_, label))| {
-                with_role_font(Tab::new(), FontRole::Navigation)
+                Tab::new()
                     .label(tr(label))
                     .focus(|style| {
                         style

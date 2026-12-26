@@ -22,10 +22,7 @@ use w2g_core::{datetime::parse_stored_datetime, models::RunStatus};
 use w2g_db::queries::overview::RECENT_RUNS_LIMIT;
 use w2g_db::{DbError, FailureClass, FailuresPayload, ReadOnlyDb, SyncRunRecord};
 
-use super::{
-    StudioRoute, Workspace,
-    theme::{FontRole, paint_scope, with_role_font},
-};
+use super::{StudioRoute, Workspace, theme::paint_scope};
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind};
 
@@ -563,7 +560,7 @@ impl IssuesPane {
             Some(RunStatus::Failed) => cx.theme().danger,
             _ => cx.theme().warning,
         };
-        let mut row = with_role_font(v_flex(), FontRole::Data)
+        let mut row = v_flex()
             .id(format!("issues-run-{id}"))
             .gap_1()
             .pt_2()
@@ -752,7 +749,7 @@ impl Render for IssuesPane {
 }
 
 fn section_heading(text: &'static str) -> gpui::Stateful<Div> {
-    with_role_font(div(), FontRole::Headings)
+    div()
         .id(text)
         .role(Role::Heading)
         .text_lg()

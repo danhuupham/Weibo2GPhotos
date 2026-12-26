@@ -23,7 +23,7 @@ use w2g_core::models::RunStatus;
 use w2g_db::{DbError, JobRunRecord, ReadOnlyDb, SyncRunRecord};
 
 use super::locale::message;
-use super::theme::{FontRole, paint_scope, with_role_font};
+use super::theme::paint_scope;
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{JobKind, JobOutcomeKind, JobText};
 
@@ -356,7 +356,7 @@ impl HistoryPane {
             .collect::<Vec<_>>()
             .join(" · ");
         let mut row =
-            with_role_font(v_flex(), FontRole::Data)
+            v_flex()
                 .id(format!("history-run-{}", entry.key))
                 .debug_selector({
                     let key = entry.key.clone();
@@ -561,7 +561,7 @@ impl Render for HistoryPane {
                     .pt_1()
                     .pb_5()
                     .child(
-                        with_role_font(div(), FontRole::Headings)
+                        div()
                             .id("history-heading")
                             .role(Role::Heading)
                             .aria_label(super::tr("Run history"))

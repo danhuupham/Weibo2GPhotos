@@ -18,7 +18,7 @@ pub(super) enum PaletteId {
 #[serde(rename_all = "kebab-case")]
 pub(super) enum Choice {
     #[default]
-    Classic,
+    Default,
     AuroraLight,
     AyuLight,
     AyuDark,
@@ -36,7 +36,8 @@ impl Choice {
     }
 
     /// Keep the exact saved variant when its mode matches; otherwise select
-    /// its family's partner. A missing partner uses Classic, not the wrong mode.
+    /// its family's partner. A missing partner uses GPUI Kit's Default theme,
+    /// not the wrong mode.
     pub(super) fn resolve(self, mode: ThemeMode) -> Option<Variant> {
         PALETTES.iter().find_map(|family| {
             let saved = family.variants.iter().find(|item| item.id == self)?;
@@ -169,7 +170,7 @@ mod tests {
         );
         assert_eq!(saved.resolve(Dark).map(|v| v.id), Some(saved));
         assert_eq!(Choice::AuroraLight.resolve(Dark), None);
-        assert_eq!(Choice::Classic.resolve(Light), None);
+        assert_eq!(Choice::Default.resolve(Light), None);
     }
 
     #[test]

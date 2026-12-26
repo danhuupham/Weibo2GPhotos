@@ -992,7 +992,6 @@ fn cleanup_starts_on_cancel_and_blocks_shell_shortcuts(cx: &mut TestAppContext) 
                 studio.update(app, |studio, cx| {
                     let mut style = Style::current(cx);
                     style.size = 18;
-                    style.contrast = true;
                     style.reduce_motion = true;
                     style.language = Language::Vi;
                     studio.change_style(style, window, cx);
@@ -1169,12 +1168,11 @@ fn photo_keyboard_focus_paints_distinct_frame_without_tile_reflow(cx: &mut TestA
         ]
         .map(|selector| cx.debug_bounds(selector).expect("compact tile layout"))
     };
-    for (palette, scheme, name, contrast, selected, pending_thumbnail) in [
+    for (palette, scheme, name, selected, pending_thumbnail) in [
         (
             Choice::AyuLight,
             Preference::Light,
             "Ayu Light",
-            false,
             false,
             false,
         ),
@@ -1182,15 +1180,13 @@ fn photo_keyboard_focus_paints_distinct_frame_without_tile_reflow(cx: &mut TestA
             Choice::SolarizedDark,
             Preference::Dark,
             "Solarized Dark",
-            false,
             true,
             false,
         ),
         (
-            Choice::Classic,
+            Choice::Default,
             Preference::Dark,
-            "Classic",
-            true,
+            "Default Dark",
             true,
             true,
         ),
@@ -1201,7 +1197,6 @@ fn photo_keyboard_focus_paints_distinct_frame_without_tile_reflow(cx: &mut TestA
                 style.palette = palette;
                 style.theme = scheme;
                 style.language = Language::En;
-                style.contrast = contrast;
                 style.size = 18;
                 style.reduce_motion = true;
                 studio.change_style(style, window, cx);

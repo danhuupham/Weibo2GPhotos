@@ -101,7 +101,7 @@ phase='seeding a local album'
 printf '[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n' >"$home/config.toml"
 if [[ $mode == dirty-window-close ]]; then
   printf 'auto_sync_times = ["08:30"]\n' >>"$home/config.toml"
-  printf '{"version":4,"theme":"dark","palette":"classic","language":"%s","font":"sans","size":18,"compact":false,"contrast":false,"reduce_motion":true}\n' \
+  printf '{"version":5,"theme":"dark","palette":"default","language":"%s","font":"sans","size":18,"reduce_motion":true}\n' \
     "$language" >"$home/studio-preferences.json"
   cp -- "$home/studio-preferences.json" "$home/preferences.before"
 fi

@@ -5,9 +5,7 @@ use std::cmp::Reverse;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{
-    FontRole, card, empty_state, eyebrow, paint_scope, section_title, with_role_font,
-};
+use crate::desktop::gpui_ui::theme::{card, empty_state, eyebrow, paint_scope, section_title};
 use gpui::{
     AnyWindowHandle, App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString, Stateful, Styled, Task,
@@ -1303,7 +1301,7 @@ fn metric_value(value: String, badge: Option<String>, color: gpui::Hsla) -> Div 
 }
 
 fn display_number(value: String) -> Div {
-    with_role_font(div(), FontRole::Data)
+    div()
         .text_2xl()
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(value)
@@ -1660,11 +1658,7 @@ fn upload_stats(
                 .flex_1()
                 .items_center()
                 .child(div().text_xs().text_color(muted).child(label))
-                .child(
-                    with_role_font(div(), FontRole::Data)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(value),
-                )
+                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(value))
         }))
 }
 

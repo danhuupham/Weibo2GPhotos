@@ -417,8 +417,8 @@ def run(binary):
 
         (home / "config.toml").write_text("[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n", encoding="utf-8")
         (home / "studio-preferences.json").write_text(json.dumps(dict(
-            version=4, theme="dark", palette="classic", language="en", font="sans", size=16,
-            compact=False, contrast=False, reduce_motion=True)), encoding="utf-8")
+            version=5, theme="dark", palette="default", language="en", font="sans", size=16,
+            reduce_motion=True)), encoding="utf-8")
         print("Phase: verify empty Credential Manager", flush=True)
         check_auth()  # Production Windows uses Credential Manager, not the Linux credential-file backend.
         print("Phase: seed and snapshot synthetic fixture", flush=True)
