@@ -165,10 +165,11 @@ empty result. **Clear note search** removes only the note filter. Refreshing the
 same query keeps the settled gallery (including an empty result) and page count
 visible while the local read completes. A small indicator and the accessible
 page summary announce loading without replacing the saved count.
-The album and account menus open below their controls. Press Escape
-to close the menu and keep the current filter. Use **Select** on a tile or
-**Select page** to reveal the actions for selected photos. Shift-click
-extends a selection across the page.
+The filter group uses segmented sort and status tabs, with menus exposing the
+full set in a narrow window. The album and account menus open below their
+controls. Press Escape to close a menu and keep the current filter. Use
+**Select** on a tile or **Select page** to reveal the actions for selected
+photos. Shift-click extends a selection across the page.
 Each tile shows the album name when available. Open the photo for
 its full frame, identifiers and filename when available. **Copy PID**,
 **Copy Post ID** and **Copy Media key** copy the complete value even if
@@ -176,13 +177,19 @@ the preview is truncated.
 Grid thumbnails are 1:1 visual crops, centered on a known face when available.
 A keyboard-focused photo has a wider two-tone inset frame separate from the
 selection border; its tile and controls keep the same size.
+The preview is a Kit dialog with a fixed-size image and metadata panel. Its
+one-column metadata list preserves the local record and the independent Copy
+commands. Press Left or Right to inspect the neighboring result, or Escape
+for the original tile (or the Photos pane if the tile has disappeared).
 Neither view changes the source file. Standard desktop windows size each page
 to complete rows that fit the visible gallery without scrolling; narrow or
 short windows scroll results alongside the collapsed filter bar, where
-**More filters** holds sorting and status. In the viewer, **Set as cover** saves
-a local pick and requests an update to its exact Google Photos collection. In
-**Albums** → **Library** → **Cover**, picking only saves locally until you apply
-it.
+**More filters** holds sorting and status. The Kit pager offers page buttons
+and ellipsis menus on wide layouts, compact previous/next controls on narrow
+layouts, and a page field for direct navigation. In the viewer, **Set as
+cover** saves a local pick and requests an update to its exact Google Photos
+collection. In **Albums** → **Library** → **Cover**, picking only saves
+locally until you apply it.
 
 **Unarchive** and **Restore** act on eligible selections across pages. Their
 counts include eligible photos on other pages. Use **Open trash** in Activity
@@ -197,12 +204,13 @@ If a filter hides one of those entries, the visible entry is blocked even if
 the hidden entry is still selected. An item shared with an unselected tracked
 photo, or whose destination is also assigned to another saved album slot, is
 blocked. The preview checks
-local keys and bindings; it does not list albums added outside the app. Cancel
-makes no changes and returns focus to the review opener when it is still
-available. Applying a reviewed or direct photo action focuses the persistent
-Photos pane as work starts, keeping keyboard shortcuts available if the
-selection controls disappear after success. If the checked selection or its
-saved bindings change, preview it again.
+local keys and bindings; it does not list albums added outside the app. The Kit
+dialog opens with Cancel focused. Cancel and Escape make no changes and
+return focus to the review opener when it is still available. Leaving Photos
+invalidates a pending review. Applying a reviewed or direct photo action
+focuses the persistent Photos pane as work starts, keeping keyboard shortcuts
+available if the selection controls disappear after success. If the checked
+selection or its saved bindings change, preview it again.
 
 #### Albums
 

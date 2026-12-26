@@ -685,7 +685,12 @@ impl StudioRoot {
     fn apply_route(&mut self, route: StudioRoute, window: &mut Window, cx: &mut Context<'_, Self>) {
         let destination = route.workspace();
         if self.page == Workspace::Photos && destination != Workspace::Photos {
-            refresh(self.photos.as_ref(), cx, PhotosPane::close_loupe);
+            refresh_in(
+                self.photos.as_ref(),
+                window,
+                cx,
+                PhotosPane::leave_workspace,
+            );
         }
         if self.page == Workspace::Albums && destination != Workspace::Albums {
             refresh(self.albums.as_ref(), cx, AlbumsPane::dismiss_review);
@@ -738,7 +743,7 @@ impl StudioRoot {
                 pane.update(cx, |pane, cx| match route {
                     StudioRoute::PhotosAlbum(album) => pane.show_album(album, window, cx),
                     StudioRoute::PhotosStatus(status) => pane.show_status(status, window, cx),
-                    StudioRoute::OpenPhoto { uid, pid } => pane.open_photo(uid, pid, cx),
+                    StudioRoute::OpenPhoto { uid, pid } => pane.open_photo(uid, pid, window, cx),
                     _ => pane.refresh(window, cx),
                 });
             }

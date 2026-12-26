@@ -41,7 +41,11 @@ use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, Notices
 use super::thumbnails::{cdn_fetcher, load_thumbnail};
 use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::runtime::DesktopRuntime;
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::{
+    WindowExt as _,
+    dialog::DialogId,
+    input::{InputEvent, InputState},
+};
 use state::{Filters, PhotoKey, Selection, photo_key};
 
 pub(super) const STATUSES: &[(&str, &str)] = &[
@@ -147,6 +151,12 @@ impl CoverPickResult {
     }
 }
 
+struct LoupeSurface {
+    id: DialogId,
+    host_focus: Option<FocusHandle>,
+    _host_redirect: Option<Subscription>,
+}
+
 #[derive(Default)]
 struct Loupe {
     target: Option<PhotoKey>,
@@ -204,14 +214,13 @@ pub(crate) struct PhotosPane {
     cleanup_focus: FocusHandle,
     cleanup_cancel: FocusHandle,
     cleanup_triggers: [FocusHandle; 2],
-    cleanup_opener: Option<WeakFocusHandle>,
+    cleanup_dialog_id: Option<DialogId>,
     gallery_scroll: ScrollHandle,
     wide_gallery_chrome: Option<gpui::Pixels>,
     body_scroll: ScrollHandle,
     loupe_details_scroll: LoupeDetailsScroll,
     loupe_opener: Option<(PhotoKey, WeakFocusHandle)>,
-    focus_loupe: bool,
-    focus_cleanup_review: bool,
+    loupe_surface: Option<LoupeSurface>,
     fields_disabled: bool,
     thumbnails: HashMap<PhotoKey, ThumbResult>,
     queue: VecDeque<(PhotoKey, String)>,
@@ -308,14 +317,13 @@ impl PhotosPane {
             cleanup_focus: cx.focus_handle(),
             cleanup_cancel: cx.focus_handle().tab_stop(true),
             cleanup_triggers: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            cleanup_opener: None,
+            cleanup_dialog_id: None,
             gallery_scroll: ScrollHandle::new(),
             wide_gallery_chrome: None,
             body_scroll: ScrollHandle::new(),
             loupe_details_scroll,
             loupe_opener: None,
-            focus_loupe: false,
-            focus_cleanup_review: false,
+            loupe_surface: None,
             fields_disabled: false,
             thumbnails: HashMap::new(),
             queue: VecDeque::new(),
@@ -368,9 +376,9 @@ impl PhotosPane {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.search_id = self.search_id.wrapping_add(1);
         self.selection.clear();
-        self.close_review(cx);
+        self.close_review(window, cx);
         self.reset_scroll();
-        self.close_loupe(cx);
+        self.dismiss_loupe(window, cx);
     }
 
     fn reset_scroll(&self) {
@@ -440,7 +448,7 @@ impl PhotosPane {
     }
 
     fn load(&mut self, refresh_choices: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.close_review(cx);
+        self.close_review(window, cx);
         // A resize can supersede the first page query before it returns. Carry
         // unresolved choices into its replacement; a successful empty list is ready.
         let refresh_choices = refresh_choices || self.picker_choices != PickerChoices::Ready;
@@ -699,15 +707,58 @@ impl PhotosPane {
         self.loupe.target.is_some()
     }
 
-    pub(crate) fn open_photo(&mut self, uid: String, pid: String, cx: &mut Context<'_, Self>) {
-        let first_open = !self.loupe_is_open();
+    pub(crate) fn open_photo(
+        &mut self,
+        uid: String,
+        pid: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.close_review(window, cx);
         self.loupe_opener = None;
-        self.focus_loupe = true;
         self.load_loupe_photo(uid, pid, cx);
-        if first_open {
+        self.open_loupe_dialog(window, cx);
+    }
+
+    fn open_loupe_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.loupe_surface.is_none() {
             self.loupe_details_scroll.handle = ScrollHandle::new();
+            let pane = cx.weak_entity();
+            let previous_focus = window.focused(cx);
+            let id = window.open_dialog(cx, move |dialog, window, app| {
+                if let Some(pane) = pane.upgrade() {
+                    // Observe live pane state: a single dialog survives detail/preview loading.
+                    pane.update(app, |pane, cx| pane.loupe_dialog(dialog, window, cx))
+                } else {
+                    dialog
+                }
+            });
+            // Kit focuses its native host on open or a blocked backdrop click.
+            // Keep the Loupe's arrow-key context live when that exact host has
+            // focus, without affecting other stacked dialogs or their controls.
+            let host_focus = window
+                .focused(cx)
+                .filter(|host| Some(host) != previous_focus.as_ref());
+            let host_redirect = host_focus.as_ref().map(|host| {
+                let focus = host.clone();
+                cx.on_focus(host, window, move |pane, window, cx| {
+                    if pane.loupe_surface.is_some()
+                        && focus.is_focused(window)
+                        && pane.loupe_focus.is_rendered(window)
+                    {
+                        pane.loupe_focus.focus(window, cx);
+                    }
+                })
+            });
+            self.loupe_surface = Some(LoupeSurface {
+                id,
+                host_focus,
+                _host_redirect: host_redirect,
+            });
             cx.emit(PhotoDialogChanged);
         }
+        self.loupe_focus.focus(window, cx);
+        cx.notify();
     }
 
     fn reveal_loupe_details_row(&self, row: usize, window: &Window, cx: &Context<'_, Self>) {
@@ -724,9 +775,13 @@ impl PhotosPane {
         &mut self,
         key: PhotoKey,
         opener: WeakFocusHandle,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.open_photo(key.0.clone(), key.1.clone(), cx);
+        if let Some(handle) = opener.upgrade().filter(|handle| handle.is_rendered(window)) {
+            handle.focus(window, cx);
+        }
+        self.open_photo(key.0.clone(), key.1.clone(), window, cx);
         self.loupe_opener = Some((key, opener));
     }
 
@@ -827,33 +882,43 @@ impl PhotosPane {
         };
     }
 
-    pub(super) fn close_loupe(&mut self, cx: &mut Context<'_, Self>) {
-        let was_open = self.loupe_is_open();
-        self.clear_loupe_photo(cx);
-        self.focus_loupe = false;
-        self.loupe_opener = None;
-        if was_open {
-            cx.emit(PhotoDialogChanged);
-            cx.notify();
-        }
+    pub(super) fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.close_review(window, cx);
+        self.dismiss_loupe(window, cx);
     }
 
     fn dismiss_loupe(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(surface) = self.loupe_surface.take() else {
+            return;
+        };
         let opener = self.loupe_opener.take();
-        self.close_loupe(cx);
-        let restore = opener
-            .filter(|(key, _)| {
-                !self.loading
-                    && !self.busy
-                    && self.error.is_none()
-                    && self
-                        .page_items()
-                        .iter()
-                        .any(|photo| photo.uid == key.0 && photo.pid == key.1)
-            })
-            .and_then(|(_, handle)| handle.upgrade())
-            .filter(|handle| handle.is_rendered(window));
-        restore.as_ref().unwrap_or(&self.focus).focus(window, cx);
+        let owned_focus = self.loupe_focus.contains_focused(window, cx)
+            || surface
+                .host_focus
+                .as_ref()
+                .is_some_and(|host| host.is_focused(window));
+        let id = surface.id;
+        drop(surface);
+        self.clear_loupe_photo(cx);
+        window.close_dialog_by_id(id, cx);
+        // Closing a buried dialog must not steal focus from the surface above it.
+        if owned_focus {
+            let restore = opener
+                .filter(|(key, _)| {
+                    !self.loading
+                        && !self.busy
+                        && self.error.is_none()
+                        && self
+                            .page_items()
+                            .iter()
+                            .any(|photo| photo.uid == key.0 && photo.pid == key.1)
+                })
+                .and_then(|(_, handle)| handle.upgrade())
+                .filter(|handle| handle.is_rendered(window));
+            restore.as_ref().unwrap_or(&self.focus).focus(window, cx);
+        }
+        cx.emit(PhotoDialogChanged);
+        cx.notify();
     }
 
     fn neighbour(&self, delta: isize) -> Option<PhotoKey> {
@@ -1000,7 +1065,15 @@ impl PhotosPane {
             result: empty.then(|| Err(tr("No selected photos are on this page.").to_owned())),
             scroll: ScrollHandle::new(),
         });
-        self.focus_cleanup_review = true;
+        let pane = cx.weak_entity();
+        self.cleanup_dialog_id = Some(window.open_dialog(cx, move |dialog, window, app| {
+            if let Some(pane) = pane.upgrade() {
+                pane.update(app, |pane, cx| pane.cleanup_dialog(dialog, id, window, cx))
+            } else {
+                dialog
+            }
+        }));
+        self.cleanup_cancel.focus(window, cx);
         cx.emit(PhotoDialogChanged);
         cx.notify();
         if empty {
@@ -1034,9 +1107,23 @@ impl PhotosPane {
         .detach();
     }
 
-    fn close_review(&mut self, cx: &mut Context<'_, Self>) {
-        if self.cleanup_review.take().is_some() {
-            self.focus_cleanup_review = true;
+    fn close_review(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Some(review) = self.cleanup_review.take() {
+            let owned_focus = self.cleanup_focus.contains_focused(window, cx);
+            if let Some(id) = self.cleanup_dialog_id.take() {
+                window.close_dialog_by_id(id, cx);
+            }
+            if owned_focus {
+                let trigger = match review.kind {
+                    PhotoActionKind::Trash => &self.cleanup_triggers[0],
+                    _ => &self.cleanup_triggers[1],
+                };
+                if trigger.is_rendered(window) {
+                    trigger.focus(window, cx);
+                } else {
+                    self.focus.focus(window, cx);
+                }
+            }
             cx.emit(PhotoDialogChanged);
             cx.notify();
         }
@@ -1060,8 +1147,9 @@ impl PhotosPane {
         // Apply can remove the reviewed action's toolbar button. Unlike
         // Cancel, return focus to the persistent pane immediately so a
         // subsequent navigation or dialog can own focus without interference.
-        self.cleanup_opener = None;
-        self.focus_cleanup_review = false;
+        if let Some(id) = self.cleanup_dialog_id.take() {
+            window.close_dialog_by_id(id, cx);
+        }
         self.focus.focus(window, cx);
         cx.emit(PhotoDialogChanged);
         self.run_action(kind, window, cx, move |runtime, stop| {
@@ -1168,12 +1256,41 @@ impl Drop for PhotosPane {
     }
 }
 
+// Every Photos-only fixture uses a disposable DB and a local CDN stand-in.
+#[cfg(all(test, feature = "gpui-ui-test"))]
+fn offline_runtime(mut runtime: DesktopRuntime) -> DesktopRuntime {
+    struct NoNetwork;
+    impl crate::desktop::dashboard_cache::CdnFetcher for NoNetwork {
+        fn fetch_bytes(&self, _: &str) -> Result<Vec<u8>, w2g_core::net::sina_cdn::CdnError> {
+            Err(w2g_core::net::sina_cdn::CdnError::Fetch(
+                "No fixture thumbnail".to_owned(),
+            ))
+        }
+    }
+    runtime.fixture_cdn = Some(Arc::new(NoNetwork));
+    runtime
+}
+
 #[cfg(all(test, feature = "gpui-ui-test"))]
 mod gpui_tests {
     use gpui::TestAppContext;
     use w2g_sync::maint::photo_actions::PhotoActionKind;
 
     use super::*;
+
+    fn mount_photos(
+        cx: &mut TestAppContext,
+        build: impl FnOnce(&mut Window, &mut Context<'_, PhotosPane>) -> PhotosPane,
+    ) -> Result<(Entity<PhotosPane>, &mut gpui::VisualTestContext), String> {
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let pane = cx.new(|cx| build(window, cx));
+            gpui_component::Root::new(pane, window, cx)
+        });
+        let pane = root
+            .read_with(cx, |root, _| root.view().clone().downcast::<PhotosPane>())
+            .map_err(|error| format!("Kit Root did not contain Photos: {error:?}"))?;
+        Ok((pane, cx))
+    }
 
     #[gpui::test]
     fn first_resize_carries_unresolved_album_and_uid_choices_into_the_replacement_page(
@@ -1192,16 +1309,16 @@ mod gpui_tests {
             .unwrap();
         drop(db); // Close the writer before the Photos pane opens the fixture.
 
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             db_path,
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         cx.update(gpui_component::init);
-        let (pane, cx) = cx.add_window_view(|window, cx| {
+        let (pane, cx) = mount_photos(cx, |window, cx| {
             let mut pane = PhotosPane::new(runtime, window, cx);
             assert_eq!(pane.picker_choices, PickerChoices::Loading);
             let first = pane.query_id;
@@ -1210,7 +1327,8 @@ mod gpui_tests {
             pane.load(false, window, cx);
             assert_ne!(pane.query_id, first);
             pane
-        });
+        })
+        .expect("mount Photos in Kit Root");
         cx.run_until_parked();
         pane.read_with(cx, |pane, _| {
             assert_eq!(pane.picker_choices, PickerChoices::Ready);
@@ -1355,14 +1473,14 @@ mod gpui_tests {
         let home = tempfile::tempdir().unwrap();
         let db_path = home.path().join("state.sqlite3");
         drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             home.path().to_path_buf(),
             home.path().join("config.toml"),
             db_path.clone(),
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         let clock = cx.executor();
         cx.update(|app| {
             let mut style = Style::current(app);
@@ -1503,14 +1621,14 @@ mod gpui_tests {
         let item = make_cleanup_fixture(&db_path).expect("seed one uploaded photo");
         let key = photo_key(&item);
         let version = w2g_db::db_version_token(&db_path);
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             dir.path().to_path_buf(),
             dir.path().join("config.toml"),
             db_path.clone(),
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         let clock = cx.background_executor.clone();
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -1519,7 +1637,7 @@ mod gpui_tests {
             style.reduce_motion = true;
             theme::update(cx, style, gpui::WindowAppearance::Dark);
         });
-        let (pane, cx) = cx.add_window_view(|window, cx| {
+        let (pane, cx) = mount_photos(cx, |window, cx| {
             let mut pane = PhotosPane::new(runtime, window, cx);
             let image = image::RgbaImage::from_pixel(32, 32, image::Rgba([60, 90, 130, 255]));
             let cached = Arc::new(RenderImage::new([image::Frame::new(image)]));
@@ -1533,7 +1651,8 @@ mod gpui_tests {
                 .insert(key.clone(), "uploaded".to_owned());
             pane.change_filter(window, cx);
             pane
-        });
+        })
+        .expect("mount Photos in Kit Root");
         cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(560.)));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
@@ -1673,14 +1792,14 @@ mod gpui_tests {
         let db_path = temp.path().join("state.sqlite3");
         let keys = seed_note_cleanup(&db_path)?;
         let version = w2g_db::db_version_token(&db_path);
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             db_path.clone(),
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         let clock = cx.background_executor.clone();
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -1691,9 +1810,7 @@ mod gpui_tests {
             theme::update(cx, style, gpui::WindowAppearance::Dark);
         });
         let (settle, gate) = async_channel::bounded(1);
-        let (pane, cx) = cx.add_window_view(|window, cx| {
-            // This fixture mounts the pane without the Kit root that sets the base font.
-            window.set_rem_size(gpui::px(18.));
+        let (pane, cx) = mount_photos(cx, |window, cx| {
             let mut pane = PhotosPane::new(runtime, window, cx);
             for key in &keys {
                 pane.thumbnails
@@ -1704,7 +1821,7 @@ mod gpui_tests {
             }
             pane.cleanup_preview_gate = Some(gate);
             pane
-        });
+        })?;
         cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(560.)));
         cx.run_until_parked();
         cx.update(|window, _| require_equal(&window.rem_size(), &gpui::px(18.)))?;
@@ -1897,22 +2014,23 @@ mod gpui_tests {
         let db_path = temp.path().join("state.sqlite3");
         let key = photo_key(&make_cleanup_fixture(&db_path).expect("seed the current photo"));
         let version = w2g_db::db_version_token(&db_path);
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             db_path.clone(),
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         cx.update(gpui_component::init);
-        let (pane, cx) = cx.add_window_view(|window, cx| {
+        let (pane, cx) = mount_photos(cx, |window, cx| {
             let mut pane = PhotosPane::new(runtime, window, cx);
             // Settle the local catalog normally but never ask the CDN for this fixture.
             pane.thumbnails
                 .insert(key.clone(), Err("offline fixture".to_owned()));
             pane
-        });
+        })
+        .expect("mount Photos in Kit Root");
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.run_until_parked();
         pane.update_in(cx, |pane, window, cx| {
@@ -2071,14 +2189,14 @@ mod gpui_tests {
         drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
         let fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3"))
             .expect("seed the grid photo");
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             db_path,
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         let platform = cx.clone();
         let (root, cx) =
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
@@ -2191,14 +2309,14 @@ mod gpui_tests {
         drop(w2g_db::SyncDatabase::open(&db_path).unwrap());
         let fixture = make_cleanup_fixture(&temp.path().join("fixture.sqlite3"))
             .expect("seed the grid photo");
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             db_path,
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         let (root, cx) =
             cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
         let studio = root
@@ -2569,14 +2687,14 @@ mod gpui_tests {
             .expect("create an empty photo catalog")
             .close();
         let version = w2g_db::db_version_token(&db_path);
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             db_path.clone(),
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         cx.update(|app| {
             let mut style = Style::current(app);
             style.language = Language::En;
@@ -2705,16 +2823,17 @@ mod gpui_tests {
     ) {
         let temp = tempfile::tempdir().unwrap();
         let db_path = temp.path().join("state.sqlite3");
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             db_path.clone(),
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         cx.update(gpui_component::init);
-        let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
+        let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx))
+            .expect("mount Photos in Kit Root");
         cx.run_until_parked();
         let item = make_cleanup_fixture(&db_path).expect("seed the current photo");
         let version = w2g_db::db_version_token(&db_path);
@@ -2850,16 +2969,17 @@ mod gpui_tests {
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
         let db_path = temp.path().join("state.sqlite3");
         drop(w2g_db::SyncDatabase::open(&db_path).expect("create empty fixture database"));
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             db_path.clone(),
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         cx.update(gpui_component::init);
-        let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
+        let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx))
+            .expect("mount Photos in Kit Root");
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.update(|window, cx| {
             let mut style = Style::current(cx);
@@ -2960,23 +3080,24 @@ mod gpui_tests {
         let db_path = temp.path().join("state.sqlite3");
         let keys = seed_cleanup_aliases(&db_path).expect("seed two owners of one remote photo");
         let version = w2g_db::db_version_token(&db_path);
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             db_path.clone(),
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         cx.update(gpui_component::init);
-        let (pane, cx) = cx.add_window_view(|window, cx| {
+        let (pane, cx) = mount_photos(cx, |window, cx| {
             let mut pane = PhotosPane::new(runtime, window, cx);
             for key in &keys {
                 pane.thumbnails
                     .insert(key.clone(), Err("offline fixture thumbnail".to_owned()));
             }
             pane
-        });
+        })
+        .expect("mount Photos in Kit Root");
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.simulate_accessibility_activation();
         cx.update(|window, cx| {
@@ -3228,6 +3349,31 @@ mod gpui_tests {
         Ok(detail)
     }
 
+    fn assert_localized_tile_text(values: &[String], known: &str) {
+        assert!(
+            values.iter().any(|value| value == "Album Alpha"),
+            "{values:?}"
+        );
+        assert!(
+            values.iter().any(|value| value == "Album Beta"),
+            "{values:?}"
+        );
+        assert!(
+            values.iter().any(|value| value.starts_with(known)),
+            "{values:?}"
+        );
+        assert!(
+            values
+                .iter()
+                .any(|value| value.starts_with("future status · ")),
+            "{values:?}"
+        );
+        assert!(
+            !values.iter().any(|value| value.starts_with("no face · ")),
+            "{values:?}"
+        );
+    }
+
     #[gpui::test]
     fn photos_tiles_and_loupe_localize_status_without_changing_photo_keys(cx: &mut TestAppContext) {
         use crate::desktop::gpui_ui::{locale, preferences::Language};
@@ -3243,17 +3389,18 @@ mod gpui_tests {
         drop(w2g_db::SyncDatabase::open(&db_path).expect("create empty db"));
         let detail = localized_photo_detail(&temp.path().join("fixture.sqlite3"))
             .expect("seed an offline photo");
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             db_path,
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         let _locale = locale::lock_component_locale_for_test();
         cx.update(gpui_component::init);
-        let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
+        let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx))
+            .expect("mount Photos in Kit Root");
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
@@ -3289,62 +3436,47 @@ mod gpui_tests {
         for (language, known) in languages {
             let values =
                 photo_text_values(cx, language, None).expect("read rendered Photos tile text");
-            assert!(
-                values.iter().any(|value| value == "Album Alpha"),
-                "{values:?}"
-            );
-            assert!(
-                values.iter().any(|value| value == "Album Beta"),
-                "{values:?}"
-            );
-            assert!(
-                values.iter().any(|value| value.starts_with(known)),
-                "{values:?}"
-            );
-            assert!(
-                values
-                    .iter()
-                    .any(|value| value.starts_with("future status · ")),
-                "{values:?}"
-            );
-            assert!(
-                !values.iter().any(|value| value.starts_with("no face · ")),
-                "{values:?}"
-            );
+            assert_localized_tile_text(&values, known);
         }
 
         // Render the loaded Loupe without starting a network preview.
-        pane.update(cx, |pane, cx| {
-            pane.loupe.target = Some(photo_key(&detail.item));
-            pane.loupe.detail = Some(detail);
-            // One completed asynchronous result, painted in both locales.
-            pane.loupe.cover_result = Some(CoverPickResult::ApplyFailed {
-                album: ALBUM_CANARY.to_owned(),
-                detail: PROVIDER_CANARY.to_owned(),
+        cx.update(|window, app| {
+            pane.update(app, |pane, cx| {
+                pane.loupe.target = Some(photo_key(&detail.item));
+                pane.loupe.detail = Some(detail);
+                pane.open_loupe_dialog(window, cx);
+                // One completed asynchronous result, painted in both locales.
+                pane.loupe.cover_result = Some(CoverPickResult::ApplyFailed {
+                    album: ALBUM_CANARY.to_owned(),
+                    detail: PROVIDER_CANARY.to_owned(),
+                });
+                cx.notify();
             });
-            cx.notify();
         });
         for (language, known) in languages {
             let values = photo_text_values(cx, language, Some("synthetic-preview.jpg"))
                 .expect("read rendered Loupe text");
             let expected = format!("{known}Album Alpha · 100");
             assert!(values.contains(&expected), "{values:?}");
-            let (cover, caption) = if language == Language::Vi {
+            let (cover, label, caption) = if language == Language::Vi {
                 (
                     format!(
                         "Đã chọn ảnh bìa cho {ALBUM_CANARY}; không thể bắt đầu áp dụng: {PROVIDER_CANARY}"
                     ),
-                    "Chú thích: Đã áp dụng (1 lần thử)",
+                    "Chú thích",
+                    "Đã áp dụng (1 lần thử)",
                 )
             } else {
                 (
                     format!(
                         "Cover picked for {ALBUM_CANARY}; apply could not start: {PROVIDER_CANARY}"
                     ),
-                    "Caption: Applied (1 attempt)",
+                    "Caption",
+                    "Applied (1 attempt)",
                 )
             };
             assert!(values.contains(&cover), "{values:?}");
+            assert!(values.iter().any(|value| value == label), "{values:?}");
             assert!(values.iter().any(|value| value == caption), "{values:?}");
         }
 
@@ -3360,16 +3492,17 @@ mod gpui_tests {
     #[gpui::test]
     fn thumbnail_cache_evicts_off_page_entries_at_the_limit(cx: &mut TestAppContext) {
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             temp.path().join("state.sqlite3"),
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         cx.update(gpui_component::init);
-        let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
+        let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx))
+            .expect("mount Photos in Kit Root");
         cx.run_until_parked();
         pane.update(cx, |pane, cx| {
             assert!(pane.page_items().is_empty());
@@ -3397,16 +3530,17 @@ mod gpui_tests {
         use gpui::Focusable as _;
 
         let temp = tempfile::tempdir().expect("create an isolated Studio home");
-        let runtime = DesktopRuntime::with_credential_store(
+        let runtime = offline_runtime(DesktopRuntime::with_credential_store(
             temp.path().to_path_buf(),
             temp.path().join("config.toml"),
             temp.path().join("state.sqlite3"),
             Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
             Arc::new(|| {}),
             Arc::new(|| {}),
-        );
+        ));
         cx.update(gpui_component::init);
-        let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
+        let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx))
+            .expect("mount Photos in Kit Root");
         cx.run_until_parked();
         let initial_query_id = pane.read_with(cx, |pane, _| pane.query_id);
         cx.update(|window, app| {

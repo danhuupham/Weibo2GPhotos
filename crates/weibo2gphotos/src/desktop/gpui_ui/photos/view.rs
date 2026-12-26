@@ -6,7 +6,7 @@ use crate::desktop::gpui_ui::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, number,
     preferences::Language,
     studio_input,
-    theme::{card, empty_state, eyebrow, language, paint_scope},
+    theme::{empty_state, eyebrow, language, paint_scope},
 };
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
@@ -14,15 +14,19 @@ use gpui::{
     Subscription, Window, div, img, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, ElementExt as _, FocusTrapElement as _, IconName,
-    Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, ElementExt as _, IconName, Selectable as _, Sizable as _,
     alert::Alert,
-    button::{Button, ButtonRounded, ButtonVariants},
+    button::{Button, ButtonVariants},
     combobox::{Combobox, ComboboxEvent, ComboboxState},
+    description_list::{DescriptionItem, DescriptionList},
+    dialog::{Dialog, DialogEntrance, DialogFooter},
+    group_box::{GroupBox, GroupBoxVariants},
+    pagination::Pagination,
     scroll::ScrollableElement as _,
     searchable_list::{SearchableListItem, SearchableVec},
     skeleton::Skeleton,
     spinner::Spinner,
+    tab::{Tab, TabBar},
 };
 use w2g_core::datetime::{format_weibo_datetime, parse_stored_datetime};
 use w2g_core::text::{vietnamese_fold, vietnamese_sort_key};
@@ -307,14 +311,6 @@ fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-fn selection_label(label: &str, selected: bool) -> String {
-    if selected {
-        message("{}, selected", &[&label])
-    } else {
-        label.to_owned()
-    }
-}
-
 fn photo_status_label(status: &str) -> Cow<'_, str> {
     if status.is_empty() {
         return Cow::Borrowed("—");
@@ -398,15 +394,10 @@ impl PhotosPane {
         let key = event.keystroke.key.as_str();
         let ctrl = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
         if key == "escape" {
-            if self.cleanup_review.is_some() {
-                self.close_review(cx);
-            } else if self.loupe.target.is_some() {
-                self.dismiss_loupe(window, cx);
-            } else if self.pickers.contains_popup_focus(window, cx) {
+            if self.dialog_is_open() || self.pickers.contains_popup_focus(window, cx) {
                 return;
-            } else {
-                self.selection.clear();
             }
+            self.selection.clear();
             cx.stop_propagation();
             cx.notify();
         } else if key == "f5"
@@ -415,17 +406,7 @@ impl PhotosPane {
             && self.retry_picker_choices(window, cx)
         {
             cx.stop_propagation();
-        } else if self.cleanup_review.is_none() && self.loupe.target.is_some() {
-            let delta = match key {
-                "left" => -1,
-                "right" => 1,
-                _ => 0,
-            };
-            if delta != 0 {
-                self.step_loupe(delta, window, cx);
-                cx.stop_propagation();
-            }
-        } else if self.cleanup_review.is_none() && ctrl {
+        } else if !self.dialog_is_open() && ctrl {
             match key {
                 "f" => self.focus_search(window, cx),
                 "left" => self.set_page(self.filters.page.saturating_sub(1), window, cx),
@@ -443,12 +424,21 @@ impl PhotosPane {
             || !self.filters.note.trim().is_empty()
     }
 
-    fn filter_card(&self, compact: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
-        card(cx)
+    fn filter_card(
+        &self,
+        compact: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> GroupBox {
+        let mut spacing = div()
             .px_3()
             .py_2()
             .gap_1p5()
-            .when(compact, |filters| filters.p_2().gap_1())
+            .when(compact, |filters| filters.p_2().gap_1());
+        GroupBox::new()
+            .id("photos-filters")
+            .outline()
+            .content_style(spacing.style().clone())
             .flex_none()
             .child(
                 row()
@@ -572,49 +562,65 @@ impl PhotosPane {
             }))
     }
 
-    fn sort_row(&self, cx: &mut Context<'_, Self>) -> Div {
-        row()
-            .gap_0p5()
-            .p_0p5()
-            .rounded_md()
-            .bg(cx.theme().muted)
-            .children(SORTS.iter().enumerate().map(|(index, (order, label))| {
-                let order = *order;
-                let selected = order == self.filters.order;
-                Button::new(("photos-sort", index))
-                    .small()
-                    .when_else(selected, |el| el.selected(true), ButtonVariants::ghost)
+    fn sort_row(&self, cx: &mut Context<'_, Self>) -> TabBar {
+        TabBar::new("photos-sort")
+            .segmented()
+            .small()
+            .menu(true)
+            .min_w_0()
+            .selected_index(
+                SORTS
+                    .iter()
+                    .position(|(order, _)| *order == self.filters.order)
+                    .unwrap_or_default(),
+            )
+            .children(SORTS.iter().enumerate().map(|(index, (_, label))| {
+                Tab::new()
                     .label(tr(label))
-                    .accessibility_label(selection_label(tr(label), selected))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.filters.order != order {
-                            this.filters.order = order;
-                            this.change_filter(window, cx);
-                        }
-                    }))
+                    .debug_selector(move || format!("photos-sort-{index}"))
+            }))
+            .on_click(cx.listener(|this, index: &usize, window, cx| {
+                if let Some((order, _)) = SORTS.get(*index)
+                    && this.filters.order != *order
+                {
+                    this.filters.order = *order;
+                    this.change_filter(window, cx);
+                }
             }))
     }
 
     fn status_row(&self, cx: &mut Context<'_, Self>) -> Div {
         row()
-            .gap_1()
+            .flex_1()
+            .min_w_0()
             .child(eyebrow(tr("STATUS"), cx).mr_1())
-            .children(STATUSES.iter().enumerate().map(|(index, (status, text))| {
-                let status = *status;
-                let selected = status == self.filters.status;
-                Button::new(("photos-status", index))
+            .child(
+                TabBar::new("photos-status")
+                    .segmented()
                     .small()
-                    .rounded(ButtonRounded::Size(px(999.)))
-                    .when_else(selected, |el| el.selected(true), ButtonVariants::ghost)
-                    .label(tr(text))
-                    .accessibility_label(selection_label(tr(text), selected))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.filters.status != status {
-                            status.clone_into(&mut this.filters.status);
+                    .menu(true)
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(
+                        STATUSES
+                            .iter()
+                            .position(|(status, _)| *status == self.filters.status),
+                        TabBar::selected_index,
+                    )
+                    .children(STATUSES.iter().enumerate().map(|(index, (_, label))| {
+                        Tab::new()
+                            .label(tr(label))
+                            .debug_selector(move || format!("photos-status-{index}"))
+                    }))
+                    .on_click(cx.listener(|this, index: &usize, window, cx| {
+                        if let Some((status, _)) = STATUSES.get(*index)
+                            && this.filters.status != *status
+                        {
+                            (*status).clone_into(&mut this.filters.status);
                             this.change_filter(window, cx);
                         }
-                    }))
-            }))
+                    })),
+            )
     }
 
     fn picker_control(&self, picker: Picker, compact: bool) -> Stateful<Div> {
@@ -1254,7 +1260,7 @@ impl PhotosPane {
                             this.select_tile(&key, modifiers.shift, cx);
                             this.focus.focus(window, cx);
                         } else {
-                            this.open_photo_from_tile(key.clone(), opener.clone(), cx);
+                            this.open_photo_from_tile(key.clone(), opener.clone(), window, cx);
                         }
                     },
                 ))
@@ -1393,7 +1399,7 @@ impl PhotosPane {
         cx.notify();
     }
 
-    fn footer(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+    fn footer(&self, compact: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let (pages, total) = self
             .page
             .as_ref()
@@ -1480,22 +1486,17 @@ impl PhotosPane {
                         )
                     }),
             )
-            .child(self.pagination_controls(current, pages, window, cx))
+            .child(self.pagination_controls(current, pages, compact, window, cx))
     }
 
     fn pagination_controls(
         &self,
         current: i64,
         pages: i64,
+        compact: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
-        let nav = [
-            (tr("First"), 1, current > 1),
-            (tr("Previous"), current.saturating_sub(1), current > 1),
-            (tr("Next"), current.saturating_add(1), current < pages),
-            (tr("Last"), pages, current < pages),
-        ];
         let jump_input = studio_input(
             &self.jump,
             "Page",
@@ -1505,19 +1506,19 @@ impl PhotosPane {
             cx,
         );
         row()
-            .children(
-                nav.into_iter()
-                    .enumerate()
-                    .map(|(id, (label, page, enabled))| {
-                        Button::new(("photos-page", id))
-                            .label(label)
-                            .disabled(!enabled)
-                            .when(enabled, |el| {
-                                el.on_click(cx.listener(move |this, _, window, cx| {
-                                    this.set_page(page, window, cx);
-                                }))
-                            })
-                    }),
+            .child(
+                Pagination::new("photos-pages")
+                    .current_page(usize::try_from(current).unwrap_or(1))
+                    .total_pages(usize::try_from(pages).unwrap_or(1))
+                    .small()
+                    .p_0()
+                    .when(compact, Pagination::compact)
+                    .disabled(self.dialog_is_open())
+                    .on_click(cx.listener(|this, page: &usize, window, cx| {
+                        if let Ok(page) = i64::try_from(*page) {
+                            this.set_page(page, window, cx);
+                        }
+                    })),
             )
             .child(div().w(px(75.)).child(jump_input))
             .child(
@@ -1540,39 +1541,67 @@ impl PhotosPane {
         cx.notify();
     }
 
-    fn cleanup_dialog(&self, review: &CleanupReview, cx: &mut Context<'_, Self>) -> AnyElement {
+    pub(super) fn cleanup_dialog(
+        &self,
+        dialog: Dialog,
+        id: u64,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Dialog {
+        let _palette = paint_scope(cx);
+        let Some(review) = self
+            .cleanup_review
+            .as_ref()
+            .filter(|review| review.id == id)
+        else {
+            return dialog;
+        };
         let name = tr(review.kind.display_label());
-        let id = review.id;
+        let height = (content_viewport(window).height - px(120.)).clamp(px(160.), px(360.));
         let can_apply = !self.results_loading(cx)
             && review
                 .result
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
                 .is_some_and(|preview| preview.actionable_count() > 0);
-        let action_label = if review.kind == PhotoActionKind::Trash {
-            tr("Move to Trash")
-        } else {
-            tr("Archive photos")
-        };
-        modal("photos-cleanup-overlay")
+        dialog
+            .title(message("Review {} for this page", &[&name]))
+            .w(px(680.))
+            .centered()
+            .entrance(DialogEntrance::None)
+            .close_button(false)
+            .overlay_closable(false)
+            // Kit owns the Escape action. Our callback closes only this owned dialog.
+            .on_ok(|_, _, _| false)
+            .on_cancel({
+                let cancel = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if this
+                        .cleanup_review
+                        .as_ref()
+                        .is_some_and(|review| review.id == id)
+                    {
+                        this.close_review(window, cx);
+                    }
+                });
+                move |event, window, cx| {
+                    cancel(event, window, cx);
+                    false
+                }
+            })
             .child(
-                card(cx)
-                    .focus_trap("photos-cleanup-confirm", &self.cleanup_focus)
+                div()
+                    .id("photos-cleanup-confirm")
+                    .track_focus(&self.cleanup_focus)
                     .key_context("StudioPhotoDialog")
                     .on_key_down(cx.listener(Self::page_cleanup_review))
                     .debug_selector(|| "cleanup-modal-card".into())
-                    // Keep the shell centered and the action bar fixed as the review settles.
-                    .h_full()
-                    .max_h(px(440.))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    // Fixed geometry keeps the footer stable when review data settles.
+                    .h(height)
                     .w_full()
                     .min_w_0()
-                    .max_w(px(680.))
-                    .role(Role::Dialog)
-                    .aria_label(message("Review {}", &[&name]))
-                    .child(div().flex_none().text_xl().child(gpui::text!(
-                        id = "cleanup-review-heading",
-                        message("Review {} for this page", &[&name])
-                    )))
                     .child(div().flex_none().child(gpui::text!(
                         id = "cleanup-library-warning",
                         tr("This changes the Google Photos library item, not just its album.")
@@ -1608,35 +1637,49 @@ impl PhotosPane {
                             )
                             .vertical_scrollbar(&review.scroll),
                     )
-                    .child(
-                        row()
-                            .flex_none()
-                            .flex_wrap()
-                            .child(
-                                Button::new("photos-cleanup-cancel")
-                                    .label(tr("Cancel"))
-                                    .track_focus(&self.cleanup_cancel)
-                                    .debug_selector(|| "cleanup-cancel".into())
-                                    .on_click(cx.listener(|this, _, _, cx| this.close_review(cx))),
-                            )
-                            .child(
-                                Button::new("photos-cleanup-apply")
-                                    .label(action_label)
-                                    .disabled(!can_apply)
-                                    .debug_selector(|| "cleanup-apply".into())
-                                    .when(
-                                        review.kind == PhotoActionKind::Trash,
-                                        ButtonVariants::danger,
-                                    )
-                                    .when(can_apply, |el| {
-                                        el.on_click(cx.listener(move |this, _, window, cx| {
-                                            this.confirm_cleanup(id, window, cx);
-                                        }))
-                                    }),
-                            ),
-                    ),
+                    .child(self.cleanup_footer(review, can_apply, cx)),
             )
-            .into_any_element()
+    }
+
+    fn cleanup_footer(
+        &self,
+        review: &CleanupReview,
+        can_apply: bool,
+        cx: &mut Context<'_, Self>,
+    ) -> DialogFooter {
+        let id = review.id;
+        let action_label = if review.kind == PhotoActionKind::Trash {
+            tr("Move to Trash")
+        } else {
+            tr("Archive photos")
+        };
+        DialogFooter::new()
+            .flex_none()
+            .flex_wrap()
+            .child(
+                Button::new("photos-cleanup-cancel")
+                    .label(tr("Cancel"))
+                    .track_focus(&self.cleanup_cancel)
+                    .debug_selector(|| "cleanup-cancel".into())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_review(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("photos-cleanup-apply")
+                    .label(action_label)
+                    .disabled(!can_apply)
+                    .debug_selector(|| "cleanup-apply".into())
+                    .when(
+                        review.kind == PhotoActionKind::Trash,
+                        ButtonVariants::danger,
+                    )
+                    .when(can_apply, |el| {
+                        el.on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_cleanup(id, window, cx);
+                        }))
+                    }),
+            )
     }
 
     fn page_cleanup_review(
@@ -1666,8 +1709,16 @@ impl PhotosPane {
         cx.stop_propagation();
     }
 
-    fn loupe(&self, target: &PhotoKey, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
-        let (uid, pid) = target;
+    pub(super) fn loupe_dialog(
+        &self,
+        dialog: Dialog,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Dialog {
+        let _palette = paint_scope(cx);
+        let Some((uid, pid)) = self.loupe.target.as_ref() else {
+            return dialog;
+        };
         let title = self
             .loupe
             .detail
@@ -1675,38 +1726,48 @@ impl PhotosPane {
             .and_then(|detail| detail.item.filename.clone())
             .unwrap_or_else(|| format!("{uid} / {pid}"));
         let nav = [(-1, tr("Previous (←)")), (1, tr("Next (→)"))];
-        let max_height = f32::from(window.viewport_size().height) * 0.75;
-        modal("photos-preview-overlay")
+        let max_height = (f32::from(content_viewport(window).height) * 0.75).max(180.);
+        dialog
+            .title(tr("Photo preview"))
+            .w(px(1100.))
+            .centered()
+            .entrance(DialogEntrance::None)
+            .close_button(false)
+            .overlay_closable(false)
+            .on_ok(|_, _, _| false)
+            .on_cancel({
+                let cancel =
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss_loupe(window, cx));
+                move |event, window, cx| {
+                    cancel(event, window, cx);
+                    false
+                }
+            })
             .child(
-                card(cx)
-                    .focus_trap("photo-loupe", &self.loupe_focus)
+                div()
+                    .id("photo-loupe")
+                    .track_focus(&self.loupe_focus)
                     .key_context("StudioPhotoDialog")
-                    .role(Role::Dialog)
-                    .aria_label(tr("Photo preview"))
+                    .on_key_down(cx.listener(Self::loupe_key))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
                     .w_full()
-                    .max_w(px(1100.))
-                    .max_h(px(max_height + 75.))
+                    .min_w_0()
                     .child(
                         row()
                             .justify_between()
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(eyebrow(tr("PHOTO DETAILS"), cx))
-                                    .child(
-                                        div()
-                                            .id("photos-loupe-title")
-                                            .role(Role::Heading)
-                                            .aria_label(title.clone())
-                                            .text_xl()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .truncate()
-                                            .child(title),
-                                    ),
+                                div().flex().flex_col().flex_1().min_w_0().gap_1().child(
+                                    div()
+                                        .id("photos-loupe-title")
+                                        .role(Role::Heading)
+                                        .aria_label(title.clone())
+                                        .text_xl()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .truncate()
+                                        .child(title),
+                                ),
                             )
                             .child(
                                 row()
@@ -1737,7 +1798,18 @@ impl PhotosPane {
                     )
                     .child(self.loupe_body(max_height - 70., cx)),
             )
-            .into_any_element()
+    }
+
+    fn loupe_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if event.keystroke.modifiers == gpui::Modifiers::none() {
+            let delta = match event.keystroke.key.as_str() {
+                "left" => -1,
+                "right" => 1,
+                _ => return,
+            };
+            self.step_loupe(delta, window, cx);
+            cx.stop_propagation();
+        }
     }
 
     fn loupe_body(&self, height: f32, cx: &mut Context<'_, Self>) -> Div {
@@ -2059,20 +2131,7 @@ fn cleanup_preview_content(review: &CleanupReview) -> Div {
     }
 }
 
-fn modal(id: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .occlude()
-        .absolute()
-        .inset_0()
-        .bg(gpui::rgba(0x0000_00bf))
-        .flex()
-        .items_center()
-        .justify_center()
-        .p_4()
-}
-
-fn ledger_metadata(detail: &PhotoDetail) -> Div {
+fn ledger_metadata(detail: &PhotoDetail) -> DescriptionList {
     let p = &detail.item;
     let none = "—";
     let metadata = vec![
@@ -2144,18 +2203,21 @@ fn ledger_metadata(detail: &PhotoDetail) -> Div {
             detail.phash.clone().unwrap_or_else(|| none.to_owned()),
         ),
     ];
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
+    DescriptionList::horizontal()
+        .columns(1)
+        .label_width(gpui::relative(0.40))
+        .small()
         .children(
             metadata
                 .into_iter()
                 .enumerate()
                 .map(|(index, (label, value))| {
-                    div()
-                        .id(("loupe-metadata", index))
-                        .child(gpui::text!(format!("{label}: {value}")))
+                    DescriptionItem::new(
+                        gpui::text!(id = ("loupe-metadata-label", index), label).into_any_element(),
+                    )
+                    .value(
+                        gpui::text!(id = ("loupe-metadata-value", index), value).into_any_element(),
+                    )
                 }),
         )
 }
@@ -2220,22 +2282,6 @@ impl Render for PhotosPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let _palette = paint_scope(cx);
         self.sync_field_availability(cx);
-        if std::mem::take(&mut self.focus_cleanup_review) {
-            if self.cleanup_review.is_some() {
-                self.cleanup_opener = window.focused(cx).map(|handle| handle.downgrade());
-                self.cleanup_cancel.focus(window, cx);
-            } else {
-                self.cleanup_opener
-                    .take()
-                    .and_then(|handle| handle.upgrade())
-                    .filter(|handle| handle.is_rendered(window))
-                    .as_ref()
-                    .unwrap_or(&self.focus)
-                    .focus(window, cx);
-            }
-        } else if std::mem::take(&mut self.focus_loupe) {
-            self.loupe_focus.focus(window, cx);
-        }
         let viewport = content_viewport(window);
         let width = f32::from(viewport.width);
         let (cols, rows, mut tile, compact) = gallery_metrics(width, f32::from(viewport.height));
@@ -2303,14 +2349,7 @@ impl Render for PhotosPane {
                         body.children(self.notices.clone())
                     }),
             )
-            .child(self.footer(window, cx))
-            // Closed overlays must not contribute to the parent's flex gaps.
-            .when_some(self.loupe.target.as_ref(), |pane, target| {
-                pane.child(self.loupe(target, window, cx))
-            })
-            .when_some(self.cleanup_review.as_ref(), |pane, review| {
-                pane.child(self.cleanup_dialog(review, cx))
-            })
+            .child(self.footer(compact, window, cx))
     }
 }
 
@@ -2349,13 +2388,15 @@ mod tests {
                     .expect("seed a configured album and account");
             }
             drop(db);
-            let runtime = DesktopRuntime::with_credential_store(
-                temp.path().to_path_buf(),
-                temp.path().join("config.toml"),
-                path,
-                Arc::new(MemoryCredentialStore::default()),
-                Arc::new(|| {}),
-                Arc::new(|| {}),
+            let runtime = crate::desktop::gpui_ui::photos::offline_runtime(
+                DesktopRuntime::with_credential_store(
+                    temp.path().to_path_buf(),
+                    temp.path().join("config.toml"),
+                    path,
+                    Arc::new(MemoryCredentialStore::default()),
+                    Arc::new(|| {}),
+                    Arc::new(|| {}),
+                ),
             );
             cx.update(StudioRoot::init_kit);
             let (root, cx) =
