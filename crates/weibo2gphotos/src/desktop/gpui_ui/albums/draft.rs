@@ -3,8 +3,7 @@
 use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::types::{AlbumConfigDto, AlbumOverrides, AlbumUpsertReq};
 use w2g_core::config_profiles::{
-    normalize_aspect_ratio_list, parse_aspect_ratio_item, parse_uid_list_str, split_comma_tokens,
-    validate_float,
+    normalize_aspect_ratio_list, parse_aspect_ratio_item, parse_uid_list_str, validate_float,
 };
 
 /// Three-state selector for optional boolean album overrides.
@@ -149,12 +148,24 @@ impl AlbumDraft {
         }
     }
 
+    #[must_use]
+    pub(super) fn has_screening_overrides(&self) -> bool {
+        self.solo_only != TriBool::Inherit
+            || self.favorite_best_photos != TriBool::Inherit
+            || !self.face_confidence.trim().is_empty()
+            || !self.min_face_ratio.trim().is_empty()
+            || !self.multi_face_confidence.trim().is_empty()
+            || !self.favorite_min_score.trim().is_empty()
+            || !self.aspect_ratios.trim().is_empty()
+    }
+
+    #[cfg(test)]
     pub(super) fn append_uid(&mut self, uid: &str) {
         let trimmed = uid.trim();
         if trimmed.is_empty() {
             return;
         }
-        let mut list = split_comma_tokens(&self.uids_text);
+        let mut list = w2g_core::config_profiles::split_comma_tokens(&self.uids_text);
         if !list.iter().any(|u| u == trimmed) {
             list.push(trimmed.to_owned());
             self.uids_text = list.join(", ");

@@ -53,7 +53,7 @@ const COLUMNS: [StatusColumn; 9] = [
 impl StatusColumn {
     fn spec(self) -> (&'static str, &'static str, f32) {
         match self {
-            Self::Album => ("album", "Album", 140.),
+            Self::Album => ("album", tr("Album"), 140.),
             Self::Accounts => ("accounts", tr("Accounts"), 78.),
             Self::Uploaded => ("uploaded", tr("Uploaded"), 86.),
             Self::Pending => ("pending", tr("Pending"), 78.),
@@ -173,14 +173,12 @@ impl StatusColumn {
                 let color = match row.discovery {
                     Discovery::Complete => cx.theme().success,
                     Discovery::NotStarted => cx.theme().muted_foreground,
-                    Discovery::Partial | Discovery::Backfill | Discovery::CatchingUp => {
-                        cx.theme().warning
-                    }
+                    Discovery::Backfill | Discovery::CatchingUp => cx.theme().info,
+                    Discovery::Partial => cx.theme().warning,
                 };
                 cell.flex()
                     .items_center()
                     .gap_1p5()
-                    .pl_1()
                     .child(div().size_2().rounded_full().flex_none().bg(color))
                     .child(div().text_sm().child(label))
             }

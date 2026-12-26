@@ -44,9 +44,9 @@ crates.
   first build, `ort-sys` downloads and statically links a SHA-256-verified ONNX
   Runtime archive. The `copy-dylibs` feature puts `DirectML.dll` beside the
   executable, with the Windows system DLL as fallback.
-- The [headless Linux build](../../README.md#headless-linux-x86_64) builds the
+- The [headless Linux build](../linux.md#headless-linux-x86_64) builds the
   CLI and loads the system's ONNX Runtime CPU library only when needed. A
-  [Linux Studio source build](../../README.md#build-linux-studio) opts in to
+  [Linux Studio source build](../linux.md#build-linux-studio) opts in to
   GPUI.
 
 ## Technology and version policy

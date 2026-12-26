@@ -34,10 +34,10 @@ Keep Weibo and Google Photos as the only providers.
   state. An omitted screening or metadata mode keeps its previous behavior;
   the example config explicitly selects the broader, metadata-preserving modes.
   Changing modes does not replay previously skipped photos.
-- [Album binding](../../README.md#bind-a-google-photos-destination) identifies
-  a destination by ID, and a live run checks it before that album's uploads.
-  The read check is not a guarantee of mutation permission. Replacing a saved
-  ID is explicit.
+- [Album binding](../cli-and-automation.md#bind-a-google-photos-destination)
+  identifies a destination by ID, and a live run checks it before that album's
+  uploads. The read check is not a guarantee of mutation permission. Replacing a
+  saved ID is explicit.
 - Scoped sync limits startup repair work to the selected owners. Moving
   displaced duplicates to Trash now requires a separate setting, even for
   older configs that omit it. Unapproved retries stay pending.

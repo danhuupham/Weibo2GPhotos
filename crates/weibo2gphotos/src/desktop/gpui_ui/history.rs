@@ -11,10 +11,10 @@ use gpui_component::{
     ActiveTheme, IconName, Sizable,
     alert::Alert,
     button::{Button, ButtonVariants},
-    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     scroll::ScrollableElement,
     skeleton::Skeleton,
+    tag::Tag,
     v_flex,
 };
 use w2g_core::datetime::parse_stored_datetime;
@@ -23,7 +23,7 @@ use w2g_core::models::RunStatus;
 use w2g_db::{DbError, JobRunRecord, ReadOnlyDb, SyncRunRecord};
 
 use super::locale::message;
-use super::theme::paint_scope;
+use super::theme::{empty_state as themed_empty_state, numeric_font_in, paint_scope};
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{JobKind, JobOutcomeKind, JobText};
 
@@ -355,70 +355,95 @@ impl HistoryPane {
             .filter_map(|(value, key)| value.map(|value| message(key, &[&super::number(value)])))
             .collect::<Vec<_>>()
             .join(" · ");
-        let mut row =
-            v_flex()
-                .id(format!("history-run-{}", entry.key))
-                .debug_selector({
-                    let key = entry.key.clone();
-                    move || format!("history-run-{key}")
-                })
-                .gap_1()
-                .pt_2()
-                .border_t_1()
-                .border_color(cx.theme().border)
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(super::tr(entry.kind.display_label())),
-                        )
-                        .children(
-                            entry.mode.as_ref().map(|mode| {
-                                note(mode.clone()).text_color(cx.theme().muted_foreground)
-                            }),
-                        )
-                        .when(entry.dry_run, |row| {
-                            row.child(
-                                note(super::tr("Dry run")).text_color(cx.theme().muted_foreground),
-                            )
-                        })
-                        .children(entry.scope.as_ref().map(|scope| {
+        let mode_badge = entry.mode.as_deref().and_then(|mode| {
+            // Avoid repeating "Sync sync" for standard full sync runs.
+            if entry.kind == JobKind::Sync && mode.eq_ignore_ascii_case("sync") {
+                None
+            } else {
+                Some(mode.to_owned())
+            }
+        });
+        let mut row = v_flex()
+            .id(format!("history-run-{}", entry.key))
+            .debug_selector({
+                let key = entry.key.clone();
+                move || format!("history-run-{key}")
+            })
+            .gap_1()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(super::tr(entry.kind.display_label())),
+                    )
+                    .children(mode_badge.map(|mode| Tag::secondary().xsmall().child(mode)))
+                    .when(entry.dry_run, |row| {
+                        row.child(Tag::secondary().xsmall().child(super::tr("Dry run")))
+                    })
+                    .children(
+                        entry.scope.as_ref().map(|scope| {
                             note(scope.clone()).text_color(cx.theme().muted_foreground)
-                        }))
-                        .child(div().flex_1())
-                        .child(
-                            div()
-                                .id(format!("history-status-{}", entry.key))
-                                .role(Role::Status)
-                                .aria_label(status)
-                                .text_sm()
-                                .text_color(color)
-                                .child(status),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .children(visible_summary(&summary, entry.error.as_deref()).map(
-                            |summary| {
-                                note(gpui::Text::new("summary".into(), summary.to_owned().into()))
-                            },
-                        ))
-                        .child(div().flex_1())
-                        .child(note(time).text_color(cx.theme().muted_foreground)),
-                );
+                        }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id(format!("history-status-{}", entry.key))
+                            .role(Role::Status)
+                            .aria_label(status)
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(color)
+                            .child(status),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(
+                        visible_summary(&summary, entry.error.as_deref()).map(|summary| {
+                            numeric_font_in(
+                                note(gpui::Text::new("summary".into(), summary.to_owned().into())),
+                                cx,
+                            )
+                        }),
+                    )
+                    .child(div().flex_1())
+                    .child(numeric_font_in(
+                        note(time).text_color(cx.theme().muted_foreground),
+                        cx,
+                    )),
+            );
         if !counts.is_empty() {
             row = row.child(note(counts).text_color(cx.theme().muted_foreground));
         }
         if let Some(error) = &entry.error {
-            let entity = entity.clone();
-            let toggle_key = entry.key.clone();
-            let button_key = entry.key.clone();
-            row = row.child(
+            row = row.child(Self::entry_error_section(entry, error, open, entity, cx));
+        }
+        row
+    }
+
+    fn entry_error_section(
+        entry: &HistoryEntry,
+        error: &str,
+        open: bool,
+        entity: &Entity<Self>,
+        cx: &App,
+    ) -> Div {
+        let entity = entity.clone();
+        let toggle_key = entry.key.clone();
+        let button_key = entry.key.clone();
+        let text_key = entry.key.clone();
+        v_flex()
+            .gap_1()
+            .child(
                 h_flex().child(
                     Button::new(format!("history-error-{}", entry.key))
                         .ghost()
@@ -441,22 +466,22 @@ impl HistoryPane {
                             });
                         }),
                 ),
-            );
-            if open {
+            )
+            .when(open, |box_el| {
                 // Raw diagnostics appear only after the explicit disclosure.
-                let text_key = entry.key.clone();
-                row = row.child(
+                box_el.child(
                     div()
                         .debug_selector(move || format!("history-error-text-{text_key}"))
                         .min_w_0()
                         .whitespace_normal()
                         .text_sm()
                         .text_color(cx.theme().foreground)
-                        .child(gpui::Text::new("error-detail".into(), error.clone().into())),
-                );
-            }
-        }
-        row
+                        .child(gpui::Text::new(
+                            "error-detail".into(),
+                            error.to_owned().into(),
+                        )),
+                )
+            })
     }
 
     fn filter_row(&self, entries: &[HistoryEntry], entity: &Entity<Self>) -> Option<Div> {
@@ -504,18 +529,24 @@ impl HistoryPane {
             .w_full()
             .bg(cx.theme().group_box)
             .text_color(cx.theme().group_box_foreground)
+            .border_1()
+            .border_color(cx.theme().border)
             .p_4()
             .gap_3()
-            .rounded(cx.theme().radius);
+            .rounded(cx.theme().radius_lg);
         match &self.report {
-            None if self.error.is_some() => surface.child(empty_state(
+            None if self.error.is_some() => surface.child(themed_empty_state(
+                IconName::TriangleAlert,
                 super::tr("History is unavailable"),
                 super::tr("Use Refresh in the toolbar to read the library again."),
+                cx,
             )),
             None => surface.child(placeholder("history-loading", cx)),
-            Some(report) if report.entries.is_empty() => surface.child(empty_state(
+            Some(report) if report.entries.is_empty() => surface.child(themed_empty_state(
+                IconName::FileText,
                 super::tr("No history yet"),
                 super::tr("Completed syncs and Studio jobs will appear here."),
+                cx,
             )),
             Some(report) => {
                 let visible = report
@@ -525,7 +556,6 @@ impl HistoryPane {
                 let rows = v_flex()
                     .w_full()
                     .gap_3()
-                    .pr_3()
                     .children(visible.map(|entry| self.entry_row(entry, entity, cx)));
                 surface.child(rows)
             }
@@ -541,6 +571,13 @@ impl Render for HistoryPane {
             .report
             .as_ref()
             .and_then(|report| self.filter_row(&report.entries, &entity));
+        let count = self.report.as_ref().map(|report| {
+            report
+                .entries
+                .iter()
+                .filter(|entry| self.filter.is_none_or(|kind| entry.kind == kind))
+                .count()
+        });
         let error = self
             .error
             .as_ref()
@@ -558,16 +595,31 @@ impl Render for HistoryPane {
                     .id("history-content")
                     .gap_4()
                     .px_5()
-                    .pt_1()
+                    .pt_4()
                     .pb_5()
                     .child(
-                        div()
-                            .id("history-heading")
-                            .role(Role::Heading)
-                            .aria_label(super::tr("Run history"))
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(super::tr("Run history")),
+                        h_flex()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("history-heading")
+                                    .role(Role::Heading)
+                                    .aria_label(super::tr("Run history"))
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(super::tr("Run history")),
+                            )
+                            .when_some(count.filter(|&n| n > 0), |row, n| {
+                                row.child(numeric_font_in(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(message("Last {} runs", &[&n])),
+                                    cx,
+                                ))
+                            }),
                     )
                     .children(error)
                     .children(filters)
@@ -591,14 +643,6 @@ fn placeholder(id: &'static str, cx: &App) -> gpui::Stateful<Div> {
                 .rounded_md()
                 .bg(cx.theme().skeleton),
         )
-}
-
-fn empty_state(heading: &'static str, detail: &'static str) -> Empty {
-    Empty::new().header(
-        EmptyHeader::new()
-            .title(EmptyTitle::new().child(heading))
-            .description(EmptyDescription::new().child(detail)),
-    )
 }
 
 fn note(text: impl IntoElement) -> Div {

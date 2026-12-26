@@ -10,7 +10,7 @@ use gpui::{
     Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants},
     dialog::{DialogEntrance, DialogFooter, DialogId},
     group_box::{GroupBox, GroupBoxVariants as _},
@@ -39,14 +39,12 @@ mod cover;
 mod draft;
 #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 mod keyboard_sync_test;
-mod lookups;
 mod roster;
 #[cfg(all(test, feature = "gpui-ui-test"))]
 mod test_window;
 
 use cover::CoverSheet;
 use draft::{AlbumDraft, AlbumProblem, TriBool};
-use lookups::LookupTools;
 use roster::AlbumRoster;
 
 const ROSTER_WIDTH: f32 = 236.;
@@ -64,7 +62,6 @@ enum Stage {
     #[default]
     Covers,
     Profile,
-    Lookups,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,8 +285,8 @@ pub(crate) struct AlbumsPane {
     fields: [gpui::Entity<InputState>; 8],
     baseline: AlbumDraft,
     draft: AlbumDraft,
+    screening_open: bool,
     covers: CoverSheet,
-    lookups: LookupTools,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -365,7 +362,6 @@ impl AlbumsPane {
                 }
             }),
         );
-        let lookups = LookupTools::new(window, cx, &mut subscriptions);
         let preview_runtime = runtime.clone();
         let mut this = Self {
             runtime,
@@ -405,8 +401,8 @@ impl AlbumsPane {
             fields,
             baseline: AlbumDraft::default(),
             draft: AlbumDraft::default(),
+            screening_open: false,
             covers,
-            lookups,
             _subscriptions: subscriptions,
         };
         this.refresh(window, cx);
@@ -435,7 +431,7 @@ impl AlbumsPane {
 
     pub(crate) fn revert(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.draft = self.baseline.clone();
-        self.lookups.draft_replaced();
+        self.screening_open = self.draft.has_screening_overrides();
         self.sync_fields(window, cx);
         self.dismiss_review(cx);
         cx.notify();
@@ -547,6 +543,7 @@ impl AlbumsPane {
         }
     }
 
+    #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
     fn set_field(
         &mut self,
         kind: Field,
@@ -558,12 +555,6 @@ impl AlbumsPane {
         let next = value.to_owned();
         self.fields[kind as usize].update(cx, |field, cx| field.set_value(next, window, cx));
         cx.notify();
-    }
-
-    fn append_uid(&mut self, uid: &str, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.draft.append_uid(uid);
-        let uids = self.draft.uids_text.clone();
-        self.set_field(Field::Uids, &uids, window, cx);
     }
 
     fn request_destination(
@@ -870,7 +861,7 @@ impl AlbumsPane {
                 Some(Confirmation::ApplyCovers { scope, force, .. })
                     if self.is_current_cover_review(scope.as_ref(), force) =>
                 {
-                    self.start_cover_job(scope, false, force, cx);
+                    self.start_cover_job(scope, force, cx);
                 }
                 Some(Confirmation::ApplyCovers { .. }) | None => {}
             }
@@ -1047,23 +1038,28 @@ impl AlbumsPane {
         }
     }
 
-    fn visible_albums(&self, cx: &Context<'_, Self>) -> Vec<usize> {
+    fn visible_albums(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl Iterator<Item = (usize, Option<bool>)> {
         let q = vietnamese_fold(self.search.read(cx).value().trim());
-        let all_picked =
-            (self.filter == RailFilter::NeedsCover).then(|| self.covers.picked_album_titles());
+        let picked =
+            (!self.covers.roster.albums.is_empty()).then(|| self.covers.picked_album_titles());
         self.albums
             .iter()
             .enumerate()
-            .filter(|(_, album)| matches_query(album, &q))
-            .filter(|(_, album)| match self.filter {
-                RailFilter::All => true,
-                RailFilter::NeedsCover => all_picked
+            .filter(move |(_, album)| matches_query(album, &q))
+            .filter_map(move |(index, album)| {
+                let needs_cover = picked
                     .as_ref()
-                    .is_none_or(|picked| !picked.contains(album.name.as_str())),
-                RailFilter::Overrides => album.overrides.has_overrides(),
+                    .map(|titles| !titles.contains(album.name.as_str()));
+                let visible = match self.filter {
+                    RailFilter::All => true,
+                    RailFilter::NeedsCover => needs_cover != Some(false),
+                    RailFilter::Overrides => album.overrides.has_overrides(),
+                };
+                visible.then_some((index, needs_cover))
             })
-            .map(|(idx, _)| idx)
-            .collect()
     }
 
     fn render_roster(
@@ -1131,15 +1127,18 @@ impl AlbumsPane {
                     .gap_2()
                     .child(section_title(tr("Album library")))
                     .child(
-                        primary_button(
+                        button(
                             "add-album",
                             tr("New"),
                             !self.writing,
+                            false,
                             cx,
                             |pane, window, cx| {
                                 pane.request_destination(Destination::New, window, cx);
                             },
                         )
+                        .outline()
+                        .icon(IconName::Plus)
                         .when(!self.writing, |button| {
                             button.track_focus(&self.save_focus.new_profile)
                         })
@@ -1263,36 +1262,138 @@ impl AlbumsPane {
         let can_edit = self.creating || self.draft.original_name.is_some();
         let name_han = fields(&[Field::Name, Field::Han], window, cx);
         let uids = self.field(Field::Uids, window, cx);
-        let screening = fields(&[Field::Face, Field::Ratio, Field::Multi], window, cx);
-        let favorites = fields(&[Field::Favorite, Field::Aspects], window, cx);
-        let content = div().track_focus(&self.save_focus.profile_fields).flex().flex_col().gap_3()
-            .child(section_title(if self.creating { tr("Create local profile") } else { tr("Edit local profile") }))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
-                if self.creating {
-                    tr("Choose an unused title. Creating this profile does not change Google Photos.")
-                } else {
-                    tr("Saving edits only the local profile. The UID list replaces all current Weibo sources; verify every UID before saving.")
-                },
-            ))
-            .child(name_han)
-            .child(uids)
-            .child(div().border_t_1().border_color(cx.theme().border).pt_3().child(section_title(tr("Screening and favorites"))))
-            .child(div().flex().flex_wrap().gap_3()
-                .child(self.render_choice("solo", tr("Solo portraits only"), self.draft.solo_only, |draft, value| draft.solo_only = value, cx))
-                .child(self.render_choice("favorite", tr("Favorite best photos"), self.draft.favorite_best_photos, |draft, value| draft.favorite_best_photos = value, cx)))
-            .child(screening)
-            .child(favorites);
         let binding =
             (self.selected.is_some() && !self.creating).then(|| self.render_binding(window, cx));
+        let screening_open = self.screening_open;
+        let has_overrides = self.draft.has_screening_overrides();
+        let screening_toggle = div()
+            .flex()
+            .items_center()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_3()
+            .child(
+                Button::new("profile-toggle-screening")
+                    .ghost()
+                    .small()
+                    .icon(if screening_open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .label(if !screening_open && has_overrides {
+                        tr("Screening and favorites · Custom")
+                    } else {
+                        tr("Screening and favorites")
+                    })
+                    .aria_expanded(screening_open)
+                    .debug_selector(|| "profile-toggle-screening".into())
+                    .on_click(cx.listener(|pane, _, _, cx| {
+                        pane.screening_open = !pane.screening_open;
+                        cx.notify();
+                    })),
+            );
+        let content = div()
+            .track_focus(&self.save_focus.profile_fields)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(section_title(if self.creating {
+                tr("Create local profile")
+            } else {
+                tr("Edit local profile")
+            }))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if self.creating {
+                        tr("Choose an unused title. Creating this profile does not change Google Photos.")
+                    } else {
+                        tr("Saving edits only the local profile. The UID list replaces all current Weibo sources; verify every UID before saving.")
+                    }),
+            )
+            .child(name_han)
+            .child(uids)
+            .children(binding)
+            .child(screening_toggle)
+            .when(screening_open, |form| {
+                let screening = fields(&[Field::Face, Field::Ratio, Field::Multi], window, cx);
+                let favorites = fields(&[Field::Favorite, Field::Aspects], window, cx);
+                form.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .child(self.render_choice(
+                            "solo",
+                            tr("Solo portraits only"),
+                            self.draft.solo_only,
+                            |draft, value| draft.solo_only = value,
+                            cx,
+                        ))
+                        .child(self.render_choice(
+                            "favorite",
+                            tr("Favorite best photos"),
+                            self.draft.favorite_best_photos,
+                            |draft, value| draft.favorite_best_photos = value,
+                            cx,
+                        )),
+                )
+                .child(screening)
+                .child(favorites)
+            });
         div()
             .flex()
             .flex_col()
             .gap_4()
             .when(can_edit, |this| this.child(content))
             .when(!can_edit, |this| {
-                this.child(tr("Select an album, or choose New."))
+                if self.is_settled_empty_library() {
+                    this.child(self.render_empty_library_cta(cx))
+                } else if self.loading && self.albums.is_empty() {
+                    this.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("Checking Studio status…")),
+                    )
+                } else {
+                    this.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("Select an album, or choose New.")),
+                    )
+                }
             })
-            .children(binding)
+    }
+
+    pub(super) fn is_settled_empty_library(&self) -> bool {
+        self.albums.is_empty() && !self.creating && !self.loading && self.config_error.is_none()
+    }
+
+    pub(super) fn render_empty_library_cta(&self, cx: &mut Context<'_, Self>) -> Div {
+        div().child(
+            super::theme::empty_state(
+                IconName::FolderOpen,
+                tr("No albums yet"),
+                tr("Create a local album profile with a title and Weibo UIDs to get started."),
+                cx,
+            )
+            .child(
+                primary_button(
+                    "empty-create-album",
+                    tr("Create your first album"),
+                    !self.writing,
+                    cx,
+                    |pane, window, cx| {
+                        pane.request_destination(Destination::New, window, cx);
+                    },
+                )
+                .icon(IconName::Plus),
+            ),
+        )
     }
 
     fn field(&self, kind: Field, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
@@ -1570,18 +1671,15 @@ impl AlbumsPane {
     }
 
     fn render_stage_tabs(&self, cx: &mut Context<'_, Self>) -> Div {
-        const STAGES: [(Stage, &str); 3] = [
-            (Stage::Covers, "Cover"),
-            (Stage::Profile, "Profile"),
-            (Stage::Lookups, "Name and UID tools"),
-        ];
+        const STAGES: [(Stage, &str); 2] = [(Stage::Covers, "Cover"), (Stage::Profile, "Profile")];
         let focus_foreground = cx.theme().foreground;
         let selected = STAGES
             .iter()
             .position(|(stage, _)| *stage == self.stage)
             .unwrap_or_default();
         let tabs = TabBar::new("album-stage-navigation")
-            .underline()
+            .segmented()
+            .small()
             .selected_index(selected)
             .children(STAGES.into_iter().enumerate().map(|(idx, (_, label))| {
                 Tab::new()
@@ -1605,9 +1703,6 @@ impl AlbumsPane {
             .items_center()
             .justify_between()
             .gap_2()
-            .pb_1p5()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .child(tabs)
             .when(self.stage == Stage::Covers, |row| {
                 row.child(self.render_cover_binding_badge(cx))
@@ -1694,10 +1789,9 @@ impl AlbumsPane {
         let detail = self.review_detail(&confirmation);
         let destructive = matches!(
             confirmation,
-            Confirmation::Remove { .. }
-                | Confirmation::Discard { .. }
-                | Confirmation::ApplyCovers { .. }
+            Confirmation::Remove { .. } | Confirmation::Discard { .. }
         );
+        let emphasize_commit = matches!(confirmation, Confirmation::ApplyCovers { .. });
         let initial_focus = Cell::new(true);
         let cancel_focus = self.cancel_focus.clone();
         let review_scope = self.save_focus.review.clone();
@@ -1759,6 +1853,7 @@ impl AlbumsPane {
                                 Button::new(("album-confirm", review_id))
                                     .label(commit_label)
                                     .when(destructive, ButtonVariants::danger)
+                                    .when(emphasize_commit, ButtonVariants::primary)
                                     .debug_selector(|| "album-confirm".into())
                                     .on_click(move |_, window, cx| confirm(window, cx)),
                             ),
@@ -1794,14 +1889,13 @@ impl Render for AlbumsPane {
         self.covers.sync_tile_focus(self.stage == Stage::Covers, cx);
         let content = match self.stage {
             Stage::Covers => self
-                .render_covers(compact, (cover_width, cover_height), cx)
+                .render_covers((cover_width, cover_height), cx)
                 .into_any_element(),
             Stage::Profile => GroupBox::new()
                 .id("album-profile-group")
                 .outline()
                 .child(self.render_profile(window, cx))
                 .into_any_element(),
-            Stage::Lookups => self.render_lookups(window, cx).into_any_element(),
         };
         let snapshot = self.roster_snapshot(cx);
         if self.roster.read(cx).delegate().snapshot != snapshot {
@@ -1873,9 +1967,10 @@ impl Render for AlbumsPane {
                             )
                         },
                     )
-                    .when(self.stage == Stage::Covers, |workspace| {
-                        workspace.child(self.render_cover_actions(compact, cx))
-                    }),
+                    .when(
+                        self.stage == Stage::Covers && (!self.albums.is_empty() || self.loading),
+                        |workspace| workspace.child(self.render_cover_actions(compact, cx)),
+                    ),
             )
     }
 }
@@ -2531,7 +2626,7 @@ mod gpui_tests {
         assert!(result.is_ok(), "{result:?}");
     }
 
-    fn preview_test_runtime(
+    pub(super) fn preview_test_runtime(
         albums: &[(&str, &str)],
     ) -> Result<(tempfile::TempDir, DesktopRuntime), Box<dyn std::error::Error>> {
         let tmp = tempfile::tempdir()?;

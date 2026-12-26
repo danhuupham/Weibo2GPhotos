@@ -1,0 +1,147 @@
+# Linux x86_64 setup
+
+[Project home](../README.md) · [Install CLI](#install-or-build-the-linux-cli) ·
+[Set up sync](#set-up-linux-sync) · [Build Studio](#build-linux-studio) ·
+[CLI & automation](cli-and-automation.md) · [All docs](README.md)
+
+## Headless Linux (x86_64)
+
+The CLI runs without a display server. Ubuntu 24.04 x86_64 is the CI-tested
+target for the prebuilt archive. Other distributions and ARM64 are not covered
+by that check. The archive does not contain Studio. Windows tray, login startup
+and `sync --background` are not available on Linux.
+
+### Install or build the Linux CLI
+
+Download the Linux x86_64 archive and SHA-256 checksum from
+[GitHub Releases](https://github.com/danhuupham/Weibo2GPhotos/releases) if
+available. To try a build from CI, sign in to GitHub, open a successful
+[`main` CI run](https://github.com/danhuupham/Weibo2GPhotos/actions/workflows/ci.yml?query=branch%3Amain),
+and download and unzip the `weibo2gphotos-linux-x86_64` artifact. CI artifacts
+expire after 14 days. From the directory containing the tarball and checksum:
+
+```bash
+sha256sum -c weibo2gphotos-linux-x86_64.tar.gz.sha256 &&
+  tar -xzf weibo2gphotos-linux-x86_64.tar.gz
+w2g="$PWD/weibo2gphotos-linux-x86_64/weibo2gphotos"
+ort_setup="$PWD/weibo2gphotos-linux-x86_64/support/install-linux-ort.py"
+```
+
+Alternatively, install Git, `build-essential`, `pkg-config` and `libssl-dev` on
+Debian or Ubuntu, plus the stable Rust toolchain, and build from source:
+
+```bash
+git clone https://github.com/danhuupham/Weibo2GPhotos.git
+cd Weibo2GPhotos
+cargo build --release --locked -p weibo2gphotos --bin weibo2gphotos
+w2g="$PWD/target/release/weibo2gphotos"
+ort_setup="$PWD/.github/requirements/install-linux-ort.py"
+```
+
+Keep the database, configuration and logs in a writable directory that persists
+between runs. Do not share one state directory between active Windows and Linux
+processes. Commands such as help and local auth status do not load face
+screening. For a new library, run the block below from the source checkout or
+the directory where you extracted the archive. If you already have a library,
+use its app home and leave its config in place.
+
+```bash
+export W2G_HOME="$HOME/.local/share/weibo2gphotos"
+mkdir -p -- "$W2G_HOME"
+if [ ! -e "$W2G_HOME/config.toml" ] && [ ! -e "$W2G_HOME/state.sqlite3" ]; then
+  example="$(dirname -- "$w2g")/config.example.toml"
+  [ -f "$example" ] || example="./config.example.toml"
+  cp -- "$example" "$W2G_HOME/config.toml"
+fi
+"$w2g" --help
+"$w2g" auth status
+```
+
+### Set up Linux sync
+
+[Portrait mode](cli-and-automation.md#choose-a-photo-screening-mode) requires
+ONNX Runtime 1.31 CPU and the pinned YuNet model, including dry runs and syncs
+triggered by the scheduler or watcher. `all_photos` requires neither. The Linux
+binary does not bundle either dependency. In portrait mode, set
+`ORT_DYLIB_PATH` to the absolute path to the shared library. On Ubuntu 24.04
+x86_64 with CPython 3.12 and pip, install once into a new or empty directory.
+The helper verifies the wheel against the shipped requirements file, then prints
+the absolute path. Keep that path for later sessions; they do not need to
+reinstall the wheel.
+
+```bash
+ORT_DYLIB_PATH=$(python3 "$ort_setup" "$HOME/.local/share/w2g-ort") && export ORT_DYLIB_PATH
+```
+
+The app downloads and verifies the pinned YuNet model on first use if it is
+missing. If the host cannot reach the model source, put a copy that matches the
+[pinned SHA-256](../crates/w2g-media/src/yunet.rs) in the
+[`models/` path under the app home](../crates/w2g-core/src/paths.rs) before
+running a sync.
+
+For authenticated sync, mount already-authorized credentials as owner-only
+regular files (mode `0400` or `0600`) named `GP_AUTH_DATA` and, optionally,
+`WEIBO_COOKIE` in a private directory outside the checkout. Set
+`W2G_CREDENTIALS_DIR` to its path or use systemd's `CREDENTIALS_DIRECTORY`. The
+CLI reads these files without writing back. Check readiness with
+`"$w2g" auth status`; rotate or remove the files through the service that
+mounted them, not through `auth set`, `auth qr-login`, `auth google-login` or
+`auth clear`. Never put the files in the repository or the app configuration.
+
+Choose [screening](cli-and-automation.md#choose-a-photo-screening-mode) and
+[metadata](cli-and-automation.md#choose-a-photo-metadata-mode) in the app home's
+`config.toml`. Save the source accounts, inspect the Google Photos destination,
+then
+[explicitly bind the destination](cli-and-automation.md#bind-a-google-photos-destination)
+before starting a live sync:
+
+```bash
+"$w2g" album set --name "Event Archive" --uids 123456
+"$w2g" album bind --name "Event Archive" --json
+"$w2g" sync --dry-run --wall-pages 1 --album "Event Archive"
+```
+
+Run live sync in the foreground or under a service manager. Stop it with Ctrl+C
+or SIGTERM. For recurring jobs, use
+[the schedule CLI](cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli).
+Give the service the same app home and runtime environment as your shell.
+
+## Build Linux Studio
+
+Linux Studio is a separate source build with the `gpui-studio` feature. It needs
+a graphical session and a working Vulkan driver. On Ubuntu 24.04 x86_64, install
+a stable Rust toolchain and these packages:
+
+```bash
+sudo apt-get install git build-essential pkg-config libssl-dev libfontconfig1-dev \
+  libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libvulkan1 mesa-vulkan-drivers
+git clone https://github.com/danhuupham/Weibo2GPhotos.git
+cd Weibo2GPhotos
+cargo build --locked -p weibo2gphotos --features gpui-studio
+```
+
+Use the same app home, configuration and
+[read-only credential files](#set-up-linux-sync) as the Linux CLI. Set
+`W2G_HOME` to the existing app home, or follow the
+[new library setup](#install-or-build-the-linux-cli) with
+`w2g="$PWD/target/debug/weibo2gphotos"`. Run Studio in the foreground:
+
+```bash
+./target/debug/weibo2gphotos --home "$W2G_HOME" app
+```
+
+The sibling `weibo2gphotos-studio` takes the same `--home` option without `app`.
+**Settings** → **Accounts** shows mounted credential status; rotate the files
+outside the app and restart. Do not run Studio, the foreground scheduler and a
+standalone watcher on the same state at the same time.
+
+From a second terminal, with the same app-home path, `status --json` (after the
+database has been initialized) shows Studio state and `quit --json` closes
+Studio. There is no Linux tray, `--minimized`, Windows login startup, or
+`sync --background`; use the foreground CLI on headless hosts.
+
+The [native Linux smoke](../.github/scripts/smoke-linux-studio.sh) checks a
+visible X11 window under Xvfb with software Vulkan, authenticated local status,
+and clean shutdown. That smoke does not verify Wayland, every Studio operation,
+or native Windows behavior. There is no macOS build.

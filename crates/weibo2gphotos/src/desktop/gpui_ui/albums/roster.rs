@@ -8,11 +8,13 @@ use gpui_component::{
 };
 
 use super::{AlbumsPane, source_count};
+use crate::desktop::gpui_ui::locale::tr;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RosterEntry {
     name: String,
     detail: String,
+    cover_needs: Option<bool>,
     /// Kept only for deterministic existing synthetic UI test selectors.
     source_index: usize,
 }
@@ -69,7 +71,11 @@ impl AlbumRoster {
     }
 
     fn label(entry: &RosterEntry) -> SharedString {
-        format!("{} · {}", entry.name, entry.detail).into()
+        if entry.cover_needs == Some(true) {
+            format!("{} · {} · {}", entry.name, entry.detail, tr("Needs cover")).into()
+        } else {
+            format!("{} · {}", entry.name, entry.detail).into()
+        }
     }
 }
 
@@ -84,7 +90,8 @@ impl ListDelegate for AlbumRoster {
         }
     }
 
-    fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
+    fn item_accessibility_label(&self, ix: IndexPath, cx: &App) -> Option<SharedString> {
+        let _palette = super::paint_scope(cx);
         self.entry(ix).map(Self::label)
     }
 
@@ -145,8 +152,7 @@ impl ListDelegate for AlbumRoster {
                     && !window.has_active_sheet(cx)
                     && pane
                         .visible_albums(cx)
-                        .iter()
-                        .any(|&index| pane.albums[index].name == name)
+                        .any(|(index, _)| pane.albums[index].name == name)
                 {
                     pane.show_album(name, window, cx);
                 }
@@ -160,6 +166,7 @@ impl ListDelegate for AlbumRoster {
         _: &mut Window,
         cx: &mut Context<'_, ListState<Self>>,
     ) -> Option<Self::Item> {
+        let _palette = super::paint_scope(cx);
         let entry = self.entry(ix)?.clone();
         let active = self.snapshot.active.as_ref() == Some(&entry.name);
         let title = entry.name.clone();
@@ -202,6 +209,7 @@ impl ListDelegate for AlbumRoster {
                         .gap_2()
                         .child(
                             div()
+                                .relative()
                                 .size(px(29.))
                                 .flex_none()
                                 .rounded_md()
@@ -211,7 +219,24 @@ impl ListDelegate for AlbumRoster {
                                 .bg(cx.theme().muted)
                                 .text_color(cx.theme().muted_foreground)
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(monogram),
+                                .child(monogram)
+                                .when_some(entry.cover_needs, |badge, needs_cover| {
+                                    badge.child(
+                                        div()
+                                            .absolute()
+                                            .bottom(px(-2.))
+                                            .right(px(-2.))
+                                            .size_2()
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(cx.theme().sidebar)
+                                            .bg(if needs_cover {
+                                                cx.theme().warning
+                                            } else {
+                                                cx.theme().success
+                                            }),
+                                    )
+                                }),
                         )
                         .child(
                             div()
@@ -245,8 +270,7 @@ impl AlbumsPane {
         let _palette = super::paint_scope(cx);
         let rows = self
             .visible_albums(cx)
-            .into_iter()
-            .map(|source_index| {
+            .map(|(source_index, cover_needs)| {
                 let album = &self.albums[source_index];
                 let sources = source_count(album.uids.len());
                 RosterEntry {
@@ -255,6 +279,7 @@ impl AlbumsPane {
                         .han
                         .as_ref()
                         .map_or_else(|| sources.clone(), |han| format!("{han} · {sources}")),
+                    cover_needs,
                     source_index,
                 }
             })
@@ -297,4 +322,70 @@ impl AlbumsPane {
             cx.notify();
         });
     }
+}
+
+#[cfg(all(test, feature = "gpui-ui-test"))]
+#[gpui::test]
+fn roster_cover_badges_and_filter_agree_across_year_shards(cx: &mut gpui::TestAppContext) {
+    use super::{
+        AlbumConfigDto, RailFilter, gpui_tests::preview_test_runtime, test_window::add_album_view,
+    };
+    use crate::desktop::types::AlbumOverrides;
+    use w2g_sync::maint::cover_picker::PickerAlbum;
+
+    cx.update(gpui_component::init);
+    let (_home, runtime) = preview_test_runtime(&[]).unwrap();
+    let (pane, cx) = add_album_view(cx, |window, cx| AlbumsPane::new(runtime, window, cx)).unwrap();
+    cx.run_until_parked();
+    pane.update(cx, |pane, cx| {
+        pane.albums = (1..=1_000)
+            .map(|n| AlbumConfigDto {
+                name: format!("Fixture {n}"),
+                han: None,
+                uids: vec![n.to_string()],
+                overrides: AlbumOverrides::default(),
+            })
+            .collect();
+        pane.albums[1].name = "Fixture 1 2024".into();
+        assert!(
+            pane.roster_snapshot(cx)
+                .rows
+                .iter()
+                .all(|row| row.cover_needs.is_none())
+        );
+
+        let targets = &mut pane.covers.roster.albums;
+        for (album_num, album) in (1..=999).zip(&pane.albums) {
+            targets.push(PickerAlbum {
+                album_num,
+                album_name: album.name.clone(),
+                start_year: i32::MIN,
+                end_year: i32::MAX,
+                cells: vec![],
+                cover: None,
+                cover_cell: None,
+                picked: true,
+            });
+        }
+        targets.push(PickerAlbum {
+            album_name: pane.albums[1].name.clone(),
+            start_year: 2024,
+            picked: false,
+            ..targets[0].clone()
+        });
+        let rows = pane.roster_snapshot(cx).rows;
+        assert_eq!(rows.len(), 1_000);
+        assert_eq!(rows[0].cover_needs, Some(true));
+        assert!(
+            rows[1..999]
+                .iter()
+                .all(|row| row.cover_needs == Some(false))
+        );
+        assert_eq!(rows[999].cover_needs, Some(true));
+        pane.filter = RailFilter::NeedsCover;
+        assert_eq!(
+            pane.roster_snapshot(cx).rows,
+            [rows[0].clone(), rows[999].clone()]
+        );
+    });
 }

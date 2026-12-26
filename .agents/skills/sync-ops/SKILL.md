@@ -17,10 +17,10 @@ On Windows, run commands with `./target/release/weibo2gphotos.exe` (or
 `cargo run --release -p weibo2gphotos --`). Use the requested state directory.
 
 On Linux, use the binary and persistent app home from the
-[headless setup](../../../README.md#headless-linux-x86_64). For an authorized
-sync, run `weibo2gphotos sync` in the foreground without `--background`. For
-recurring work, see the
-[schedule CLI](../../../README.md#configure-schedules-and-windows-startup-from-the-cli).
+[headless setup](../../../docs/linux.md#headless-linux-x86_64). For an
+authorized sync, run `weibo2gphotos sync` in the foreground without
+`--background`. For recurring work, see the
+[schedule CLI](../../../docs/cli-and-automation.md#configure-schedules-and-windows-startup-from-the-cli).
 Use `status --toon` or logs to inspect a run. A foreground scheduler or watcher
 appears as `foreground_service` once its database is initialized. Stop a
 foreground process with Ctrl+C, SIGTERM or the service manager; `stop` and
@@ -76,7 +76,7 @@ user asked to start a sync.
   selected accounts. Configure and bind the target local album before a live
   run; an unconfigured target is preview-only.
 - A live run verifies the
-  [saved Google album ID](../../../README.md#bind-a-google-photos-destination)
+  [saved Google album ID](../../../docs/cli-and-automation.md#bind-a-google-photos-destination)
   when that album first has work and reuses the result for the run. An unbound
   or unreadable album is blocked while other albums continue. Do not bind or
   replace a destination from a title alone.

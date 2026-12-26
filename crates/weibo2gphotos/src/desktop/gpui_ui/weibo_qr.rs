@@ -319,8 +319,8 @@ pub(super) fn render_qr_dialog(
                     .w_full()
                     .justify_end()
                     .gap_2()
-                    .child(refresh_btn)
-                    .child(cancel_btn),
+                    .child(cancel_btn)
+                    .child(refresh_btn),
             ),
         )
 }

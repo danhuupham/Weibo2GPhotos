@@ -130,7 +130,13 @@ impl StudioRoot {
 
     pub(super) fn activity_panel(&self, cx: &Context<'_, Self>) -> impl IntoElement {
         let app = self.dashboard.read(cx).app.as_ref();
-        let mut panel = v_flex().w_full().max_w(px(860.)).mx_auto().gap_3().p_5();
+        let mut panel = v_flex()
+            .w_full()
+            .max_w(px(860.))
+            .mx_auto()
+            .gap_4()
+            .px_1()
+            .py_2();
         if let Some(app) = app {
             panel = panel.child(render_activity(app, false, cx));
             let locked = app.external_lock_holder.is_some();
@@ -142,12 +148,15 @@ impl StudioRoot {
                 None
             };
             let warning_color = cx.theme().warning;
+            let muted_color = cx.theme().muted_foreground;
             panel = panel.child(
                 div()
                     .id("activity-job-status")
                     .debug_selector(|| "activity-job-status".into())
                     .h_5()
                     .flex_none()
+                    .text_sm()
+                    .text_color(muted_color)
                     .when_some(job_status, |status, label| {
                         status
                             .role(Role::Status)
@@ -157,27 +166,44 @@ impl StudioRoot {
                     }),
             );
             if !app.auth.gp_auth_ok {
-                panel = panel.child(tr("Check your Google Photos connection before uploading."));
+                panel = panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(warning_color)
+                        .child(tr("Check your Google Photos connection before uploading.")),
+                );
             }
             let links = [
-                (tr("History"), StudioRoute::Workspace(Workspace::History)),
+                (
+                    tr("History"),
+                    IconName::FileText,
+                    StudioRoute::Workspace(Workspace::History),
+                ),
                 (
                     tr("Failed photos"),
+                    IconName::CircleAlert,
                     StudioRoute::PhotosStatus("failed".into()),
                 ),
                 (
                     tr("Open trash"),
+                    IconName::Delete,
                     StudioRoute::PhotosStatus("trashed".into()),
                 ),
                 (
                     Section::Connections.label(),
+                    IconName::Network,
                     StudioRoute::Settings(Section::Connections),
                 ),
             ]
             .into_iter()
-            .map(|(label, route)| Self::activity_route_button(label, route, cx));
+            .map(|(label, icon, route)| Self::activity_route_button(label, icon, route, cx));
             panel = panel
-                .child(h_flex().gap_2().flex_wrap().children(links))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(super::theme::eyebrow(tr("Quick actions"), cx))
+                        .child(h_flex().gap_2().flex_wrap().children(links)),
+                )
                 .child(self.activity_diagnostics(cx));
         } else {
             panel = panel.child(activity_status_placeholder(cx.theme().skeleton));
@@ -196,11 +222,13 @@ impl StudioRoot {
 
     pub(super) fn activity_route_button(
         label: &'static str,
+        icon: IconName,
         route: StudioRoute,
         cx: &Context<'_, Self>,
     ) -> Button {
         Button::new(label)
             .outline()
+            .icon(icon)
             .label(label)
             .debug_selector(move || format!("activity-route-{label}"))
             .on_click(cx.listener(move |root, _, window, cx| {
@@ -212,7 +240,8 @@ impl StudioRoot {
 
     fn activity_diagnostics(&self, cx: &Context<'_, Self>) -> GroupBox {
         let copy = Button::new("copy-diagnostics")
-            .primary()
+            .outline()
+            .icon(IconName::Copy)
             .track_focus(&self.activity_copy_focus)
             .debug_selector(|| "copy-diagnostics".into())
             .label(tr("Copy diagnostics"))
@@ -224,7 +253,8 @@ impl StudioRoot {
                 }
             }));
         let refresh = Button::new("retry-status")
-            .outline()
+            .ghost()
+            .icon(IconName::RefreshCw)
             .debug_selector(|| "retry-activity-status".into())
             .label(tr("Refresh status"))
             .on_click(cx.listener(|root, _, _, cx| {
@@ -236,7 +266,12 @@ impl StudioRoot {
             .id("activity-diagnostics")
             .outline()
             .title(tr("Diagnostics"))
-            .child(tr(DIAGNOSTICS_DISCLOSURE))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr(DIAGNOSTICS_DISCLOSURE)),
+            )
             .child(h_flex().gap_2().flex_wrap().child(copy).child(refresh))
     }
 

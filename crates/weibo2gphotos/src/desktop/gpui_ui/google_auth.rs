@@ -215,6 +215,7 @@ fn render_input_body(
     let secondary_bg = cx.theme().secondary;
     let open_signin_btn = Button::new("google-auth-open-signin")
         .debug_selector(|| "google-auth-open-signin".to_owned())
+        .icon(IconName::ExternalLink)
         .label(tr("Open Google sign-in"))
         .outline()
         .on_click(|_, _, cx| cx.open_url(EMBEDDED_SETUP_URL));

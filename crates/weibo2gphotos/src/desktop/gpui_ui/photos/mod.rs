@@ -196,7 +196,6 @@ pub(crate) struct PhotosPane {
     pickers: view::PhotoPickers,
     jump: Entity<InputState>,
     picker_choices_revision: u64,
-    compact_filters_open: bool,
     selection: Selection,
     workspace_active: bool,
     workspace_generation: u64,
@@ -300,7 +299,6 @@ impl PhotosPane {
             pickers,
             jump,
             picker_choices_revision: 0,
-            compact_filters_open: false,
             selection: Selection::default(),
             workspace_active: true,
             workspace_generation: 0,
@@ -2243,14 +2241,13 @@ mod gpui_tests {
         let five = ("photos-media-4", "photos-select-4");
         let six = ("photos-media-5", "photos-select-5");
         let seven = ("photos-media-6", "photos-select-6");
-        let eight = ("photos-media-7", "photos-select-7");
         for (width, height, client, compact, (last_tile, last_select)) in [
             (960., 560., false, true, four),
             (1024., 768., false, true, five),
             (1100., 660., false, true, four),
-            (1280., 720., false, false, six),
-            (1440., 900., false, false, seven),
-            (1600., 900., false, false, eight),
+            (1280., 720., false, false, five),
+            (1440., 900., false, false, six),
+            (1600., 900., false, false, seven),
             (960., 560., true, true, four),
         ] {
             cx.simulate_resize(size(px(width), px(height)));
@@ -2284,10 +2281,10 @@ mod gpui_tests {
             let (actual_viewport, scale) =
                 cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
             assert_eq!(actual_viewport, size(px(width), px(height)));
-            assert_eq!(
-                cx.debug_bounds("photos-more-filters").is_some(),
-                compact,
-                "unexpected filter mode at {width}x{height}, scale {scale}"
+            assert!(
+                cx.debug_bounds("photos-status").is_some()
+                    && cx.debug_bounds("photos-sort").is_some(),
+                "unified status and sort pickers should stay visible at {width}x{height}, scale {scale}"
             );
             assert_eq!(first.size.width, first.size.height);
             assert_eq!(first.size, last.size);
@@ -2376,7 +2373,7 @@ mod gpui_tests {
             let last_tile = cx
                 .debug_bounds("photos-tile-last")
                 .expect("last photo tile");
-            let compact = cx.debug_bounds("photos-more-filters").is_some();
+            let (_, _, _, compact) = view::gallery_metrics(width, height);
             let container_bottom = if compact {
                 body.bottom()
             } else {
