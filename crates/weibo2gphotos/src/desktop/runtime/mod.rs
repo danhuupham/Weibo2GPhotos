@@ -934,6 +934,7 @@ impl DesktopRuntime {
 
     /// Evaluate whether `verified_email` may be saved given active jobs, external locks, enabled
     /// schedules, and local Google Photos library state.
+    #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux"), test))]
     pub(crate) fn evaluate_google_photos_connection(
         &self,
         existing_email: Option<&str>,
