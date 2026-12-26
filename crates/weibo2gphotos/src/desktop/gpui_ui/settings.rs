@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::desktop::gpui_ui::locale::{message, tr};
-use crate::desktop::gpui_ui::theme::{FontRole, Tone, card, paint_scope, tone, with_role_font};
+use crate::desktop::gpui_ui::theme::{FontRole, card, paint_scope, with_role_font};
 use gpui::{
     App, ClickEvent, Context, Div, Entity, IntoElement, Render, Subscription, Window, div,
     prelude::*, px,
@@ -14,6 +14,7 @@ use gpui_component::{
     collapsible::Collapsible,
     dialog::DialogId,
     empty::{Empty, EmptyDescription, EmptyHeader},
+    input::{InputEvent, InputState},
     scroll::{ScrollableElement as _, ScrollableMask},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     skeleton::Skeleton,
@@ -30,7 +31,6 @@ use super::google_auth::{
     GoogleAuthDialogPhase, GoogleAuthDriver, GoogleDialogActions, GoogleSignInFlow,
     LiveGoogleAuthDriver, render_google_auth_dialog,
 };
-use super::input::{Input, InputChanged};
 use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, Notices};
 use super::preferences::{Edit, FontCatalog, Language, Style, Typeface};
 use super::theme::Preference;
@@ -38,6 +38,7 @@ use super::weibo_qr::{
     DialogAction, LiveWeiboQrDriver, QrDialogPhase, QrFailure, QrSignInDriver, QrSignInFlow,
     QrStepUpdate, render_qr_dialog, run_qr_signin_worker,
 };
+use super::{secret_input, studio_input};
 use crate::desktop::{
     config_service::{CLEANUP_SETTINGS_CHANGED, validate_schedule_req},
     runtime::DesktopRuntime,
@@ -874,8 +875,7 @@ fn credential_req(
 }
 
 struct CredentialsForm {
-    inputs: [Entity<Input>; 2],
-    revealed: [bool; 2],
+    inputs: [Entity<InputState>; 2],
     dirty: bool,
     saving: bool,
     error: Option<String>,
@@ -1052,11 +1052,13 @@ fn watch_can_check(status: Option<&LiveWatchStatusDto>) -> bool {
 fn schedule_status_slot(
     id: &'static str,
     text: String,
-    color: Tone,
+    color: gpui::Hsla,
     scroll: &gpui::ScrollHandle,
     focus: &gpui::FocusHandle,
+    cx: &App,
 ) -> Div {
     let keyboard = scroll.clone();
+    let focus_accent = cx.theme().primary;
     div()
         .relative()
         .h(gpui::rems(3.))
@@ -1072,10 +1074,10 @@ fn schedule_status_slot(
                 .min_w_0()
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .focus_visible(|style| style.border_color(tone(Tone::Accent)))
+                .focus_visible(move |style| style.border_color(focus_accent))
                 .pr_3()
                 .text_sm()
-                .text_color(tone(color))
+                .text_color(color)
                 .overflow_x_hidden()
                 .overflow_y_scroll()
                 .track_scroll(scroll)
@@ -1107,7 +1109,7 @@ fn schedule_status_slot(
 
 /// All data access uses the current typed runtime API on a background task.
 pub(crate) struct SettingsPane {
-    search: Entity<Input>,
+    search: Entity<InputState>,
     pickers: AppearancePickers,
     show_role_fonts: bool,
     section: Section,
@@ -1117,7 +1119,7 @@ pub(crate) struct SettingsPane {
     appearance_error: Option<&'static str>,
     runtime: DesktopRuntime,
     app: Option<AppStateDto>,
-    timers: [Entity<Input>; 5],
+    timers: [Entity<InputState>; 5],
     flags: SettingsFlags,
     cleanup_mode_choice: ScheduledCleanup,
     confirm_archive_mode: bool,
@@ -1162,10 +1164,10 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        super::StudioRoot::init_kit(cx);
         let timers = TimerField::ALL.map(|field| {
             cx.new(|cx| {
-                let mut input =
-                    Input::new("", field.placeholder(), false, cx).with_label(field.name());
+                let mut input = InputState::new(window, cx).placeholder(tr(field.placeholder()));
                 input.set_disabled(true, cx);
                 input
             })
@@ -1173,37 +1175,47 @@ impl SettingsPane {
         let mut subscriptions = timers
             .iter()
             .map(|input| {
-                cx.subscribe(input, |this, _, _: &InputChanged, cx| {
-                    this.refresh_dirty(cx);
-                    this.schedule_error = None;
-                    clear_notice(NoticeSource::Schedule, cx);
-                    cx.notify();
+                cx.subscribe(input, |this, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.refresh_dirty(cx);
+                        this.schedule_error = None;
+                        clear_notice(NoticeSource::Schedule, cx);
+                        cx.notify();
+                    }
                 })
             })
             .collect::<Vec<_>>();
-        let search = cx.new(|cx| Input::new("", "Search settings", false, cx));
-        subscriptions.push(cx.subscribe(&search, |pane, _, _: &InputChanged, cx| {
-            pane.search_changed(cx);
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search settings")));
+        subscriptions.push(cx.subscribe(&search, |pane, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                pane.search_changed(cx);
+            }
         }));
         let pickers = AppearancePickers::new(window, cx, &mut subscriptions);
         let (cleanup_mode_select, cleanup_mode_language) =
             Self::new_cleanup_mode_picker(window, cx, &mut subscriptions);
         let credentials = (cfg!(windows) && !runtime.is_demo()).then(|| {
-            let inputs =
-                Service::ALL.map(|svc| cx.new(|cx| Input::new("", svc.placeholder(), true, cx)));
+            let inputs = Service::ALL.map(|svc| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(tr(svc.placeholder()))
+                        .masked(true)
+                })
+            });
             subscriptions.extend(inputs.iter().map(|input| {
-                cx.subscribe(input, |this, _, _: &InputChanged, cx| {
-                    this.refresh_dirty(cx);
-                    if let Some(cred) = this.credentials.as_mut() {
-                        cred.error = None;
-                        clear_notice(NoticeSource::Credentials, cx);
+                cx.subscribe(input, |this, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.refresh_dirty(cx);
+                        if let Some(cred) = this.credentials.as_mut() {
+                            cred.error = None;
+                            clear_notice(NoticeSource::Credentials, cx);
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
                 })
             }));
             CredentialsForm {
                 inputs,
-                revealed: [false; 2],
                 dirty: false,
                 saving: false,
                 error: None,
@@ -1269,7 +1281,7 @@ impl SettingsPane {
             save_generation: 0,
             _subscriptions: subscriptions,
         };
-        pane.refresh(cx);
+        pane.refresh(window, cx);
         pane
     }
 
@@ -1346,7 +1358,7 @@ impl SettingsPane {
         self
     }
 
-    pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.refreshing
             || self.saving_settings.is_some()
             || self.credentials.as_ref().is_some_and(|c| c.saving)
@@ -1359,9 +1371,9 @@ impl SettingsPane {
         let save_generation = self.save_generation;
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move { runtime.app_state_sync() });
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let app = task.await;
-            let _ = view.update(cx, |this, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 this.refreshing = false;
                 // Progress notifications request another read, not a dropped snapshot.
                 // A save begun during the read can invalidate that snapshot.
@@ -1369,13 +1381,13 @@ impl SettingsPane {
                     && this.saving_settings.is_none()
                     && !this.credentials.as_ref().is_some_and(|c| c.saving)
                 {
-                    this.reconcile_schedule(&app.schedule, app.config_error.is_none(), cx);
+                    this.reconcile_schedule(&app.schedule, app.config_error.is_none(), window, cx);
                     this.app = Some(app);
                     this.refresh_dirty(cx);
                     cx.notify();
                 }
                 if this.refresh_again {
-                    this.refresh(cx);
+                    this.refresh(window, cx);
                 }
             });
         })
@@ -1386,11 +1398,12 @@ impl SettingsPane {
         &mut self,
         dto: &ScheduleDto,
         tray_valid: bool,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         self.reconcile_general(dto, tray_valid);
         if !self.schedule_dirty {
-            self.bind_schedule(dto, cx);
+            self.bind_schedule(dto, window, cx);
             return;
         }
 
@@ -1411,8 +1424,10 @@ impl SettingsPane {
                 TimerField::SyncHours,
             ] {
                 let index = field as usize;
-                if self.timers[index].read(cx).text() == previous[index] {
-                    self.timers[index].update(cx, |input, cx| input.set_text(&next[index], cx));
+                if self.timers[index].read(cx).value() == previous[index] {
+                    self.timers[index].update(cx, |input, cx| {
+                        input.set_value(next[index].clone(), window, cx);
+                    });
                 }
             }
         }
@@ -1427,7 +1442,8 @@ impl SettingsPane {
                     dto.auto_trash_interval_hours.to_string(),
                 ),
             ] {
-                self.timers[field as usize].update(cx, |input, cx| input.set_text(&value, cx));
+                self.timers[field as usize]
+                    .update(cx, |input, cx| input.set_value(value, window, cx));
             }
         }
     }
@@ -1476,14 +1492,19 @@ impl SettingsPane {
         self.flags.cleanup = dto.auto_trash_enabled;
     }
 
-    fn bind_schedule(&mut self, dto: &ScheduleDto, cx: &mut Context<'_, Self>) {
+    fn bind_schedule(
+        &mut self,
+        dto: &ScheduleDto,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.flags.watch = dto.live_watch_enabled;
         self.flags.sync = dto.auto_sync_enabled;
         self.bind_cleanup(dto);
         let saving = self.saving_settings.is_some();
         for (input, val) in self.timers.iter().zip(timer_values(dto)) {
             input.update(cx, |input, cx| {
-                input.set_text(&val, cx);
+                input.set_value(val, window, cx);
                 input.set_disabled(saving, cx);
             });
         }
@@ -1519,13 +1540,13 @@ impl SettingsPane {
                     .timers
                     .iter()
                     .zip(timer_values(&app.schedule))
-                    .any(|(input, val)| input.read(cx).text() != val)
+                    .any(|(input, val)| input.read(cx).value() != val)
         });
         if let Some(cred) = self.credentials.as_mut() {
             cred.dirty = cred
                 .inputs
                 .iter()
-                .any(|input| !input.read(cx).text().trim().is_empty());
+                .any(|input| !input.read(cx).value().trim().is_empty());
         }
     }
 
@@ -1541,9 +1562,9 @@ impl SettingsPane {
             || self.credentials.as_ref().is_some_and(|c| c.dirty)
     }
 
-    pub(crate) fn revert(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn revert(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.cancel_style(cx);
-        self.revert_schedule(cx);
+        self.revert_schedule(window, cx);
         self.revert_general(cx);
         if let Some(form) = self.credentials.as_mut()
             && !form.saving
@@ -1553,19 +1574,19 @@ impl SettingsPane {
                 clear_notice(NoticeSource::Credentials, cx);
             }
             for svc in Service::ALL {
-                Self::reset_secret(form, svc, cx);
+                Self::reset_secret(form, svc, window, cx);
             }
         }
         self.refresh_dirty(cx);
         cx.notify();
     }
 
-    fn revert_schedule(&mut self, cx: &mut Context<'_, Self>) {
+    fn revert_schedule(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.saving_settings == Some(Section::Schedule) {
             return;
         }
         if let Some(dto) = self.app.as_ref().map(|app| app.schedule.clone()) {
-            self.bind_schedule(&dto, cx);
+            self.bind_schedule(&dto, window, cx);
         }
         self.schedule_error = None;
         if self.schedule_dirty {
@@ -1589,13 +1610,13 @@ impl SettingsPane {
         cx.notify();
     }
 
-    pub(crate) fn save(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let mut sections = self.visible_sections(cx);
         // The shortcut only submits an unambiguous visible form. Accounts
         // always uses its explicit per-service Save buttons.
         match (sections.next(), sections.next()) {
-            (Some(Section::Schedule), None) => self.save_schedule(cx),
-            (Some(Section::General), None) => self.save_general(cx),
+            (Some(Section::Schedule), None) => self.save_schedule(window, cx),
+            (Some(Section::General), None) => self.save_general(window, cx),
             (Some(section), None) => {
                 if let Some(saved) = self
                     .original
@@ -1610,7 +1631,7 @@ impl SettingsPane {
     }
 
     fn visible_sections(&self, cx: &App) -> impl Iterator<Item = Section> + use<> {
-        let query = vietnamese_fold(self.search.read(cx).text().trim());
+        let query = vietnamese_fold(self.search.read(cx).value().trim());
         query
             .is_empty()
             .then_some(self.section)
@@ -1630,32 +1651,26 @@ impl SettingsPane {
         cx.notify();
     }
 
-    fn reset_search(&mut self, cx: &mut Context<'_, Self>) {
-        // Programmatic set_text does not emit InputChanged.
-        self.search.update(cx, |input, cx| input.set_text("", cx));
+    fn reset_search(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Programmatic set_value does not emit InputEvent::Change.
+        self.search
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.last_visible_sections.clear();
         self.last_visible_sections.push(self.section);
         self.form_scroll.set_offset(gpui::Point::default());
     }
 
-    fn reset_secret(form: &mut CredentialsForm, service: Service, cx: &mut Context<'_, Self>) {
+    fn reset_secret(
+        form: &mut CredentialsForm,
+        service: Service,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let i = service.index();
-        form.revealed[i] = false;
         form.inputs[i].update(cx, |input, cx| {
-            input.set_text("", cx);
-            input.set_revealed(false, cx);
+            input.set_value("", window, cx);
+            input.set_masked(true, window, cx);
         });
-    }
-
-    fn toggle_secret(&mut self, service: Service, cx: &mut Context<'_, Self>) {
-        if let Some(form) = self.credentials.as_mut()
-            && !form.saving
-        {
-            let i = service.index();
-            form.revealed[i] = !form.revealed[i];
-            form.inputs[i].update(cx, |input, cx| input.set_revealed(form.revealed[i], cx));
-            cx.notify();
-        }
     }
 
     fn cleanup_mode_edit(&self) -> Option<ScheduledCleanup> {
@@ -1681,11 +1696,11 @@ impl SettingsPane {
         timer_req(
             self.flags,
             cleanup_change,
-            self.timers.each_ref().map(|input| input.read(cx).text()),
+            self.timers.each_ref().map(|input| input.read(cx).value()),
         )
     }
 
-    fn save_schedule(&mut self, cx: &mut Context<'_, Self>) {
+    fn save_schedule(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.schedule_dirty || self.saving_settings.is_some() {
             return;
         }
@@ -1704,14 +1719,14 @@ impl SettingsPane {
         self.begin_settings_save(Section::Schedule, cx);
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move { runtime.update_schedule_sync(&req) });
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
-            let _ = view.update(cx, |this, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 this.finish_settings_save(cx);
                 match result {
                     Ok(dto) => {
                         this.reconcile_general(&dto, true);
-                        this.bind_schedule(&dto, cx);
+                        this.bind_schedule(&dto, window, cx);
                         if let Some(app) = this.app.as_mut() {
                             app.schedule = dto;
                         }
@@ -1726,7 +1741,7 @@ impl SettingsPane {
                     Err(err) => this.schedule_error = Some(ScheduleProblem::Backend(err.message)),
                 }
                 this.refresh_dirty(cx);
-                this.refresh(cx);
+                this.refresh(window, cx);
                 cx.notify();
             });
         })
@@ -1759,7 +1774,7 @@ impl SettingsPane {
         })
     }
 
-    fn save_general(&mut self, cx: &mut Context<'_, Self>) {
+    fn save_general(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !cfg!(windows) || !self.general_dirty() || !self.general_flags_editable() {
             return;
         }
@@ -1771,9 +1786,9 @@ impl SettingsPane {
         self.begin_settings_save(Section::General, cx);
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move { runtime.update_general_sync(req) });
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
-            let _ = view.update(cx, |this, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 this.finish_settings_save(cx);
                 match result {
                     Ok(saved) => {
@@ -1787,7 +1802,7 @@ impl SettingsPane {
                     }
                     Err(err) => this.general_error = Some(err.message),
                 }
-                this.refresh(cx);
+                this.refresh(window, cx);
                 cx.notify();
             });
         })
@@ -1795,11 +1810,17 @@ impl SettingsPane {
         cx.notify();
     }
 
-    fn update_credentials(&mut self, edit: CredentialEdit, cx: &mut Context<'_, Self>) {
+    fn update_credentials(
+        &mut self,
+        edit: CredentialEdit,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(form) = self.credentials.as_mut().filter(|c| !c.saving) else {
             return;
         };
-        let drafts = form.inputs.each_ref().map(|input| input.read(cx).text());
+        let draft_values = form.inputs.each_ref().map(|input| input.read(cx).value());
+        let drafts = draft_values.each_ref().map(AsRef::as_ref);
         let Some(req) = credential_req(
             cfg!(windows),
             edit,
@@ -1818,9 +1839,11 @@ impl SettingsPane {
         }
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move { runtime.update_credentials_sync(&req) });
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
-            let _ = view.update(cx, |this, cx| this.credentials_saved(edit, result, cx));
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.credentials_saved(edit, result, window, cx);
+            });
         })
         .detach();
         cx.notify();
@@ -1844,11 +1867,11 @@ impl SettingsPane {
             cx,
         );
         let generation = self.save_generation;
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             if matches!(answer.await, Ok(1)) {
-                let _ = this.update(cx, |pane, cx| {
+                let _ = this.update_in(cx, |pane, window, cx| {
                     if generation == pane.save_generation {
-                        pane.update_credentials(CredentialEdit::Clear(service), cx);
+                        pane.update_credentials(CredentialEdit::Clear(service), window, cx);
                     }
                 });
             }
@@ -1860,6 +1883,7 @@ impl SettingsPane {
         &mut self,
         edit: CredentialEdit,
         result: Result<CredentialsUpdateResp, crate::desktop::types::BackendError>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(form) = self.credentials.as_mut() else {
@@ -1872,10 +1896,10 @@ impl SettingsPane {
         match result {
             Ok(resp) => {
                 if resp.updated_weibo_cookie {
-                    Self::reset_secret(form, Service::Weibo, cx);
+                    Self::reset_secret(form, Service::Weibo, window, cx);
                 }
                 if resp.updated_gp_auth {
-                    Self::reset_secret(form, Service::GooglePhotos, cx);
+                    Self::reset_secret(form, Service::GooglePhotos, window, cx);
                 }
                 if let Some(app) = self.app.as_mut() {
                     app.auth = resp.auth;
@@ -1887,7 +1911,7 @@ impl SettingsPane {
             Err(err) => form.error = Some(err.message),
         }
         self.refresh_dirty(cx);
-        self.refresh(cx);
+        self.refresh(window, cx);
         cx.notify();
     }
 
@@ -2043,7 +2067,7 @@ impl SettingsPane {
         match saved {
             Ok(resp) => {
                 if let Some(form) = self.credentials.as_mut() {
-                    Self::reset_secret(form, Service::Weibo, cx);
+                    Self::reset_secret(form, Service::Weibo, window, cx);
                     form.error = None;
                 }
                 if let Some(app) = self.app.as_mut() {
@@ -2053,7 +2077,7 @@ impl SettingsPane {
                 self.close_qr_signin(dialog_id, window, cx);
                 show_notice(NoticeSource::Credentials, "Signed in to Weibo via QR.", cx);
                 self.refresh_dirty(cx);
-                self.refresh(cx);
+                self.refresh(window, cx);
             }
             Err(err) => {
                 let _ = self.set_qr_phase(
@@ -2063,7 +2087,7 @@ impl SettingsPane {
                     window,
                     cx,
                 );
-                self.refresh(cx);
+                self.refresh(window, cx);
             }
         }
     }
@@ -2199,11 +2223,18 @@ impl SettingsPane {
         }
         clear_notice(NoticeSource::Credentials, cx);
         self.google_trigger_focus.focus(window, cx);
-        let token_input = cx.new(|cx| Input::new("", "Paste oauth_token cookie value", true, cx));
+        let token_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr("Paste oauth_token cookie value"))
+                .masked(true)
+        });
         let input_sub = cx.subscribe_in(
             &token_input,
             window,
-            |this, _, _: &InputChanged, window, cx| {
+            |this, _, event: &InputEvent, window, cx| {
+                if !matches!(event, InputEvent::Change) {
+                    return;
+                }
                 if let Some(flow) = this.google_signin.as_mut()
                     && let GoogleAuthDialogPhase::Input { error } = &mut flow.phase
                 {
@@ -2217,23 +2248,22 @@ impl SettingsPane {
         let dialog_cell = Rc::new(std::cell::Cell::new(None));
         let id_cell = Rc::clone(&dialog_cell);
         let render_input = token_input.clone();
-        let last_state = Rc::new(std::cell::RefCell::new((
-            GoogleAuthDialogPhase::Input { error: None },
-            false,
-        )));
+        let last_phase = Rc::new(std::cell::RefCell::new(GoogleAuthDialogPhase::Input {
+            error: None,
+        }));
         let dialog_id = window.open_dialog(cx, move |dialog, window, cx| {
             let current_id = id_cell.get();
-            if let Some((live_phase, live_revealed)) = pane.upgrade().and_then(|entity| {
+            if let Some(live_phase) = pane.upgrade().and_then(|entity| {
                 entity
                     .read(cx)
                     .google_signin
                     .as_ref()
                     .filter(|flow| current_id.is_none_or(|id| flow.dialog_id == id))
-                    .map(|flow| (flow.phase.clone(), flow.revealed))
+                    .map(|flow| flow.phase.clone())
             }) {
-                *last_state.borrow_mut() = (live_phase, live_revealed);
+                *last_phase.borrow_mut() = live_phase;
             }
-            let (rendered_phase, rendered_revealed) = last_state.borrow().clone();
+            let rendered_phase = last_phase.borrow().clone();
             let make_action = |f: fn(&mut Self, DialogId, &mut Window, &mut Context<'_, Self>)| {
                 let pane = pane.clone();
                 let id_cell = Rc::clone(&id_cell);
@@ -2244,22 +2274,13 @@ impl SettingsPane {
                 })
             };
             let actions = GoogleDialogActions {
-                toggle_reveal: make_action(Self::toggle_google_token_reveal),
                 verify: make_action(Self::start_google_verify),
                 back: make_action(Self::reset_google_signin_to_input),
                 confirm: make_action(Self::confirm_google_signin_save),
                 cancel: make_action(Self::close_google_signin),
                 close: make_action(Self::dismiss_google_signin),
             };
-            render_google_auth_dialog(
-                dialog,
-                &rendered_phase,
-                &render_input,
-                rendered_revealed,
-                actions,
-                window,
-                cx,
-            )
+            render_google_auth_dialog(dialog, &rendered_phase, &render_input, actions, window, cx)
         });
         dialog_cell.set(Some(dialog_id));
         self.google_generation = self.google_generation.wrapping_add(1);
@@ -2267,36 +2288,11 @@ impl SettingsPane {
             dialog_id,
             generation: self.google_generation,
             token_input,
-            revealed: false,
             phase: GoogleAuthDialogPhase::Input { error: None },
             stop_event: StopEvent::new(),
             task: None,
             _input_sub: input_sub,
         });
-        window.refresh();
-        cx.notify();
-    }
-
-    fn toggle_google_token_reveal(
-        &mut self,
-        dialog_id: DialogId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(flow) = self
-            .google_signin
-            .as_mut()
-            .filter(|flow| flow.dialog_id == dialog_id)
-        else {
-            return;
-        };
-        if matches!(flow.phase, GoogleAuthDialogPhase::Saving) {
-            return;
-        }
-        flow.revealed = !flow.revealed;
-        let revealed = flow.revealed;
-        flow.token_input
-            .update(cx, |input, cx| input.set_revealed(revealed, cx));
         window.refresh();
         cx.notify();
     }
@@ -2322,10 +2318,9 @@ impl SettingsPane {
         flow.task = None;
         self.google_generation = self.google_generation.wrapping_add(1);
         flow.generation = self.google_generation;
-        flow.revealed = false;
         flow.token_input.update(cx, |input, cx| {
-            input.set_text("", cx);
-            input.set_revealed(false, cx);
+            input.set_value("", window, cx);
+            input.set_masked(true, window, cx);
             input.set_disabled(false, cx);
         });
         flow.phase = GoogleAuthDialogPhase::Input { error: None };
@@ -2359,8 +2354,8 @@ impl SettingsPane {
         {
             flow.stop_event.set();
             flow.token_input.update(cx, |input, cx| {
-                input.set_text("", cx);
-                input.set_revealed(false, cx);
+                input.set_value("", window, cx);
+                input.set_masked(true, window, cx);
             });
             window.close_dialog_by_id(dialog_id, cx);
             self.google_trigger_focus.focus(window, cx);
@@ -2385,8 +2380,8 @@ impl SettingsPane {
         {
             flow.stop_event.set();
             flow.token_input.update(cx, |input, cx| {
-                input.set_text("", cx);
-                input.set_revealed(false, cx);
+                input.set_value("", window, cx);
+                input.set_masked(true, window, cx);
             });
             self.google_trigger_focus.focus(window, cx);
             cx.notify();
@@ -2409,7 +2404,7 @@ impl SettingsPane {
         if !matches!(flow.phase, GoogleAuthDialogPhase::Input { .. }) {
             return;
         }
-        let raw_token = flow.token_input.read(cx).text().to_owned();
+        let raw_token = flow.token_input.read(cx).value();
         let normalized_token = match w2g_gphotos::embedded_auth::normalize_oauth_token(&raw_token) {
             Ok(token) => token,
             Err(err) => {
@@ -2493,10 +2488,9 @@ impl SettingsPane {
         flow.task = None;
         match outcome {
             Ok((verified, decision, baseline)) => {
-                flow.revealed = false;
                 flow.token_input.update(cx, |input, cx| {
-                    input.set_text("", cx);
-                    input.set_revealed(false, cx);
+                    input.set_value("", window, cx);
+                    input.set_masked(true, window, cx);
                     input.set_disabled(false, cx);
                 });
                 flow.phase = GoogleAuthDialogPhase::Confirming {
@@ -2597,7 +2591,7 @@ impl SettingsPane {
         match saved {
             Ok(resp) => {
                 if let Some(form) = self.credentials.as_mut() {
-                    Self::reset_secret(form, Service::GooglePhotos, cx);
+                    Self::reset_secret(form, Service::GooglePhotos, window, cx);
                     form.error = None;
                 }
                 if let Some(app) = self.app.as_mut() {
@@ -2607,7 +2601,7 @@ impl SettingsPane {
                 self.finish_close_google_signin(dialog_id, window, cx);
                 show_notice(NoticeSource::Credentials, "Connected Google Photos.", cx);
                 self.refresh_dirty(cx);
-                self.refresh(cx);
+                self.refresh(window, cx);
             }
             Err(err) => {
                 if let Some(flow) = self
@@ -2623,13 +2617,13 @@ impl SettingsPane {
                     };
                 }
                 window.refresh();
-                self.refresh(cx);
+                self.refresh(window, cx);
                 cx.notify();
             }
         }
     }
 
-    fn check_watch(&mut self, cx: &mut Context<'_, Self>) {
+    fn check_watch(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.checking || !watch_can_check(self.app.as_ref().map(|a| &a.live_watch)) {
             return;
         }
@@ -2639,9 +2633,9 @@ impl SettingsPane {
         clear_notice(NoticeSource::Watch, cx);
         let runtime = self.runtime.clone();
         let task = cx.background_spawn(async move { runtime.trigger_watch_check_sync() });
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
-            let _ = view.update(cx, |this, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 this.checking = false;
                 match result {
                     Ok(_) => {
@@ -2649,7 +2643,7 @@ impl SettingsPane {
                     }
                     Err(err) => this.watch_error = Some(err.message),
                 }
-                this.refresh(cx);
+                this.refresh(window, cx);
                 cx.notify();
             });
         })
@@ -2657,13 +2651,18 @@ impl SettingsPane {
         cx.notify();
     }
 
-    pub(super) fn open_section(&mut self, section: Section, cx: &mut Context<'_, Self>) {
+    pub(super) fn open_section(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.section = section;
-        self.reset_search(cx);
+        self.reset_search(window, cx);
         cx.notify();
     }
 
-    fn connections(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn connections(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let auth = self.app.as_ref().map(|app| &app.auth);
         let backend = auth
             .map(|a| a.keyring_backend.as_str())
@@ -2678,20 +2677,25 @@ impl SettingsPane {
         } else {
             message("{} · Credential readiness checked locally", &[&backend])
         };
-        let mut content = section_card(IconName::Network, Section::Connections.label(), &subtitle)
-            .debug_selector(|| "settings-connections-content".to_owned());
+        let mut content = section_card(
+            IconName::Network,
+            Section::Connections.label(),
+            &subtitle,
+            cx,
+        )
+        .debug_selector(|| "settings-connections-content".to_owned());
         if self.credentials.is_none() && !self.runtime.is_demo() {
-            content = content.child(note(tr(READ_ONLY)));
+            content = content.child(note(tr(READ_ONLY), cx));
         }
         for service in Service::ALL {
-            content = content.child(self.service_connection_block(service, auth, cx));
+            content = content.child(self.service_connection_block(service, auth, window, cx));
         }
         if let Some(form) = self.credentials.as_ref() {
             if form.saving {
-                content = content.child(note(tr("Saving credentials…")));
+                content = content.child(note(tr("Saving credentials…"), cx));
             }
             if let Some(error) = &form.error {
-                content = content.child(warning(error.clone()));
+                content = content.child(warning(error.clone(), cx));
             }
         }
         content
@@ -2701,10 +2705,11 @@ impl SettingsPane {
         &self,
         service: Service,
         auth: Option<&AuthStatusDto>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Div {
         let status = service.state(auth);
-        let mut section = block()
+        let mut section = block(cx)
             .child(
                 row()
                     .justify_between()
@@ -2712,17 +2717,20 @@ impl SettingsPane {
                     .child(title(service.name()))
                     .when(auth.is_some(), |row| {
                         row.child(
-                            note(format!(
-                                "{}{}",
-                                tr(status.status.label()),
-                                if status.source == CredentialSource::Unset {
-                                    String::new()
-                                } else {
-                                    format!(" · {}", tr(status.source.label()))
-                                }
-                            ))
+                            note(
+                                format!(
+                                    "{}{}",
+                                    tr(status.status.label()),
+                                    if status.source == CredentialSource::Unset {
+                                        String::new()
+                                    } else {
+                                        format!(" · {}", tr(status.source.label()))
+                                    }
+                                ),
+                                cx,
+                            )
                             .when(status.status == ConnectionStatus::Configured, |label| {
-                                label.text_color(tone(Tone::Success))
+                                label.text_color(cx.theme().success)
                             }),
                         )
                     }),
@@ -2730,10 +2738,13 @@ impl SettingsPane {
             .when_else(
                 auth.is_some(),
                 |section| {
-                    section.child(note(gpui::text!(
-                        id = ("settings-connection-detail", service.index()),
-                        tr(status.detail).to_owned()
-                    )))
+                    section.child(note(
+                        gpui::text!(
+                            id = ("settings-connection-detail", service.index()),
+                            tr(status.detail).to_owned()
+                        ),
+                        cx,
+                    ))
                 },
                 |section| {
                     let (id, announcement) = match service {
@@ -2745,99 +2756,116 @@ impl SettingsPane {
             );
         if let Some(form) = self.credentials.as_ref() {
             let i = service.index();
+            let input = secret_input(
+                &form.inputs[i],
+                service.name(),
+                service.placeholder(),
+                form.saving,
+                window,
+                cx,
+            );
             section = section
-                .child(form.inputs[i].clone())
-                .child(note(service.note()))
-                .child(
-                    row()
-                        .flex_wrap()
-                        .when(matches!(service, Service::Weibo), |row| {
-                            row.child(
-                                button(
-                                    "weibo-qr-signin",
-                                    tr("Sign in with QR…"),
-                                    !form.saving
-                                        && self.qr_signin.is_none()
-                                        && self.google_signin.is_none(),
-                                    cx.listener(|this, _, window, cx| {
-                                        this.open_qr_signin(window, cx);
-                                    }),
-                                )
-                                .track_focus(&self.qr_trigger_focus)
-                                .debug_selector(|| "weibo-qr-signin".to_owned()),
-                            )
-                        })
-                        .when(matches!(service, Service::GooglePhotos), |row| {
-                            row.child(
-                                button(
-                                    "google-photos-signin",
-                                    tr("Connect Google Photos…"),
-                                    !form.saving
-                                        && self.qr_signin.is_none()
-                                        && self.google_signin.is_none(),
-                                    cx.listener(|this, _, window, cx| {
-                                        this.open_google_signin(window, cx);
-                                    }),
-                                )
-                                .track_focus(&self.google_trigger_focus)
-                                .debug_selector(|| "google-photos-signin".to_owned()),
-                            )
-                        })
-                        .child(button(
-                            ("credential-reveal", i),
-                            if form.revealed[i] {
-                                tr("Hide")
-                            } else {
-                                tr("Show")
-                            },
-                            !form.saving,
-                            cx.listener(move |this, _, _, cx| this.toggle_secret(service, cx)),
-                        ))
-                        .child(button(
-                            ("credential-save", i),
-                            service.save_label(),
-                            !form.saving && !form.inputs[i].read(cx).text().trim().is_empty(),
-                            cx.listener(move |this, _, _, cx| {
-                                this.update_credentials(CredentialEdit::Save(service), cx);
-                            }),
-                        ))
-                        .child(div().flex_1())
-                        .child(
-                            button(
-                                ("credential-clear", i),
-                                match service {
-                                    Service::Weibo => tr("Clear Weibo cookie…"),
-                                    Service::GooglePhotos => tr("Clear Google Photos token…"),
-                                },
-                                !form.saving && status.has_keyring_entry,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.confirm_clear(service, window, cx);
-                                }),
-                            )
-                            .debug_selector(move || format!("clear-credential-{i}"))
-                            .ghost()
-                            .when(status.has_keyring_entry && !form.saving, |button| {
-                                button.text_color(tone(Tone::Danger))
-                            }),
-                        ),
-                );
+                .child(input)
+                .child(note(service.note(), cx))
+                .child(self.credential_actions(service, status.has_keyring_entry, form, cx));
         }
         section
     }
 
-    fn timer_input(&self, label: impl IntoElement, field: TimerField) -> Div {
+    fn credential_actions(
+        &self,
+        service: Service,
+        has_keyring_entry: bool,
+        form: &CredentialsForm,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let i = service.index();
+        row()
+            .flex_wrap()
+            .when(matches!(service, Service::Weibo), |row| {
+                row.child(
+                    button(
+                        "weibo-qr-signin",
+                        tr("Sign in with QR…"),
+                        !form.saving && self.qr_signin.is_none() && self.google_signin.is_none(),
+                        cx.listener(|this, _, window, cx| {
+                            this.open_qr_signin(window, cx);
+                        }),
+                    )
+                    .track_focus(&self.qr_trigger_focus)
+                    .debug_selector(|| "weibo-qr-signin".to_owned()),
+                )
+            })
+            .when(matches!(service, Service::GooglePhotos), |row| {
+                row.child(
+                    button(
+                        "google-photos-signin",
+                        tr("Connect Google Photos…"),
+                        !form.saving && self.qr_signin.is_none() && self.google_signin.is_none(),
+                        cx.listener(|this, _, window, cx| {
+                            this.open_google_signin(window, cx);
+                        }),
+                    )
+                    .track_focus(&self.google_trigger_focus)
+                    .debug_selector(|| "google-photos-signin".to_owned()),
+                )
+            })
+            .child(button(
+                ("credential-save", i),
+                service.save_label(),
+                !form.saving && !form.inputs[i].read(cx).value().trim().is_empty(),
+                cx.listener(move |this, _, window, cx| {
+                    this.update_credentials(CredentialEdit::Save(service), window, cx);
+                }),
+            ))
+            .child(div().flex_1())
+            .child(
+                button(
+                    ("credential-clear", i),
+                    match service {
+                        Service::Weibo => tr("Clear Weibo cookie…"),
+                        Service::GooglePhotos => tr("Clear Google Photos token…"),
+                    },
+                    !form.saving && has_keyring_entry,
+                    cx.listener(move |this, _, window, cx| {
+                        this.confirm_clear(service, window, cx);
+                    }),
+                )
+                .debug_selector(move || format!("clear-credential-{i}"))
+                .ghost()
+                .when(has_keyring_entry && !form.saving, |button| {
+                    button.text_color(cx.theme().danger)
+                }),
+            )
+    }
+
+    fn timer_input(
+        &self,
+        label: impl IntoElement,
+        field: TimerField,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let input = studio_input(
+            &self.timers[field as usize],
+            field.name(),
+            field.placeholder(),
+            !self.schedule_flags_editable(),
+            window,
+            cx,
+        );
         div()
             .flex()
             .flex_col()
             .gap_1()
             .max_w_full()
-            .child(note(label))
+            .child(note(label, cx))
             .child(
                 div()
                     .debug_selector(move || format!("timer-{}", field as usize))
                     .w(px(field.input_width()))
                     .max_w_full()
-                    .child(self.timers[field as usize].clone()),
+                    .child(input),
             )
     }
 
@@ -2909,7 +2937,7 @@ impl SettingsPane {
             }))
     }
 
-    fn watch_status(&self, watch: Option<&LiveWatchStatusDto>) -> (String, Tone) {
+    fn watch_status(&self, watch: Option<&LiveWatchStatusDto>, cx: &App) -> (String, gpui::Hsla) {
         let mut lines = Vec::new();
         if let Some(error) = &self.watch_error {
             lines.push(error.clone());
@@ -2919,10 +2947,10 @@ impl SettingsPane {
         {
             lines.push(error.clone());
         }
-        let tone = if lines.is_empty() {
-            Tone::Muted
+        let color = if lines.is_empty() {
+            cx.theme().muted_foreground
         } else {
-            Tone::Warning
+            cx.theme().warning
         };
         if self.checking {
             lines.push(tr("Checking…").to_owned());
@@ -2937,13 +2965,13 @@ impl SettingsPane {
             }
             Some(_) => lines.push(tr("Live Feed Watch · Off").to_owned()),
         }
-        (lines.join("\n"), tone)
+        (lines.join("\n"), color)
     }
 
-    fn watch_card(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn watch_card(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let watch = self.app.as_ref().map(|a| &a.live_watch);
-        let (status, color) = self.watch_status(watch);
-        block()
+        let (status, color) = self.watch_status(watch, cx);
+        block(cx)
             .child(
                 div()
                     .debug_selector(|| "settings-watch-switch".into())
@@ -2965,13 +2993,15 @@ impl SettingsPane {
                             &[&MIN_WATCH_INTERVAL_MINUTES, &MAX_WATCH_INTERVAL_MINUTES],
                         ),
                         TimerField::WatchMinutes,
+                        window,
+                        cx,
                     ))
                     .child(
                         button(
                             "watch-check",
                             tr(WATCH_CHECK_LABEL),
                             !self.checking && watch_can_check(watch),
-                            cx.listener(|this, _, _, cx| this.check_watch(cx)),
+                            cx.listener(|this, _, window, cx| this.check_watch(window, cx)),
                         )
                         .debug_selector(|| "watch-check".into()),
                     ),
@@ -2982,6 +3012,7 @@ impl SettingsPane {
                 color,
                 &self.watch_status_scroll,
                 &self.watch_status_focus,
+                cx,
             ))
     }
 
@@ -2989,11 +3020,11 @@ impl SettingsPane {
         (
             self.timers[TimerField::CleanupTimes as usize]
                 .read(cx)
-                .text()
+                .value()
                 != self.cleanup_saved.times.join(", "),
             self.timers[TimerField::CleanupHours as usize]
                 .read(cx)
-                .text()
+                .value()
                 != self.cleanup_saved.interval_hours.to_string(),
         )
     }
@@ -3009,7 +3040,12 @@ impl SettingsPane {
             || interval
     }
 
-    fn schedule_rule(&self, cleanup: Option<CleanupView>, cx: &mut Context<'_, Self>) -> Div {
+    fn schedule_rule(
+        &self,
+        cleanup: Option<CleanupView>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let (id, label, toggle, times, interval) = if cleanup.is_some() {
             (
                 "cleanup-toggle",
@@ -3035,23 +3071,25 @@ impl SettingsPane {
                 schedule.next_sync_at.as_deref()
             }
         });
-        let mut rule = block()
+        let mut rule = block(cx)
             .child(
                 row()
                     .flex_wrap()
                     .justify_between()
                     .child(self.toggle_control(id, label, toggle, cx))
-                    .children(next.map(|s| note(message("Next {}", &[&display_stamp(s)])))),
+                    .children(next.map(|s| note(message("Next {}", &[&display_stamp(s)]), cx))),
             )
             .child(
                 row()
                     .flex_wrap()
                     .items_end()
                     .gap_3()
-                    .child(self.timer_input(tr("Times (HH:MM)"), times))
+                    .child(self.timer_input(tr("Times (HH:MM)"), times, window, cx))
                     .child(self.timer_input(
                         message("Interval hours (0–{})", &[&MAX_INTERVAL_HOURS]),
                         interval,
+                        window,
+                        cx,
                     )),
             );
         if let Some(view) = cleanup {
@@ -3061,7 +3099,7 @@ impl SettingsPane {
                     .flex_col()
                     .gap_1()
                     .max_w_full()
-                    .child(note(tr(CLEANUP_MODE_LABEL)))
+                    .child(note(tr(CLEANUP_MODE_LABEL), cx))
                     .child(
                         div()
                             .debug_selector(|| "settings-cleanup-mode".into())
@@ -3078,9 +3116,9 @@ impl SettingsPane {
             );
             rule = if saved.is_some() {
                 let status = if view.state_warning {
-                    warning(gpui::text!(view.state))
+                    warning(gpui::text!(view.state), cx)
                 } else {
-                    note(gpui::text!(view.state))
+                    note(gpui::text!(view.state), cx)
                 };
                 rule.child(status.debug_selector(|| "settings-cleanup-effective-scope".into()))
             } else {
@@ -3093,7 +3131,7 @@ impl SettingsPane {
             };
             if view.archive_warning {
                 rule = rule.child(
-                    warning(gpui::text!(tr(ARCHIVE_WARNING)))
+                    warning(gpui::text!(tr(ARCHIVE_WARNING)), cx)
                         .debug_selector(|| "settings-cleanup-archive-warning".into()),
                 );
             }
@@ -3101,7 +3139,7 @@ impl SettingsPane {
         rule
     }
 
-    fn schedule(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn schedule(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let cleanup = cleanup_view(
             self.app.as_ref(),
             self.cleanup_mode_choice,
@@ -3115,10 +3153,11 @@ impl SettingsPane {
             IconName::Calendar,
             tr("Schedule"),
             tr("Choose when Studio checks your feed, syncs photos and runs cleanup."),
+            cx,
         )
-        .child(self.watch_card(cx))
-        .child(self.schedule_rule(None, cx))
-        .child(self.schedule_rule(Some(cleanup), cx))
+        .child(self.watch_card(window, cx))
+        .child(self.schedule_rule(None, window, cx))
+        .child(self.schedule_rule(Some(cleanup), window, cx))
         .child(self.schedule_actions(cleanup_unsaved, cx))
     }
 
@@ -3127,6 +3166,7 @@ impl SettingsPane {
             IconName::Settings,
             tr("General"),
             tr("Choose how Studio starts and behaves when its window closes."),
+            cx,
         );
         if cfg!(windows) {
             let unavailable = self
@@ -3134,28 +3174,34 @@ impl SettingsPane {
                 .as_ref()
                 .is_some_and(|app| app.config_error.is_some());
             let (status, color) = if let Some(error) = &self.general_error {
-                (error.clone(), Tone::Warning)
+                (error.clone(), cx.theme().warning)
             } else if self.saving_settings == Some(Section::General) {
-                (tr("Saving…").to_owned(), Tone::Muted)
+                (tr("Saving…").to_owned(), cx.theme().muted_foreground)
             } else if unavailable {
                 (
                     tr("Configuration unavailable. Refresh Studio after fixing config.toml.")
                         .to_owned(),
-                    Tone::Warning,
+                    cx.theme().warning,
                 )
             } else if self.general_dirty() {
-                (tr("Unsaved preferences").to_owned(), Tone::Muted)
+                (
+                    tr("Unsaved preferences").to_owned(),
+                    cx.theme().muted_foreground,
+                )
             } else if self.app.is_none() {
-                (tr("Checking Studio status…").to_owned(), Tone::Muted)
+                (
+                    tr("Checking Studio status…").to_owned(),
+                    cx.theme().muted_foreground,
+                )
             } else {
-                (tr("Ready").to_owned(), Tone::Muted)
+                (tr("Ready").to_owned(), cx.theme().muted_foreground)
             };
             let can_save = self.general_dirty() && self.general_flags_editable();
             let can_revert = (self.general_dirty() || self.general_error.is_some())
                 && self.saving_settings.is_none();
             result
                 .child(
-                    block()
+                    block(cx)
                         .items_start()
                         .child(title(tr("Startup and window")))
                         .child(div().debug_selector(|| "settings-at-login".into()).child(
@@ -3185,7 +3231,7 @@ impl SettingsPane {
                                 "save-general",
                                 tr("Save General"),
                                 can_save,
-                                cx.listener(|this, _, _, cx| this.save_general(cx)),
+                                cx.listener(|this, _, window, cx| this.save_general(window, cx)),
                             )
                             .primary()
                             .debug_selector(|| "settings-save-general".into()),
@@ -3201,32 +3247,43 @@ impl SettingsPane {
                         ),
                 )
                 .child(
-                    note(gpui::text!(id = "settings-general-status", status))
-                        .text_color(tone(color)),
+                    note(gpui::text!(id = "settings-general-status", status), cx).text_color(color),
                 )
                 .when(unavailable && self.general_error.is_some(), |card| {
-                    card.child(warning(gpui::text!(
-                        id = "settings-general-config-unavailable",
-                        tr("Configuration unavailable. Refresh Studio after fixing config.toml.")
-                    )))
+                    card.child(warning(
+                        gpui::text!(
+                            id = "settings-general-config-unavailable",
+                            tr("Configuration unavailable. Refresh Studio after fixing config.toml.")
+                        ),
+                        cx,
+                    ))
                 })
         } else {
-            result.child(note(gpui::text!(id = "settings-general-platform", tr("Recurring jobs run while Studio is open. Linux Studio has no tray or login launcher and quits when you close the window."))))
+            result.child(note(
+                gpui::text!(
+                    id = "settings-general-platform",
+                    tr("Recurring jobs run while Studio is open. Linux Studio has no tray or login launcher and quits when you close the window.")
+                ),
+                cx,
+            ))
         }
     }
 
     fn schedule_actions(&self, cleanup_unsaved: bool, cx: &Context<'_, Self>) -> Div {
         let (status, color) = if let Some(error) = &self.schedule_error {
-            (error.display(), Tone::Warning)
+            (error.display(), cx.theme().warning)
         } else if self.saving_settings == Some(Section::Schedule) {
-            (tr("Saving…").to_owned(), Tone::Muted)
+            (tr("Saving…").to_owned(), cx.theme().muted_foreground)
         } else if cleanup_unsaved {
             (
                 tr("Unsaved cleanup changes. Select Save Schedule to apply.").to_owned(),
-                Tone::Warning,
+                cx.theme().warning,
             )
         } else if self.schedule_dirty {
-            (tr("Unsaved preferences").to_owned(), Tone::Muted)
+            (
+                tr("Unsaved preferences").to_owned(),
+                cx.theme().muted_foreground,
+            )
         } else {
             (
                 tr(if self.app.is_some() {
@@ -3235,20 +3292,20 @@ impl SettingsPane {
                     "Checking Studio status…"
                 })
                 .to_owned(),
-                Tone::Muted,
+                cx.theme().muted_foreground,
             )
         };
         row()
             .flex_wrap()
             .border_t_1()
-            .border_color(tone(Tone::Border))
+            .border_color(cx.theme().border)
             .pt_3()
             .child(
                 button(
                     "schedule-save",
                     tr("Save Schedule"),
                     self.schedule_dirty && self.saving_settings.is_none(),
-                    cx.listener(|this, _, _, cx| this.save_schedule(cx)),
+                    cx.listener(|this, _, window, cx| this.save_schedule(window, cx)),
                 )
                 .primary()
                 .debug_selector(|| "settings-save-schedule".into()),
@@ -3258,7 +3315,7 @@ impl SettingsPane {
                     "schedule-revert",
                     tr("Revert Draft"),
                     self.schedule_dirty && self.saving_settings.is_none(),
-                    cx.listener(|this, _, _, cx| this.revert_schedule(cx)),
+                    cx.listener(|this, _, window, cx| this.revert_schedule(window, cx)),
                 )
                 .debug_selector(|| "settings-revert-schedule".into()),
             )
@@ -3269,6 +3326,7 @@ impl SettingsPane {
                     color,
                     &self.schedule_status_scroll,
                     &self.schedule_status_focus,
+                    cx,
                 )
                 .flex_1()
                 .min_w(px(148.)),
@@ -3283,6 +3341,7 @@ impl SettingsPane {
                 id = "settings-storage-description",
                 tr("Local database for photo history and album profiles.")
             ),
+            cx,
         )
         .debug_selector(|| "settings-storage-content".to_owned())
         .child(local_path(
@@ -3292,12 +3351,15 @@ impl SettingsPane {
             cx,
         ))
         .child(
-            block()
+            block(cx)
                 .child(title(tr("Diagnostics")))
-                .child(note(gpui::text!(
-                    id = "settings-diagnostics-disclosure",
-                    tr(DIAGNOSTICS_DISCLOSURE)
-                )))
+                .child(note(
+                    gpui::text!(
+                        id = "settings-diagnostics-disclosure",
+                        tr(DIAGNOSTICS_DISCLOSURE)
+                    ),
+                    cx,
+                ))
                 .child(
                     row().child(
                         button(
@@ -3329,6 +3391,7 @@ impl SettingsPane {
                 id = "settings-advanced-description",
                 tr("Configuration file used by Studio. Quit Studio before editing it.")
             ),
+            cx,
         )
         .debug_selector(|| "settings-advanced-content".to_owned())
         .child(local_path(
@@ -3565,11 +3628,12 @@ impl SettingsPane {
         }
     }
 
-    fn language(&self) -> Div {
+    fn language(&self, cx: &App) -> Div {
         section_card(
             IconName::Globe,
             tr("Language"),
             tr("Preview changes throughout Studio. Apply to keep them on this computer."),
+            cx,
         )
         .child(picker_row(
             "Language",
@@ -3599,6 +3663,7 @@ impl SettingsPane {
             IconName::Palette,
             tr("Appearance & accessibility"),
             tr("Preview changes throughout Studio. Apply to keep them on this computer."),
+            cx,
         )
         .child(picker_row(
             "Color scheme",
@@ -3618,10 +3683,13 @@ impl SettingsPane {
                 .search_placeholder(tr("Search themes")),
         ))
         .child(
-            note(gpui::text!(
-                id = "active-palette-text",
-                message("Active palette: {}", &[&super::theme::active_palette(cx)])
-            ))
+            note(
+                gpui::text!(
+                    id = "active-palette-text",
+                    message("Active palette: {}", &[&super::theme::active_palette(cx)])
+                ),
+                cx,
+            )
             .min_w_0()
             .truncate(),
         )
@@ -3640,7 +3708,7 @@ impl SettingsPane {
                 .search_placeholder(search_options),
         ))
         .child(
-            block()
+            block(cx)
                 .items_start()
                 .child(toggle("High contrast", style.contrast, |s, v| {
                     s.contrast = v;
@@ -3697,7 +3765,7 @@ impl SettingsPane {
                 ),
         )
         .child(self.role_font_controls(cx))
-        .children(self.appearance_error.map(|error| note(tr(error))))
+        .children(self.appearance_error.map(|error| note(tr(error), cx)))
     }
 
     fn role_font_controls(&self, cx: &Context<'_, Self>) -> Collapsible {
@@ -3715,14 +3783,22 @@ impl SettingsPane {
                         cx.notify();
                     })),
             )
-            .content(block().children(FontRole::ALL.map(|role| {
+            .content(block(cx).children(FontRole::ALL.map(|role| {
                 let (label, id) = role_label(role);
                 self.pickers.role_fonts[role.index()].row(label, id)
             })))
     }
 
-    fn settings_menu(&self, style: &Style, cx: &Context<'_, Self>) -> Div {
-        let searching = !self.search.read(cx).text().is_empty();
+    fn settings_menu(&self, style: &Style, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+        let searching = !self.search.read(cx).value().is_empty();
+        let search_input = studio_input(
+            &self.search,
+            "Search settings",
+            "Search settings",
+            false,
+            window,
+            cx,
+        );
         let mut menu = div().flex().flex_col().gap_1().flex_none().child(
             row()
                 .child(
@@ -3730,7 +3806,7 @@ impl SettingsPane {
                         .min_w_0()
                         .flex_1()
                         .debug_selector(|| "settings-search".into())
-                        .child(self.search.clone()),
+                        .child(search_input),
                 )
                 .when(searching, |row| {
                     row.child(
@@ -3739,7 +3815,7 @@ impl SettingsPane {
                             tr("Clear"),
                             true,
                             cx.listener(|this, _, window, cx| {
-                                this.reset_search(cx);
+                                this.reset_search(window, cx);
                                 gpui::Focusable::focus_handle(this.search.read(cx), cx)
                                     .focus(window, cx);
                                 cx.notify();
@@ -3782,7 +3858,7 @@ impl SettingsPane {
                     .toggled(selected)
                     .debug_selector(move || format!("settings-{section:?}"))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_section(section, cx);
+                        this.open_section(section, window, cx);
                         // Kit Buttons intentionally do not focus on mouse down.
                         // The former form control may have just been unmounted.
                         this.section_focus[index].focus(window, cx);
@@ -3790,7 +3866,7 @@ impl SettingsPane {
             );
         }
         menu.when(self.is_dirty(), |menu| {
-            menu.child(note(tr("• Unsaved changes")))
+            menu.child(note(tr("• Unsaved changes"), cx))
         })
     }
 }
@@ -3808,9 +3884,9 @@ impl Render for SettingsPane {
             body = body.child(match section {
                 Section::General => self.general(cx),
                 Section::Appearance => self.appearance(cx),
-                Section::Language => self.language(),
-                Section::Connections => self.connections(cx),
-                Section::Schedule => self.schedule(cx),
+                Section::Language => self.language(cx),
+                Section::Connections => self.connections(window, cx),
+                Section::Schedule => self.schedule(window, cx),
                 Section::Storage => self.storage_diagnostics(cx),
                 Section::Advanced => self.advanced(cx),
             });
@@ -3865,7 +3941,7 @@ impl Render for SettingsPane {
                     .flex()
                     .flex_col()
                     .debug_selector(|| "settings-menu".into())
-                    .child(self.settings_menu(&style, cx))
+                    .child(self.settings_menu(&style, window, cx))
                     .when_some(self.notices.clone(), |menu, notices| {
                         // The spare rail space is independent of the Settings
                         // scroll area and cannot cover the form or its actions.
@@ -3924,11 +4000,16 @@ fn display_stamp(raw: &str) -> String {
     text.get(..16).map_or_else(|| text.clone(), str::to_owned)
 }
 
-fn section_card(icon: IconName, heading: &str, subtitle: &str) -> Div {
-    section_card_with_subtitle(icon, heading, subtitle.to_owned())
+fn section_card(icon: IconName, heading: &str, subtitle: &str, cx: &App) -> Div {
+    section_card_with_subtitle(icon, heading, subtitle.to_owned(), cx)
 }
 
-fn section_card_with_subtitle(icon: IconName, heading: &str, subtitle: impl IntoElement) -> Div {
+fn section_card_with_subtitle(
+    icon: IconName,
+    heading: &str,
+    subtitle: impl IntoElement,
+    cx: &App,
+) -> Div {
     let heading_element = with_role_font(title(heading).text_lg(), FontRole::Headings);
     #[cfg(all(test, debug_assertions, feature = "gpui-ui-test"))]
     let heading_element = if heading == tr("Appearance & accessibility") {
@@ -3936,27 +4017,27 @@ fn section_card_with_subtitle(icon: IconName, heading: &str, subtitle: impl Into
     } else {
         heading_element
     };
-    card().min_w_0().child(
+    card(cx).min_w_0().child(
         div()
             .flex()
             .flex_col()
             .gap_1()
             .child(
                 row()
-                    .child(Icon::new(icon).size_5().text_color(tone(Tone::Accent)))
+                    .child(Icon::new(icon).size_5().text_color(cx.theme().primary))
                     .child(heading_element),
             )
-            .child(note(subtitle)),
+            .child(note(subtitle, cx)),
     )
 }
 
-fn block() -> Div {
+fn block(cx: &App) -> Div {
     div()
         .flex()
         .flex_col()
         .gap_2()
         .border_t_1()
-        .border_color(tone(Tone::Border))
+        .border_color(cx.theme().border)
         .pt_3()
 }
 
@@ -3974,10 +4055,10 @@ fn title(text: &str) -> gpui::Stateful<Div> {
 }
 
 fn local_path(label: &str, id: &'static str, path: Option<&str>, cx: &App) -> Div {
-    let row = block().child(title(label));
+    let row = block(cx).child(title(label));
     if let Some(path) = path {
         row.child(
-            note(gpui::text!(id = id, path.to_owned()))
+            note(gpui::text!(id = id, path.to_owned()), cx)
                 .min_w_0()
                 .whitespace_normal(),
         )
@@ -4017,12 +4098,15 @@ fn pending_line(
         )
 }
 
-fn note(text: impl IntoElement) -> Div {
-    div().text_sm().text_color(tone(Tone::Muted)).child(text)
+fn note(text: impl IntoElement, cx: &App) -> Div {
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
 }
 
-fn warning(text: impl IntoElement) -> Div {
-    note(text).text_color(tone(Tone::Warning))
+fn warning(text: impl IntoElement, cx: &App) -> Div {
+    note(text, cx).text_color(cx.theme().warning)
 }
 
 fn clear_notice(source: NoticeSource, cx: &mut Context<'_, SettingsPane>) {
@@ -4650,9 +4734,9 @@ mod tests {
                 "Cleanup interval in hours",
             ];
             for values in [[""; 5], ["45", "09:15, 20:45", "6", "04:20", "12"]] {
-                pane.update(cx, |pane, cx| {
+                pane.update_in(cx, |pane, window, cx| {
                     for (input, value) in pane.timers.iter().zip(values) {
-                        input.update(cx, |input, cx| input.set_text(value, cx));
+                        input.update(cx, |input, cx| input.set_value(value, window, cx));
                     }
                     cx.notify();
                 });
@@ -4700,9 +4784,9 @@ mod tests {
             });
             let pane = control.read_with(cx, |control, _| control.pane.clone());
             cx.run_until_parked();
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 let app = fixture();
-                pane.bind_schedule(&app.schedule, cx);
+                pane.bind_schedule(&app.schedule, window, cx);
                 pane.app = Some(app);
                 // Keep Save enabled while both keyboard activations change Watch.
                 pane.set_schedule_flag(Toggle::Sync, true, cx);
@@ -4752,14 +4836,14 @@ mod tests {
             });
             assert_eq!(click_watch(cx), Some(()));
             assert_eq!(press(cx, "space"), Some(()));
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 pane.set_schedule_flag(Toggle::Watch, false, cx);
                 assert!(
                     pane.flags.watch,
                     "a callback arriving during Save is ignored"
                 );
                 pane.saving_settings = None;
-                pane.revert_schedule(cx);
+                pane.revert_schedule(window, cx);
                 assert_eq!((pane.flags.watch, pane.schedule_dirty), (false, false));
                 pane.app = None;
             });
@@ -4916,15 +5000,15 @@ mod tests {
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             let config = temp.path().join("config.toml");
             std::fs::write(&config, CONFIG).ok()?;
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
                 app.schedule.live_watch_interval_minutes = 60;
                 pane.flags
                     .bind_general(GeneralSettings::from(&app.schedule));
-                pane.bind_schedule(&app.schedule, cx);
+                pane.bind_schedule(&app.schedule, window, cx);
                 pane.app = Some(app);
                 pane.timers[TimerField::WatchMinutes as usize]
-                    .update(cx, |input, cx| input.set_text("73", cx));
+                    .update(cx, |input, cx| input.set_value("73", window, cx));
                 pane.refresh_dirty(cx);
                 cx.notify();
             });
@@ -4949,7 +5033,7 @@ mod tests {
                 pane.schedule_dirty
                     && pane.timers[TimerField::WatchMinutes as usize]
                         .read(app)
-                        .text()
+                        .value()
                         == "73"
             }));
             assert_eq!(std::fs::read(&config).ok()?.as_slice(), CONFIG.as_bytes());
@@ -5325,17 +5409,17 @@ mod tests {
             let config = temp.path().join("config.toml");
             let original = "[desktop]\nlive_watch_interval_minutes = 60\nclose_to_tray = false\n";
             std::fs::write(&config, original).ok()?;
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
                 app.schedule.live_watch_interval_minutes = 60;
                 app.schedule.close_to_tray = false;
                 pane.flags
                     .bind_general(GeneralSettings::from(&app.schedule));
-                pane.bind_schedule(&app.schedule, cx);
+                pane.bind_schedule(&app.schedule, window, cx);
                 pane.app = Some(app);
                 pane.flags.close_to_tray = true;
                 pane.timers[TimerField::WatchMinutes as usize]
-                    .update(cx, |input, cx| input.set_text("73", cx));
+                    .update(cx, |input, cx| input.set_value("73", window, cx));
                 pane.refresh_dirty(cx);
                 let mut style = Style::current(cx);
                 style.theme = if style.theme == Preference::Light {
@@ -5400,10 +5484,10 @@ mod tests {
                     pane.general_dirty()
                         && pane.schedule_dirty
                         && pane.previewing()
-                        && pane.search.read(app).text().is_empty()
+                        && pane.search.read(app).value().is_empty()
                         && pane.timers[TimerField::WatchMinutes as usize]
                             .read(app)
-                            .text()
+                            .value()
                             == "73"
                 }));
                 assert_eq!(cx.update(|_, app| Style::current(app)), preview);
@@ -5455,16 +5539,16 @@ mod tests {
             .ok()?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             click(cx, "settings-Schedule")?;
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
                 app.schedule.live_watch_enabled = false;
                 app.schedule.live_watch_interval_minutes = 60;
                 pane.flags
                     .bind_general(GeneralSettings::from(&app.schedule));
-                pane.bind_schedule(&app.schedule, cx);
+                pane.bind_schedule(&app.schedule, window, cx);
                 pane.app = Some(app);
                 pane.timers[TimerField::WatchMinutes as usize]
-                    .update(cx, |input, cx| input.set_text("73", cx));
+                    .update(cx, |input, cx| input.set_value("73", window, cx));
                 pane.refresh_dirty(cx);
                 cx.notify();
             });
@@ -5502,12 +5586,12 @@ mod tests {
             let pane = studio
                 .read_with(cx, |studio, _| studio.settings.clone())
                 .unwrap();
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 let mut initial = fixture();
                 initial.schedule.run_at_login = false;
                 initial.schedule.close_to_tray = false;
                 pane.flags.bind_general(GeneralSettings::from(&initial.schedule));
-                pane.bind_schedule(&initial.schedule, cx);
+                pane.bind_schedule(&initial.schedule, window, cx);
                 pane.app = Some(initial.clone());
                 pane.flags.start_at_login = true;
                 pane.flags.close_to_tray = true;
@@ -5520,7 +5604,7 @@ mod tests {
                 invalid.schedule.run_at_login = true;
                 invalid.schedule.close_to_tray = true;
                 invalid.config_error = Some("fixture config unreadable".to_owned());
-                pane.reconcile_schedule(&invalid.schedule, false, cx);
+                pane.reconcile_schedule(&invalid.schedule, false, window, cx);
                 pane.app = Some(invalid);
                 pane.refresh_dirty(cx);
                 assert!(pane.general_dirty(), "unsaved tray must not look saved after a partial write");
@@ -5529,7 +5613,7 @@ mod tests {
 
                 let mut restored = initial;
                 restored.schedule.run_at_login = true;
-                pane.reconcile_schedule(&restored.schedule, true, cx);
+                pane.reconcile_schedule(&restored.schedule, true, window, cx);
                 pane.app = Some(restored);
                 pane.refresh_dirty(cx);
                 assert!(pane.general_dirty() && pane.general_flags_editable());
@@ -5546,7 +5630,7 @@ mod tests {
                 let mut unreadable = fixture();
                 unreadable.schedule.close_to_tray = true;
                 unreadable.config_error = Some("fixture initial unreadable config".to_owned());
-                pane.reconcile_schedule(&unreadable.schedule, false, cx);
+                pane.reconcile_schedule(&unreadable.schedule, false, window, cx);
                 pane.app = Some(unreadable);
                 assert!(pane.saved_general().is_none());
                 assert!(!pane.general_flags_editable());
@@ -5565,21 +5649,21 @@ mod tests {
                 .read_with(cx, |studio, _| studio.settings.clone())
                 .unwrap();
             for saving in [Section::Schedule, Section::General] {
-                pane.update(cx, |pane, cx| {
+                pane.update_in(cx, |pane, window, cx| {
                     let mut app = fixture();
                     app.schedule.close_to_tray = false;
                     pane.flags
                         .bind_general(GeneralSettings::from(&app.schedule));
-                    pane.bind_schedule(&app.schedule, cx);
+                    pane.bind_schedule(&app.schedule, window, cx);
                     pane.app = Some(app);
                     pane.flags.close_to_tray = true;
                     pane.timers[TimerField::WatchMinutes as usize]
-                        .update(cx, |input, cx| input.set_text("73", cx));
+                        .update(cx, |input, cx| input.set_value("73", window, cx));
                     pane.refresh_dirty(cx);
                     assert!(pane.general_dirty() && pane.schedule_dirty);
                     pane.begin_settings_save(saving, cx);
                     // The Studio discard confirmation calls this same handler.
-                    pane.revert(cx);
+                    pane.revert(window, cx);
                     assert_eq!(pane.saving_settings, Some(saving));
                     assert_eq!(pane.general_dirty(), saving == Section::General);
                     assert_eq!(pane.schedule_dirty, saving == Section::Schedule);
@@ -5600,17 +5684,17 @@ mod tests {
             std::fs::write(&config, original).ok()?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             click(cx, "settings-Schedule")?;
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
                 app.schedule.live_watch_enabled = false;
                 app.schedule.live_watch_interval_minutes = 60;
                 app.schedule.close_to_tray = false;
                 pane.flags
                     .bind_general(GeneralSettings::from(&app.schedule));
-                pane.bind_schedule(&app.schedule, cx);
+                pane.bind_schedule(&app.schedule, window, cx);
                 pane.app = Some(app);
                 pane.timers[TimerField::WatchMinutes as usize]
-                    .update(cx, |input, cx| input.set_text("73", cx));
+                    .update(cx, |input, cx| input.set_value("73", window, cx));
                 pane.refresh_dirty(cx);
                 cx.notify();
             });
@@ -5636,7 +5720,7 @@ mod tests {
                 pane.schedule_dirty
                     && pane.timers[TimerField::WatchMinutes as usize]
                         .read(app)
-                        .text()
+                        .value()
                         == "73"
             }));
             // Dirty General and Schedule must each survive saving the other.
@@ -5718,9 +5802,9 @@ mod tests {
             assert!(pane.read_with(cx, |pane, _| pane.general_dirty()));
 
             // A malformed hidden Schedule draft must not block a General save.
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 pane.timers[TimerField::WatchMinutes as usize]
-                    .update(cx, |input, cx| input.set_text("bad draft", cx));
+                    .update(cx, |input, cx| input.set_value("bad draft", window, cx));
                 pane.refresh_dirty(cx);
                 cx.notify();
             });
@@ -5735,7 +5819,7 @@ mod tests {
                     && pane.schedule_dirty
                     && pane.timers[TimerField::WatchMinutes as usize]
                         .read(app)
-                        .text()
+                        .value()
                         == "bad draft"
             }));
             click(cx, "settings-close-to-tray")?;
@@ -5766,14 +5850,14 @@ mod tests {
             std::fs::write(&path, ORIGINAL).ok()?;
             click(cx, "settings-Schedule")?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
                 app.schedule.live_watch_enabled = false;
                 app.schedule.live_watch_interval_minutes = 60;
-                pane.bind_schedule(&app.schedule, cx);
+                pane.bind_schedule(&app.schedule, window, cx);
                 pane.app = Some(app);
                 pane.timers[TimerField::WatchMinutes as usize]
-                    .update(cx, |input, cx| input.set_text("73", cx));
+                    .update(cx, |input, cx| input.set_value("73", window, cx));
                 pane.refresh_dirty(cx);
                 cx.notify();
             });
@@ -5795,7 +5879,7 @@ mod tests {
                 pane.schedule_dirty
                     && pane.timers[TimerField::WatchMinutes as usize]
                         .read(app)
-                        .text()
+                        .value()
                         == "73"
             }));
 
@@ -5832,7 +5916,7 @@ mod tests {
             let (studio, cx, _temp) = compact_settings(cx, Language::En)?;
             click(cx, "settings-Schedule")?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
                 app.schedule.cleanup_scope = Some(CleanupScopeDto {
                     configured_mode: ScheduledCleanup::Both,
@@ -5841,10 +5925,10 @@ mod tests {
                 });
                 pane.flags
                     .bind_general(GeneralSettings::from(&app.schedule));
-                pane.bind_schedule(&app.schedule, cx);
+                pane.bind_schedule(&app.schedule, window, cx);
                 pane.app = Some(app.clone());
                 pane.timers[TimerField::WatchMinutes as usize].update(cx, |input, cx| {
-                    input.set_text("61", cx);
+                    input.set_value("61", window, cx);
                 });
                 pane.refresh_dirty(cx);
                 assert!(pane.schedule_dirty);
@@ -5860,7 +5944,7 @@ mod tests {
                 app.schedule.close_to_tray = true;
                 app.schedule.auto_trash_interval_hours = 24;
                 app.schedule.auto_trash_times = vec!["05:00".to_owned()];
-                pane.reconcile_schedule(&app.schedule, true, cx);
+                pane.reconcile_schedule(&app.schedule, true, window, cx);
                 pane.app = Some(app);
                 pane.refresh_dirty(cx);
                 assert_eq!(pane.cleanup_mode_choice, ScheduledCleanup::SearchAndTrash);
@@ -5902,7 +5986,7 @@ mod tests {
             w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).ok()?;
             click(cx, "settings-Schedule")?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            pane.update(cx, SettingsPane::refresh);
+            pane.update_in(cx, SettingsPane::refresh);
             redraw(cx);
             assert!(tree(cx)?.contains("Archive to Trash is blocked."));
             assert!(!tree(cx)?.contains("Sweeps tracked uploads"));
@@ -5977,7 +6061,7 @@ mod tests {
 
             click(cx, "settings-Schedule")?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            pane.update(cx, SettingsPane::refresh);
+            pane.update_in(cx, SettingsPane::refresh);
             redraw(cx);
             assert!(
                 tree(cx)?.contains("1 search source active across all tracked albums."),
@@ -6059,7 +6143,7 @@ mod tests {
             assert!(cx.update(|window, _| window.is_window_active()));
             click(cx, "settings-Schedule")?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
                 app.schedule.cleanup_scope = Some(CleanupScopeDto {
                     configured_mode: ScheduledCleanup::ArchiveToTrash,
@@ -6070,7 +6154,7 @@ mod tests {
                 app.schedule.auto_trash_enabled = true;
                 app.schedule.live_watch_enabled = true;
                 app.live_watch.enabled = true;
-                pane.bind_schedule(&app.schedule, cx);
+                pane.bind_schedule(&app.schedule, window, cx);
                 pane.app = Some(app);
                 pane.refresh_dirty(cx);
                 cx.notify();
@@ -6468,7 +6552,7 @@ mod tests {
             assert!(cx.debug_bounds("style-color-scheme").is_none());
             assert_eq!(scroll.offset().y, px(0.));
             assert!(pane.read_with(cx, |pane, app| {
-                pane.previewing() && pane.search.read(app).text().is_empty()
+                pane.previewing() && pane.search.read(app).value().is_empty()
             }));
 
             cx.simulate_keystrokes(if cfg!(target_os = "macos") {
@@ -6542,7 +6626,7 @@ mod tests {
             cx.simulate_input("cỡ chữ");
             redraw(cx);
             assert_eq!(
-                pane.read_with(cx, |pane, app| pane.search.read(app).text().to_owned()),
+                pane.read_with(cx, |pane, app| pane.search.read(app).value()),
                 "cỡ chữ"
             );
             assert!(cx.debug_bounds("style-theme-picker").is_some());
@@ -6612,7 +6696,7 @@ mod tests {
 
             cx.simulate_keystrokes("1");
             assert_notice(cx, SCHEDULE.0, EARLY, false)?;
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 // Deliver a synthetic response at the real completion boundary:
                 // no credential request, keyring write, or provider call.
                 pane.credentials = Some(CredentialsForm {
@@ -6622,9 +6706,13 @@ mod tests {
                         } else {
                             ""
                         };
-                        cx.new(|cx| Input::new(draft, svc.placeholder(), true, cx))
+                        cx.new(|cx| {
+                            InputState::new(window, cx)
+                                .default_value(draft)
+                                .placeholder(tr(svc.placeholder()))
+                                .masked(true)
+                        })
                     }),
-                    revealed: [false; 2],
                     dirty: true,
                     saving: true,
                     error: None,
@@ -6637,6 +6725,7 @@ mod tests {
                         updated_gp_auth: true,
                         updated_weibo_cookie: false,
                     }),
+                    window,
                     cx,
                 );
             });
@@ -6682,9 +6771,9 @@ mod tests {
             let (studio, cx, temp) = compact_settings(cx, Language::En)?;
             click(cx, "settings-Schedule")?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 let app = fixture();
-                pane.bind_schedule(&app.schedule, cx);
+                pane.bind_schedule(&app.schedule, window, cx);
                 pane.app = Some(app);
                 pane.refresh_dirty(cx);
                 show_notice(NoticeSource::Schedule, SAVED, cx);
@@ -6699,10 +6788,11 @@ mod tests {
             cx.simulate_keystrokes(save);
             assert_notice(cx, SCHEDULE.0, SAVED, true)?;
             assert_notice(cx, WATCH.0, WATCH_SENT, true)?;
-            pane.update(cx, |pane, cx| {
-                // Set a snapshot directly to isolate the Save path from InputChanged.
-                pane.timers[TimerField::WatchMinutes as usize]
-                    .update(cx, |input, cx| input.set_text("invalid fixture", cx));
+            pane.update_in(cx, |pane, window, cx| {
+                // Set a snapshot directly to isolate the Save path from InputEvent::Change.
+                pane.timers[TimerField::WatchMinutes as usize].update(cx, |input, cx| {
+                    input.set_value("invalid fixture", window, cx);
+                });
                 pane.refresh_dirty(cx);
             });
             assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
@@ -6722,12 +6812,12 @@ mod tests {
             const SYNC_ERROR: &str = "The sync job could not be cancelled because the current request timed out. Wait for the job to stop before trying again.";
             let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 let app = fixture();
-                pane.bind_schedule(&app.schedule, cx);
+                pane.bind_schedule(&app.schedule, window, cx);
                 pane.app = Some(app);
                 pane.timers[TimerField::WatchMinutes as usize]
-                    .update(cx, |input, cx| input.set_text("73", cx));
+                    .update(cx, |input, cx| input.set_value("73", window, cx));
                 pane.refresh_dirty(cx);
                 assert!(pane.schedule_dirty);
                 cx.notify();
@@ -7526,10 +7616,10 @@ mod tests {
             cx: &mut VisualTestContext,
             token: &str,
         ) -> Option<()> {
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 if let Some(flow) = pane.google_signin.as_ref() {
                     flow.token_input
-                        .update(cx, |input, cx| input.set_text(token, cx));
+                        .update(cx, |input, cx| input.set_value(token, window, cx));
                 }
             });
             redraw(cx);
@@ -7593,7 +7683,7 @@ mod tests {
             let (pane, cx, _temp) = mount_google_settings_pane(cx, Arc::clone(&store), injected)?;
             let trigger_focus = pane.read_with(cx, |pane, _| pane.google_trigger_focus.clone());
 
-            // 1-2. Local validation, Show/Hide redaction, and server error handling.
+            // 1-2. Local validation, unconditional secret redaction, and server error handling.
             verify_google_input_errors(&pane, cx, &driver, &store, OAUTH_CANARY)?;
 
             // 3. Verify -> Confirming shows email, wipes input, Back returns cleanly without saving.
@@ -7607,7 +7697,7 @@ mod tests {
             assert!(pane.read_with(cx, |pane, app| {
                 pane.google_signin
                     .as_ref()
-                    .is_some_and(|flow| flow.token_input.read(app).text().is_empty())
+                    .is_some_and(|flow| flow.token_input.read(app).value().is_empty())
             }));
             click(cx, "google-auth-back")?;
             assert!(cx.debug_bounds("google-auth-token-input").is_some());
@@ -7660,16 +7750,22 @@ mod tests {
             assert!(cx.debug_bounds("google-auth-error").is_some());
             assert_eq!(driver.seen_tokens.lock().unwrap().len(), 0);
 
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
+                use gpui::EntityInputHandler as _;
+
                 if let Some(flow) = pane.google_signin.as_ref() {
-                    flow.token_input
-                        .update(cx, |input, cx| input.set_text(oauth_canary, cx));
+                    flow.token_input.update(cx, |input, cx| {
+                        input.set_value(oauth_canary, window, cx);
+                        let utf16_len = oauth_canary.encode_utf16().count();
+                        let mut adjusted = None;
+                        let visible = input.text_for_range(0..utf16_len, &mut adjusted, window, cx);
+                        assert_eq!(visible.as_deref(), Some("•".repeat(utf16_len).as_str()));
+                    });
                 }
             });
             redraw(cx);
-            click(cx, "google-auth-toggle-reveal")?;
+            assert!(cx.debug_bounds("google-auth-toggle-reveal").is_none());
             assert!(!tree(cx)?.contains(oauth_canary));
-            click(cx, "google-auth-toggle-reveal")?;
             click(cx, "google-auth-verify")?;
             assert!(tree(cx)?.contains("Google rejected the oauth_token cookie."));
             assert_eq!(store.get(CredentialKey::GpAuthData).ok()?, None);

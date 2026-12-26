@@ -20,6 +20,7 @@ SEED = b"08:30"
 ALBUM = "Synthetic Studio smoke"
 PROFILE_LABELS = {
     "en": (
+        "Cover",
         "Profile",
         "Remove local profile…",
         f"Remove local profile “{ALBUM}”? Uploaded history and Google Photos items stay unchanged.",
@@ -27,6 +28,7 @@ PROFILE_LABELS = {
         "Remove local profile",
     ),
     "vi": (
+        "Ảnh bìa",
         "Hồ sơ",
         "Xóa hồ sơ trên máy…",
         f"Xóa hồ sơ “{ALBUM}” trên máy? Lịch sử tải lên và ảnh trên Google Photos vẫn giữ nguyên.",
@@ -78,7 +80,8 @@ class DirtyClose:
         self.dialog = (Atspi.Role.DIALOG, dialog)
         self.keep = (Atspi.Role.PUSH_BUTTON, keep)
         self.discard = (Atspi.Role.PUSH_BUTTON, discard)
-        profile, opener, review, cancel, remove = PROFILE_LABELS[language]
+        cover, profile, opener, review, cancel, remove = PROFILE_LABELS[language]
+        self.cover = (Atspi.Role.PAGE_TAB, cover)
         self.profile = (Atspi.Role.PAGE_TAB, profile)
         self.remove_opener = (Atspi.Role.PUSH_BUTTON, opener)
         self.remove_review = (Atspi.Role.DIALOG, review)
@@ -151,8 +154,8 @@ class DirtyClose:
 
     def read_times(self, expected):
         self.wait("focus on daily sync times", lambda focus, _: focus == self.field)
-        # This Input exposes its name but not AT-SPI text ranges. Read its actual
-        # non-secret text through a real Copy on this private Xvfb clipboard.
+        # Verify the actual non-secret text through a real Copy on this private
+        # Xvfb clipboard instead of depending on AT-SPI text ranges.
         sentinel = b"before copying fixture times"
         clipboard = ("xclip", "-selection", "clipboard")
         command(*clipboard, "-in", data=sentinel)
@@ -183,7 +186,12 @@ class DirtyClose:
 
     def cancel_profile_removal(self):
         self.keys("alt+5")
-        self.tab_to(self.profile)
+        self.tab_to(self.cover)
+        self.keys("Right")
+        self.wait(
+            "focused Albums Profile tab after Right arrow",
+            lambda focus, _: focus == self.profile,
+        )
         self.keys("Return")
         self.tab_to(self.remove_opener)
         heading = (Atspi.Role.HEADING, ALBUM)

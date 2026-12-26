@@ -9,7 +9,6 @@ mod dashboard;
 mod first_profile_fixture;
 mod google_auth;
 mod history;
-mod input;
 mod issues;
 mod launcher;
 mod locale;
@@ -29,16 +28,17 @@ use crate::desktop::gpui_ui::locale::tr;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use self::theme::{FontRole, Tone, card, paint_scope, tone, with_role_font};
+use self::theme::{FontRole, card, paint_scope, with_role_font};
 use gpui::{
-    AnyView, App, Context, Decorations, Entity, EventEmitter, FocusHandle, KeyBinding,
-    KeyDownEvent, Pixels, Render, Role, Size, Subscription, Window, actions, div, prelude::*, px,
-    size,
+    AnyView, App, Context, Decorations, Entity, EventEmitter, FocusHandle, KeyBinding, Pixels,
+    Render, Role, Size, Subscription, Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Root, Theme,
+    ActiveTheme, Icon, IconName, Root, Selectable as _, Theme,
     button::{Button, ButtonVariants},
     h_flex,
+    input::{Input as KitInput, InputContentType, InputState},
+    kbd::Kbd,
     menu::DropdownMenu,
     sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
     tab::{Tab, TabBar},
@@ -90,6 +90,72 @@ const COMPACT_RAIL_BREAKPOINT: f32 = 1100.;
 
 fn number(value: i64) -> String {
     crate::formatting::format_u64(u64::try_from(value).unwrap_or_default())
+}
+
+pub(super) fn sync_input_placeholder(
+    state: &Entity<InputState>,
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let label = tr(placeholder);
+    if state.read(cx).presentation().placeholder().as_ref() != label {
+        state.update(cx, |input, cx| input.set_placeholder(label, window, cx));
+    }
+}
+
+pub(super) fn studio_input(
+    state: &Entity<InputState>,
+    label: &'static str,
+    placeholder: &'static str,
+    disabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> KitInput {
+    sync_input_placeholder(state, placeholder, window, cx);
+    KitInput::new(state)
+        .aria_label(tr(label))
+        .disabled(disabled)
+}
+
+/// Secret credential input built on GPUI Kit's `InputContentType::Password`.
+///
+/// The underlying `InputState` stays masked unconditionally so native text
+/// services (`EntityInputHandler::text_for_range`) never receive plaintext
+/// secrets. Copy, Cut, context-menu copy items, and AccessKit value exposure
+/// are blocked alongside native redaction.
+pub(super) fn secret_input(
+    state: &Entity<InputState>,
+    label: &'static str,
+    placeholder: &'static str,
+    disabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Div {
+    sync_input_placeholder(state, placeholder, window, cx);
+    if !state.read(cx).presentation().is_masked() {
+        state.update(cx, |input, cx| input.set_masked(true, window, cx));
+    }
+    let menu_state = state.clone();
+    div()
+        .w_full()
+        .min_w_0()
+        .capture_action(|_: &gpui_component::input::Copy, _, cx| cx.stop_propagation())
+        .capture_action(|_: &gpui_component::input::Cut, _, cx| cx.stop_propagation())
+        .child(
+            KitInput::new(state)
+                .content_type(InputContentType::Password)
+                .aria_label(tr(label))
+                .disabled(disabled)
+                .context_menu(move |menu, _, cx| {
+                    let capabilities = menu_state
+                        .read(cx)
+                        .context_menu_capabilities()
+                        .disabled(disabled)
+                        .masked(true);
+                    gpui_component::input::default_context_menu(menu, capabilities)
+                }),
+        )
 }
 
 fn content_viewport(window: &Window) -> Size<Pixels> {
@@ -348,7 +414,7 @@ impl StudioRoot {
         let scope =
             Some("Studio && !StudioLauncher && !StudioPhotoDialog && !(StudioMenu > PopupMenu)");
         let outside_input = Some(
-            "Studio && !StudioInput && !StudioLauncher && !StudioPhotoDialog && !(StudioMenu > PopupMenu)",
+            "Studio && !Input && !StudioLauncher && !StudioPhotoDialog && !(StudioMenu > PopupMenu)",
         );
         let (refresh_key, save_key, launcher_key) = if cfg!(target_os = "macos") {
             ("cmd-r", "cmd-s", "cmd-k")
@@ -443,7 +509,7 @@ impl StudioRoot {
             style_failed: false,
         };
         if initially_visible {
-            studio.on_window_shown(cx);
+            studio.on_window_shown(window, cx);
         }
         studio
     }
@@ -467,7 +533,7 @@ impl StudioRoot {
                 LauncherAction::Activity => root.toggle_activity(window, cx),
                 LauncherAction::Navigate(route) => root.navigate(route.clone(), window, cx),
                 LauncherAction::CycleTheme => root.cycle_theme(window, cx),
-                LauncherAction::Refresh => root.refresh_status(cx),
+                LauncherAction::Refresh => root.refresh_status(window, cx),
                 LauncherAction::Sync(job) => {
                     root.dashboard
                         .update(cx, |dashboard, cx| dashboard.run_launcher_job(*job, cx));
@@ -504,13 +570,13 @@ impl StudioRoot {
         cx.notify();
     }
 
-    pub(crate) fn on_window_shown(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn on_window_shown(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.hydration_started = true;
-        self.refresh_status(cx);
+        self.refresh_status(window, cx);
     }
 
     /// Coalescable notification from the scheduler/runtime, dispatched by the shell.
-    pub(crate) fn refresh_status(&self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn refresh_status(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.hydration_started {
             return;
         }
@@ -519,10 +585,12 @@ impl StudioRoot {
             Workspace::Dashboard => {}
             Workspace::Issues => refresh(self.issues.as_ref(), cx, IssuesPane::refresh),
             Workspace::History => refresh(self.history.as_ref(), cx, HistoryPane::refresh),
-            Workspace::Albums => refresh(self.albums.as_ref(), cx, AlbumsPane::refresh),
+            Workspace::Albums => refresh_in(self.albums.as_ref(), window, cx, AlbumsPane::refresh),
             Workspace::AlbumStatus => refresh(self.status.as_ref(), cx, AlbumStatusPane::refresh),
-            Workspace::Photos => refresh(self.photos.as_ref(), cx, PhotosPane::refresh),
-            Workspace::Settings => refresh(self.settings.as_ref(), cx, SettingsPane::refresh),
+            Workspace::Photos => refresh_in(self.photos.as_ref(), window, cx, PhotosPane::refresh),
+            Workspace::Settings => {
+                refresh_in(self.settings.as_ref(), window, cx, SettingsPane::refresh);
+            }
         }
     }
 
@@ -571,10 +639,7 @@ impl StudioRoot {
             // persistent menu trigger retain their focus handles.
             self.return_focus = window.focused(cx).filter(|focus| {
                 focus == &self.menu_button_focus
-                    || window
-                        .context_stack()
-                        .iter()
-                        .any(|c| c.contains("StudioInput"))
+                    || window.context_stack().iter().any(|c| c.contains("Input"))
             });
             self.pending_route = Some(route);
             self.discard_keep_focus.focus(window, cx);
@@ -608,8 +673,10 @@ impl StudioRoot {
             return;
         };
         match self.page {
-            Workspace::Albums => refresh(self.albums.as_ref(), cx, AlbumsPane::revert),
-            Workspace::Settings => refresh(self.settings.as_ref(), cx, SettingsPane::revert),
+            Workspace::Albums => refresh_in(self.albums.as_ref(), window, cx, AlbumsPane::revert),
+            Workspace::Settings => {
+                refresh_in(self.settings.as_ref(), window, cx, SettingsPane::revert);
+            }
             _ => {}
         }
         self.apply_route(route, window, cx);
@@ -648,9 +715,9 @@ impl StudioRoot {
                 });
                 pane.update(cx, |pane, cx| {
                     if let StudioRoute::SelectAlbum(album) = route {
-                        pane.show_album(album, cx);
+                        pane.show_album(album, window, cx);
                     }
-                    pane.refresh(cx);
+                    pane.refresh(window, cx);
                 });
             }
             Workspace::Photos => {
@@ -669,10 +736,10 @@ impl StudioRoot {
                     pane
                 });
                 pane.update(cx, |pane, cx| match route {
-                    StudioRoute::PhotosAlbum(album) => pane.show_album(album, cx),
-                    StudioRoute::PhotosStatus(status) => pane.show_status(status, cx),
+                    StudioRoute::PhotosAlbum(album) => pane.show_album(album, window, cx),
+                    StudioRoute::PhotosStatus(status) => pane.show_status(status, window, cx),
                     StudioRoute::OpenPhoto { uid, pid } => pane.open_photo(uid, pid, cx),
-                    _ => pane.refresh(cx),
+                    _ => pane.refresh(window, cx),
                 });
             }
             Workspace::Issues => {
@@ -712,9 +779,9 @@ impl StudioRoot {
                 });
                 pane.update(cx, |pane, cx| {
                     if let StudioRoute::Settings(section) = route {
-                        pane.open_section(section, cx);
+                        pane.open_section(section, window, cx);
                     }
-                    pane.refresh(cx);
+                    pane.refresh(window, cx);
                 });
             }
         }
@@ -771,7 +838,7 @@ impl StudioRoot {
             .header(self.rail_brand(compact, cx))
             .child(SidebarMenu::new().children(menu))
             .when(!compact, |rail| {
-                rail.footer(self.dashboard.read(cx).connections())
+                rail.footer(self.dashboard.read(cx).connections(cx))
             })
     }
 
@@ -813,7 +880,9 @@ impl StudioRoot {
                             .rounded_md()
                             .px_2()
                             .when(compact, Styled::justify_center)
-                            .when(page == self.page.tab(), |row| row.bg(tone(Tone::Selected)))
+                            .when(page == self.page.tab(), |row| {
+                                row.bg(cx.theme().list_active)
+                            })
                             .child(Icon::new(page.icon()).size_4())
                             .when(!compact, |row| row.child(tr(page.label())))
                     })),
@@ -940,15 +1009,7 @@ impl StudioRoot {
                             .when_else(
                                 compact,
                                 |button| button.tooltip(launcher_tooltip),
-                                |button| {
-                                    button.child(
-                                        div()
-                                            .ml_3()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(launcher_hint),
-                                    )
-                                },
+                                |button| button.child(Kbd::label(launcher_hint).ml_2()),
                             )
                             .on_click(cx.listener(|studio, _, window, cx| {
                                 studio.toggle_launcher(window, cx);
@@ -972,7 +1033,9 @@ impl StudioRoot {
                             .icon(IconName::RefreshCw)
                             .accessibility_label(tr("Refresh Studio"))
                             .tooltip(tr("Refresh Studio (Ctrl+R)"))
-                            .on_click(cx.listener(|studio, _, _, cx| studio.refresh_status(cx))),
+                            .on_click(cx.listener(|studio, _, window, cx| {
+                                studio.refresh_status(window, cx);
+                            })),
                     )
                     .child(
                         Button::new("open-activity")
@@ -1011,7 +1074,7 @@ impl StudioRoot {
             .px_5()
             .pt_1()
             .border_b_1()
-            .border_color(tone(Tone::Border))
+            .border_color(cx.theme().border)
             .child(
                 TabBar::new("album-navigation")
                     .underline()
@@ -1055,6 +1118,17 @@ fn refresh<T: 'static>(
 ) {
     if let Some(entity) = pane {
         entity.update(cx, action);
+    }
+}
+
+fn refresh_in<T: 'static>(
+    pane: Option<&Entity<T>>,
+    window: &mut Window,
+    cx: &mut Context<'_, StudioRoot>,
+    action: impl FnOnce(&mut T, &mut Window, &mut Context<'_, T>),
+) {
+    if let Some(entity) = pane {
+        entity.update(cx, |pane, cx| action(pane, window, cx));
     }
 }
 
@@ -1102,28 +1176,7 @@ impl Render for StudioRoot {
                 .as_ref()
                 .is_some_and(|pane| pane.read(cx).dialog_is_open());
         let compact = content_viewport(window).width < px(COMPACT_RAIL_BREAKPOINT);
-        let viewport = window.viewport_size();
-        // Kit retains the Sidebar list's overdraw from its first viewport height.
-        // A hidden window can be drawn before its native bounds are initialized.
-        let rail = if [viewport.width, viewport.height]
-            .into_iter()
-            .all(|extent| extent > px(0.) && extent.as_f32().is_finite())
-        {
-            self.render_rail(compact, cx).into_any_element()
-        } else {
-            div().into_any_element()
-        };
-        let rail = if dialog_open {
-            div()
-                .relative()
-                .flex()
-                .flex_none()
-                .child(rail)
-                .child(dialog_input_shield("studio-loupe-rail-shield"))
-                .into_any_element()
-        } else {
-            rail
-        };
+        let rail = self.render_rail_shell(compact, dialog_open, window, cx);
         frame
             .on_action(cx.listener(|root, _: &DashboardTab, w, cx| {
                 root.navigate(StudioRoute::Workspace(Workspace::Dashboard), w, cx);
@@ -1143,13 +1196,20 @@ impl Render for StudioRoot {
             .on_action(cx.listener(|root, _: &SettingsTab, w, cx| {
                 root.navigate(StudioRoute::Workspace(Workspace::Settings), w, cx);
             }))
-            .on_action(cx.listener(|root, _: &RefreshStudio, _, cx| root.refresh_status(cx)))
+            .on_action(cx.listener(|root, _: &RefreshStudio, window, cx| {
+                root.refresh_status(window, cx);
+            }))
             .on_action(
                 cx.listener(|root, _: &SaveWorkspace, window, cx| match root.page {
-                    Workspace::Settings => refresh(root.settings.as_ref(), cx, SettingsPane::save),
-                    Workspace::Albums => refresh(root.albums.as_ref(), cx, |pane, cx| {
-                        pane.save_from_shortcut(window, cx);
-                    }),
+                    Workspace::Settings => {
+                        refresh_in(root.settings.as_ref(), window, cx, SettingsPane::save);
+                    }
+                    Workspace::Albums => refresh_in(
+                        root.albums.as_ref(),
+                        window,
+                        cx,
+                        AlbumsPane::save_from_shortcut,
+                    ),
                     _ => {}
                 }),
             )
@@ -1167,7 +1227,7 @@ impl Render for StudioRoot {
                                 .child(dialog_input_shield("studio-loupe-toolbar-shield"))
                         }))
                         .when(self.style_failed, |workspace| workspace.child(
-                            div().px_5().text_color(tone(Tone::Warning)).child(tr("Appearance could not be saved. Changes apply only to this session."))
+                            div().px_5().text_color(cx.theme().warning).child(tr("Appearance could not be saved. Changes apply only to this session."))
                         ))
                         .when(page.tab() == Workspace::Albums, |workspace| {
                             workspace.child(self.render_album_navigation(cx))
@@ -1181,6 +1241,39 @@ impl Render for StudioRoot {
             .when(!matches!(page, Workspace::Photos | Workspace::Settings), |frame| {
                 frame.child(self.notices.clone())
             })
+    }
+}
+
+impl StudioRoot {
+    fn render_rail_shell(
+        &self,
+        compact: bool,
+        dialog_open: bool,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> gpui::AnyElement {
+        let viewport = window.viewport_size();
+        // Kit retains the Sidebar list's overdraw from its first viewport height.
+        // A hidden window can be drawn before its native bounds are initialized.
+        let rail = if [viewport.width, viewport.height]
+            .into_iter()
+            .all(|extent| extent > px(0.) && extent.as_f32().is_finite())
+        {
+            self.render_rail(compact, cx).into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        if dialog_open {
+            div()
+                .relative()
+                .flex()
+                .flex_none()
+                .child(rail)
+                .child(dialog_input_shield("studio-loupe-rail-shield"))
+                .into_any_element()
+        } else {
+            rail
+        }
     }
 }
 
@@ -1213,7 +1306,7 @@ fn discard_dialog(
         .justify_center()
         .p_4()
         .child(
-            card()
+            card(cx)
                 .id("studio-discard-dialog")
                 .debug_selector(|| "studio-discard-dialog".into())
                 .role(Role::Dialog)
@@ -1261,48 +1354,24 @@ fn discard_button(
     window: &Window,
     cx: &Context<'_, StudioRoot>,
     action: impl Fn(&mut StudioRoot, &mut Window, &mut Context<'_, StudioRoot>) + 'static,
-) -> gpui::Stateful<gpui::Div> {
+) -> Button {
     let focused = focus.is_focused(window);
-    let action = Rc::new(action);
-    let key_action = Rc::clone(&action);
-    div()
-        .id(id)
-        .debug_selector(move || id.to_owned())
-        .role(Role::Button)
-        .aria_label(label)
+    Button::new(id)
+        .label(label)
         .track_focus(focus)
         // A window Close or pointer navigation also hands Keep editing
         // initial focus, so show it regardless of the last input device.
-        .focus(|style| {
-            style
-                .border_color(tone(Tone::Text))
-                .bg(tone(Tone::Selected))
-        })
-        .cursor_pointer()
-        .px_3()
-        .py_2()
-        .min_h(px(34.))
-        .text_sm()
-        .rounded_md()
-        .border_2()
-        .border_color(tone(Tone::Border))
-        .bg(tone(Tone::Rail))
-        .text_color(tone(Tone::Text))
-        // GPUI applies hover after focus. On a focus change Window::focus
-        // requests a redraw, so keep the selected surface in that combined state.
-        .hover(|style| style.bg(tone(if focused { Tone::Selected } else { Tone::Hover })))
-        .child(label)
-        .on_click(cx.listener(move |root, _, window, cx| action(root, window, cx)))
-        .capture_key_down(cx.listener(move |root, event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                // Do not let Div synthesize a second click on key release.
+        // Kit's selected state also preserves the focused surface on hover.
+        .selected(focused)
+        .debug_selector(move || id.to_owned())
+        // Do not let a held-only repeat of Enter/Space arm GPUI's key-up click.
+        .capture_key_down(|event, window, cx| {
+            if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
                 window.prevent_default();
                 cx.stop_propagation();
-                if !event.is_held && !event.keystroke.modifiers.modified() {
-                    key_action(root, window, cx);
-                }
             }
-        }))
+        })
+        .on_click(cx.listener(move |root, _, window, cx| action(root, window, cx)))
 }
 
 #[cfg(test)]
@@ -1328,7 +1397,7 @@ mod interaction_tests {
 
     use std::sync::Arc;
 
-    use gpui::TestAppContext;
+    use gpui::{KeyDownEvent, TestAppContext};
     use w2g_core::credentials::{CredentialStore, MemoryCredentialStore};
 
     use super::*;
@@ -1339,11 +1408,11 @@ mod interaction_tests {
         let runtime = fixture_runtime(temp.path());
         let (studio, cx) =
             cx.add_window_view(|window, cx| StudioRoot::new(runtime, false, window, cx));
-        studio.update(cx, |studio, cx| studio.refresh_status(cx));
+        studio.update_in(cx, |studio, window, cx| studio.refresh_status(window, cx));
         cx.run_until_parked();
-        studio.update(cx, |studio, cx| {
+        studio.update_in(cx, |studio, window, cx| {
             assert!(!studio.dashboard.read(cx).has_loaded_state());
-            studio.on_window_shown(cx);
+            studio.on_window_shown(window, cx);
         });
         cx.run_until_parked();
         studio.update(cx, |studio, cx| {
@@ -1376,7 +1445,7 @@ mod interaction_tests {
 
             // Even if Show is dispatched before final native placement,
             // another frame at the unusable extent must not poison the rail.
-            studio.update(&mut cx, StudioRoot::on_window_shown);
+            studio.update_in(&mut cx, StudioRoot::on_window_shown);
             screen(&mut cx).expect("paint while placement is pending");
             cx.simulate_resize(restored);
             cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
@@ -1442,7 +1511,7 @@ mod interaction_tests {
                 cx.simulate_resize(size(px(1602.), px(932.)));
             }
             cx.simulate_visibility_change(gpui::WindowVisibility::Visible);
-            studio.update(&mut cx, StudioRoot::on_window_shown);
+            studio.update_in(&mut cx, StudioRoot::on_window_shown);
             screen(&mut cx).expect("paint the restored navigation rail");
             // An ordinary hide retains the focused row. Kit's virtualized menu
             // loses its roving target when no item can be laid out; in that
@@ -1883,12 +1952,11 @@ mod interaction_tests {
             studio.update(cx, |studio, cx| {
                 let _palette = paint_scope(cx);
                 assert_eq!(studio.theme, expected);
-                assert_eq!(tone(Tone::Canvas), gpui::rgb(background));
                 let kit = cx.theme();
-                let canvas = gpui::Hsla::from(tone(Tone::Canvas));
+                let canvas = gpui::Hsla::from(gpui::rgb(background));
                 assert_eq!(kit.background, canvas, "{expected:?}");
                 assert_eq!(kit.tokens.background.color, canvas, "{expected:?}");
-                assert_eq!(kit.button_primary, gpui::Hsla::from(tone(Tone::Accent)));
+                assert_eq!(kit.button_primary, kit.primary);
                 assert_eq!(
                     Theme::global(cx).mode,
                     match expected {
@@ -2331,7 +2399,7 @@ mod interaction_tests {
                     "focus a prompt button"
                 );
             });
-            cx.simulate_keystrokes(dismiss);
+            assert!(press_key(cx, dismiss).is_some());
             cx.run_until_parked();
             cx.update(|window, cx| {
                 let studio = studio.read(cx);
@@ -2416,7 +2484,10 @@ mod interaction_tests {
         studio.update(cx, |studio, cx| {
             let _palette = paint_scope(cx);
             assert_eq!(studio.theme, theme::Preference::Light);
-            assert_eq!(tone(Tone::Canvas), gpui::rgb(0x00f3_f5fb));
+            assert_eq!(
+                cx.theme().background,
+                gpui::Hsla::from(gpui::rgb(0x00f3_f5fb))
+            );
             assert_eq!(studio.page, Workspace::Settings);
             assert!(studio.launcher.is_none());
         });
@@ -2974,23 +3045,15 @@ mod interaction_tests {
         click(cx, "settings-Appearance");
         assert!(cx.debug_bounds("style-Accent-0").is_none());
         let color = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|_, cx| {
-                let _scope = paint_scope(cx);
-                (
-                    tone(Tone::Canvas),
-                    cx.theme().background,
-                    Style::current(cx),
-                )
-            })
+            cx.update(|_, cx| (cx.theme().background, Style::current(cx)))
         };
         let classic = color(cx);
         click(cx, "style-theme-picker");
         cx.simulate_input("Ayu Dark");
         cx.run_until_parked();
         click(cx, "style-option-Ayu Dark");
-        let (canvas, kit_bg, preview) = color(cx);
-        assert_ne!(canvas, classic.0);
-        assert_eq!(canvas, gpui::Rgba::from(kit_bg));
+        let (kit_bg, preview) = color(cx);
+        assert_ne!(kit_bg, classic.0);
         assert_eq!(preview.palette, appearance::Choice::AyuDark);
         assert_eq!(preview.font, Typeface::System);
         click(cx, "cancel-style");
@@ -3004,7 +3067,7 @@ mod interaction_tests {
         click(cx, "apply-style");
         let saved = Style::parse(&std::fs::read(&path).unwrap()).unwrap();
         let saved_appearance = color(cx);
-        assert_eq!(saved_appearance.2, saved);
+        assert_eq!(saved_appearance.1, saved);
         assert_ne!(saved_appearance.0, classic.0);
         click_reset_appearance_defaults(cx);
         assert_eq!(color(cx), classic);
@@ -3102,11 +3165,10 @@ mod interaction_tests {
     fn assert_discard_surface(
         cx: &mut gpui::VisualTestContext,
         id: &'static str,
-        expected: Tone,
+        expected: fn(&Theme) -> gpui::Hsla,
     ) -> Option<()> {
         let center = cx.debug_bounds(id)?.center();
         cx.update(|window, app| {
-            let _palette = paint_scope(app);
             let center = center.scale(window.scale_factor());
             let surface = window
                 .painted_quads()
@@ -3119,7 +3181,7 @@ mod interaction_tests {
                 .max_by_key(|quad| quad.order)?;
             assert_eq!(
                 surface.background.as_solid(),
-                Some(tone(expected).into()),
+                Some(expected(app.theme())),
                 "{id} surface at {center:?}",
             );
             Some(())
@@ -3147,8 +3209,9 @@ mod interaction_tests {
         let keep = cx.debug_bounds("keep-editing").unwrap().center();
         let discard = cx.debug_bounds("discard").unwrap().center();
         cx.simulate_mouse_move(keep, None, gpui::Modifiers::none());
-        assert_discard_surface(cx, "keep-editing", Tone::Selected).expect("discard action painted");
-        assert_discard_surface(cx, "discard", Tone::Rail).expect("discard action painted");
+        assert_discard_surface(cx, "keep-editing", |t| t.list_active)
+            .expect("discard action painted");
+        assert_discard_surface(cx, "discard", |t| t.group_box).expect("discard action painted");
         cx.simulate_keystrokes("tab");
         // GPUI may clear hover during keyboard traversal. A real mouse
         // move inside the now-unfocused action still shows its hover surface.
@@ -3157,19 +3220,22 @@ mod interaction_tests {
             None,
             gpui::Modifiers::none(),
         );
-        assert_discard_surface(cx, "keep-editing", Tone::Hover).expect("discard action painted");
-        assert_discard_surface(cx, "discard", Tone::Selected).expect("discard action painted");
+        assert_discard_surface(cx, "keep-editing", |t| t.list_hover)
+            .expect("discard action painted");
+        assert_discard_surface(cx, "discard", |t| t.list_active).expect("discard action painted");
         cx.simulate_mouse_move(discard, None, gpui::Modifiers::none());
-        assert_discard_surface(cx, "discard", Tone::Selected).expect("discard action painted");
-        assert_discard_surface(cx, "keep-editing", Tone::Rail).expect("discard action painted");
+        assert_discard_surface(cx, "discard", |t| t.list_active).expect("discard action painted");
+        assert_discard_surface(cx, "keep-editing", |t| t.group_box)
+            .expect("discard action painted");
         cx.simulate_keystrokes("shift-tab");
         cx.simulate_mouse_move(
             discard + gpui::point(px(1.), px(0.)),
             None,
             gpui::Modifiers::none(),
         );
-        assert_discard_surface(cx, "discard", Tone::Hover).expect("discard action painted");
-        assert_discard_surface(cx, "keep-editing", Tone::Selected).expect("discard action painted");
+        assert_discard_surface(cx, "discard", |t| t.list_hover).expect("discard action painted");
+        assert_discard_surface(cx, "keep-editing", |t| t.list_active)
+            .expect("discard action painted");
         cx.simulate_keystrokes("escape");
         assert!(!temp.path().join("config.toml").exists());
     }
@@ -3225,7 +3291,8 @@ mod interaction_tests {
                 cx.simulate_keystrokes("alt-1");
                 assert_discard_modal(cx, &studio, language, false)
                     .expect("verify dirty-navigation modal");
-                cx.simulate_keystrokes("tab space");
+                cx.simulate_keystrokes("tab");
+                assert!(press_key(cx, "space").is_some());
                 cx.run_until_parked();
                 assert!(studio.read_with(cx, |root, app| {
                     root.page == Workspace::Dashboard
@@ -3247,7 +3314,8 @@ mod interaction_tests {
                     .expect("verify dirty-close modal");
                 let window = cx.update(|window, _| window.window_handle());
                 if language == Language::En {
-                    cx.simulate_keystrokes("tab enter");
+                    cx.simulate_keystrokes("tab");
+                    assert!(press_key(cx, "enter").is_some());
                 } else {
                     click(cx, "discard");
                 }
@@ -3255,6 +3323,17 @@ mod interaction_tests {
                 assert!(!temp.path().join("config.toml").exists());
             }
         }
+    }
+
+    fn press_key(cx: &mut gpui::VisualTestContext, key: &'static str) -> Option<()> {
+        let keystroke = gpui::Keystroke::parse(key).ok()?;
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        Some(())
     }
 
     #[cfg(debug_assertions)]
@@ -3434,7 +3513,7 @@ mod interaction_tests {
             assert!(root.close_review.is_some());
             assert!(root.discard_keep_focus.is_focused(window));
         });
-        cx.simulate_keystrokes("enter");
+        assert!(press_key(cx, "enter").is_some());
         cx.update(|window, cx| {
             let root = studio.read(cx);
             assert!(root.close_review.is_none() && root.has_unsaved_form(cx));
@@ -3460,7 +3539,7 @@ mod interaction_tests {
         assert!(studio.read_with(cx, |root, cx| {
             root.close_review.is_some() && root.has_unsaved_form(cx)
         }));
-        cx.simulate_keystrokes("enter");
+        assert!(press_key(cx, "enter").is_some());
         assert!(!cx.windows().contains(&window), "explicit discard closes");
         assert!(!temp.path().join("config.toml").exists());
     }
@@ -3553,6 +3632,112 @@ mod interaction_tests {
                 store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
                 Some("fixture")
             );
+        }
+    }
+
+    #[gpui::test]
+    fn secret_input_blocks_copy_cut_accessibility_and_native_text_services(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{ClipboardItem, EntityInputHandler as _, Focusable as _};
+
+        struct Harness {
+            state: Entity<InputState>,
+        }
+
+        impl Render for Harness {
+            fn render(
+                &mut self,
+                window: &mut Window,
+                cx: &mut Context<'_, Self>,
+            ) -> impl IntoElement {
+                div().w(px(420.)).child(secret_input(
+                    &self.state,
+                    "Google Photos",
+                    "Paste GP_AUTH_DATA",
+                    false,
+                    window,
+                    cx,
+                ))
+            }
+        }
+
+        cx.update(StudioRoot::init_kit);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| InputState::new(window, cx).masked(true));
+            Harness { state }
+        });
+        cx.simulate_accessibility_activation();
+        cx.update(|window, app| {
+            app.write_to_clipboard(ClipboardItem::new_string("kept".to_owned()));
+            view.read(app)
+                .state
+                .read(app)
+                .focus_handle(app)
+                .focus(window, app);
+        });
+        let secret = "Ả活🎞secret-token";
+        let utf16_len = secret.encode_utf16().count();
+        let expected_mask = "•".repeat(utf16_len);
+        cx.simulate_input(secret);
+        let (copy, cut, select_all) = if cfg!(target_os = "macos") {
+            ("cmd-c", "cmd-x", "cmd-a")
+        } else {
+            ("ctrl-c", "ctrl-x", "ctrl-a")
+        };
+        for attempt_unmask in [false, true] {
+            if attempt_unmask {
+                // Even if a caller accidentally unmasks the state, rendering
+                // secret_input must restore masked(true) unconditionally.
+                view.update_in(cx, |harness, window, cx| {
+                    harness
+                        .state
+                        .update(cx, |input, cx| input.set_masked(false, window, cx));
+                    cx.notify();
+                });
+            }
+            cx.run_until_parked();
+            cx.simulate_keystrokes(select_all);
+            cx.simulate_keystrokes(copy);
+            cx.simulate_keystrokes(cut);
+            cx.update(|window, app| {
+                let state = view.read(app).state.clone();
+                assert!(
+                    state.read(app).presentation().is_masked(),
+                    "attempt_unmask={attempt_unmask}: underlying InputState must stay masked"
+                );
+                let mut adjusted = None;
+                let visible = state.update(app, |input, cx| {
+                    input.text_for_range(0..utf16_len, &mut adjusted, window, cx)
+                });
+                assert_eq!(
+                    visible.as_deref(),
+                    Some(expected_mask.as_str()),
+                    "attempt_unmask={attempt_unmask}: native text services must always receive bullets"
+                );
+                assert_eq!(adjusted, Some(0..utf16_len));
+                assert_eq!(
+                    app.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref(),
+                    Some("kept"),
+                    "attempt_unmask={attempt_unmask}: clipboard must not receive secret text"
+                );
+                assert_eq!(
+                    state.read(app).value(),
+                    secret,
+                    "attempt_unmask={attempt_unmask}: Cut must not remove secret text"
+                );
+                window.refresh();
+                window.draw(app).clear(app);
+                let tree = window
+                    .debug_a11y_tree_json()
+                    .expect("accessibility tree for secret input");
+                assert!(
+                    !tree.contains("secret-token") && !tree.contains("Ả活🎞"),
+                    "attempt_unmask={attempt_unmask}: accessibility tree must not expose secret value"
+                );
+            });
         }
     }
 

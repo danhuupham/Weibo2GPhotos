@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::desktop::gpui_ui::theme::{
-    FontRole, Tone, card, empty_state, eyebrow, paint_scope, section_title, tone, with_role_font,
+    FontRole, card, empty_state, eyebrow, paint_scope, section_title, with_role_font,
 };
 use gpui::{
     AnyWindowHandle, App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
@@ -289,33 +289,34 @@ impl DashboardPane {
             && (self.overview_task.is_some() || (self.app.is_none() && self.state_task.is_some()))
     }
 
-    pub(super) fn connections(&self) -> Div {
+    pub(super) fn connections(&self, cx: &App) -> Div {
         let mut footer = v_flex()
             .w_full()
             .gap_2()
             .px_1()
             .py_2()
             .border_t_1()
-            .border_color(tone(Tone::Border))
+            .border_color(cx.theme().border)
             .text_sm()
-            .child(eyebrow(tr("Connections").to_uppercase()));
+            .child(eyebrow(tr("Connections").to_uppercase(), cx));
         if let Some(app) = &self.app {
             for (name, status) in [
                 ("Weibo", app.auth.weibo_status),
                 (tr("Photos"), app.auth.gp_auth_status),
             ] {
                 let color = match status {
-                    ConnectionStatus::Configured => Tone::Success,
-                    ConnectionStatus::Checking | ConnectionStatus::Visitor => Tone::Muted,
-                    _ => Tone::Warning,
+                    ConnectionStatus::Configured => cx.theme().success,
+                    ConnectionStatus::Checking | ConnectionStatus::Visitor => {
+                        cx.theme().muted_foreground
+                    }
+                    _ => cx.theme().warning,
                 };
                 footer = footer.child(
-                    h_flex().justify_between().gap_1().child(name).child(
-                        div()
-                            .text_sm()
-                            .text_color(tone(color))
-                            .child(tr(status.label())),
-                    ),
+                    h_flex()
+                        .justify_between()
+                        .gap_1()
+                        .child(name)
+                        .child(div().text_sm().text_color(color).child(tr(status.label()))),
                 );
             }
         }
@@ -323,7 +324,7 @@ impl DashboardPane {
             footer = footer.child(
                 h_flex().justify_between().child(tr("Database")).child(
                     div()
-                        .text_color(tone(Tone::Muted))
+                        .text_color(cx.theme().muted_foreground)
                         .child(storage_size(bytes)),
                 ),
             );
@@ -344,6 +345,7 @@ impl DashboardPane {
                     job,
                     disabled,
                     pane.force_trigger.as_ref(),
+                    cx,
                 ));
             }
             if let Some(job) = sync {
@@ -352,6 +354,7 @@ impl DashboardPane {
                     job,
                     disabled,
                     pane.force_trigger.as_ref(),
+                    cx,
                 ));
             } else {
                 buttons = buttons.child(
@@ -652,6 +655,7 @@ fn stop_control(
     job: &ActiveJobDto,
     disabled: bool,
     force_trigger: Option<&ForceTrigger>,
+    cx: &App,
 ) -> Div {
     let label = tr(job.kind.display_label());
     let id = ("studio-job", job.id);
@@ -685,11 +689,12 @@ fn stop_control(
     };
     h_flex()
         .gap_2()
-        .child(div().text_sm().text_color(tone(Tone::Muted)).child(format!(
-            "{}: {}",
-            label,
-            job_phase(job)
-        )))
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("{}: {}", label, job_phase(job))),
+        )
         .child(button)
 }
 
@@ -739,7 +744,7 @@ impl Render for DashboardPane {
                     && app.config_error.is_none()
                     && overview.is_some_and(|s| s.photos_total == 0))
             {
-                body = body.child(library_setup(&entity));
+                body = body.child(library_setup(&entity, cx));
             }
         }
         if let Some(error) = &self.overview_error {
@@ -776,15 +781,16 @@ impl Render for DashboardPane {
                         self.app.as_ref(),
                         loading.then_some(placeholder),
                         &entity,
+                        cx,
                     ))
                     .child(
                         div()
                             .flex()
                             .gap_4()
                             .when(!wide, Styled::flex_col)
-                            .child(self.chart(&entity).flex_1().min_w_0())
+                            .child(self.chart(&entity, cx).flex_1().min_w_0())
                             .child(
-                                photo_status(overview, loading, placeholder, &entity).when(
+                                photo_status(overview, loading, placeholder, &entity, cx).when(
                                     wide,
                                     |status| {
                                         status.w(gpui::relative(0.34)).min_w(px(300.)).flex_none()
@@ -796,7 +802,7 @@ impl Render for DashboardPane {
                 .children(
                     self.app
                         .as_ref()
-                        .map(|app| render_activity(app, width >= px(1200.))),
+                        .map(|app| render_activity(app, width >= px(1200.), cx)),
                 ),
             )
             .overflow_y_scrollbar()
@@ -804,7 +810,7 @@ impl Render for DashboardPane {
 }
 
 impl DashboardPane {
-    fn chart(&self, entity: &Entity<Self>) -> Div {
+    fn chart(&self, entity: &Entity<Self>, cx: &App) -> Div {
         let ranges = RANGES.into_iter().enumerate().map(|(ix, range)| {
             let entity = entity.clone();
             chart_control(
@@ -824,6 +830,8 @@ impl DashboardPane {
             .when(range == self.range, ButtonVariants::primary)
             .aria_selected(range == self.range)
         });
+        let success_color = cx.theme().success;
+        let filtered_color = cx.theme().chart_2;
         let series = [
             (tr("Uploaded"), true, self.show_uploaded),
             (tr("Filtered"), false, self.show_filtered),
@@ -845,14 +853,14 @@ impl DashboardPane {
             .toggled(visible)
             .when(visible, Button::outline)
             .when(visible, |item| {
-                item.child(div().w(px(7.)).h(px(7.)).rounded_md().bg(tone(if uploaded {
-                    Tone::Success
+                item.child(div().w(px(7.)).h(px(7.)).rounded_md().bg(if uploaded {
+                    success_color
                 } else {
-                    Tone::ChartFiltered
-                })))
+                    filtered_color
+                }))
             })
         });
-        let mut plot = card()
+        let mut plot = card(cx)
             .child(
                 div()
                     .flex()
@@ -862,6 +870,7 @@ impl DashboardPane {
                     .gap_2()
                     .child(upload_activity_heading(
                         self.overview.is_some() && self.overview_task.is_some(),
+                        cx,
                     ))
                     .child(
                         h_flex()
@@ -869,7 +878,7 @@ impl DashboardPane {
                             .gap_0p5()
                             .p_1()
                             .rounded_md()
-                            .bg(tone(Tone::Inset))
+                            .bg(cx.theme().muted)
                             .children(ranges),
                     ),
             )
@@ -890,7 +899,7 @@ impl DashboardPane {
                             div()
                                 .ml_auto()
                                 .text_sm()
-                                .text_color(tone(Tone::Muted))
+                                .text_color(cx.theme().muted_foreground)
                                 .child(message(
                                     "{} uploaded of {} screened",
                                     &[&number(stored), &number(screened)],
@@ -915,21 +924,23 @@ impl DashboardPane {
                 &data.series.uploads_per_day,
                 self.show_uploaded,
                 self.show_filtered,
+                cx,
             ));
         }
         plot
     }
 }
 
-fn library_setup(entity: &Entity<DashboardPane>) -> Stateful<Div> {
+fn library_setup(entity: &Entity<DashboardPane>, cx: &App) -> Stateful<Div> {
     let setup = entity.clone();
     let entity = entity.clone();
-    card()
+    card(cx)
         .id("dashboard-library-setup")
         .child(empty_state(
             IconName::FolderOpen,
             tr("Set up your library"),
             tr("Check Accounts in Settings. In Albums, choose New, add your Weibo UIDs and save the profile. Link an existing Google Photos album in Profile, then preview one page before syncing."),
+            cx,
         ))
         .child(
             div().flex().gap_2().justify_center().child(
@@ -951,7 +962,8 @@ fn library_setup(entity: &Entity<DashboardPane>) -> Stateful<Div> {
         )
 }
 
-fn upload_activity_heading(refreshing: bool) -> Div {
+fn upload_activity_heading(refreshing: bool, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
     h_flex()
         .gap_2()
         .child(section_title(tr("Upload activity")))
@@ -964,13 +976,13 @@ fn upload_activity_heading(refreshing: bool) -> Div {
                     slot.debug_selector(|| "dashboard-refresh-loading".to_owned())
                         .role(Role::Status)
                         .aria_label(tr("Loading activity…"))
-                        .child(Spinner::new().xsmall().color(tone(Tone::Muted).into()))
+                        .child(Spinner::new().xsmall().color(muted))
                 }),
         )
 }
 
-pub(super) fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
-    card()
+pub(super) fn render_activity(app: &AppStateDto, wide: bool, cx: &App) -> Stateful<Div> {
+    card(cx)
         .gap_2()
         .id("dashboard-studio-activity")
         .child(
@@ -979,17 +991,17 @@ pub(super) fn render_activity(app: &AppStateDto, wide: bool) -> Stateful<Div> {
                 .child(
                     Icon::new(IconName::Calendar)
                         .size_4()
-                        .text_color(tone(Tone::Accent)),
+                        .text_color(cx.theme().primary),
                 )
                 .child(section_title(tr("Studio activity"))),
         )
         .text_sm()
         .children(app.activity_jobs().map(active_job_row))
-        .children(app.last_outcome.as_ref().map(last_job_row))
-        .child(render_schedules(app, wide))
+        .children(app.last_outcome.as_ref().map(|last| last_job_row(last, cx)))
+        .child(render_schedules(app, wide, cx))
 }
 
-fn render_schedules(app: &AppStateDto, wide: bool) -> Stateful<Div> {
+fn render_schedules(app: &AppStateDto, wide: bool, cx: &App) -> Stateful<Div> {
     let watch = &app.live_watch;
     let schedule = &app.schedule;
     let config_valid = app.config_error.is_none();
@@ -1028,12 +1040,13 @@ fn render_schedules(app: &AppStateDto, wide: bool) -> Stateful<Div> {
         (_, _, _, Some(due)) => message("Next cleanup: {}", &[&due]),
         _ => tr("Scheduled cleanup · No next run available").to_owned(),
     };
+    let border = cx.theme().border;
     div()
         .id("dashboard-schedules")
         .debug_selector(|| "dashboard-schedules".to_owned())
         .role(Role::Group)
         .aria_label(tr("Studio schedules"))
-        .text_color(tone(Tone::Muted))
+        .text_color(cx.theme().muted_foreground)
         .flex()
         .when_else(wide, gpui::Styled::gap_4, |row| row.flex_col().gap_1())
         .min_w_0()
@@ -1061,10 +1074,7 @@ fn render_schedules(app: &AppStateDto, wide: bool) -> Stateful<Div> {
             ]
             .map(|line| {
                 line.when(wide, |line| {
-                    line.flex_1()
-                        .pl_4()
-                        .border_l_1()
-                        .border_color(tone(Tone::Border))
+                    line.flex_1().pl_4().border_l_1().border_color(border)
                 })
             }),
         )
@@ -1103,6 +1113,7 @@ fn summary_cards(
     app: Option<&AppStateDto>,
     placeholder: Option<gpui::Hsla>,
     entity: &Entity<DashboardPane>,
+    cx: &App,
 ) -> Div {
     let uploaded = summary.map(|s| count(s, "uploaded"));
     let pending = summary.map(|s| count(s, "pending"));
@@ -1121,7 +1132,7 @@ fn summary_cards(
         (
             tr("Uploaded"),
             IconName::CircleCheck,
-            Tone::Success,
+            cx.theme().success,
             uploaded.map(number),
             summary.map(|s| storage_size(u64::try_from(s.uploaded_bytes).unwrap_or_default())),
             summary.map(|s| {
@@ -1139,7 +1150,7 @@ fn summary_cards(
         (
             tr("Pending"),
             IconName::Inbox,
-            Tone::Warning,
+            cx.theme().warning,
             pending.map(number),
             summary
                 .filter(|s| count(s, "pending") > 0)
@@ -1160,9 +1171,9 @@ fn summary_cards(
             tr("Filtered & errors"),
             IconName::TriangleAlert,
             if failed.is_some_and(|n| n > 0) {
-                Tone::Danger
+                cx.theme().danger
             } else {
-                Tone::Accent
+                cx.theme().primary
             },
             filtered.map(number),
             failed.map(|n| message("{} failed", &[&number(n)])),
@@ -1181,7 +1192,7 @@ fn summary_cards(
         (
             tr("Albums"),
             IconName::FolderOpen,
-            Tone::Accent,
+            cx.theme().primary,
             albums,
             None,
             summary.map(|s| source_accounts(s.users_total)),
@@ -1194,7 +1205,7 @@ fn summary_cards(
             let detail = detail.unwrap_or_default();
             let (title, value_row) =
                 metric_display(label, value, badge, &detail, color, placeholder);
-            route_control(entity, format!("metric-{label}"), title, route)
+            route_control(entity, format!("metric-{label}"), title, route, cx)
                 .flex_1()
                 .min_w(px(175.))
                 .flex()
@@ -1203,11 +1214,16 @@ fn summary_cards(
                 .p_3()
                 .rounded_lg()
                 .border_1()
-                .border_color(tone(Tone::Border))
-                .bg(tone(Tone::Surface))
-                .child(metric_heading(label, icon, color))
+                .border_color(cx.theme().border)
+                .bg(cx.theme().group_box)
+                .child(metric_heading(label, icon, color, cx))
                 .child(value_row)
-                .child(div().text_xs().text_color(tone(Tone::Muted)).child(detail))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(detail),
+                )
         });
     div().flex().flex_wrap().gap_3().children(cards)
 }
@@ -1221,7 +1237,7 @@ fn source_accounts(count: i64) -> String {
     message(key, &[&number(count)])
 }
 
-fn metric_heading(label: &'static str, icon: IconName, color: Tone) -> Div {
+fn metric_heading(label: &'static str, icon: IconName, color: gpui::Hsla, cx: &App) -> Div {
     h_flex()
         .gap_2()
         .text_sm()
@@ -1230,15 +1246,15 @@ fn metric_heading(label: &'static str, icon: IconName, color: Tone) -> Div {
                 .size_7()
                 .justify_center()
                 .rounded_md()
-                .bg(gpui::Hsla::from(tone(color)).opacity(0.12))
-                .text_color(tone(color))
+                .bg(color.opacity(0.12))
+                .text_color(color)
                 .child(Icon::new(icon).size_4()),
         )
         .child(div().flex_1().child(label))
         .child(
             Icon::new(IconName::ChevronRight)
                 .size_4()
-                .text_color(tone(Tone::Muted)),
+                .text_color(cx.theme().muted_foreground),
         )
 }
 
@@ -1247,7 +1263,7 @@ fn metric_display(
     value: Option<String>,
     badge: Option<String>,
     detail: &str,
-    color: Tone,
+    color: gpui::Hsla,
     placeholder: Option<gpui::Hsla>,
 ) -> (String, Div) {
     if let Some(fill) = placeholder.filter(|_| value.is_none()) {
@@ -1266,7 +1282,7 @@ fn metric_display(
     (title, metric_value(value, badge, color))
 }
 
-fn metric_value(value: String, badge: Option<String>, color: Tone) -> Div {
+fn metric_value(value: String, badge: Option<String>, color: gpui::Hsla) -> Div {
     h_flex()
         .flex_wrap()
         .justify_between()
@@ -1278,9 +1294,9 @@ fn metric_value(value: String, badge: Option<String>, color: Tone) -> Div {
                     .rounded_md()
                     .px_1p5()
                     .py_0p5()
-                    .bg(gpui::Hsla::from(tone(color)).opacity(0.10))
+                    .bg(color.opacity(0.10))
                     .text_xs()
-                    .text_color(tone(color))
+                    .text_color(color)
                     .child(text),
             )
         })
@@ -1298,12 +1314,16 @@ fn route_control(
     id: impl Into<ElementId>,
     label: String,
     route: StudioRoute,
+    cx: &App,
 ) -> Stateful<Div> {
     let entity = entity.clone();
     let navigate = Rc::new(move |cx: &mut App| {
         entity.update(cx, |_, cx| cx.emit(route.clone()));
     });
     let key_action = Rc::clone(&navigate);
+    let hover = cx.theme().list_hover;
+    let selected = cx.theme().list_active;
+    let accent = cx.theme().primary;
     div()
         .id(id)
         .role(Role::Button)
@@ -1318,26 +1338,25 @@ fn route_control(
                 key_action(cx);
             }
         })
-        .hover(|style| style.bg(tone(Tone::Hover)))
-        .focus(|style| style.bg(tone(Tone::Selected)))
-        .focus_visible(|style| style.border_color(tone(Tone::Accent)))
+        .hover(move |style| style.bg(hover))
+        .focus(move |style| style.bg(selected))
+        .focus_visible(move |style| style.border_color(accent))
 }
 
 fn count(summary: &OverviewSummary, key: &str) -> i64 {
     summary.photos_by_status.get(key).copied().unwrap_or(0)
 }
 
-fn status_tone(key: &str) -> Tone {
+fn status_color(key: &str, cx: &App) -> gpui::Hsla {
     match key {
-        "uploaded" => Tone::Success,
-        "pending" => Tone::Warning,
-        "failed" => Tone::Danger,
-        "no_face" => Tone::ChartFiltered,
-        "multi_face" => Tone::Blue,
-        "invalid_ratio" => Tone::Orange,
-        "duplicate" => Tone::Pink,
-        "trashed" => Tone::Disabled,
-        _ => Tone::Muted,
+        "uploaded" => cx.theme().success,
+        "pending" => cx.theme().warning,
+        "failed" => cx.theme().danger,
+        "no_face" => cx.theme().chart_2,
+        "multi_face" => cx.theme().chart_1,
+        "invalid_ratio" => cx.theme().chart_5,
+        "duplicate" => cx.theme().chart_4,
+        _ => cx.theme().muted_foreground,
     }
 }
 
@@ -1346,8 +1365,9 @@ fn photo_status(
     loading: bool,
     placeholder: gpui::Hsla,
     entity: &Entity<DashboardPane>,
+    cx: &App,
 ) -> Div {
-    let widget = card()
+    let widget = card(cx)
         .gap_2()
         .debug_selector(|| "dashboard-photo-status".to_owned())
         .child(section_title(tr("Photo status")));
@@ -1358,7 +1378,7 @@ fn photo_status(
         return widget.child(
             div()
                 .text_sm()
-                .text_color(tone(Tone::Muted))
+                .text_color(cx.theme().muted_foreground)
                 .child(tr("No status data yet.")),
         );
     };
@@ -1378,7 +1398,7 @@ fn photo_status(
     let slices = rows
         .iter()
         .filter(|(_, n)| *n > 0)
-        .map(|(key, n)| (*n as f32, tone(status_tone(key))));
+        .map(|(key, n)| (*n as f32, status_color(key, cx)));
     widget
         .child(
             v_flex()
@@ -1403,7 +1423,7 @@ fn photo_status(
                 .child(
                     div()
                         .text_xs()
-                        .text_color(tone(Tone::Muted))
+                        .text_color(cx.theme().muted_foreground)
                         .child(tr("Total photos")),
                 ),
         )
@@ -1424,6 +1444,7 @@ fn photo_status(
                 format!("photo-status-{key}"),
                 format!("{status}: {count} ({share})"),
                 StudioRoute::PhotosStatus(key.into()),
+                cx,
             )
             .flex()
             .items_center()
@@ -1432,9 +1453,9 @@ fn photo_status(
             .min_h(PHOTO_STATUS_ROW_HEIGHT)
             .rounded_md()
             .border_1()
-            .border_color(tone(Tone::Surface))
+            .border_color(cx.theme().group_box)
             .text_sm()
-            .child(div().size_2().rounded_full().bg(tone(status_tone(key))))
+            .child(div().size_2().rounded_full().bg(status_color(key, cx)))
             .child(div().flex_1().child(status.to_owned()))
             .child(div().text_xs().child(count))
             .child(
@@ -1442,13 +1463,13 @@ fn photo_status(
                     .text_right()
                     .w(px(54.))
                     .text_xs()
-                    .text_color(tone(Tone::Muted))
+                    .text_color(cx.theme().muted_foreground)
                     .child(share),
             )
             .child(
                 Icon::new(IconName::ChevronRight)
                     .size_3()
-                    .text_color(tone(Tone::Muted)),
+                    .text_color(cx.theme().muted_foreground),
             )
         })))
 }
@@ -1494,7 +1515,7 @@ fn visible_counts(bucket: &UploadBucket, uploaded: bool, filtered: bool) -> (i64
     )
 }
 
-fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> Div {
+fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool, cx: &App) -> Div {
     let peak = buckets
         .iter()
         .map(|bucket| {
@@ -1508,10 +1529,10 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
             .debug_selector(|| "chart-settled-empty".to_owned())
             .min_h(CHART_PLOT_HEIGHT)
             .rounded_md()
-            .bg(tone(Tone::Inset))
+            .bg(cx.theme().muted)
             .p_4()
             .text_sm()
-            .text_color(tone(Tone::Muted))
+            .text_color(cx.theme().muted_foreground)
             .child(if uploaded || filtered {
                 tr("No activity in this range.")
             } else {
@@ -1520,6 +1541,10 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
     }
     let step = (peak - 1) / 4 + 1;
     let scale = |n: i64| gpui::relative(n as f32 / step as f32 / 4.);
+    let hover = cx.theme().list_hover;
+    let filtered_color = cx.theme().chart_2;
+    let success_color = cx.theme().success;
+    let border = cx.theme().border;
     let bars = buckets.iter().enumerate().map(|(ix, bucket)| {
         let (stored, removed) = visible_counts(bucket, uploaded, filtered);
         let label = message(
@@ -1540,17 +1565,12 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
             .flex_col()
             .justify_end()
             .h_full()
-            .hover(|bar| bar.bg(tone(Tone::Hover)))
-            .child(
-                div()
-                    .h(scale(removed))
-                    .bg(tone(Tone::ChartFiltered))
-                    .rounded_t_sm(),
-            )
+            .hover(move |bar| bar.bg(hover))
+            .child(div().h(scale(removed)).bg(filtered_color).rounded_t_sm())
             .child(
                 div()
                     .h(scale(stored))
-                    .bg(tone(Tone::Success))
+                    .bg(success_color)
                     .when(removed == 0, Styled::rounded_t_sm),
             )
     });
@@ -1563,7 +1583,7 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
                     .text_right()
                     .child(number(step.saturating_mul(ix))),
             )
-            .child(div().flex_1().h_px().bg(tone(Tone::Border)))
+            .child(div().flex_1().h_px().bg(border))
     });
     let dates = [0, buckets.len() / 2, buckets.len() - 1]
         .into_iter()
@@ -1582,7 +1602,7 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
                 .relative()
                 .justify_between()
                 .text_xs()
-                .text_color(tone(Tone::Muted))
+                .text_color(cx.theme().muted_foreground)
                 .children(ticks)
                 .child(
                     div()
@@ -1601,13 +1621,19 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> D
                 .ml_16()
                 .justify_between()
                 .text_xs()
-                .text_color(tone(Tone::Muted))
+                .text_color(cx.theme().muted_foreground)
                 .children(dates),
         )
-        .child(upload_stats(buckets, uploaded, filtered, peak))
+        .child(upload_stats(buckets, uploaded, filtered, peak, cx))
 }
 
-fn upload_stats(buckets: &[UploadBucket], uploaded: bool, filtered: bool, peak: i64) -> Div {
+fn upload_stats(
+    buckets: &[UploadBucket],
+    uploaded: bool,
+    filtered: bool,
+    peak: i64,
+    cx: &App,
+) -> Div {
     let mut active = 0;
     let mut total = 0_i64;
     for bucket in buckets {
@@ -1623,16 +1649,17 @@ fn upload_stats(buckets: &[UploadBucket], uploaded: bool, filtered: bool, peak: 
         (tr("Peak"), number(peak)),
         (tr("Active slots"), format!("{active} / {}", buckets.len())),
     ];
+    let muted = cx.theme().muted_foreground;
     h_flex()
         .border_t_1()
-        .border_color(tone(Tone::Border))
+        .border_color(cx.theme().border)
         .pt_3()
         .mt_2()
         .children(stats.into_iter().map(|(label, value)| {
             v_flex()
                 .flex_1()
                 .items_center()
-                .child(div().text_xs().text_color(tone(Tone::Muted)).child(label))
+                .child(div().text_xs().text_color(muted).child(label))
                 .child(
                     with_role_font(div(), FontRole::Data)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -2042,7 +2069,7 @@ mod tests {
                 div()
                     .debug_selector(|| "dashboard-activity-fixture".to_owned())
                     .w(px(COMPACT_ACTIVITY_WIDTH))
-                    .child(render_activity(&self.0, false)),
+                    .child(render_activity(&self.0, false, cx)),
             )
         }
     }
@@ -2485,7 +2512,7 @@ mod tests {
                 .unwrap();
         };
         add_album(1);
-        studio.update(cx, super::super::StudioRoot::on_window_shown);
+        studio.update_in(cx, super::super::StudioRoot::on_window_shown);
         cx.run_until_parked();
 
         let refresh = gpui::Keystroke::parse(if cfg!(target_os = "macos") {

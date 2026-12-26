@@ -24,7 +24,7 @@ use w2g_db::{DbError, FailureClass, FailuresPayload, ReadOnlyDb, SyncRunRecord};
 
 use super::{
     StudioRoute, Workspace,
-    theme::{FontRole, Tone, paint_scope, tone, with_role_font},
+    theme::{FontRole, paint_scope, with_role_font},
 };
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{ActiveJobDto, AppStateDto, JobKind};
@@ -559,9 +559,9 @@ impl IssuesPane {
             None => started,
         };
         let color = match run.status {
-            Some(RunStatus::Completed) => tone(Tone::Success),
-            Some(RunStatus::Failed) => tone(Tone::Danger),
-            _ => tone(Tone::Warning),
+            Some(RunStatus::Completed) => cx.theme().success,
+            Some(RunStatus::Failed) => cx.theme().danger,
+            _ => cx.theme().warning,
         };
         let mut row = with_role_font(v_flex(), FontRole::Data)
             .id(format!("issues-run-{id}"))

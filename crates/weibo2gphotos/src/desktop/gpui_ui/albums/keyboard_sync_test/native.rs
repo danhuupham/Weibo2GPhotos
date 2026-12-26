@@ -83,7 +83,9 @@ fn keyboard_first_sync_on_owned_desktop() -> TestResult {
                     let observed = studio.clone();
                     let refresh = cx.spawn(async move |cx| {
                         while notifications.recv().await.is_ok() {
-                            observed.update(cx, |root, cx| root.refresh_status(cx));
+                            let _ = window.update(cx, |_, window, cx| {
+                                observed.update(cx, |root, cx| root.refresh_status(window, cx));
+                            });
                         }
                     });
                     let result = checkpoints(fixture, reader, window, cx).await;

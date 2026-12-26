@@ -8245,7 +8245,6 @@ dependencies = [
  "toml_edit 0.25.22+spec-1.1.0",
  "toon-format",
  "tray-icon",
- "unicode-segmentation",
  "unicode-width",
  "w2g-core",
  "w2g-db",

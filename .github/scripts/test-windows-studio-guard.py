@@ -71,13 +71,14 @@ class GuardTests(unittest.TestCase):
         api = Desktop()
         for key, view, target in (
                 ("tab", state(), None),
+                ("right", state(node(smoke.COVER, True), node(smoke.PROFILE)), smoke.COVER),
                 ("enter", state(node(smoke.PROFILE, True)), smoke.PROFILE),
                 ("enter", state(node(smoke.OPENER, True)), smoke.OPENER),
                 ("escape", review(), None), ("enter", review(), smoke.CANCEL)):
             smoke.send_key(api, 123, 456, key, view, target)
             vk = smoke.KEYS[key]
             self.assertEqual(api.sent[-1], [(1, vk, 0, 0), (1, vk, 2, 0)])
-        self.assertEqual(len(api.sent), 5)
+        self.assertEqual(len(api.sent), 6)
 
     def test_wrong_or_ambiguous_semantic_focus_cannot_activate(self):
         for view, target in (
@@ -93,8 +94,14 @@ class GuardTests(unittest.TestCase):
         mismatch = review()
         mismatch["inside"][0] = dict(mismatch["inside"][0], id="another-cancel")
         self.rejected(Desktop(), "enter", mismatch, smoke.CANCEL)
-        for key in ("tab", "alt-4", "alt-5"):
+        for key in ("tab", "right", "alt-4", "alt-5"):
             self.rejected(Desktop(), key, review())
+        for view, target in (
+                (state(node(smoke.COVER), node(smoke.PROFILE)), smoke.COVER),
+                (state(node(smoke.COVER, True)), smoke.COVER),
+                (state(node(smoke.COVER, True), node(smoke.PROFILE)), smoke.PROFILE),
+                (state(node(smoke.COVER, True), node(smoke.PROFILE)), None)):
+            self.rejected(Desktop(), "right", view, target)
         self.rejected(Desktop(), "escape", state(node(smoke.CANCEL, True)))
         self.rejected(Desktop(), "delete", state())
 
@@ -160,13 +167,13 @@ class GuardTests(unittest.TestCase):
             self.rejected(Desktop(), "enter", view, smoke.STUDIO_MENU_BUTTON)
         self.rejected(Desktop(), "enter", opened, smoke.MENU_ITEMS[0])
         self.rejected(Desktop(), "escape", opened, None)
-        for key in ("tab", "alt-4", "alt-5"):
+        for key in ("tab", "right", "alt-4", "alt-5"):
             self.rejected(Desktop(), key, opened)
         for partial in (node((smoke.MENU_KIND, None), True),
                         node((smoke.MENU_KIND, "Unexpected"))):
             background = state(photos, node(smoke.DASHBOARD), node(smoke.LAUNCHER_BUTTON, True),
                                partial)
-            for key in ("tab", "alt-4", "alt-5"):
+            for key in ("tab", "right", "alt-4", "alt-5"):
                 self.rejected(Desktop(), key, background)
             self.rejected(Desktop(), "enter", state(photos, button, partial), smoke.STUDIO_MENU_BUTTON)
         for field, value in (("owner", 999), ("foreground", 999), ("gui_focus", 999)):
@@ -192,7 +199,7 @@ class GuardTests(unittest.TestCase):
             self.rejected(Desktop(), "escape", malformed, smoke.STUDIO_MENU)
 
     def test_menu_uia_protocol_requires_nine_owned_scoped_menu_items(self):
-        self.assertEqual(len(smoke.UIA_NAMES), 17)
+        self.assertEqual(len(smoke.UIA_NAMES), 18)
         menu_index = smoke.UIA_NAMES.index(smoke.STUDIO_MENU[1])
         records = [f"UIA_ROW|A|{menu_index}|50009|1|1|1|42:1"]
         for identity, (kind, label) in enumerate(smoke.MENU_ITEMS, 2):

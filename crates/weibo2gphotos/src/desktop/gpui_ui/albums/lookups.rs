@@ -1,11 +1,14 @@
 //! On-demand Hán–Việt and Weibo lookups. Results never save a profile automatically.
 
 use crate::desktop::gpui_ui::locale::{message, tr};
-use crate::desktop::gpui_ui::theme::{Tone, tone};
 use gpui::{
-    App, Context, Div, Entity, KeyDownEvent, Role, Subscription, Task, div, prelude::*, px,
+    App, Context, Div, Entity, KeyDownEvent, Role, Subscription, Task, Window, div, prelude::*, px,
 };
-use gpui_component::{Disableable, checkbox::Checkbox};
+use gpui_component::{
+    ActiveTheme as _, Disableable,
+    checkbox::Checkbox,
+    input::{InputEvent, InputState},
+};
 use w2g_core::config_profiles::split_comma_tokens;
 use w2g_weibo::find_uid::DEFAULT_FIND_UID_LIMIT;
 
@@ -13,7 +16,7 @@ use crate::desktop::types::{
     FindUidReq, FindUidRespDto, HanMode, SinoLookupReq, SinoLookupRespDto,
 };
 
-use super::super::input::{Input, InputChanged};
+use super::super::studio_input;
 use super::{AlbumsPane, Field, Stage, button};
 
 type LookupOutcome<R> = Result<R, String>;
@@ -39,8 +42,8 @@ impl LookupAction {
 }
 
 pub(super) struct LookupTools {
-    sino_input: Entity<Input>,
-    uid_input: Entity<Input>,
+    sino_input: Entity<InputState>,
+    uid_input: Entity<InputState>,
     sino_reverse: bool,
     han_mode: HanMode,
     org_only: bool,
@@ -54,14 +57,21 @@ pub(super) struct LookupTools {
 
 impl LookupTools {
     pub(super) fn new(
+        window: &mut Window,
         cx: &mut Context<'_, AlbumsPane>,
         subscriptions: &mut Vec<Subscription>,
     ) -> Self {
-        let sino_input =
-            cx.new(|cx| Input::new("", "Hán characters or Vietnamese reading", false, cx));
-        let uid_input = cx.new(|cx| Input::new("", "Weibo name or direct UID", false, cx));
+        let sino_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("Hán characters or Vietnamese reading"))
+        });
+        let uid_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr("Weibo name or direct UID")));
         for input in [&sino_input, &uid_input] {
-            subscriptions.push(cx.subscribe(input, |_, _, _: &InputChanged, cx| cx.notify()));
+            subscriptions.push(cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
         }
         Self {
             sino_input,
@@ -89,7 +99,8 @@ impl LookupTools {
     }
 
     fn sino_request(&self, cx: &App) -> Option<SinoLookupReq> {
-        let text = self.sino_input.read(cx).text().trim();
+        let raw = self.sino_input.read(cx).value();
+        let text = raw.trim();
         (!text.is_empty()).then(|| SinoLookupReq {
             text: text.to_owned(),
             reverse: self.sino_reverse,
@@ -98,7 +109,8 @@ impl LookupTools {
     }
 
     fn uid_request(&self, cx: &App) -> Option<FindUidReq> {
-        let term = self.uid_input.read(cx).text().trim();
+        let raw = self.uid_input.read(cx).value();
+        let term = raw.trim();
         if term.is_empty() {
             return None;
         }
@@ -251,44 +263,51 @@ impl AlbumsPane {
         action: &LookupAction,
         field: Field,
         value: &str,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if self.can_apply_sino(action, cx) {
-            self.set_field(field, value, cx);
+            self.set_field(field, value, window, cx);
         }
     }
 
-    fn add_found_uid(&mut self, action: &LookupAction, uid: &str, cx: &mut Context<'_, Self>) {
+    fn add_found_uid(
+        &mut self,
+        action: &LookupAction,
+        uid: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.is_lookup_owner_current(action)
             && self
                 .lookups
                 .current_uid(cx)
                 .is_some_and(|result| result.id == action.result_id)
         {
-            self.append_uid(uid, cx);
+            self.append_uid(uid, window, cx);
         }
     }
 
-    pub(super) fn render_lookups(&self, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn render_lookups(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let can_edit = self.can_edit_from_lookup();
+        let sino = self.render_sino(can_edit, window, cx);
+        let uid = self.render_uid(can_edit, window, cx);
         div()
             .flex()
             .flex_col()
             .gap_4()
-            .child(div().text_sm().text_color(tone(Tone::Muted)).child(tr(
-                "Verify results before adding them to your draft. Lookups never save a profile.",
-            )))
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_4()
-                    .child(self.render_sino(can_edit, cx))
-                    .child(self.render_uid(can_edit, cx)),
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr(
+                        "Verify results before adding them to your draft. Lookups never save a profile.",
+                    )),
             )
+            .child(div().flex().flex_wrap().gap_4().child(sino).child(uid))
     }
 
-    fn render_sino(&self, can_edit: bool, cx: &mut Context<'_, Self>) -> Div {
+    fn render_sino(&self, can_edit: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let enabled = !self.lookups.sino_busy;
         let reverse = self.lookups.sino_reverse;
         let mode = self.lookups.han_mode;
@@ -297,8 +316,16 @@ impl AlbumsPane {
         } else {
             tr("Looking up…")
         };
-        let can_search = !self.lookups.sino_input.read(cx).text().trim().is_empty();
-        card(tr("Hán–Việt name lookup"))
+        let can_search = !self.lookups.sino_input.read(cx).value().trim().is_empty();
+        let sino_input = studio_input(
+            &self.lookups.sino_input,
+            "Hán characters or Vietnamese reading",
+            "Hán characters or Vietnamese reading",
+            false,
+            window,
+            cx,
+        );
+        card(tr("Hán–Việt name lookup"), cx)
             .child(div().text_sm().child(tr(
                 "Sends the entered name to the Hán–Việt dictionary only when you choose Look up.",
             )))
@@ -314,7 +341,7 @@ impl AlbumsPane {
                             pane.lookup_sino(cx);
                         }
                     }))
-                    .child(self.lookups.sino_input.clone()),
+                    .child(sino_input),
             )
             .child(
                 div()
@@ -327,7 +354,7 @@ impl AlbumsPane {
                         enabled,
                         !reverse,
                         cx,
-                        |pane, cx| {
+                        |pane, _, cx| {
                             pane.lookups.sino_reverse = false;
                             pane.lookups.sino_result = None;
                             cx.notify();
@@ -340,7 +367,7 @@ impl AlbumsPane {
                             enabled,
                             reverse,
                             cx,
-                            |pane, cx| {
+                            |pane, _, cx| {
                                 pane.lookups.sino_reverse = true;
                                 pane.lookups.sino_result = None;
                                 cx.notify();
@@ -355,7 +382,7 @@ impl AlbumsPane {
                             enabled,
                             mode == HanMode::Simp,
                             cx,
-                            |pane, cx| {
+                            |pane, _, cx| {
                                 pane.lookups.han_mode = HanMode::Simp;
                                 pane.lookups.sino_result = None;
                                 cx.notify();
@@ -367,7 +394,7 @@ impl AlbumsPane {
                             enabled,
                             mode == HanMode::Trad,
                             cx,
-                            |pane, cx| {
+                            |pane, _, cx| {
                                 pane.lookups.han_mode = HanMode::Trad;
                                 pane.lookups.sino_result = None;
                                 cx.notify();
@@ -380,7 +407,7 @@ impl AlbumsPane {
                         enabled && can_search,
                         false,
                         cx,
-                        Self::lookup_sino,
+                        |pane, _, cx| pane.lookup_sino(cx),
                     )),
             )
             .when_some(self.render_sino_result(can_edit, cx), |this, result| {
@@ -403,7 +430,7 @@ impl AlbumsPane {
             .gap_2()
             .text_sm();
         match &response.outcome {
-            Err(err) => Some(body.child(error_line(err))),
+            Err(err) => Some(body.child(error_line(err, cx))),
             Ok(SinoLookupRespDto::Forward(result)) => {
                 let text = result.text.clone();
                 let han = result.input.clone();
@@ -426,11 +453,12 @@ impl AlbumsPane {
                                         can_edit && has_reading,
                                         false,
                                         cx,
-                                        move |pane, cx| {
+                                        move |pane, window, cx| {
                                             pane.use_lookup_name(
                                                 &reading_action,
                                                 Field::Name,
                                                 &text,
+                                                window,
                                                 cx,
                                             );
                                         },
@@ -443,8 +471,8 @@ impl AlbumsPane {
                                     can_edit,
                                     false,
                                     cx,
-                                    move |pane, cx| {
-                                        pane.use_lookup_name(&action, Field::Han, &han, cx);
+                                    move |pane, window, cx| {
+                                        pane.use_lookup_name(&action, Field::Han, &han, window, cx);
                                     },
                                 )),
                         ),
@@ -482,10 +510,10 @@ impl AlbumsPane {
                                             can_edit,
                                             false,
                                             cx,
-                                            move |pane, cx| {
+                                            move |pane, window, cx| {
                                                 if pane.can_apply_sino(&action, cx) {
                                                     let name = format!("{}{han}", pane.draft.han);
-                                                    pane.set_field(Field::Han, &name, cx);
+                                                    pane.set_field(Field::Han, &name, window, cx);
                                                 }
                                             },
                                         )
@@ -497,10 +525,18 @@ impl AlbumsPane {
         }
     }
 
-    fn render_uid(&self, can_edit: bool, cx: &mut Context<'_, Self>) -> Div {
+    fn render_uid(&self, can_edit: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let enabled = !self.lookups.uid_busy;
-        let can_search = !self.lookups.uid_input.read(cx).text().trim().is_empty();
-        card(tr("Weibo UID Finder"))
+        let can_search = !self.lookups.uid_input.read(cx).value().trim().is_empty();
+        let uid_input = studio_input(
+            &self.lookups.uid_input,
+            "Weibo name or direct UID",
+            "Weibo name or direct UID",
+            false,
+            window,
+            cx,
+        );
+        card(tr("Weibo UID Finder"), cx)
             .child(div().text_sm().child(tr("Search Weibo by exact UID or name. Check the account details, then add the source explicitly.")))
             .child(
                 div()
@@ -514,7 +550,7 @@ impl AlbumsPane {
                             pane.lookup_uid(cx);
                         }
                     }))
-                    .child(self.lookups.uid_input.clone()),
+                    .child(uid_input),
             )
             .child(div().flex().items_center().flex_wrap().gap_3()
                 .child(Checkbox::new("uid-organizations")
@@ -528,9 +564,9 @@ impl AlbumsPane {
                         cx.notify();
                     })))
                 .child(button("run-uid-lookup", if enabled { tr("Find UID") } else { tr("Searching…") },
-                    enabled && can_search, false, cx, Self::lookup_uid)))
+                    enabled && can_search, false, cx, |pane, _, cx| pane.lookup_uid(cx))))
             .when_some(self.lookups.current_uid(cx), |this, response| match &response.outcome {
-                Err(err) => this.child(error_line(err)),
+                Err(err) => this.child(error_line(err, cx)),
                 Ok(result) => this.child(Self::render_uid_result(
                     result,
                     &self.lookup_action(response.id),
@@ -572,10 +608,9 @@ impl AlbumsPane {
                     div()
                         .debug_selector(|| "lookup-uid-errors".into())
                         .children(
-                            result
-                                .errors
-                                .iter()
-                                .map(|err| error_line(&format!("{}: {}", err.target, err.error))),
+                            result.errors.iter().map(|err| {
+                                error_line(&format!("{}: {}", err.target, err.error), cx)
+                            }),
                         ),
                 )
             })
@@ -590,7 +625,7 @@ impl AlbumsPane {
                     .p_2()
                     .text_sm()
                     .border_b_1()
-                    .border_color(tone(Tone::Border))
+                    .border_color(cx.theme().border)
                     .child(format!("{} · UID {}", user.screen_name, user.uid))
                     .child(format!(
                         "{} followers · {}{}",
@@ -618,7 +653,7 @@ impl AlbumsPane {
                             can_edit && !added,
                             false,
                             cx,
-                            move |pane, cx| pane.add_found_uid(&action, &uid, cx),
+                            move |pane, window, cx| pane.add_found_uid(&action, &uid, window, cx),
                         )
                         .debug_selector(move || format!("lookup-add-uid-{index}")),
                     )
@@ -626,7 +661,7 @@ impl AlbumsPane {
     }
 }
 
-fn card(title: &'static str) -> Div {
+fn card(title: &'static str, cx: &App) -> Div {
     div()
         .flex_1()
         .min_w(px(280.))
@@ -636,14 +671,14 @@ fn card(title: &'static str) -> Div {
         .p_3()
         .border_1()
         .rounded_md()
-        .border_color(tone(Tone::Border))
+        .border_color(cx.theme().border)
         .child(div().font_weight(gpui::FontWeight::BOLD).child(title))
 }
 
-fn error_line(err: &str) -> Div {
+fn error_line(err: &str, cx: &App) -> Div {
     div()
         .text_sm()
-        .text_color(tone(Tone::Danger))
+        .text_color(cx.theme().danger)
         .child(err.to_owned())
 }
 
@@ -815,8 +850,8 @@ mod tests {
                 .expect("release filtered results");
             cx.run_until_parked();
 
-            pane.update(cx, |pane, cx| {
-                pane.add_found_uid(&old_action, "222222", cx);
+            pane.update_in(cx, |pane, window, cx| {
+                pane.add_found_uid(&old_action, "222222", window, cx);
                 assert!(
                     pane.draft.uids_text.is_empty(),
                     "the obsolete button callback is harmless"
@@ -900,19 +935,19 @@ mod tests {
             let actions = current_actions(&cx, &pane);
             assert_eq!(actions.0.result_id, old_actions.0.result_id);
             assert_eq!(actions.1.result_id, old_actions.1.result_id);
-            pane.update(&mut cx, |pane, cx| {
-                assert_lookup_actions_blocked(pane, &old_actions, cx);
+            pane.update_in(&mut cx, |pane, window, cx| {
+                assert_lookup_actions_blocked(pane, &old_actions, window, cx);
                 pane.stage = Stage::Profile;
-                assert_lookup_actions_blocked(pane, &actions, cx);
+                assert_lookup_actions_blocked(pane, &actions, window, cx);
                 pane.stage = Stage::Lookups;
                 pane.confirmation = Some(Confirmation::Remove {
                     id: 1,
                     name: "Fixture B".into(),
                 });
-                assert_lookup_actions_blocked(pane, &actions, cx);
-                pane.revert(cx);
+                assert_lookup_actions_blocked(pane, &actions, window, cx);
+                pane.revert(window, cx);
                 // Even a clean revert of the same saved album replaces its draft.
-                assert_lookup_actions_blocked(pane, &actions, cx);
+                assert_lookup_actions_blocked(pane, &actions, window, cx);
             });
             cx.run_until_parked();
 
@@ -936,36 +971,34 @@ mod tests {
             let (_, before) = current_actions(&cx, &pane);
             let prior_focus = cx.update(|window, app| window.focused(app));
             let position = press_add(&mut cx);
-            let focus = cx
-                .update(|window, app| window.focused(app))
-                .expect("the Add control takes focus on press");
-            assert_ne!(prior_focus.as_ref(), Some(&focus));
+            // Kit buttons intentionally do not steal keyboard focus on mouse down.
+            assert_eq!(cx.update(|window, app| window.focused(app)), prior_focus);
 
-            pane.update(&mut cx, |pane, cx| {
+            pane.update_in(&mut cx, |pane, window, cx| {
                 let albums = pane.albums.clone();
-                reload_fixture_roster(pane, albums, cx);
+                reload_fixture_roster(pane, albums, window, cx);
             });
             cx.run_until_parked();
             let (_, after) = current_actions(&cx, &pane);
             assert_eq!(after.draft_generation, before.draft_generation);
             assert_eq!(after.result_id, before.result_id);
             assert_eq!(after.original_name.as_deref(), Some("Fixture A"));
-            assert!(cx.update(|window, _| focus.is_focused(window)));
+            assert_eq!(cx.update(|window, app| window.focused(app)), prior_focus);
             release_add(&mut cx, position);
             pane.read_with(&cx, |pane, _| {
                 assert_eq!(pane.draft.uids_text, "100001, 333333");
                 assert_eq!(pane.baseline.uids_text, "100001");
             });
 
-            pane.update(&mut cx, |pane, cx| {
-                pane.revert(cx);
+            pane.update_in(&mut cx, |pane, window, cx| {
+                pane.revert(window, cx);
                 let unchanged = pane.lookup_action(after.result_id);
                 let mut albums = pane.albums.clone();
                 let selected = albums.first_mut().expect("Fixture A");
                 assert_eq!(selected.name, "Fixture A");
                 selected.uids = vec!["100003".into()];
-                reload_fixture_roster(pane, albums, cx);
-                pane.add_found_uid(&unchanged, "333333", cx);
+                reload_fixture_roster(pane, albums, window, cx);
+                pane.add_found_uid(&unchanged, "333333", window, cx);
                 assert_eq!(pane.selected.as_deref(), Some("Fixture A"));
                 assert_eq!(pane.draft.uids_text, "100003");
                 assert!(!pane.is_lookup_owner_current(&unchanged));
@@ -975,6 +1008,7 @@ mod tests {
         fn reload_fixture_roster(
             pane: &mut AlbumsPane,
             albums: Vec<AlbumConfigDto>,
+            window: &mut Window,
             cx: &mut Context<'_, AlbumsPane>,
         ) {
             pane.set_roster(
@@ -984,13 +1018,14 @@ mod tests {
                     albums,
                 },
                 None,
+                window,
                 cx,
             );
             cx.notify();
         }
 
         fn prepare_both_lookups(cx: &mut VisualTestContext, pane: &Entity<AlbumsPane>) {
-            pane.update(cx, |pane, cx| {
+            pane.update_in(cx, |pane, window, cx| {
                 pane.albums = [("Fixture A", "100001"), ("Fixture B", "100002")]
                     .into_iter()
                     .map(|(name, uid)| AlbumConfigDto {
@@ -1000,7 +1035,7 @@ mod tests {
                         overrides: AlbumOverrides::default(),
                     })
                     .collect();
-                pane.select(Some("Fixture A".into()), cx);
+                pane.select(Some("Fixture A".into()), window, cx);
             });
             let (sino, uid) = pane.read_with(cx, |pane, _| {
                 (
@@ -1066,7 +1101,9 @@ mod tests {
         fn switch_draft_while_pressing_add(cx: &mut VisualTestContext, pane: &Entity<AlbumsPane>) {
             let position = press_add(cx);
             pane.read_with(cx, |pane, _| assert_eq!(pane.draft.uids_text, "100001"));
-            pane.update(cx, |pane, cx| pane.select(Some("Fixture B".into()), cx));
+            pane.update_in(cx, |pane, window, cx| {
+                pane.select(Some("Fixture B".into()), window, cx);
+            });
             cx.run_until_parked();
             release_add(cx, position);
             pane.read_with(cx, |pane, _| assert_eq!(pane.draft.uids_text, "100002"));
@@ -1075,18 +1112,19 @@ mod tests {
         fn assert_lookup_actions_blocked(
             pane: &mut AlbumsPane,
             (reading, uid): &(LookupAction, LookupAction),
+            window: &mut Window,
             cx: &mut Context<'_, AlbumsPane>,
         ) {
-            pane.use_lookup_name(reading, Field::Name, "Bắc Kinh", cx);
-            pane.add_found_uid(uid, "333333", cx);
+            pane.use_lookup_name(reading, Field::Name, "Bắc Kinh", window, cx);
+            pane.add_found_uid(uid, "333333", window, cx);
             assert_eq!(pane.draft.name, "Fixture B");
             assert_eq!(pane.draft.uids_text, "100002");
         }
 
-        fn edit_query(cx: &mut VisualTestContext, input: &Entity<Input>, text: &str) {
+        fn edit_query(cx: &mut VisualTestContext, input: &Entity<InputState>, text: &str) {
             cx.update(|window, app| {
                 input.update(app, |field, cx| {
-                    let length = field.text().encode_utf16().count();
+                    let length = field.value().encode_utf16().count();
                     field.replace_text_in_range(Some(0..length), text, window, cx);
                 });
             });

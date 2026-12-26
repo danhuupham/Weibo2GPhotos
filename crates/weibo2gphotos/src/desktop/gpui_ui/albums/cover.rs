@@ -6,14 +6,19 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{Tone, card, eyebrow, paint_scope, tone};
+use crate::desktop::gpui_ui::theme::{card, eyebrow, paint_scope};
 use gpui::{
-    ClipboardItem, Context, Div, ElementId, ObjectFit, Render, RenderImage, Role, SharedString,
-    Stateful, Window, div, img, prelude::*, px,
+    ClipboardItem, Context, Div, ElementId, ObjectFit, RenderImage, Role, SharedString, Stateful,
+    Window, div, img, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, button::Button,
-    scroll::ScrollableElement as _, skeleton::Skeleton,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    button::Button,
+    checkbox::Checkbox,
+    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    scroll::ScrollableElement as _,
+    skeleton::Skeleton,
+    tooltip::Tooltip,
 };
 use w2g_core::net::sina_cdn::ThumbSize;
 use w2g_db::ReadOnlyDb;
@@ -26,10 +31,10 @@ use w2g_sync::maint::set_covers::ExactCoverScope;
 use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::types::JobStartReq;
 
+use super::super::studio_input;
 use super::super::thumbnails::{cdn_fetcher, load_thumbnail};
 use super::{
-    AlbumRosterTooltip, AlbumsPane, Confirmation, RailFilter, album_read_status, button,
-    matches_query, primary_button,
+    AlbumsPane, Confirmation, RailFilter, album_read_status, button, matches_query, primary_button,
 };
 
 #[derive(Default)]
@@ -60,19 +65,19 @@ enum CoverNotice {
 }
 
 impl CoverNotice {
-    fn line(&self) -> Stateful<Div> {
+    fn line(&self, cx: &gpui::App) -> Stateful<Div> {
         let (color, text) = match self {
             Self::Picked(title) => (
-                Tone::Success,
+                cx.theme().success,
                 message("Picked a cover locally for {}.", &[title]),
             ),
             Self::AlbumRequired => (
-                Tone::Danger,
+                cx.theme().danger,
                 tr("Select a loaded album before applying its covers.").to_owned(),
             ),
-            Self::PreviewStarted => (Tone::Success, tr("Cover preview started.").to_owned()),
-            Self::UpdateStarted => (Tone::Success, tr("Cover update started.").to_owned()),
-            Self::Failure(detail) => (Tone::Danger, detail.clone()),
+            Self::PreviewStarted => (cx.theme().success, tr("Cover preview started.").to_owned()),
+            Self::UpdateStarted => (cx.theme().success, tr("Cover update started.").to_owned()),
+            Self::Failure(detail) => (cx.theme().danger, detail.clone()),
         };
         cover_feedback_line("cover-job-notice", color, text)
     }
@@ -412,6 +417,7 @@ impl AlbumsPane {
         &mut self,
         cell: PickerCell,
         expected_slot: CoverSlotKey,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if self.cover_review_open()
@@ -430,9 +436,9 @@ impl AlbumsPane {
         let task = cx.background_spawn(async move {
             picker.pick_cover_target_if_current_blocking(&cell.uid, &cell.pid, expected_slot)
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            let _result = this.update(cx, |pane, cx| {
+            let _result = this.update_in(cx, |pane, window, cx| {
                 pane.covers.picking = false;
                 match result {
                     Ok((target, roster)) => {
@@ -440,7 +446,7 @@ impl AlbumsPane {
                         if pane.covers.focus_name == focus_at_pick
                             && pane.covers.target == target_at_pick
                         {
-                            pane.advance_cover(cx);
+                            pane.advance_cover(window, cx);
                         }
                         pane.set_cover_notice(CoverNotice::Picked(target.title));
                         pane.load_covers(cx);
@@ -454,7 +460,7 @@ impl AlbumsPane {
         cx.notify();
     }
 
-    fn advance_cover(&mut self, cx: &mut Context<'_, Self>) {
+    fn advance_cover(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(target) = self.covers.target else {
             return;
         };
@@ -475,7 +481,7 @@ impl AlbumsPane {
         if self.is_dirty() {
             return;
         }
-        let q = w2g_core::text::vietnamese_fold(self.search.read(cx).text().trim());
+        let q = w2g_core::text::vietnamese_fold(self.search.read(cx).value().trim());
         let next = self
             .albums
             .iter()
@@ -487,7 +493,7 @@ impl AlbumsPane {
                     && self.covers.needs_cover(&album.name)
             });
         if let Some(next) = next {
-            self.select(Some(next.name.clone()), cx);
+            self.select(Some(next.name.clone()), window, cx);
         }
     }
 
@@ -595,7 +601,7 @@ impl AlbumsPane {
         })
     }
 
-    pub(super) fn render_binding(&self, cx: &mut Context<'_, Self>) -> Div {
+    pub(super) fn render_binding(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let label = if self.covers.focus_error.is_some() {
             tr("Local binding status unavailable.")
         } else if self.covers.focused.primary_id.is_some() {
@@ -605,7 +611,18 @@ impl AlbumsPane {
         };
         let target = self.unbound_binding_target();
         let refreshing = self.loading || self.covers.loading;
-        div().relative().mt_3().p_3().rounded_md().border_1().border_color(tone(Tone::Border))
+        let destination_input = target.map(|_| {
+            studio_input(
+                &self.destination,
+                "Google Photos album ID",
+                "Google Photos album ID",
+                self.writing,
+                window,
+                cx,
+            )
+        });
+        let destination_nonempty = !self.destination.read(cx).value().trim().is_empty();
+        div().relative().mt_3().p_3().rounded_md().border_1().border_color(cx.theme().border)
             .flex().flex_col().gap_2().text_sm().when_else(
                 self.reading_first_binding(),
                 |panel| panel.child(binding_placeholder("album-binding-loading", tr("Checking local binding…"), cx)),
@@ -615,16 +632,16 @@ impl AlbumsPane {
                 panel.child(album_read_status("album-binding-refresh", tr("Checking local binding…"))
                     .absolute().size_1())
             })
-            .when_some(target, |this, album_num| {
+            .when_some(target.zip(destination_input), |this, (album_num, input)| {
                 this.child(tr("Save your profile first. Paste an existing album ID to verify access and link it locally."))
-                    .child(self.destination.clone())
+                    .child(input)
                     .child(button("review-binding", tr("Review destination…"),
-                        !refreshing && !self.writing && !self.is_dirty() && !self.destination.read(cx).text().trim().is_empty(),
-                        false, cx, move |pane, cx| {
+                        !refreshing && !self.writing && !self.is_dirty() && destination_nonempty,
+                        false, cx, move |pane, _, cx| {
                             let Some(name) = pane.selected.clone() else { return };
                             if pane.loading || pane.covers.loading || pane.writing || pane.is_dirty()
                                 || pane.unbound_binding_target() != Some(album_num) { return; }
-                            let destination = pane.destination.read(cx).text().trim().to_owned();
+                            let destination = pane.destination.read(cx).value().trim().to_owned();
                             if destination.is_empty() { return; }
                             pane.review_id = pane.review_id.wrapping_add(1);
                             pane.confirmation = Some(Confirmation::Bind {
@@ -637,7 +654,7 @@ impl AlbumsPane {
             .child(tr("To inspect or bind, run weibo2gphotos album bind --name <exact saved title> --json."))
             .child(tr("Verify the chosen ID using --id and --json without --apply first. Apply only the verified ID, or deliberately choose --create with --apply. Changing an existing ID also requires --replace."))
             .when_some(self.selected.clone(), |this, name| this.child(
-                button("copy-cover-album-name", tr("Copy exact saved title"), true, false, cx, move |_, cx| {
+                button("copy-cover-album-name", tr("Copy exact saved title"), true, false, cx, move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
                 })))
     }
@@ -677,13 +694,15 @@ impl AlbumsPane {
                 )
                 .into_any_element()
             } else {
-                eyebrow(label)
+                eyebrow(label, cx)
                     .id("cover-binding")
                     .role(Role::Status)
                     .aria_label(label)
                     .w_full()
                     .whitespace_normal()
-                    .tooltip(move |_, cx| cx.new(|_| AlbumRosterTooltip(label.into())).into())
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(label).max_w(px(400.)).build(window, cx)
+                    })
                     .into_any_element()
             })
     }
@@ -749,13 +768,18 @@ impl AlbumsPane {
                             .items_center()
                             .gap_2()
                             .when(show_hint, |row| {
-                                row.child(div().text_xs().text_color(tone(Tone::Muted)).child(
-                                    if compact || pagination.is_some() {
-                                        tr("Click a photo to pick locally.")
-                                    } else {
-                                        tr("Click a photo to pick locally · Preview and Apply below.")
-                                    },
-                                ))
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(if compact || pagination.is_some() {
+                                            tr("Click a photo to pick locally.")
+                                        } else {
+                                            tr(
+                                                "Click a photo to pick locally · Preview and Apply below.",
+                                            )
+                                        }),
+                                )
                             })
                             .when_some(pagination, ParentElement::child),
                     ),
@@ -765,7 +789,7 @@ impl AlbumsPane {
             } else if self.reading_first_binding() && !self.creating && self.selected.is_some() {
                 cover_grid_placeholder(available, cx)
             } else {
-                self.render_cover_empty()
+                self.render_cover_empty(cx)
             })
     }
 
@@ -781,6 +805,8 @@ impl AlbumsPane {
         let prev_page = page.saturating_sub(1);
         let next_page = (page + 1).min(total_pages - 1);
         let enabled = !self.cover_review_open();
+        let prev_enabled = enabled && page > 0;
+        let next_enabled = enabled && page + 1 < total_pages;
         Some(
             div()
                 .flex()
@@ -792,28 +818,38 @@ impl AlbumsPane {
                         .debug_selector(|| "cover-page-summary".to_owned())
                         .role(Role::Status)
                         .text_xs()
-                        .text_color(tone(Tone::Muted))
+                        .text_color(cx.theme().muted_foreground)
                         .child(message("Page {} of {}", &[&(page + 1), &total_pages])),
                 )
                 .child(
-                    cover_page_button(
-                        "cover-page-prev",
-                        tr("Previous"),
-                        enabled && page > 0,
-                        cx,
-                        move |pane, cx| pane.set_cover_page(prev_page, cx),
-                    )
-                    .debug_selector(|| "cover-page-prev".to_owned()),
+                    Button::new("cover-page-prev")
+                        .xsmall()
+                        .h(px(27.))
+                        .px_2()
+                        .label(tr("Previous"))
+                        .disabled(!prev_enabled)
+                        .when(!prev_enabled, |item| item.role(Role::Label).tab_stop(false))
+                        .debug_selector(|| "cover-page-prev".to_owned())
+                        .when(prev_enabled, |item| {
+                            item.on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.set_cover_page(prev_page, cx);
+                            }))
+                        }),
                 )
                 .child(
-                    cover_page_button(
-                        "cover-page-next",
-                        tr("Next"),
-                        enabled && page + 1 < total_pages,
-                        cx,
-                        move |pane, cx| pane.set_cover_page(next_page, cx),
-                    )
-                    .debug_selector(|| "cover-page-next".to_owned()),
+                    Button::new("cover-page-next")
+                        .xsmall()
+                        .h(px(27.))
+                        .px_2()
+                        .label(tr("Next"))
+                        .disabled(!next_enabled)
+                        .when(!next_enabled, |item| item.role(Role::Label).tab_stop(false))
+                        .debug_selector(|| "cover-page-next".to_owned())
+                        .when(next_enabled, |item| {
+                            item.on_click(cx.listener(move |pane, _, _, cx| {
+                                pane.set_cover_page(next_page, cx);
+                            }))
+                        }),
                 ),
         )
     }
@@ -823,7 +859,7 @@ impl AlbumsPane {
         album: &PickerAlbum,
         visible_cells: &[PickerCell],
         cx: &mut Context<'_, Self>,
-    ) -> Option<Div> {
+    ) -> Option<Stateful<Div>> {
         let saved = album.cover_cell.as_ref()?;
         if visible_cells
             .iter()
@@ -838,42 +874,14 @@ impl AlbumsPane {
         let jump_page = saved_rank.map(|rank_idx| rank_idx / COVER_PAGE_SIZE);
         let thumbnail = self.covers.thumbnails.get(&saved.pid);
         let unavailable = matches!(thumbnail, Some(None));
-        let pill_label = match saved_rank {
-            Some(rank_idx) => message(
-                "Current cover · Page {}",
-                &[&(rank_idx / COVER_PAGE_SIZE + 1)],
-            ),
-            None if album.cells.len() >= COVER_CELL_LIMIT => {
-                message("Current cover · outside top {}", &[&COVER_CELL_LIMIT])
-            }
-            None => tr("Current cover · saved").to_owned(),
-        };
-        let mut caption = match saved_rank {
-            Some(rank_idx) => message(
-                "Current cover · Rank #{} on page {} (click to view)",
-                &[&(rank_idx + 1), &(rank_idx / COVER_PAGE_SIZE + 1)],
-            ),
-            None if album.cells.len() >= COVER_CELL_LIMIT => message(
-                "Current cover · outside top {} · {}",
-                &[&COVER_CELL_LIMIT, &saved.pid],
-            ),
-            None => message("Current cover · {}", &[&saved.pid]),
-        };
-        if unavailable {
-            caption.push_str(tr(" · preview unavailable"));
-        }
+        let (pill_label, caption) =
+            current_cover_pill_labels(album.cells.len(), &saved.pid, saved_rank, unavailable);
         let tooltip_caption = SharedString::from(caption.clone());
         let tooltip_image = thumbnail.and_then(|entry| entry.as_ref().map(Arc::clone));
-        let base = div()
+        let content = div()
             .flex()
             .items_center()
             .gap_1p5()
-            .h(px(29.))
-            .px_1p5()
-            .rounded_md()
-            .border_1()
-            .border_color(tone(Tone::Accent))
-            .bg(tone(Tone::Selected))
             .child(
                 div()
                     .debug_selector(|| "cover-current-saved-preview".to_owned())
@@ -882,61 +890,73 @@ impl AlbumsPane {
                     .overflow_hidden()
                     .rounded_sm()
                     .border_1()
-                    .border_color(tone(Tone::Accent))
-                    .bg(tone(Tone::Inset))
-                    .child(current_cover_thumbnail(thumbnail)),
+                    .border_color(cx.theme().primary)
+                    .bg(cx.theme().muted)
+                    .child(current_cover_thumbnail(thumbnail, cx)),
             )
             .child(
                 div()
                     .debug_selector(|| "cover-picked-badge".to_owned())
                     .flex_none()
-                    .text_color(tone(Tone::Accent))
+                    .text_color(cx.theme().primary)
                     .child(Icon::new(IconName::Check).size_3()),
             )
             .child(
                 div()
                     .text_xs()
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(tone(Tone::Text))
+                    .text_color(cx.theme().foreground)
                     .whitespace_nowrap()
                     .child(pill_label),
             );
         let pill = if let Some(target_page) = jump_page {
             let enabled = !self.cover_review_open();
-            base.id("cover-jump-saved")
+            Button::new("cover-jump-saved")
+                .small()
+                .h(px(29.))
+                .px_1p5()
+                .selected(true)
+                .disabled(!enabled)
+                .when(!enabled, |pill| pill.role(Role::Label).tab_stop(false))
+                .accessibility_label(caption)
                 .debug_selector(|| "cover-jump-saved".to_owned())
-                .role(if enabled { Role::Button } else { Role::Label })
-                .aria_label(caption)
-                .tooltip(move |_, cx| {
-                    let image = tooltip_image.clone();
-                    let caption = tooltip_caption.clone();
-                    cx.new(|_| CurrentCoverTooltip { image, caption }).into()
-                })
                 .when(enabled, |pill| {
-                    pill.focusable()
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .hover(|style| style.bg(tone(Tone::Hover)))
-                        .focus_visible(|style| style.border_color(tone(Tone::Text)))
-                        .on_click(cx.listener(move |pane, _, _, cx| {
-                            pane.set_cover_page(target_page, cx);
-                        }))
+                    pill.on_click(cx.listener(move |pane, _, _, cx| {
+                        pane.set_cover_page(target_page, cx);
+                    }))
                 })
+                .child(content)
+                .into_any_element()
         } else {
-            base.id("cover-current-saved")
+            div()
+                .id("cover-current-saved")
                 .debug_selector(|| "cover-current-saved".to_owned())
                 .role(Role::Status)
                 .aria_label(caption)
-                .tooltip(move |_, cx| {
-                    let image = tooltip_image.clone();
-                    let caption = tooltip_caption.clone();
-                    cx.new(|_| CurrentCoverTooltip { image, caption }).into()
-                })
+                .flex()
+                .items_center()
+                .h(px(29.))
+                .px_1p5()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().primary)
+                .bg(cx.theme().list_active)
+                .child(content)
+                .into_any_element()
         };
         Some(
             div()
+                .id("cover-current-saved-host")
                 .when(jump_page.is_some(), |wrap| {
                     wrap.debug_selector(|| "cover-current-saved".to_owned())
+                })
+                .tooltip(move |window, cx| {
+                    current_cover_tooltip(
+                        tooltip_image.clone(),
+                        tooltip_caption.clone(),
+                        window,
+                        cx,
+                    )
                 })
                 .child(pill),
         )
@@ -950,7 +970,7 @@ impl AlbumsPane {
             .gap_2()
             .when(self.reading_first_binding(), |row| {
                 // Reserve one target row at the active text size until the bindings arrive.
-                row.child(super::album_control_frame().invisible().child("\u{a0}"))
+                row.child(div().h(px(29.)).invisible())
             })
             .children(
                 self.covers
@@ -978,30 +998,30 @@ impl AlbumsPane {
                             !reviewing && !self.covers.picking,
                             active,
                             cx,
-                            move |pane, cx| pane.set_cover_target(year, cx),
+                            move |pane, _, cx| pane.set_cover_target(year, cx),
                         )
                         .debug_selector(move || format!("cover-target-{idx}"))
                         .when_else(
                             reviewing,
-                            |item| item.role(Role::Label),
-                            |item| item.aria_toggled(active.into()),
+                            |item| item.role(Role::Label).tab_stop(false),
+                            |item| item.toggled(active),
                         )
                     }),
             )
     }
 
-    fn render_cover_empty(&self) -> Div {
+    fn render_cover_empty(&self, cx: &gpui::App) -> Div {
         let (title, detail, color) = if self.creating || self.selected.is_none() {
             (
                 tr("No album selected"),
                 tr("Choose a saved album from the library to view its cover candidates."),
-                Tone::Muted,
+                cx.theme().muted_foreground,
             )
         } else if let Some(error) = &self.covers.focus_error {
             (
                 tr("Cover candidates could not be read"),
                 error.as_str(),
-                Tone::Danger,
+                cx.theme().danger,
             )
         } else {
             (
@@ -1009,7 +1029,7 @@ impl AlbumsPane {
                 tr(
                     "Uploaded photos with a saved media key can be picked here. You can check this album in Photos.",
                 ),
-                Tone::Muted,
+                cx.theme().muted_foreground,
             )
         };
         div().child(
@@ -1017,22 +1037,19 @@ impl AlbumsPane {
                 .id("album-cover-status")
                 .role(Role::Status)
                 .min_h(px(148.))
-                .p_4()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .items_center()
-                .gap_2()
                 .rounded_lg()
                 .border_1()
-                .border_color(tone(Tone::Border))
-                .bg(tone(Tone::Inset))
-                .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+                .border_color(cx.theme().border)
+                .bg(cx.theme().muted)
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(tone(color))
-                        .child(detail.to_owned()),
+                    Empty::new().p_4().header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child(title))
+                            .description(
+                                EmptyDescription::new()
+                                    .child(div().text_color(color).child(detail.to_owned())),
+                            ),
+                    ),
                 ),
         )
     }
@@ -1091,7 +1108,7 @@ impl AlbumsPane {
                                         .min_h_0()
                                         .min_w_0()
                                         .overflow_hidden()
-                                        .child(self.cover_feedback_text(cached_error))
+                                        .child(self.cover_feedback_text(cached_error, cx))
                                         .vertical_scrollbar(&self.covers.feedback_scroll),
                                 )
                             }),
@@ -1100,7 +1117,6 @@ impl AlbumsPane {
                         row.child(
                             Button::new("retry-cover-refresh")
                                 .small()
-                                .outline()
                                 .label(tr("Retry"))
                                 .track_focus(&self.retry_cover_focus)
                                 .disabled(self.covers.loading)
@@ -1114,8 +1130,9 @@ impl AlbumsPane {
             )
     }
 
-    fn cover_feedback_text(&self, cached_error: Option<&str>) -> Stateful<Div> {
+    fn cover_feedback_text(&self, cached_error: Option<&str>, cx: &gpui::App) -> Stateful<Div> {
         let scroll = self.covers.feedback_scroll.clone();
+        let focus_accent = cx.theme().primary;
         div()
             .id("cover-feedback")
             .debug_selector(|| "cover-feedback".into())
@@ -1132,7 +1149,7 @@ impl AlbumsPane {
             .tab_index(0)
             .border_1()
             .border_color(gpui::transparent_black())
-            .focus_visible(|style| style.border_color(tone(Tone::Accent)))
+            .focus_visible(move |style| style.border_color(focus_accent))
             .on_key_down(move |event, window, cx| {
                 let max = scroll.max_offset().y;
                 if event.keystroke.modifiers.modified() || max <= px(0.) {
@@ -1157,16 +1174,16 @@ impl AlbumsPane {
                 cx.stop_propagation();
             })
             .when_some(self.covers.notice.as_ref(), |body, notice| {
-                body.child(notice.line())
+                body.child(notice.line(cx))
             })
             .when_some(self.notice.as_ref(), |body, notice| {
-                let (color, label) = super::album_notice_label(notice);
+                let (color, label) = super::album_notice_label(notice, cx);
                 body.child(cover_feedback_line("cover-album-notice", color, label))
             })
             .when_some(cached_error, |body, error| {
                 body.child(cover_feedback_line(
                     "cover-cached-error",
-                    Tone::Danger,
+                    cx.theme().danger,
                     message(
                         "Could not refresh cover candidates. Showing the last loaded set. {}",
                         &[&error],
@@ -1185,7 +1202,7 @@ impl AlbumsPane {
 
     pub(super) fn render_cover_actions(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
         let scope_ready = self.cover_scope_ready();
-        card()
+        card(cx)
             .flex_none()
             .px_3()
             .py_2()
@@ -1203,7 +1220,7 @@ impl AlbumsPane {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .when(!compact, |row| row.child(eyebrow("APPLY")))
+                            .when(!compact, |row| row.child(eyebrow("APPLY", cx)))
                             .child(self.render_cover_scope(compact, cx)),
                     )
                     .child(
@@ -1222,9 +1239,9 @@ impl AlbumsPane {
                                     },
                                     scope_ready,
                                     cx,
-                                    |pane, cx| pane.plan_cover_job(true, cx),
+                                    |pane, _, cx| pane.plan_cover_job(true, cx),
                                 )
-                                .aria_label(tr("Preview cover changes"))
+                                .accessibility_label(tr("Preview cover changes"))
                                 .debug_selector(|| "preview-covers".into()),
                             )
                             .child(
@@ -1234,7 +1251,7 @@ impl AlbumsPane {
                                     scope_ready,
                                     false,
                                     cx,
-                                    |pane, cx| pane.plan_cover_job(false, cx),
+                                    |pane, _, cx| pane.plan_cover_job(false, cx),
                                 )
                                 .when(scope_ready, |apply| {
                                     apply.track_focus(&self.apply_cover_focus)
@@ -1249,6 +1266,7 @@ impl AlbumsPane {
         div()
             .flex()
             .flex_wrap()
+            .items_center()
             .gap_2()
             .child(
                 button(
@@ -1261,13 +1279,13 @@ impl AlbumsPane {
                     true,
                     !self.covers.all_albums,
                     cx,
-                    |pane, cx| {
+                    |pane, _, cx| {
                         pane.change_cover_scope(false, cx);
                     },
                 )
                 .debug_selector(|| "cover-this-album".into())
-                .aria_label(tr("Selected album only"))
-                .aria_toggled((!self.covers.all_albums).into()),
+                .accessibility_label(tr("Selected album only"))
+                .toggled(!self.covers.all_albums),
             )
             .child(
                 button(
@@ -1276,71 +1294,31 @@ impl AlbumsPane {
                     true,
                     self.covers.all_albums,
                     cx,
-                    |pane, cx| {
+                    |pane, _, cx| {
                         pane.change_cover_scope(true, cx);
                     },
                 )
                 .debug_selector(|| "cover-all-albums".into())
-                .aria_toggled(self.covers.all_albums.into()),
+                .toggled(self.covers.all_albums),
             )
             .child(self.render_force_toggle(cx))
     }
 
-    fn render_force_toggle(&self, cx: &mut Context<'_, Self>) -> Stateful<Div> {
-        let checked = self.covers.force;
-        // Use a focus-taking control so clicking Force moves keyboard focus off
-        // Preview/Apply before any subsequent Enter or Space press.
-        div()
-            .id("cover-force")
+    fn render_force_toggle(&self, cx: &mut Context<'_, Self>) -> Checkbox {
+        Checkbox::new("cover-force")
+            .label(tr("Force re-apply"))
+            .checked(self.covers.force)
             .debug_selector(|| "cover-force".into())
-            .role(Role::CheckBox)
-            .aria_label(tr("Force re-apply"))
-            .aria_toggled(checked.into())
-            .focusable()
-            .tab_index(0)
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .min_h(px(29.))
-            .rounded_md()
-            .border_1()
-            .border_color(tone(if checked { Tone::Accent } else { Tone::Border }))
-            .bg(tone(if checked {
-                Tone::Selected
-            } else {
-                Tone::Surface
-            }))
-            .text_sm()
-            .text_color(tone(Tone::Text))
-            .hover(|style| style.bg(tone(Tone::Hover)))
-            .focus_visible(move |style| {
-                style.border_color(tone(if checked { Tone::Text } else { Tone::Accent }))
-            })
-            .on_click(cx.listener(|pane, _, _, cx| {
-                pane.covers.force = !pane.covers.force;
+            .on_change(cx.listener(|pane, checked, window, cx| {
+                pane.covers.force = *checked;
                 pane.dismiss_review(cx);
+                // Kit Checkbox intentionally does not take focus on pointer down;
+                // move focus off Preview/Apply so a subsequent Enter/Space cannot fire them.
+                if !window.last_input_was_keyboard() {
+                    pane.pane_focus.focus(window, cx);
+                }
                 cx.notify();
             }))
-            .child(
-                div()
-                    .size(px(15.))
-                    .flex_none()
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(tone(if checked { Tone::Accent } else { Tone::Muted }))
-                    .bg(tone(if checked { Tone::Accent } else { Tone::Inset }))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(checked, |box_| {
-                        box_.text_color(tone(Tone::OnAccent))
-                            .child(Icon::new(IconName::Check).size_3())
-                    }),
-            )
-            .child(tr("Force re-apply"))
     }
 
     fn change_cover_scope(&mut self, all_albums: bool, cx: &mut Context<'_, Self>) {
@@ -1443,11 +1421,11 @@ impl AlbumsPane {
             .flex_none()
             .overflow_hidden()
             .rounded_md()
-            .bg(tone(Tone::Inset))
+            .bg(cx.theme().muted)
             .when_else(
                 picked,
-                |el| el.border_2().border_color(tone(Tone::Accent)),
-                |el| el.border_1().border_color(tone(Tone::Border)).p(px(1.)),
+                |el| el.border_2().border_color(cx.theme().primary),
+                |el| el.border_1().border_color(cx.theme().border).p(px(1.)),
             )
             .child(cover_candidate_preview(
                 self.covers.thumbnails.get(&cell.pid),
@@ -1466,8 +1444,8 @@ impl AlbumsPane {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .bg(tone(Tone::Accent))
-                        .text_color(tone(Tone::OnAccent))
+                        .bg(cx.theme().primary)
+                        .text_color(cx.theme().primary_foreground)
                         .child(Icon::new(IconName::Check).size_3()),
                 )
             });
@@ -1475,17 +1453,21 @@ impl AlbumsPane {
             return tile;
         }
         let item = cell.clone();
+        let accent = cx.theme().primary;
+        let focus_border = if picked {
+            cx.theme().foreground
+        } else {
+            accent
+        };
         // GPUI's focusable `on_click` natively handles pointer release plus unmodified
         // Enter/Space key-up with focus-generation checking.
         tile.focusable()
             .tab_index(0)
             .cursor_pointer()
-            .hover(|style| style.border_color(tone(Tone::Accent)))
-            .focus_visible(move |style| {
-                style.border_color(tone(if picked { Tone::Text } else { Tone::Accent }))
-            })
-            .on_click(cx.listener(move |pane, _, _, cx| {
-                pane.pick_cover(item.clone(), expected_slot, cx);
+            .hover(move |style| style.border_color(accent))
+            .focus_visible(move |style| style.border_color(focus_border))
+            .on_click(cx.listener(move |pane, _, window, cx| {
+                pane.pick_cover(item.clone(), expected_slot, window, cx);
             }))
     }
 }
@@ -1497,7 +1479,7 @@ const FALLBACK_COVER_TILE: f32 = 96.;
 const MAX_COVER_TILE: f32 = 224.;
 const MAX_COVER_COLUMNS: usize = 8;
 
-fn cover_feedback_line(id: &'static str, color: Tone, label: String) -> Stateful<Div> {
+fn cover_feedback_line(id: &'static str, color: gpui::Hsla, label: String) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -1506,7 +1488,7 @@ fn cover_feedback_line(id: &'static str, color: Tone, label: String) -> Stateful
         .flex_none()
         .min_w_0()
         .text_sm()
-        .text_color(tone(color))
+        .text_color(color)
         .child(label)
 }
 
@@ -1520,19 +1502,21 @@ fn cell_matches_saved_cover(album: &PickerAlbum, cell: &PickerCell) -> bool {
     }
 }
 
-struct CurrentCoverTooltip {
+fn current_cover_tooltip(
     image: Option<Arc<RenderImage>>,
     caption: SharedString,
-}
-
-impl Render for CurrentCoverTooltip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> gpui::AnyView {
+    Tooltip::element(move |_, cx| {
         let _palette = paint_scope(cx);
-        card()
-            .p_2()
+        div()
+            .flex()
+            .flex_col()
             .gap_1p5()
+            .p_1()
             .max_w(px(220.))
-            .when_some(self.image.as_ref(), |el, image| {
+            .when_some(image.as_ref(), |el, image| {
                 el.child(
                     div()
                         .size(px(140.))
@@ -1540,7 +1524,7 @@ impl Render for CurrentCoverTooltip {
                         .overflow_hidden()
                         .rounded_md()
                         .border_1()
-                        .border_color(tone(Tone::Border))
+                        .border_color(cx.theme().border)
                         .child(
                             img(Arc::clone(image))
                                 .size_full()
@@ -1552,47 +1536,12 @@ impl Render for CurrentCoverTooltip {
             .child(
                 div()
                     .text_xs()
-                    .text_color(tone(Tone::Text))
+                    .text_color(cx.theme().popover_foreground)
                     .whitespace_normal()
-                    .child(self.caption.clone()),
+                    .child(caption.clone()),
             )
-    }
-}
-
-fn cover_page_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    enabled: bool,
-    cx: &mut Context<'_, AlbumsPane>,
-    action: impl Fn(&mut AlbumsPane, &mut Context<'_, AlbumsPane>) + 'static,
-) -> Stateful<Div> {
-    let label = label.into();
-    let item = div()
-        .id(id)
-        .role(if enabled { Role::Button } else { Role::Label })
-        .aria_label(label.clone())
-        .px_2()
-        .py_0p5()
-        .min_h(px(27.))
-        .rounded_md()
-        .border_1()
-        .border_color(tone(Tone::Border))
-        .bg(tone(Tone::Surface))
-        .text_xs()
-        .text_color(tone(if enabled { Tone::Text } else { Tone::Disabled }))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(label);
-    if !enabled {
-        return item;
-    }
-    item.focusable()
-        .tab_index(0)
-        .cursor_pointer()
-        .hover(|style| style.bg(tone(Tone::Hover)))
-        .focus_visible(|style| style.border_color(tone(Tone::Accent)))
-        .on_click(cx.listener(move |pane, _, _, cx| action(pane, cx)))
+    })
+    .build(window, cx)
 }
 
 fn cover_grid_metrics(width: f32, height: f32, count: usize) -> (usize, f32) {
@@ -1623,7 +1572,40 @@ fn cover_grid_metrics(width: f32, height: f32, count: usize) -> (usize, f32) {
 
 const COVER_PREVIEW_IMAGE_SELECTOR: &str = "cover-preview-image";
 
-fn current_cover_thumbnail(thumbnail: Option<&Option<Arc<RenderImage>>>) -> Div {
+fn current_cover_pill_labels(
+    cell_count: usize,
+    saved_pid: &str,
+    saved_rank: Option<usize>,
+    unavailable: bool,
+) -> (String, String) {
+    let pill_label = match saved_rank {
+        Some(rank_idx) => message(
+            "Current cover · Page {}",
+            &[&(rank_idx / COVER_PAGE_SIZE + 1)],
+        ),
+        None if cell_count >= COVER_CELL_LIMIT => {
+            message("Current cover · outside top {}", &[&COVER_CELL_LIMIT])
+        }
+        None => tr("Current cover · saved").to_owned(),
+    };
+    let mut caption = match saved_rank {
+        Some(rank_idx) => message(
+            "Current cover · Rank #{} on page {} (click to view)",
+            &[&(rank_idx + 1), &(rank_idx / COVER_PAGE_SIZE + 1)],
+        ),
+        None if cell_count >= COVER_CELL_LIMIT => message(
+            "Current cover · outside top {} · {}",
+            &[&COVER_CELL_LIMIT, &saved_pid],
+        ),
+        None => message("Current cover · {}", &[&saved_pid]),
+    };
+    if unavailable {
+        caption.push_str(tr(" · preview unavailable"));
+    }
+    (pill_label, caption)
+}
+
+fn current_cover_thumbnail(thumbnail: Option<&Option<Arc<RenderImage>>>, cx: &gpui::App) -> Div {
     let content = match thumbnail {
         Some(Some(image)) => div().child(
             img(Arc::clone(image))
@@ -1634,14 +1616,14 @@ fn current_cover_thumbnail(thumbnail: Option<&Option<Arc<RenderImage>>>) -> Div 
         _ => div().flex().items_center().justify_center().child(
             Icon::new(IconName::GalleryVerticalEnd)
                 .size_3()
-                .text_color(tone(Tone::Muted)),
+                .text_color(cx.theme().muted_foreground),
         ),
     };
     content
         .size_full()
         .flex_none()
         .overflow_hidden()
-        .bg(tone(Tone::Hover))
+        .bg(cx.theme().list_hover)
 }
 
 fn binding_placeholder(id: &'static str, label: &'static str, cx: &gpui::App) -> Stateful<Div> {
@@ -1722,8 +1704,8 @@ fn cover_candidate_preview(
         .rounded_md()
         .text_center()
         .text_xs()
-        .text_color(tone(Tone::Muted))
-        .bg(tone(Tone::Hover))
+        .text_color(cx.theme().muted_foreground)
+        .bg(cx.theme().list_hover)
 }
 
 fn read_focused(
@@ -1912,7 +1894,7 @@ mod tests {
         assert!(before.0.y < px(0.), "scrolled Profile binding form");
         albums.read_with(cx, |pane, app| {
             assert_eq!(
-                pane.destination.read(app).text(),
+                pane.destination.read(app).value(),
                 DESTINATION,
                 "typed into the visible field"
             );
@@ -1920,14 +1902,14 @@ mod tests {
         assert!(cx.update(|window, _| destination_focus.is_focused(window)));
         let db_token = w2g_db::db_version_token(&db_path);
 
-        albums.update(cx, AlbumsPane::refresh);
+        albums.update_in(cx, AlbumsPane::refresh);
         draw_album_frame(cx);
         let mut saw_roster_read = false;
         let mut saw_binding_read = false;
         for _ in 0..256 {
             let (roster_pending, binding_pending) = albums.read_with(cx, |pane, app| {
                 assert_eq!(pane.selected.as_deref(), Some(ALBUM));
-                assert_eq!(pane.destination.read(app).text(), DESTINATION);
+                assert_eq!(pane.destination.read(app).value(), DESTINATION);
                 assert!(pane.confirmation.is_none() && !pane.writing);
                 assert!(pane.covers.focused.primary_id.is_none());
                 (pane.loading, pane.covers.loading)
@@ -1984,7 +1966,8 @@ mod tests {
             assert!(pane.covers.focus_error.is_none());
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("tab enter");
+        cx.simulate_keystrokes("tab");
+        press_enter(cx, &Keystroke::parse("enter").expect("enter"));
         albums.read_with(cx, |pane, _| {
             assert!(
                 matches!(
@@ -2063,7 +2046,7 @@ mod tests {
         let db = w2g_db::SyncDatabase::open(&db_path).ok()?;
         db.albums.set_cover_pick("222222", "cover-pid-01").ok()?;
         drop(db);
-        albums.update(cx, AlbumsPane::refresh);
+        albums.update_in(cx, AlbumsPane::refresh);
         cx.simulate_resize(size(px(960.), px(560.)));
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
@@ -2231,7 +2214,7 @@ mod tests {
         cx: &mut VisualTestContext,
         albums: &gpui::Entity<AlbumsPane>,
     ) -> Option<()> {
-        albums.update(cx, |pane, cx| {
+        albums.update_in(cx, |pane, window, cx| {
             let review = pane
                 .confirmation
                 .as_ref()
@@ -2245,7 +2228,7 @@ mod tests {
             let target = pane.covers.target;
             pane.set_cover_page(0, cx);
             pane.set_cover_target(slot.start_year.saturating_add(1), cx);
-            pane.pick_cover(cell, slot, cx);
+            pane.pick_cover(cell, slot, window, cx);
             assert!(!pane.covers.picking);
             assert_eq!(pane.covers.page, 1);
             assert_eq!(pane.covers.target, target);
@@ -2521,13 +2504,7 @@ mod tests {
         albums: &gpui::Entity<AlbumsPane>,
         enter: &Keystroke,
     ) -> Option<()> {
-        let apply = cx.debug_bounds("apply-covers")?;
-        let outside = point(px(2.), px(2.));
-        let modifiers = Modifiers::none();
-        cx.simulate_mouse_move(apply.center(), None, modifiers);
-        cx.simulate_mouse_down(apply.center(), MouseButton::Left, modifiers);
-        cx.simulate_mouse_move(outside, Some(MouseButton::Left), modifiers);
-        cx.simulate_mouse_up(outside, MouseButton::Left, modifiers);
+        focus_control_without_click(cx, "apply-covers")?;
         let apply = cx.update(|window, app| window.focused(app))?;
         assert!(
             cx.debug_bounds("album-confirm").is_none(),
@@ -2742,7 +2719,7 @@ mod tests {
         drop(db);
 
         // Use a local thumbnail stub so tests never touch Sina CDN across reloads.
-        albums.update(cx, |pane, cx| {
+        albums.update_in(cx, |pane, window, cx| {
             pane.covers.thumbnail_stub = Some(Arc::new(|pid| {
                 let even = pid
                     .rsplit('-')
@@ -2752,7 +2729,7 @@ mod tests {
                 let (w, h) = if even { (24, 48) } else { (48, 24) };
                 Some(border_fixture(w, h))
             }));
-            pane.refresh(cx);
+            pane.refresh(window, cx);
         });
         cx.run_until_parked();
         Ok(())
@@ -2973,14 +2950,43 @@ mod tests {
         cx: &mut VisualTestContext,
         selector: &'static str,
     ) -> Option<()> {
-        let pos = cx.debug_bounds(selector)?.center();
-        let outside = point(px(2.), px(2.));
-        let mods = Modifiers::none();
-        cx.simulate_mouse_move(pos, None, mods);
-        cx.simulate_mouse_down(pos, MouseButton::Left, mods);
-        cx.simulate_mouse_move(outside, Some(MouseButton::Left), mods);
-        cx.simulate_mouse_up(outside, MouseButton::Left, mods);
-        Some(())
+        // Cover candidate tiles focus on pointer press; Kit buttons intentionally
+        // ignore pointer-down focus and are reached via keyboard Tab traversal.
+        if selector.starts_with("cover-candidate-") {
+            let pos = cx.debug_bounds(selector)?.center();
+            let outside = point(px(2.), px(2.));
+            let mods = Modifiers::none();
+            cx.simulate_mouse_move(pos, None, mods);
+            cx.simulate_mouse_down(pos, MouseButton::Left, mods);
+            cx.simulate_mouse_move(outside, Some(MouseButton::Left), mods);
+            cx.simulate_mouse_up(outside, MouseButton::Left, mods);
+            return Some(());
+        }
+        cx.simulate_accessibility_activation();
+        let expected_id = if let Some(rest) = selector.strip_prefix("cover-target-") {
+            let idx = rest.parse::<usize>().ok()?;
+            format!("{:?}", ElementId::from(("cover-target", idx)))
+        } else {
+            format!("{:?}", ElementId::from(selector))
+        };
+        let named_prefix = format!("{selector:?}");
+        for _ in 0..96 {
+            let matched = cx.update(|window, app| {
+                window.refresh();
+                window.draw(app).clear(app);
+                let raw = window.debug_a11y_tree_json()?;
+                let tree: serde_json::Value = serde_json::from_str(&raw).ok()?;
+                let id = tree["gpui_focus"].as_str()?;
+                let element_id = tree["nodes"][id]["element_id"].as_str()?;
+                Some(element_id == expected_id.as_str() || element_id.contains(&named_prefix))
+            });
+            if matched == Some(true) {
+                return Some(());
+            }
+            cx.simulate_keystrokes("tab");
+            cx.run_until_parked();
+        }
+        None
     }
 
     type CoverFixture<'a> = (
@@ -3043,7 +3049,7 @@ mod tests {
         mut check: impl FnMut(&mut VisualTestContext),
     ) {
         let generation_before = albums.read_with(cx, |pane, _| pane.covers.generation);
-        albums.update(cx, AlbumsPane::refresh);
+        albums.update_in(cx, AlbumsPane::refresh);
         draw_album_frame(cx);
         let mut saw_roster_read = false;
         let mut saw_candidate_read = false;
@@ -3148,7 +3154,7 @@ mod tests {
             .set_cover_pick("222222", "cover-pid-01")
             .expect("seed saved cover");
         drop(db);
-        albums.update(cx, AlbumsPane::refresh);
+        albums.update_in(cx, AlbumsPane::refresh);
         cx.run_until_parked();
         click_cover_control(cx, "cover-page-next");
         let db_token = w2g_db::db_version_token(&db_path);
@@ -3213,9 +3219,9 @@ mod tests {
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.simulate_accessibility_activation();
         seed_album_photos(&db_path, "Album", "500001", "local", 2).expect("seed local candidates");
-        albums.update(cx, |pane, cx| {
+        albums.update_in(cx, |pane, window, cx| {
             pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
-            pane.refresh(cx);
+            pane.refresh(window, cx);
         });
         cx.run_until_parked();
         draw_album_frame(cx);
@@ -3328,9 +3334,9 @@ mod tests {
 
         seed_album_photos(&db_path, ALBUM_A, "300001", "a", 4).expect("seed A photos");
         seed_album_photos(&db_path, ALBUM_B, "300002", "b", 4).expect("seed B photos");
-        albums.update(cx, |pane, cx| {
+        albums.update_in(cx, |pane, window, cx| {
             pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
-            pane.refresh(cx);
+            pane.refresh(window, cx);
         });
         cx.run_until_parked();
 
@@ -3405,8 +3411,8 @@ mod tests {
             is_held: false,
             prefer_character_input: false,
         });
-        albums.update(cx, |pane, cx| {
-            pane.select(Some(ALBUM_A.to_owned()), cx);
+        albums.update_in(cx, |pane, window, cx| {
+            pane.select(Some(ALBUM_A.to_owned()), window, cx);
             pane.load_covers(cx);
         });
         cx.run_until_parked();
@@ -3419,8 +3425,8 @@ mod tests {
                 .as_deref(),
             Some("a-media-01")
         );
-        albums.update(cx, |pane, cx| {
-            pane.select(Some(ALBUM_B.to_owned()), cx);
+        albums.update_in(cx, |pane, window, cx| {
+            pane.select(Some(ALBUM_B.to_owned()), window, cx);
             pane.load_covers(cx);
         });
         cx.run_until_parked();
@@ -3468,23 +3474,30 @@ mod tests {
                 assert!(pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty));
                 pane.covers.force
             });
+            // Clicking Force moves focus off Preview/Apply so Enter/Space never fires them.
             press_enter(cx, &enter);
+            press_enter(cx, &space);
             albums.read_with(cx, |pane, _| {
-                assert_eq!(pane.covers.force, !after_click, "Enter after {previous}");
+                assert_eq!(pane.covers.force, after_click);
                 assert!(pane.confirmation.is_none());
                 assert!(
                     pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty),
-                    "Enter after clicking Force must not start {previous}"
+                    "Enter/Space after clicking Force must not start {previous}"
                 );
+            });
+            // Focusing Force via keyboard toggles it with Enter and Space without starting Preview/Apply.
+            focus_control_without_click(cx, "cover-force").expect("focus Force via keyboard");
+            press_enter(cx, &enter);
+            albums.read_with(cx, |pane, _| {
+                assert_eq!(pane.covers.force, !after_click, "Enter on focused Force");
+                assert!(pane.confirmation.is_none());
+                assert!(pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty));
             });
             press_enter(cx, &space);
             albums.read_with(cx, |pane, _| {
-                assert_eq!(pane.covers.force, after_click, "Space after {previous}");
+                assert_eq!(pane.covers.force, after_click, "Space on focused Force");
                 assert!(pane.confirmation.is_none());
-                assert!(
-                    pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty),
-                    "Space after clicking Force must not start {previous}"
-                );
+                assert!(pane.covers.job_trace.as_ref().is_some_and(Vec::is_empty));
             });
         }
     }
@@ -3521,9 +3534,9 @@ mod tests {
                 .expect("open two-album pagination fixture");
         seed_album_photos(&db_path, FULL, "500001", "full", 40).expect("seed 40 photos");
         seed_album_photos(&db_path, SMALL, "500002", "small", 12).expect("seed 12 photos");
-        albums.update(cx, |pane, cx| {
+        albums.update_in(cx, |pane, window, cx| {
             pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
-            pane.refresh(cx);
+            pane.refresh(window, cx);
         });
         cx.run_until_parked();
 
@@ -3580,7 +3593,7 @@ mod tests {
             .set_cover_pick("500001", "full-pid-40")
             .expect("pick rank-40 cover outside top 36");
         drop(db);
-        albums.update(cx, AlbumsPane::refresh);
+        albums.update_in(cx, AlbumsPane::refresh);
         cx.run_until_parked();
         assert_outside_ranked_cover_visible(&albums, cx, "full-pid-40", "cover-candidate-18")
             .expect("page 1 outside-36 saved cover");
@@ -3669,9 +3682,9 @@ mod tests {
         drop(db);
         seed_year_photos(&db_path, ALBUM, "600001", "main", 2025, 100.0, 18).expect("seed 18 main");
         seed_year_photos(&db_path, ALBUM, "600001", "y20", 2020, 100.0, 20).expect("seed 20 shard");
-        albums.update(cx, |pane, cx| {
+        albums.update_in(cx, |pane, window, cx| {
             pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
-            pane.refresh(cx);
+            pane.refresh(window, cx);
         });
         cx.run_until_parked();
 
@@ -3679,7 +3692,7 @@ mod tests {
         assert!(cx.debug_bounds("cover-page-next").is_none());
         seed_year_photos(&db_path, ALBUM, "600001", "extra", 2025, 50.0, 1)
             .expect("seed 19th main");
-        albums.update(cx, AlbumsPane::refresh);
+        albums.update_in(cx, AlbumsPane::refresh);
         cx.run_until_parked();
         assert!(cx.debug_bounds("cover-page-next").is_some());
 
@@ -3706,7 +3719,7 @@ mod tests {
             .set_cover_pick("600001", "extra-pid-01")
             .expect("pick rank 19");
         drop(db);
-        albums.update(cx, AlbumsPane::refresh);
+        albums.update_in(cx, AlbumsPane::refresh);
         cx.run_until_parked();
         focus_control_without_click(cx, "cover-jump-saved").expect("focus Show page 2");
         press_enter(cx, &enter);
@@ -3724,7 +3737,7 @@ mod tests {
             .remove_cover(album_num, i32::MIN)
             .expect("clear primary cover");
         drop(db);
-        albums.update(cx, AlbumsPane::refresh);
+        albums.update_in(cx, AlbumsPane::refresh);
         cx.run_until_parked();
         click_cover_control(cx, "cover-page-next");
         albums.read_with(cx, |pane, _| assert_eq!(pane.covers.page, 1));
@@ -3746,14 +3759,14 @@ mod tests {
             .set_cover_pick("700001", "fit-pid-40")
             .expect("pick outside top 36");
         drop(db);
-        albums.update(cx, |pane, cx| {
+        albums.update_in(cx, |pane, window, cx| {
             pane.covers.thumbnail_stub = Some(Arc::new(|pid| {
                 (pid != "fit-pid-40").then(|| border_fixture(24, 24))
             }));
             pane.notice = Some(Ok(super::super::AlbumReceipt::Label(
                 "Primary destination saved. Preview before uploading.",
             )));
-            pane.refresh(cx);
+            pane.refresh(window, cx);
         });
         cx.run_until_parked();
 
@@ -3856,9 +3869,9 @@ mod tests {
             .expect("pick rank-40 cover");
         drop(db);
         cx.simulate_accessibility_activation();
-        albums.update(cx, |pane, cx| {
+        albums.update_in(cx, |pane, window, cx| {
             pane.covers.thumbnail_stub = Some(Arc::new(|_| Some(border_fixture(24, 24))));
-            pane.refresh(cx);
+            pane.refresh(window, cx);
         });
         cx.run_until_parked();
 
@@ -3898,7 +3911,7 @@ mod tests {
             .expect("pick rank-25 cover");
         drop(db);
         click_cover_control(cx, "cover-page-prev");
-        albums.update(cx, AlbumsPane::refresh);
+        albums.update_in(cx, AlbumsPane::refresh);
         cx.run_until_parked();
         let pill_b = cx
             .debug_bounds("cover-current-saved")

@@ -3,7 +3,7 @@ use super::{
     StudioRoot, StudioRoute, Workspace,
     dashboard::{EXTERNAL_LIBRARY_LOCK_REASON, job_phase, render_activity},
     settings::Section,
-    theme::{FontRole, Tone, card, tone, with_role_font},
+    theme::{FontRole, card, with_role_font},
 };
 use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::types::{
@@ -66,7 +66,7 @@ impl StudioRoot {
                     ),
             );
         if let Some(app) = app {
-            panel = panel.child(render_activity(app, false));
+            panel = panel.child(render_activity(app, false, cx));
             let locked = app.external_lock_holder.is_some();
             let job_status = if locked {
                 Some(tr(EXTERNAL_LIBRARY_LOCK_REASON))
@@ -75,6 +75,7 @@ impl StudioRoot {
             } else {
                 None
             };
+            let warning_color = cx.theme().warning;
             panel = panel.child(
                 div()
                     .id("activity-job-status")
@@ -86,7 +87,7 @@ impl StudioRoot {
                             .role(Role::Status)
                             .aria_label(label)
                             .child(label)
-                            .when(locked, |status| status.text_color(tone(Tone::Warning)))
+                            .when(locked, |status| status.text_color(warning_color))
                     }),
             );
             if !app.auth.gp_auth_ok {
@@ -113,7 +114,7 @@ impl StudioRoot {
                 .child(h_flex().gap_2().flex_wrap().children(links))
                 .child(self.activity_diagnostics(cx));
         } else {
-            panel = panel.child(activity_status_placeholder(cx.theme().skeleton));
+            panel = panel.child(activity_status_placeholder(cx.theme().skeleton, cx));
         }
         div()
             .id("studio-activity")
@@ -171,7 +172,7 @@ impl StudioRoot {
                 root.dashboard.update(cx, super::DashboardPane::reload);
                 cx.notify();
             }));
-        card()
+        card(cx)
             .child(tr("Diagnostics"))
             .child(tr(DIAGNOSTICS_DISCLOSURE))
             .child(h_flex().gap_2().flex_wrap().child(copy).child(refresh))
@@ -191,7 +192,7 @@ impl StudioRoot {
             .mx_auto()
             .when(self.copied_activity, |lane| {
                 lane.child(
-                    card()
+                    card(cx)
                         .id("activity-copy-notice")
                         .debug_selector(|| "activity-copy-notice".into())
                         .absolute()
@@ -207,7 +208,7 @@ impl StudioRoot {
                                 .child(
                                     Icon::new(IconName::CircleCheck)
                                         .size_4()
-                                        .text_color(tone(Tone::Success)),
+                                        .text_color(cx.theme().success),
                                 )
                                 .child(
                                     div()
@@ -239,8 +240,8 @@ impl StudioRoot {
 }
 
 // A single Kit pulse leaves the rest of the initial Activity card static.
-fn activity_status_placeholder(fill: gpui::Hsla) -> gpui::Stateful<Div> {
-    card()
+fn activity_status_placeholder(fill: gpui::Hsla, cx: &gpui::App) -> gpui::Stateful<Div> {
+    card(cx)
         .id("activity-status-loading")
         .debug_selector(|| "activity-status-loading".to_owned())
         .role(Role::Status)
@@ -304,22 +305,25 @@ fn scope_label(scope: &str) -> gpui::Text {
     gpui::Text::new("scope".into(), message("Scope: {}", &[&scope]).into())
 }
 
-pub(super) fn outcome_presentation(kind: JobOutcomeKind) -> (&'static str, Tone) {
+pub(super) fn outcome_presentation(
+    kind: JobOutcomeKind,
+    cx: &gpui::App,
+) -> (&'static str, gpui::Hsla) {
     match kind {
-        JobOutcomeKind::Completed => (tr("Completed"), Tone::Success),
+        JobOutcomeKind::Completed => (tr("Completed"), cx.theme().success),
         JobOutcomeKind::CompletedWithPhotoFailures => {
-            (tr("Completed with failed photos"), Tone::Warning)
+            (tr("Completed with failed photos"), cx.theme().warning)
         }
-        JobOutcomeKind::NoMatches => (tr("No matches"), Tone::Success),
-        JobOutcomeKind::Interrupted => (tr("Interrupted"), Tone::Warning),
-        JobOutcomeKind::Cancelled => (tr("Canceled"), Tone::Muted),
-        JobOutcomeKind::LoginRequired => (tr("Sign-in required"), Tone::Warning),
-        JobOutcomeKind::MissingSource => (tr("Source not found"), Tone::Warning),
-        JobOutcomeKind::NoEligibleSource => (tr("No eligible source"), Tone::Warning),
-        JobOutcomeKind::RateLimited => (tr("Rate limit reached"), Tone::Warning),
-        JobOutcomeKind::ScanIncomplete => (tr("Scan incomplete"), Tone::Warning),
-        JobOutcomeKind::ApplyIncomplete => (tr("Changes not fully applied"), Tone::Warning),
-        JobOutcomeKind::Failed => (tr("Failed"), Tone::Danger),
+        JobOutcomeKind::NoMatches => (tr("No matches"), cx.theme().success),
+        JobOutcomeKind::Interrupted => (tr("Interrupted"), cx.theme().warning),
+        JobOutcomeKind::Cancelled => (tr("Canceled"), cx.theme().muted_foreground),
+        JobOutcomeKind::LoginRequired => (tr("Sign-in required"), cx.theme().warning),
+        JobOutcomeKind::MissingSource => (tr("Source not found"), cx.theme().warning),
+        JobOutcomeKind::NoEligibleSource => (tr("No eligible source"), cx.theme().warning),
+        JobOutcomeKind::RateLimited => (tr("Rate limit reached"), cx.theme().warning),
+        JobOutcomeKind::ScanIncomplete => (tr("Scan incomplete"), cx.theme().warning),
+        JobOutcomeKind::ApplyIncomplete => (tr("Changes not fully applied"), cx.theme().warning),
+        JobOutcomeKind::Failed => (tr("Failed"), cx.theme().danger),
     }
 }
 
@@ -338,8 +342,8 @@ fn known_counts(
     .filter_map(|(name, label, value)| Some((name, label, value?)))
 }
 
-pub(super) fn last_job_row(last: &LastJobOutcomeDto) -> gpui::Stateful<Div> {
-    let (label, color) = outcome_presentation(last.outcome_kind());
+pub(super) fn last_job_row(last: &LastJobOutcomeDto, cx: &gpui::App) -> gpui::Stateful<Div> {
+    let (label, color) = outcome_presentation(last.outcome_kind(), cx);
     let counts = last
         .details
         .iter()
@@ -350,7 +354,7 @@ pub(super) fn last_job_row(last: &LastJobOutcomeDto) -> gpui::Stateful<Div> {
     v_flex()
         .id("activity-last-job")
         .child(
-            div().text_color(tone(color)).child(gpui::Text::new(
+            div().text_color(color).child(gpui::Text::new(
                 "result".into(),
                 message(
                     "Last job · {} · {}",
@@ -500,12 +504,7 @@ mod gpui_tests {
             cx.simulate_keystrokes("escape");
             cx.update(|window, _| {
                 assert!(input.is_focused(window));
-                assert!(
-                    window
-                        .context_stack()
-                        .iter()
-                        .any(|c| c.contains("StudioInput"))
-                );
+                assert!(window.context_stack().iter().any(|c| c.contains("Input")));
             });
             cx.simulate_keystrokes("5");
             assert_eq!(

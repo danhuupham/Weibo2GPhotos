@@ -174,20 +174,18 @@ impl StatusColumn {
                         .child(han.clone())
                 })),
             Self::Discovery => {
-                use crate::desktop::gpui_ui::theme::{Tone, tone};
-
                 let color = match row.discovery {
-                    Discovery::Complete => Tone::Success,
-                    Discovery::NotStarted => Tone::Muted,
+                    Discovery::Complete => cx.theme().success,
+                    Discovery::NotStarted => cx.theme().muted_foreground,
                     Discovery::Partial | Discovery::Backfill | Discovery::CatchingUp => {
-                        Tone::Warning
+                        cx.theme().warning
                     }
                 };
                 cell.flex()
                     .items_center()
                     .gap_1p5()
                     .pl_1()
-                    .child(div().size_2().rounded_full().flex_none().bg(tone(color)))
+                    .child(div().size_2().rounded_full().flex_none().bg(color))
                     .child(div().text_sm().child(label))
             }
             _ => cell

@@ -16,12 +16,11 @@ use gpui::{
 use super::{
     StudioRoot,
     preferences::{Style, Typeface},
-    theme::{
-        FontRole, Tone, native_data_faces, numeric_font_in, paint_scope, role_font_in, tone, update,
-    },
+    theme::{FontRole, native_data_faces, numeric_font_in, paint_scope, role_font_in, update},
 };
 use crate::desktop::shell::window::window_options;
 use gpui::prelude::*;
+use gpui_component::ActiveTheme as _;
 
 const SAMPLE: &str = "Tiếng Việt 漢字";
 const TEXT_SIZE: Pixels = px(18. * 0.875);
@@ -67,8 +66,8 @@ impl Render for Probe {
             .gap_3()
             .p_4()
             .size_full()
-            .bg(tone(Tone::Canvas))
-            .text_color(tone(Tone::Text))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .text_sm()
             .child(role_font_in(div(), FontRole::Data, cx).child(SAMPLE))
             .child(numeric_font_in(div(), cx).child("111111"))
