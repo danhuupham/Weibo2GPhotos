@@ -789,8 +789,7 @@ impl StudioRoot {
         let replaces_draft =
             route.workspace() != self.page || matches!(route, StudioRoute::SelectAlbum(_));
         if replaces_draft && self.has_unsaved_form(cx) {
-            // Kit tabs are rebuilt after the dialog. Studio inputs and the
-            // persistent menu trigger retain their focus handles.
+            // Kit tabs are rebuilt after the dialog. Draft inputs retain their focus handles.
             self.return_focus = previous.filter(|target| match target {
                 ReturnFocus::Notice(_) => true,
                 ReturnFocus::Element { draft_target, .. } => *draft_target,

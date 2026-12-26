@@ -116,7 +116,7 @@ span the editor and persistence layers.
 ```powershell
 cargo test -p w2g-core --test config_and_sort_tests
 cargo test -p w2g-sync --test album_screening
-cargo test -p weibo2gphotos --lib albums::draft
+cargo test -p weibo2gphotos --features gpui-studio --lib albums::draft
 ```
 
 ### Shard repair

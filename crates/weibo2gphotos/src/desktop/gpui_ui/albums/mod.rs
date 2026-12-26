@@ -1038,23 +1038,28 @@ impl AlbumsPane {
         }
     }
 
-    fn visible_albums(&self, cx: &Context<'_, Self>) -> Vec<usize> {
+    fn visible_albums(
+        &self,
+        cx: &Context<'_, Self>,
+    ) -> impl Iterator<Item = (usize, Option<bool>)> {
         let q = vietnamese_fold(self.search.read(cx).value().trim());
-        let all_picked =
-            (self.filter == RailFilter::NeedsCover).then(|| self.covers.picked_album_titles());
+        let picked =
+            (!self.covers.roster.albums.is_empty()).then(|| self.covers.picked_album_titles());
         self.albums
             .iter()
             .enumerate()
-            .filter(|(_, album)| matches_query(album, &q))
-            .filter(|(_, album)| match self.filter {
-                RailFilter::All => true,
-                RailFilter::NeedsCover => all_picked
+            .filter(move |(_, album)| matches_query(album, &q))
+            .filter_map(move |(index, album)| {
+                let needs_cover = picked
                     .as_ref()
-                    .is_none_or(|picked| !picked.contains(album.name.as_str())),
-                RailFilter::Overrides => album.overrides.has_overrides(),
+                    .map(|titles| !titles.contains(album.name.as_str()));
+                let visible = match self.filter {
+                    RailFilter::All => true,
+                    RailFilter::NeedsCover => needs_cover != Some(false),
+                    RailFilter::Overrides => album.overrides.has_overrides(),
+                };
+                visible.then_some((index, needs_cover))
             })
-            .map(|(idx, _)| idx)
-            .collect()
     }
 
     fn render_roster(
@@ -2621,7 +2626,7 @@ mod gpui_tests {
         assert!(result.is_ok(), "{result:?}");
     }
 
-    fn preview_test_runtime(
+    pub(super) fn preview_test_runtime(
         albums: &[(&str, &str)],
     ) -> Result<(tempfile::TempDir, DesktopRuntime), Box<dyn std::error::Error>> {
         let tmp = tempfile::tempdir()?;

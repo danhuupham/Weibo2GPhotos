@@ -77,9 +77,9 @@ into the next confirmation. Quick Launcher hosts command search in a separate
 Kit dialog and routes to the selected workspace or
 album; its sync actions use the same runtime as the visible controls. If you Tab
 to the top-bar launcher button and press Enter, Escape returns focus to that
-button. Press Enter to reopen it or use a workspace shortcut to move on. The
-Activity opens in a right-hand Kit sheet. If you open it from the toolbar,
-Escape or Ctrl+J returns focus to the Activity button.
+button. Press Enter to reopen it. Workspace and refresh shortcuts are available
+after you close the launcher. Activity opens in a right-hand Kit sheet. If you
+open it from the toolbar, Escape or Ctrl+J returns focus to the Activity button.
 
 #### Active jobs
 
@@ -127,10 +127,11 @@ buckets, and the database path and size, never individual run records or their
 errors. Studio paints that placeholder at launch and replaces it when the fresh
 query finishes. The overview is not reloaded while a sync or maintenance job is
 active; it refreshes once the job goes idle.
-On first run, the guided setup card shows account readiness, album creation,
-and link-and-preview steps; **Check accounts** opens **Settings** →
-**Accounts** and **Open album library** opens the local profiles without
-starting a job. Before uploading, use **Albums** or the CLI to
+On first run, the setup card marks **Connect accounts** complete when Google
+Photos is configured and Weibo is configured or in Visitor mode.
+**Check accounts** opens **Settings** → **Accounts**. **Open album library**
+opens the local profiles without starting a job. Before uploading, use
+**Albums** or the CLI to
 [bind a destination](../cli-and-automation.md#bind-a-google-photos-destination)
 and [preview one album](../cli-and-automation.md#preview-one-album).
 
@@ -169,7 +170,9 @@ is active, and **Select page**. The album and account menus open below their
 controls. Press Escape to close a menu and keep the current filter. Use
 **Select** on a tile or **Select page** to reveal the contextual bulk-action
 bar docked above pagination without shifting the photo grid. Shift-click
-extends a selection across the page.
+extends a selection across the page. **Clear** and **Reset filters** return
+keyboard focus to Photos. If you open Activity, open Quick Launcher, or leave
+Photos before releasing the mouse button, Studio cancels the click.
 Each tile shows the album name when available. Open the photo for
 its full frame, identifiers and filename when available. **Copy PID**,
 **Copy Post ID** and **Copy Media key** copy the complete value even if

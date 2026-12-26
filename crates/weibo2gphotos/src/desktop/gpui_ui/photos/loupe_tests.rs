@@ -1608,6 +1608,14 @@ fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext)
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     pane.read_with(cx, |pane, _| assert_eq!(pane.filters.status, "uploaded"));
+    check_page_selection(cx, &pane).unwrap();
+    assert_eq!(w2g_db::db_version_token(&db_path), before);
+}
+
+fn check_page_selection(
+    cx: &mut VisualTestContext,
+    pane: &Entity<PhotosPane>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let key = pane.update(cx, |pane, cx| {
         let key = photo_key(&pane.page_items()[0]);
         pane.selection
@@ -1622,62 +1630,64 @@ fn kit_filters_and_pager_preserve_page_scoped_selection(cx: &mut TestAppContext)
         ("photos-status", "photos-status-option-uploaded"),
         ("photos-sort", "photos-sort-option-newest"),
     ] {
-        let bounds = cx.debug_bounds(trigger).expect("mounted select trigger");
+        let bounds = cx.debug_bounds(trigger).ok_or(trigger)?;
         cx.simulate_click(bounds.center(), Modifiers::none());
         cx.run_until_parked();
         cx.update(|window, app| window.draw(app).clear(app));
-        assert!(cx.debug_bounds(option).is_some(), "opened {trigger} popup");
+        require(cx.debug_bounds(option).is_some(), option)?;
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         cx.update(|window, app| window.draw(app).clear(app));
-        assert!(
-            cx.debug_bounds(option).is_none(),
-            "Escape should close {trigger} popup"
-        );
-        pane.read_with(cx, |pane, _| {
-            assert!(
-                pane.selection.selected.contains_key(&key),
-                "Escape on {trigger} popup must not clear photo selection"
-            );
-        });
+        require(cx.debug_bounds(option).is_none(), "Escape closes the popup")?;
+        require(
+            pane.read_with(cx, |pane, _| pane.selection.selected.contains_key(&key)),
+            "Escape keeps the selection",
+        )?;
     }
     for viewport in [[1440., 900.], COMPACT_VIEWPORT] {
         cx.simulate_resize(size(px(viewport[0]), px(viewport[1])));
         cx.run_until_parked();
-        let previous_page = pane.read_with(cx, |pane, _| {
-            assert!(pane.page.as_ref().unwrap().pages > pane.filters.page);
-            pane.filters.page
-        });
-        activate_pager_button(cx, "Next").unwrap();
+        let previous_page = pane
+            .read_with(cx, |pane, _| {
+                pane.page
+                    .as_ref()
+                    .filter(|page| page.pages > pane.filters.page)
+                    .map(|_| pane.filters.page)
+            })
+            .ok_or("expected another page")?;
+        activate_pager_button(cx, "Next")?;
         pane.read_with(cx, |pane, _| {
-            assert_eq!(pane.filters.page, previous_page + 1);
-            assert!(pane.selection.selected.contains_key(&key));
-            assert!(!pane.page_items().iter().any(|item| photo_key(item) == key));
-            assert_eq!(pane.filters.status, "uploaded");
-        });
-        activate_pager_button(cx, "Previous").unwrap();
-        pane.read_with(cx, |pane, _| assert_eq!(pane.filters.page, previous_page));
+            require_equal(&pane.filters.page, &(previous_page + 1))?;
+            require(
+                pane.selection.selected.contains_key(&key),
+                "Next keeps the selection",
+            )?;
+            require(
+                !pane.page_items().iter().any(|item| photo_key(item) == key),
+                "selection is off page",
+            )?;
+            require_equal(&pane.filters.status, "uploaded")
+        })?;
+        activate_pager_button(cx, "Previous")?;
+        require_equal(
+            &pane.read_with(cx, |pane, _| pane.filters.page),
+            &previous_page,
+        )?;
     }
-    // Activating Clear or Reset filters unmounts those controls; focus must stay on Photos.
-    let clear = cx.debug_bounds("photos-clear").expect("mounted Clear");
-    cx.simulate_click(clear.center(), Modifiers::none());
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("photos-clear").is_none());
-    assert_eq!(
-        focused(cx),
-        Some(pane.read_with(cx, |pane, _| pane.focus.clone()))
-    );
-    let reset = cx
-        .debug_bounds("photos-reset-filters")
-        .expect("mounted Reset filters");
-    cx.simulate_click(reset.center(), Modifiers::none());
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("photos-reset-filters").is_none());
-    assert_eq!(
-        focused(cx),
-        Some(pane.read_with(cx, |pane, _| pane.focus.clone()))
-    );
-    assert_eq!(w2g_db::db_version_token(&db_path), before);
+    // Both buttons unmount on activation. Keyboard focus must stay on Photos.
+    for (selector, status) in [("photos-clear", "uploaded"), ("photos-reset-filters", "")] {
+        let button = cx.debug_bounds(selector).ok_or(selector)?;
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+        require(cx.debug_bounds(selector).is_none(), "button unmounted")?;
+        let focus = focused(cx);
+        pane.read_with(cx, |pane, _| {
+            require(pane.selection.selected.is_empty(), "selection cleared")?;
+            require_equal(&pane.filters.status, status)?;
+            require_equal(&focus.as_ref(), &Some(&pane.focus))
+        })?;
+    }
+    Ok(())
 }
 
 #[gpui::test]
@@ -1996,11 +2006,14 @@ fn shell_overlay_blocks_stale_rendered_photo_actions(cx: &mut TestAppContext) {
         "ctrl-k"
     };
     for (selector, shortcut, sheet, status) in [
+        ("photos-clear", "ctrl-j", true, "uploaded"),
+        ("photos-reset-filters", launcher, false, "uploaded"),
         ("photos-media-0", "ctrl-j", true, "uploaded"),
         (super::tr("Review Trash"), launcher, false, "uploaded"),
         (super::tr("Restore"), "ctrl-j", true, "trashed"),
     ] {
         let selection = pane.update(cx, |pane, cx| {
+            status.clone_into(&mut pane.filters.status);
             for value in pane.selection.selected.values_mut() {
                 status.clone_into(value);
             }
@@ -2026,6 +2039,7 @@ fn shell_overlay_blocks_stale_rendered_photo_actions(cx: &mut TestAppContext) {
             cx.run_until_parked();
             pane.read_with(cx, |pane, _| {
                 assert_eq!(pane.selection.selected, selection);
+                assert_eq!(pane.filters.status, status);
                 assert!(!pane.busy);
             });
             if !close_before_release {
@@ -2109,19 +2123,30 @@ fn departed_photos_review_release_does_not_open_a_cleanup(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn photos_reentry_invalidates_a_previous_frame_tile_release(cx: &mut TestAppContext) {
+fn photos_reentry_invalidates_previous_frame_clicks(cx: &mut TestAppContext) {
     let (temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).unwrap();
     let db_path = temp.path().join("empty.sqlite3");
     let targets = super::gpui_tests::seed_cleanup_pages(&db_path, 2).unwrap();
     install_cleanup_selection(cx, &pane, &targets).unwrap();
     let before = w2g_db::db_version_token(&db_path);
-    let position = cx.debug_bounds("photos-media-0").unwrap().center();
-    dispatch_departed_photos_click(cx, &studio, &pane, position, true).unwrap();
+    pane.update(cx, |pane, cx| {
+        pane.filters.status = "uploaded".into();
+        cx.notify();
+    });
     cx.run_until_parked();
-    assert_eq!(
-        studio.read_with(cx, |studio, _| studio.page),
-        Workspace::Photos
-    );
+    for selector in ["photos-clear", "photos-reset-filters", "photos-media-0"] {
+        let position = cx.debug_bounds(selector).unwrap().center();
+        dispatch_departed_photos_click(cx, &studio, &pane, position, true).unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            studio.read_with(cx, |studio, _| studio.page),
+            Workspace::Photos
+        );
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.filters.status, "uploaded");
+            assert_eq!(pane.selection.selected.len(), targets.len());
+        });
+    }
     assert_eq!(cx.debug_bounds("photos-loupe-close"), None);
     let key = pane.read_with(cx, |pane, _| photo_key(&pane.page_items()[0]));
     open_first_tile(cx).unwrap();

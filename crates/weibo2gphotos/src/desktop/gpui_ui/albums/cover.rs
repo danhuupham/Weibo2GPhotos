@@ -143,6 +143,7 @@ impl CoverSheet {
     }
 
     pub(super) fn picked_album_titles(&self) -> HashSet<&str> {
+        // Match shards by number. A separate album's exact title may end in a year.
         let incomplete = self
             .roster
             .albums
@@ -156,23 +157,6 @@ impl CoverSheet {
             .filter(|album| album.start_year == i32::MIN && !incomplete.contains(&album.album_num))
             .map(|album| album.album_name.as_str())
             .collect()
-    }
-
-    pub(super) fn needs_cover(&self, name: &str) -> bool {
-        // The roster has primary rows, so exact title-to-number lookup avoids
-        // interpreting a distinct logical album whose name ends in a year.
-        let Some(primary) = self
-            .roster
-            .albums
-            .iter()
-            .find(|album| album.start_year == i32::MIN && album.album_name == name)
-        else {
-            return true;
-        };
-        self.roster
-            .albums
-            .iter()
-            .any(|candidate| candidate.album_num == primary.album_num && !candidate.picked)
     }
 
     fn current(&self) -> Option<&PickerAlbum> {
@@ -509,6 +493,7 @@ impl AlbumsPane {
             return;
         }
         let q = w2g_core::text::vietnamese_fold(self.search.read(cx).value().trim());
+        let picked = self.covers.picked_album_titles();
         let next = self
             .albums
             .iter()
@@ -517,7 +502,7 @@ impl AlbumsPane {
             .skip(1)
             .find(|album| {
                 (self.filter != RailFilter::Overrides || album.overrides.has_overrides())
-                    && self.covers.needs_cover(&album.name)
+                    && !picked.contains(album.name.as_str())
             });
         if let Some(next) = next {
             self.select(Some(next.name.clone()), window, cx);

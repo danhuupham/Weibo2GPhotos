@@ -600,7 +600,7 @@ impl PhotosPane {
                     .child(self.sort_select_control(compact))
                     .child(self.picker_retry_control(cx))
                     .when(active_filters, |bar| {
-                        bar.child(Self::reset_filters_button(cx))
+                        bar.child(self.reset_filters_button(cx))
                     })
                     .child(self.select_page_button(page_selected, cx)),
             )
@@ -685,12 +685,16 @@ impl PhotosPane {
         true
     }
 
-    fn reset_filters_button(cx: &mut Context<'_, Self>) -> Button {
+    fn reset_filters_button(&self, cx: &Context<'_, Self>) -> Button {
+        let generation = self.workspace_generation;
         Button::new("photos-reset")
             .outline()
             .label(tr("Reset filters"))
             .debug_selector(|| "photos-reset-filters".to_owned())
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !this.accepts_rendered_action(generation, window, cx) {
+                    return;
+                }
                 this.reset(window, cx);
                 // Reset unmounts this button; keep keyboard shortcuts attached to Photos.
                 this.focus.focus(window, cx);
@@ -985,6 +989,7 @@ impl PhotosPane {
     }
 
     fn selection_bar(&self, cx: &mut Context<'_, Self>) -> Div {
+        let generation = self.workspace_generation;
         let items = self.page_items();
         let (visible, uploaded) = self.selection.page_counts(items);
         let count = self.selection.selected.len();
@@ -1004,7 +1009,10 @@ impl PhotosPane {
             .debug_selector(|| "photos-clear".to_owned())
             .disabled(self.busy)
             .when(!self.busy, |el| {
-                el.on_click(cx.listener(|this, _, window, cx| {
+                el.on_click(cx.listener(move |this, _, window, cx| {
+                    if !this.accepts_rendered_action(generation, window, cx) {
+                        return;
+                    }
                     this.selection.clear();
                     // Clearing hides the selection bar; keep focus mounted on Photos.
                     this.focus.focus(window, cx);

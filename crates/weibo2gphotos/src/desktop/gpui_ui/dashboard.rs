@@ -317,9 +317,7 @@ impl DashboardPane {
         );
         let hover = cx.theme().sidebar_accent;
         let tooltip_text = status_summary.clone();
-        // Intentionally kept out of the shell's Tab cycle before the toolbar so
-        // keyboard shortcuts preserve the fixed Tab order to Studio menu; Accounts
-        // remains reachable via `6`, Quick launcher, and Settings.
+        // Keep the toolbar's Tab order stable. Accounts is also in Settings and Quick Launcher.
         v_flex()
             .w_full()
             .items_center()
@@ -984,7 +982,11 @@ fn library_setup_step(
                 .text_color(ink)
                 .when_else(
                     done,
-                    |badge| badge.child(Icon::new(IconName::Check).size_3p5()),
+                    |badge| {
+                        badge
+                            .debug_selector(move || format!("dashboard-setup-done-{index}"))
+                            .child(Icon::new(IconName::Check).size_3p5())
+                    },
                     |badge| badge.child(index),
                 ),
         )
@@ -1008,7 +1010,7 @@ fn library_setup_step(
 }
 
 fn library_setup(entity: &Entity<DashboardPane>, app: &AppStateDto, cx: &App) -> GroupBox {
-    let accounts_ready = app.auth.gp_auth_ok;
+    let accounts_ready = app.auth.weibo_ok && app.auth.gp_auth_ok;
     let albums_ready = app.album_count > 0;
     let setup = entity.clone();
     let entity = entity.clone();
@@ -2471,6 +2473,49 @@ mod tests {
         app.db_exists = true;
         app.album_count = 1;
         app
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn library_setup_requires_both_accounts_and_allows_visitors(cx: &mut gpui::TestAppContext) {
+        use crate::desktop::auth_probe::AuthProbe;
+        use w2g_core::credentials::CredentialKey;
+
+        let (home, _studio, dashboard, cx) =
+            studio_loader_fixture(cx, gpui::size(px(960.), px(560.))).unwrap();
+        cx.run_until_parked();
+        let probe = AuthProbe::new(home.path().to_path_buf());
+        let store = probe.credential_store();
+        let google = w2g_gphotos::auth::REQUIRED_AUTH_KEYS
+            .iter()
+            .map(|key| format!("{key}=setup"))
+            .collect::<Vec<_>>()
+            .join("&");
+        for (cookie, token, weibo, ready) in [
+            (
+                "[]",
+                google.as_str(),
+                ConnectionStatus::InvalidCookie,
+                false,
+            ),
+            ("", google.as_str(), ConnectionStatus::Visitor, true),
+            ("", "", ConnectionStatus::Visitor, false),
+        ] {
+            store.set(CredentialKey::WeiboCookie, cookie).unwrap();
+            store.set(CredentialKey::GpAuthData, token).unwrap();
+            probe.invalidate();
+            let mut app = fixture_app();
+            app.auth = probe.check_cached();
+            assert_eq!(app.auth.weibo_status, weibo);
+            assert_eq!(app.auth.gp_auth_ok, !token.is_empty());
+            dashboard.update(cx, |pane, cx| {
+                pane.app = Some(app);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("dashboard-check-connections").is_some());
+            assert_eq!(cx.debug_bounds("dashboard-setup-done-1").is_some(), ready);
+        }
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]

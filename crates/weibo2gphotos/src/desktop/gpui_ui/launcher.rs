@@ -427,16 +427,7 @@ impl Render for Launcher {
                                     .gap_y_1()
                                     .child(shortcut_hint("↑/↓", tr("Navigate")))
                                     .child(shortcut_hint("Enter", tr("Open or run")))
-                                    .child(shortcut_hint("Esc", tr("Close")))
-                                    .child(shortcut_hint("Alt+1–6", tr("Workspaces")))
-                                    .child(shortcut_hint(
-                                        if cfg!(target_os = "macos") {
-                                            "Cmd+R"
-                                        } else {
-                                            "Ctrl+R"
-                                        },
-                                        tr("Refresh"),
-                                    )),
+                                    .child(shortcut_hint("Esc", tr("Close"))),
                             )
                             .child(
                                 Button::new("launcher-close")

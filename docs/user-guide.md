@@ -136,11 +136,12 @@ entry or remove the Linux credential file to use Visitor mode.
 
 ### I can't find an account
 
-Run `weibo2gphotos find-uid "<query>"` from the CLI with the exact Weibo name,
-pinyin or numeric UID. Pass `--org` only when you want to restrict results to
-organization accounts. Check the profile if several accounts have similar
-names. If an account already belongs to an album, open that album in Studio to
-review the assignment. Each UID belongs to one album.
+If you know the numeric UID, run `weibo2gphotos find-uid --uid <UID>` to look
+up that account directly. To search by Weibo name or pinyin, run
+`weibo2gphotos find-uid "<query>"`. Add `--org` to restrict text searches to
+organization accounts. Check the profile if several accounts have similar names.
+If an account already belongs to an album, open that album in Studio to review
+the assignment. Each UID belongs to one album.
 
 ### My album is missing
 
