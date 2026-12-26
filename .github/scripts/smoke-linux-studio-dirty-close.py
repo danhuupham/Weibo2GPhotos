@@ -66,6 +66,18 @@ def command(*args, data=None):
     ).stdout
 
 
+def removal_review_ready(scopes, focused_count, dialog, detail, cancel, commit):
+    # Scope rows contain only showing, visible descendants. Refuse a hidden
+    # label, an outside/duplicate action, or focus outside the exact review.
+    if len(scopes) != 1 or scopes[0][0] != dialog or focused_count != 1:
+        return False
+    rows = scopes[0][1]
+    labels = [label for label, _ in rows]
+    return ([label for label in labels if label[1] == detail[1]] == [detail]
+            and labels.count(cancel) == 1 and labels.count(commit) == 1
+            and [label for label, focused in rows if focused] == [cancel])
+
+
 class DirtyClose:
     def __init__(self, pid, xid, home, language):
         self.pid = pid
@@ -85,7 +97,9 @@ class DirtyClose:
         self.cover = (Atspi.Role.PAGE_TAB, cover)
         self.profile = (Atspi.Role.PAGE_TAB, profile)
         self.remove_opener = (Atspi.Role.PUSH_BUTTON, opener)
-        self.remove_review = (Atspi.Role.DIALOG, review)
+        self.remove_review = (Atspi.Role.DIALOG, remove)
+        self.remove_detail = (Atspi.Role.LABEL, review)
+        self.remove_ready = ("scoped removal review ready",)
         self.remove_cancel = (Atspi.Role.PUSH_BUTTON, cancel)
         self.remove_commit = (Atspi.Role.PUSH_BUTTON, remove)
 
@@ -104,21 +118,36 @@ class DirtyClose:
 
         visible = set()
         focused = None
-        stack = [app]
+        focused_count = 0
+        scopes = []
+        stack = [(app, None)]
         while stack:
-            node = stack.pop()
+            node, scope = stack.pop()
             states = node.get_state_set()
             if states.contains(Atspi.StateType.DEFUNCT):
                 continue
             label = (node.get_role(), node.get_name())
+            showing = (states.contains(Atspi.StateType.VISIBLE)
+                       and states.contains(Atspi.StateType.SHOWING))
+            has_focus = states.contains(Atspi.StateType.FOCUSED)
+            if label[0] == Atspi.Role.DIALOG:
+                scope = (label, []) if showing else None
+                if scope is not None:
+                    scopes.append(scope)
+            elif scope is not None and showing:
+                scope[1].append((label, has_focus))
             visible.add(label)
-            if states.contains(Atspi.StateType.FOCUSED):
+            if has_focus:
                 focused = label
+                focused_count += 1
             stack.extend(
-                child
+                (child, scope)
                 for i in range(node.get_child_count())
                 if (child := node.get_child_at_index(i)) is not None
             )
+        if removal_review_ready(scopes, focused_count, self.remove_review, self.remove_detail,
+                                self.remove_cancel, self.remove_commit):
+            visible.add(self.remove_ready)
         return focused, visible
 
     def wait(self, description, predicate):
@@ -201,7 +230,7 @@ class DirtyClose:
             self.wait(
                 "scoped local removal review with Cancel focused",
                 lambda focus, shown: {
-                    heading, self.remove_review, self.remove_cancel, self.remove_commit
+                    heading, self.remove_ready
                 } <= shown and focus == self.remove_cancel,
             )
             self.unchanged()
@@ -217,7 +246,7 @@ class DirtyClose:
         self.keys("Return")
         self.wait(
             "removal review reopened",
-            lambda focus, shown: self.remove_review in shown and focus == self.remove_cancel,
+            lambda focus, shown: self.remove_ready in shown and focus == self.remove_cancel,
         )
         self.keys("alt+6")
         self.wait(

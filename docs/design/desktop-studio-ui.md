@@ -210,12 +210,20 @@ saved bindings change, preview it again.
 #### Albums
 
 Open **Albums** → **Library** to search profiles by title, Han name or Weibo
-UID. Switching between **Cover**, **Profile** and **Name and UID tools** starts
-at the top of that view. In **Profile**, **Save profile** and **Revert** stay
-visible while the fields scroll. **Remove local profile…** names the saved
-profile and focuses **Cancel** by default. Escape or activating Cancel returns
-focus to the removal button when it is available, otherwise to the Albums pane.
-Leaving Profile or Albums dismisses the removal review.
+UID. Tab to the Kit roster and use Up/Down to highlight a saved profile; Enter
+or a click selects it. Highlighting does not replace the active saved profile.
+Switching with unsaved edits requires explicit confirmation. Changing the
+filter or refreshing remaps the roster cursor by exact title, not row position.
+Switching between **Cover**, **Profile** and **Name and UID tools** starts at
+the top of that view. In **Profile**, **Save profile** and **Revert** stay
+visible while the fields scroll.
+
+The removal, discard, binding, sync preview, and cover-apply reviews are Kit
+modal dialogs with **Cancel** focused first. Tab and Shift+Tab stay inside the
+review until it closes. Escape and Cancel make no changes and return focus to
+the opener when it is available, otherwise to the Albums pane. The review
+names the exact saved scope. Long details scroll inside the dialog without
+moving its actions; workspace or stage changes invalidate the review.
 Use the top bar to refresh the library. In **Cover**, click or activate any
 square photo tile to save it as the local
 cover; standard desktop windows fit each page of candidates on one screen,
@@ -224,10 +232,11 @@ changing albums or year slots, and keeping a saved cover visible even when it
 lies outside the current page or ranked shortlist. Refresh keeps the loaded
 gallery (including an empty result), target and page visible until the focused
 read finishes. Select one album or all albums, then choose whether to force a
-re-apply. Preview and apply are separate
-actions. Changing the scope or **Force re-apply**, starting a preview or local
-pick, or leaving Cover closes an open Apply confirmation. Select **Apply
-covers…** again to review the current choice. **Sync Album** uses the saved
+re-apply. Preview and apply are separate actions. An open Apply review blocks
+background actions; cancel it before making another local pick, editing scope
+or starting a preview. A scope or force change from a refreshed state, or
+leaving Cover, invalidates an open review. Select **Apply covers…** again to
+review the current choice. **Sync Album** uses the saved
 selected album, not the current draft name. **Preview sync…** reads up to one
 Weibo wall page per saved source. It compares the photo IDs shown on those pages
 with the local library, without queuing pending items, advancing discovery, or

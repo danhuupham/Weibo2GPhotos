@@ -17,6 +17,14 @@ spec.loader.exec_module(keyboard)
 Atspi = keyboard.Atspi
 
 
+def review_detail_ready(labels, title, detail):
+    # The scope must be the one visible Kit dialog with exactly one actual
+    # Label carrying its complete reviewed detail, not a lookalike control.
+    return (labels.count((title, Atspi.Role.DIALOG, title)) == 1
+            and [role for scope, role, name in labels if scope == title and name == detail]
+            == [Atspi.Role.LABEL])
+
+
 class Inputs:
     def __init__(self, app, wm):
         self.app = app
@@ -37,7 +45,7 @@ class Inputs:
                    if (child := desktop.get_child_at_index(i)) and child.get_process_id() == self.app.pid]
         if len(matches) != 1:
             return None
-        labels, controls, focused = set(), [], []
+        labels, controls, focused, dialogs = [], [], [], []
         stack = [(matches[0], None, ())]
         while stack:
             node, scope, path = stack.pop()
@@ -47,8 +55,9 @@ class Inputs:
             role, name = node.get_role(), node.get_name() or ""
             if role == Atspi.Role.DIALOG:
                 scope = name
+                dialogs.append(name)
             if state.contains(Atspi.StateType.VISIBLE) and state.contains(Atspi.StateType.SHOWING):
-                labels.add((scope, name))
+                labels.append((scope, role, name))
                 if state.contains(Atspi.StateType.ENABLED):
                     controls.append((scope, role, name))
             if state.contains(Atspi.StateType.FOCUSED):
@@ -56,7 +65,7 @@ class Inputs:
             for i in range(node.get_child_count()):
                 if child := node.get_child_at_index(i):
                     stack.append((child, scope, (*path, i)))
-        if len(focused) > 1:
+        if len(focused) > 1 or len(dialogs) > 1:
             return None
         return labels, controls, focused[0] if focused else None
 
@@ -68,32 +77,58 @@ class Inputs:
         return keyboard.wait(description, probe, self.children, 12)
 
     def show(self, text, dialog=None):
-        self.observe(text, lambda labels, _controls, _focus: (dialog, text) in labels)
+        self.observe(text, lambda labels, _controls, _focus:
+                     any(scope == dialog and name == text for scope, _, name in labels))
 
     def gone(self, dialog):
-        self.observe("review to dismiss", lambda labels, _c, _f: (dialog, dialog) not in labels)
+        title = sync.REVIEW_TITLES.get(dialog, dialog)
+        self.observe("review to dismiss", lambda labels, _c, _f:
+                     (title, Atspi.Role.DIALOG, title) not in labels)
 
-    def focus(self, label, role, dialog):
+    def focus(self, label, role, dialog, review=None):
         target = (dialog, role, label)
-        mounted = self.observe(f"enabled {label}", lambda _l, controls, _f: controls.count(target) == 1)
+        def ready(labels, controls, focus):
+            return (controls.count(target) == 1
+                    and (review is None or (review_detail_ready(labels, dialog, review)
+                                           and focus is not None and focus[0] == dialog)))
+        mounted = self.observe(f"enabled {label}", ready)
         for _ in range(96):
             _, _, prior = mounted
             if prior and prior[:3] == target:
                 fresh = self.tree()
-                if fresh and fresh[1].count(target) == 1 and fresh[2] == prior:
+                if fresh and ready(*fresh) and fresh[2] == prior:
                     return
                 raise RuntimeError(f"focused {label} changed before input")
             self.owner()
             keyboard.command("xdotool", "key", "--clearmodifiers", "Tab")
-            mounted = self.observe("Tab to advance", lambda _l, _c, current: current and current != prior)
+            mounted = self.observe("Tab to advance", lambda labels, controls, current:
+                                   current and current != prior and ready(labels, controls, current))
         raise RuntimeError(f"Tab did not reach {label}")
 
     def shortcut(self, name):
         self.owner()
         keyboard.command("xdotool", "key", "--clearmodifiers", {"albums": "alt+5", "activity": "ctrl+j"}[name])
 
+    def default_cancel(self, dialog):
+        if dialog not in (sync.BIND, sync.PREVIEW):
+            raise RuntimeError("unknown first-sync review")
+        title = sync.REVIEW_TITLES[dialog]
+        cancel = (title, Atspi.Role.PUSH_BUTTON, "Cancel")
+        confirm = (title, Atspi.Role.PUSH_BUTTON, "Confirm")
+        self.observe("review initially focused Cancel", lambda labels, controls, focus:
+                     review_detail_ready(labels, title, dialog)
+                     and controls.count(cancel) == 1 and controls.count(confirm) == 1
+                     and focus and focus[:3] == cancel)
+
     def press_button(self, label, dialog=None):
-        self.focus(label, Atspi.Role.PUSH_BUTTON, dialog)
+        title = sync.REVIEW_TITLES.get(dialog, dialog)
+        review = dialog if dialog in sync.REVIEW_TITLES else None
+        self.focus(label, Atspi.Role.PUSH_BUTTON, title, review)
+        if review is not None:
+            tree = self.tree()
+            if not tree or not review_detail_ready(tree[0], title, review) or not tree[2] or tree[2][:3] != (
+                    title, Atspi.Role.PUSH_BUTTON, label):
+                raise RuntimeError("exact scoped review changed before keyboard input")
         self.owner()
         keyboard.command("xdotool", "key", "--clearmodifiers", "Return")
 

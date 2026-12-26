@@ -20,6 +20,8 @@ Atspi = importlib.import_module("gi.repository.Atspi")
 GLib = importlib.import_module("gi.repository.GLib")
 
 ALBUM = "Bờ biển"
+FIRST_ROSTER_ITEM = "Alpine light · 1 Weibo source"
+SECOND_ROSTER_ITEM = ALBUM + " · 1 Weibo source"
 TITLE = "Weibo2GPhotos Studio · Offline demo · Errors"
 BUTTON = Atspi.Role.PUSH_BUTTON
 DIALOG = (Atspi.Role.DIALOG, "Photo preview")
@@ -94,11 +96,24 @@ class Snapshot(NamedTuple):
     labels: set
     dialog_names: set
     selected_menu_items: set
+    list_rows: dict
     studio_menu_trigger: Atspi.Accessible | None
 
     @property
     def names(self):
         return {name for _, name in self.labels}
+
+
+def roster_cursor(state, expected):
+    # Kit List owns the focused node; an individual ListItem is selected but
+    # is no longer an independently tabbable toggle. Check the exact roster
+    # ancestry and sole selected item before delivering the next input.
+    rosters = [path for path, rows in state.list_rows.items()
+               if sum(name == FIRST_ROSTER_ITEM for name, _ in rows) == 1
+               and sum(name == SECOND_ROSTER_ITEM for name, _ in rows) == 1]
+    return (len(rosters) == 1 and state.focus is not None
+            and state.focus.label[0] == Atspi.Role.LIST and state.focus.path == rosters[0]
+            and [name for name, selected in state.list_rows[rosters[0]] if selected] == [expected])
 
 
 class Journey:
@@ -121,10 +136,11 @@ class Journey:
         labels = set()
         dialog_names = set()
         selected_menu_items = set()
+        list_rows = {}
         studio_menu_trigger = None
-        stack = [(matches[0], (), False)]
+        stack = [(matches[0], (), False, None)]
         while stack:
-            node, path, in_dialog = stack.pop()
+            node, path, in_dialog, list_path = stack.pop()
             states = node.get_state_set()
             if states.contains(Atspi.StateType.DEFUNCT):
                 continue
@@ -136,6 +152,11 @@ class Journey:
                 studio_menu_trigger = node
             if label[0] == Atspi.Role.MENU_ITEM and states.contains(Atspi.StateType.SELECTED):
                 selected_menu_items.add(label[1])
+            if label[0] == Atspi.Role.LIST:
+                list_path = path
+                list_rows[path] = []
+            elif label[0] == Atspi.Role.LIST_ITEM and list_path is not None:
+                list_rows[list_path].append((label[1], states.contains(Atspi.StateType.SELECTED)))
             in_dialog = in_dialog or label == DIALOG
             if in_dialog:
                 dialog_names.add(label[1])
@@ -143,11 +164,11 @@ class Journey:
                 focused.append(Focus(label, path))
             for i in range(node.get_child_count()):
                 if child := node.get_child_at_index(i):
-                    stack.append((child, (*path, i), in_dialog))
+                    stack.append((child, (*path, i), in_dialog, list_path))
         if len(focused) > 1:
             return None
         return Snapshot(focused[0] if focused else None, labels, dialog_names,
-                        selected_menu_items, studio_menu_trigger)
+                        selected_menu_items, list_rows, studio_menu_trigger)
 
     def observe(self, description, predicate):
         def probe():
@@ -191,8 +212,16 @@ class Journey:
         self.keys("alt+5")
         self.observe("initial album heading",
                      lambda s: (Atspi.Role.HEADING, "Alpine light") in s.labels)
-        self.tab_to("second synthetic album",
-                    lambda label: label == (Atspi.Role.TOGGLE_BUTTON, ALBUM + " · 1 Weibo source"))
+        self.tab_to("saved album roster", lambda label: label[0] == Atspi.Role.LIST)
+        self.observe("exact roster with the initial album highlighted", lambda s: (
+            roster_cursor(s, FIRST_ROSTER_ITEM) and (Atspi.Role.HEADING, "Alpine light") in s.labels
+        ))
+        self.keys("Down")
+        self.observe("second album highlighted without switching the active profile", lambda s: (
+            roster_cursor(s, SECOND_ROSTER_ITEM)
+            and (Atspi.Role.HEADING, "Alpine light") in s.labels
+            and (Atspi.Role.HEADING, ALBUM) not in s.labels
+        ))
         self.keys("Return")
         self.observe("selected Bờ biển heading",
                      lambda s: (Atspi.Role.HEADING, ALBUM) in s.labels)

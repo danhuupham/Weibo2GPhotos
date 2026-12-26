@@ -1,17 +1,22 @@
 //! GPUI Albums: browse profiles, edit local sources, and curate covers.
 
 use crate::desktop::gpui_ui::locale::{message, tr};
+use std::cell::Cell;
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{card, paint_scope, section_title};
+use crate::desktop::gpui_ui::theme::{paint_scope, section_title};
 use gpui::{
-    Context, Div, EventEmitter, Focusable, KeyDownEvent, Render, Role, SharedString, Stateful,
-    Subscription, Window, div, prelude::*, px, uniform_list,
+    AnyWindowHandle, Context, Div, EventEmitter, Focusable, Render, Role, SharedString, Stateful,
+    Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _,
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants},
+    dialog::{DialogEntrance, DialogFooter, DialogId},
+    group_box::{GroupBox, GroupBoxVariants as _},
     input::{InputEvent, InputState},
+    label::Label,
+    list::{List, ListState},
     scroll::ScrollableElement as _,
     skeleton::Skeleton,
     tab::{Tab, TabBar},
@@ -35,10 +40,14 @@ mod draft;
 #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
 mod keyboard_sync_test;
 mod lookups;
+mod roster;
+#[cfg(all(test, feature = "gpui-ui-test"))]
+mod test_window;
 
 use cover::CoverSheet;
 use draft::{AlbumDraft, AlbumProblem, TriBool};
 use lookups::LookupTools;
+use roster::AlbumRoster;
 
 const ROSTER_WIDTH: f32 = 236.;
 
@@ -77,7 +86,10 @@ enum Confirmation {
         album_num: u32,
         destination: String,
     },
-    Discard(Destination),
+    Discard {
+        id: u64,
+        dest: Destination,
+    },
     Remove {
         id: u64,
         name: String,
@@ -90,13 +102,13 @@ enum Confirmation {
 }
 
 impl Confirmation {
-    fn review_id(&self) -> Option<u64> {
+    fn review_id(&self) -> u64 {
         match self {
             Self::ApplyCovers { id, .. }
             | Self::Preview { id, .. }
             | Self::Bind { id, .. }
-            | Self::Remove { id, .. } => Some(*id),
-            Self::Discard(_) => None,
+            | Self::Remove { id, .. }
+            | Self::Discard { id, .. } => *id,
         }
     }
 }
@@ -193,6 +205,13 @@ type PreviewAlbum = Arc<
 
 // Save invalidates profile edits and their draft-dependent actions, not the
 // whole Albums pane. Track the actual groups without adding new Tab stops.
+struct AlbumReviewDialog {
+    review_id: u64,
+    dialog_id: DialogId,
+    window: AnyWindowHandle,
+    scope: Option<gpui::FocusHandle>,
+}
+
 struct SaveFocusTargets {
     new_profile: gpui::FocusHandle,
     roster_rows: gpui::FocusHandle,
@@ -241,6 +260,7 @@ pub(crate) struct AlbumsPane {
     preview: PreviewAlbum,
     preview_cancel: Option<StopEvent>,
     albums: Vec<AlbumConfigDto>,
+    roster: gpui::Entity<ListState<AlbumRoster>>,
     filter: RailFilter,
     stage: Stage,
     stage_scroll: gpui::ScrollHandle,
@@ -249,9 +269,11 @@ pub(crate) struct AlbumsPane {
     loading: bool,
     writing: bool,
     confirmation: Option<Confirmation>,
+    review_dialog: Option<AlbumReviewDialog>,
     review_id: u64,
     cancel_focus: gpui::FocusHandle,
     preview_focus: gpui::FocusHandle,
+    bind_focus: gpui::FocusHandle,
     remove_focus: gpui::FocusHandle,
     apply_cover_focus: gpui::FocusHandle,
     retry_cover_focus: gpui::FocusHandle,
@@ -299,6 +321,7 @@ impl AlbumsPane {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         super::StudioRoot::init_kit(cx);
+        register_review_routes(cx);
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr("Search titles, Han or Weibo UID"))
         });
@@ -323,6 +346,10 @@ impl AlbumsPane {
             );
             field
         });
+        let pane = cx.weak_entity();
+        let roster = cx.new(|cx| ListState::new(AlbumRoster::new(pane), window, cx));
+        // Kit List defaults to embedded-popup focus; a standalone roster is a Tab stop.
+        drop(roster.read(cx).focus_handle(cx).tab_stop(true));
         let covers = CoverSheet::new(&runtime);
         let destination =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Google Photos album ID")));
@@ -330,7 +357,7 @@ impl AlbumsPane {
             cx.subscribe(&destination, |pane, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     if matches!(pane.confirmation, Some(Confirmation::Bind { .. })) {
-                        pane.confirmation = None;
+                        pane.dismiss_review(cx);
                     }
                     cx.notify();
                 }
@@ -348,6 +375,7 @@ impl AlbumsPane {
             }),
             preview_cancel: None,
             albums: Vec::new(),
+            roster,
             filter: RailFilter::All,
             stage: Stage::Covers,
             stage_scroll: gpui::ScrollHandle::new(),
@@ -356,9 +384,11 @@ impl AlbumsPane {
             loading: false,
             writing: false,
             confirmation: None,
+            review_dialog: None,
             review_id: 0,
             cancel_focus: cx.focus_handle().tab_stop(true),
             preview_focus: cx.focus_handle().tab_stop(true),
+            bind_focus: cx.focus_handle().tab_stop(true),
             remove_focus: cx.focus_handle().tab_stop(true),
             apply_cover_focus: cx.focus_handle().tab_stop(true),
             retry_cover_focus: cx.focus_handle().tab_stop(true),
@@ -387,7 +417,7 @@ impl AlbumsPane {
         self.draft = self.baseline.clone();
         self.lookups.draft_replaced();
         self.sync_fields(window, cx);
-        self.confirmation = None;
+        self.dismiss_review(cx);
         cx.notify();
     }
 
@@ -443,6 +473,11 @@ impl AlbumsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.confirmation.is_some()
+            && (self.albums != view.albums || self.config_error != view.error)
+        {
+            self.dismiss_review(cx);
+        }
         self.config_error = view.error;
         self.albums = view.albums;
         let passive_refresh = preferred.is_none();
@@ -521,7 +556,12 @@ impl AlbumsPane {
             return;
         }
         if self.is_dirty() {
-            self.confirmation = Some(Confirmation::Discard(dest));
+            self.review_id = self.review_id.wrapping_add(1);
+            self.confirmation = Some(Confirmation::Discard {
+                id: self.review_id,
+                dest,
+            });
+            self.present_confirmation(window, cx);
         } else {
             self.go(dest, window, cx);
         }
@@ -530,7 +570,7 @@ impl AlbumsPane {
 
     fn go(&mut self, dest: Destination, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.notice = None;
-        self.confirmation = None;
+        self.dismiss_review(cx);
         match dest {
             Destination::Existing(name) => self.select(Some(name), window, cx),
             Destination::New => {
@@ -641,23 +681,55 @@ impl AlbumsPane {
     }
 
     pub(super) fn dismiss_review(&mut self, cx: &mut Context<'_, Self>) {
-        if matches!(
-            self.confirmation,
-            Some(
-                Confirmation::ApplyCovers { .. }
-                    | Confirmation::Preview { .. }
-                    | Confirmation::Bind { .. }
-                    | Confirmation::Remove { .. }
-            )
-        ) {
-            self.confirmation = None;
-            cx.notify();
+        if self.confirmation.take().is_none() {
+            return;
         }
+        // Route/refresh notifications can arrive without an active Window
+        // borrow. Invalidate the domain review now, then remove only its
+        // owned Kit dialog, without reclaiming focus from a new route.
+        if let Some(review) = &self.review_dialog {
+            let dialog_id = review.dialog_id;
+            let owner = review.window;
+            let pane = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, |_, window, cx| {
+                    let _ = pane.update(cx, |pane, cx| {
+                        if pane.confirmation.is_some() {
+                            return;
+                        }
+                        let Some(review) = pane
+                            .review_dialog
+                            .take_if(|review| review.dialog_id == dialog_id)
+                        else {
+                            return;
+                        };
+                        let previous = window.focused(cx);
+                        let owned_focus = review.scope.as_ref().is_some_and(|scope| {
+                            scope.is_focused(window) || scope.contains_focused(window, cx)
+                        });
+                        window.close_dialog_by_id(dialog_id, cx);
+                        if owned_focus
+                            && !window.has_active_dialog(cx)
+                            && !window.has_active_sheet(cx)
+                            && pane.pane_focus.is_rendered(window)
+                        {
+                            pane.pane_focus.focus(window, cx);
+                        } else if !owned_focus
+                            && let Some(focus) = previous.filter(|focus| focus.is_rendered(window))
+                        {
+                            focus.focus(window, cx);
+                        }
+                    });
+                });
+            });
+        }
+        cx.notify();
     }
 
     fn cancel_return_focus(&self) -> ReviewReturnFocus {
         match self.confirmation {
             Some(Confirmation::Preview { .. }) => ReviewReturnFocus::PreviewSync,
+            Some(Confirmation::Bind { .. }) => ReviewReturnFocus::BindDestination,
             Some(Confirmation::Remove { .. }) => ReviewReturnFocus::RemoveProfile,
             Some(Confirmation::ApplyCovers { .. }) => ReviewReturnFocus::ApplyCovers,
             _ => ReviewReturnFocus::Pane,
@@ -672,6 +744,7 @@ impl AlbumsPane {
     ) {
         let focus = match target {
             ReviewReturnFocus::PreviewSync if self.can_review_preview() => &self.preview_focus,
+            ReviewReturnFocus::BindDestination if self.can_review_binding(cx) => &self.bind_focus,
             ReviewReturnFocus::RemoveProfile if self.can_remove_profile() => &self.remove_focus,
             ReviewReturnFocus::ApplyCovers
                 if self.stage == Stage::Covers && self.cover_scope_ready() =>
@@ -685,18 +758,38 @@ impl AlbumsPane {
 
     fn answer_rendered(
         &mut self,
-        review_id: Option<u64>,
+        review_id: u64,
         accepted: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.confirmation.as_ref().and_then(Confirmation::review_id) == review_id {
+        if self.confirmation.as_ref().map(Confirmation::review_id) == Some(review_id) {
             self.answer(accepted, window, cx);
         }
     }
 
+    pub(super) fn cancel_review_for_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        if self.review_dialog.is_none() {
+            return false;
+        }
+        self.answer(false, window, cx);
+        true
+    }
+
     fn answer(&mut self, accepted: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let return_focus = self.cancel_return_focus();
         let confirmation = self.confirmation.take();
+        // Closing through the exact Kit ID leaves unrelated modals alone.
+        let had_dialog = if let Some(review) = self.review_dialog.take() {
+            window.close_dialog_by_id(review.dialog_id, cx);
+            true
+        } else {
+            false
+        };
         if accepted && !self.writing {
             match confirmation {
                 Some(Confirmation::Preview { name, sources, .. }) => {
@@ -715,25 +808,37 @@ impl AlbumsPane {
                     destination,
                     ..
                 }) => {
-                    if !self.is_dirty()
+                    if self.can_review_binding(cx)
                         && self.selected.as_ref() == Some(&name)
+                        && self.unbound_binding_target() == Some(album_num)
                         && self.destination.read(cx).value().trim() == destination
                     {
                         self.bind_destination(name, album_num, destination, window, cx);
                     }
                 }
-                Some(Confirmation::Discard(dest)) => self.go(dest, window, cx),
+                Some(Confirmation::Discard { dest, .. }) => {
+                    if matches!(&dest, Destination::New)
+                        || matches!(&dest, Destination::Existing(name) if self.albums.iter().any(|album| album.name == *name))
+                    {
+                        self.go(dest, window, cx);
+                    }
+                }
                 Some(Confirmation::Remove { name, .. }) => {
                     if self.can_remove_profile() && self.draft.original_name.as_ref() == Some(&name)
                     {
                         self.remove(name, window, cx);
                     }
                 }
-                Some(Confirmation::ApplyCovers { scope, force, .. }) => {
+                Some(Confirmation::ApplyCovers { scope, force, .. })
+                    if self.is_current_cover_review(scope.as_ref(), force) =>
+                {
                     self.start_cover_job(scope, false, force, cx);
                 }
-                None => {}
+                Some(Confirmation::ApplyCovers { .. }) | None => {}
             }
+        }
+        if had_dialog && !window.has_active_dialog(cx) && !window.has_active_sheet(cx) {
+            self.restore_review_focus(return_focus, window, cx);
         }
         cx.notify();
     }
@@ -792,6 +897,9 @@ impl AlbumsPane {
     }
 
     fn review_preview(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.can_review_preview() {
+            return;
+        }
         let Some(name) = self.selected.as_ref() else {
             return;
         };
@@ -858,7 +966,7 @@ impl AlbumsPane {
     }
 
     fn start_selected_sync(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.can_start_selected_sync() {
+        if self.confirmation.is_some() || !self.can_start_selected_sync() {
             return;
         }
         let Some(name) = self.selected.as_deref() else {
@@ -920,9 +1028,12 @@ impl AlbumsPane {
             .collect()
     }
 
-    fn render_roster(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
-        let items = self.visible_albums(cx);
-        let visible = items.len();
+    fn render_roster(
+        &self,
+        visible: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let initial_load = self.loading && self.albums.is_empty() && self.config_error.is_none();
         let search_input = studio_input(
             &self.search,
@@ -932,25 +1043,13 @@ impl AlbumsPane {
             window,
             cx,
         );
-        let list = uniform_list(
-            "album-roster",
-            visible,
-            cx.processor(move |pane, range: std::ops::Range<usize>, _, cx| {
-                let _palette = paint_scope(cx);
-                range
-                    .filter_map(|row| {
-                        let idx = *items.get(row)?;
-                        let album = pane.albums.get(idx)?;
-                        Some(pane.render_roster_row(idx, album, cx))
-                    })
-                    .collect()
-            }),
-        )
-        .track_focus(&self.save_focus.roster_rows)
-        .flex_1()
-        .w_full()
-        .min_w_0()
-        .min_h_0();
+        let list = div()
+            .track_focus(&self.save_focus.roster_rows)
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .child(List::new(&self.roster).size_full());
         div()
             .w(px(ROSTER_WIDTH))
             .h_full()
@@ -1090,111 +1189,6 @@ impl AlbumsPane {
                 .toggled(self.filter == filter)
             }),
         )
-    }
-
-    fn render_roster_row(
-        &self,
-        idx: usize,
-        album: &AlbumConfigDto,
-        cx: &mut Context<'_, Self>,
-    ) -> Div {
-        let name = album.name.clone();
-        let action_name = name.clone();
-        let sources = source_count(album.uids.len());
-        let detail = album
-            .han
-            .as_ref()
-            .map_or_else(|| sources.clone(), |han| format!("{han} · {sources}"));
-        let monogram = name.chars().find(|ch| ch.is_alphanumeric()).map_or_else(
-            || "·".to_owned(),
-            |ch| ch.to_uppercase().collect::<String>(),
-        );
-        let current = self.selected.as_ref() == Some(&name) && !self.creating;
-        let full_label = SharedString::from(format!("{name} · {detail}"));
-        div()
-            .flex()
-            .flex_none()
-            .w_full()
-            .min_w_0()
-            .h(px(58.))
-            .pb_1()
-            .child(
-                Button::new(("select-album", idx))
-                    .ghost()
-                    .when(current, |row| row.selected(true))
-                    .toggled(current)
-                    .disabled(self.writing)
-                    .accessibility_label(full_label.clone())
-                    .tooltip(full_label)
-                    .debug_selector(move || format!("album-roster-row-{idx}"))
-                    .flex_1()
-                    .w_full()
-                    .h_full()
-                    .min_w_0()
-                    .px_2()
-                    .py_1()
-                    .when(!self.writing, |row| {
-                        row.on_click(cx.listener(album_action_handler(
-                            ReviewReturnFocus::Pane,
-                            move |pane, window, cx| {
-                                pane.show_album(action_name.clone(), window, cx);
-                            },
-                        )))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(29.))
-                                    .h(px(29.))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_md()
-                                    .bg(if current {
-                                        cx.theme().list_hover
-                                    } else {
-                                        cx.theme().muted
-                                    })
-                                    .text_color(if current {
-                                        cx.theme().primary
-                                    } else {
-                                        cx.theme().muted_foreground
-                                    })
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(monogram),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .items_start()
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .truncate()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child(name),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .truncate()
-                                            .child(detail),
-                                    ),
-                            ),
-                    ),
-            )
     }
 
     fn render_profile(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
@@ -1500,6 +1494,20 @@ impl AlbumsPane {
             ))
     }
 
+    fn change_stage(&mut self, stage: Stage, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let reviewing = self.confirmation.is_some();
+        if self.stage != stage {
+            self.stage_scroll.set_offset(gpui::Point::default());
+            self.stage = stage;
+            self.dismiss_review(cx);
+        }
+        if reviewing && self.confirmation.is_none() {
+            self.restore_review_focus(ReviewReturnFocus::Pane, window, cx);
+        }
+        self.resume_cover_thumbnails(cx);
+        cx.notify();
+    }
+
     fn render_stage_tabs(&self, cx: &mut Context<'_, Self>) -> Div {
         const STAGES: [(Stage, &str); 3] = [
             (Stage::Covers, "Cover"),
@@ -1528,24 +1536,7 @@ impl AlbumsPane {
                 let Some((stage, _)) = STAGES.get(*index).copied() else {
                     return;
                 };
-                let reviewing = pane.confirmation.is_some();
-                if pane.stage != stage {
-                    pane.stage_scroll.set_offset(gpui::Point::default());
-                    pane.stage = stage;
-                }
-                if stage != Stage::Covers
-                    || matches!(
-                        pane.confirmation,
-                        Some(Confirmation::Bind { .. } | Confirmation::Remove { .. })
-                    )
-                {
-                    pane.dismiss_review(cx);
-                }
-                if reviewing && pane.confirmation.is_none() {
-                    pane.restore_review_focus(ReviewReturnFocus::Pane, window, cx);
-                }
-                pane.resume_cover_thumbnails(cx);
-                cx.notify();
+                pane.change_stage(stage, window, cx);
             }));
         div()
             .flex()
@@ -1562,20 +1553,8 @@ impl AlbumsPane {
             })
     }
 
-    fn render_confirmation(&self, cx: &mut Context<'_, Self>) -> Option<Stateful<Div>> {
-        let confirmation = self.confirmation.as_ref()?;
-        let review_id = confirmation.review_id();
-        let cancel_return = self.cancel_return_focus();
-        let commit_label = match confirmation {
-            Confirmation::ApplyCovers { .. } => tr("Apply Covers"),
-            Confirmation::Remove { .. } => tr("Remove local profile"),
-            _ => tr("Confirm"),
-        };
-        // Do not reuse a pressed control when a different review replaces it.
-        let control_id = |name: &'static str| {
-            review_id.map_or_else(|| gpui::ElementId::from(name), |id| (name, id).into())
-        };
-        let detail = match confirmation {
+    fn review_detail(&self, confirmation: &Confirmation) -> String {
+        match confirmation {
             Confirmation::Preview { name, sources, .. } => message(
                 "Preview “{}” · Weibo UID {} · {}. Read the first wall page for each saved source. No library changes, uploads or Google Photos access checks.",
                 &[&name, &sources.join(", "), &self.preview_destination()],
@@ -1586,7 +1565,7 @@ impl AlbumsPane {
                 "Check access to Google Photos album “{}” and save it as the primary destination for “{}”? This will not upload photos.",
                 &[&destination, &name],
             ),
-            Confirmation::Discard(_) => tr("Discard unsaved profile changes?").to_owned(),
+            Confirmation::Discard { .. } => tr("Discard unsaved profile changes?").to_owned(),
             Confirmation::Remove { name, .. } => message(
                 "Remove local profile “{}”? Uploaded history and Google Photos items stay unchanged.",
                 &[&name],
@@ -1606,55 +1585,131 @@ impl AlbumsPane {
                     &[&destination, &force_note],
                 )
             }
+        }
+    }
+
+    fn present_confirmation(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let _palette = paint_scope(cx);
+        let Some(confirmation) = self.confirmation.clone() else {
+            return;
         };
-        Some(
-            card(cx)
-                .id("album-review")
-                .track_focus(&self.save_focus.review)
-                .role(Role::Dialog)
-                .aria_label(detail.clone())
-                .border_color(cx.theme().warning)
+        let review_id = confirmation.review_id();
+        if self
+            .review_dialog
+            .as_ref()
+            .is_some_and(|review| review.review_id == review_id)
+        {
+            return;
+        }
+        if let Some(old) = self.review_dialog.take() {
+            window.close_dialog_by_id(old.dialog_id, cx);
+        }
+        if window.has_active_dialog(cx) || window.has_active_sheet(cx) {
+            self.confirmation = None;
+            cx.notify();
+            return;
+        }
+        let opener = match self.cancel_return_focus() {
+            ReviewReturnFocus::PreviewSync => &self.preview_focus,
+            ReviewReturnFocus::BindDestination => &self.bind_focus,
+            ReviewReturnFocus::RemoveProfile => &self.remove_focus,
+            ReviewReturnFocus::ApplyCovers => &self.apply_cover_focus,
+            ReviewReturnFocus::Pane => &self.pane_focus,
+        };
+        opener.focus(window, cx);
+        let commit_label = match &confirmation {
+            Confirmation::ApplyCovers { .. } => tr("Apply Covers"),
+            Confirmation::Remove { .. } => tr("Remove local profile"),
+            _ => tr("Confirm"),
+        };
+        let title = match confirmation {
+            Confirmation::Preview { .. } => tr("Preview sync…"),
+            Confirmation::Bind { .. } => tr("Review destination…"),
+            Confirmation::Discard { .. } => tr("Discard unsaved changes?"),
+            Confirmation::Remove { .. } => tr("Remove local profile"),
+            Confirmation::ApplyCovers { .. } => tr("Apply covers…"),
+        };
+        let detail = self.review_detail(&confirmation);
+        let destructive = matches!(
+            confirmation,
+            Confirmation::Remove { .. }
+                | Confirmation::Discard { .. }
+                | Confirmation::ApplyCovers { .. }
+        );
+        let initial_focus = Cell::new(true);
+        let cancel_focus = self.cancel_focus.clone();
+        let review_scope = self.save_focus.review.clone();
+        let pane = cx.weak_entity();
+        let dialog_id = window.open_dialog(cx, move |dialog, window, cx| {
+            let _palette = paint_scope(cx);
+            // Kit first focuses the modal shell. Choose Cancel on this
+            // opening only; repainting must never steal Tab focus.
+            if initial_focus.replace(false) {
+                cancel_focus.focus(window, cx);
+            }
+            let action = |accepted| {
+                let pane = pane.clone();
+                move |window: &mut Window, cx: &mut gpui::App| {
+                    let _ = pane.update(cx, |pane, cx| {
+                        pane.answer_rendered(review_id, accepted, window, cx);
+                    });
+                }
+            };
+            let cancel = action(false);
+            let escape = cancel.clone();
+            let confirm = action(true);
+            dialog
+                .title(title)
+                // Kit only scrolls the body, not its header. Long source
+                // lists must not hide the reviewed destination or operation.
                 .child(
                     div()
-                        .id("album-review-detail")
-                        .max_h(px(104.))
-                        .overflow_y_scrollbar()
-                        .child(detail),
+                        .w_full()
+                        .flex_none()
+                        .debug_selector(|| "album-review-detail".into())
+                        .child(Label::new(detail.clone()).id("album-review-detail")),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            labeled_control(
-                                control_id("album-confirm-cancel"),
-                                tr("Cancel"),
-                                true,
-                                ButtonLook::Normal,
-                                cancel_return,
-                                cx,
-                                move |pane, window, cx| {
-                                    pane.answer_rendered(review_id, false, window, cx);
-                                },
+                .centered()
+                .width(px(520.))
+                .close_button(false)
+                .overlay_closable(false)
+                .entrance(DialogEntrance::None)
+                // A bare Enter on the dialog shell is not an approval.
+                .on_ok(|_, _, _| false)
+                .on_cancel(move |_, window, cx| {
+                    escape(window, cx);
+                    false
+                })
+                .footer(
+                    DialogFooter::new().child(
+                        review_routes(&pane, review_id)
+                            .track_focus(&review_scope)
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new(("album-confirm-cancel", review_id))
+                                    .label(tr("Cancel"))
+                                    .track_focus(&cancel_focus)
+                                    .debug_selector(|| "album-confirm-cancel".into())
+                                    .on_click(move |_, window, cx| cancel(window, cx)),
                             )
-                            .track_focus(&self.cancel_focus)
-                            .debug_selector(|| "album-confirm-cancel".into()),
-                        )
-                        .child(
-                            button(
-                                control_id("album-confirm"),
-                                commit_label,
-                                true,
-                                false,
-                                cx,
-                                move |pane, window, cx| {
-                                    pane.answer_rendered(review_id, true, window, cx);
-                                },
-                            )
-                            .debug_selector(|| "album-confirm".into()),
-                        ),
-                ),
-        )
+                            .child(
+                                Button::new(("album-confirm", review_id))
+                                    .label(commit_label)
+                                    .when(destructive, ButtonVariants::danger)
+                                    .debug_selector(|| "album-confirm".into())
+                                    .on_click(move |_, window, cx| confirm(window, cx)),
+                            ),
+                    ),
+                )
+        });
+        self.review_dialog = Some(AlbumReviewDialog {
+            review_id,
+            dialog_id,
+            window: window.window_handle(),
+            scope: window.focused(cx),
+        });
+        cx.notify();
     }
 }
 
@@ -1674,32 +1729,28 @@ impl Render for AlbumsPane {
         // Keep the grid budget independent of notices and confirmation.
         let cover_height =
             (f32::from(viewport.height) - if compact { 330. } else { 336. }).max(140.);
+        self.covers.sync_tile_focus(self.stage == Stage::Covers, cx);
         let content = match self.stage {
-            Stage::Covers => self.render_covers(compact, (cover_width, cover_height), cx),
-            Stage::Profile => card(cx).child(self.render_profile(window, cx)),
-            Stage::Lookups => card(cx).child(self.render_lookups(window, cx)),
+            Stage::Covers => self
+                .render_covers(compact, (cover_width, cover_height), cx)
+                .into_any_element(),
+            Stage::Profile => GroupBox::new()
+                .id("album-profile-group")
+                .outline()
+                .child(self.render_profile(window, cx))
+                .into_any_element(),
+            Stage::Lookups => self.render_lookups(window, cx).into_any_element(),
         };
-        let review = self.render_confirmation(cx);
-        let (review, cover_review) =
-            if matches!(self.confirmation, Some(Confirmation::ApplyCovers { .. })) {
-                (None, review)
-            } else {
-                (review, None)
-            };
-        let roster = self.render_roster(window, cx);
+        let snapshot = self.roster_snapshot(cx);
+        if self.roster.read(cx).delegate().snapshot != snapshot {
+            cx.defer_in(window, Self::sync_roster);
+        }
+        let roster = self.render_roster(snapshot.visible_count(), window, cx);
         div()
             .size_full()
             .flex()
             .min_h_0()
             .track_focus(&self.pane_focus)
-            .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && pane.confirmation.is_some() {
-                    cx.stop_propagation();
-                    let target = pane.cancel_return_focus();
-                    pane.answer(false, window, cx);
-                    pane.restore_review_focus(target, window, cx);
-                }
-            }))
             .child(roster)
             .child(
                 div()
@@ -1714,7 +1765,6 @@ impl Render for AlbumsPane {
                     .py_2()
                     .when(compact, |pane| pane.gap_1p5().p_2())
                     .child(self.render_header(compact, cx))
-                    .children(review)
                     .when_some(self.config_error.clone(), |this, err| {
                         this.child(div().text_color(cx.theme().danger).child(err))
                     })
@@ -1747,22 +1797,7 @@ impl Render for AlbumsPane {
                                     .overflow_y_scroll()
                                     .child(content),
                             )
-                            .vertical_scrollbar(&self.stage_scroll)
-                            .when_some(cover_review, |stage, review| {
-                                // Focused review shields the gallery, not the scope controls.
-                                stage.child(
-                                    div()
-                                        .id("cover-apply-review-shield")
-                                        .absolute()
-                                        .inset_0()
-                                        .occlude()
-                                        .flex()
-                                        .justify_center()
-                                        .items_start()
-                                        .p_2()
-                                        .child(review.w_full().max_w(px(520.)).shadow_md()),
-                                )
-                            }),
+                            .vertical_scrollbar(&self.stage_scroll),
                     )
                     .when(
                         self.stage == Stage::Profile
@@ -1857,6 +1892,7 @@ impl ButtonLook {
 enum ReviewReturnFocus {
     Pane,
     PreviewSync,
+    BindDestination,
     RemoveProfile,
     ApplyCovers,
 }
@@ -1933,18 +1969,8 @@ fn album_action_handler(
         let writing = pane.writing;
         let sync_starting = pane.sync_starting;
         action(pane, window, cx);
-        if !reviewing
-            && matches!(
-                pane.confirmation,
-                Some(
-                    Confirmation::Bind { .. }
-                        | Confirmation::Preview { .. }
-                        | Confirmation::Remove { .. }
-                        | Confirmation::ApplyCovers { .. }
-                )
-            )
-        {
-            pane.cancel_focus.focus(window, cx);
+        if pane.confirmation.is_some() {
+            pane.present_confirmation(window, cx);
         } else if reviewing && pane.confirmation.is_none() {
             pane.restore_review_focus(return_focus, window, cx);
         } else if (!writing && pane.writing) || (!sync_starting && pane.sync_starting) {
@@ -1954,6 +1980,64 @@ fn album_action_handler(
             pane.pane_focus.focus(window, cx);
         }
     }
+}
+
+// Existing Studio navigation commands remain available while a review owns
+// focus. Bind them only in this dialog's context so Kit owns Tab and Escape.
+fn register_review_routes(cx: &mut gpui::App) {
+    use super::{AlbumsTab, DashboardTab, HistoryTab, IssuesTab, PhotosTab, SettingsTab};
+    use gpui::KeyBinding;
+    let context = Some("StudioAlbumReview");
+    cx.bind_keys([
+        KeyBinding::new("1", DashboardTab, context),
+        KeyBinding::new("2", IssuesTab, context),
+        KeyBinding::new("3", HistoryTab, context),
+        KeyBinding::new("4", PhotosTab, context),
+        KeyBinding::new("5", AlbumsTab, context),
+        KeyBinding::new("6", SettingsTab, context),
+        KeyBinding::new("alt-1", DashboardTab, context),
+        KeyBinding::new("alt-2", IssuesTab, context),
+        KeyBinding::new("alt-3", HistoryTab, context),
+        KeyBinding::new("alt-4", PhotosTab, context),
+        KeyBinding::new("alt-5", AlbumsTab, context),
+        KeyBinding::new("alt-6", SettingsTab, context),
+    ]);
+}
+
+fn review_routes(pane: &gpui::WeakEntity<AlbumsPane>, review_id: u64) -> Stateful<Div> {
+    use super::{
+        AlbumsTab, DashboardTab, HistoryTab, IssuesTab, PhotosTab, SettingsTab, Workspace,
+    };
+    let route = |workspace| {
+        let pane = pane.clone();
+        move |window: &mut Window, cx: &mut gpui::App| {
+            let _ = pane.update(cx, |pane, cx| {
+                if pane
+                    .confirmation
+                    .as_ref()
+                    .is_some_and(|review| review.review_id() == review_id)
+                {
+                    pane.answer(false, window, cx);
+                    cx.emit(StudioRoute::Workspace(workspace));
+                }
+            });
+        }
+    };
+    let dashboard = route(Workspace::Dashboard);
+    let issues = route(Workspace::Issues);
+    let history = route(Workspace::History);
+    let photos = route(Workspace::Photos);
+    let albums = route(Workspace::Albums);
+    let settings = route(Workspace::Settings);
+    div()
+        .id("album-review-actions")
+        .key_context("StudioAlbumReview")
+        .on_action(move |_: &DashboardTab, window, cx| dashboard(window, cx))
+        .on_action(move |_: &IssuesTab, window, cx| issues(window, cx))
+        .on_action(move |_: &HistoryTab, window, cx| history(window, cx))
+        .on_action(move |_: &PhotosTab, window, cx| photos(window, cx))
+        .on_action(move |_: &AlbumsTab, window, cx| albums(window, cx))
+        .on_action(move |_: &SettingsTab, window, cx| settings(window, cx))
 }
 
 fn source_count(total: usize) -> String {
@@ -2124,7 +2208,8 @@ mod tests {
 mod gpui_tests {
     use std::sync::Arc;
 
-    use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
+    use super::test_window::{TestAlbumWindow, add_album_view, mount_album};
+    use gpui::{Entity, Focusable, KeyDownEvent, TestAppContext, VisualTestContext};
     use w2g_core::config::save_config_doc;
     use w2g_core::config_profiles::ConfigDocument;
     use w2g_core::credentials::MemoryCredentialStore;
@@ -2182,6 +2267,7 @@ mod gpui_tests {
         cx.simulate_keystrokes("end");
         cx.simulate_input(" draft");
         assert_dirty_library(cx, &studio, &albums, None);
+        assert_dirty_review_route(cx, &studio, &albums);
         assert!(!cx.simulate_close());
         assert!(studio.read_with(cx, |studio, _| studio.close_review.is_some()));
         cx.run_until_parked();
@@ -2254,6 +2340,75 @@ mod gpui_tests {
             assert!(!pane.is_dirty());
             assert_eq!(pane.draft.name, "Ảnh sự kiện");
         });
+    }
+
+    fn assert_dirty_review_route(
+        cx: &mut VisualTestContext,
+        studio: &Entity<StudioRoot>,
+        albums: &Entity<AlbumsPane>,
+    ) {
+        assert!(
+            click_album_action(cx, "add-album").is_ok(),
+            "review a dirty transition to New"
+        );
+        assert!(albums.read_with(cx, |pane, _| matches!(
+            pane.confirmation,
+            Some(Confirmation::Discard { .. })
+        )));
+
+        // A newer unrelated overlay must survive closing the exact Albums
+        // dialog beneath it, with neither dirty mutation nor a competing prompt.
+        let unrelated = cx.update(|window, app| {
+            window.open_dialog(app, |dialog, _, _| {
+                dialog
+                    .title("Unrelated synthetic decision")
+                    .entrance(DialogEntrance::None)
+            })
+        });
+        cx.run_until_parked();
+        let unrelated_focus = cx.update(|window, app| window.focused(app));
+        assert!(unrelated_focus.is_some());
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.close_review.is_none()));
+        assert!(albums.read_with(cx, |pane, _| pane.confirmation.is_none()));
+        assert!(cx.update(gpui_component::WindowExt::has_active_dialog));
+        assert_eq!(
+            cx.update(|window, app| window.focused(app)),
+            unrelated_focus
+        );
+        cx.update(|window, app| window.close_dialog_by_id(unrelated, app));
+        cx.run_until_parked();
+        assert!(cx.update(|window, app| !window.has_active_dialog(app)));
+        assert_dirty_library(cx, studio, albums, None);
+        assert!(click_album_action(cx, "add-album").is_ok());
+
+        // A real window-manager Close must not leave the independent Kit
+        // confirmation above the shell's dirty-close prompt.
+        assert!(!cx.simulate_close());
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.close_review.is_some()));
+        assert!(
+            albums.read_with(cx, |pane, _| pane.confirmation.is_none()),
+            "window close must cancel the active album review before presenting the dirty-close prompt"
+        );
+        assert_keep_editing_focus(cx, studio);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_dirty_library(cx, studio, albums, None);
+
+        assert!(
+            click_album_action(cx, "add-album").is_ok(),
+            "reopen a dirty transition review"
+        );
+        cx.simulate_keystrokes("alt-4");
+        cx.run_until_parked();
+        assert!(albums.read_with(cx, |pane, _| pane.confirmation.is_none()));
+        assert_dirty_library(cx, studio, albums, Some(Workspace::Photos));
+        assert_keep_editing_focus(cx, studio);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_dirty_library(cx, studio, albums, None);
     }
 
     fn assert_dirty_library(
@@ -2746,6 +2901,22 @@ mod gpui_tests {
 
     #[cfg(debug_assertions)]
     fn profile_dialog_label(cx: &mut VisualTestContext) -> Result<String, String> {
+        fn detail<'a>(
+            nodes: &'a serde_json::Map<String, serde_json::Value>,
+            node: &serde_json::Value,
+        ) -> Option<&'a str> {
+            node["children"].as_array()?.iter().find_map(|id| {
+                let child = nodes.get(id.as_str()?)?;
+                if child["element_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("album-review-detail"))
+                {
+                    child["aria"]["value"].as_str()
+                } else {
+                    detail(nodes, child)
+                }
+            })
+        }
         let text = cx
             .update(|window, app| {
                 window.refresh();
@@ -2754,17 +2925,19 @@ mod gpui_tests {
             })
             .ok_or("capture profile review")?;
         let tree: serde_json::Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
-        let id = format!("{:?}", gpui::ElementId::from("album-review"));
-        tree["nodes"]
+        let nodes = tree["nodes"]
             .as_object()
-            .and_then(|nodes| {
-                nodes
-                    .values()
-                    .find(|node| node["element_id"] == id && node["aria"]["role"] == "Dialog")
-            })
-            .and_then(|node| node["aria"]["label"].as_str())
+            .ok_or("no accessible review tree")?;
+        let mut dialogs = nodes
+            .values()
+            .filter(|node| node["aria"]["role"] == "Dialog");
+        let dialog = dialogs.next().ok_or("profile review missing")?;
+        if dialogs.next().is_some() {
+            return Err("ambiguous profile review".into());
+        }
+        detail(nodes, dialog)
             .map(str::to_owned)
-            .ok_or_else(|| "profile review label missing".to_owned())
+            .ok_or_else(|| "exact scoped profile review detail missing".to_owned())
     }
 
     #[cfg(debug_assertions)]
@@ -2875,21 +3048,24 @@ mod gpui_tests {
             .update(|cx| {
                 cx.open_window(gpui::WindowOptions::default(), |window, cx| {
                     cx.new(|cx| {
-                        let mut pane = AlbumsPane::with_sync_starter(runtime, fake, window, cx);
-                        pane.preview = Arc::new(move |name, sources, _, cx| {
-                            w2g_core::lock_mutex(&reads).push((name, sources));
-                            cx.background_spawn(async {
-                                Ok(AlbumPreview {
-                                    new_ids: 3,
-                                    ..AlbumPreview::default()
+                        mount_album(window, cx, |window, cx| {
+                            let mut pane = AlbumsPane::with_sync_starter(runtime, fake, window, cx);
+                            pane.preview = Arc::new(move |name, sources, _, cx| {
+                                w2g_core::lock_mutex(&reads).push((name, sources));
+                                cx.background_spawn(async {
+                                    Ok(AlbumPreview {
+                                        new_ids: 3,
+                                        ..AlbumPreview::default()
+                                    })
                                 })
-                            })
-                        });
-                        pane
+                            });
+                            pane
+                        })
                     })
                 })
             })
             .await?;
+        let window = TestAlbumWindow(window);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         window.update(&mut cx, |pane, window, cx| {
@@ -2955,7 +3131,7 @@ mod gpui_tests {
     }
 
     fn exercise_preview_review_cancel(
-        window: gpui::WindowHandle<AlbumsPane>,
+        window: TestAlbumWindow,
         cx: &mut VisualTestContext,
     ) -> Result<(), Box<dyn std::error::Error>> {
         cx.run_until_parked();
@@ -3016,6 +3192,78 @@ mod gpui_tests {
             Ok(())
         } else {
             Err("Cancel did not fall back to the Albums pane with disabled Preview sync".into())
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    async fn long_preview_scope_scrolls_without_hiding_confirmation(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        // Valid, disposable numeric UID list long enough to exceed even the
+        // wide dialog. Never confirm this read-only provider review.
+        let sources = (100_000..100_500)
+            .map(|uid| uid.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (_home, runtime) =
+            preview_test_runtime(&[("Synthetic profile", &sources)]).expect("fixture profile");
+        let (window, mut cx, _) = focus_remove_profile(runtime, cx).await.expect("mount");
+        cx.simulate_accessibility_activation();
+        for (width, height) in [(960., 560.), (1400., 900.)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            cx.run_until_parked();
+            assert!(click_album_action(&mut cx, "preview-selected-album").is_ok());
+            let expected = window
+                .read_with(&cx, |pane, app| {
+                    let _palette = paint_scope(app);
+                    pane.review_detail(pane.confirmation.as_ref().expect("preview"))
+                })
+                .expect("read review");
+            assert!(expected.contains(&sources));
+            let actual = profile_dialog_label(&mut cx).expect("exact scoped review detail");
+            assert!(
+                actual == expected,
+                "the complete accessible scope must match"
+            );
+            let detail = cx.debug_bounds("album-review-detail").expect("review body");
+            let cancel = cx.debug_bounds("album-confirm-cancel").expect("Cancel");
+            let confirm = cx.debug_bounds("album-confirm").expect("Confirm");
+            assert!(detail.size.height > px(height) / 2.);
+            assert!(cancel.origin.y >= px(0.) && cancel.bottom() <= px(height));
+            assert!(confirm.origin.y >= px(0.) && confirm.bottom() <= px(height));
+            // Wheel input on the visible top of the body must reveal later
+            // scope text without moving either confirmation action.
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(detail.center().x, detail.origin.y + px(10.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-500.))),
+                modifiers: gpui::Modifiers::none(),
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
+            });
+            cx.run_until_parked();
+            let scrolled = cx
+                .debug_bounds("album-review-detail")
+                .expect("scrolled body");
+            assert!(
+                scrolled.origin.y < detail.origin.y,
+                "the full scope must scroll"
+            );
+            assert_eq!(cx.debug_bounds("album-confirm-cancel"), Some(cancel));
+            assert_eq!(cx.debug_bounds("album-confirm"), Some(confirm));
+            assert!(
+                window
+                    .update(&mut cx, |pane, window, _| pane
+                        .cancel_focus
+                        .is_focused(window))
+                    .expect("Cancel focus")
+            );
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(
+                window
+                    .read_with(&cx, |pane, _| pane.confirmation.is_none())
+                    .expect("dismissal")
+            );
         }
     }
 
@@ -3091,8 +3339,8 @@ mod gpui_tests {
         press_keyboard_key(&mut cx, "enter")?;
         let abandoned = window.read_with(&cx, |pane, _| {
             assert!(matches!(&pane.confirmation, Some(Confirmation::Remove { name, .. }) if name == "Synthetic profile"));
-            pane.confirmation.as_ref().and_then(Confirmation::review_id)
-        })?;
+            pane.confirmation.as_ref().map(Confirmation::review_id)
+        })?.ok_or("remove review has no identity")?;
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         window.update(&mut cx, |pane, window, cx| {
@@ -3115,8 +3363,16 @@ mod gpui_tests {
             matches!(&pane.confirmation, Some(Confirmation::Remove { name, .. }) if name == "Synthetic replacement")
         })?);
 
-        // Leaving Profile dismisses the review; returning can reopen normally.
+        // The modal blocks an underlying tab click. A genuine external
+        // stage change must still invalidate the exact review.
         click_album_action(&mut cx, "album-stage-0")?;
+        assert!(window.read_with(&cx, |pane, _| {
+            pane.stage == Stage::Profile && pane.confirmation.is_some()
+        })?);
+        window.update(&mut cx, |pane, window, cx| {
+            pane.change_stage(Stage::Covers, window, cx);
+        })?;
+        cx.run_until_parked();
         assert!(window.update(&mut cx, |pane, window, _| {
             pane.stage == Stage::Covers
                 && pane.confirmation.is_none()
@@ -3157,21 +3413,20 @@ mod gpui_tests {
     async fn focus_remove_profile(
         runtime: DesktopRuntime,
         cx: &mut TestAppContext,
-    ) -> Result<
-        (
-            gpui::WindowHandle<AlbumsPane>,
-            VisualTestContext,
-            gpui::FocusHandle,
-        ),
-        Box<dyn std::error::Error>,
-    > {
+    ) -> Result<(TestAlbumWindow, VisualTestContext, gpui::FocusHandle), Box<dyn std::error::Error>>
+    {
         let window = cx
             .update(|cx| {
                 cx.open_window(gpui::WindowOptions::default(), |window, cx| {
-                    cx.new(|cx| AlbumsPane::new(runtime, window, cx))
+                    cx.new(|cx| {
+                        mount_album(window, cx, |window, cx| {
+                            AlbumsPane::new(runtime, window, cx)
+                        })
+                    })
                 })
             })
             .await?;
+        let window = TestAlbumWindow(window);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.simulate_resize(gpui::size(px(960.), px(560.)));
         cx.run_until_parked();
@@ -3222,40 +3477,43 @@ mod gpui_tests {
             .update(|cx| {
                 cx.open_window(gpui::WindowOptions::default(), |window, cx| {
                     cx.new(|cx| {
-                        let mut pane = AlbumsPane::with_sync_starter(
-                            runtime,
-                            Arc::new(move |_, _| {
-                                record_sync.store(true, Ordering::Relaxed);
-                                Err(BackendError::internal("preview must not dispatch sync"))
-                            }),
-                            window,
-                            cx,
-                        );
-                        pane.preview = Arc::new(move |_, _, stop, cx| {
-                            let wait = wait.clone();
-                            let finished = finished.clone();
-                            cx.background_spawn(async move {
-                                wait.recv().await.map_err(|e| {
-                                    BackendError::internal(format!(
-                                        "release synthetic first page: {e}"
-                                    ))
-                                })?;
-                                finished.try_send(stop.is_set()).map_err(|e| {
-                                    BackendError::internal(format!(
-                                        "record preview cancellation: {e}"
-                                    ))
-                                })?;
-                                Ok(AlbumPreview {
-                                    new_ids: 3,
-                                    ..AlbumPreview::default()
+                        mount_album(window, cx, |window, cx| {
+                            let mut pane = AlbumsPane::with_sync_starter(
+                                runtime,
+                                Arc::new(move |_, _| {
+                                    record_sync.store(true, Ordering::Relaxed);
+                                    Err(BackendError::internal("preview must not dispatch sync"))
+                                }),
+                                window,
+                                cx,
+                            );
+                            pane.preview = Arc::new(move |_, _, stop, cx| {
+                                let wait = wait.clone();
+                                let finished = finished.clone();
+                                cx.background_spawn(async move {
+                                    wait.recv().await.map_err(|e| {
+                                        BackendError::internal(format!(
+                                            "release synthetic first page: {e}"
+                                        ))
+                                    })?;
+                                    finished.try_send(stop.is_set()).map_err(|e| {
+                                        BackendError::internal(format!(
+                                            "record preview cancellation: {e}"
+                                        ))
+                                    })?;
+                                    Ok(AlbumPreview {
+                                        new_ids: 3,
+                                        ..AlbumPreview::default()
+                                    })
                                 })
-                            })
-                        });
-                        pane
+                            });
+                            pane
+                        })
                     })
                 })
             })
             .await?;
+        let window = TestAlbumWindow(window);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         window.update(&mut cx, |pane, window, cx| {
@@ -3331,12 +3589,13 @@ mod gpui_tests {
         cx.update(gpui_component::init);
         let (_home, runtime) =
             preview_test_runtime(&[("Existing", "123456")]).expect("offline fixture");
-        let (albums, cx) = cx.add_window_view(|window, app| {
+        let (albums, cx) = add_album_view(cx, |window, app| {
             let mut style = Style::current(app);
             style.language = Language::En;
             theme::update(app, style, window.appearance());
             AlbumsPane::new(runtime, window, app)
-        });
+        })
+        .expect("mount Kit Albums fixture");
         cx.simulate_resize(gpui::size(px(1280.), px(1200.)));
         cx.simulate_accessibility_activation();
         click_album_action(cx, "add-album").expect("new profile");
@@ -3372,7 +3631,8 @@ mod gpui_tests {
         cx.update(gpui_component::init);
         let (_home, runtime) =
             preview_test_runtime(&[("Existing", "123456")]).expect("offline fixture");
-        let (albums, cx) = cx.add_window_view(|window, app| AlbumsPane::new(runtime, window, app));
+        let (albums, cx) = add_album_view(cx, |window, app| AlbumsPane::new(runtime, window, app))
+            .expect("mount Kit Albums fixture");
         cx.simulate_resize(gpui::size(px(1280.), px(1200.)));
         cx.simulate_accessibility_activation();
         click_album_action(cx, "add-album").expect("new profile");
@@ -3463,10 +3723,15 @@ mod gpui_tests {
         let window = cx
             .update(|cx| {
                 cx.open_window(options, |window, cx| {
-                    cx.new(|cx| AlbumsPane::new(runtime, window, cx))
+                    cx.new(|cx| {
+                        mount_album(window, cx, |window, cx| {
+                            AlbumsPane::new(runtime, window, cx)
+                        })
+                    })
                 })
             })
             .await?;
+        let window = TestAlbumWindow(window);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
         let new_button = cx
@@ -3498,6 +3763,145 @@ mod gpui_tests {
             Some("fixture-binding")
         );
         Ok(())
+    }
+
+    #[gpui::test]
+    fn roster_keyboard_highlight_and_confirmation_keep_the_dirty_profile(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (_home, runtime) =
+            preview_test_runtime(&[("A synthetic", "123456"), ("B synthetic", "987654")])
+                .expect("offline fixture");
+        let observed = runtime.clone();
+        let before = observed.get_config_sync();
+        let (pane, cx) = add_album_view(cx, |window, app| AlbumsPane::new(runtime, window, app))
+            .expect("mount Kit Albums fixture");
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        pane.update_in(cx, |pane, window, cx| {
+            pane.show_album("A synthetic".to_owned(), window, cx);
+            pane.stage = Stage::Profile;
+            pane.set_field(Field::Name, "Unsaved title", window, cx);
+            pane.sync_roster(window, cx);
+            pane.roster.read(cx).focus_handle(cx).focus(window, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert!(pane.read_with(cx, |pane, _| pane.selected.as_deref()
+            == Some("A synthetic")
+            && pane.is_dirty()));
+        press_keyboard_key(cx, "enter").expect("review roster selection");
+        assert!(pane.read_with(cx, |pane, _| matches!(
+            pane.confirmation,
+            Some(Confirmation::Discard { .. })
+        )));
+        let cancel = pane.read_with(cx, |pane, _| pane.cancel_focus.clone());
+        assert!(cx.update(|window, _| cancel.is_focused(window)));
+        press_keyboard_key(cx, "enter").expect("default Cancel");
+        assert!(pane.read_with(cx, |pane, _| pane.confirmation.is_none()
+            && pane.draft.name == "Unsaved title"));
+
+        let pressed = cx
+            .debug_bounds("album-roster-row-0")
+            .expect("original roster row")
+            .center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: pressed,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        });
+        pane.update_in(cx, |pane, window, cx| {
+            pane.search
+                .update(cx, |input, cx| input.set_value("987654", window, cx));
+            pane.sync_roster(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("album-roster-row-0").is_none());
+        assert!(cx.debug_bounds("album-roster-row-1").is_some());
+        let replacement = cx
+            .debug_bounds("album-roster-row-1")
+            .expect("filtered replacement");
+        assert!(
+            replacement.contains(&pressed),
+            "replacement occupies the pressed row"
+        );
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: pressed,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: 1,
+        });
+        cx.run_until_parked();
+        assert!(pane.read_with(cx, |pane, _| pane.confirmation.is_none()
+            && pane.selected.as_deref() == Some("A synthetic")
+            && pane.draft.name == "Unsaved title"));
+        pane.update_in(cx, |pane, window, cx| {
+            pane.roster.read(cx).focus_handle(cx).focus(window, cx);
+        });
+        cx.simulate_keystrokes("down");
+        press_keyboard_key(cx, "enter").expect("review filtered UID match");
+        click_album_action(cx, "album-confirm").expect("discard only after confirmation");
+        assert!(pane.read_with(cx, |pane, _| pane.selected.as_deref()
+            == Some("B synthetic")
+            && !pane.is_dirty()));
+        assert_eq!(observed.get_config_sync(), before);
+    }
+
+    #[gpui::test]
+    fn stale_discard_review_cannot_confirm_a_replacement(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (_home, runtime) = preview_test_runtime(&[
+            ("Original profile", "123456"),
+            ("Second profile", "123457"),
+            ("Third profile", "123458"),
+        ])
+        .expect("offline fixture");
+        let observed = runtime.clone();
+        let before = observed.get_config_sync();
+        let (pane, cx) = add_album_view(cx, |window, app| AlbumsPane::new(runtime, window, app))
+            .expect("mount Kit Albums fixture");
+        cx.run_until_parked();
+        pane.update_in(cx, |pane, window, cx| {
+            pane.show_album("Original profile".to_owned(), window, cx);
+            pane.stage = Stage::Profile;
+            pane.set_field(Field::Name, "Unsaved profile", window, cx);
+            pane.show_album("Second profile".to_owned(), window, cx);
+            let old = pane
+                .confirmation
+                .as_ref()
+                .map(Confirmation::review_id)
+                .expect("discard review identity");
+            pane.show_album("Third profile".to_owned(), window, cx);
+            let replacement = pane
+                .confirmation
+                .as_ref()
+                .map(Confirmation::review_id)
+                .expect("discard review identity");
+
+            assert_ne!(old, replacement);
+            pane.answer_rendered(old, true, window, cx);
+            assert_eq!(pane.selected.as_deref(), Some("Original profile"));
+            assert_eq!(pane.draft.name, "Unsaved profile");
+            assert!(pane.is_dirty());
+            assert!(pane.confirmation.is_some());
+
+            pane.answer_rendered(replacement, false, window, cx);
+            assert!(pane.confirmation.is_none());
+            assert!(pane.is_dirty());
+
+            pane.show_album("Third profile".to_owned(), window, cx);
+            let current = pane
+                .confirmation
+                .as_ref()
+                .map(Confirmation::review_id)
+                .expect("discard review identity");
+            pane.answer_rendered(current, true, window, cx);
+            assert_eq!(pane.selected.as_deref(), Some("Third profile"));
+            assert!(!pane.is_dirty());
+        });
+        assert_eq!(observed.get_config_sync(), before);
     }
 
     #[gpui::test]
@@ -3535,13 +3939,18 @@ mod gpui_tests {
         let window = cx
             .update(|cx| {
                 cx.open_window(gpui::WindowOptions::default(), |window, cx| {
-                    cx.new(|cx| AlbumsPane::new(runtime, window, cx))
+                    cx.new(|cx| {
+                        mount_album(window, cx, |window, cx| {
+                            AlbumsPane::new(runtime, window, cx)
+                        })
+                    })
                 })
             })
             .await?;
+        let window = TestAlbumWindow(window);
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.run_until_parked();
-        let view = window.root(&mut cx)?;
+        let view = window.root(&cx)?;
         window.update(&mut cx, |pane, window, cx| {
             pane.show_album("Ảnh sự kiện".to_owned(), window, cx);
             pane.stage = Stage::Profile;
@@ -3556,7 +3965,10 @@ mod gpui_tests {
         window.update(&mut cx, |pane, window, cx| {
             pane.show_album("Ảnh du lịch".to_owned(), window, cx);
             assert_eq!(pane.selected.as_deref(), Some("Ảnh sự kiện"));
-            assert!(matches!(pane.confirmation, Some(Confirmation::Discard(_))));
+            assert!(matches!(
+                pane.confirmation,
+                Some(Confirmation::Discard { .. })
+            ));
             pane.answer(false, window, cx);
             assert!(pane.is_dirty());
             pane.show_album("Ảnh du lịch".to_owned(), window, cx);

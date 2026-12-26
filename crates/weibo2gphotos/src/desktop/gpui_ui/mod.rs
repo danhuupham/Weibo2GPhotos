@@ -34,7 +34,7 @@ use gpui::{
     Render, Role, Size, Subscription, Window, actions, div, prelude::*, px, size,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Root, Selectable as _, Theme,
+    ActiveTheme, Icon, IconName, Root, Selectable as _, Theme, WindowExt as _,
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input as KitInput, InputContentType, InputState},
@@ -363,6 +363,14 @@ impl StudioRoot {
 
     fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
         if self.close_review.is_some() {
+            return false;
+        }
+        if self.albums.as_ref().is_some_and(|albums| {
+            albums.update(cx, |pane, cx| pane.cancel_review_for_close(window, cx))
+        }) && (window.has_active_dialog(cx) || window.has_active_sheet(cx))
+        {
+            // The Albums review is gone; an unrelated owned overlay must
+            // not be covered by a competing window-close confirmation.
             return false;
         }
         if !self.has_unsaved_form(cx) {

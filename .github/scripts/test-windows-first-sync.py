@@ -18,25 +18,51 @@ def node(kind, name, identity, *, focused=False):
 
 class GuardTests(unittest.TestCase):
     def setUp(self):
-        self.dialog = node(driver.WINDOW, driver.journey.BIND, "dialog")
+        self.dialog = node(driver.WINDOW, driver.journey.REVIEW_TITLES[driver.journey.BIND], "dialog")
+        self.detail = node(50020, driver.journey.BIND, "detail")
         self.confirm = node(driver.BUTTON, "Confirm", "confirm", focused=True)
-        self.state = {"all": [self.dialog, self.confirm], "inside": [self.confirm]}
+        self.state = {"all": [self.dialog, self.confirm, self.detail], "inside": [self.confirm, self.detail]}
 
     def test_confirm_requires_same_unique_focused_button_inside_exact_dialog(self):
         driver.approve("enter", "Confirm", driver.journey.BIND, self.state)
         impostor = {**self.confirm, "id": "lookalike"}
         for state in (
-            {**self.state, "inside": []}, {**self.state, "inside": [impostor]},
-            {**self.state, "all": [self.dialog, self.confirm, impostor]},
-            {**self.state, "all": [{**self.dialog, "name": driver.journey.PREVIEW}, self.confirm]},
-            {**self.state, "all": [{**self.dialog, "visible": False}, self.confirm]},
-            {**self.state, "all": [self.dialog, {**self.confirm, "enabled": False}]},
-            {**self.state, "all": [self.dialog, {**self.confirm, "focused": False}]},
+            {**self.state, "inside": []}, {**self.state, "inside": [impostor, self.detail]},
+            {**self.state, "all": [self.dialog, self.confirm, self.detail, impostor]},
+            {**self.state, "all": [{**self.dialog, "name": driver.journey.REVIEW_TITLES[driver.journey.PREVIEW]}, self.confirm, self.detail]},
+            {**self.state, "all": [{**self.dialog, "visible": False}, self.confirm, self.detail]},
+            {**self.state, "all": [self.dialog, {**self.confirm, "enabled": False}, self.detail]},
+            {**self.state, "all": [self.dialog, {**self.confirm, "focused": False}, self.detail]},
+            {**self.state, "inside": [self.confirm]},
+            {**self.state, "inside": [self.confirm, {**self.detail, "id": "outside"}]},
+            {**self.state, "all": [self.dialog, self.confirm, {**self.detail, "name": driver.journey.PREVIEW}]},
+            {**self.state, "all": [*self.state["all"], {**self.detail, "id": "duplicate"}]},
+            {**self.state, "inside": [self.confirm, {**self.detail, "visible": False}]},
         ):
             with self.subTest(state=state), self.assertRaises(RuntimeError):
                 driver.approve("enter", "Confirm", driver.journey.BIND, state)
         with self.assertRaises(RuntimeError):
             driver.approve("enter", "Confirm", None, {"all": [self.confirm], "inside": []})
+
+    def test_default_cancel_requires_exact_owned_modal_and_no_tab_navigation(self):
+        cancel = node(driver.BUTTON, "Cancel", "cancel", focused=True)
+        confirm = {**self.confirm, "focused": False}
+        for dialog in (driver.journey.BIND, driver.journey.PREVIEW):
+            actual = {**self.dialog, "name": driver.journey.REVIEW_TITLES[dialog]}
+            detail = {**self.detail, "name": dialog}
+            state = {"all": [actual, cancel, confirm, detail], "inside": [cancel, confirm, detail]}
+            with self.subTest(dialog=dialog):
+                self.assertTrue(driver.default_cancel_ready(state, dialog))
+                wrong = {**cancel, "id": "outside"}
+                for blocked in (
+                    {**state, "inside": [wrong, confirm, detail]},
+                    {**state, "inside": [cancel, detail]},
+                    {**state, "all": [actual, {**cancel, "focused": False}, self.confirm, detail]},
+                    {**state, "all": [actual, cancel, confirm, detail, {**actual, "id": "other"}]},
+                    {**state, "inside": [cancel, confirm]},
+                ):
+                    self.assertFalse(driver.default_cancel_ready(blocked, dialog))
+                self.assertFalse(driver.default_cancel_ready(state, "Activity"))
 
     def test_workspace_sync_enter_never_targets_modal_peer_or_hidden_input(self):
         sync = node(driver.BUTTON, "Sync Album", "sync", focused=True)
@@ -67,7 +93,7 @@ class GuardTests(unittest.TestCase):
     def test_modal_tab_rejects_different_runtime_focus_across_snapshots(self):
         stale = {**self.confirm, "id": "other"}
         with self.assertRaises(RuntimeError):
-            driver.approve("tab", None, driver.journey.BIND, {**self.state, "inside": [stale]})
+            driver.approve("tab", None, driver.journey.BIND, {**self.state, "inside": [stale, self.detail]})
 
     def test_foreground_change_and_wrong_title_never_send_input(self):
         ui = object.__new__(driver.Windows)
