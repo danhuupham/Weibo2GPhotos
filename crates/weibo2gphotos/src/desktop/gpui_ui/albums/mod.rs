@@ -3192,7 +3192,7 @@ mod gpui_tests {
             if cx.update(|window, _| opener.is_focused(window)) {
                 break;
             }
-            cx.update(|window, app| window.focus_next(app));
+            cx.update(Window::focus_next);
             cx.run_until_parked();
         }
         if !cx.update(|window, _| opener.is_focused(window)) {

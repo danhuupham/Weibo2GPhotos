@@ -66,7 +66,6 @@ pub(super) struct GoogleSignInFlow {
     pub(super) dialog_id: DialogId,
     pub(super) generation: u64,
     pub(super) token_input: Entity<InputState>,
-    pub(super) revealed: bool,
     pub(super) phase: GoogleAuthDialogPhase,
     pub(super) stop_event: StopEvent,
     pub(super) task: Option<gpui::Task<()>>,
@@ -85,7 +84,6 @@ pub(super) type GoogleDialogAction = Rc<dyn Fn(&ClickEvent, &mut Window, &mut Ap
 
 /// Callbacks wired from `SettingsPane` into the Connect Google Photos dialog.
 pub(super) struct GoogleDialogActions {
-    pub(super) toggle_reveal: GoogleDialogAction,
     pub(super) verify: GoogleDialogAction,
     pub(super) back: GoogleDialogAction,
     pub(super) confirm: GoogleDialogAction,
@@ -98,7 +96,6 @@ pub(super) fn render_google_auth_dialog(
     dialog: Dialog,
     phase: &GoogleAuthDialogPhase,
     token_input: &Entity<InputState>,
-    revealed: bool,
     actions: GoogleDialogActions,
     window: &mut Window,
     cx: &mut App,
@@ -112,15 +109,9 @@ pub(super) fn render_google_auth_dialog(
     let has_token = !token_input.read(cx).value().trim().is_empty();
 
     let body = match phase {
-        GoogleAuthDialogPhase::Input { error } => render_input_body(
-            token_input,
-            revealed,
-            busy,
-            error.as_deref(),
-            actions.toggle_reveal,
-            window,
-            cx,
-        ),
+        GoogleAuthDialogPhase::Input { error } => {
+            render_input_body(token_input, busy, error.as_deref(), window, cx)
+        }
         GoogleAuthDialogPhase::Verifying => render_working_body(
             "google-auth-verifying-frame",
             tr("Exchanging token and verifying Google Photos access…").to_owned(),
@@ -215,10 +206,8 @@ pub(super) fn render_google_auth_dialog(
 
 fn render_input_body(
     token_input: &Entity<InputState>,
-    revealed: bool,
     disabled: bool,
     error: Option<&str>,
-    on_toggle_reveal: GoogleDialogAction,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
@@ -230,11 +219,6 @@ fn render_input_body(
         .outline()
         .on_click(|_, _, cx| cx.open_url(EMBEDDED_SETUP_URL));
 
-    let reveal_btn = Button::new("google-auth-toggle-reveal")
-        .debug_selector(|| "google-auth-toggle-reveal".to_owned())
-        .label(if revealed { tr("Hide") } else { tr("Show") })
-        .outline()
-        .on_click(move |event, window, cx| on_toggle_reveal(event, window, cx));
     let token_field = secret_input(
         token_input,
         "Paste oauth_token cookie value",
@@ -311,17 +295,11 @@ fn render_input_body(
                         .child(tr("2. Paste the oauth_token cookie value")),
                 )
                 .child(
-                    h_flex()
+                    div()
                         .w_full()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .debug_selector(|| "google-auth-token-input".to_owned())
-                                .child(token_field),
-                        )
-                        .child(reveal_btn),
+                        .min_w_0()
+                        .debug_selector(|| "google-auth-token-input".to_owned())
+                        .child(token_field),
                 ),
         )
         .when_some(error, |body, err| {

@@ -120,10 +120,10 @@ pub(super) fn studio_input(
 
 /// Secret credential input built on GPUI Kit's `InputContentType::Password`.
 ///
-/// Copy, Cut, context-menu copy items, and AccessKit value exposure stay
-/// blocked even while the user explicitly reveals the field. Native
-/// `EntityInputHandler::text_for_range` redaction is owned by `gpui-base` and
-/// tracks `InputState::masked` (redacted whenever hidden, the default state).
+/// The underlying `InputState` stays masked unconditionally so native text
+/// services (`EntityInputHandler::text_for_range`) never receive plaintext
+/// secrets. Copy, Cut, context-menu copy items, and AccessKit value exposure
+/// are blocked alongside native redaction.
 pub(super) fn secret_input(
     state: &Entity<InputState>,
     label: &'static str,
@@ -133,6 +133,9 @@ pub(super) fn secret_input(
     cx: &mut App,
 ) -> gpui::Div {
     sync_input_placeholder(state, placeholder, window, cx);
+    if !state.read(cx).presentation().is_masked() {
+        state.update(cx, |input, cx| input.set_masked(true, window, cx));
+    }
     let menu_state = state.clone();
     div()
         .w_full()
@@ -2396,7 +2399,7 @@ mod interaction_tests {
                     "focus a prompt button"
                 );
             });
-            press_key(cx, dismiss);
+            assert!(press_key(cx, dismiss).is_some());
             cx.run_until_parked();
             cx.update(|window, cx| {
                 let studio = studio.read(cx);
@@ -3289,7 +3292,7 @@ mod interaction_tests {
                 assert_discard_modal(cx, &studio, language, false)
                     .expect("verify dirty-navigation modal");
                 cx.simulate_keystrokes("tab");
-                press_key(cx, "space");
+                assert!(press_key(cx, "space").is_some());
                 cx.run_until_parked();
                 assert!(studio.read_with(cx, |root, app| {
                     root.page == Workspace::Dashboard
@@ -3312,7 +3315,7 @@ mod interaction_tests {
                 let window = cx.update(|window, _| window.window_handle());
                 if language == Language::En {
                     cx.simulate_keystrokes("tab");
-                    press_key(cx, "enter");
+                    assert!(press_key(cx, "enter").is_some());
                 } else {
                     click(cx, "discard");
                 }
@@ -3322,14 +3325,15 @@ mod interaction_tests {
         }
     }
 
-    fn press_key(cx: &mut gpui::VisualTestContext, key: &'static str) {
-        let keystroke = gpui::Keystroke::parse(key).expect("valid activation key");
+    fn press_key(cx: &mut gpui::VisualTestContext, key: &'static str) -> Option<()> {
+        let keystroke = gpui::Keystroke::parse(key).ok()?;
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
             prefer_character_input: false,
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        Some(())
     }
 
     #[cfg(debug_assertions)]
@@ -3509,7 +3513,7 @@ mod interaction_tests {
             assert!(root.close_review.is_some());
             assert!(root.discard_keep_focus.is_focused(window));
         });
-        press_key(cx, "enter");
+        assert!(press_key(cx, "enter").is_some());
         cx.update(|window, cx| {
             let root = studio.read(cx);
             assert!(root.close_review.is_none() && root.has_unsaved_form(cx));
@@ -3535,7 +3539,7 @@ mod interaction_tests {
         assert!(studio.read_with(cx, |root, cx| {
             root.close_review.is_some() && root.has_unsaved_form(cx)
         }));
-        press_key(cx, "enter");
+        assert!(press_key(cx, "enter").is_some());
         assert!(!cx.windows().contains(&window), "explicit discard closes");
         assert!(!temp.path().join("config.toml").exists());
     }
@@ -3632,7 +3636,7 @@ mod interaction_tests {
     }
 
     #[gpui::test]
-    fn secret_input_blocks_copy_cut_and_accessibility_value_even_when_revealed(
+    fn secret_input_blocks_copy_cut_accessibility_and_native_text_services(
         cx: &mut TestAppContext,
     ) {
         use gpui::{ClipboardItem, EntityInputHandler as _, Focusable as _};
@@ -3647,7 +3651,7 @@ mod interaction_tests {
                 window: &mut Window,
                 cx: &mut Context<'_, Self>,
             ) -> impl IntoElement {
-                div().child(secret_input(
+                div().w(px(420.)).child(secret_input(
                     &self.state,
                     "Google Photos",
                     "Paste GP_AUTH_DATA",
@@ -3672,52 +3676,66 @@ mod interaction_tests {
                 .focus_handle(app)
                 .focus(window, app);
         });
-        cx.simulate_input("secret-token");
+        let secret = "Ả活🎞secret-token";
+        let utf16_len = secret.encode_utf16().count();
+        let expected_mask = "•".repeat(utf16_len);
+        cx.simulate_input(secret);
         let (copy, cut, select_all) = if cfg!(target_os = "macos") {
             ("cmd-c", "cmd-x", "cmd-a")
         } else {
             ("ctrl-c", "ctrl-x", "ctrl-a")
         };
-        for revealed in [false, true] {
-            view.update_in(cx, |harness, window, cx| {
-                harness
-                    .state
-                    .update(cx, |input, cx| input.set_masked(!revealed, window, cx));
-            });
+        for attempt_unmask in [false, true] {
+            if attempt_unmask {
+                // Even if a caller accidentally unmasks the state, rendering
+                // secret_input must restore masked(true) unconditionally.
+                view.update_in(cx, |harness, window, cx| {
+                    harness
+                        .state
+                        .update(cx, |input, cx| input.set_masked(false, window, cx));
+                    cx.notify();
+                });
+            }
             cx.run_until_parked();
             cx.simulate_keystrokes(select_all);
             cx.simulate_keystrokes(copy);
             cx.simulate_keystrokes(cut);
             cx.update(|window, app| {
+                let state = view.read(app).state.clone();
+                assert!(
+                    state.read(app).presentation().is_masked(),
+                    "attempt_unmask={attempt_unmask}: underlying InputState must stay masked"
+                );
+                let mut adjusted = None;
+                let visible = state.update(app, |input, cx| {
+                    input.text_for_range(0..utf16_len, &mut adjusted, window, cx)
+                });
+                assert_eq!(
+                    visible.as_deref(),
+                    Some(expected_mask.as_str()),
+                    "attempt_unmask={attempt_unmask}: native text services must always receive bullets"
+                );
+                assert_eq!(adjusted, Some(0..utf16_len));
                 assert_eq!(
                     app.read_from_clipboard()
                         .and_then(|item| item.text())
                         .as_deref(),
                     Some("kept"),
-                    "revealed={revealed}: clipboard must not receive secret text"
+                    "attempt_unmask={attempt_unmask}: clipboard must not receive secret text"
                 );
                 assert_eq!(
-                    view.read(app).state.read(app).value(),
-                    "secret-token",
-                    "revealed={revealed}: Cut must not remove secret text"
+                    state.read(app).value(),
+                    secret,
+                    "attempt_unmask={attempt_unmask}: Cut must not remove secret text"
                 );
-                if !revealed {
-                    let state = view.read(app).state.clone();
-                    let mut adjusted = None;
-                    let visible = state.update(app, |input, cx| {
-                        input.text_for_range(0..12, &mut adjusted, window, cx)
-                    });
-                    assert_eq!(visible.as_deref(), Some("••••••••••••"));
-                    assert_eq!(adjusted, Some(0..12));
-                }
                 window.refresh();
                 window.draw(app).clear(app);
                 let tree = window
                     .debug_a11y_tree_json()
                     .expect("accessibility tree for secret input");
                 assert!(
-                    !tree.contains("secret-token"),
-                    "revealed={revealed}: accessibility tree must not expose secret value"
+                    !tree.contains("secret-token") && !tree.contains("Ả活🎞"),
+                    "attempt_unmask={attempt_unmask}: accessibility tree must not expose secret value"
                 );
             });
         }

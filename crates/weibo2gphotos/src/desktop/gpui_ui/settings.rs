@@ -876,7 +876,6 @@ fn credential_req(
 
 struct CredentialsForm {
     inputs: [Entity<InputState>; 2],
-    revealed: [bool; 2],
     dirty: bool,
     saving: bool,
     error: Option<String>,
@@ -1217,7 +1216,6 @@ impl SettingsPane {
             }));
             CredentialsForm {
                 inputs,
-                revealed: [false; 2],
                 dirty: false,
                 saving: false,
                 error: None,
@@ -1669,24 +1667,10 @@ impl SettingsPane {
         cx: &mut Context<'_, Self>,
     ) {
         let i = service.index();
-        form.revealed[i] = false;
         form.inputs[i].update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.set_masked(true, window, cx);
         });
-    }
-
-    fn toggle_secret(&mut self, service: Service, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if let Some(form) = self.credentials.as_mut()
-            && !form.saving
-        {
-            let i = service.index();
-            form.revealed[i] = !form.revealed[i];
-            form.inputs[i].update(cx, |input, cx| {
-                input.set_masked(!form.revealed[i], window, cx);
-            });
-            cx.notify();
-        }
     }
 
     fn cleanup_mode_edit(&self) -> Option<ScheduledCleanup> {
@@ -2264,23 +2248,22 @@ impl SettingsPane {
         let dialog_cell = Rc::new(std::cell::Cell::new(None));
         let id_cell = Rc::clone(&dialog_cell);
         let render_input = token_input.clone();
-        let last_state = Rc::new(std::cell::RefCell::new((
-            GoogleAuthDialogPhase::Input { error: None },
-            false,
-        )));
+        let last_phase = Rc::new(std::cell::RefCell::new(GoogleAuthDialogPhase::Input {
+            error: None,
+        }));
         let dialog_id = window.open_dialog(cx, move |dialog, window, cx| {
             let current_id = id_cell.get();
-            if let Some((live_phase, live_revealed)) = pane.upgrade().and_then(|entity| {
+            if let Some(live_phase) = pane.upgrade().and_then(|entity| {
                 entity
                     .read(cx)
                     .google_signin
                     .as_ref()
                     .filter(|flow| current_id.is_none_or(|id| flow.dialog_id == id))
-                    .map(|flow| (flow.phase.clone(), flow.revealed))
+                    .map(|flow| flow.phase.clone())
             }) {
-                *last_state.borrow_mut() = (live_phase, live_revealed);
+                *last_phase.borrow_mut() = live_phase;
             }
-            let (rendered_phase, rendered_revealed) = last_state.borrow().clone();
+            let rendered_phase = last_phase.borrow().clone();
             let make_action = |f: fn(&mut Self, DialogId, &mut Window, &mut Context<'_, Self>)| {
                 let pane = pane.clone();
                 let id_cell = Rc::clone(&id_cell);
@@ -2291,22 +2274,13 @@ impl SettingsPane {
                 })
             };
             let actions = GoogleDialogActions {
-                toggle_reveal: make_action(Self::toggle_google_token_reveal),
                 verify: make_action(Self::start_google_verify),
                 back: make_action(Self::reset_google_signin_to_input),
                 confirm: make_action(Self::confirm_google_signin_save),
                 cancel: make_action(Self::close_google_signin),
                 close: make_action(Self::dismiss_google_signin),
             };
-            render_google_auth_dialog(
-                dialog,
-                &rendered_phase,
-                &render_input,
-                rendered_revealed,
-                actions,
-                window,
-                cx,
-            )
+            render_google_auth_dialog(dialog, &rendered_phase, &render_input, actions, window, cx)
         });
         dialog_cell.set(Some(dialog_id));
         self.google_generation = self.google_generation.wrapping_add(1);
@@ -2314,36 +2288,11 @@ impl SettingsPane {
             dialog_id,
             generation: self.google_generation,
             token_input,
-            revealed: false,
             phase: GoogleAuthDialogPhase::Input { error: None },
             stop_event: StopEvent::new(),
             task: None,
             _input_sub: input_sub,
         });
-        window.refresh();
-        cx.notify();
-    }
-
-    fn toggle_google_token_reveal(
-        &mut self,
-        dialog_id: DialogId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(flow) = self
-            .google_signin
-            .as_mut()
-            .filter(|flow| flow.dialog_id == dialog_id)
-        else {
-            return;
-        };
-        if matches!(flow.phase, GoogleAuthDialogPhase::Saving) {
-            return;
-        }
-        flow.revealed = !flow.revealed;
-        let revealed = flow.revealed;
-        flow.token_input
-            .update(cx, |input, cx| input.set_masked(!revealed, window, cx));
         window.refresh();
         cx.notify();
     }
@@ -2369,7 +2318,6 @@ impl SettingsPane {
         flow.task = None;
         self.google_generation = self.google_generation.wrapping_add(1);
         flow.generation = self.google_generation;
-        flow.revealed = false;
         flow.token_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.set_masked(true, window, cx);
@@ -2540,7 +2488,6 @@ impl SettingsPane {
         flow.task = None;
         match outcome {
             Ok((verified, decision, baseline)) => {
-                flow.revealed = false;
                 flow.token_input.update(cx, |input, cx| {
                     input.set_value("", window, cx);
                     input.set_masked(true, window, cx);
@@ -2863,18 +2810,6 @@ impl SettingsPane {
                     .debug_selector(|| "google-photos-signin".to_owned()),
                 )
             })
-            .child(button(
-                ("credential-reveal", i),
-                if form.revealed[i] {
-                    tr("Hide")
-                } else {
-                    tr("Show")
-                },
-                !form.saving,
-                cx.listener(move |this, _, window, cx| {
-                    this.toggle_secret(service, window, cx);
-                }),
-            ))
             .child(button(
                 ("credential-save", i),
                 service.save_label(),
@@ -6778,7 +6713,6 @@ mod tests {
                                 .masked(true)
                         })
                     }),
-                    revealed: [false; 2],
                     dirty: true,
                     saving: true,
                     error: None,
@@ -6857,7 +6791,7 @@ mod tests {
             pane.update_in(cx, |pane, window, cx| {
                 // Set a snapshot directly to isolate the Save path from InputEvent::Change.
                 pane.timers[TimerField::WatchMinutes as usize].update(cx, |input, cx| {
-                    input.set_value("invalid fixture", window, cx)
+                    input.set_value("invalid fixture", window, cx);
                 });
                 pane.refresh_dirty(cx);
             });
@@ -7749,7 +7683,7 @@ mod tests {
             let (pane, cx, _temp) = mount_google_settings_pane(cx, Arc::clone(&store), injected)?;
             let trigger_focus = pane.read_with(cx, |pane, _| pane.google_trigger_focus.clone());
 
-            // 1-2. Local validation, Show/Hide redaction, and server error handling.
+            // 1-2. Local validation, unconditional secret redaction, and server error handling.
             verify_google_input_errors(&pane, cx, &driver, &store, OAUTH_CANARY)?;
 
             // 3. Verify -> Confirming shows email, wipes input, Back returns cleanly without saving.
@@ -7817,15 +7751,21 @@ mod tests {
             assert_eq!(driver.seen_tokens.lock().unwrap().len(), 0);
 
             pane.update_in(cx, |pane, window, cx| {
+                use gpui::EntityInputHandler as _;
+
                 if let Some(flow) = pane.google_signin.as_ref() {
-                    flow.token_input
-                        .update(cx, |input, cx| input.set_value(oauth_canary, window, cx));
+                    flow.token_input.update(cx, |input, cx| {
+                        input.set_value(oauth_canary, window, cx);
+                        let utf16_len = oauth_canary.encode_utf16().count();
+                        let mut adjusted = None;
+                        let visible = input.text_for_range(0..utf16_len, &mut adjusted, window, cx);
+                        assert_eq!(visible.as_deref(), Some("•".repeat(utf16_len).as_str()));
+                    });
                 }
             });
             redraw(cx);
-            click(cx, "google-auth-toggle-reveal")?;
+            assert!(cx.debug_bounds("google-auth-toggle-reveal").is_none());
             assert!(!tree(cx)?.contains(oauth_canary));
-            click(cx, "google-auth-toggle-reveal")?;
             click(cx, "google-auth-verify")?;
             assert!(tree(cx)?.contains("Google rejected the oauth_token cookie."));
             assert_eq!(store.get(CredentialKey::GpAuthData).ok()?, None);

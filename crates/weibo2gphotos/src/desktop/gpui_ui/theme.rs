@@ -216,6 +216,42 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     super::locale::apply_component_locale(palette.language);
 }
 
+fn apply_high_contrast_actions(theme: &mut Theme, palette: Palette) {
+    let (primary, on_primary, primary_hover, danger, on_danger, danger_hover) = if palette.light {
+        (
+            0x0056_41bf,
+            0x00ff_ffff,
+            0x003f_2e96,
+            0x009e_1936,
+            0x00ff_ffff,
+            0x007d_1028,
+        )
+    } else {
+        (
+            0x00b3_a6ff,
+            0x0019_1536,
+            0x00c9_bfff,
+            0x00ff_899a,
+            0x0019_1536,
+            0x00ff_a3b0,
+        )
+    };
+    let c = &mut theme.colors;
+    c.primary = gpui::rgb(primary).into();
+    c.primary_foreground = gpui::rgb(on_primary).into();
+    c.ring = c.primary;
+    c.sidebar_accent_foreground = c.primary;
+    c.tab_active_foreground = c.primary;
+    c.button_primary = c.primary;
+    c.button_primary_foreground = c.primary_foreground;
+    c.button_primary_hover = gpui::rgb(primary_hover).into();
+    c.button_primary_active = c.button_primary_hover;
+    c.button_danger = gpui::rgb(danger).into();
+    c.button_danger_foreground = gpui::rgb(on_danger).into();
+    c.button_danger_hover = gpui::rgb(danger_hover).into();
+    c.button_danger_active = c.button_danger_hover;
+}
+
 fn apply_contrast(theme: &mut Theme, palette: Palette) {
     let fg: Hsla = gpui::rgb(if palette.light { 0 } else { 0xff_ffff }).into();
     let bg: Hsla = gpui::rgb(if palette.light { 0xff_ffff } else { 0 }).into();
@@ -241,6 +277,8 @@ fn apply_contrast(theme: &mut Theme, palette: Palette) {
     c.tab_bar = bg;
     c.tab_foreground = fg;
     c.tab_active_foreground = fg;
+    apply_high_contrast_actions(theme, palette);
+    theme.tokens = gpui_component::ThemeTokens::from(&theme.colors);
 }
 
 thread_local! {
@@ -464,6 +502,9 @@ impl Palette {
         c.chart_2 = color(ClassicColor::ChartFiltered);
         c.chart_4 = color(ClassicColor::Pink);
         c.chart_5 = color(ClassicColor::Orange);
+        if self.contrast {
+            apply_high_contrast_actions(theme, self);
+        }
     }
 }
 
@@ -618,30 +659,135 @@ mod tests {
     }
 
     #[cfg(feature = "gpui-ui-test")]
+    fn wcag_contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+        use gpui::Rgba;
+
+        fn luminance(color: Hsla) -> f32 {
+            let rgba = Rgba::from(color);
+            let linear = |channel: f32| {
+                if channel <= 0.04045 {
+                    channel / 12.92
+                } else {
+                    ((channel + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(rgba.r) + 0.7152 * linear(rgba.g) + 0.0722 * linear(rgba.b)
+        }
+        let (hi, lo) = {
+            let la = luminance(a);
+            let lb = luminance(b);
+            if la >= lb { (la, lb) } else { (lb, la) }
+        };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[cfg(feature = "gpui-ui-test")]
+    fn assert_high_contrast_theme_aaa(palette: super::super::appearance::Choice, theme: &Theme) {
+        use gpui::Background;
+
+        let c = &theme.colors;
+        let t = &theme.tokens;
+        for (name, fg, bg) in [
+            ("button", c.button_foreground, c.button),
+            ("button_hover", c.button_foreground, c.button_hover),
+            ("button_active", c.button_foreground, c.button_active),
+            (
+                "button_primary",
+                c.button_primary_foreground,
+                c.button_primary,
+            ),
+            (
+                "button_primary_hover",
+                c.button_primary_foreground,
+                c.button_primary_hover,
+            ),
+            (
+                "button_primary_active",
+                c.button_primary_foreground,
+                c.button_primary_active,
+            ),
+            ("button_danger", c.button_danger_foreground, c.button_danger),
+            (
+                "button_danger_hover",
+                c.button_danger_foreground,
+                c.button_danger_hover,
+            ),
+            (
+                "button_danger_active",
+                c.button_danger_foreground,
+                c.button_danger_active,
+            ),
+            ("tab", c.tab_foreground, c.tab_bar),
+            ("tab_active", c.tab_active_foreground, c.tab_bar),
+        ] {
+            let ratio = wcag_contrast_ratio(fg, bg);
+            assert!(
+                ratio >= 7.0,
+                "{palette:?} HC {name} contrast ratio {ratio:.2} < 7.0"
+            );
+        }
+        for (name, fg, token_bg) in [
+            (
+                "token.button",
+                c.button_foreground,
+                Background::from(t.button),
+            ),
+            (
+                "token.button_hover",
+                c.button_foreground,
+                Background::from(t.button_hover),
+            ),
+            (
+                "token.button_active",
+                c.button_foreground,
+                Background::from(t.button_active),
+            ),
+            (
+                "token.button_primary",
+                c.button_primary_foreground,
+                Background::from(t.button_primary),
+            ),
+            (
+                "token.button_primary_hover",
+                c.button_primary_foreground,
+                Background::from(t.button_primary_hover),
+            ),
+            (
+                "token.button_primary_active",
+                c.button_primary_foreground,
+                Background::from(t.button_primary_active),
+            ),
+            (
+                "token.button_danger",
+                c.button_danger_foreground,
+                Background::from(t.button_danger),
+            ),
+            (
+                "token.button_danger_hover",
+                c.button_danger_foreground,
+                Background::from(t.button_danger_hover),
+            ),
+            (
+                "token.button_danger_active",
+                c.button_danger_foreground,
+                Background::from(t.button_danger_active),
+            ),
+        ] {
+            let solid = token_bg
+                .as_solid()
+                .unwrap_or_else(|| panic!("{palette:?} HC {name} must resolve to a solid fill"));
+            let ratio = wcag_contrast_ratio(fg, solid);
+            assert!(
+                ratio >= 7.0,
+                "{palette:?} HC {name} contrast ratio {ratio:.2} < 7.0"
+            );
+        }
+    }
+
+    #[cfg(feature = "gpui-ui-test")]
     #[gpui::test]
     fn high_contrast_button_and_tab_colors_meet_wcag_aaa(cx: &mut gpui::TestAppContext) {
         use super::super::appearance::Choice;
-        use gpui::Rgba;
-
-        fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
-            fn luminance(color: Hsla) -> f32 {
-                let rgba = Rgba::from(color);
-                let linear = |channel: f32| {
-                    if channel <= 0.04045 {
-                        channel / 12.92
-                    } else {
-                        ((channel + 0.055) / 1.055).powf(2.4)
-                    }
-                };
-                0.2126 * linear(rgba.r) + 0.7152 * linear(rgba.g) + 0.0722 * linear(rgba.b)
-            }
-            let (hi, lo) = {
-                let la = luminance(a);
-                let lb = luminance(b);
-                if la >= lb { (la, lb) } else { (lb, la) }
-            };
-            (hi + 0.05) / (lo + 0.05)
-        }
 
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -655,27 +801,181 @@ mod tests {
                     WindowAppearance::Light,
                 ),
                 (Choice::AyuDark, Preference::Dark, WindowAppearance::Dark),
+                (
+                    Choice::CatppuccinLatte,
+                    Preference::Light,
+                    WindowAppearance::Light,
+                ),
+                (
+                    Choice::CatppuccinMocha,
+                    Preference::Dark,
+                    WindowAppearance::Dark,
+                ),
+                (
+                    Choice::SolarizedLight,
+                    Preference::Light,
+                    WindowAppearance::Light,
+                ),
+                (
+                    Choice::SolarizedDark,
+                    Preference::Dark,
+                    WindowAppearance::Dark,
+                ),
             ] {
                 let mut style = Style::default();
                 style.theme = preference;
                 style.palette = palette;
                 style.contrast = true;
                 update(cx, style, appearance);
-                let c = &Theme::global(cx).colors;
-                for (name, fg, bg) in [
-                    ("button", c.button_foreground, c.button),
-                    ("button_hover", c.button_foreground, c.button_hover),
-                    ("button_active", c.button_foreground, c.button_active),
-                    ("tab", c.tab_foreground, c.tab_bar),
-                    ("tab_active", c.tab_active_foreground, c.tab_bar),
-                ] {
-                    let ratio = contrast_ratio(fg, bg);
-                    assert!(
-                        ratio >= 7.0,
-                        "{palette:?} HC {name} contrast ratio {ratio:.2} < 7.0"
-                    );
-                }
+                assert_high_contrast_theme_aaa(palette, Theme::global(cx));
             }
         });
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    struct HighContrastButtonHarness;
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    impl Render for HighContrastButtonHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui::Window,
+            cx: &mut Context<'_, Self>,
+        ) -> impl IntoElement {
+            use gpui_component::Selectable as _;
+            use gpui_component::button::{Button, ButtonVariants as _};
+
+            div()
+                .size_full()
+                .p_4()
+                .flex()
+                .gap_3()
+                .bg(cx.theme().background)
+                .child(
+                    Button::new("hc-primary")
+                        .primary()
+                        .label("Save profile")
+                        .debug_selector(|| "hc-primary".to_owned()),
+                )
+                .child(
+                    Button::new("hc-default")
+                        .label("Revert")
+                        .debug_selector(|| "hc-default".to_owned()),
+                )
+                .child(
+                    Button::new("hc-selected")
+                        .selected(true)
+                        .label("Selected")
+                        .debug_selector(|| "hc-selected".to_owned()),
+                )
+                .child(
+                    Button::new("hc-danger")
+                        .danger()
+                        .label("Trash")
+                        .debug_selector(|| "hc-danger".to_owned()),
+                )
+        }
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    fn rendered_button_fill(cx: &mut gpui::VisualTestContext, selector: &'static str) -> Hsla {
+        let center = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("missing rendered bounds for {selector}"))
+            .center();
+        cx.update(|window, _| {
+            let center = center.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    !quad.background.is_transparent()
+                        && quad.bounds.contains(&center)
+                        && quad.content_mask.bounds.contains(&center)
+                })
+                .max_by_key(|quad| quad.order)
+                .and_then(|quad| quad.background.as_solid())
+                .unwrap_or_else(|| panic!("missing solid painted quad for {selector}"))
+        })
+    }
+
+    #[cfg(all(feature = "gpui-ui-test", debug_assertions))]
+    #[gpui::test]
+    fn high_contrast_rendered_buttons_keep_aaa_contrast_across_interactive_states(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::appearance::Choice;
+        use gpui::{Modifiers, MouseButton, Point};
+
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|_, _| HighContrastButtonHarness);
+        for (palette, preference, appearance) in [
+            (Choice::Classic, Preference::Light, WindowAppearance::Light),
+            (Choice::Classic, Preference::Dark, WindowAppearance::Dark),
+            (Choice::AyuLight, Preference::Light, WindowAppearance::Light),
+            (
+                Choice::AuroraLight,
+                Preference::Light,
+                WindowAppearance::Light,
+            ),
+        ] {
+            cx.update(|_, app| {
+                let mut style = Style::default();
+                style.theme = preference;
+                style.palette = palette;
+                style.contrast = true;
+                update(app, style, appearance);
+            });
+            cx.run_until_parked();
+
+            let (primary_fg, default_fg, danger_fg) = cx.update(|_, app| {
+                let c = &app.theme().colors;
+                (
+                    c.button_primary_foreground,
+                    c.button_foreground,
+                    c.button_danger_foreground,
+                )
+            });
+
+            for (selector, fg, check_hover_change) in [
+                ("hc-primary", primary_fg, true),
+                ("hc-default", default_fg, true),
+                ("hc-selected", default_fg, false),
+                ("hc-danger", danger_fg, true),
+            ] {
+                cx.simulate_mouse_move(Point::default(), None, Modifiers::none());
+                cx.run_until_parked();
+                let normal = rendered_button_fill(cx, selector);
+                assert!(
+                    wcag_contrast_ratio(fg, normal) >= 7.0,
+                    "{palette:?} {selector} normal contrast < 7.0"
+                );
+
+                let center = cx.debug_bounds(selector).unwrap().center();
+                cx.simulate_mouse_move(center, None, Modifiers::none());
+                cx.run_until_parked();
+                let hovered = rendered_button_fill(cx, selector);
+                assert!(
+                    wcag_contrast_ratio(fg, hovered) >= 7.0,
+                    "{palette:?} {selector} hover contrast < 7.0"
+                );
+                if check_hover_change {
+                    assert_ne!(
+                        hovered, normal,
+                        "{palette:?} {selector} hover must stay visually distinct"
+                    );
+                }
+
+                cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+                cx.run_until_parked();
+                let pressed = rendered_button_fill(cx, selector);
+                assert!(
+                    wcag_contrast_ratio(fg, pressed) >= 7.0,
+                    "{palette:?} {selector} active contrast < 7.0"
+                );
+                cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
+                cx.run_until_parked();
+            }
+        }
     }
 }
