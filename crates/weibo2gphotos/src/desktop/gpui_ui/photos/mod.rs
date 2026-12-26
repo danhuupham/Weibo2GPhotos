@@ -37,11 +37,11 @@ use w2g_sync::maint::photo_actions::{
 };
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
-use super::input::{Input, InputChanged};
 use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, Notices};
 use super::thumbnails::{cdn_fetcher, load_thumbnail};
 use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::runtime::DesktopRuntime;
+use gpui_component::input::{InputEvent, InputState};
 use state::{Filters, PhotoKey, Selection, photo_key};
 
 pub(super) const STATUSES: &[(&str, &str)] = &[
@@ -182,9 +182,9 @@ pub(crate) struct PhotosPane {
     albums: Vec<AlbumRow>,
     users: Vec<UserRow>,
     picker_choices: PickerChoices,
-    note: Entity<Input>,
+    note: Entity<InputState>,
     pickers: view::PhotoPickers,
-    jump: Entity<Input>,
+    jump: Entity<InputState>,
     picker_choices_revision: u64,
     compact_filters_open: bool,
     selection: Selection,
@@ -203,6 +203,7 @@ pub(crate) struct PhotosPane {
     loupe_focus: FocusHandle,
     cleanup_focus: FocusHandle,
     cleanup_cancel: FocusHandle,
+    cleanup_triggers: [FocusHandle; 2],
     cleanup_opener: Option<WeakFocusHandle>,
     gallery_scroll: ScrollHandle,
     wide_gallery_chrome: Option<gpui::Pixels>,
@@ -230,11 +231,38 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let note = cx.new(|cx| Input::new("", "Find by note…", false, cx));
-        let jump = cx.new(|cx| Input::new("1", "Page", false, cx));
-        let mut subscriptions = vec![cx.subscribe(&note, |this, field, _: &InputChanged, cx| {
-            this.note_changed(&field, cx);
-        })];
+        super::StudioRoot::init_kit(cx);
+        let note = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find by note…")));
+        let jump = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value("1")
+                .placeholder(tr("Page"))
+        });
+        let mut subscriptions = vec![
+            cx.subscribe_in(
+                &note,
+                window,
+                |this, field, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => this.note_changed(field, window, cx),
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    } => this.submit_note(field, window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(&jump, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    }
+                ) {
+                    this.jump_to_page(window, cx);
+                }
+            }),
+        ];
         let pickers = view::PhotoPickers::new(window, cx, &mut subscriptions);
         let data = Arc::new(DashboardState::new(
             runtime.db_path().to_path_buf(),
@@ -279,6 +307,7 @@ impl PhotosPane {
             loupe_focus: cx.focus_handle(),
             cleanup_focus: cx.focus_handle(),
             cleanup_cancel: cx.focus_handle().tab_stop(true),
+            cleanup_triggers: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             cleanup_opener: None,
             gallery_scroll: ScrollHandle::new(),
             wide_gallery_chrome: None,
@@ -296,36 +325,47 @@ impl PhotosPane {
             stop: Arc::new(StopEvent::new()),
             _subscriptions: subscriptions,
         };
-        photos.refresh(cx);
+        photos.refresh(window, cx);
         photos
     }
 
-    pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.loading {
-            self.load(true, cx);
+            self.load(true, window, cx);
             // A settled empty page is still a successful result for this query.
             self.retaining_refresh = self.page.is_some();
         }
     }
 
-    pub(crate) fn show_album(&mut self, name: String, cx: &mut Context<'_, Self>) {
-        self.reset(cx);
+    pub(crate) fn show_album(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.reset(window, cx);
         self.filters.album = name;
-        self.load(true, cx);
+        self.load(true, window, cx);
     }
 
-    pub(crate) fn show_status(&mut self, status: String, cx: &mut Context<'_, Self>) {
-        self.reset(cx);
+    pub(crate) fn show_status(
+        &mut self,
+        status: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.reset(window, cx);
         self.filters.status = status;
-        self.load(true, cx);
+        self.load(true, window, cx);
     }
 
-    fn reset(&mut self, cx: &mut Context<'_, Self>) {
+    fn reset(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.filters = Filters {
             per_page: self.filters.per_page,
             ..Filters::default()
         };
-        self.note.update(cx, |input, cx| input.set_text("", cx));
+        self.note
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.search_id = self.search_id.wrapping_add(1);
         self.selection.clear();
         self.close_review(cx);
@@ -339,7 +379,7 @@ impl PhotosPane {
     }
 
     fn note_pending(&self, cx: &Context<'_, Self>) -> bool {
-        self.note.read(cx).text().trim() != self.filters.note.trim()
+        self.note.read(cx).value().trim() != self.filters.note.trim()
     }
 
     fn results_loading(&self, cx: &Context<'_, Self>) -> bool {
@@ -350,35 +390,56 @@ impl PhotosPane {
         self.retaining_refresh && !self.note_pending(cx)
     }
 
-    fn note_changed(&mut self, field: &Entity<Input>, cx: &mut Context<'_, Self>) {
+    fn note_changed(
+        &mut self,
+        field: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.search_id = self.search_id.wrapping_add(1);
         let id = self.search_id;
-        let text = field.read(cx).text().trim().to_owned();
+        let text = field.read(cx).value().trim().to_owned();
         cx.notify();
         if self.filters.note.trim() == text.as_str() {
             return;
         }
         let timer = cx.background_executor().timer(Duration::from_millis(250));
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             timer.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 if this.search_id == id && this.filters.note.trim() != text.as_str() {
                     this.filters.note = text;
-                    this.change_filter(cx);
+                    this.change_filter(window, cx);
                 }
             });
         })
         .detach();
     }
 
-    fn change_filter(&mut self, cx: &mut Context<'_, Self>) {
+    fn submit_note(
+        &mut self,
+        field: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.search_id = self.search_id.wrapping_add(1);
+        let text = field.read(cx).value().trim().to_owned();
+        if self.filters.note.trim() == text.as_str() {
+            cx.notify();
+        } else {
+            self.filters.note = text;
+            self.change_filter(window, cx);
+        }
+    }
+
+    fn change_filter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.filters.page = 1;
         self.filters.resize_anchor = 0;
         self.reset_scroll();
-        self.load(false, cx);
+        self.load(false, window, cx);
     }
 
-    fn load(&mut self, refresh_choices: bool, cx: &mut Context<'_, Self>) {
+    fn load(&mut self, refresh_choices: bool, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.close_review(cx);
         // A resize can supersede the first page query before it returns. Carry
         // unresolved choices into its replacement; a successful empty list is ready.
@@ -392,7 +453,7 @@ impl PhotosPane {
         self.retaining_refresh = false;
         self.error = None;
         self.jump.update(cx, |input, cx| {
-            input.set_text(&self.filters.page.to_string(), cx);
+            input.set_value(self.filters.page.to_string(), window, cx);
         });
         let data = Arc::clone(&self.data);
         let filters = self.filters.clone();
@@ -408,9 +469,9 @@ impl PhotosPane {
             });
             (result, choices)
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let (result, choices) = task.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 if this.query_id != query_id {
                     return;
                 }
@@ -429,8 +490,9 @@ impl PhotosPane {
                 match result {
                     Ok(page) => {
                         this.filters.page = page.page;
-                        this.jump
-                            .update(cx, |input, cx| input.set_text(&page.page.to_string(), cx));
+                        this.jump.update(cx, |input, cx| {
+                            input.set_value(page.page.to_string(), window, cx);
+                        });
                         this.selection.update_statuses(&page.items);
                         this.page = Some(page);
                         this.prepare_thumbnails(cx);
@@ -451,13 +513,13 @@ impl PhotosPane {
         self.page.as_ref().map_or(&[], |page| page.items.as_slice())
     }
 
-    fn set_page(&mut self, page: i64, cx: &mut Context<'_, Self>) {
+    fn set_page(&mut self, page: i64, window: &mut Window, cx: &mut Context<'_, Self>) {
         let pages = self.page.as_ref().map_or(1, |data| data.pages.max(1));
         let chosen = page.clamp(1, pages);
         if chosen != self.filters.page {
             self.filters.page = chosen;
             self.reset_scroll();
-            self.load(false, cx);
+            self.load(false, window, cx);
         }
     }
 
@@ -886,7 +948,7 @@ impl PhotosPane {
             return;
         }
         if matches!(kind, PhotoActionKind::Archive | PhotoActionKind::Trash) {
-            self.request_cleanup_review(kind, cx);
+            self.request_cleanup_review(kind, window, cx);
             return;
         }
         let targets: Vec<_> = self.selection.targets(kind).cloned().collect();
@@ -896,16 +958,30 @@ impl PhotosPane {
         // Focus the persistent pane at dispatch, before selection changes
         // remove the clicked action. A later completion must not take focus.
         self.focus.focus(window, cx);
-        self.run_action(kind, cx, move |runtime, stop| {
+        self.run_action(kind, window, cx, move |runtime, stop| {
             runtime
                 .apply_photo_action_sync(kind, targets, Some(stop))
                 .map_err(|err| err.message)
         });
     }
 
-    fn request_cleanup_review(&mut self, kind: PhotoActionKind, cx: &mut Context<'_, Self>) {
+    fn request_cleanup_review(
+        &mut self,
+        kind: PhotoActionKind,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.results_loading(cx) {
             return;
+        }
+        // Kit buttons don't take focus on pointer down. Explicitly focus the
+        // real trigger so Cancel/Escape returns there for either input path.
+        let trigger = match kind {
+            PhotoActionKind::Trash => &self.cleanup_triggers[0],
+            _ => &self.cleanup_triggers[1],
+        };
+        if trigger.is_rendered(window) {
+            trigger.focus(window, cx);
         }
         let targets: Vec<_> = self
             .page_items()
@@ -988,7 +1064,7 @@ impl PhotosPane {
         self.focus_cleanup_review = false;
         self.focus.focus(window, cx);
         cx.emit(PhotoDialogChanged);
-        self.run_action(kind, cx, move |runtime, stop| {
+        self.run_action(kind, window, cx, move |runtime, stop| {
             runtime
                 .apply_photo_cleanup_sync(preview, Some(stop))
                 .map_err(|err| err.message)
@@ -998,6 +1074,7 @@ impl PhotosPane {
     fn run_action(
         &mut self,
         kind: PhotoActionKind,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
         work: impl FnOnce(DesktopRuntime, &StopEvent) -> Result<PhotoActionSummary, String>
         + Send
@@ -1018,9 +1095,11 @@ impl PhotosPane {
             }
             work(runtime, &stop)
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |this, cx| this.action_done(kind, result, cx));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.action_done(kind, result, window, cx);
+            });
         })
         .detach();
         cx.notify();
@@ -1030,6 +1109,7 @@ impl PhotosPane {
         &mut self,
         kind: PhotoActionKind,
         result: Result<PhotoActionSummary, String>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         self.busy = false;
@@ -1064,7 +1144,7 @@ impl PhotosPane {
             Err(error) => (NoticeLevel::Error, error.into()),
         };
         cx.emit(NoticeEvent::Show(NoticeSource::Photos, level, message));
-        self.load(true, cx);
+        self.load(true, window, cx);
     }
 
     fn sync_field_availability(&mut self, cx: &mut Context<'_, Self>) {
@@ -1127,7 +1207,7 @@ mod gpui_tests {
             let first = pane.query_id;
             // Queue the replacement before yielding to either background load.
             assert!(pane.filters.resize_page(4));
-            pane.load(false, cx);
+            pane.load(false, window, cx);
             assert_ne!(pane.query_id, first);
             pane
         });
@@ -1394,8 +1474,8 @@ mod gpui_tests {
         previous: u64,
         edit: gpui::Keystroke,
     ) -> u64 {
-        let refresh_query = pane.update(cx, |pane, cx| {
-            pane.refresh(cx);
+        let refresh_query = pane.update_in(cx, |pane, window, cx| {
+            pane.refresh(window, cx);
             assert!(pane.loading);
             assert_eq!(pane.query_id, previous.wrapping_add(1));
             pane.query_id
@@ -1403,7 +1483,7 @@ mod gpui_tests {
         cx.update(|window, app| window.dispatch_keystroke(edit, app));
         pane.read_with(cx, |pane, app| {
             assert!(pane.loading);
-            assert_eq!(pane.note.read(app).text(), "missinga");
+            assert_eq!(pane.note.read(app).value(), "missinga");
         });
         refresh_query
     }
@@ -1451,7 +1531,7 @@ mod gpui_tests {
             pane.selection
                 .selected
                 .insert(key.clone(), "uploaded".to_owned());
-            pane.change_filter(cx);
+            pane.change_filter(window, cx);
             pane
         });
         cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(560.)));
@@ -1515,7 +1595,7 @@ mod gpui_tests {
 
         cx.simulate_keystrokes("space");
         pane.read_with(cx, |pane, app| {
-            assert_eq!(pane.note.read(app).text(), "missingab ");
+            assert_eq!(pane.note.read(app).value(), "missingab ");
         });
         assert_eq!(status(cx), settled);
         clock.advance_clock(Duration::from_millis(250));
@@ -1533,7 +1613,7 @@ mod gpui_tests {
             assert_eq!(pane.filters.uid, key.0);
             assert_eq!(pane.filters.status, "uploaded");
             assert_eq!(pane.filters.order, w2g_db::queries::PhotoSortOrder::Oldest);
-            assert_eq!(pane.note.read(app).text(), "");
+            assert_eq!(pane.note.read(app).value(), "");
             assert!(pane.filters.note.is_empty() && pane.selection.selected.contains_key(&key));
             assert_eq!(pane.page_items().first().map(photo_key), Some(key));
         });
@@ -1697,7 +1777,7 @@ mod gpui_tests {
                 !pane.loading && pane.filters.note.is_empty(),
                 "the old page remains cached until debounce settles",
             )?;
-            require_equal(&pane.note.read(app).text(), &"ghi chu moi")?;
+            require_equal(&pane.note.read(app).value().as_ref(), &"ghi chu moi")?;
             require_equal(&pane.page_items().len(), &2)?;
             Ok::<_, String>(pane.cleanup_id)
         })?;
@@ -1782,7 +1862,7 @@ mod gpui_tests {
                     .id;
                 // A stale Apply callback must stop even with an otherwise valid preview.
                 pane.note
-                    .update(cx, |input, cx| input.set_text("changed note", cx));
+                    .update(cx, |input, cx| input.set_value("changed note", window, cx));
                 require(
                     pane.results_loading(cx),
                     "the changed input invalidates the review",
@@ -1794,7 +1874,7 @@ mod gpui_tests {
                     &Some(id),
                 )?;
                 pane.note
-                    .update(cx, |input, cx| input.set_text("ghi chu moi", cx));
+                    .update(cx, |input, cx| input.set_value("ghi chu moi", window, cx));
                 Ok::<_, String>(())
             })
         })?;
@@ -1835,15 +1915,15 @@ mod gpui_tests {
         });
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.run_until_parked();
-        pane.update(cx, |pane, cx| {
+        pane.update_in(cx, |pane, window, cx| {
             pane.filters.note = "missing note".into();
             pane.note
-                .update(cx, |input, cx| input.set_text("missing note", cx));
+                .update(cx, |input, cx| input.set_value("missing note", window, cx));
             pane.filters.status = "uploaded".into();
             pane.selection
                 .selected
                 .insert(key.clone(), "uploaded".to_owned());
-            pane.change_filter(cx);
+            pane.change_filter(window, cx);
         });
         cx.run_until_parked();
         let clear = cx.debug_bounds("clear-note").expect("clear only the note");
@@ -1851,7 +1931,7 @@ mod gpui_tests {
         cx.run_until_parked();
         pane.read_with(cx, |pane, app| {
             assert_eq!(pane.filters.status, "uploaded");
-            assert_eq!(pane.note.read(app).text(), "");
+            assert_eq!(pane.note.read(app).value(), "");
             assert!(pane.selection.selected.contains_key(&key));
             assert_eq!(pane.page_items().first().map(photo_key), Some(key.clone()));
         });
@@ -1867,9 +1947,10 @@ mod gpui_tests {
                     .selected
                     .insert(key.clone(), "uploaded".to_owned());
                 pane.filters.note = "no matching note".to_owned();
-                pane.note
-                    .update(cx, |input, cx| input.set_text("no matching note", cx));
-                pane.change_filter(cx);
+                pane.note.update(cx, |input, cx| {
+                    input.set_value("no matching note", window, cx);
+                });
+                pane.change_filter(window, cx);
                 assert!(pane.loading);
                 pane.query_id
             });
@@ -1897,7 +1978,7 @@ mod gpui_tests {
             pane.read_with(app, |pane, app| {
                 assert_eq!(pane.query_id, filtered_query.wrapping_add(1));
                 assert!(pane.loading);
-                assert!(pane.filters.note.is_empty() && pane.note.read(app).text().is_empty());
+                assert!(pane.filters.note.is_empty() && pane.note.read(app).value().is_empty());
                 assert!(pane.selection.selected.is_empty());
             });
         });
@@ -2297,12 +2378,12 @@ mod gpui_tests {
             cx.notify();
         });
         cx.run_until_parked();
-        pane.update(cx, |pane, cx| {
+        pane.update_in(cx, |pane, window, cx| {
             assert!(
                 pane.gallery_scroll.offset().y < px(0.),
                 "a painted frame must be scrolled"
             );
-            pane.set_page(2, cx);
+            pane.set_page(2, window, cx);
             assert_eq!(pane.filters.page, 2);
             assert_eq!(pane.gallery_scroll.offset().y, px(0.));
         });
@@ -2339,10 +2420,11 @@ mod gpui_tests {
             theme::update(app, style, window.appearance());
         });
         cx.run_until_parked();
-        let populated = pane.update(cx, |pane, cx| {
+        let populated = pane.update_in(cx, |pane, window, cx| {
             pane.filters.page = 1;
             let result = populate_grid(pane, fixture);
-            pane.jump.update(cx, |jump, cx| jump.set_text("2", cx));
+            pane.jump
+                .update(cx, |jump, cx| jump.set_value("2", window, cx));
             cx.emit(NoticeEvent::Show(
                 NoticeSource::Photos,
                 NoticeLevel::Success,
@@ -2362,7 +2444,7 @@ mod gpui_tests {
         );
         let before = pane.read_with(cx, |pane, cx| {
             assert_eq!(pane.filters.page, 1);
-            assert_eq!(pane.jump.read(cx).text(), "2");
+            assert_eq!(pane.jump.read(cx).value(), "2");
             pane.query_id
         });
         let go = cx.debug_bounds("photos-page-go");
@@ -2539,8 +2621,8 @@ mod gpui_tests {
             ),
         ] {
             let summary = synthetic_restore_summary(action, accepted_entries);
-            pane.update(cx, |pane, cx| {
-                pane.run_action(action, cx, move |_, _| Ok(summary));
+            pane.update_in(cx, |pane, window, cx| {
+                pane.run_action(action, window, cx, move |_, _| Ok(summary));
             });
             cx.run_until_parked();
             for (language, expected) in [(Language::En, english), (Language::Vi, vietnamese)] {
@@ -2788,13 +2870,13 @@ mod gpui_tests {
         let per_page = pane.read_with(cx, |pane, _| pane.filters.per_page);
         let keys = seed_cleanup_pages(&db_path, per_page).expect("seed both fixture pages");
         let version = w2g_db::db_version_token(&db_path);
-        pane.update(cx, |pane, cx| {
+        pane.update_in(cx, |pane, window, cx| {
             // Suppress CDN fetches on both pages, including the prefetched page.
             for key in keys {
                 pane.thumbnails
                     .insert(key, Err("offline fixture".to_owned()));
             }
-            pane.refresh(cx);
+            pane.refresh(window, cx);
         });
         cx.run_until_parked();
 
@@ -3308,5 +3390,45 @@ mod gpui_tests {
             assert!(pane.queue.is_empty());
             assert!(pane.fetching.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn pressing_enter_in_note_search_submits_immediately_without_debounce(cx: &mut TestAppContext) {
+        use gpui::Focusable as _;
+
+        let temp = tempfile::tempdir().expect("create an isolated Studio home");
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            temp.path().join("state.sqlite3"),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|window, cx| PhotosPane::new(runtime, window, cx));
+        cx.run_until_parked();
+        let initial_query_id = pane.read_with(cx, |pane, _| pane.query_id);
+        cx.update(|window, app| {
+            pane.read(app)
+                .note
+                .read(app)
+                .focus_handle(app)
+                .focus(window, app);
+        });
+        cx.simulate_input("urgent");
+        pane.read_with(cx, |pane, _| {
+            assert!(
+                pane.filters.note.is_empty(),
+                "debounce must hold the note filter before Enter"
+            );
+            assert_eq!(pane.query_id, initial_query_id);
+        });
+        cx.simulate_keystrokes("enter");
+        pane.read_with(cx, |pane, _| {
+            assert_eq!(pane.filters.note, "urgent");
+            assert!(pane.query_id > initial_query_id);
+        });
+        cx.run_until_parked();
     }
 }

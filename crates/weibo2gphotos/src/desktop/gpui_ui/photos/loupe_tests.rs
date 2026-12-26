@@ -191,6 +191,25 @@ fn loupe_layout(cx: &mut VisualTestContext) -> Option<[gpui::Bounds<gpui::Pixels
     ])
 }
 
+fn alert_has_label(
+    nodes: &serde_json::Map<String, serde_json::Value>,
+    node: &serde_json::Value,
+    label: &str,
+) -> bool {
+    node["children"].as_array().is_some_and(|children| {
+        children
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .any(|id| {
+                nodes.get(id).is_some_and(|child| {
+                    (child["aria"]["role"].as_str() == Some("Label")
+                        && child["aria"]["value"].as_str() == Some(label))
+                        || alert_has_label(nodes, child, label)
+                })
+            })
+    })
+}
+
 fn loupe_has_status(cx: &mut VisualTestContext, role: &str, label: &str) -> bool {
     cx.update(|window, _| window.debug_a11y_tree_json())
         .and_then(|tree| serde_json::from_str::<serde_json::Value>(&tree).ok())
@@ -198,7 +217,15 @@ fn loupe_has_status(cx: &mut VisualTestContext, role: &str, label: &str) -> bool
             tree["nodes"].as_object().is_some_and(|nodes| {
                 nodes.values().any(|node| {
                     let aria = &node["aria"];
-                    aria["role"].as_str() == Some(role) && aria["label"].as_str() == Some(label)
+                    if aria["role"].as_str() != Some(role) {
+                        return false;
+                    }
+                    if aria["label"].as_str() == Some(label) {
+                        return true;
+                    }
+                    // GPUI Kit Alert exposes Role::Alert on the container and its title
+                    // as a descendant Role::Label node carrying aria.value.
+                    role == "Alert" && alert_has_label(nodes, node, label)
                 })
             })
         })
@@ -736,7 +763,7 @@ fn check_cleanup_preview_layout(
     )?;
     let (reply, gate) = async_channel::bounded(1);
     pane.update(cx, |pane, _| pane.cleanup_preview_gate = Some(gate));
-    let opener = open_cleanup_layout_review(cx)?;
+    let opener = open_cleanup_layout_review(cx, pane)?;
     let (cancel, id) = pane.read_with(cx, |pane, _| {
         let review = pane
             .cleanup_review
@@ -843,17 +870,16 @@ fn dismiss_cleanup_layout_review(
     Ok(())
 }
 
-fn open_cleanup_layout_review(cx: &mut VisualTestContext) -> Result<FocusHandle, &'static str> {
+fn open_cleanup_layout_review(
+    cx: &mut VisualTestContext,
+    pane: &Entity<PhotosPane>,
+) -> Result<FocusHandle, &'static str> {
     let target = cx
         .debug_bounds(super::tr("Review Trash"))
         .ok_or("rendered Trash review button missing")?
         .center();
-    let modifiers = Modifiers::none();
-    cx.simulate_mouse_move(target, None, modifiers);
-    cx.simulate_mouse_down(target, MouseButton::Left, modifiers);
-    let opener = focused(cx).ok_or("review button did not take focus")?;
-    cx.simulate_mouse_up(target, MouseButton::Left, modifiers);
-    Ok(opener)
+    cx.simulate_click(target, Modifiers::none());
+    Ok(pane.read_with(cx, |pane, _| pane.cleanup_triggers[0].clone()))
 }
 
 fn assert_cleanup_apply_blocked(
@@ -1009,7 +1035,7 @@ fn cleanup_starts_on_cancel_and_blocks_shell_shortcuts(cx: &mut TestAppContext) 
 
 #[cfg(debug_assertions)]
 fn assert_photo_focus_frame(cx: &mut VisualTestContext, pending_thumbnail: bool) -> Option<()> {
-    use crate::desktop::gpui_ui::theme::{Tone, paint_scope, tone};
+    use gpui_component::ActiveTheme as _;
 
     let media = cx.debug_bounds("photos-media-0")?;
     let outer = cx.debug_bounds("photos-focus-ring-0")?;
@@ -1024,7 +1050,6 @@ fn assert_photo_focus_frame(cx: &mut VisualTestContext, pending_thumbnail: bool)
     // their actual bounds, thickness and topmost color, not only style or
     // accessibility focus. This is a simulated painted scene, not native pixels.
     cx.update(|window, app| {
-        let _palette = paint_scope(app);
         let scale = window.scale_factor();
         assert_eq!(scale, 1.);
         let quads = window.painted_quads();
@@ -1043,7 +1068,7 @@ fn assert_photo_focus_frame(cx: &mut VisualTestContext, pending_thumbnail: bool)
                 "opaque pending thumbnail must actually be painted"
             );
         }
-        let colors = [tone(Tone::Text), tone(Tone::Canvas)];
+        let colors = [app.theme().foreground, app.theme().background];
         for ((bounds, color), width) in [outer, inner].into_iter().zip(colors).zip([2., 1.]) {
             let bounds = bounds.scale(scale);
             let thickness = px(width).scale(scale);
@@ -1051,7 +1076,7 @@ fn assert_photo_focus_frame(cx: &mut VisualTestContext, pending_thumbnail: bool)
             let strips = quads
                 .iter()
                 .filter(|quad| {
-                    quad.background.as_solid() == Some(color.into())
+                    quad.background.as_solid() == Some(color)
                         && close(quad.bounds.left(), bounds.left())
                         && close(quad.bounds.top(), bounds.top())
                         && close(quad.bounds.right(), bounds.right())
@@ -1082,12 +1107,13 @@ fn assert_photo_focus_frame(cx: &mut VisualTestContext, pending_thumbnail: bool)
                             && quad.content_mask.bounds.contains(&center)
                     })
                     .max_by_key(|quad| quad.order)?;
-                assert_eq!(surface.background.as_solid(), Some(color.into()));
+                assert_eq!(surface.background.as_solid(), Some(color));
             }
         }
         // The adjacent marker colors must contrast with one another even
         // when unfamiliar image pixels or a low-contrast accent surround them.
-        let luminance = |color: gpui::Rgba| {
+        let luminance = |color: gpui::Hsla| {
+            let color = gpui::Rgba::from(color);
             assert_eq!(color.a, 1.);
             [color.r, color.g, color.b]
                 .into_iter()

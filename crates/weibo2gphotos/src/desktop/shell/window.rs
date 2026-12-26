@@ -555,7 +555,7 @@ impl NativeLaunch {
             let _ = window.update(cx, |_, window, cx| {
                 if !has_tray && self.minimized {
                     show_window(window);
-                    studio.update(cx, StudioRoot::on_window_shown);
+                    studio.update(cx, |studio, cx| studio.on_window_shown(window, cx));
                 }
                 StudioRoot::install_close_guard(&studio, window, cx, move |window| {
                     has_tray && runtime.should_close_to_tray() && set_window_visible(window, false)
@@ -586,9 +586,9 @@ impl NativeLaunch {
                 .update(cx, |_, window, cx| {
                     if show {
                         show_window(window);
-                        studio.update(cx, StudioRoot::on_window_shown);
+                        studio.update(cx, |studio, cx| studio.on_window_shown(window, cx));
                     } else {
-                        studio.update(cx, |studio, cx| studio.refresh_status(cx));
+                        studio.update(cx, |studio, cx| studio.refresh_status(window, cx));
                     }
                 })
                 .is_err()

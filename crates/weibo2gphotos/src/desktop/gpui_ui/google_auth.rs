@@ -5,9 +5,11 @@ use std::rc::Rc;
 use gpui::{App, ClickEvent, Entity, Subscription, Window, div, prelude::*, rems};
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt,
+    alert::Alert,
     button::{Button, ButtonVariants},
     dialog::{Dialog, DialogFooter, DialogId},
     h_flex,
+    input::InputState,
     link::Link,
     spinner::Spinner,
     v_flex,
@@ -19,9 +21,8 @@ use w2g_gphotos::embedded_auth::{
 };
 use w2g_gphotos::error::RpcError;
 
-use super::input::Input;
 use super::locale::{message, tr};
-use super::theme::{Tone, tone};
+use super::secret_input;
 use crate::desktop::runtime::GoogleAccountDecision;
 
 /// Exchange and verification abstraction so UI integration tests can drive every state offline.
@@ -64,7 +65,7 @@ pub(super) enum GoogleAuthDialogPhase {
 pub(super) struct GoogleSignInFlow {
     pub(super) dialog_id: DialogId,
     pub(super) generation: u64,
-    pub(super) token_input: Entity<Input>,
+    pub(super) token_input: Entity<InputState>,
     pub(super) revealed: bool,
     pub(super) phase: GoogleAuthDialogPhase,
     pub(super) stop_event: StopEvent,
@@ -96,11 +97,11 @@ pub(super) struct GoogleDialogActions {
 pub(super) fn render_google_auth_dialog(
     dialog: Dialog,
     phase: &GoogleAuthDialogPhase,
-    token_input: &Entity<Input>,
+    token_input: &Entity<InputState>,
     revealed: bool,
     actions: GoogleDialogActions,
-    window: &Window,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Dialog {
     let _palette = super::theme::paint_scope(cx);
     let busy = matches!(
@@ -108,14 +109,16 @@ pub(super) fn render_google_auth_dialog(
         GoogleAuthDialogPhase::Verifying | GoogleAuthDialogPhase::Saving
     );
     let saving = matches!(phase, GoogleAuthDialogPhase::Saving);
-    let has_token = !token_input.read(cx).text().trim().is_empty();
+    let has_token = !token_input.read(cx).value().trim().is_empty();
 
     let body = match phase {
         GoogleAuthDialogPhase::Input { error } => render_input_body(
             token_input,
             revealed,
+            busy,
             error.as_deref(),
             actions.toggle_reveal,
+            window,
             cx,
         ),
         GoogleAuthDialogPhase::Verifying => render_working_body(
@@ -211,11 +214,13 @@ pub(super) fn render_google_auth_dialog(
 }
 
 fn render_input_body(
-    token_input: &Entity<Input>,
+    token_input: &Entity<InputState>,
     revealed: bool,
+    disabled: bool,
     error: Option<&str>,
     on_toggle_reveal: GoogleDialogAction,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
     let border = cx.theme().border;
     let secondary_bg = cx.theme().secondary;
@@ -230,6 +235,14 @@ fn render_input_body(
         .label(if revealed { tr("Hide") } else { tr("Show") })
         .outline()
         .on_click(move |event, window, cx| on_toggle_reveal(event, window, cx));
+    let token_field = secret_input(
+        token_input,
+        "Paste oauth_token cookie value",
+        "Paste oauth_token cookie value",
+        disabled,
+        window,
+        cx,
+    );
 
     v_flex()
         .id("google-auth-dialog-body")
@@ -269,7 +282,7 @@ fn render_input_body(
                         .border_color(border)
                         .bg(secondary_bg)
                         .text_xs()
-                        .text_color(tone(Tone::Muted))
+                        .text_color(cx.theme().muted_foreground)
                         .whitespace_normal()
                         .child(tr(
                             "Sign in and select I agree (the page may stay on a spinner). Open browser DevTools → Application (or Storage) → Cookies → accounts.google.com, then copy the oauth_token cookie value.",
@@ -279,7 +292,7 @@ fn render_input_body(
                     div()
                         .w_full()
                         .text_xs()
-                        .text_color(tone(Tone::Muted))
+                        .text_color(cx.theme().muted_foreground)
                         .whitespace_normal()
                         .child(tr(
                             "Unofficial compatibility setup: exchanges a browser Embedded Setup cookie for the same GP_AUTH_DATA mobile token used by manual setup, not a registered Google OAuth grant.",
@@ -306,7 +319,7 @@ fn render_input_body(
                                 .flex_1()
                                 .min_w_0()
                                 .debug_selector(|| "google-auth-token-input".to_owned())
-                                .child(token_input.clone()),
+                                .child(token_field),
                         )
                         .child(reveal_btn),
                 ),
@@ -314,15 +327,9 @@ fn render_input_body(
         .when_some(error, |body, err| {
             body.child(
                 div()
-                    .id("google-auth-error")
                     .debug_selector(|| "google-auth-error".to_owned())
-                    .role(gpui::Role::Status)
-                    .aria_label(err.to_owned())
                     .w_full()
-                    .text_sm()
-                    .text_color(tone(Tone::Danger))
-                    .whitespace_normal()
-                    .child(err.to_owned()),
+                    .child(Alert::error("google-auth-error", err.to_owned()).small()),
             )
         })
 }
@@ -359,7 +366,7 @@ fn render_working_body(
                 .w_full()
                 .text_center()
                 .text_sm()
-                .text_color(tone(Tone::Muted))
+                .text_color(cx.theme().muted_foreground)
                 .whitespace_normal()
                 .child(status_text),
         )
@@ -373,8 +380,8 @@ fn render_confirm_body(
     let border = cx.theme().border;
     let secondary_bg = cx.theme().secondary;
     let verified_text = message("Verified Google Photos access for {}.", &[&verified_email]);
-    let alert_banner: Option<(Tone, String)> = match decision {
-        GoogleAccountDecision::Blocked(reason) => Some((Tone::Danger, reason.clone())),
+    let alert_banner = match decision {
+        GoogleAccountDecision::Blocked(reason) => Some(reason.clone()),
         GoogleAccountDecision::ConnectFresh | GoogleAccountDecision::RefreshSameAccount => None,
     };
 
@@ -396,7 +403,7 @@ fn render_confirm_body(
                 .border_1()
                 .border_color(border)
                 .bg(secondary_bg)
-                .child(Icon::new(IconName::CircleCheck).text_color(tone(Tone::Success)))
+                .child(Icon::new(IconName::CircleCheck).text_color(cx.theme().success))
                 .child(
                     div()
                         .id("google-auth-verified-status")
@@ -410,29 +417,15 @@ fn render_confirm_body(
                         .child(verified_text),
                 ),
         )
-        .when_some(alert_banner, |body, (alert_tone, alert_text)| {
+        .when_some(alert_banner, |body, alert_text| {
             body.child(
-                h_flex()
-                    .id("google-auth-mismatch-warning")
+                div()
                     .debug_selector(|| "google-auth-mismatch-warning".to_owned())
-                    .role(gpui::Role::Alert)
-                    .aria_label(alert_text.clone())
                     .w_full()
-                    .items_start()
-                    .gap_3()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(tone(alert_tone))
-                    .child(Icon::new(IconName::TriangleAlert).text_color(tone(alert_tone)))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(tone(alert_tone))
-                            .whitespace_normal()
-                            .child(alert_text),
+                        Alert::error("google-auth-mismatch-warning", alert_text)
+                            .icon(IconName::TriangleAlert)
+                            .small(),
                     ),
             )
         })
@@ -452,7 +445,7 @@ fn render_confirm_body(
                     div()
                         .w_full()
                         .text_sm()
-                        .text_color(tone(Tone::Muted))
+                        .text_color(cx.theme().muted_foreground)
                         .whitespace_normal()
                         .child(note_text),
                 )

@@ -30,6 +30,7 @@ TITLE = "Weibo2GPhotos Studio · Offline demo · Normal"
 ALBUM = "Alpine light"
 DASHBOARD = (50024, "Dashboard")  # UIA_TreeItemControlTypeId
 PROFILE = (50019, "Profile")  # UIA_TabItemControlTypeId
+COVER = (50019, "Cover")  # UIA_TabItemControlTypeId
 OPENER = (50000, "Remove local profile…")
 REVIEW = (50032, f"Remove local profile “{ALBUM}”? Uploaded history and Google Photos items stay unchanged.")
 CANCEL = (50000, "Cancel")
@@ -45,10 +46,10 @@ MENU_ITEM_KIND = 50011  # UIA_MenuItemControlTypeId
 MENU_ITEMS = tuple((MENU_ITEM_KIND, name) for name in (
     "Dashboard", "Issues", "History", "Photos", "Albums", "Settings",
     "Refresh Studio", "Activity", "Quick launcher"))
-KEYS = {"alt-4": 0x34, "alt-5": 0x35, "tab": 9, "enter": 13, "escape": 27}
+KEYS = {"alt-4": 0x34, "alt-5": 0x35, "tab": 9, "right": 0x27, "enter": 13, "escape": 27}
 UIA_NAMES = tuple(dict.fromkeys(name for _, name in (
     PROFILE, OPENER, REVIEW, CANCEL, COMMIT, DASHBOARD, PHOTOS_PANE, LAUNCHER_BUTTON,
-    LAUNCHER_DIALOG, SEARCH, STUDIO_MENU_BUTTON, *MENU_ITEMS)))
+    LAUNCHER_DIALOG, SEARCH, STUDIO_MENU_BUTTON, *MENU_ITEMS, COVER)))
 
 # Read only matching names, focused elements and menu/menu-item roles under
 # the launched HWND. Unexpected menus/items fail closed; no arbitrary names leave
@@ -63,7 +64,7 @@ if ($null -eq $root -or $root.Current.ProcessId -ne $owner) { throw 'UIA root ow
 Mark-Stage 'conditions'
 [string[]]$names = $env:W2G_UIA_NAMES.Split([char]'|')
 $visual = $env:W2G_UIA_VISUAL -eq 'discard'
-if ((-not $visual -and $names.Length -ne 17) -or
+if ((-not $visual -and $names.Length -ne 18) -or
         ($visual -and ($names.Length -ne 7 -or $names[2] -ne 'Live Feed Watch interval in minutes'))) {
     throw 'Unexpected fixture name set'
 }
@@ -290,6 +291,9 @@ def send_key(api, hwnd, pid, key, state, target=None):
         elif key == "alt-5":
             require(present(nodes, PHOTOS_PANE) and focused(nodes, LAUNCHER_BUTTON),
                     "Albums shortcut requires restored launcher-button focus in Photos")
+        elif key == "right":
+            require(target == COVER and focused(nodes, COVER) and present(nodes, PROFILE),
+                    "Right arrow requires focused Albums Cover tab with Profile tab visible")
     send_pair(api, hwnd, pid, KEYS[key], alt=key in ("alt-4", "alt-5"))
 
 
@@ -434,10 +438,13 @@ class Journey:
                   not matches(s["all"], LAUNCHER_DIALOG) and present(s["all"], PHOTOS_PANE)
                   and focused(s["all"], LAUNCHER_BUTTON))
         self.key("alt-5")
-        self.wait("Albums Profile tab after Alt+5", lambda s:
-                  present(s["all"], PROFILE) and not matches(s["all"], PHOTOS_PANE))
+        self.wait("Albums stage tabs after Alt+5", lambda s:
+                  present(s["all"], COVER) and present(s["all"], PROFILE)
+                  and not matches(s["all"], PHOTOS_PANE))
         require(snapshot(self.home) == before, "launcher keyboard journey changed synthetic fixture")
-        self.tab_to(PROFILE)
+        self.tab_to(COVER)
+        self.key("right", COVER)
+        self.wait("focused Albums Profile tab after Right arrow", lambda s: focused(s["all"], PROFILE))
         self.key("enter", PROFILE)
         self.tab_to(OPENER)
         for key in ("escape", "enter"):

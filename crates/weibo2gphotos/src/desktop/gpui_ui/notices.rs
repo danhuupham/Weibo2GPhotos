@@ -3,7 +3,7 @@ use gpui::{
     point, prelude::*, px, relative,
 };
 use gpui_component::{
-    Icon, IconName,
+    ActiveTheme as _, Icon, IconName,
     button::{Button, ButtonVariants},
     h_flex,
     scroll::ScrollableElement as _,
@@ -13,7 +13,7 @@ use gpui_component::{
 use super::{
     Workspace,
     locale::{message, tr},
-    theme::{Tone, card, language, paint_scope, tone},
+    theme::{card, language, paint_scope},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,11 +66,11 @@ pub(super) enum NoticeLevel {
 }
 
 impl NoticeLevel {
-    const fn style(self) -> (IconName, Tone) {
+    fn style(self, cx: &gpui::App) -> (IconName, gpui::Hsla) {
         match self {
-            Self::Success => (IconName::CircleCheck, Tone::Success),
-            Self::Warning => (IconName::TriangleAlert, Tone::Warning),
-            Self::Error => (IconName::CircleX, Tone::Danger),
+            Self::Success => (IconName::CircleCheck, cx.theme().success),
+            Self::Warning => (IconName::TriangleAlert, cx.theme().warning),
+            Self::Error => (IconName::CircleX, cx.theme().danger),
         }
     }
 }
@@ -293,6 +293,7 @@ impl Render for Notices {
             return Empty.into_any_element();
         }
         let _palette = paint_scope(cx);
+        let focus_accent = cx.theme().primary;
         // Kit window notifications paint above dialogs. Mount this host within
         // Studio instead: above the Photos pager, or in the Settings menu lane.
         let host = v_flex()
@@ -314,7 +315,7 @@ impl Render for Notices {
                         .aria_label(tr("Settings notifications"))
                         .border_1()
                         .border_color(gpui::transparent_black())
-                        .focus_visible(|style| style.border_color(tone(Tone::Accent)))
+                        .focus_visible(move |style| style.border_color(focus_accent))
                         .on_key_down(cx.listener(Self::page_settings))
                 },
                 |host| {
@@ -351,9 +352,9 @@ impl Notice {
     fn render(&self, compact: bool, cx: &Context<'_, Notices>) -> impl IntoElement {
         let source = self.source;
         let key = source.id();
-        let (icon, color) = self.level.style();
+        let (icon, color) = self.level.style(cx);
         let message = gpui::SharedString::from(self.message.text());
-        card()
+        card(cx)
             .id(("studio-notice", self.id))
             .debug_selector(move || format!("studio-notice-{key}"))
             .shadow_md()
@@ -363,7 +364,7 @@ impl Notice {
                 h_flex()
                     .items_start()
                     .gap_2()
-                    .child(Icon::new(icon).size_4().text_color(tone(color)))
+                    .child(Icon::new(icon).size_4().text_color(color))
                     .child(
                         div()
                             .id("message")

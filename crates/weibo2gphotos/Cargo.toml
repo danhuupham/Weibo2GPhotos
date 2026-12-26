@@ -35,7 +35,6 @@ gpui-studio = [
     "dep:rust-embed",
     "dep:rust-i18n",
     "dep:sys-locale",
-    "dep:unicode-segmentation",
 ]
 gpui-ui-test = ["gpui-studio", "gpui/test-support"]
 
@@ -64,7 +63,6 @@ unicode-width.workspace = true
 libc.workspace = true
 sys-locale = { workspace = true, optional = true }
 async-channel = { workspace = true, optional = true }
-unicode-segmentation = { workspace = true, optional = true }
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
 gpui-kit-assets = { workspace = true, optional = true }
@@ -82,7 +80,6 @@ raw-window-handle = "0.6"
 rust-embed.workspace = true
 rust-i18n.workspace = true
 sys-locale.workspace = true
-unicode-segmentation.workspace = true
 muda.workspace = true
 tray-icon.workspace = true
 winreg.workspace = true

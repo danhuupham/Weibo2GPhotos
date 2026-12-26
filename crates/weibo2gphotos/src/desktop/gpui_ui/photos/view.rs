@@ -5,9 +5,8 @@ use crate::desktop::gpui_ui::locale::{message, tr};
 use crate::desktop::gpui_ui::{
     COMPACT_RAIL_BREAKPOINT, STUDIO_RAIL_WIDTH, content_viewport, number,
     preferences::Language,
-    theme::{
-        FontRole, Tone, card, empty_state, eyebrow, language, paint_scope, tone, with_role_font,
-    },
+    studio_input,
+    theme::{FontRole, card, empty_state, eyebrow, language, paint_scope, with_role_font},
 };
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
@@ -16,8 +15,9 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, ElementExt as _, FocusTrapElement as _, IconName,
-    Sizable as _,
-    button::{Button, ButtonVariants},
+    Selectable as _, Sizable as _,
+    alert::Alert,
+    button::{Button, ButtonRounded, ButtonVariants},
     combobox::{Combobox, ComboboxEvent, ComboboxState},
     scroll::ScrollableElement as _,
     searchable_list::{SearchableListItem, SearchableVec},
@@ -207,13 +207,14 @@ impl PhotoPickers {
                 ComboboxState::new(SearchableVec::new(Vec::new()), Vec::new(), window, cx)
                     .searchable(true)
             });
-            subscriptions.push(cx.subscribe(
+            subscriptions.push(cx.subscribe_in(
                 &state,
-                move |pane, _, event: &ComboboxEvent<PhotoPickerList>, cx| {
+                window,
+                move |pane, _, event: &ComboboxEvent<PhotoPickerList>, window, cx| {
                     if let ComboboxEvent::Change(values) = event
                         && let [Some(value)] = values.as_slice()
                     {
-                        pane.apply_picker(picker, value, cx);
+                        pane.apply_picker(picker, value, window, cx);
                     }
                 },
             ));
@@ -299,69 +300,11 @@ fn row() -> Div {
     div().flex().items_center().flex_wrap().gap_2()
 }
 
-fn button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    enabled: bool,
-    active: bool,
-) -> Stateful<Div> {
-    let label = label.into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .focusable()
-        .tab_stop(enabled)
-        .rounded_md()
-        .min_h(px(34.))
-        .border_1()
-        .border_color(tone(if active { Tone::Accent } else { Tone::Border }))
-        .bg(tone(if active {
-            Tone::Selected
-        } else {
-            Tone::Surface
-        }))
-        .flex()
-        .items_center()
-        .px_3()
-        .py_1()
-        .text_sm()
-        .text_color(tone(if !enabled {
-            Tone::Disabled
-        } else if active {
-            Tone::Accent
-        } else {
-            Tone::Text
-        }))
-        .when(enabled, |el| {
-            el.cursor_pointer()
-                .hover(|el| el.bg(tone(Tone::Hover)))
-                .focus_visible(move |el| {
-                    el.border_color(tone(if active { Tone::Text } else { Tone::Accent }))
-                })
-        })
-        .child(label)
-}
-
-fn hint(text: impl Into<SharedString>) -> Div {
+fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_sm()
-        .text_color(tone(Tone::Muted))
+        .text_color(cx.theme().muted_foreground)
         .child(text.into())
-}
-
-fn status_message(title: &str, description: String, color: Tone) -> Div {
-    card()
-        .w_full()
-        .max_w(px(680.))
-        .gap_1()
-        .child(
-            div()
-                .text_color(tone(color))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.to_owned()),
-        )
-        .child(hint(description))
 }
 
 fn selection_label(label: &str, selected: bool) -> String {
@@ -485,8 +428,8 @@ impl PhotosPane {
         } else if self.cleanup_review.is_none() && ctrl {
             match key {
                 "f" => self.focus_search(window, cx),
-                "left" => self.set_page(self.filters.page.saturating_sub(1), cx),
-                "right" => self.set_page(self.filters.page.saturating_add(1), cx),
+                "left" => self.set_page(self.filters.page.saturating_sub(1), window, cx),
+                "right" => self.set_page(self.filters.page.saturating_add(1), window, cx),
                 _ => return,
             }
             cx.stop_propagation();
@@ -500,8 +443,8 @@ impl PhotosPane {
             || !self.filters.note.trim().is_empty()
     }
 
-    fn filter_card(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
-        card()
+    fn filter_card(&self, compact: bool, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+        card(cx)
             .px_3()
             .py_2()
             .gap_1p5()
@@ -511,7 +454,7 @@ impl PhotosPane {
                 row()
                     .justify_between()
                     .child(
-                        self.filter_scope_row(compact, cx)
+                        self.filter_scope_row(compact, window, cx)
                             .flex_1()
                             .min_w(px(if compact { 240. } else { 380. })),
                     )
@@ -529,23 +472,26 @@ impl PhotosPane {
             })
     }
 
-    fn filter_scope_row(&self, compact: bool, cx: &mut Context<'_, Self>) -> Div {
+    fn filter_scope_row(
+        &self,
+        compact: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let note_input = studio_input(
+            &self.note,
+            "Find by note…",
+            "Find by note…",
+            self.dialog_is_open(),
+            window,
+            cx,
+        );
         row()
             .child(
                 div()
                     .flex_1()
                     .min_w(px(if compact { 128. } else { 160. }))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "enter" {
-                            this.search_id = this.search_id.wrapping_add(1);
-                            let value = this.note.read(cx).text().trim().to_owned();
-                            if this.filters.note.trim() != value.as_str() {
-                                this.filters.note = value;
-                                this.change_filter(cx);
-                            }
-                        }
-                    }))
-                    .child(self.note.clone()),
+                    .child(note_input),
             )
             .child(self.picker_control(Picker::Album, compact))
             .child(self.picker_control(Picker::Account, compact))
@@ -590,11 +536,11 @@ impl PhotosPane {
             // The Retry button disappears during the refresh. Return to a scope trigger.
             self.pickers.triggers[Picker::Album.index()].focus(window, cx);
         }
-        self.refresh(cx);
+        self.refresh(window, cx);
         true
     }
 
-    fn compact_filters_button(&self, cx: &mut Context<'_, Self>) -> Stateful<Div> {
+    fn compact_filters_button(&self, cx: &mut Context<'_, Self>) -> Button {
         let open = self.compact_filters_open;
         let changed =
             !self.filters.status.is_empty() || self.filters.order != PhotoSortOrder::Newest;
@@ -603,25 +549,26 @@ impl PhotosPane {
             (false, true) => tr("More filters · active"),
             (false, false) => tr("More filters"),
         };
-        button("photos-more-filters", label, true, open || changed)
-            .debug_selector(|| "photos-more-filters".to_owned())
+        Button::new("photos-more-filters")
+            .label(label)
+            .selected(open || changed)
             .aria_expanded(open)
+            .debug_selector(|| "photos-more-filters".to_owned())
             .on_click(cx.listener(|pane, _, _, cx| {
                 pane.compact_filters_open = !pane.compact_filters_open;
                 cx.notify();
             }))
     }
 
-    fn reset_filters_button(cx: &mut Context<'_, Self>) -> Stateful<Div> {
-        button("photos-reset", tr("Reset filters"), true, false)
-            .min_h(px(26.))
-            .px_2()
-            .text_xs()
+    fn reset_filters_button(cx: &mut Context<'_, Self>) -> Button {
+        Button::new("photos-reset")
+            .small()
+            .label(tr("Reset filters"))
             .debug_selector(|| "photos-reset-filters".to_owned())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.reset(cx);
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.reset(window, cx);
                 // This changes the query even when a filtered page is still loading.
-                this.load(true, cx);
+                this.load(true, window, cx);
             }))
     }
 
@@ -630,22 +577,19 @@ impl PhotosPane {
             .gap_0p5()
             .p_0p5()
             .rounded_md()
-            .bg(tone(Tone::Inset))
+            .bg(cx.theme().muted)
             .children(SORTS.iter().enumerate().map(|(index, (order, label))| {
                 let order = *order;
                 let selected = order == self.filters.order;
-                button(("photos-sort", index), tr(label), true, selected)
-                    .min_h(px(30.))
-                    .px_2()
-                    .when(!selected, |el| {
-                        el.bg(gpui::transparent_black())
-                            .border_color(gpui::transparent_black())
-                    })
-                    .aria_label(selection_label(tr(label), selected))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                Button::new(("photos-sort", index))
+                    .small()
+                    .when_else(selected, |el| el.selected(true), ButtonVariants::ghost)
+                    .label(tr(label))
+                    .accessibility_label(selection_label(tr(label), selected))
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.filters.order != order {
                             this.filters.order = order;
-                            this.change_filter(cx);
+                            this.change_filter(window, cx);
                         }
                     }))
             }))
@@ -654,25 +598,20 @@ impl PhotosPane {
     fn status_row(&self, cx: &mut Context<'_, Self>) -> Div {
         row()
             .gap_1()
-            .child(eyebrow(tr("STATUS")).mr_1())
+            .child(eyebrow(tr("STATUS"), cx).mr_1())
             .children(STATUSES.iter().enumerate().map(|(index, (status, text))| {
                 let status = *status;
                 let selected = status == self.filters.status;
-                button(("photos-status", index), tr(text), true, selected)
-                    .rounded_full()
-                    .px_2()
-                    .py_0p5()
-                    .min_h(px(26.))
-                    .text_xs()
-                    .when(!selected, |el| {
-                        el.border_color(gpui::transparent_black())
-                            .text_color(tone(Tone::Muted))
-                    })
-                    .aria_label(selection_label(tr(text), selected))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                Button::new(("photos-status", index))
+                    .small()
+                    .rounded(ButtonRounded::Size(px(999.)))
+                    .when_else(selected, |el| el.selected(true), ButtonVariants::ghost)
+                    .label(tr(text))
+                    .accessibility_label(selection_label(tr(text), selected))
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.filters.status != status {
                             status.clone_into(&mut this.filters.status);
-                            this.change_filter(cx);
+                            this.change_filter(window, cx);
                         }
                     }))
             }))
@@ -700,7 +639,7 @@ impl PhotosPane {
             .id((ElementId::from("photos-picker-host"), id.to_owned()))
             // The deferred Kit popup retains this key context. Typing a UID
             // must not trigger Studio's bare-number workspace shortcuts.
-            .key_context("StudioInput")
+            .key_context("Input")
             .track_focus(&self.pickers.scopes[picker.index()])
             .debug_selector(move || id.to_owned())
             .role(Role::Group)
@@ -868,7 +807,13 @@ impl PhotosPane {
         }
     }
 
-    fn apply_picker(&mut self, picker: Picker, value: &str, cx: &mut Context<'_, Self>) {
+    fn apply_picker(
+        &mut self,
+        picker: Picker,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.dialog_is_open()
             || self.picker_choices != PickerChoices::Ready
             || !self.current_picker_value(picker, value)
@@ -896,30 +841,28 @@ impl PhotosPane {
             }
             Picker::Account => value.clone_into(&mut self.filters.uid),
         }
-        self.change_filter(cx);
+        self.change_filter(window, cx);
     }
 
-    fn select_page_button(&self, page_selected: bool, cx: &Context<'_, Self>) -> Stateful<Div> {
+    fn select_page_button(&self, page_selected: bool, cx: &Context<'_, Self>) -> Button {
         let can_select = !self.loading && !self.busy && !self.page_items().is_empty();
-        button(
-            "photos-select-page",
-            if page_selected {
+        Button::new("photos-select-page")
+            .small()
+            .label(if page_selected {
                 tr("Deselect page")
             } else {
                 tr("Select page")
-            },
-            can_select,
-            page_selected,
-        )
-        .min_h(px(30.))
-        .when(can_select, |el| {
-            el.on_click(cx.listener(|this, _, _, cx| {
-                if let Some(page) = &this.page {
-                    this.selection.toggle_page(&page.items);
-                }
-                cx.notify();
-            }))
-        })
+            })
+            .selected(page_selected)
+            .disabled(!can_select)
+            .when(can_select, |el| {
+                el.on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(page) = &this.page {
+                        this.selection.toggle_page(&page.items);
+                    }
+                    cx.notify();
+                }))
+            })
     }
 
     fn selection_bar(&self, cx: &mut Context<'_, Self>) -> Div {
@@ -937,26 +880,22 @@ impl PhotosPane {
         };
         let select = self.select_page_button(page_selected, cx);
         if count == 0 && !self.busy {
-            return row().flex_none().child(select).child(hint(tr(
-                "Click a photo to inspect it. Shift-click to select a range.",
-            )));
+            return row().flex_none().child(select).child(hint(
+                tr("Click a photo to inspect it. Shift-click to select a range."),
+                cx,
+            ));
         }
-        let clear = button("photos-clear", tr("Clear"), !self.busy, false)
-            .min_h(px(30.))
-            .aria_label(tr("Clear selection"))
+        let clear = Button::new("photos-clear")
+            .small()
+            .label(tr("Clear"))
+            .accessibility_label(tr("Clear selection"))
+            .disabled(self.busy)
             .when(!self.busy, |el| {
                 el.on_click(cx.listener(|this, _, _, cx| {
                     this.selection.clear();
                     cx.notify();
                 }))
             });
-        let page_ready = !self.results_loading(cx);
-        let actions = [
-            (PhotoActionKind::Trash, tr("Review Trash")),
-            (PhotoActionKind::Archive, tr("Review Archive")),
-            (PhotoActionKind::Unarchive, tr("Unarchive")),
-            (PhotoActionKind::Restore, tr("Restore")),
-        ];
         row()
             .flex_none()
             .flex_wrap()
@@ -975,69 +914,93 @@ impl PhotosPane {
                     .when(count > 0, |el| el.child(clear)),
             )
             .when(count > 0, |el| {
-                let mut controls = row()
-                    .flex_wrap()
-                    .gap_1()
-                    .debug_selector(|| "photos-selection-actions".to_owned())
-                    .child(hint(tr("This page")).mr_1());
-                let mut show_scope = count > visible;
-                for (index, (kind, text)) in actions.into_iter().enumerate() {
-                    let review = matches!(kind, PhotoActionKind::Archive | PhotoActionKind::Trash);
-                    let eligible = if review {
-                        uploaded
-                    } else {
-                        self.selection.targets(kind).count()
-                    };
-                    if !review && eligible == 0 {
-                        continue;
-                    }
-                    if !review && show_scope {
-                        controls = controls.child(
-                            hint(tr("All pages"))
-                                .ml_3()
-                                .debug_selector(|| "photos-all-pages".to_owned()),
-                        );
-                        show_scope = false;
-                    }
-                    let ready = if review { page_ready } else { !self.loading };
-                    let enabled = ready && !self.busy && eligible > 0;
-                    let label = if review {
-                        text.to_owned()
-                    } else {
-                        format!("{text} ({eligible})")
-                    };
-                    controls = controls.child(
-                        button(("photos-action", index), label, enabled, false)
-                            .min_h(px(30.))
-                            .debug_selector(move || text.to_owned())
-                            .px_2()
-                            .when(review, |el| {
-                                el.aria_label(message(
-                                    "{} for selected photos on this page",
-                                    &[&text],
-                                ))
-                            })
-                            .when(enabled, |el| {
-                                el.on_click(cx.listener(move |this, _, window, cx| {
-                                    this.request_action(kind, window, cx);
-                                }))
-                            }),
-                    );
-                }
-                el.child(controls).when(uploaded == 0 && !self.busy, |el| {
-                    el.child(hint(tr(
-                        "Select an uploaded photo on this page to review Archive or Trash.",
-                    )))
-                })
+                el.child(self.selection_action_controls(count, visible, uploaded, cx))
+                    .when(uploaded == 0 && !self.busy, |el| {
+                        el.child(hint(
+                            tr("Select an uploaded photo on this page to review Archive or Trash."),
+                            cx,
+                        ))
+                    })
             })
             .when(self.busy, |el| {
                 el.child(
                     div()
                         .id("photos-working")
                         .role(Role::Status)
-                        .child(hint(tr("Working…"))),
+                        .child(hint(tr("Working…"), cx)),
                 )
             })
+    }
+
+    fn selection_action_controls(
+        &self,
+        count: usize,
+        visible: usize,
+        uploaded: usize,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
+        let page_ready = !self.results_loading(cx);
+        let actions = [
+            (PhotoActionKind::Trash, tr("Review Trash")),
+            (PhotoActionKind::Archive, tr("Review Archive")),
+            (PhotoActionKind::Unarchive, tr("Unarchive")),
+            (PhotoActionKind::Restore, tr("Restore")),
+        ];
+        let mut controls = row()
+            .flex_wrap()
+            .gap_1()
+            .debug_selector(|| "photos-selection-actions".to_owned())
+            .child(hint(tr("This page"), cx).mr_1());
+        let mut show_scope = count > visible;
+        for (index, (kind, text)) in actions.into_iter().enumerate() {
+            let review = matches!(kind, PhotoActionKind::Archive | PhotoActionKind::Trash);
+            let eligible = if review {
+                uploaded
+            } else {
+                self.selection.targets(kind).count()
+            };
+            if !review && eligible == 0 {
+                continue;
+            }
+            if !review && show_scope {
+                controls = controls.child(
+                    hint(tr("All pages"), cx)
+                        .ml_3()
+                        .debug_selector(|| "photos-all-pages".to_owned()),
+                );
+                show_scope = false;
+            }
+            let ready = if review { page_ready } else { !self.loading };
+            let enabled = ready && !self.busy && eligible > 0;
+            let label = if review {
+                text.to_owned()
+            } else {
+                format!("{text} ({eligible})")
+            };
+            controls = controls.child(
+                Button::new(("photos-action", index))
+                    .small()
+                    .label(label)
+                    .disabled(!enabled)
+                    .debug_selector(move || text.to_owned())
+                    .when(review, |el| {
+                        let trigger = match kind {
+                            PhotoActionKind::Trash => &self.cleanup_triggers[0],
+                            _ => &self.cleanup_triggers[1],
+                        };
+                        el.track_focus(trigger).accessibility_label(message(
+                            "{} for selected photos on this page",
+                            &[&text],
+                        ))
+                    })
+                    .when(enabled, |el| {
+                        el.on_click(cx.listener(move |this, _, window, cx| {
+                            this.request_action(kind, window, cx);
+                        }))
+                    }),
+            );
+        }
+        controls
     }
 
     fn no_results(&self, cx: &Context<'_, Self>) -> Stateful<Div> {
@@ -1070,18 +1033,21 @@ impl PhotosPane {
                 IconName::GalleryVerticalEnd,
                 title,
                 description,
+                cx,
             ))
             .when(
                 !out_of_range && !self.filters.note.trim().is_empty(),
                 |panel| {
                     panel.child(
-                        button("clear-note", tr("Clear note search"), true, false)
+                        Button::new("clear-note")
+                            .label(tr("Clear note search"))
                             .debug_selector(|| "clear-note".into())
-                            .on_click(cx.listener(|pane, _, _, cx| {
+                            .on_click(cx.listener(|pane, _, window, cx| {
                                 pane.search_id = pane.search_id.wrapping_add(1);
-                                pane.note.update(cx, |input, cx| input.set_text("", cx));
+                                pane.note
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
                                 pane.filters.note.clear();
-                                pane.change_filter(cx);
+                                pane.change_filter(window, cx);
                             })),
                     )
                 },
@@ -1136,27 +1102,29 @@ impl PhotosPane {
         if let Some(error) = &self.error {
             return wrap(
                 scroll.child(
-                    div().id("photos-state").role(Role::Status).child(
-                        status_message(tr("Could not load photos"), error.clone(), Tone::Danger)
-                            .child(
-                                row().child(
-                                    button(
-                                        "photos-retry-load",
-                                        tr("Retry loading"),
-                                        !self.loading,
-                                        false,
-                                    )
-                                    .when(
-                                        !self.loading,
-                                        |el| {
-                                            el.on_click(
-                                                cx.listener(|this, _, _, cx| this.refresh(cx)),
-                                            )
-                                        },
-                                    ),
-                                ),
+                    div()
+                        .id("photos-state")
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .w_full()
+                        .max_w(px(680.))
+                        .child(
+                            Alert::error("photos-load-error", error.clone())
+                                .title(tr("Could not load photos")),
+                        )
+                        .child(
+                            row().child(
+                                Button::new("photos-retry-load")
+                                    .label(tr("Retry loading"))
+                                    .disabled(self.loading)
+                                    .when(!self.loading, |el| {
+                                        el.on_click(cx.listener(|this, _, window, cx| {
+                                            this.refresh(window, cx);
+                                        }))
+                                    }),
                             ),
-                    ),
+                        ),
                 ),
             );
         }
@@ -1235,7 +1203,7 @@ impl PhotosPane {
             Some(Ok(render)) => (thumbnail(render, image_side, photo), None),
             Some(Err(_)) => {
                 let label = tr("Thumbnail unavailable");
-                (thumbnail_message(label), Some(label))
+                (thumbnail_message(label, cx), Some(label))
             }
             None => (
                 div().size_full().bg(cx.theme().skeleton).into_any_element(),
@@ -1255,8 +1223,8 @@ impl PhotosPane {
             .flex_none()
             .overflow_hidden()
             .border_1()
-            .border_color(tone(Tone::Inset))
-            .bg(tone(Tone::Inset))
+            .border_color(cx.theme().muted)
+            .bg(cx.theme().muted)
             .track_focus(&focus)
             .child(preview)
             .when(keyboard_focused, |el| {
@@ -1268,13 +1236,13 @@ impl PhotosPane {
                         .absolute()
                         .inset_0()
                         .border_2()
-                        .border_color(tone(Tone::Text))
+                        .border_color(cx.theme().foreground)
                         .child(
                             div()
                                 .debug_selector(|| format!("photos-focus-contrast-{index}"))
                                 .size_full()
                                 .border_1()
-                                .border_color(tone(Tone::Canvas)),
+                                .border_color(cx.theme().background),
                         ),
                 )
             })
@@ -1298,13 +1266,17 @@ impl PhotosPane {
             .flex_none()
             .overflow_hidden()
             .rounded_lg()
-            .bg(tone(if selected {
-                Tone::Selected
+            .bg(if selected {
+                cx.theme().list_active
             } else {
-                Tone::Surface
-            }))
+                cx.theme().group_box
+            })
             .border_1()
-            .border_color(tone(if selected { Tone::Accent } else { Tone::Border }))
+            .border_color(if selected {
+                cx.theme().primary
+            } else {
+                cx.theme().border
+            })
             .child(open)
             .child(Self::tile_footer(index, photo, enabled, selected, cx))
     }
@@ -1374,26 +1346,26 @@ impl PhotosPane {
                             .flex_1()
                             .truncate()
                             .text_xs()
-                            .text_color(tone(if photo.status == "failed" {
-                                Tone::Danger
+                            .text_color(if photo.status == "failed" {
+                                cx.theme().danger
                             } else {
-                                Tone::Muted
-                            }))
+                                cx.theme().muted_foreground
+                            })
                             .child(gpui::text!(format!(
                                 "{} · {flags}",
                                 photo_status_label(&photo.status)
                             ))),
                     )
                     .child(
-                        button(("photos-checkbox", index), label, enabled, selected)
+                        Button::new(("photos-checkbox", index))
+                            .xsmall()
+                            .compact()
+                            .label(label)
+                            .selected(selected)
+                            .toggled(selected)
+                            .disabled(!enabled)
+                            .accessibility_label(format!("{label} {identify}"))
                             .debug_selector(|| format!("photos-select-{index}"))
-                            .flex_none()
-                            .min_h(px(22.))
-                            .py_0()
-                            .px_1p5()
-                            .text_xs()
-                            .aria_label(format!("{label} {identify}"))
-                            .aria_toggled(selected.into())
                             .when(enabled, |el| {
                                 el.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                                     this.select_tile(&key, event.modifiers().shift, cx);
@@ -1421,7 +1393,7 @@ impl PhotosPane {
         cx.notify();
     }
 
-    fn footer(&self, cx: &mut Context<'_, Self>) -> Div {
+    fn footer(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let (pages, total) = self
             .page
             .as_ref()
@@ -1458,7 +1430,7 @@ impl PhotosPane {
             .min_w_0()
             .pt_1p5()
             .border_t_1()
-            .border_color(tone(Tone::Border))
+            .border_color(cx.theme().border)
             .child(
                 row()
                     .child(
@@ -1471,7 +1443,7 @@ impl PhotosPane {
                             .items_center()
                             .gap_1()
                             // Reserve the settled count's width and a small progress slot.
-                            .child(hint(summary).when(placeholder, |label| label.opacity(0.)))
+                            .child(hint(summary, cx).when(placeholder, |label| label.opacity(0.)))
                             .child(
                                 div()
                                     .id("photos-refresh-indicator")
@@ -1482,7 +1454,7 @@ impl PhotosPane {
                                             .child(
                                                 Spinner::new()
                                                     .xsmall()
-                                                    .color(tone(Tone::Muted).into()),
+                                                    .color(cx.theme().muted_foreground),
                                             )
                                     }),
                             )
@@ -1501,61 +1473,69 @@ impl PhotosPane {
                     )
                     .when(load_failed, |el| {
                         el.child(
-                            button("photos-retry", tr("Retry thumbnails"), true, false)
+                            Button::new("photos-retry")
+                                .small()
+                                .label(tr("Retry thumbnails"))
                                 .on_click(cx.listener(|this, _, _, cx| this.retry_thumbnails(cx))),
                         )
                     }),
             )
-            .child(self.pagination_controls(current, pages, cx))
+            .child(self.pagination_controls(current, pages, window, cx))
     }
 
-    fn pagination_controls(&self, current: i64, pages: i64, cx: &mut Context<'_, Self>) -> Div {
+    fn pagination_controls(
+        &self,
+        current: i64,
+        pages: i64,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let nav = [
             (tr("First"), 1, current > 1),
             (tr("Previous"), current.saturating_sub(1), current > 1),
             (tr("Next"), current.saturating_add(1), current < pages),
             (tr("Last"), pages, current < pages),
         ];
+        let jump_input = studio_input(
+            &self.jump,
+            "Page",
+            "Page",
+            self.dialog_is_open(),
+            window,
+            cx,
+        );
         row()
             .children(
                 nav.into_iter()
                     .enumerate()
                     .map(|(id, (label, page, enabled))| {
-                        button(("photos-page", id), label, enabled, false)
-                            .min_h(px(30.))
+                        Button::new(("photos-page", id))
+                            .label(label)
+                            .disabled(!enabled)
                             .when(enabled, |el| {
-                                el.on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_page(page, cx);
+                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.set_page(page, window, cx);
                                 }))
                             })
                     }),
             )
+            .child(div().w(px(75.)).child(jump_input))
             .child(
-                div()
-                    .w(px(75.))
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "enter" {
-                            this.jump_to_page(cx);
-                        }
-                    }))
-                    .child(self.jump.clone()),
-            )
-            .child(
-                button("photos-page-go", tr("Go"), true, false)
+                Button::new("photos-page-go")
+                    .label(tr("Go"))
+                    .accessibility_label(tr("Go to page"))
                     .debug_selector(|| "photos-page-go".into())
-                    .min_h(px(30.))
-                    .aria_label(tr("Go to page"))
-                    .on_click(cx.listener(|this, _, _, cx| this.jump_to_page(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.jump_to_page(window, cx))),
             )
     }
 
-    fn jump_to_page(&mut self, cx: &mut Context<'_, Self>) {
-        let value = self.jump.read(cx).text().trim().parse::<i64>();
+    pub(super) fn jump_to_page(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let value = self.jump.read(cx).value().trim().parse::<i64>();
         if let Ok(page) = value {
-            self.set_page(page, cx);
+            self.set_page(page, window, cx);
         }
         self.jump.update(cx, |input, cx| {
-            input.set_text(&self.filters.page.to_string(), cx);
+            input.set_value(self.filters.page.to_string(), window, cx);
         });
         cx.notify();
     }
@@ -1576,7 +1556,7 @@ impl PhotosPane {
         };
         modal("photos-cleanup-overlay")
             .child(
-                card()
+                card(cx)
                     .focus_trap("photos-cleanup-confirm", &self.cleanup_focus)
                     .key_context("StudioPhotoDialog")
                     .on_key_down(cx.listener(Self::page_cleanup_review))
@@ -1634,7 +1614,6 @@ impl PhotosPane {
                             .flex_wrap()
                             .child(
                                 Button::new("photos-cleanup-cancel")
-                                    .outline()
                                     .label(tr("Cancel"))
                                     .track_focus(&self.cleanup_cancel)
                                     .debug_selector(|| "cleanup-cancel".into())
@@ -1642,7 +1621,6 @@ impl PhotosPane {
                             )
                             .child(
                                 Button::new("photos-cleanup-apply")
-                                    .outline()
                                     .label(action_label)
                                     .disabled(!can_apply)
                                     .debug_selector(|| "cleanup-apply".into())
@@ -1700,7 +1678,7 @@ impl PhotosPane {
         let max_height = f32::from(window.viewport_size().height) * 0.75;
         modal("photos-preview-overlay")
             .child(
-                card()
+                card(cx)
                     .focus_trap("photo-loupe", &self.loupe_focus)
                     .key_context("StudioPhotoDialog")
                     .role(Role::Dialog)
@@ -1718,7 +1696,7 @@ impl PhotosPane {
                                     .flex_1()
                                     .min_w_0()
                                     .gap_1()
-                                    .child(eyebrow(tr("PHOTO DETAILS")))
+                                    .child(eyebrow(tr("PHOTO DETAILS"), cx))
                                     .child(
                                         with_role_font(div(), FontRole::Headings)
                                             .id("photos-loupe-title")
@@ -1735,27 +1713,21 @@ impl PhotosPane {
                                     .children(nav.into_iter().enumerate().map(
                                         |(index, (delta, label))| {
                                             let enabled = self.neighbour(delta).is_some();
-                                            button(
-                                                ("photos-loupe-nav", index),
-                                                label,
-                                                enabled,
-                                                false,
-                                            )
-                                            .when(
-                                                enabled,
-                                                |el| {
+                                            Button::new(("photos-loupe-nav", index))
+                                                .label(label)
+                                                .disabled(!enabled)
+                                                .when(enabled, |el| {
                                                     el.on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             this.step_loupe(delta, window, cx);
                                                         },
                                                     ))
-                                                },
-                                            )
+                                                })
                                         },
                                     ))
                                     .child(
-                                        button("photos-loupe-close", tr("Close"), true, false)
-                                            .aria_keyshortcuts("Escape")
+                                        Button::new("photos-loupe-close")
+                                            .label(tr("Close"))
                                             .debug_selector(|| "photos-loupe-close".to_owned())
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.dismiss_loupe(window, cx);
@@ -1803,6 +1775,7 @@ impl PhotosPane {
                         preview,
                         height - LOUPE_STATUS_HEIGHT,
                         loading_label.is_some(),
+                        cx,
                     ))
                     .child(
                         div()
@@ -1813,7 +1786,7 @@ impl PhotosPane {
                             .flex()
                             .items_center()
                             .text_sm()
-                            .text_color(tone(Tone::Muted))
+                            .text_color(cx.theme().muted_foreground)
                             .when_some(loading_label, StatefulInteractiveElement::aria_label)
                             .when(loading_label.is_some() && preview.is_some(), |slot| {
                                 slot.child(
@@ -1857,14 +1830,13 @@ impl PhotosPane {
             .w(px(300.))
             .h_full()
             .p_2()
-            .child(eyebrow(tr("LOCAL RECORD")).mb_1());
+            .child(eyebrow(tr("LOCAL RECORD"), cx).mb_1());
         let Some(detail) = detail else {
             return if let Some(error) = &self.loupe.error {
                 panel.child(
-                    status_message(tr("Photo details unavailable"), error.clone(), Tone::Danger)
-                        .id("photos-loupe-details-error")
-                        .role(Role::Alert)
-                        .aria_label(tr("Photo details unavailable")),
+                    Alert::error("photos-loupe-details-error", error.clone())
+                        .title(tr("Photo details unavailable"))
+                        .small(),
                 )
             } else {
                 let color = cx.theme().skeleton;
@@ -1893,7 +1865,7 @@ impl PhotosPane {
             .child(
                 div()
                     .text_sm()
-                    .text_color(tone(Tone::Muted))
+                    .text_color(cx.theme().muted_foreground)
                     .mb_1()
                     .child(gpui::text!(format!(
                         "{} · {} · {}",
@@ -1907,24 +1879,23 @@ impl PhotosPane {
                     .mb_1()
                     .debug_selector(|| LOUPE_DETAILS_ACTIONS_SELECTOR.to_owned())
                     .child(
-                        button(
-                            "photos-loupe-cover",
-                            if self.loupe.cover_busy {
+                        Button::new("photos-loupe-cover")
+                            .label(if self.loupe.cover_busy {
                                 tr("Setting cover…")
                             } else {
                                 tr("Set as cover")
-                            },
-                            can_pick,
-                            false,
-                        )
-                        .track_focus(&scroll.actions[0].clone().tab_stop(can_pick))
-                        .when(can_pick, |el| {
-                            el.on_click(cx.listener(|this, _, _, cx| this.pick_cover(cx)))
-                        }),
+                            })
+                            .disabled(!can_pick)
+                            .track_focus(&scroll.actions[0])
+                            .tab_stop(can_pick)
+                            .when(can_pick, |el| {
+                                el.on_click(cx.listener(|this, _, _, cx| this.pick_cover(cx)))
+                            }),
                     )
                     .when(!self.runtime.is_demo(), |row| {
                         row.child(
-                            button("photos-loupe-weibo", tr("Open on Weibo"), true, false)
+                            Button::new("photos-loupe-weibo")
+                                .label(tr("Open on Weibo"))
                                 .track_focus(&scroll.actions[1])
                                 .on_click(move |_, _, cx| cx.open_url(&weibo_url)),
                         )
@@ -1940,12 +1911,12 @@ impl PhotosPane {
                     })
                     .child(ledger_metadata(detail)),
             )
-            .children(ledger_copy_rows(detail, &scroll.copies))
-            .children(ledger_tail(detail))
+            .children(ledger_copy_rows(detail, &scroll.copies, cx))
+            .children(ledger_tail(detail, cx))
     }
 }
 
-fn thumbnail_message(label: &'static str) -> AnyElement {
+fn thumbnail_message(label: &'static str, cx: &App) -> AnyElement {
     div()
         .size_full()
         .flex()
@@ -1953,7 +1924,7 @@ fn thumbnail_message(label: &'static str) -> AnyElement {
         .justify_center()
         .p_2()
         .text_xs()
-        .text_color(tone(Tone::Muted))
+        .text_color(cx.theme().muted_foreground)
         .child(label)
         .into_any_element()
 }
@@ -1985,7 +1956,12 @@ fn thumbnail(render: &Arc<gpui::RenderImage>, square_edge: f32, photo: &PhotoIte
         .into_any_element()
 }
 
-fn loupe_media_well(preview: Option<&Arc<gpui::RenderImage>>, height: f32, loading: bool) -> Div {
+fn loupe_media_well(
+    preview: Option<&Arc<gpui::RenderImage>>,
+    height: f32,
+    loading: bool,
+    cx: &App,
+) -> Div {
     let image = preview.map(|image| {
         // Pin the loaded child to this viewport before Contain uses the source ratio.
         // An in-flow Img can acquire its intrinsic ratio and overflow the well.
@@ -2002,10 +1978,10 @@ fn loupe_media_well(preview: Option<&Arc<gpui::RenderImage>>, height: f32, loadi
         .relative()
         .h(px(height))
         .border_1()
-        .border_color(tone(Tone::Border))
+        .border_color(cx.theme().border)
         .rounded_lg()
         .overflow_hidden()
-        .bg(tone(Tone::Inset))
+        .bg(cx.theme().muted)
         .debug_selector(|| LOUPE_WELL_SELECTOR.to_owned())
         .children(image)
         .when(loading && preview.is_none(), |well| {
@@ -2187,7 +2163,9 @@ fn ledger_metadata(detail: &PhotoDetail) -> Div {
 fn ledger_copy_rows(
     detail: &PhotoDetail,
     handles: &[FocusHandle; 3],
-) -> impl Iterator<Item = Stateful<Div>> {
+    cx: &App,
+) -> impl Iterator<Item = Button> {
+    let muted = cx.theme().muted_foreground;
     let photo = &detail.item;
     [
         ("PID", Some(&photo.pid)),
@@ -2197,39 +2175,35 @@ fn ledger_copy_rows(
     .into_iter()
     .zip(handles)
     .zip(LOUPE_COPY_SELECTORS)
-    .filter_map(|(((label, value), handle), selector)| {
+    .filter_map(move |(((label, value), handle), selector)| {
         let value = value?.clone();
         Some(
-            button(
-                SharedString::from(format!("photos-copy-{label}")),
-                message("Copy {}", &[&label]),
-                true,
-                false,
-            )
-            .track_focus(handle)
-            .debug_selector(move || selector.to_owned())
-            .aria_label(message("Copy {}: {}", &[&label, &value]))
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(tone(Tone::Muted))
-                    .child(value.clone()),
-            )
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-            }),
+            Button::new(SharedString::from(format!("photos-copy-{label}")))
+                .w_full()
+                .track_focus(handle)
+                .debug_selector(move || selector.to_owned())
+                .accessibility_label(message("Copy {}: {}", &[&label, &value]))
+                .label(message("Copy {}", &[&label]))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(value.clone()),
+                )
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                }),
         )
     })
 }
 
-fn ledger_tail(detail: &PhotoDetail) -> impl Iterator<Item = Div> {
+fn ledger_tail(detail: &PhotoDetail, cx: &App) -> impl Iterator<Item = Div> {
     let photo = &detail.item;
     let error = photo.last_error.as_ref().map(|error| {
-        div().text_color(tone(Tone::Danger)).child(message(
+        div().text_color(cx.theme().danger).child(message(
             "Last error (attempt {}): {}",
             &[&photo.attempts, &error],
         ))
@@ -2277,7 +2251,7 @@ impl Render for PhotosPane {
             self.prefetch_first_row(cx);
         }
         if self.filters.resize_page(cols * rows) {
-            self.load(false, cx);
+            self.load(false, window, cx);
         }
         self.sync_pickers(window, cx);
         let content = div()
@@ -2286,7 +2260,7 @@ impl Render for PhotosPane {
             .flex_col()
             .gap_2()
             .when(!compact, Styled::size_full)
-            .child(self.filter_card(compact, cx))
+            .child(self.filter_card(compact, window, cx))
             .when(
                 !self.page_items().is_empty() || !self.selection.selected.is_empty() || self.busy,
                 |content| content.child(self.selection_bar(cx)),
@@ -2307,8 +2281,8 @@ impl Render for PhotosPane {
             .px(px(PHOTO_GUTTER))
             .pt_1()
             .pb(px(PHOTO_BOTTOM_INSET))
-            .bg(tone(Tone::Canvas))
-            .text_color(tone(Tone::Text))
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
             .child(
                 div()
                     .relative()
@@ -2329,7 +2303,7 @@ impl Render for PhotosPane {
                         body.children(self.notices.clone())
                     }),
             )
-            .child(self.footer(cx))
+            .child(self.footer(window, cx))
             // Closed overlays must not contribute to the parent's flex gaps.
             .when_some(self.loupe.target.as_ref(), |pane, target| {
                 pane.child(self.loupe(target, window, cx))

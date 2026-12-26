@@ -10,11 +10,11 @@ use std::{
 };
 
 use gpui::{
-    App, Div, Font, FontFeatures, Global, Pixels, Rgba, SharedString, WindowAppearance, div, font,
+    App, Div, Font, FontFeatures, Global, Hsla, Pixels, SharedString, WindowAppearance, div, font,
     prelude::*, px,
 };
 use gpui_component::{
-    Icon, IconName, Theme, ThemeColor, ThemeMode, ThemeRegistry,
+    ActiveTheme as _, Icon, IconName, Theme, ThemeMode, ThemeRegistry,
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
 };
 
@@ -59,13 +59,27 @@ impl Preference {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Palette {
+    classic: bool,
     light: bool,
     language: Language,
     compact: bool,
     contrast: bool,
     accent: Option<[u32; 2]>,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self {
+            classic: true,
+            light: false,
+            language: Language::default(),
+            compact: false,
+            contrast: false,
+            accent: None,
+        }
+    }
 }
 impl Global for Palette {}
 struct MotionDefault(bool);
@@ -155,6 +169,9 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     } else {
         ThemeMode::Dark
     };
+    let bundled = super::appearance::config(style.palette, mode, cx);
+    let classic = bundled.is_none();
+    palette.classic = classic;
     if same_style
         && Theme::global(cx).mode == mode
         && Theme::global(cx).font_family == font_family
@@ -169,8 +186,6 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
         Theme::change(mode, None, cx);
     }
     let families = Rc::new(style.resolve_roles(&font_family, cx));
-    let bundled = super::appearance::config(style.palette, mode, cx);
-    let classic = bundled.is_none();
     let config = bundled.unwrap_or_else(|| match mode {
         ThemeMode::Light => Rc::clone(ThemeRegistry::global(cx).default_light_theme()),
         ThemeMode::Dark => Rc::clone(ThemeRegistry::global(cx).default_dark_theme()),
@@ -189,9 +204,6 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
             apply_contrast(theme, palette);
         }
     });
-    let brushes = (!classic).then(|| Rc::new(Theme::global(cx).colors));
-    COMMUNITY_BRUSHES.with_borrow_mut(|paint| paint.clone_from(&brushes));
-    cx.set_global(CommunityBrushes(brushes));
     let numeric = numeric_font(
         cx,
         families[FontRole::Data.index()].clone(),
@@ -204,12 +216,11 @@ pub(super) fn update(cx: &mut App, style: Style, appearance: WindowAppearance) {
     super::locale::apply_component_locale(palette.language);
 }
 
-struct CommunityBrushes(Option<Rc<ThemeColor>>);
-impl Global for CommunityBrushes {}
-
 fn apply_contrast(theme: &mut Theme, palette: Palette) {
-    let fg = gpui::rgb(palette.tone(Tone::Text)).into();
-    let bg = gpui::rgb(palette.tone(Tone::Canvas)).into();
+    let fg: Hsla = gpui::rgb(if palette.light { 0 } else { 0xff_ffff }).into();
+    let bg: Hsla = gpui::rgb(if palette.light { 0xff_ffff } else { 0 }).into();
+    let hover: Hsla = gpui::rgb(palette.classic_rgb(ClassicColor::Hover)).into();
+    let active: Hsla = gpui::rgb(palette.classic_rgb(ClassicColor::Selected)).into();
     let c = &mut theme.colors;
     c.background = bg;
     c.group_box = bg;
@@ -223,21 +234,25 @@ fn apply_contrast(theme: &mut Theme, palette: Palette) {
     c.border = fg;
     c.sidebar_border = fg;
     c.input = fg;
+    c.button = bg;
+    c.button_foreground = fg;
+    c.button_hover = hover;
+    c.button_active = active;
+    c.tab_bar = bg;
+    c.tab_foreground = fg;
+    c.tab_active_foreground = fg;
 }
 
 thread_local! {
-    static COMMUNITY_BRUSHES: RefCell<Option<Rc<ThemeColor>>> = const { RefCell::new(None) };
-    // Keep short-lived style helpers independent of the view's concrete Context type.
-    // Each render, virtual-list callback and custom input prepaint enters its App's scope.
+    // Keep short-lived language and role-font helpers independent of the view's concrete Context.
     static PAINT_PALETTE: Cell<Palette> = Cell::new(Palette::default());
     static PAINT_FONTS: RefCell<Option<Rc<[SharedString; 4]>>> = const { RefCell::new(None) };
 }
 
 pub(super) fn active_palette(cx: &App) -> &str {
     if cx
-        .try_global::<CommunityBrushes>()
-        .and_then(|brushes| brushes.0.as_ref())
-        .is_some()
+        .try_global::<Palette>()
+        .is_some_and(|palette| !palette.classic)
     {
         Theme::global(cx).theme_name().as_ref()
     } else {
@@ -249,22 +264,14 @@ pub(super) fn language() -> Language {
     PAINT_PALETTE.get().language.resolved()
 }
 
-pub(super) struct PaintScope(
-    Palette,
-    Option<Rc<ThemeColor>>,
-    Option<Rc<[SharedString; 4]>>,
-);
+pub(super) struct PaintScope(Palette, Option<Rc<[SharedString; 4]>>);
 
 pub(super) fn paint_scope(cx: &App) -> PaintScope {
-    let brushes = cx
-        .try_global::<CommunityBrushes>()
-        .and_then(|value| value.0.clone());
     let fonts = cx
         .try_global::<RoleFamilies>()
         .map(|fonts| Rc::clone(&fonts.0));
     PaintScope(
         PAINT_PALETTE.replace(cx.try_global::<Palette>().copied().unwrap_or_default()),
-        COMMUNITY_BRUSHES.with(|paint| paint.replace(brushes)),
         PAINT_FONTS.with(|paint| paint.replace(fonts)),
     )
 }
@@ -272,14 +279,62 @@ pub(super) fn paint_scope(cx: &App) -> PaintScope {
 impl Drop for PaintScope {
     fn drop(&mut self) {
         PAINT_PALETTE.set(self.0);
-        COMMUNITY_BRUSHES.with_borrow_mut(|paint| *paint = self.1.take());
-        PAINT_FONTS.with_borrow_mut(|paint| *paint = self.2.take());
+        PAINT_FONTS.with_borrow_mut(|paint| *paint = self.1.take());
     }
 }
 
-/// Semantic surfaces and foregrounds shared by the Studio workspaces.
+pub(super) fn card(cx: &App) -> Div {
+    let compact = cx.try_global::<Palette>().is_some_and(|p| p.compact);
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .when(compact, |card| card.p_3().gap_2())
+        .rounded_lg()
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().group_box)
+}
+
+pub(super) fn section_title(label: &'static str) -> Div {
+    with_role_font(div(), FontRole::Headings)
+        .text_lg()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(label)
+}
+
+pub(super) fn empty_state(
+    icon: IconName,
+    title: &'static str,
+    detail: &'static str,
+    cx: &App,
+) -> Empty {
+    Empty::new().header(
+        EmptyHeader::new()
+            .media(
+                EmptyMedia::new()
+                    .size_12()
+                    .rounded_lg()
+                    .bg(cx.theme().list_active)
+                    .text_color(cx.theme().primary)
+                    .child(Icon::new(icon).size_6()),
+            )
+            .title(EmptyTitle::new().child(section_title(title)))
+            .description(EmptyDescription::new().child(detail)),
+    )
+}
+
+pub(super) fn eyebrow(label: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(label.into())
+}
+
 #[derive(Clone, Copy)]
-pub(super) enum Tone {
+enum ClassicColor {
     Canvas,
     Rail,
     Surface,
@@ -301,164 +356,92 @@ pub(super) enum Tone {
     Danger,
 }
 
-pub(super) fn tone(role: Tone) -> Rgba {
-    COMMUNITY_BRUSHES.with_borrow(|brushes| {
-        let Some(brushes) = brushes else {
-            return gpui::rgb(PAINT_PALETTE.get().tone(role));
-        };
-        community_color(brushes, role).into()
-    })
-}
-
-fn community_color(c: &ThemeColor, role: Tone) -> gpui::Hsla {
-    match role {
-        Tone::Canvas => c.background,
-        Tone::Rail => c.sidebar,
-        Tone::Surface => c.group_box,
-        Tone::Inset => c.muted,
-        Tone::Border => c.border,
-        Tone::Hover => c.list_hover,
-        Tone::Text => c.foreground,
-        Tone::Muted | Tone::Disabled => c.muted_foreground,
-        Tone::Accent => c.primary,
-        Tone::OnAccent => c.primary_foreground,
-        Tone::Selected => c.list_active,
-        Tone::Success => c.success,
-        Tone::ChartFiltered => c.chart_2,
-        Tone::Blue => c.chart_1,
-        Tone::Pink => c.chart_4,
-        Tone::Orange => c.chart_5,
-        Tone::Warning => c.warning,
-        Tone::Danger => c.danger,
-    }
-}
-
-pub(super) fn card() -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .when(PAINT_PALETTE.get().compact, |card| card.p_3().gap_2())
-        .rounded_lg()
-        .border_1()
-        .border_color(tone(Tone::Border))
-        .bg(tone(Tone::Surface))
-}
-
-pub(super) fn section_title(label: &'static str) -> Div {
-    with_role_font(div(), FontRole::Headings)
-        .text_lg()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .child(label)
-}
-
-pub(super) fn empty_state(icon: IconName, title: &'static str, detail: &'static str) -> Empty {
-    Empty::new().header(
-        EmptyHeader::new()
-            .media(
-                EmptyMedia::new()
-                    .size_12()
-                    .rounded_lg()
-                    .bg(tone(Tone::Selected))
-                    .text_color(tone(Tone::Accent))
-                    .child(Icon::new(icon).size_6()),
-            )
-            .title(EmptyTitle::new().child(section_title(title)))
-            .description(EmptyDescription::new().child(detail)),
-    )
-}
-
-pub(super) fn eyebrow(label: impl Into<SharedString>) -> Div {
-    div()
-        .text_xs()
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(tone(Tone::Muted))
-        .child(label.into())
-}
-
 impl Palette {
-    const fn tone(self, role: Tone) -> u32 {
+    const fn classic_rgb(self, role: ClassicColor) -> u32 {
         if self.contrast {
             let foreground = if self.light { 0 } else { 0xff_ffff };
             match role {
-                Tone::Text | Tone::Muted | Tone::Border => return foreground,
-                Tone::Canvas | Tone::Surface | Tone::Rail => return 0xff_ffff - foreground,
+                ClassicColor::Text | ClassicColor::Muted | ClassicColor::Border => {
+                    return foreground;
+                }
+                ClassicColor::Canvas | ClassicColor::Surface | ClassicColor::Rail => {
+                    return 0xff_ffff - foreground;
+                }
                 _ => {}
             }
         }
-        if matches!(role, Tone::Accent)
+        if matches!(role, ClassicColor::Accent)
             && let Some([dark, light]) = self.accent
         {
             return if self.light { light } else { dark };
         }
         let (dark, light) = match role {
-            Tone::Canvas => (0x000f_131d, 0x00f3_f5fb),
-            Tone::Rail => (0x0016_1c29, 0x00ff_ffff),
-            Tone::Surface => (0x001a_2130, 0x00ff_ffff),
-            Tone::Inset => (0x0023_2c3e, 0x00ed_f0f8),
-            Tone::Border => (0x0032_3d52, 0x00d8_deed),
-            Tone::Hover => (0x0029_3349, 0x00e9_edf8),
-            Tone::Text => (0x00ef_f2ff, 0x001c_243b),
-            Tone::Muted => (0x00ae_bbd4, 0x0053_617e),
-            Tone::Disabled => (0x008b_9ab5, 0x0066_7189),
-            Tone::Accent => (0x00b3_a6ff, 0x0056_41bf),
-            Tone::OnAccent => (0x0019_1536, 0x00ff_ffff),
-            Tone::Selected => (0x0037_3358, 0x00ed_eaff),
-            Tone::Success => (0x0057_d9b8, 0x0000_735e),
-            Tone::ChartFiltered => (0x00ab_9efa, 0x0074_61d6),
-            Tone::Blue => (0x007e_bfff, 0x002e_74c6),
-            Tone::Pink => (0x00ed_9ad3, 0x00c6_428e),
-            Tone::Orange => (0x00fa_9870, 0x00b6_4f1c),
-            Tone::Warning => (0x00ff_c46d, 0x0091_5504),
-            Tone::Danger => (0x00ff_899a, 0x00ba_2948),
+            ClassicColor::Canvas => (0x000f_131d, 0x00f3_f5fb),
+            ClassicColor::Rail => (0x0016_1c29, 0x00ff_ffff),
+            ClassicColor::Surface => (0x001a_2130, 0x00ff_ffff),
+            ClassicColor::Inset => (0x0023_2c3e, 0x00ed_f0f8),
+            ClassicColor::Border => (0x0032_3d52, 0x00d8_deed),
+            ClassicColor::Hover => (0x0029_3349, 0x00e9_edf8),
+            ClassicColor::Text => (0x00ef_f2ff, 0x001c_243b),
+            ClassicColor::Muted => (0x00ae_bbd4, 0x0053_617e),
+            ClassicColor::Disabled => (0x008b_9ab5, 0x0066_7189),
+            ClassicColor::Accent => (0x00b3_a6ff, 0x0056_41bf),
+            ClassicColor::OnAccent => (0x0019_1536, 0x00ff_ffff),
+            ClassicColor::Selected => (0x0037_3358, 0x00ed_eaff),
+            ClassicColor::Success => (0x0057_d9b8, 0x0000_735e),
+            ClassicColor::ChartFiltered => (0x00ab_9efa, 0x0074_61d6),
+            ClassicColor::Blue => (0x007e_bfff, 0x002e_74c6),
+            ClassicColor::Pink => (0x00ed_9ad3, 0x00c6_428e),
+            ClassicColor::Orange => (0x00fa_9870, 0x00b6_4f1c),
+            ClassicColor::Warning => (0x00ff_c46d, 0x0091_5504),
+            ClassicColor::Danger => (0x00ff_899a, 0x00ba_2948),
         };
         if self.light { light } else { dark }
     }
 
     fn apply(self, theme: &mut Theme) {
-        let color = |role| gpui::Hsla::from(gpui::rgb(self.tone(role)));
+        let color = |role| Hsla::from(gpui::rgb(self.classic_rgb(role)));
         let c = &mut theme.colors;
-        c.background = color(Tone::Canvas);
-        c.foreground = color(Tone::Text);
-        c.border = color(Tone::Border);
-        c.muted = color(Tone::Inset);
-        c.muted_foreground = color(Tone::Muted);
-        c.accent = color(Tone::Selected);
+        c.background = color(ClassicColor::Canvas);
+        c.foreground = color(ClassicColor::Text);
+        c.border = color(ClassicColor::Border);
+        c.muted = color(ClassicColor::Inset);
+        c.muted_foreground = color(ClassicColor::Muted);
+        c.accent = color(ClassicColor::Selected);
         c.accent_foreground = c.foreground;
         c.input = c.border;
-        c.group_box = color(Tone::Surface);
+        c.group_box = color(ClassicColor::Surface);
         c.popover = c.group_box;
         c.popover_foreground = c.foreground;
         c.secondary = c.muted;
         c.secondary_foreground = c.foreground;
-        c.secondary_hover = color(Tone::Hover);
+        c.secondary_hover = color(ClassicColor::Hover);
         c.secondary_active = c.accent;
         c.list_hover = c.secondary_hover;
         c.list_active = c.accent;
         c.list_active_border = c.accent_foreground;
-        c.switch = color(Tone::Disabled);
-        c.switch_thumb = color(Tone::Canvas);
+        c.switch = color(ClassicColor::Disabled);
+        c.switch_thumb = color(ClassicColor::Canvas);
         c.group_box_foreground = c.foreground;
-        c.sidebar = color(Tone::Rail);
+        c.sidebar = color(ClassicColor::Rail);
         c.sidebar_border = c.border;
         c.sidebar_foreground = c.foreground;
-        c.sidebar_accent = color(Tone::Selected);
-        c.sidebar_accent_foreground = color(Tone::Accent);
-        c.primary = color(Tone::Accent);
-        c.primary_foreground = color(Tone::OnAccent);
+        c.sidebar_accent = color(ClassicColor::Selected);
+        c.sidebar_accent_foreground = color(ClassicColor::Accent);
+        c.primary = color(ClassicColor::Accent);
+        c.primary_foreground = color(ClassicColor::OnAccent);
         c.ring = c.primary;
         c.button_primary = c.primary;
         c.button_primary_foreground = c.primary_foreground;
         c.button_primary_hover = if self.accent.is_some() {
             c.primary
         } else {
-            color(Tone::ChartFiltered)
+            color(ClassicColor::ChartFiltered)
         };
         c.button_primary_active = c.button_primary_hover;
         c.button = c.group_box;
         c.button_foreground = c.foreground;
-        c.button_hover = color(Tone::Hover);
+        c.button_hover = color(ClassicColor::Hover);
         c.button_active = c.sidebar_accent;
         c.button_secondary = c.muted;
         c.button_secondary_foreground = c.foreground;
@@ -474,6 +457,13 @@ impl Palette {
         c.table_row_border = c.border;
         c.table_hover = c.button_hover;
         c.table_active = c.sidebar_accent;
+        c.success = color(ClassicColor::Success);
+        c.warning = color(ClassicColor::Warning);
+        c.danger = color(ClassicColor::Danger);
+        c.chart_1 = color(ClassicColor::Blue);
+        c.chart_2 = color(ClassicColor::ChartFiltered);
+        c.chart_4 = color(ClassicColor::Pink);
+        c.chart_5 = color(ClassicColor::Orange);
     }
 }
 
@@ -558,7 +548,7 @@ mod tests {
         let mut json = serde_json::to_value(Style::default()).unwrap();
         json["accent"] = serde_json::json!(accents);
         let style = Style::parse(&serde_json::to_vec(&json).unwrap()).unwrap();
-        let color = |rgb| gpui::Hsla::from(gpui::rgb(rgb));
+        let color = |rgb| Hsla::from(gpui::rgb(rgb));
 
         for (light, accent, default_accent, filtered) in [
             (false, accents[0], 0x00b3_a6ff, 0x00ab_9efa),
@@ -573,15 +563,14 @@ mod tests {
                 accent: None,
                 ..custom
             };
-            assert_eq!(custom.tone(Tone::ChartFiltered), filtered);
-            assert_eq!(default.tone(Tone::ChartFiltered), filtered);
-            assert_ne!(custom.tone(Tone::Success), filtered);
-
             let mut theme = Theme::default();
             custom.apply(&mut theme);
+            assert_eq!(theme.colors.chart_2, color(filtered));
+            assert_ne!(theme.colors.success, color(filtered));
             assert_eq!(theme.colors.primary, color(accent));
             assert_eq!(theme.colors.button_primary_hover, color(accent));
             default.apply(&mut theme);
+            assert_eq!(theme.colors.chart_2, color(filtered));
             assert_eq!(theme.colors.primary, color(default_accent));
             assert_eq!(theme.colors.button_primary_hover, color(filtered));
         }
@@ -601,6 +590,92 @@ mod tests {
             dark,
         );
 
-        assert_ne!(dark.tone(Tone::Canvas), light.tone(Tone::Canvas));
+        assert_ne!(
+            dark.classic_rgb(ClassicColor::Canvas),
+            light.classic_rgb(ClassicColor::Canvas)
+        );
+    }
+
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    fn theme_update_early_returns_for_unchanged_community_palette(cx: &mut gpui::TestAppContext) {
+        use super::super::appearance::Choice;
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let mut style = Style::default();
+            style.palette = Choice::AyuDark;
+            update(cx, style.clone(), WindowAppearance::Dark);
+            assert_eq!(active_palette(cx), "Ayu Dark");
+            Theme::global_mut(cx).radius = px(99.);
+            update(cx, style, WindowAppearance::Dark);
+            assert_eq!(
+                Theme::global(cx).radius,
+                px(99.),
+                "unchanged community palette must hit the early-return guard"
+            );
+        });
+    }
+
+    #[cfg(feature = "gpui-ui-test")]
+    #[gpui::test]
+    fn high_contrast_button_and_tab_colors_meet_wcag_aaa(cx: &mut gpui::TestAppContext) {
+        use super::super::appearance::Choice;
+        use gpui::Rgba;
+
+        fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+            fn luminance(color: Hsla) -> f32 {
+                let rgba = Rgba::from(color);
+                let linear = |channel: f32| {
+                    if channel <= 0.04045 {
+                        channel / 12.92
+                    } else {
+                        ((channel + 0.055) / 1.055).powf(2.4)
+                    }
+                };
+                0.2126 * linear(rgba.r) + 0.7152 * linear(rgba.g) + 0.0722 * linear(rgba.b)
+            }
+            let (hi, lo) = {
+                let la = luminance(a);
+                let lb = luminance(b);
+                if la >= lb { (la, lb) } else { (lb, la) }
+            };
+            (hi + 0.05) / (lo + 0.05)
+        }
+
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            for (palette, preference, appearance) in [
+                (Choice::Classic, Preference::Dark, WindowAppearance::Dark),
+                (Choice::Classic, Preference::Light, WindowAppearance::Light),
+                (Choice::AyuLight, Preference::Light, WindowAppearance::Light),
+                (
+                    Choice::AuroraLight,
+                    Preference::Light,
+                    WindowAppearance::Light,
+                ),
+                (Choice::AyuDark, Preference::Dark, WindowAppearance::Dark),
+            ] {
+                let mut style = Style::default();
+                style.theme = preference;
+                style.palette = palette;
+                style.contrast = true;
+                update(cx, style, appearance);
+                let c = &Theme::global(cx).colors;
+                for (name, fg, bg) in [
+                    ("button", c.button_foreground, c.button),
+                    ("button_hover", c.button_foreground, c.button_hover),
+                    ("button_active", c.button_foreground, c.button_active),
+                    ("tab", c.tab_foreground, c.tab_bar),
+                    ("tab_active", c.tab_active_foreground, c.tab_bar),
+                ] {
+                    let ratio = contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= 7.0,
+                        "{palette:?} HC {name} contrast ratio {ratio:.2} < 7.0"
+                    );
+                }
+            }
+        });
     }
 }

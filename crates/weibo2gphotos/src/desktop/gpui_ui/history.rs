@@ -8,7 +8,8 @@ use gpui::{
     App, Context, Div, Entity, IntoElement, Render, Role, Task, Window, div, prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, IconName,
+    ActiveTheme, IconName, Sizable,
+    alert::Alert,
     button::{Button, ButtonVariants},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
@@ -22,7 +23,7 @@ use w2g_core::models::RunStatus;
 use w2g_db::{DbError, JobRunRecord, ReadOnlyDb, SyncRunRecord};
 
 use super::locale::message;
-use super::theme::{FontRole, Tone, paint_scope, tone, with_role_font};
+use super::theme::{FontRole, paint_scope, with_role_font};
 use crate::desktop::runtime::DesktopRuntime;
 use crate::desktop::types::{JobKind, JobOutcomeKind, JobText};
 
@@ -181,16 +182,17 @@ impl HistoryEntry {
     }
 }
 
-fn presentation(status: HistoryStatus) -> (&'static str, Tone) {
+fn presentation(status: HistoryStatus, cx: &App) -> (&'static str, gpui::Hsla) {
     match status {
-        HistoryStatus::Unfinished => (super::tr("Unfinished"), Tone::Warning),
-        HistoryStatus::Completed => (super::tr("Completed"), Tone::Success),
-        HistoryStatus::CompletedWithFailures => {
-            (super::tr("Completed with failed photos"), Tone::Warning)
-        }
-        HistoryStatus::Failed => (super::tr("Failed"), Tone::Danger),
-        HistoryStatus::Interrupted => (super::tr("Interrupted"), Tone::Warning),
-        HistoryStatus::Job(kind) => super::activity::outcome_presentation(kind),
+        HistoryStatus::Unfinished => (super::tr("Unfinished"), cx.theme().warning),
+        HistoryStatus::Completed => (super::tr("Completed"), cx.theme().success),
+        HistoryStatus::CompletedWithFailures => (
+            super::tr("Completed with failed photos"),
+            cx.theme().warning,
+        ),
+        HistoryStatus::Failed => (super::tr("Failed"), cx.theme().danger),
+        HistoryStatus::Interrupted => (super::tr("Interrupted"), cx.theme().warning),
+        HistoryStatus::Job(kind) => super::activity::outcome_presentation(kind, cx),
     }
 }
 
@@ -340,7 +342,7 @@ impl HistoryPane {
         cx: &App,
     ) -> gpui::Stateful<Div> {
         let open = self.expanded_errors.contains(&entry.key);
-        let (status, color) = presentation(entry.status);
+        let (status, color) = presentation(entry.status, cx);
         let time = match &entry.duration {
             Some(duration) => format!("{} · {duration}", local_db_stamp(&entry.started_at)),
             None => local_db_stamp(&entry.started_at),
@@ -393,7 +395,7 @@ impl HistoryPane {
                                 .role(Role::Status)
                                 .aria_label(status)
                                 .text_sm()
-                                .text_color(tone(color))
+                                .text_color(color)
                                 .child(status),
                         ),
                 )
@@ -539,13 +541,10 @@ impl Render for HistoryPane {
             .report
             .as_ref()
             .and_then(|report| self.filter_row(&report.entries, &entity));
-        let error = self.error.as_ref().map(|error| {
-            div()
-                .id("history-error-banner")
-                .role(Role::Status)
-                .text_color(tone(Tone::Danger))
-                .child(error.clone())
-        });
+        let error = self
+            .error
+            .as_ref()
+            .map(|error| Alert::error("history-error-banner", error.clone()).small());
         div()
             .id("history-page")
             .debug_selector(|| "history-page".into())

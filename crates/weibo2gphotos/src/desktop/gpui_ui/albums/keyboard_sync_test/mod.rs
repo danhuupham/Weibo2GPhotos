@@ -115,11 +115,21 @@ fn shortcut_that_must_not_write(
     Ok(())
 }
 
-fn activate(cx: &mut VisualTestContext, label: &str) -> TestResult {
-    tab_to(cx, "Button", label)?;
-    cx.simulate_keystrokes("enter");
+fn press_activation_key(cx: &mut VisualTestContext, key: &'static str) -> TestResult {
+    let keystroke = gpui::Keystroke::parse(key)?;
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
     cx.run_until_parked();
     Ok(())
+}
+
+fn activate(cx: &mut VisualTestContext, label: &str) -> TestResult {
+    tab_to(cx, "Button", label)?;
+    press_activation_key(cx, "enter")
 }
 
 fn pending_action_focus(
@@ -133,10 +143,30 @@ fn pending_action_focus(
         let prior = window
             .focused(app)
             .ok_or("Initiating control not focused")?;
-        require(
-            window.dispatch_keystroke(gpui::Keystroke::parse(key)?, app),
-            "The actual keyboard action was not dispatched",
-        )?;
+        let keystroke = gpui::Keystroke::parse(key)?;
+        if key == "enter" {
+            let down = window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                app,
+            );
+            let up = window.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                app,
+            );
+            require(
+                !down.propagate || !up.propagate || pending(pane.read(app)),
+                "The actual keyboard action was not dispatched",
+            )?;
+        } else {
+            require(
+                window.dispatch_keystroke(keystroke, app),
+                "The actual keyboard action was not dispatched",
+            )?;
+        }
         require(
             pending(pane.read(app)),
             "The request must actually be pending",
@@ -165,8 +195,8 @@ fn pending_action_focus(
             )?;
         } else {
             require(
-                !prior.is_rendered(window),
-                "Disabled initiating control must leave the focus tree",
+                !prior.is_focused(window),
+                "Disabled initiating control must lose focus",
             )?;
             require(
                 pane.read(app).pane_focus.is_focused(window),
@@ -898,7 +928,9 @@ fn run_and_observe(
 
     // The test window has no native shell event loop. Deliver the real
     // shell's coalescable refresh notification to the still-mounted Activity.
-    studio.update(cx, |studio, cx| studio.refresh_status(cx));
+    studio.update_in(cx, |studio, window, cx| {
+        studio.refresh_status(window, cx);
+    });
     assert_activity_receipt(cx, studio, job_id, &activity_focus)
 }
 

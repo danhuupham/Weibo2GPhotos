@@ -21,7 +21,6 @@ use w2g_weibo::models::WeiboError;
 use w2g_weibo::qr_login::{DEFAULT_QR_POLL_INTERVAL, QrLoginResult, QrPollOutcome, WeiboQrSession};
 
 use super::locale::{message, tr};
-use super::theme::{Tone, tone};
 
 const QR_MAX_EDGE: u32 = 512;
 const QR_DISPLAY_SIZE: f32 = 180.;
@@ -240,22 +239,28 @@ pub(super) fn render_qr_dialog(
         _ => tr("Refresh QR"),
     };
 
-    let (status_text, status_tone) = match phase {
-        QrDialogPhase::Loading => (tr("Requesting Weibo QR code…").to_owned(), Tone::Muted),
+    let (status_text, status_color) = match phase {
+        QrDialogPhase::Loading => (
+            tr("Requesting Weibo QR code…").to_owned(),
+            cx.theme().muted_foreground,
+        ),
         QrDialogPhase::Waiting(_) => (
             tr("Open the Weibo mobile app and scan this QR code to sign in.").to_owned(),
-            Tone::Muted,
+            cx.theme().muted_foreground,
         ),
         QrDialogPhase::Scanned(_) => (
             tr("Scanned. Confirm sign-in on your phone.").to_owned(),
-            Tone::Success,
+            cx.theme().success,
         ),
-        QrDialogPhase::Saving => (tr("Saving Weibo session…").to_owned(), Tone::Muted),
+        QrDialogPhase::Saving => (
+            tr("Saving Weibo session…").to_owned(),
+            cx.theme().muted_foreground,
+        ),
         QrDialogPhase::Expired => (
             tr("QR code expired. Select Refresh QR for a new code.").to_owned(),
-            Tone::Warning,
+            cx.theme().warning,
         ),
-        QrDialogPhase::Failed(err) => (err.display(), Tone::Danger),
+        QrDialogPhase::Failed(err) => (err.display(), cx.theme().danger),
     };
 
     let frame = render_qr_frame(phase, cx);
@@ -275,7 +280,7 @@ pub(super) fn render_qr_dialog(
                 .w_full()
                 .text_center()
                 .text_sm()
-                .text_color(tone(status_tone))
+                .text_color(status_color)
                 .whitespace_normal()
                 .child(status_text),
         );
@@ -371,7 +376,7 @@ fn render_qr_frame(phase: &QrDialogPhase, cx: &App) -> gpui::Stateful<Div> {
             .child(
                 Icon::new(IconName::RefreshCw)
                     .large()
-                    .text_color(tone(Tone::Warning)),
+                    .text_color(cx.theme().warning),
             ),
         QrDialogPhase::Failed(_) => div()
             .id("weibo-qr-failed-frame")
@@ -387,7 +392,7 @@ fn render_qr_frame(phase: &QrDialogPhase, cx: &App) -> gpui::Stateful<Div> {
             .child(
                 Icon::new(IconName::TriangleAlert)
                     .large()
-                    .text_color(tone(Tone::Danger)),
+                    .text_color(cx.theme().danger),
             ),
     }
 }
