@@ -3267,7 +3267,8 @@ impl Section {
             std::sync::LazyLock::new(|| {
                 Section::ALL.map(|section| {
                     let terms = section.search_terms();
-                    let folded = vietnamese_fold(&terms);
+                    // Let users omit the ampersand when searching for a page title.
+                    let folded = vietnamese_fold(&terms).replace(" & ", " ");
                     [terms.into(), folded.into()]
                 })
             });
@@ -3310,6 +3311,14 @@ impl Section {
                 "Keep Studio in the tray when I close the window",
                 "Save General",
             ],
+            Self::Connections => &[
+                "Sign in with QR…",
+                "Connect Google Photos…",
+                "Save Cookie",
+                "Save Token",
+                "Clear Weibo cookie…",
+                "Clear Google Photos token…",
+            ],
             Self::Appearance => &[
                 DEFAULT_FONT_LABEL,
                 RESET_STYLE_LABEL,
@@ -3327,7 +3336,7 @@ impl Section {
             ],
             Self::Storage => &["Local database", "Diagnostics", "Copy diagnostics"],
             Self::Advanced => &["Configuration file"],
-            _ => &[],
+            Self::Language => &[],
         };
         let keys = commands
             .iter()
@@ -3347,6 +3356,11 @@ impl Section {
             );
         let mut terms = terms.to_owned();
         push_search_key(&mut terms, self.label_key());
+        if self == Self::Schedule {
+            for field in TimerField::ALL {
+                push_search_key(&mut terms, field.name());
+            }
+        }
         for key in keys {
             push_search_key(&mut terms, key);
         }
@@ -3463,7 +3477,8 @@ impl SettingsPane {
         let label = section.label();
         let visible = Rc::clone(&self.visible_page);
         let page = SettingPage::new(if dirty {
-            message("{} · Unsaved changes", &[&label])
+            // The sidebar can truncate the trailing status at large text sizes.
+            format!("• {}", message("{} · Unsaved changes", &[&label]))
         } else {
             label.to_owned()
         })
@@ -5265,7 +5280,7 @@ mod tests {
             });
             redraw(cx);
             assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
-            assert!(tree(cx)?.contains("Sync & schedules · Unsaved changes"));
+            assert!(tree(cx)?.contains("• Sync & schedules · Unsaved changes"));
             assert!(cx.debug_bounds("settings-close-to-tray").is_none());
             select_page(cx, Section::General);
             assert!(cx.debug_bounds("timer-0").is_none());
@@ -5985,27 +6000,41 @@ mod tests {
         }
 
         fn check_localized_settings_search(cx: &mut TestAppContext) -> Option<()> {
+            use Section::{Appearance, Connections, Schedule};
+
             let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             let focus = pane.read_with(cx, |pane, app| pane.settings.focus_handle(app));
             focus_search(cx);
-            for (query, schedule) in [
-                ("dong bo", true),
-                ("Đồng bộ", true),
-                ("syn", true),
-                ("sch", true),
-                ("Check Now", true),
-                ("Kiểm tra ngay", true),
-                ("Cleanup mode", true),
-                ("Chế độ dọn dẹp", true),
-                ("Ayu Dark", false),
-                ("color sch", false),
-                ("Chế độ màu", false),
-                ("Solarized", false),
-                ("Default font", false),
-                ("Phông chữ mặc định", false),
-                ("phong chu mac dinh", false),
-                ("Reset to defaults", false),
+            for (query, page) in [
+                ("dong bo", Schedule),
+                ("Đồng bộ", Schedule),
+                ("syn", Schedule),
+                ("sch", Schedule),
+                ("Check Now", Schedule),
+                ("Kiểm tra ngay", Schedule),
+                ("Cleanup mode", Schedule),
+                ("Chế độ dọn dẹp", Schedule),
+                ("Ayu Dark", Appearance),
+                ("color sch", Appearance),
+                ("Chế độ màu", Appearance),
+                ("Solarized", Appearance),
+                ("Default font", Appearance),
+                ("Phông chữ mặc định", Appearance),
+                ("phong chu mac dinh", Appearance),
+                ("Reset to defaults", Appearance),
+                ("appearance accessibility", Appearance),
+                ("sync times", Schedule),
+                ("Sync interval in hours", Schedule),
+                ("cleanup interval", Schedule),
+                ("Giờ dọn dẹp mỗi ngày", Schedule),
+                ("gio dong bo moi ngay", Schedule),
+                ("Weibo cookie", Connections),
+                ("Google Photos token", Connections),
+                ("Đăng nhập bằng QR", Connections),
+                ("Connect Google Photos", Connections),
+                ("Kết nối Google Photos", Connections),
+                ("ket noi google photos", Connections),
             ] {
                 // Use the real Search input with the test platform's Unicode clipboard.
                 cx.update(|_, app| {
@@ -6014,12 +6043,17 @@ mod tests {
                 cx.simulate_keystrokes("ctrl-a ctrl-v");
                 redraw(cx);
                 assert!(cx.update(|window, _| focus.is_focused(window)), "{query}");
-                assert_eq!(cx.debug_bounds("timer-0").is_some(), schedule, "{query}");
-                assert_eq!(
-                    cx.debug_bounds("style-theme-picker").is_some(),
-                    !schedule,
-                    "{query}"
-                );
+                for (section, selector) in [
+                    (Schedule, "timer-0"),
+                    (Appearance, "style-theme-picker"),
+                    (Connections, "settings-connections-content"),
+                ] {
+                    assert_eq!(
+                        cx.debug_bounds(selector).is_some(),
+                        page == section,
+                        "{query}: {section:?}"
+                    );
+                }
             }
             Some(())
         }

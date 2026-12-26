@@ -64,7 +64,7 @@ inspect a running Studio session. **Clear** removes only the keyring entry.
 Press **6** outside a text field to open **Settings**. Search in English or
 Vietnamese, with or without accents. Press **Tab** from search to reach the
 page list, use the arrow keys to move and press **Enter** to open a page.
-Pages with edits show **Unsaved changes**. In
+A dot before a page name marks unsaved changes. In
 **Appearance & accessibility**, choose **Color scheme** (System, Light or Dark)
 separately from **Theme** (GPUI Kit's Default theme or a bundled palette). Type
 in **Default font** to find an installed or bundled family. If a selected font

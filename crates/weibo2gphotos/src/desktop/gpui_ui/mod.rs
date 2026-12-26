@@ -2687,7 +2687,7 @@ mod interaction_tests {
         );
         assert!(
             screen(cx)
-                .is_some_and(|tree| tree.contains("Giao diện và trợ năng · Thay đổi chưa lưu"))
+                .is_some_and(|tree| tree.contains("• Giao diện và trợ năng · Thay đổi chưa lưu"))
         );
         click(cx, "cancel-style");
         assert_eq!(cx.update(|_, app| Style::current(app)), saved());
@@ -2713,7 +2713,7 @@ mod interaction_tests {
         settings::focus_search(cx);
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        assert!(screen(cx).is_some_and(|tree| tree.contains("Language · Unsaved changes")));
+        assert!(screen(cx).is_some_and(|tree| tree.contains("• Language · Unsaved changes")));
         settings::select_page(cx, settings::Section::Appearance);
         click_reset_appearance_defaults(cx);
         assert_eq!(
