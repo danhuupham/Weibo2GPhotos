@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use jiff::civil::DateTime;
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 use w2g_core::config::Settings;
-use w2g_core::config::{load_config_doc, resolve_lock_path_with_root};
+use w2g_core::config::resolve_lock_path_with_root;
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 use w2g_core::config_profiles::ScreeningConfig;
 use w2g_core::config_profiles::SearchTrashConfig;
@@ -71,17 +71,37 @@ mod album_preview;
 #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux")))]
 pub(super) use album_preview::AlbumPreview;
 
+/// Secret-free summary of the shared OS keyring entry for `GP_AUTH_DATA`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GoogleCredentialSnapshot {
+    pub(crate) existing_email: Option<String>,
+    pub(crate) has_existing_value: bool,
+    pub(crate) prior_history: bool,
+}
+
+impl GoogleCredentialSnapshot {
+    /// Build a secret-free decision snapshot from a [`CredentialBaseline`].
+    #[must_use]
+    pub(crate) fn from_baseline(baseline: &CredentialBaseline) -> Self {
+        Self {
+            existing_email: baseline.map_value(extract_gp_auth_email).flatten(),
+            has_existing_value: baseline.has_value(),
+            prior_history: baseline.revision() > 0,
+        }
+    }
+}
+
 /// Decision controlling whether a verified Google Photos credential may be written to the shared
-/// OS keyring without conflicting with active jobs, scheduled runs, or existing library state.
+/// OS keyring without conflicting with active jobs, local library state, or other homes sharing
+/// the same OS credential namespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum GoogleAccountDecision {
-    /// First-time connection on a library with no saved Google Photos state.
+    /// First-time connection on an untouched OS keyring (`revision == 0`, unset) and clean library.
     ConnectFresh,
     /// Re-authenticating the proven same Google account.
     RefreshSameAccount,
-    /// Replacing a different configured account on a clean library with schedules paused.
-    ReplaceCleanLibrary { previous_email: String },
-    /// Refused until active jobs, schedules, or account-specific library state are resolved.
+    /// Refused because active jobs/locks are running, or switching to a different/unproven account
+    /// cannot be proved safe while the OS credential namespace is shared across homes.
     Blocked(String),
 }
 
@@ -148,28 +168,10 @@ fn inspect_local_google_photos_state(db_path: &Path) -> Result<bool, String> {
     }
 }
 
-fn has_enabled_google_schedules(config_path: &Path) -> Result<bool, String> {
-    if !config_path.is_file() {
-        return Ok(false);
-    }
-    load_config_doc(config_path)
-        .map(|doc| {
-            doc.desktop.auto_sync_enabled
-                || doc.desktop.auto_trash_enabled
-                || doc.desktop.live_watch_enabled
-        })
-        .map_err(|err| {
-            format!(
-                "Cannot inspect scheduled jobs in config.toml before replacing the Google Photos account: {err}"
-            )
-        })
-}
-
 pub(crate) fn evaluate_google_account_decision(
-    existing_email: Option<&str>,
+    snapshot: &GoogleCredentialSnapshot,
     verified_email: &str,
     db_path: &Path,
-    config_path: &Path,
     has_active_work: bool,
 ) -> GoogleAccountDecision {
     if has_active_work {
@@ -178,36 +180,30 @@ pub(crate) fn evaluate_google_account_decision(
                 .to_owned(),
         );
     }
-    if existing_email.is_some_and(|prev| prev.eq_ignore_ascii_case(verified_email)) {
-        return GoogleAccountDecision::RefreshSameAccount;
+    if let Some(prev) = snapshot.existing_email.as_deref() {
+        if prev.eq_ignore_ascii_case(verified_email) {
+            return GoogleAccountDecision::RefreshSameAccount;
+        }
+        return GoogleAccountDecision::Blocked(format!(
+            "Cannot switch Google Photos account from {prev} to {verified_email}: the OS keyring stores one shared GP_AUTH_DATA entry for all libraries under this OS user, so replacing it from any home could corrupt another library or active job using {prev}. Reconnect {prev}, or use a separate OS user account (or mounted credential file on Linux) to isolate a different Google account."
+        ));
+    }
+    if snapshot.has_existing_value {
+        return GoogleAccountDecision::Blocked(format!(
+            "Cannot prove that {verified_email} matches the existing saved GP_AUTH_DATA entry in the shared OS keyring (account email could not be parsed). Inspect or restore GP_AUTH_DATA manually instead of overwriting it."
+        ));
+    }
+    if snapshot.prior_history {
+        return GoogleAccountDecision::Blocked(format!(
+            "Cannot prove that {verified_email} matches the previously cleared Google Photos account in the shared OS keyring (another library under this OS user may still hold bindings for the previous account). Restore the original GP_AUTH_DATA manually, or use a separate OS user account to isolate a different Google account."
+        ));
     }
     match inspect_local_google_photos_state(db_path) {
-        Err(err) => return GoogleAccountDecision::Blocked(err),
-        Ok(true) => {
-            let msg = match existing_email {
-                Some(prev) => format!(
-                    "Cannot switch Google Photos account from {prev} to {verified_email} while this library has saved Google Photos bindings, queued photos, or upload history. Use a separate library for a different account, or reconnect {prev}."
-                ),
-                None => format!(
-                    "Cannot prove that {verified_email} matches the account previously used with this library (existing Google Photos bindings, queued photos, or upload history are present). Use a separate library for a new account, or restore the original GP_AUTH_DATA manually."
-                ),
-            };
-            return GoogleAccountDecision::Blocked(msg);
-        }
-        Ok(false) => {}
-    }
-
-    match existing_email {
-        Some(prev) => match has_enabled_google_schedules(config_path) {
-            Err(err) => GoogleAccountDecision::Blocked(err),
-            Ok(true) => GoogleAccountDecision::Blocked(format!(
-                "Disable scheduled sync, cleanup, and Live Feed Watch in Sync & schedules before replacing the connected Google Photos account ({prev})."
-            )),
-            Ok(false) => GoogleAccountDecision::ReplaceCleanLibrary {
-                previous_email: prev.to_owned(),
-            },
-        },
-        None => GoogleAccountDecision::ConnectFresh,
+        Err(err) => GoogleAccountDecision::Blocked(err),
+        Ok(true) => GoogleAccountDecision::Blocked(format!(
+            "Cannot prove that {verified_email} matches the account previously used with this library (saved Google Photos bindings, unfinished repair jobs, queued photos, or upload history are present). Restore the original GP_AUTH_DATA manually, or use a separate OS user account to isolate a different Google account."
+        )),
+        Ok(false) => GoogleAccountDecision::ConnectFresh,
     }
 }
 
@@ -919,25 +915,21 @@ impl DesktopRuntime {
         })
     }
 
-    /// Snapshot the current Google Photos keyring entry and saved account email before starting
-    /// an Option 1 Embedded Setup connection.
-    pub fn snapshot_google_photos_baseline(
-        &self,
-    ) -> Result<(CredentialBaseline, Option<String>), BackendError> {
+    /// Snapshot the current Google Photos keyring entry before starting an Option 1 Embedded Setup
+    /// connection.
+    pub fn snapshot_google_photos_baseline(&self) -> Result<CredentialBaseline, BackendError> {
         self.inner.config.require_live()?;
         let store = self.inner.credentials.as_ref();
-        let baseline = snapshot_credential_baseline(store, CredentialKey::GpAuthData)
-            .map_err(|e| BackendError::internal(e.to_string()))?;
-        let existing_email = baseline.map_value(extract_gp_auth_email).flatten();
-        Ok((baseline, existing_email))
+        snapshot_credential_baseline(store, CredentialKey::GpAuthData)
+            .map_err(|e| BackendError::internal(e.to_string()))
     }
 
-    /// Evaluate whether `verified_email` may be saved given active jobs, external locks, enabled
-    /// schedules, and local Google Photos library state.
+    /// Evaluate whether `verified_email` may be saved given active jobs, external locks, shared OS
+    /// keyring history, and local Google Photos library state.
     #[cfg(any(windows, all(feature = "gpui-studio", target_os = "linux"), test))]
     pub(crate) fn evaluate_google_photos_connection(
         &self,
-        existing_email: Option<&str>,
+        baseline: &CredentialBaseline,
         verified_email: &str,
     ) -> GoogleAccountDecision {
         let has_active_work = !self
@@ -947,18 +939,18 @@ impl DesktopRuntime {
             .active_jobs
             .is_empty()
             || probe_google_auth_locks_busy(&self.inner.db_path, &self.inner.app_home);
+        let snapshot = GoogleCredentialSnapshot::from_baseline(baseline);
         evaluate_google_account_decision(
-            existing_email,
+            &snapshot,
             verified_email,
             &self.inner.db_path,
-            &self.inner.config_path,
             has_active_work,
         )
     }
 
     /// Persist a verified Google Photos Embedded Setup credential to the OS keyring only if
-    /// active jobs/locks are idle, account-state guards allow the save, `baseline` still matches
-    /// under the shared write lock, and `stop_event` has not fired.
+    /// active jobs/locks are idle, shared-keyring and library-state guards allow the save,
+    /// `baseline` still matches under the shared write lock, and `stop_event` has not fired.
     pub fn save_google_photos_connection_sync(
         &self,
         verified: &VerifiedGooglePhotosAuth,
@@ -979,18 +971,17 @@ impl DesktopRuntime {
             .is_empty()
         {
             return Err(BackendError::conflict(
-                "Stop active sync or maintenance jobs before updating Google Photos credentials.",
+                "Stop active sync, maintenance, or foreground watch/scheduler jobs before updating Google Photos credentials.",
             ));
         }
         let _write_locks =
             acquire_google_auth_write_locks(&self.inner.db_path, &self.inner.app_home)
                 .map_err(BackendError::conflict)?;
-        let existing_email = baseline.map_value(extract_gp_auth_email).flatten();
+        let snapshot = GoogleCredentialSnapshot::from_baseline(baseline);
         if let GoogleAccountDecision::Blocked(reason) = evaluate_google_account_decision(
-            existing_email.as_deref(),
+            &snapshot,
             verified.email(),
             &self.inner.db_path,
-            &self.inner.config_path,
             false,
         ) {
             return Err(BackendError::conflict(reason));
@@ -2054,8 +2045,9 @@ mod tests {
         login.set_rejected(true);
         assert!(login.is_rejected());
 
-        let (baseline, existing_email) = runtime.snapshot_google_photos_baseline().unwrap();
-        assert_eq!(existing_email, None);
+        let baseline = runtime.snapshot_google_photos_baseline().unwrap();
+        assert!(!baseline.has_value());
+        assert_eq!(baseline.revision(), 0);
         let resp = runtime
             .save_google_photos_connection_sync(&verified, &baseline, None)
             .unwrap();
@@ -2068,9 +2060,14 @@ mod tests {
         );
 
         // Concurrent Clear discards stale verified connection.
-        let (before_clear, existing_before_clear) =
-            runtime.snapshot_google_photos_baseline().unwrap();
-        assert_eq!(existing_before_clear.as_deref(), Some("first@example.com"));
+        let before_clear = runtime.snapshot_google_photos_baseline().unwrap();
+        assert_eq!(
+            before_clear
+                .map_value(extract_gp_auth_email)
+                .flatten()
+                .as_deref(),
+            Some("first@example.com")
+        );
         delete_credential_from(store.as_ref(), CredentialKey::GpAuthData).unwrap();
         let stale_after_clear = runtime
             .save_google_photos_connection_sync(&verified, &before_clear, None)
@@ -2079,44 +2076,47 @@ mod tests {
         assert_eq!(store.get(CredentialKey::GpAuthData).unwrap(), None);
 
         // Concurrent Replace discards stale verified connection without overwriting newer manual save.
-        let (before_replace, _) = runtime.snapshot_google_photos_baseline().unwrap();
         let manual = make_cred("manual@example.com", "aas_et/manual_token");
         save_credential_to(store.as_ref(), CredentialKey::GpAuthData, &manual).unwrap();
+        let before_replace = runtime.snapshot_google_photos_baseline().unwrap();
+        let manual_newer = make_cred("manual@example.com", "aas_et/manual_newer");
+        save_credential_to(store.as_ref(), CredentialKey::GpAuthData, &manual_newer).unwrap();
+        let manual_refresh = VerifiedGooglePhotosAuth::from_verified_credential(&make_cred(
+            "manual@example.com",
+            "aas_et/embedded_refresh",
+        ))
+        .unwrap();
         let stale_after_replace = runtime
-            .save_google_photos_connection_sync(&verified, &before_replace, None)
+            .save_google_photos_connection_sync(&manual_refresh, &before_replace, None)
             .unwrap_err();
         assert_eq!(stale_after_replace.kind, BackendErrorKind::Conflict);
         assert_eq!(
             store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
-            Some(manual.as_str())
+            Some(manual_newer.as_str())
         );
 
         // Cancellation leaves stored credentials untouched.
-        let (before_cancel, _) = runtime.snapshot_google_photos_baseline().unwrap();
+        let before_cancel = runtime.snapshot_google_photos_baseline().unwrap();
         let stop = StopEvent::new();
         stop.set();
         let canceled = runtime
-            .save_google_photos_connection_sync(&verified, &before_cancel, Some(&stop))
+            .save_google_photos_connection_sync(&manual_refresh, &before_cancel, Some(&stop))
             .unwrap_err();
         assert_eq!(canceled.kind, BackendErrorKind::Unavailable);
         assert_eq!(
             store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
-            Some(manual.as_str())
+            Some(manual_newer.as_str())
         );
 
-        // Fresh baseline commits deliberate account switch.
-        let second_raw = make_cred("second@example.com", "aas_et/second_token");
-        let second = VerifiedGooglePhotosAuth::from_verified_credential(&second_raw).unwrap();
-        let (switch_baseline, existing_for_switch) =
-            runtime.snapshot_google_photos_baseline().unwrap();
-        assert_eq!(existing_for_switch.as_deref(), Some("manual@example.com"));
-        let switched = runtime
-            .save_google_photos_connection_sync(&second, &switch_baseline, None)
+        // Fresh baseline commits proven same-account refresh.
+        let refresh_baseline = runtime.snapshot_google_photos_baseline().unwrap();
+        let refreshed = runtime
+            .save_google_photos_connection_sync(&manual_refresh, &refresh_baseline, None)
             .unwrap();
-        assert!(switched.updated_gp_auth);
+        assert!(refreshed.updated_gp_auth);
         assert_eq!(
             store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
-            Some(second.serialized())
+            Some(manual_refresh.serialized())
         );
 
         #[cfg(feature = "studio-demo")]
@@ -2125,7 +2125,7 @@ mod tests {
             assert!(demo_runtime.snapshot_google_photos_baseline().is_err());
             assert!(
                 demo_runtime
-                    .save_google_photos_connection_sync(&second, &switch_baseline, None)
+                    .save_google_photos_connection_sync(&manual_refresh, &refresh_baseline, None)
                     .is_err()
             );
         }
@@ -2144,121 +2144,149 @@ mod tests {
         VerifiedGooglePhotosAuth::from_verified_credential(&raw).unwrap()
     }
 
+    fn test_runtime_with_store(
+        home: &Path,
+        store: &Arc<w2g_core::credentials::MemoryCredentialStore>,
+    ) -> DesktopRuntime {
+        let cloned = Arc::clone(store);
+        let dyn_store: Arc<dyn CredentialStore> = cloned;
+        DesktopRuntime::with_credential_store(
+            home.to_path_buf(),
+            home.join("config.toml"),
+            home.join("state.sqlite3"),
+            dyn_store,
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        )
+    }
+
     #[test]
-    fn google_photos_connection_enforces_active_lock_schedule_and_account_state_guards() {
+    fn google_photos_shared_store_blocks_cross_home_switch_and_clear_then_connect() {
         use w2g_core::credentials::{
             CredentialKey, CredentialStore, MemoryCredentialStore, delete_credential_from,
             save_credential_to,
         };
 
-        let temp = tempfile::tempdir().unwrap();
-        let db_path = temp.path().join("state.sqlite3");
-        let config_path = temp.path().join("config.toml");
+        // Two synthetic homes (populated Home A and clean secondary Home B) share one OS store.
+        let home_a = tempfile::tempdir().unwrap();
+        let home_b = tempfile::tempdir().unwrap();
+        let db_a = home_a.path().join("state.sqlite3");
         let store = Arc::new(MemoryCredentialStore::default());
-        let cloned_store = Arc::clone(&store);
-        let dyn_store: Arc<dyn CredentialStore> = cloned_store;
-        let runtime = DesktopRuntime::with_credential_store(
-            temp.path().to_path_buf(),
-            config_path.clone(),
-            db_path.clone(),
-            dyn_store,
-            Arc::new(|| {}),
-            Arc::new(|| {}),
-        );
+        let runtime_a = test_runtime_with_store(home_a.path(), &store);
+        let runtime_b = test_runtime_with_store(home_b.path(), &store);
 
-        let first = sample_google_auth("first@example.com", "aas_et/first_1");
-        let first_refresh = sample_google_auth("first@example.com", "aas_et/first_2");
-        let second = sample_google_auth("second@example.com", "aas_et/second_1");
+        let alice = sample_google_auth("alice@example.com", "aas_et/alice_1");
+        let alice_refresh = sample_google_auth("alice@example.com", "aas_et/alice_2");
+        let bob = sample_google_auth("bob@example.com", "aas_et/bob_1");
+
+        // Home A connects first on untouched store, then accumulates bound Google Photos state.
         save_credential_to(
             store.as_ref(),
             CredentialKey::GpAuthData,
-            first.serialized(),
+            alice.serialized(),
         )
         .unwrap();
-
-        // 1. Clean library + enabled auto_sync blocks replacing with a different account.
-        std::fs::write(
-            &config_path,
-            "[desktop]\nauto_sync_enabled = true\nauto_sync_interval_hours = 6\n",
-        )
-        .unwrap();
-        let (baseline_sched, email_sched) = runtime.snapshot_google_photos_baseline().unwrap();
-        assert!(matches!(
-            runtime.evaluate_google_photos_connection(email_sched.as_deref(), second.email()),
-            GoogleAccountDecision::Blocked(msg) if msg.contains("Disable scheduled")
-        ));
-        let sched_err = runtime
-            .save_google_photos_connection_sync(&second, &baseline_sched, None)
-            .unwrap_err();
-        assert_eq!(sched_err.kind, BackendErrorKind::Conflict);
-        assert_eq!(
-            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
-            Some(first.serialized())
-        );
-
-        // 2. Populated library blocks both different-account switch and Clear-then-Connect,
-        //    while still allowing proven same-account refresh when idle.
-        std::fs::write(&config_path, "[desktop]\nauto_sync_enabled = false\n").unwrap();
-        let db = w2g_db::SyncDatabase::open(&db_path).unwrap();
-        db.albums.set_album_id("Saved", "ga-album-1").unwrap();
+        let db = w2g_db::SyncDatabase::open(&db_a).unwrap();
+        db.albums.set_album_id("Saved", "ga-album-a").unwrap();
         db.close();
 
-        let (baseline_pop, email_pop) = runtime.snapshot_google_photos_baseline().unwrap();
+        // 1. Clean secondary Home B cannot replace global credential with Bob.
+        let b_baseline = runtime_b.snapshot_google_photos_baseline().unwrap();
         assert!(matches!(
-            runtime.evaluate_google_photos_connection(email_pop.as_deref(), second.email()),
-            GoogleAccountDecision::Blocked(msg) if msg.contains("saved Google Photos bindings")
+            runtime_b.evaluate_google_photos_connection(&b_baseline, bob.email()),
+            GoogleAccountDecision::Blocked(msg) if msg.contains("shared GP_AUTH_DATA")
         ));
         assert_eq!(
-            runtime
-                .save_google_photos_connection_sync(&second, &baseline_pop, None)
+            runtime_b
+                .save_google_photos_connection_sync(&bob, &b_baseline, None)
                 .unwrap_err()
                 .kind,
             BackendErrorKind::Conflict
         );
+        assert_eq!(
+            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(alice.serialized())
+        );
 
-        // Proven same-account refresh is blocked while a run lock is active, then succeeds once released.
-        let held_lock = acquire_run_lock_for_db(&db_path, temp.path()).unwrap();
+        // 2. Active run lock and foreground watch lock on Home A block even same-account refresh.
+        let a_baseline = runtime_a.snapshot_google_photos_baseline().unwrap();
+        let held_run = acquire_run_lock_for_db(&db_a, home_a.path()).unwrap();
         assert!(matches!(
-            runtime.evaluate_google_photos_connection(email_pop.as_deref(), first_refresh.email()),
+            runtime_a.evaluate_google_photos_connection(&a_baseline, alice_refresh.email()),
             GoogleAccountDecision::Blocked(msg) if msg.contains("Stop active sync")
         ));
+        drop(held_run);
+
+        let mut fg_watch = ProcessLock::new(crate::desktop::ipc::app_lock_path_for_db(&db_a));
+        fg_watch.acquire_with_metadata("mode=watch").unwrap();
+        assert!(matches!(
+            runtime_a.evaluate_google_photos_connection(&a_baseline, alice_refresh.email()),
+            GoogleAccountDecision::Blocked(msg) if msg.contains("foreground watch/scheduler")
+        ));
         assert_eq!(
-            runtime
-                .save_google_photos_connection_sync(&first_refresh, &baseline_pop, None)
+            runtime_a
+                .save_google_photos_connection_sync(&alice_refresh, &a_baseline, None)
                 .unwrap_err()
                 .kind,
             BackendErrorKind::Conflict
         );
-        drop(held_lock);
+        drop(fg_watch);
 
+        // Once Home A is idle, proven same-account refresh succeeds.
         assert_eq!(
-            runtime.evaluate_google_photos_connection(email_pop.as_deref(), first_refresh.email()),
+            runtime_a.evaluate_google_photos_connection(&a_baseline, alice_refresh.email()),
             GoogleAccountDecision::RefreshSameAccount
         );
-        runtime
-            .save_google_photos_connection_sync(&first_refresh, &baseline_pop, None)
+        runtime_a
+            .save_google_photos_connection_sync(&alice_refresh, &a_baseline, None)
             .unwrap();
         assert_eq!(
             store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
-            Some(first_refresh.serialized())
+            Some(alice_refresh.serialized())
         );
 
-        // Clear-then-Connect on populated library cannot prove account ownership -> blocked.
+        // 3. Clear-then-Connect from clean secondary Home B is also blocked (revision > 0).
         delete_credential_from(store.as_ref(), CredentialKey::GpAuthData).unwrap();
-        let (baseline_cleared, email_cleared) = runtime.snapshot_google_photos_baseline().unwrap();
-        assert_eq!(email_cleared, None);
+        let b_after_clear = runtime_b.snapshot_google_photos_baseline().unwrap();
+        assert!(!b_after_clear.has_value());
+        assert!(b_after_clear.revision() > 0);
         assert!(matches!(
-            runtime.evaluate_google_photos_connection(None, second.email()),
-            GoogleAccountDecision::Blocked(msg) if msg.contains("Cannot prove")
+            runtime_b.evaluate_google_photos_connection(&b_after_clear, bob.email()),
+            GoogleAccountDecision::Blocked(msg) if msg.contains("previously cleared")
         ));
         assert_eq!(
-            runtime
-                .save_google_photos_connection_sync(&second, &baseline_cleared, None)
+            runtime_b
+                .save_google_photos_connection_sync(&bob, &b_after_clear, None)
                 .unwrap_err()
                 .kind,
             BackendErrorKind::Conflict
         );
         assert_eq!(store.get(CredentialKey::GpAuthData).unwrap(), None);
+
+        // 4. Even on an untouched store (revision == 0), a populated DB rejects unproven connect.
+        let fresh_store = Arc::new(MemoryCredentialStore::default());
+        let runtime_populated = test_runtime_with_store(home_a.path(), &fresh_store);
+        let fresh_base = runtime_populated.snapshot_google_photos_baseline().unwrap();
+        assert_eq!(fresh_base.revision(), 0);
+        assert!(matches!(
+            runtime_populated.evaluate_google_photos_connection(&fresh_base, bob.email()),
+            GoogleAccountDecision::Blocked(msg) if msg.contains("saved Google Photos bindings")
+        ));
+    }
+
+    #[test]
+    fn google_photos_blocks_unparseable_existing_credential_without_email() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.sqlite3");
+        let snapshot = GoogleCredentialSnapshot {
+            existing_email: None,
+            has_existing_value: true,
+            prior_history: false,
+        };
+        assert!(matches!(
+            evaluate_google_account_decision(&snapshot, "alice@example.com", &db_path, false),
+            GoogleAccountDecision::Blocked(msg) if msg.contains("account email could not be parsed")
+        ));
     }
 
     #[test]
@@ -2332,7 +2360,7 @@ mod tests {
             Arc::new(|| {}),
         );
 
-        let (baseline, _) = runtime.snapshot_google_photos_baseline().unwrap();
+        let baseline = runtime.snapshot_google_photos_baseline().unwrap();
         let stop = StopEvent::new();
         let stop_bg = stop.clone();
         let verified_bg = verified.clone();
@@ -2354,85 +2382,6 @@ mod tests {
         assert_eq!(
             store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
             Some(verified.serialized())
-        );
-    }
-
-    #[test]
-    fn google_photos_connection_blocks_live_watch_schedule_and_foreground_service() {
-        use w2g_core::credentials::{
-            CredentialKey, CredentialStore, MemoryCredentialStore, save_credential_to,
-        };
-
-        let temp = tempfile::tempdir().unwrap();
-        let db_path = temp.path().join("state.sqlite3");
-        let config_path = temp.path().join("config.toml");
-        let store = Arc::new(MemoryCredentialStore::default());
-        let cloned_store = Arc::clone(&store);
-        let dyn_store: Arc<dyn CredentialStore> = cloned_store;
-        let runtime = DesktopRuntime::with_credential_store(
-            temp.path().to_path_buf(),
-            config_path.clone(),
-            db_path.clone(),
-            dyn_store,
-            Arc::new(|| {}),
-            Arc::new(|| {}),
-        );
-
-        let first = sample_google_auth("first@example.com", "aas_et/first_1");
-        let second = sample_google_auth("second@example.com", "aas_et/second_1");
-        save_credential_to(
-            store.as_ref(),
-            CredentialKey::GpAuthData,
-            first.serialized(),
-        )
-        .unwrap();
-
-        // 1. live_watch_enabled alone blocks switching accounts on a clean library.
-        std::fs::write(
-            &config_path,
-            "[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = true\n",
-        )
-        .unwrap();
-        let (baseline, existing) = runtime.snapshot_google_photos_baseline().unwrap();
-        assert!(matches!(
-            runtime.evaluate_google_photos_connection(existing.as_deref(), second.email()),
-            GoogleAccountDecision::Blocked(msg) if msg.contains("Live Feed Watch")
-        ));
-        assert_eq!(
-            runtime
-                .save_google_photos_connection_sync(&second, &baseline, None)
-                .unwrap_err()
-                .kind,
-            BackendErrorKind::Conflict
-        );
-
-        // 2. A running foreground `mode=watch` daemon blocks updates even when config schedules are off.
-        std::fs::write(
-            &config_path,
-            "[desktop]\nauto_sync_enabled = false\nauto_trash_enabled = false\nlive_watch_enabled = false\n",
-        )
-        .unwrap();
-        let mut fg_lock = ProcessLock::new(crate::desktop::ipc::app_lock_path_for_db(&db_path));
-        fg_lock.acquire_with_metadata("mode=watch").unwrap();
-        assert!(matches!(
-            runtime.evaluate_google_photos_connection(existing.as_deref(), first.email()),
-            GoogleAccountDecision::Blocked(msg) if msg.contains("foreground watch/scheduler")
-        ));
-        assert_eq!(
-            runtime
-                .save_google_photos_connection_sync(&first, &baseline, None)
-                .unwrap_err()
-                .kind,
-            BackendErrorKind::Conflict
-        );
-        drop(fg_lock);
-
-        // Once the foreground service stops and schedules are off, clean replacement succeeds.
-        assert_eq!(
-            runtime.evaluate_google_photos_connection(existing.as_deref(), second.email()),
-            GoogleAccountDecision::ReplaceCleanLibrary {
-                previous_email: "first@example.com".to_owned(),
-            }
         );
     }
 }

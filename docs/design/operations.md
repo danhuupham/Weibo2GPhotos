@@ -202,8 +202,10 @@ also reject a session earlier.
 - [`embedded_auth.rs`](../../crates/w2g-gphotos/src/embedded_auth.rs) owns
   unofficial Option 1 Embedded Setup `oauth_token` exchange into canonical
   mobile `GP_AUTH_DATA` and live verification (`VerifiedGooglePhotosAuth`)
-  before active-job/library-state guards, explicit confirmation, and
-  baseline-checked keyring persistence.
+  before active-job, shared-keyring-revision, and library-state guards,
+  explicit confirmation, and baseline-checked keyring persistence (rejecting
+  cross-account and post-Clear replacements while Windows Credential Manager
+  shares one global `GP_AUTH_DATA` entry across app homes).
 - [`credentials.rs`](../../crates/w2g-core/src/credentials.rs) resolves
   `WEIBO_COOKIE` and `GP_AUTH_DATA` through `CredentialStore`. The
   [Windows adapter](../../crates/weibo2gphotos/src/platform/keyring.rs) reads

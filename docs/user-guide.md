@@ -28,12 +28,14 @@
   by manual setup (not a registered Google OAuth grant), verifies live access,
   and confirms the account before saving to the keyring. Account updates are
   blocked while sync, maintenance, or foreground watch/scheduler jobs are
-  active; replacing a connected account on a clean library also requires
-  disabling scheduled sync, cleanup, and Live Feed Watch in **Sync &
-  schedules**, and switching to a different or unproven account (including
-  after **Clear**) is blocked while the local library contains saved Google
-  Photos bindings, unfinished repair jobs, queued photos, or upload history.
-  Manual `GP_AUTH_DATA` paste remains available using the
+  active. Because Windows Credential Manager stores one shared `GP_AUTH_DATA`
+  entry for all `--home` libraries under the same Windows user, this flow only
+  connects a brand-new keyring on a clean library or refreshes the proven same
+  Google account — replacing a different account or connecting after **Clear**
+  (or on a populated library with saved Google Photos bindings, unfinished
+  repair jobs, queued photos, or upload history) is rejected; use a separate OS
+  user account (or mounted credential files on Linux) to isolate a different
+  Google account. Manual `GP_AUTH_DATA` paste remains available using the
   [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format).
   **Configured** means each required field has a value.
 

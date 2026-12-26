@@ -2444,14 +2444,12 @@ impl SettingsPane {
                             "Google Photos connection canceled.".to_owned(),
                         ));
                     }
-                    let (baseline, existing_email) = runtime
+                    let baseline = runtime
                         .snapshot_google_photos_baseline()
                         .map_err(|err| w2g_gphotos::error::RpcError::Other(err.message))?;
                     let verified = driver.connect(&normalized_token, &stop_bg)?;
-                    let decision = runtime.evaluate_google_photos_connection(
-                        existing_email.as_deref(),
-                        verified.email(),
-                    );
+                    let decision =
+                        runtime.evaluate_google_photos_connection(&baseline, verified.email());
                     Ok((verified, decision, baseline))
                 })
                 .await;
@@ -7540,7 +7538,7 @@ mod tests {
 
         #[cfg(windows)]
         #[gpui::test]
-        fn google_photos_embedded_signin_dialog_verifies_confirms_replaces_and_cancels(
+        fn google_photos_embedded_signin_dialog_verifies_confirms_refreshes_and_cancels(
             cx: &mut TestAppContext,
         ) {
             assert_eq!(
@@ -7561,11 +7559,16 @@ mod tests {
 
             const OAUTH_CANARY: &str = "oauth2_4/0ASyntheticStudioCanaryToken999";
             const MASTER_FIRST: &str = "aas_et/SyntheticStudioFirstMaster";
+            const MASTER_REFRESH: &str = "aas_et/SyntheticStudioRefreshMaster";
             const MASTER_SECOND: &str = "aas_et/SyntheticStudioSecondMaster";
 
             let first_cred = google_test_driver::sample_gp_cred("first@example.com", MASTER_FIRST);
             let first_verified =
                 VerifiedGooglePhotosAuth::from_verified_credential(&first_cred).ok()?;
+            let first_refresh_cred =
+                google_test_driver::sample_gp_cred("first@example.com", MASTER_REFRESH);
+            let first_refresh =
+                VerifiedGooglePhotosAuth::from_verified_credential(&first_refresh_cred).ok()?;
             let second_cred =
                 google_test_driver::sample_gp_cred("second@example.com", MASTER_SECOND);
             let second_verified =
@@ -7579,8 +7582,8 @@ mod tests {
                     }),
                     google_test_driver::StepBehavior::Verify(first_verified.clone()),
                     google_test_driver::StepBehavior::Verify(first_verified.clone()),
-                    google_test_driver::StepBehavior::Verify(second_verified.clone()),
-                    google_test_driver::StepBehavior::Verify(second_verified.clone()),
+                    google_test_driver::StepBehavior::Verify(second_verified),
+                    google_test_driver::StepBehavior::Verify(first_refresh.clone()),
                 ])),
                 seen_tokens: Mutex::new(Vec::new()),
             });
@@ -7625,15 +7628,15 @@ mod tests {
             assert_notice(cx, CREDENTIALS.0, "Connected Google Photos.", true)?;
             assert!(cx.update(|window, _| trigger_focus.is_focused(window)));
 
-            // 5. Different account shows Alert mismatch warning; Cancel & Escape both preserve first account.
-            verify_google_mismatch_escape_and_replace(
+            // 5. Different account is blocked on shared OS keyring; Escape & same-account refresh work.
+            verify_google_mismatch_blocked_escape_and_refresh(
                 &pane,
                 cx,
                 &store,
                 &trigger_focus,
                 OAUTH_CANARY,
                 first_verified.serialized(),
-                second_verified.serialized(),
+                first_refresh.serialized(),
             )
         }
 
@@ -7674,23 +7677,24 @@ mod tests {
         }
 
         #[cfg(windows)]
-        fn verify_google_mismatch_escape_and_replace(
+        fn verify_google_mismatch_blocked_escape_and_refresh(
             pane: &Entity<SettingsPane>,
             cx: &mut VisualTestContext,
             store: &Arc<MemoryCredentialStore>,
             trigger_focus: &gpui::FocusHandle,
             oauth_canary: &str,
             first_serialized: &str,
-            second_serialized: &str,
+            first_refresh_serialized: &str,
         ) -> Option<()> {
             use w2g_core::credentials::{CredentialKey, CredentialStore};
 
             click(cx, "google-photos-signin")?;
             submit_google_token(pane, cx, oauth_canary)?;
             assert!(cx.debug_bounds("google-auth-mismatch-warning").is_some());
+            assert!(cx.debug_bounds("google-auth-confirm").is_none());
             let mismatch_tree = tree(cx)?;
             assert!(mismatch_tree.contains("first@example.com"));
-            assert!(mismatch_tree.contains("Replace account"));
+            assert!(mismatch_tree.contains("shared GP_AUTH_DATA"));
             click(cx, "google-auth-cancel")?;
             assert!(cx.debug_bounds("google-auth-dialog-body").is_none());
             assert_eq!(
@@ -7710,14 +7714,15 @@ mod tests {
             assert!(pane.read_with(cx, |pane, _| pane.google_signin.is_none()));
             assert!(cx.update(|window, _| trigger_focus.is_focused(window)));
 
-            // 6. Explicit Replace account switches saved credential cleanly.
+            // 6. Proven same-account refresh updates the saved credential cleanly.
             click(cx, "google-photos-signin")?;
             submit_google_token(pane, cx, oauth_canary)?;
+            assert!(cx.debug_bounds("google-auth-mismatch-warning").is_none());
             click(cx, "google-auth-confirm")?;
             assert!(cx.debug_bounds("google-auth-dialog-body").is_none());
             assert_eq!(
                 store.get(CredentialKey::GpAuthData).ok()?.as_deref(),
-                Some(second_serialized)
+                Some(first_refresh_serialized)
             );
             Some(())
         }
@@ -7745,9 +7750,9 @@ mod tests {
             const OAUTH_TOKEN: &str = "oauth2_4/0ASyntheticStaleUiToken12345";
             let old_cred = google_test_driver::sample_gp_cred("old@example.com", "aas_et/old");
             let manual_cred =
-                google_test_driver::sample_gp_cred("manual@example.com", "aas_et/manual_new");
+                google_test_driver::sample_gp_cred("old@example.com", "aas_et/manual_new");
             let embedded_cred =
-                google_test_driver::sample_gp_cred("new@example.com", "aas_et/embedded_new");
+                google_test_driver::sample_gp_cred("old@example.com", "aas_et/embedded_new");
             let verified =
                 VerifiedGooglePhotosAuth::from_verified_credential(&embedded_cred).ok()?;
 
@@ -7773,14 +7778,7 @@ mod tests {
 
             // Attempt 0: Cleared while verifying -> Confirm rejects stale save, keyring stays empty.
             click(cx, "google-photos-signin")?;
-            pane.update(cx, |pane, cx| {
-                if let Some(flow) = pane.google_signin.as_ref() {
-                    flow.token_input
-                        .update(cx, |input, cx| input.set_text(OAUTH_TOKEN, cx));
-                }
-            });
-            redraw(cx);
-            click(cx, "google-auth-verify")?;
+            submit_google_token(&pane, cx, OAUTH_TOKEN)?;
             click(cx, "google-auth-confirm")?;
             assert!(cx.debug_bounds("google-auth-error").is_some());
             assert!(tree(cx)?.contains("discarded"));
@@ -7788,14 +7786,8 @@ mod tests {
             assert_eq!(store.get(CredentialKey::GpAuthData).ok()?, None);
 
             // Attempt 1: Replaced while verifying -> Confirm rejects stale save, manual credential preserved.
-            pane.update(cx, |pane, cx| {
-                if let Some(flow) = pane.google_signin.as_ref() {
-                    flow.token_input
-                        .update(cx, |input, cx| input.set_text(OAUTH_TOKEN, cx));
-                }
-            });
-            redraw(cx);
-            click(cx, "google-auth-verify")?;
+            save_credential_to(store.as_ref(), CredentialKey::GpAuthData, &old_cred).ok()?;
+            submit_google_token(&pane, cx, OAUTH_TOKEN)?;
             click(cx, "google-auth-confirm")?;
             assert!(cx.debug_bounds("google-auth-error").is_some());
             assert!(tree(cx)?.contains("discarded"));
@@ -7809,18 +7801,18 @@ mod tests {
 
         #[cfg(windows)]
         #[gpui::test]
-        fn google_photos_embedded_signin_blocks_unproven_switch_on_populated_library(
+        fn google_photos_embedded_signin_blocks_cross_home_switch_and_clear_then_connect(
             cx: &mut TestAppContext,
         ) {
             assert_eq!(
-                check_google_photos_populated_library_block(cx),
+                check_google_photos_shared_store_two_homes_block(cx),
                 Some(()),
-                "populated local library must block different-account and Clear-then-Connect switches in Studio"
+                "clean secondary home sharing the OS keyring must block direct switch and Clear-then-Connect"
             );
         }
 
         #[cfg(windows)]
-        fn check_google_photos_populated_library_block(cx: &mut TestAppContext) -> Option<()> {
+        fn check_google_photos_shared_store_two_homes_block(cx: &mut TestAppContext) -> Option<()> {
             use std::collections::VecDeque;
             use std::sync::Mutex;
 
@@ -7830,56 +7822,58 @@ mod tests {
             use w2g_gphotos::embedded_auth::VerifiedGooglePhotosAuth;
 
             const OAUTH_TOKEN: &str = "oauth2_4/0ASyntheticPopulatedLibToken1";
-            let first = VerifiedGooglePhotosAuth::from_verified_credential(
-                &google_test_driver::sample_gp_cred("first@example.com", "aas_et/first"),
+            let alice = VerifiedGooglePhotosAuth::from_verified_credential(
+                &google_test_driver::sample_gp_cred("alice@example.com", "aas_et/alice"),
             )
             .ok()?;
-            let second = VerifiedGooglePhotosAuth::from_verified_credential(
-                &google_test_driver::sample_gp_cred("second@example.com", "aas_et/second"),
+            let bob = VerifiedGooglePhotosAuth::from_verified_credential(
+                &google_test_driver::sample_gp_cred("bob@example.com", "aas_et/bob"),
             )
             .ok()?;
+
+            // Home A is populated with Alice's Google Photos destination in the shared store.
+            let home_a = tempfile::tempdir().ok()?;
+            let db_a = w2g_db::SyncDatabase::open(home_a.path().join("state.sqlite3")).ok()?;
+            db_a.albums.set_album_id("Bound", "ga-bound-1").ok()?;
+            db_a.close();
 
             let store = Arc::new(MemoryCredentialStore::default());
             save_credential_to(
                 store.as_ref(),
                 CredentialKey::GpAuthData,
-                first.serialized(),
+                alice.serialized(),
             )
             .ok()?;
             let driver: Arc<dyn GoogleAuthDriver> =
                 Arc::new(google_test_driver::StubGoogleDriver {
                     steps: Mutex::new(VecDeque::from([
-                        google_test_driver::StepBehavior::Verify(second.clone()),
-                        google_test_driver::StepBehavior::Verify(second),
+                        google_test_driver::StepBehavior::Verify(bob.clone()),
+                        google_test_driver::StepBehavior::Verify(bob),
                     ])),
                     seen_tokens: Mutex::new(Vec::new()),
                 });
-            let (pane, cx, temp) = mount_google_settings_pane(cx, Arc::clone(&store), driver)?;
+            // Studio mounts on a completely clean secondary Home B sharing the same OS keyring.
+            let (pane, cx, _home_b) = mount_google_settings_pane(cx, Arc::clone(&store), driver)?;
 
-            // Populate local state.sqlite3 with a bound Google Photos destination.
-            let db = w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).ok()?;
-            db.albums.set_album_id("Bound", "ga-bound-1").ok()?;
-            db.close();
-
-            // 1. Different-account switch is blocked (Alert shown, no Confirm button).
+            // 1. Direct switch to Bob from clean Home B is blocked (Alert shown, no Confirm button).
             click(cx, "google-photos-signin")?;
             submit_google_token(&pane, cx, OAUTH_TOKEN)?;
             assert!(cx.debug_bounds("google-auth-mismatch-warning").is_some());
             assert!(cx.debug_bounds("google-auth-confirm").is_none());
-            assert!(tree(cx)?.contains("saved Google Photos bindings"));
+            assert!(tree(cx)?.contains("shared GP_AUTH_DATA"));
             click(cx, "google-auth-cancel")?;
             assert_eq!(
                 store.get(CredentialKey::GpAuthData).ok()?.as_deref(),
-                Some(first.serialized())
+                Some(alice.serialized())
             );
 
-            // 2. Clear-then-Connect on populated library is also blocked.
+            // 2. Clear-then-Connect from clean Home B is also blocked (keyring revision > 0).
             delete_credential_from(store.as_ref(), CredentialKey::GpAuthData).ok()?;
             click(cx, "google-photos-signin")?;
             submit_google_token(&pane, cx, OAUTH_TOKEN)?;
             assert!(cx.debug_bounds("google-auth-mismatch-warning").is_some());
             assert!(cx.debug_bounds("google-auth-confirm").is_none());
-            assert!(tree(cx)?.contains("Cannot prove"));
+            assert!(tree(cx)?.contains("previously cleared"));
             click(cx, "google-auth-cancel")?;
             assert_eq!(store.get(CredentialKey::GpAuthData).ok()?, None);
             Some(())
@@ -7902,9 +7896,7 @@ mod tests {
             use std::collections::VecDeque;
             use std::sync::Mutex;
 
-            use w2g_core::credentials::{
-                CredentialKey, CredentialStore, delete_credential_from, save_credential_to,
-            };
+            use w2g_core::credentials::{CredentialKey, CredentialStore, save_credential_to};
             use w2g_gphotos::embedded_auth::VerifiedGooglePhotosAuth;
 
             const OAUTH_TOKEN: &str = "oauth2_4/0ASyntheticBlockingSaveTok12";
@@ -7912,13 +7904,17 @@ mod tests {
                 &google_test_driver::sample_gp_cred("commit@example.com", "aas_et/commit_tok"),
             )
             .ok()?;
+            let refreshed = VerifiedGooglePhotosAuth::from_verified_credential(
+                &google_test_driver::sample_gp_cred("commit@example.com", "aas_et/commit_tok_2"),
+            )
+            .ok()?;
 
             let store = Arc::new(MemoryCredentialStore::default());
             let driver: Arc<dyn GoogleAuthDriver> =
                 Arc::new(google_test_driver::StubGoogleDriver {
                     steps: Mutex::new(VecDeque::from([
-                        google_test_driver::StepBehavior::Verify(verified.clone()),
-                        google_test_driver::StepBehavior::Verify(verified.clone()),
+                        google_test_driver::StepBehavior::Verify(verified),
+                        google_test_driver::StepBehavior::Verify(refreshed.clone()),
                     ])),
                     seen_tokens: Mutex::new(Vec::new()),
                 });
@@ -7943,7 +7939,8 @@ mod tests {
             assert!(cx.debug_bounds("google-auth-saving-frame").is_some());
 
             // Concurrent external credential update causes Saving -> Input error recovery.
-            let competing = google_test_driver::sample_gp_cred("other@example.com", "aas_et/other");
+            let competing =
+                google_test_driver::sample_gp_cred("commit@example.com", "aas_et/manual_mid");
             save_credential_to(store.as_ref(), CredentialKey::GpAuthData, &competing).ok()?;
             release_err_tx.send_blocking(()).ok()?;
             redraw(cx);
@@ -7956,8 +7953,7 @@ mod tests {
             assert!(cx.debug_bounds("google-auth-dialog-body").is_none());
             assert!(pane.read_with(cx, |pane, _| pane.google_signin.is_none()));
 
-            // 2. Clear competing credential, run a normal locked Saving pass, and verify commit.
-            delete_credential_from(store.as_ref(), CredentialKey::GpAuthData).ok()?;
+            // 2. Run a normal locked Saving pass (same-account refresh) and verify commit.
             let (release_ok_tx, ok_gate) = async_channel::bounded::<()>(1);
             pane.update(cx, |pane, _| {
                 pane.google_save_gate = Some(ok_gate);
@@ -7975,7 +7971,7 @@ mod tests {
             assert!(cx.debug_bounds("google-auth-dialog-body").is_none());
             assert_eq!(
                 store.get(CredentialKey::GpAuthData).ok()?.as_deref(),
-                Some(verified.serialized())
+                Some(refreshed.serialized())
             );
             assert_notice(cx, CREDENTIALS.0, "Connected Google Photos.", true)?;
             assert!(cx.update(|window, _| trigger_focus.is_focused(window)));

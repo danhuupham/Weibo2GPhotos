@@ -836,11 +836,6 @@ pub struct AuthGoogleLoginArgs {
     pub expect_email: Option<String>,
     #[arg(
         long,
-        help = "Allow replacing an existing saved credential for a different Google account on a clean library with schedules paused"
-    )]
-    pub replace: bool,
-    #[arg(
-        long,
         help = "Exchange and verify the oauth_token without saving to the OS keyring"
     )]
     pub dry_run: bool,

@@ -163,7 +163,6 @@ pub(super) fn render_google_auth_dialog(
                 .outline()
                 .on_click(move |event, window, cx| (actions.back)(event, window, cx));
             let confirm_label = match decision {
-                GoogleAccountDecision::ReplaceCleanLibrary { .. } => Some(tr("Replace account")),
                 GoogleAccountDecision::ConnectFresh | GoogleAccountDecision::RefreshSameAccount => {
                     Some(tr("Save connection"))
                 }
@@ -376,13 +375,6 @@ fn render_confirm_body(
     let verified_text = message("Verified Google Photos access for {}.", &[&verified_email]);
     let alert_banner: Option<(Tone, String)> = match decision {
         GoogleAccountDecision::Blocked(reason) => Some((Tone::Danger, reason.clone())),
-        GoogleAccountDecision::ReplaceCleanLibrary { previous_email } => Some((
-            Tone::Warning,
-            message(
-                "This replaces the currently connected account ({}).",
-                &[previous_email],
-            ),
-        )),
         GoogleAccountDecision::ConnectFresh | GoogleAccountDecision::RefreshSameAccount => None,
     };
 

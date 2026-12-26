@@ -651,7 +651,6 @@ const CLI_PARSE_SAMPLES: &[&[&str]] = &[
         "google-login",
         "--expect-email",
         "user@example.com",
-        "--replace",
         "--dry-run",
         "--toon",
     ],
@@ -797,6 +796,7 @@ fn assert_cli_subcommand_parsing() {
     assert!(Cli::try_parse_from(["weibo2gphotos", "sync", "--detach"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "auth", "weibo"]).is_err());
     assert!(Cli::try_parse_from(["weibo2gphotos", "auth", "gphotos"]).is_err());
+    assert!(Cli::try_parse_from(["weibo2gphotos", "auth", "google-login", "--replace"]).is_err());
     assert!(
         Cli::try_parse_from([
             "weibo2gphotos",

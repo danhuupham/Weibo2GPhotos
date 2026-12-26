@@ -34,10 +34,11 @@ commands.
   Photos, choose **Connect Google Photos…** for the unofficial Google Embedded
   Setup compatibility flow (`oauth_token` cookie -> mobile `GP_AUTH_DATA`, not
   a registered Google OAuth grant), verify live access, confirm the account
-  (blocked while jobs are active or when switching to a different/unproven
-  account on a populated library), and save atomically, or paste `GP_AUTH_DATA`
-  into the masked field and select **Save Token** (or **Clear** to delete
-  either keyring entry).
+  (permitting first-time setup on an untouched keyring + clean library or
+  proven same-account refresh while idle; rejecting cross-account or post-Clear
+  replacements across the shared Windows keyring namespace), and save
+  atomically, or paste `GP_AUTH_DATA` into the masked field and select **Save
+  Token** (or **Clear** to delete either keyring entry).
 - **Windows CLI (reads from stdin so secrets stay out of command arguments):**
 
 ```powershell
@@ -48,7 +49,8 @@ cargo run --release -p weibo2gphotos -- auth status --toon
 cargo run --release -p weibo2gphotos -- auth qr-login --toon
 
 # Exchange a Google Embedded Setup oauth_token cookie from stdin, verify access, and save to keyring
-# Use --dry-run to verify without saving, --expect-email <addr> to guard identity, or --replace on a clean library with schedules paused
+# Use --dry-run to verify without saving or --expect-email <addr> to guard identity
+# Cross-account or post-Clear replacements are rejected while Windows Credential Manager shares one GP_AUTH_DATA entry across homes
 cargo run --release -p weibo2gphotos -- auth google-login --toon
 
 # Save credentials from stdin (normalizes essential cookies / required fields)

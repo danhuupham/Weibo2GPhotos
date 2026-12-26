@@ -1300,7 +1300,6 @@ fn dispatch_auth_command(
             cmd_auth_google_login_with_reader(
                 store.as_ref(),
                 &paths.app_home,
-                &paths.config_path,
                 &paths.db_path,
                 args,
                 &mut locked,
