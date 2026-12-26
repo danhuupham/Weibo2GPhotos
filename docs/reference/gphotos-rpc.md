@@ -16,13 +16,21 @@ messages.
 
 ## Authentication and request headers
 
-1. `RpcApi::fetch_auth_token` exchanges `GP_AUTH_DATA` (`REQUIRED_AUTH_KEYS`) at
+1. Optional Embedded Setup onboarding
+   ([`embedded_auth.rs`](../../crates/w2g-gphotos/src/embedded_auth.rs))
+   exchanges a user-supplied `oauth_token` cookie from
+   `https://accounts.google.com/EmbeddedSetup` at
+   `https://android.clients.google.com/auth` (strictly rejecting redirects) for
+   an account email and Android master token, constructs canonical 11-field
+   `GP_AUTH_DATA`, and verifies live access with `bearer_token` +
+   `find_remote_media_by_hash` before saving.
+2. `RpcApi::fetch_auth_token` exchanges `GP_AUTH_DATA` (`REQUIRED_AUTH_KEYS`) at
    `https://android.googleapis.com/auth`. It sends
    `application/x-www-form-urlencoded` with
    `app=com.google.android.apps.photos`.
-2. `RpcApi::bearer_token` caches the short-lived `Bearer` token in `AuthCache`
+3. `RpcApi::bearer_token` caches the short-lived `Bearer` token in `AuthCache`
    with a `TOKEN_EXPIRY_BUFFER` safety margin.
-3. An HTTP 401 invalidates the cached token and triggers one retry with a fresh
+4. An HTTP 401 invalidates the cached token and triggers one retry with a fresh
    token.
 
 > [!IMPORTANT]
@@ -56,6 +64,11 @@ lists the caller, payload and retry policy. The `ext` marker indicates
 
 ### Authentication and upload
 
+- **`EMBEDDED_SETUP_AUTH_URL`** · `POST https://android.clients.google.com/auth`
+  - **Caller.** `connect_embedded_setup`
+    ([`embedded_auth.rs`](../../crates/w2g-gphotos/src/embedded_auth.rs)).
+  - **Wire format.** Form-urlencoded (`ac2dm` master-token exchange).
+  - **Batch and retry.** `1` request, `0` retries, strict no-redirect policy.
 - **`AUTH_TOKEN_URL`** · `POST https://android.googleapis.com/auth`
   - **Caller.** `RpcApi::fetch_auth_token`
     ([`transport.rs`](../../crates/w2g-gphotos/src/rpc/transport.rs)).

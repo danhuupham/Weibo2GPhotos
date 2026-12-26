@@ -108,8 +108,8 @@ credential writes. On Linux,
 [mounted credentials](../../README.md#headless-linux-x86_64) are reported as
 `source: "credential_file"`, and `writable` is `false`. The `keyring_configured`
 field identifies entries in an actual keyring only. Update or remove Linux
-credential files at their source; `auth set`, `auth qr-login` and `auth clear`
-cannot change them.
+credential files at their source; `auth set`, `auth qr-login`,
+`auth google-login` and `auth clear` cannot change them.
 
 For keyring sessions,
 [personal cookie handling](../../crates/w2g-weibo/src/personal_session.rs) saves
@@ -199,6 +199,10 @@ also reject a session earlier.
 - [`qr_login.rs`](../../crates/w2g-weibo/src/qr_login.rs) owns `WeiboQrSession`,
   `QrPollOutcome`, and `QrLoginResult` for isolated first-party Weibo QR
   sign-in.
+- [`embedded_auth.rs`](../../crates/w2g-gphotos/src/embedded_auth.rs) owns
+  Option 1 Embedded Setup `oauth_token` exchange, canonical `GP_AUTH_DATA`
+  assembly, and live verification (`VerifiedGooglePhotosAuth`) before explicit
+  confirmation and baseline-checked keyring persistence.
 - [`credentials.rs`](../../crates/w2g-core/src/credentials.rs) resolves
   `WEIBO_COOKIE` and `GP_AUTH_DATA` through `CredentialStore`. The
   [Windows adapter](../../crates/weibo2gphotos/src/platform/keyring.rs) reads

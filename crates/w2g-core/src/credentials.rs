@@ -375,6 +375,15 @@ pub struct CredentialBaseline {
     revision: u64,
 }
 
+impl CredentialBaseline {
+    /// Project non-secret metadata (such as an account email) from the snapshotted value without
+    /// re-reading the store outside the write lock.
+    #[must_use]
+    pub fn map_value<T>(&self, f: impl FnOnce(&str) -> T) -> Option<T> {
+        self.value.as_deref().map(f)
+    }
+}
+
 impl fmt::Debug for CredentialBaseline {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CredentialBaseline")

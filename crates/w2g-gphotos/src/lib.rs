@@ -11,6 +11,7 @@ pub mod archive;
 pub mod auth;
 pub mod collections;
 pub mod dedup;
+pub mod embedded_auth;
 pub mod error;
 pub mod metadata;
 pub mod pagination;

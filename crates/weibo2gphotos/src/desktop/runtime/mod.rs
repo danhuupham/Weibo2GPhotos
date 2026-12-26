@@ -22,7 +22,8 @@ use w2g_core::pacing::sleep_with_stop;
 use w2g_core::paths::YUNET_DEFAULT_REL_PATH;
 use w2g_core::shutdown::StopEvent;
 use w2g_db::db_version_token;
-use w2g_gphotos::auth::normalize_gp_auth_data;
+use w2g_gphotos::auth::{extract_gp_auth_email, normalize_gp_auth_data};
+use w2g_gphotos::embedded_auth::VerifiedGooglePhotosAuth;
 use w2g_gphotos::rpc::client::GPhotosClient;
 use w2g_sync::maint::MaintError;
 use w2g_sync::maint::cover_picker::PickerState;
@@ -772,6 +773,72 @@ impl DesktopRuntime {
             summary: format!("Signed in to Weibo via QR ({kept})"),
             updated_gp_auth: false,
             updated_weibo_cookie: true,
+        })
+    }
+
+    /// Snapshot the current Google Photos keyring entry and saved account email before starting
+    /// an Option 1 Embedded Setup connection.
+    pub fn snapshot_google_photos_baseline(
+        &self,
+    ) -> Result<(CredentialBaseline, Option<String>), BackendError> {
+        self.inner.config.require_live()?;
+        let store = self.inner.credentials.as_ref();
+        let baseline = snapshot_credential_baseline(store, CredentialKey::GpAuthData)
+            .map_err(|e| BackendError::internal(e.to_string()))?;
+        let existing_email = baseline.map_value(extract_gp_auth_email).flatten();
+        Ok((baseline, existing_email))
+    }
+
+    /// Persist a verified Google Photos Embedded Setup credential to the OS keyring only if the
+    /// entry still matches `baseline` under the shared write lock and `stop_event` has not fired.
+    pub fn save_google_photos_connection_sync(
+        &self,
+        verified: &VerifiedGooglePhotosAuth,
+        baseline: &CredentialBaseline,
+        stop_event: Option<&StopEvent>,
+    ) -> Result<CredentialsUpdateResp, BackendError> {
+        self.inner.config.require_live()?;
+        if stop_event.is_some_and(StopEvent::is_set) {
+            return Err(BackendError::unavailable(
+                "Google Photos connection canceled.",
+            ));
+        }
+        let store = self.inner.credentials.as_ref();
+        match save_credential_if_unchanged(
+            store,
+            CredentialKey::GpAuthData,
+            baseline,
+            verified.serialized(),
+            stop_event,
+        )
+        .map_err(|e| BackendError::internal(e.to_string()))?
+        {
+            ConditionalSaveOutcome::Saved => {}
+            ConditionalSaveOutcome::Stale => {
+                self.inner.auth.invalidate();
+                (self.inner.notify_ui)();
+                return Err(BackendError::conflict(
+                    "Google Photos credentials changed while connection was in progress. The pending connection was discarded.",
+                ));
+            }
+            ConditionalSaveOutcome::Canceled => {
+                return Err(BackendError::unavailable(
+                    "Google Photos connection canceled.",
+                ));
+            }
+        }
+        CredentialKey::GpAuthData
+            .login_id(verified.serialized())
+            .set_rejected(false);
+        self.inner.auth.invalidate();
+        self.inner.watcher.notify_credentials_changed();
+        (self.inner.notify_ui)();
+        let auth = self.inner.auth.check_cached();
+        Ok(CredentialsUpdateResp {
+            auth,
+            summary: format!("Connected Google Photos ({})", verified.email()),
+            updated_gp_auth: true,
+            updated_weibo_cookie: false,
         })
     }
 
@@ -1752,6 +1819,122 @@ mod tests {
             assert!(
                 demo_runtime
                     .save_weibo_qr_session_sync(&result, &switch_baseline, None)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn save_google_photos_connection_enforces_baseline_cancellation_and_demo_guard() {
+        use w2g_core::credentials::{
+            CredentialKey, CredentialStore, MemoryCredentialStore, delete_credential_from,
+            save_credential_to,
+        };
+        use w2g_gphotos::auth::REQUIRED_AUTH_KEYS;
+
+        let make_cred = |email: &str, token: &str| {
+            REQUIRED_AUTH_KEYS
+                .iter()
+                .map(|key| match *key {
+                    "Email" => format!("Email={}", email.replace('@', "%40")),
+                    "Token" => format!("Token={token}"),
+                    other => format!("{other}=v"),
+                })
+                .collect::<Vec<_>>()
+                .join("&")
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryCredentialStore::default());
+        let cloned_store = Arc::clone(&store);
+        let dyn_store: Arc<dyn CredentialStore> = cloned_store;
+        let runtime = DesktopRuntime::with_credential_store(
+            temp.path().to_path_buf(),
+            temp.path().join("config.toml"),
+            temp.path().join("state.sqlite3"),
+            dyn_store,
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+
+        let initial_raw = make_cred("first@example.com", "aas_et/first_token");
+        let verified = VerifiedGooglePhotosAuth::from_verified_credential(&initial_raw).unwrap();
+        let login = CredentialKey::GpAuthData.login_id(verified.serialized());
+        login.set_rejected(true);
+        assert!(login.is_rejected());
+
+        let (baseline, existing_email) = runtime.snapshot_google_photos_baseline().unwrap();
+        assert_eq!(existing_email, None);
+        let resp = runtime
+            .save_google_photos_connection_sync(&verified, &baseline, None)
+            .unwrap();
+        assert!(!login.is_rejected());
+        assert!(resp.updated_gp_auth);
+        assert!(!resp.updated_weibo_cookie);
+        assert_eq!(
+            resp.auth.gp_auth_status,
+            crate::desktop::types::ConnectionStatus::Configured
+        );
+
+        // Concurrent Clear discards stale verified connection.
+        let (before_clear, existing_before_clear) =
+            runtime.snapshot_google_photos_baseline().unwrap();
+        assert_eq!(existing_before_clear.as_deref(), Some("first@example.com"));
+        delete_credential_from(store.as_ref(), CredentialKey::GpAuthData).unwrap();
+        let stale_after_clear = runtime
+            .save_google_photos_connection_sync(&verified, &before_clear, None)
+            .unwrap_err();
+        assert_eq!(stale_after_clear.kind, BackendErrorKind::Conflict);
+        assert_eq!(store.get(CredentialKey::GpAuthData).unwrap(), None);
+
+        // Concurrent Replace discards stale verified connection without overwriting newer manual save.
+        let (before_replace, _) = runtime.snapshot_google_photos_baseline().unwrap();
+        let manual = make_cred("manual@example.com", "aas_et/manual_token");
+        save_credential_to(store.as_ref(), CredentialKey::GpAuthData, &manual).unwrap();
+        let stale_after_replace = runtime
+            .save_google_photos_connection_sync(&verified, &before_replace, None)
+            .unwrap_err();
+        assert_eq!(stale_after_replace.kind, BackendErrorKind::Conflict);
+        assert_eq!(
+            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(manual.as_str())
+        );
+
+        // Cancellation leaves stored credentials untouched.
+        let (before_cancel, _) = runtime.snapshot_google_photos_baseline().unwrap();
+        let stop = StopEvent::new();
+        stop.set();
+        let canceled = runtime
+            .save_google_photos_connection_sync(&verified, &before_cancel, Some(&stop))
+            .unwrap_err();
+        assert_eq!(canceled.kind, BackendErrorKind::Unavailable);
+        assert_eq!(
+            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(manual.as_str())
+        );
+
+        // Fresh baseline commits deliberate account switch.
+        let second_raw = make_cred("second@example.com", "aas_et/second_token");
+        let second = VerifiedGooglePhotosAuth::from_verified_credential(&second_raw).unwrap();
+        let (switch_baseline, existing_for_switch) =
+            runtime.snapshot_google_photos_baseline().unwrap();
+        assert_eq!(existing_for_switch.as_deref(), Some("manual@example.com"));
+        let switched = runtime
+            .save_google_photos_connection_sync(&second, &switch_baseline, None)
+            .unwrap();
+        assert!(switched.updated_gp_auth);
+        assert_eq!(
+            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(second.serialized())
+        );
+
+        #[cfg(feature = "studio-demo")]
+        {
+            let demo_runtime = DesktopRuntime::demo(temp.path(), w2g_db::demo::Scenario::Empty);
+            assert!(demo_runtime.snapshot_google_photos_baseline().is_err());
+            assert!(
+                demo_runtime
+                    .save_google_photos_connection_sync(&second, &switch_baseline, None)
                     .is_err()
             );
         }

@@ -647,6 +647,16 @@ const CLI_PARSE_SAMPLES: &[&[&str]] = &[
     &["weibo2gphotos", "auth", "status", "--json"],
     &[
         "weibo2gphotos",
+        "auth",
+        "google-login",
+        "--expect-email",
+        "user@example.com",
+        "--replace",
+        "--dry-run",
+        "--toon",
+    ],
+    &[
+        "weibo2gphotos",
         "photo",
         "trash",
         "--pid",

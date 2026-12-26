@@ -1,4 +1,4 @@
-//! CLI handlers for `weibo2gphotos auth` (credential status, stdin set, and clear).
+//! CLI handlers for `weibo2gphotos auth` (status, stdin set, clear, Weibo QR login, and Google Embedded Setup login).
 
 use std::io::{BufRead, Cursor, Read, Write};
 use std::path::Path;
@@ -13,13 +13,16 @@ use w2g_core::credentials::{
     snapshot_credential_baseline,
 };
 use w2g_core::shutdown::StopEvent;
-use w2g_gphotos::auth::normalize_gp_auth_data;
+use w2g_gphotos::auth::{extract_gp_auth_email, normalize_gp_auth_data};
+use w2g_gphotos::embedded_auth::{
+    EMBEDDED_SETUP_URL, VerifiedGooglePhotosAuth, connect_embedded_setup, normalize_oauth_token,
+};
 use w2g_weibo::qr_login::{
     DEFAULT_QR_POLL_INTERVAL, DEFAULT_QR_TIMEOUT, QrPollOutcome, WeiboQrSession,
 };
 use w2g_weibo::session::{normalize_weibo_cookie, personal_cookies, personal_login_id};
 
-use crate::cli::{AuthClearTargetArg, AuthTargetArg, OutputFormat};
+use crate::cli::{AuthClearTargetArg, AuthGoogleLoginArgs, AuthTargetArg, OutputFormat};
 use crate::desktop::auth_probe::AuthProbe;
 use crate::desktop::types::ConnectionStatus;
 use crate::error::AppError;
@@ -63,6 +66,18 @@ struct AuthClearJson<'a> {
     ok: bool,
     cleared: &'a [&'static str],
     backend: &'a str,
+    message: &'a str,
+}
+
+#[derive(Serialize)]
+struct AuthGoogleLoginJson<'a> {
+    ok: bool,
+    key: &'a str,
+    backend: &'a str,
+    email: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replaced_email: Option<&'a str>,
+    dry_run: bool,
     message: &'a str,
 }
 
@@ -565,6 +580,212 @@ fn cmd_auth_qr_login_loop(
     } else {
         writeln!(out, "{msg}")?;
     }
+    Ok(0)
+}
+
+/// Exchange a Google Embedded Setup `oauth_token` read from `reader`, verify live Google Photos
+/// access, confirm account expectations, and save atomically to `store` (unless `--dry-run`).
+pub(crate) fn cmd_auth_google_login_with_reader(
+    store: &dyn CredentialStore,
+    args: &AuthGoogleLoginArgs,
+    reader: &mut dyn BufRead,
+    stop: &StopEvent,
+    format: Option<OutputFormat>,
+    out: &mut dyn Write,
+) -> Result<i32, AppError> {
+    cmd_auth_google_login_with(
+        store,
+        args,
+        reader,
+        stop,
+        |oauth_token, stop_event| connect_embedded_setup(oauth_token, "", Some(stop_event)),
+        format,
+        out,
+    )
+}
+
+fn read_oauth_token_from_stdin(reader: &mut dyn BufRead) -> Result<String, AppError> {
+    let mut raw = String::new();
+    let read_bytes = reader
+        .take(MAX_AUTH_STDIN_BYTES + 1)
+        .read_to_string(&mut raw)?;
+    if read_bytes as u64 > MAX_AUTH_STDIN_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "Credential input on stdin exceeded the {MAX_AUTH_STDIN_BYTES}-byte safety limit."
+        )));
+    }
+    if raw.trim().is_empty() {
+        return Err(AppError::InvalidInput(format!(
+            "No oauth_token received on stdin. Sign in at {EMBEDDED_SETUP_URL}, copy the oauth_token cookie value from accounts.google.com, and pipe it into `weibo2gphotos auth google-login`."
+        )));
+    }
+    normalize_oauth_token(&raw).map_err(|err| AppError::InvalidInput(err.to_string()))
+}
+
+fn persist_google_login(
+    store: &dyn CredentialStore,
+    baseline: &CredentialBaseline,
+    verified: &VerifiedGooglePhotosAuth,
+    replaced_email: Option<&str>,
+    stop: &StopEvent,
+) -> Result<String, AppError> {
+    match save_credential_if_unchanged(
+        store,
+        CredentialKey::GpAuthData,
+        baseline,
+        verified.serialized(),
+        Some(stop),
+    )? {
+        ConditionalSaveOutcome::Saved => {}
+        ConditionalSaveOutcome::Stale => {
+            return Err(AppError::InvalidInput(
+                "Google Photos credentials changed while sign-in was in progress. The pending sign-in was discarded."
+                    .to_owned(),
+            ));
+        }
+        ConditionalSaveOutcome::Canceled => {
+            return Err(AppError::GPhotos(w2g_gphotos::error::RpcError::Aborted(
+                "Google Photos connection canceled.".to_owned(),
+            )));
+        }
+    }
+    CredentialKey::GpAuthData
+        .login_id(verified.serialized())
+        .set_rejected(false);
+    Ok(match replaced_email {
+        Some(previous) => format!(
+            "Connected Google Photos ({}, replaced {previous}) and saved to {}.",
+            verified.email(),
+            store.backend_label()
+        ),
+        None => format!(
+            "Connected Google Photos ({}) and saved to {}.",
+            verified.email(),
+            store.backend_label()
+        ),
+    })
+}
+
+fn write_google_login_output(
+    store: &dyn CredentialStore,
+    verified: &VerifiedGooglePhotosAuth,
+    replaced_email: Option<&str>,
+    dry_run: bool,
+    msg: &str,
+    format: Option<OutputFormat>,
+    out: &mut dyn Write,
+) -> Result<(), AppError> {
+    if let Some(format) = format {
+        format.write(
+            out,
+            &AuthGoogleLoginJson {
+                ok: true,
+                key: CredentialKey::GpAuthData.env_var(),
+                backend: store.backend_label(),
+                email: verified.email(),
+                replaced_email,
+                dry_run,
+                message: msg,
+            },
+        )?;
+    } else {
+        writeln!(out, "{msg}")?;
+    }
+    Ok(())
+}
+
+fn cmd_auth_google_login_with(
+    store: &dyn CredentialStore,
+    args: &AuthGoogleLoginArgs,
+    reader: &mut dyn BufRead,
+    stop: &StopEvent,
+    verify: impl FnOnce(
+        &str,
+        &StopEvent,
+    ) -> Result<VerifiedGooglePhotosAuth, w2g_gphotos::error::RpcError>,
+    format: Option<OutputFormat>,
+    out: &mut dyn Write,
+) -> Result<i32, AppError> {
+    if !args.dry_run && store.source() != CredentialSource::Keyring {
+        return Err(AppError::InvalidInput(format!(
+            "{} is read-only; update GP_AUTH_DATA at its source instead.",
+            store.backend_label()
+        )));
+    }
+    if stop.is_set() {
+        return Err(AppError::GPhotos(w2g_gphotos::error::RpcError::Aborted(
+            "Google Photos connection canceled.".to_owned(),
+        )));
+    }
+
+    let normalized_token = read_oauth_token_from_stdin(reader)?;
+    let (baseline, existing_email) = if args.dry_run {
+        let email = store
+            .get(CredentialKey::GpAuthData)?
+            .and_then(|saved| extract_gp_auth_email(&saved));
+        (None, email)
+    } else {
+        let baseline = snapshot_credential_baseline(store, CredentialKey::GpAuthData)?;
+        let email = baseline.map_value(extract_gp_auth_email).flatten();
+        (Some(baseline), email)
+    };
+
+    let verified = verify(&normalized_token, stop)?;
+    if stop.is_set() {
+        return Err(AppError::GPhotos(w2g_gphotos::error::RpcError::Aborted(
+            "Google Photos connection canceled.".to_owned(),
+        )));
+    }
+
+    if let Some(expected) = args
+        .expect_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && !expected.eq_ignore_ascii_case(verified.email())
+    {
+        return Err(AppError::InvalidInput(format!(
+            "Verified Google Photos account is {}, which does not match --expect-email {expected}. Existing credentials were left unchanged.",
+            verified.email()
+        )));
+    }
+
+    let replaced_email = existing_email
+        .as_deref()
+        .filter(|existing| !existing.eq_ignore_ascii_case(verified.email()));
+    if let Some(previous) = replaced_email
+        && !args.dry_run
+        && !args.replace
+    {
+        return Err(AppError::InvalidInput(format!(
+            "Google Photos is already connected as {previous}, not {}. Re-run with --replace to switch accounts (existing album bindings and local library stay unchanged).",
+            verified.email()
+        )));
+    }
+
+    let msg = match baseline.as_ref() {
+        None => match replaced_email {
+            Some(previous) => format!(
+                "Verified Google Photos access for {} (dry run; would replace {previous}, keyring unchanged).",
+                verified.email()
+            ),
+            None => format!(
+                "Verified Google Photos access for {} (dry run; keyring unchanged).",
+                verified.email()
+            ),
+        },
+        Some(baseline) => persist_google_login(store, baseline, &verified, replaced_email, stop)?,
+    };
+
+    write_google_login_output(
+        store,
+        &verified,
+        replaced_email,
+        args.dry_run,
+        &msg,
+        format,
+        out,
+    )?;
     Ok(0)
 }
 
@@ -1130,6 +1351,296 @@ mod tests {
         assert_eq!(
             store.get(CredentialKey::WeiboCookie).unwrap().as_deref(),
             Some(qr_serialized.as_str())
+        );
+    }
+
+    fn sample_gp_auth_for(email: &str, token: &str) -> String {
+        REQUIRED_AUTH_KEYS
+            .iter()
+            .map(|k| match *k {
+                "Email" => format!("Email={}", email.replace('@', "%40")),
+                "Token" => format!("Token={token}"),
+                other => format!("{other}=v"),
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    }
+
+    fn google_login_args(
+        expect_email: Option<&str>,
+        replace: bool,
+        dry_run: bool,
+    ) -> AuthGoogleLoginArgs {
+        AuthGoogleLoginArgs {
+            expect_email: expect_email.map(str::to_owned),
+            replace,
+            dry_run,
+            output: crate::cli::OutputArgs::default(),
+        }
+    }
+
+    #[test]
+    fn auth_cli_google_login_verifies_dry_run_saves_and_formats_toon() {
+        const OAUTH_CANARY: &str = "oauth2_4/0ASyntheticCliCanaryToken123";
+        const MASTER_CANARY: &str = "aas_et/SyntheticCliMasterToken987";
+
+        let store = MemoryCredentialStore::new();
+        let stop = StopEvent::new();
+        let first_cred = sample_gp_auth_for("first@example.com", MASTER_CANARY);
+        let verified_first =
+            VerifiedGooglePhotosAuth::from_verified_credential(&first_cred).unwrap();
+
+        // 1. Dry-run verifies without modifying keyring or leaking secrets.
+        let mut out = Vec::new();
+        let mut reader = Cursor::new(format!("oauth_token={OAUTH_CANARY}\n"));
+        let dry_code = cmd_auth_google_login_with(
+            &store,
+            &google_login_args(Some("FIRST@example.com"), false, true),
+            &mut reader,
+            &stop,
+            |token, _| {
+                assert_eq!(token, OAUTH_CANARY);
+                Ok(verified_first.clone())
+            },
+            Some(OutputFormat::Json),
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(dry_code, 0);
+        let dry_txt = String::from_utf8(out).unwrap();
+        assert!(!dry_txt.contains(OAUTH_CANARY), "{dry_txt}");
+        assert!(!dry_txt.contains(MASTER_CANARY), "{dry_txt}");
+        let dry_json: Value = serde_json::from_str(&dry_txt).unwrap();
+        assert_eq!(dry_json["ok"], true);
+        assert_eq!(dry_json["dry_run"], true);
+        assert_eq!(dry_json["email"], "first@example.com");
+        assert_eq!(store.get(CredentialKey::GpAuthData).unwrap(), None);
+
+        // 2. Real save stores canonical credential and clears any previous rejection marker.
+        let login = CredentialKey::GpAuthData.login_id(verified_first.serialized());
+        login.set_rejected(true);
+        let mut save_out = Vec::new();
+        let mut save_reader = Cursor::new(OAUTH_CANARY);
+        let save_code = cmd_auth_google_login_with(
+            &store,
+            &google_login_args(None, false, false),
+            &mut save_reader,
+            &stop,
+            |_, _| Ok(verified_first.clone()),
+            Some(OutputFormat::Json),
+            &mut save_out,
+        )
+        .unwrap();
+        assert_eq!(save_code, 0);
+        assert!(!login.is_rejected());
+        assert_eq!(
+            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(verified_first.serialized())
+        );
+
+        // 3. TOON output emits structured report without leaking tokens.
+        let mut toon_out = Vec::new();
+        let mut toon_reader = Cursor::new(OAUTH_CANARY);
+        let toon_code = cmd_auth_google_login_with(
+            &store,
+            &google_login_args(None, false, true),
+            &mut toon_reader,
+            &stop,
+            |_, _| Ok(verified_first.clone()),
+            Some(OutputFormat::Toon),
+            &mut toon_out,
+        )
+        .unwrap();
+        assert_eq!(toon_code, 0);
+        let toon_txt = String::from_utf8(toon_out).unwrap();
+        assert!(toon_txt.contains("first@example.com"), "{toon_txt}");
+        assert!(!toon_txt.contains(OAUTH_CANARY), "{toon_txt}");
+        assert!(!toon_txt.contains(MASTER_CANARY), "{toon_txt}");
+    }
+
+    #[test]
+    fn auth_cli_google_login_enforces_expect_email_and_replace_guards() {
+        const OAUTH_CANARY: &str = "oauth2_4/0ASyntheticCliGuardToken123";
+
+        let store = MemoryCredentialStore::new();
+        let stop = StopEvent::new();
+        let first_cred = sample_gp_auth_for("first@example.com", "aas_et/FirstToken");
+        let verified_first =
+            VerifiedGooglePhotosAuth::from_verified_credential(&first_cred).unwrap();
+        save_credential_to(
+            &store,
+            CredentialKey::GpAuthData,
+            verified_first.serialized(),
+        )
+        .unwrap();
+
+        // 1. Mismatched --expect-email leaves existing credential untouched.
+        let mut mismatch_out = Vec::new();
+        let mut mismatch_reader = Cursor::new(OAUTH_CANARY);
+        let mismatch_err = cmd_auth_google_login_with(
+            &store,
+            &google_login_args(Some("expected@example.com"), true, false),
+            &mut mismatch_reader,
+            &stop,
+            |_, _| Ok(verified_first.clone()),
+            Some(OutputFormat::Json),
+            &mut mismatch_out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            mismatch_err.contains("does not match --expect-email"),
+            "{mismatch_err}"
+        );
+        assert_eq!(mismatch_out, b"");
+
+        // 2. Switching to a different account requires --replace.
+        let second_cred = sample_gp_auth_for("second@example.com", "aas_et/SecondToken");
+        let verified_second =
+            VerifiedGooglePhotosAuth::from_verified_credential(&second_cred).unwrap();
+        let mut blocked_out = Vec::new();
+        let mut blocked_reader = Cursor::new(OAUTH_CANARY);
+        let blocked_err = cmd_auth_google_login_with(
+            &store,
+            &google_login_args(None, false, false),
+            &mut blocked_reader,
+            &stop,
+            |_, _| Ok(verified_second.clone()),
+            Some(OutputFormat::Json),
+            &mut blocked_out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(blocked_err.contains("--replace"), "{blocked_err}");
+        assert_eq!(
+            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(verified_first.serialized())
+        );
+
+        // 3. Passing --replace switches accounts and records replaced_email in JSON.
+        let mut switch_out = Vec::new();
+        let mut switch_reader = Cursor::new(OAUTH_CANARY);
+        let switch_code = cmd_auth_google_login_with(
+            &store,
+            &google_login_args(None, true, false),
+            &mut switch_reader,
+            &stop,
+            |_, _| Ok(verified_second.clone()),
+            Some(OutputFormat::Json),
+            &mut switch_out,
+        )
+        .unwrap();
+        assert_eq!(switch_code, 0);
+        let switch_json: Value = serde_json::from_slice(&switch_out).unwrap();
+        assert_eq!(switch_json["email"], "second@example.com");
+        assert_eq!(switch_json["replaced_email"], "first@example.com");
+        assert_eq!(
+            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(verified_second.serialized())
+        );
+    }
+
+    #[test]
+    fn auth_cli_google_login_discards_stale_changes_and_rejects_readonly_or_canceled() {
+        use w2g_core::credentials::CredentialError;
+
+        #[derive(Debug)]
+        struct ReadOnlyStore;
+        impl CredentialStore for ReadOnlyStore {
+            fn get(&self, _key: CredentialKey) -> Result<Option<String>, CredentialError> {
+                Ok(None)
+            }
+            fn set(&self, _key: CredentialKey, _value: &str) -> Result<(), CredentialError> {
+                Err(CredentialError::StoreUnavailable("read-only".to_owned()))
+            }
+            fn delete(&self, _key: CredentialKey) -> Result<(), CredentialError> {
+                Err(CredentialError::StoreUnavailable("read-only".to_owned()))
+            }
+            fn backend_label(&self) -> &'static str {
+                "Linux mounted credential files"
+            }
+            fn source(&self) -> CredentialSource {
+                CredentialSource::CredentialFile
+            }
+        }
+
+        const OAUTH_TOKEN: &str = "oauth2_4/0ASyntheticStaleTestToken123";
+        let stop = StopEvent::new();
+        let mut out = Vec::new();
+        let mut reader = Cursor::new(OAUTH_TOKEN);
+        let mut verify_called = false;
+        let ro_err = cmd_auth_google_login_with(
+            &ReadOnlyStore,
+            &google_login_args(None, false, false),
+            &mut reader,
+            &stop,
+            |_, _| {
+                verify_called = true;
+                Err(w2g_gphotos::error::RpcError::Other(
+                    "unexpected verify".to_owned(),
+                ))
+            },
+            None,
+            &mut out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(!verify_called);
+        assert!(ro_err.contains("read-only"), "{ro_err}");
+
+        // Concurrent keyring replacement during verification discards pending save.
+        let store = MemoryCredentialStore::new();
+        let existing = sample_gp_auth_for("user@example.com", "aas_et/old_token");
+        let newer_manual = sample_gp_auth_for("user@example.com", "aas_et/manual_new");
+        let verified_new = VerifiedGooglePhotosAuth::from_verified_credential(&sample_gp_auth_for(
+            "user@example.com",
+            "aas_et/embedded_new",
+        ))
+        .unwrap();
+        save_credential_to(&store, CredentialKey::GpAuthData, &existing).unwrap();
+        let mut stale_reader = Cursor::new(OAUTH_TOKEN);
+        let stale_err = cmd_auth_google_login_with(
+            &store,
+            &google_login_args(None, false, false),
+            &mut stale_reader,
+            &stop,
+            |_, _| {
+                save_credential_to(&store, CredentialKey::GpAuthData, &newer_manual).unwrap();
+                Ok(verified_new.clone())
+            },
+            Some(OutputFormat::Json),
+            &mut out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(stale_err.contains("discarded"), "{stale_err}");
+        assert_eq!(out, b"");
+        assert_eq!(
+            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(newer_manual.as_str())
+        );
+
+        // Cancel during verification discards save and preserves keyring.
+        let cancel_stop = StopEvent::new();
+        let mut cancel_reader = Cursor::new(OAUTH_TOKEN);
+        let cancel_err = cmd_auth_google_login_with(
+            &store,
+            &google_login_args(None, false, false),
+            &mut cancel_reader,
+            &cancel_stop,
+            |_, s| {
+                s.set();
+                Ok(verified_new.clone())
+            },
+            Some(OutputFormat::Json),
+            &mut out,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(cancel_err.contains("canceled"), "{cancel_err}");
+        assert_eq!(
+            store.get(CredentialKey::GpAuthData).unwrap().as_deref(),
+            Some(newer_manual.as_str())
         );
     }
 }

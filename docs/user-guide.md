@@ -13,14 +13,19 @@
 - **Linux:** Use [the headless setup](../README.md#set-up-linux-sync) and mount
   credentials as owner-only files. `weibo2gphotos auth status` can read their
   status. Studio shows them read-only in **Accounts**. Neither Studio nor
-  `auth set`/`auth qr-login`/`auth clear` can change the files.
+  `auth set`/`auth qr-login`/`auth google-login`/`auth clear` can change the
+  files.
 
 - **Weibo** — For public posts, leave `WEIBO_COOKIE` unset (Visitor mode). On
   Windows, choose **Sign in with QR…** in **Settings** → **Accounts** (or run
   `weibo2gphotos auth qr-login`) to sign in with the Weibo mobile app in an
   isolated session, or paste a browser `Cookie` header. Studio keeps only the
   essential cookies (`SUB`, `SUBP`, `XSRF-TOKEN`, `WBPSESS`) in the keyring.
-- **Google Photos** — For uploads, supply `GP_AUTH_DATA` using the
+- **Google Photos** — On Windows, choose **Connect Google Photos…** in
+  **Settings** → **Accounts** (or pipe a Google Embedded Setup `oauth_token`
+  cookie to `weibo2gphotos auth google-login`) to exchange, verify, and confirm
+  an account before saving to the keyring. Manual `GP_AUTH_DATA` paste remains
+  available using the
   [required fields and format](../.agents/skills/auth-and-verify/SKILL.md#gp_auth_data-format).
   **Configured** means each required field has a value.
 

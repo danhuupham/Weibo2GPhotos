@@ -26,6 +26,10 @@ use w2g_core::shutdown::StopEvent;
 
 use super::activity::{DIAGNOSTICS_DISCLOSURE, diagnostics_clipboard};
 use super::appearance::Choice;
+use super::google_auth::{
+    GoogleAuthDialogPhase, GoogleAuthDriver, GoogleDialogActions, GoogleSignInFlow,
+    LiveGoogleAuthDriver, render_google_auth_dialog,
+};
 use super::input::{Input, InputChanged};
 use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, Notices};
 use super::preferences::{Edit, FontCatalog, Language, Style, Typeface};
@@ -786,7 +790,7 @@ impl Service {
                 "A personal cookie is required for Live Feed Watch and weibo-follow. Use Sign in with QR for an isolated session, or paste a Cookie header.",
             ),
             Self::GooglePhotos => tr(
-                "Required for uploads and maintenance. Only supported authentication fields are retained.",
+                "Required for uploads and maintenance. Use Connect Google Photos to sign in with an Embedded Setup token, or paste GP_AUTH_DATA manually.",
             ),
         }
     }
@@ -1133,6 +1137,10 @@ pub(crate) struct SettingsPane {
     qr_trigger_focus: gpui::FocusHandle,
     qr_generation: u64,
     qr_driver: Arc<dyn QrSignInDriver>,
+    google_signin: Option<GoogleSignInFlow>,
+    google_trigger_focus: gpui::FocusHandle,
+    google_generation: u64,
+    google_driver: Arc<dyn GoogleAuthDriver>,
     checking: bool,
     watch_error: Option<String>,
     watch_status_scroll: gpui::ScrollHandle,
@@ -1243,6 +1251,10 @@ impl SettingsPane {
             qr_trigger_focus: cx.focus_handle(),
             qr_generation: 0,
             qr_driver: Arc::new(LiveWeiboQrDriver),
+            google_signin: None,
+            google_trigger_focus: cx.focus_handle(),
+            google_generation: 0,
+            google_driver: Arc::new(LiveGoogleAuthDriver),
             checking: false,
             watch_error: None,
             watch_status_scroll,
@@ -1879,7 +1891,11 @@ impl SettingsPane {
         let Some(form) = self.credentials.as_ref() else {
             return;
         };
-        if form.saving || self.qr_signin.is_some() || window.has_active_dialog(cx) {
+        if form.saving
+            || self.qr_signin.is_some()
+            || self.google_signin.is_some()
+            || window.has_active_dialog(cx)
+        {
             return;
         }
         clear_notice(NoticeSource::Credentials, cx);
@@ -2166,6 +2182,411 @@ impl SettingsPane {
         cx.notify();
     }
 
+    fn open_google_signin(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(form) = self.credentials.as_ref() else {
+            return;
+        };
+        if form.saving
+            || self.qr_signin.is_some()
+            || self.google_signin.is_some()
+            || window.has_active_dialog(cx)
+        {
+            return;
+        }
+        clear_notice(NoticeSource::Credentials, cx);
+        self.google_trigger_focus.focus(window, cx);
+        let token_input = cx.new(|cx| Input::new("", "Paste oauth_token cookie value", true, cx));
+        let input_sub = cx.subscribe_in(
+            &token_input,
+            window,
+            |this, _, _: &InputChanged, window, cx| {
+                if let Some(flow) = this.google_signin.as_mut()
+                    && let GoogleAuthDialogPhase::Input { error } = &mut flow.phase
+                {
+                    *error = None;
+                }
+                window.refresh();
+                cx.notify();
+            },
+        );
+        let pane = cx.weak_entity();
+        let dialog_cell = Rc::new(std::cell::Cell::new(None));
+        let id_cell = Rc::clone(&dialog_cell);
+        let render_input = token_input.clone();
+        let last_state = Rc::new(std::cell::RefCell::new((
+            GoogleAuthDialogPhase::Input { error: None },
+            false,
+        )));
+        let dialog_id = window.open_dialog(cx, move |dialog, window, cx| {
+            let current_id = id_cell.get();
+            if let Some((live_phase, live_revealed)) = pane.upgrade().and_then(|entity| {
+                entity
+                    .read(cx)
+                    .google_signin
+                    .as_ref()
+                    .filter(|flow| current_id.is_none_or(|id| flow.dialog_id == id))
+                    .map(|flow| (flow.phase.clone(), flow.revealed))
+            }) {
+                *last_state.borrow_mut() = (live_phase, live_revealed);
+            }
+            let (rendered_phase, rendered_revealed) = last_state.borrow().clone();
+            let make_action = |f: fn(&mut Self, DialogId, &mut Window, &mut Context<'_, Self>)| {
+                let pane = pane.clone();
+                let id_cell = Rc::clone(&id_cell);
+                Rc::new(move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    if let Some(id) = id_cell.get() {
+                        let _ = pane.update(cx, |this, cx| f(this, id, window, cx));
+                    }
+                })
+            };
+            let actions = GoogleDialogActions {
+                toggle_reveal: make_action(Self::toggle_google_token_reveal),
+                verify: make_action(Self::start_google_verify),
+                back: make_action(Self::reset_google_signin_to_input),
+                confirm: make_action(Self::confirm_google_signin_save),
+                cancel: make_action(Self::close_google_signin),
+                close: make_action(Self::dismiss_google_signin),
+            };
+            render_google_auth_dialog(
+                dialog,
+                &rendered_phase,
+                &render_input,
+                rendered_revealed,
+                actions,
+                window,
+                cx,
+            )
+        });
+        dialog_cell.set(Some(dialog_id));
+        self.google_generation = self.google_generation.wrapping_add(1);
+        self.google_signin = Some(GoogleSignInFlow {
+            dialog_id,
+            generation: self.google_generation,
+            token_input,
+            revealed: false,
+            phase: GoogleAuthDialogPhase::Input { error: None },
+            stop_event: StopEvent::new(),
+            task: None,
+            _input_sub: input_sub,
+        });
+        window.refresh();
+        cx.notify();
+    }
+
+    fn toggle_google_token_reveal(
+        &mut self,
+        dialog_id: DialogId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(flow) = self
+            .google_signin
+            .as_mut()
+            .filter(|flow| flow.dialog_id == dialog_id)
+        else {
+            return;
+        };
+        flow.revealed = !flow.revealed;
+        let revealed = flow.revealed;
+        flow.token_input
+            .update(cx, |input, cx| input.set_revealed(revealed, cx));
+        window.refresh();
+        cx.notify();
+    }
+
+    fn reset_google_signin_to_input(
+        &mut self,
+        dialog_id: DialogId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(flow) = self
+            .google_signin
+            .as_mut()
+            .filter(|flow| flow.dialog_id == dialog_id)
+        else {
+            return;
+        };
+        flow.stop_event.set();
+        flow.stop_event = StopEvent::new();
+        flow.task = None;
+        self.google_generation = self.google_generation.wrapping_add(1);
+        flow.generation = self.google_generation;
+        flow.revealed = false;
+        flow.token_input.update(cx, |input, cx| {
+            input.set_text("", cx);
+            input.set_revealed(false, cx);
+            input.set_disabled(false, cx);
+        });
+        flow.phase = GoogleAuthDialogPhase::Input { error: None };
+        window.refresh();
+        cx.notify();
+    }
+
+    fn close_google_signin(
+        &mut self,
+        dialog_id: DialogId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(flow) = self
+            .google_signin
+            .take_if(|flow| flow.dialog_id == dialog_id)
+        {
+            flow.stop_event.set();
+            flow.token_input.update(cx, |input, cx| {
+                input.set_text("", cx);
+                input.set_revealed(false, cx);
+            });
+            window.close_dialog_by_id(dialog_id, cx);
+            self.google_trigger_focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn dismiss_google_signin(
+        &mut self,
+        dialog_id: DialogId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(flow) = self
+            .google_signin
+            .take_if(|flow| flow.dialog_id == dialog_id)
+        {
+            flow.stop_event.set();
+            flow.token_input.update(cx, |input, cx| {
+                input.set_text("", cx);
+                input.set_revealed(false, cx);
+            });
+            self.google_trigger_focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn start_google_verify(
+        &mut self,
+        dialog_id: DialogId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(flow) = self
+            .google_signin
+            .as_mut()
+            .filter(|flow| flow.dialog_id == dialog_id)
+        else {
+            return;
+        };
+        if !matches!(flow.phase, GoogleAuthDialogPhase::Input { .. }) {
+            return;
+        }
+        let raw_token = flow.token_input.read(cx).text().to_owned();
+        let normalized_token = match w2g_gphotos::embedded_auth::normalize_oauth_token(&raw_token) {
+            Ok(token) => token,
+            Err(err) => {
+                flow.phase = GoogleAuthDialogPhase::Input {
+                    error: Some(err.to_string()),
+                };
+                window.refresh();
+                cx.notify();
+                return;
+            }
+        };
+
+        flow.stop_event.set();
+        let stop_event = StopEvent::new();
+        let stop_bg = stop_event.clone();
+        self.google_generation = self.google_generation.wrapping_add(1);
+        let generation = self.google_generation;
+        flow.generation = generation;
+        flow.stop_event = stop_event;
+        flow.phase = GoogleAuthDialogPhase::Verifying;
+        flow.token_input
+            .update(cx, |input, cx| input.set_disabled(true, cx));
+
+        let runtime = self.runtime.clone();
+        let driver = Arc::clone(&self.google_driver);
+        let task = cx.spawn_in(window, async move |view, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move {
+                    if stop_bg.is_set() {
+                        return Err(w2g_gphotos::error::RpcError::Aborted(
+                            "Google Photos connection canceled.".to_owned(),
+                        ));
+                    }
+                    let (baseline, existing_email) = runtime
+                        .snapshot_google_photos_baseline()
+                        .map_err(|err| w2g_gphotos::error::RpcError::Other(err.message))?;
+                    let verified = driver.connect(&normalized_token, &stop_bg)?;
+                    Ok((verified, existing_email, baseline))
+                })
+                .await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.finish_google_verify(generation, dialog_id, outcome, window, cx);
+            });
+        });
+        if let Some(flow) = self
+            .google_signin
+            .as_mut()
+            .filter(|flow| flow.generation == generation && flow.dialog_id == dialog_id)
+        {
+            flow.task = Some(task);
+        }
+        window.refresh();
+        cx.notify();
+    }
+
+    fn finish_google_verify(
+        &mut self,
+        generation: u64,
+        dialog_id: DialogId,
+        outcome: Result<
+            (
+                w2g_gphotos::embedded_auth::VerifiedGooglePhotosAuth,
+                Option<String>,
+                w2g_core::credentials::CredentialBaseline,
+            ),
+            w2g_gphotos::error::RpcError,
+        >,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(flow) = self
+            .google_signin
+            .as_mut()
+            .filter(|flow| flow.generation == generation && flow.dialog_id == dialog_id)
+        else {
+            return;
+        };
+        flow.task = None;
+        match outcome {
+            Ok((verified, existing_email, baseline)) => {
+                flow.revealed = false;
+                flow.token_input.update(cx, |input, cx| {
+                    input.set_text("", cx);
+                    input.set_revealed(false, cx);
+                    input.set_disabled(false, cx);
+                });
+                flow.phase = GoogleAuthDialogPhase::Confirming {
+                    verified,
+                    existing_email,
+                    baseline,
+                };
+            }
+            Err(w2g_gphotos::error::RpcError::Aborted(_)) => return,
+            Err(err) => {
+                flow.token_input
+                    .update(cx, |input, cx| input.set_disabled(false, cx));
+                flow.phase = GoogleAuthDialogPhase::Input {
+                    error: Some(err.to_string()),
+                };
+            }
+        }
+        window.refresh();
+        cx.notify();
+    }
+
+    fn confirm_google_signin_save(
+        &mut self,
+        dialog_id: DialogId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(flow) = self
+            .google_signin
+            .as_mut()
+            .filter(|flow| flow.dialog_id == dialog_id)
+        else {
+            return;
+        };
+        let GoogleAuthDialogPhase::Confirming {
+            verified, baseline, ..
+        } = flow.phase.clone()
+        else {
+            return;
+        };
+        let generation = flow.generation;
+        let stop_save = flow.stop_event.clone();
+        flow.phase = GoogleAuthDialogPhase::Saving;
+
+        let runtime = self.runtime.clone();
+        let task = cx.spawn_in(window, async move |view, cx| {
+            let saved = cx
+                .background_executor()
+                .spawn(async move {
+                    runtime.save_google_photos_connection_sync(
+                        &verified,
+                        &baseline,
+                        Some(&stop_save),
+                    )
+                })
+                .await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                this.finish_google_save(generation, dialog_id, saved, window, cx);
+            });
+        });
+        if let Some(flow) = self
+            .google_signin
+            .as_mut()
+            .filter(|flow| flow.generation == generation && flow.dialog_id == dialog_id)
+        {
+            flow.task = Some(task);
+        }
+        window.refresh();
+        cx.notify();
+    }
+
+    fn finish_google_save(
+        &mut self,
+        generation: u64,
+        dialog_id: DialogId,
+        saved: Result<CredentialsUpdateResp, crate::desktop::types::BackendError>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let is_current = self
+            .google_signin
+            .as_ref()
+            .is_some_and(|f| f.generation == generation && f.dialog_id == dialog_id);
+        if !is_current {
+            return;
+        }
+        match saved {
+            Ok(resp) => {
+                if let Some(form) = self.credentials.as_mut() {
+                    Self::reset_secret(form, Service::GooglePhotos, cx);
+                    form.error = None;
+                }
+                if let Some(app) = self.app.as_mut() {
+                    app.auth = resp.auth;
+                }
+                self.save_generation = self.save_generation.wrapping_add(1);
+                self.close_google_signin(dialog_id, window, cx);
+                show_notice(NoticeSource::Credentials, "Connected Google Photos.", cx);
+                self.refresh_dirty(cx);
+                self.refresh(cx);
+            }
+            Err(err) => {
+                if let Some(flow) = self
+                    .google_signin
+                    .as_mut()
+                    .filter(|f| f.generation == generation && f.dialog_id == dialog_id)
+                {
+                    flow.task = None;
+                    flow.token_input
+                        .update(cx, |input, cx| input.set_disabled(false, cx));
+                    flow.phase = GoogleAuthDialogPhase::Input {
+                        error: Some(err.message),
+                    };
+                }
+                window.refresh();
+                self.refresh(cx);
+                cx.notify();
+            }
+        }
+    }
+
     fn check_watch(&mut self, cx: &mut Context<'_, Self>) {
         if self.checking || !watch_can_check(self.app.as_ref().map(|a| &a.live_watch)) {
             return;
@@ -2293,13 +2714,31 @@ impl SettingsPane {
                                 button(
                                     "weibo-qr-signin",
                                     tr("Sign in with QR…"),
-                                    !form.saving && self.qr_signin.is_none(),
+                                    !form.saving
+                                        && self.qr_signin.is_none()
+                                        && self.google_signin.is_none(),
                                     cx.listener(|this, _, window, cx| {
                                         this.open_qr_signin(window, cx);
                                     }),
                                 )
                                 .track_focus(&self.qr_trigger_focus)
                                 .debug_selector(|| "weibo-qr-signin".to_owned()),
+                            )
+                        })
+                        .when(matches!(service, Service::GooglePhotos), |row| {
+                            row.child(
+                                button(
+                                    "google-photos-signin",
+                                    tr("Connect Google Photos…"),
+                                    !form.saving
+                                        && self.qr_signin.is_none()
+                                        && self.google_signin.is_none(),
+                                    cx.listener(|this, _, window, cx| {
+                                        this.open_google_signin(window, cx);
+                                    }),
+                                )
+                                .track_focus(&self.google_trigger_focus)
+                                .debug_selector(|| "google-photos-signin".to_owned()),
                             )
                         })
                         .child(button(
@@ -2924,7 +3363,7 @@ impl Section {
                 "General startup window tray sign in close Windows login launch khởi động cửa sổ khay chung"
             }
             Self::Connections => {
-                "Accounts Connections Weibo Google Photos account cookie keyring credential login authentication token QR scan \
+                "Accounts Connections Weibo Google Photos account cookie keyring credential login authentication token QR scan Embedded Setup oauth_token \
                  Kết nối tài khoản đăng nhập kho khóa hệ điều hành mã quét QR"
             }
             Self::Appearance => {
@@ -6904,6 +7343,422 @@ mod tests {
             assert_eq!(
                 store.get(CredentialKey::WeiboCookie).ok()?.as_deref(),
                 Some(qr_cookie.as_str())
+            );
+            Some(())
+        }
+
+        #[cfg(windows)]
+        mod google_test_driver {
+            use std::collections::VecDeque;
+            use std::sync::{Arc, Mutex};
+
+            use w2g_core::credentials::{
+                CredentialKey, MemoryCredentialStore, delete_credential_from, save_credential_to,
+            };
+            use w2g_core::shutdown::StopEvent;
+            use w2g_gphotos::auth::REQUIRED_AUTH_KEYS;
+            use w2g_gphotos::embedded_auth::VerifiedGooglePhotosAuth;
+            use w2g_gphotos::error::RpcError;
+
+            use crate::desktop::gpui_ui::google_auth::GoogleAuthDriver;
+
+            pub(super) fn sample_gp_cred(email: &str, token: &str) -> String {
+                REQUIRED_AUTH_KEYS
+                    .iter()
+                    .map(|k| match *k {
+                        "Email" => format!("Email={}", email.replace('@', "%40")),
+                        "Token" => format!("Token={token}"),
+                        other => format!("{other}=v"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("&")
+            }
+
+            pub(super) enum StepBehavior {
+                Verify(VerifiedGooglePhotosAuth),
+                Fail(RpcError),
+                VerifyAfterClear {
+                    verified: VerifiedGooglePhotosAuth,
+                    store: Arc<MemoryCredentialStore>,
+                },
+                VerifyAfterReplace {
+                    verified: VerifiedGooglePhotosAuth,
+                    store: Arc<MemoryCredentialStore>,
+                    replacement: String,
+                },
+            }
+
+            pub(super) struct StubGoogleDriver {
+                pub(super) steps: Mutex<VecDeque<StepBehavior>>,
+                pub(super) seen_tokens: Mutex<Vec<String>>,
+            }
+
+            impl GoogleAuthDriver for StubGoogleDriver {
+                fn connect(
+                    &self,
+                    oauth_token: &str,
+                    _stop_event: &StopEvent,
+                ) -> Result<VerifiedGooglePhotosAuth, RpcError> {
+                    self.seen_tokens
+                        .lock()
+                        .unwrap()
+                        .push(oauth_token.to_owned());
+                    let step = self
+                        .steps
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .expect("unexpected GoogleAuthDriver::connect call");
+                    match step {
+                        StepBehavior::Verify(verified) => Ok(verified),
+                        StepBehavior::Fail(err) => Err(err),
+                        StepBehavior::VerifyAfterClear { verified, store } => {
+                            let _ =
+                                delete_credential_from(store.as_ref(), CredentialKey::GpAuthData);
+                            Ok(verified)
+                        }
+                        StepBehavior::VerifyAfterReplace {
+                            verified,
+                            store,
+                            replacement,
+                        } => {
+                            let _ = save_credential_to(
+                                store.as_ref(),
+                                CredentialKey::GpAuthData,
+                                &replacement,
+                            );
+                            Ok(verified)
+                        }
+                    }
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        fn mount_google_settings_pane(
+            cx: &mut TestAppContext,
+            store: Arc<MemoryCredentialStore>,
+            driver: Arc<dyn GoogleAuthDriver>,
+        ) -> Option<(
+            Entity<SettingsPane>,
+            &mut VisualTestContext,
+            tempfile::TempDir,
+        )> {
+            let temp = tempfile::tempdir().ok()?;
+            let runtime = DesktopRuntime::with_credential_store(
+                temp.path().to_path_buf(),
+                temp.path().join("config.toml"),
+                temp.path().join("state.sqlite3"),
+                store,
+                Arc::new(|| {}),
+                Arc::new(|| {}),
+            );
+            let (root, cx) =
+                cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+            cx.simulate_resize(size(px(1200.), px(760.)));
+            cx.simulate_accessibility_activation();
+            cx.run_until_parked();
+            let studio = root.read_with(cx, |kit, _| StudioRoot::entity(kit))?;
+            cx.update(|window, app| {
+                studio.update(app, |studio, cx| {
+                    let mut style = Style::current(cx);
+                    style.language = Language::En;
+                    style.reduce_motion = true;
+                    studio.change_style(style, window, cx);
+                });
+            });
+            cx.simulate_keystrokes("6");
+            redraw(cx);
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            pane.update(cx, |pane, cx| {
+                pane.google_driver = driver;
+                cx.notify();
+            });
+            redraw(cx);
+            Some((pane, cx, temp))
+        }
+
+        #[cfg(windows)]
+        fn submit_google_token(
+            pane: &Entity<SettingsPane>,
+            cx: &mut VisualTestContext,
+            token: &str,
+        ) -> Option<()> {
+            pane.update(cx, |pane, cx| {
+                if let Some(flow) = pane.google_signin.as_ref() {
+                    flow.token_input
+                        .update(cx, |input, cx| input.set_text(token, cx));
+                }
+            });
+            redraw(cx);
+            click(cx, "google-auth-verify")
+        }
+
+        #[cfg(windows)]
+        #[gpui::test]
+        fn google_photos_embedded_signin_dialog_verifies_confirms_replaces_and_cancels(
+            cx: &mut TestAppContext,
+        ) {
+            assert_eq!(
+                check_google_photos_embedded_signin_dialog(cx),
+                Some(()),
+                "exercise Connect Google Photos modal verification, account confirmation, mismatch warning, Back, Escape, and Cancel"
+            );
+        }
+
+        #[cfg(windows)]
+        fn check_google_photos_embedded_signin_dialog(cx: &mut TestAppContext) -> Option<()> {
+            use std::collections::VecDeque;
+            use std::sync::Mutex;
+
+            use w2g_core::credentials::{CredentialKey, CredentialStore};
+            use w2g_gphotos::embedded_auth::VerifiedGooglePhotosAuth;
+            use w2g_gphotos::error::RpcError;
+
+            const OAUTH_CANARY: &str = "oauth2_4/0ASyntheticStudioCanaryToken999";
+            const MASTER_FIRST: &str = "aas_et/SyntheticStudioFirstMaster";
+            const MASTER_SECOND: &str = "aas_et/SyntheticStudioSecondMaster";
+
+            let first_cred = google_test_driver::sample_gp_cred("first@example.com", MASTER_FIRST);
+            let first_verified =
+                VerifiedGooglePhotosAuth::from_verified_credential(&first_cred).ok()?;
+            let second_cred =
+                google_test_driver::sample_gp_cred("second@example.com", MASTER_SECOND);
+            let second_verified =
+                VerifiedGooglePhotosAuth::from_verified_credential(&second_cred).ok()?;
+
+            let driver = Arc::new(google_test_driver::StubGoogleDriver {
+                steps: Mutex::new(VecDeque::from([
+                    google_test_driver::StepBehavior::Fail(RpcError::GoogleAuthExpired {
+                        message: "Google rejected the oauth_token cookie.".to_owned(),
+                        status_code: Some(403),
+                    }),
+                    google_test_driver::StepBehavior::Verify(first_verified.clone()),
+                    google_test_driver::StepBehavior::Verify(first_verified.clone()),
+                    google_test_driver::StepBehavior::Verify(second_verified.clone()),
+                    google_test_driver::StepBehavior::Verify(second_verified.clone()),
+                ])),
+                seen_tokens: Mutex::new(Vec::new()),
+            });
+            let store = Arc::new(MemoryCredentialStore::default());
+            let cloned_driver = Arc::clone(&driver);
+            let injected: Arc<dyn GoogleAuthDriver> = cloned_driver;
+            let (pane, cx, _temp) = mount_google_settings_pane(cx, Arc::clone(&store), injected)?;
+            let trigger_focus = pane.read_with(cx, |pane, _| pane.google_trigger_focus.clone());
+
+            // 1-2. Local validation, Show/Hide redaction, and server error handling.
+            verify_google_input_errors(&pane, cx, &driver, &store, OAUTH_CANARY)?;
+
+            // 3. Verify -> Confirming shows email, wipes input, Back returns cleanly without saving.
+            click(cx, "google-auth-verify")?;
+            assert!(cx.debug_bounds("google-auth-verified-card").is_some());
+            assert!(cx.debug_bounds("google-auth-mismatch-warning").is_none());
+            let confirm_tree = tree(cx)?;
+            assert!(confirm_tree.contains("Verified Google Photos access for first@example.com."));
+            assert!(!confirm_tree.contains(OAUTH_CANARY));
+            assert!(!confirm_tree.contains(MASTER_FIRST));
+            assert!(pane.read_with(cx, |pane, app| {
+                pane.google_signin
+                    .as_ref()
+                    .is_some_and(|flow| flow.token_input.read(app).text().is_empty())
+            }));
+            click(cx, "google-auth-back")?;
+            assert!(cx.debug_bounds("google-auth-token-input").is_some());
+            assert_eq!(store.get(CredentialKey::GpAuthData).ok()?, None);
+
+            // 4. Verify again; Enter on body does not dismiss; Confirm saves & restores focus.
+            submit_google_token(&pane, cx, OAUTH_CANARY)?;
+            click(cx, "google-auth-dialog-body")?;
+            cx.simulate_keystrokes("enter");
+            redraw(cx);
+            assert!(cx.debug_bounds("google-auth-verified-card").is_some());
+            click(cx, "google-auth-confirm")?;
+            assert!(cx.debug_bounds("google-auth-dialog-body").is_none());
+            assert_eq!(
+                store.get(CredentialKey::GpAuthData).ok()?.as_deref(),
+                Some(first_verified.serialized())
+            );
+            assert_notice(cx, CREDENTIALS.0, "Connected Google Photos.", true)?;
+            assert!(cx.update(|window, _| trigger_focus.is_focused(window)));
+
+            // 5. Different account shows Alert mismatch warning; Cancel & Escape both preserve first account.
+            verify_google_mismatch_escape_and_replace(
+                &pane,
+                cx,
+                &store,
+                &trigger_focus,
+                OAUTH_CANARY,
+                first_verified.serialized(),
+                second_verified.serialized(),
+            )
+        }
+
+        #[cfg(windows)]
+        fn verify_google_input_errors(
+            pane: &Entity<SettingsPane>,
+            cx: &mut VisualTestContext,
+            driver: &google_test_driver::StubGoogleDriver,
+            store: &Arc<MemoryCredentialStore>,
+            oauth_canary: &str,
+        ) -> Option<()> {
+            use w2g_core::credentials::{CredentialKey, CredentialStore};
+
+            click(cx, "google-photos-signin")?;
+            assert!(cx.debug_bounds("google-auth-dialog-body").is_some());
+            assert!(cx.debug_bounds("google-auth-open-signin").is_some());
+            click(cx, "google-auth-token-input")?;
+            cx.simulate_input("short");
+            redraw(cx);
+            click(cx, "google-auth-verify")?;
+            assert!(cx.debug_bounds("google-auth-error").is_some());
+            assert_eq!(driver.seen_tokens.lock().unwrap().len(), 0);
+
+            pane.update(cx, |pane, cx| {
+                if let Some(flow) = pane.google_signin.as_ref() {
+                    flow.token_input
+                        .update(cx, |input, cx| input.set_text(oauth_canary, cx));
+                }
+            });
+            redraw(cx);
+            click(cx, "google-auth-toggle-reveal")?;
+            assert!(!tree(cx)?.contains(oauth_canary));
+            click(cx, "google-auth-toggle-reveal")?;
+            click(cx, "google-auth-verify")?;
+            assert!(tree(cx)?.contains("Google rejected the oauth_token cookie."));
+            assert_eq!(store.get(CredentialKey::GpAuthData).ok()?, None);
+            Some(())
+        }
+
+        #[cfg(windows)]
+        fn verify_google_mismatch_escape_and_replace(
+            pane: &Entity<SettingsPane>,
+            cx: &mut VisualTestContext,
+            store: &Arc<MemoryCredentialStore>,
+            trigger_focus: &gpui::FocusHandle,
+            oauth_canary: &str,
+            first_serialized: &str,
+            second_serialized: &str,
+        ) -> Option<()> {
+            use w2g_core::credentials::{CredentialKey, CredentialStore};
+
+            click(cx, "google-photos-signin")?;
+            submit_google_token(pane, cx, oauth_canary)?;
+            assert!(cx.debug_bounds("google-auth-mismatch-warning").is_some());
+            let mismatch_tree = tree(cx)?;
+            assert!(mismatch_tree.contains("first@example.com"));
+            assert!(mismatch_tree.contains("Replace account"));
+            click(cx, "google-auth-cancel")?;
+            assert!(cx.debug_bounds("google-auth-dialog-body").is_none());
+            assert_eq!(
+                store.get(CredentialKey::GpAuthData).ok()?.as_deref(),
+                Some(first_serialized)
+            );
+            assert!(cx.update(|window, _| trigger_focus.is_focused(window)));
+
+            // Escape dismissal wipes typed token and restores trigger focus.
+            click(cx, "google-photos-signin")?;
+            click(cx, "google-auth-token-input")?;
+            cx.simulate_input(oauth_canary);
+            redraw(cx);
+            cx.simulate_keystrokes("escape");
+            redraw(cx);
+            assert!(cx.debug_bounds("google-auth-dialog-body").is_none());
+            assert!(pane.read_with(cx, |pane, _| pane.google_signin.is_none()));
+            assert!(cx.update(|window, _| trigger_focus.is_focused(window)));
+
+            // 6. Explicit Replace account switches saved credential cleanly.
+            click(cx, "google-photos-signin")?;
+            submit_google_token(pane, cx, oauth_canary)?;
+            click(cx, "google-auth-confirm")?;
+            assert!(cx.debug_bounds("google-auth-dialog-body").is_none());
+            assert_eq!(
+                store.get(CredentialKey::GpAuthData).ok()?.as_deref(),
+                Some(second_serialized)
+            );
+            Some(())
+        }
+
+        #[cfg(windows)]
+        #[gpui::test]
+        fn google_photos_embedded_signin_discards_stale_connection_after_concurrent_changes(
+            cx: &mut TestAppContext,
+        ) {
+            assert_eq!(
+                check_google_photos_embedded_signin_stale(cx),
+                Some(()),
+                "concurrent Clear or Replace must prevent a pending Connect Google Photos dialog from overwriting credentials"
+            );
+        }
+
+        #[cfg(windows)]
+        fn check_google_photos_embedded_signin_stale(cx: &mut TestAppContext) -> Option<()> {
+            use std::collections::VecDeque;
+            use std::sync::Mutex;
+
+            use w2g_core::credentials::{CredentialKey, CredentialStore, save_credential_to};
+            use w2g_gphotos::embedded_auth::VerifiedGooglePhotosAuth;
+
+            const OAUTH_TOKEN: &str = "oauth2_4/0ASyntheticStaleUiToken12345";
+            let old_cred = google_test_driver::sample_gp_cred("old@example.com", "aas_et/old");
+            let manual_cred =
+                google_test_driver::sample_gp_cred("manual@example.com", "aas_et/manual_new");
+            let embedded_cred =
+                google_test_driver::sample_gp_cred("new@example.com", "aas_et/embedded_new");
+            let verified =
+                VerifiedGooglePhotosAuth::from_verified_credential(&embedded_cred).ok()?;
+
+            let store = Arc::new(MemoryCredentialStore::default());
+            save_credential_to(store.as_ref(), CredentialKey::GpAuthData, &old_cred).ok()?;
+
+            let driver: Arc<dyn GoogleAuthDriver> =
+                Arc::new(google_test_driver::StubGoogleDriver {
+                    steps: Mutex::new(VecDeque::from([
+                        google_test_driver::StepBehavior::VerifyAfterClear {
+                            verified: verified.clone(),
+                            store: Arc::clone(&store),
+                        },
+                        google_test_driver::StepBehavior::VerifyAfterReplace {
+                            verified,
+                            store: Arc::clone(&store),
+                            replacement: manual_cred.clone(),
+                        },
+                    ])),
+                    seen_tokens: Mutex::new(Vec::new()),
+                });
+            let (pane, cx, _temp) = mount_google_settings_pane(cx, Arc::clone(&store), driver)?;
+
+            // Attempt 0: Cleared while verifying -> Confirm rejects stale save, keyring stays empty.
+            click(cx, "google-photos-signin")?;
+            pane.update(cx, |pane, cx| {
+                if let Some(flow) = pane.google_signin.as_ref() {
+                    flow.token_input
+                        .update(cx, |input, cx| input.set_text(OAUTH_TOKEN, cx));
+                }
+            });
+            redraw(cx);
+            click(cx, "google-auth-verify")?;
+            click(cx, "google-auth-confirm")?;
+            assert!(cx.debug_bounds("google-auth-error").is_some());
+            assert!(tree(cx)?.contains("discarded"));
+            assert_notice(cx, CREDENTIALS.0, "Connected Google Photos.", false)?;
+            assert_eq!(store.get(CredentialKey::GpAuthData).ok()?, None);
+
+            // Attempt 1: Replaced while verifying -> Confirm rejects stale save, manual credential preserved.
+            pane.update(cx, |pane, cx| {
+                if let Some(flow) = pane.google_signin.as_ref() {
+                    flow.token_input
+                        .update(cx, |input, cx| input.set_text(OAUTH_TOKEN, cx));
+                }
+            });
+            redraw(cx);
+            click(cx, "google-auth-verify")?;
+            click(cx, "google-auth-confirm")?;
+            assert!(cx.debug_bounds("google-auth-error").is_some());
+            assert!(tree(cx)?.contains("discarded"));
+            assert_notice(cx, CREDENTIALS.0, "Connected Google Photos.", false)?;
+            assert_eq!(
+                store.get(CredentialKey::GpAuthData).ok()?.as_deref(),
+                Some(manual_cred.as_str())
             );
             Some(())
         }

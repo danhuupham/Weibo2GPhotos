@@ -794,7 +794,7 @@ impl RpcApi {
                     return Ok(resp);
                 }
                 Err(err) => {
-                    if attempt < max_retries {
+                    if attempt < max_retries && !matches!(err, RpcError::Aborted(_)) {
                         attempt += 1;
                         let delay = retry_sleep_duration(attempt, None, self.retry_after_max);
                         if !delay.is_zero() {
