@@ -41,6 +41,7 @@ LABELS = {
         "Sync & schedules",
         "Daily sync times",
         "Discard unsaved changes?",
+        "Your edits in this work area have not been saved.",
         "Keep editing",
         "Discard changes and close",
     ),
@@ -48,6 +49,7 @@ LABELS = {
         "Đồng bộ và lịch chạy",
         "Giờ đồng bộ mỗi ngày",
         "Bỏ thay đổi chưa lưu?",
+        "Bạn chưa lưu các chỉnh sửa trong mục này.",
         "Tiếp tục sửa",
         "Bỏ thay đổi và đóng",
     ),
@@ -74,11 +76,12 @@ class DirtyClose:
         self.original = (home / "config.before").read_bytes()
         self.preferences = home / "studio-preferences.json"
         self.original_preferences = (home / "preferences.before").read_bytes()
-        schedule, field, dialog, keep, discard = LABELS[language]
+        schedule, field, dialog, content, keep, discard = LABELS[language]
         self.accounts = (Atspi.Role.TREE_ITEM, "Tài khoản" if language == "vi" else "Accounts")
         self.schedule = (Atspi.Role.TREE_ITEM, schedule)
         self.field = (Atspi.Role.ENTRY, field)
         self.dialog = (Atspi.Role.DIALOG, dialog)
+        self.content = (Atspi.Role.PANEL, content)
         self.keep = (Atspi.Role.PUSH_BUTTON, keep)
         self.discard = (Atspi.Role.PUSH_BUTTON, discard)
         cover, profile, opener, review, cancel, remove = PROFILE_LABELS[language]
@@ -103,23 +106,35 @@ class DirtyClose:
             return None
 
         visible = set()
-        focused = None
-        stack = [app]
+        focused, dialog_nodes, buttons = [], [], []
+        scope = (self.dialog, self.content, self.keep, self.discard)
+        stack = [(app, False, False)]
         while stack:
-            node = stack.pop()
+            node, in_host, in_content = stack.pop()
             states = node.get_state_set()
             if states.contains(Atspi.StateType.DEFUNCT):
                 continue
             label = (node.get_role(), node.get_name())
             visible.add(label)
+            in_host = in_host or label == self.dialog
+            in_content = in_content or (in_host and label == self.content)
+            if label in scope:
+                dialog_nodes.append((label, in_host if label == self.dialog else in_content))
+            if in_host and label[0] == Atspi.Role.PUSH_BUTTON:
+                buttons.append(label)
             if states.contains(Atspi.StateType.FOCUSED):
-                focused = label
+                focused.append(label)
             stack.extend(
-                child
+                (child, in_host, in_content)
                 for i in range(node.get_child_count())
                 if (child := node.get_child_at_index(i)) is not None
             )
-        return focused, visible
+        if self.dialog in visible and (
+                len(dialog_nodes) != len(scope) or set(dialog_nodes) != {(label, True) for label in scope}
+                or len(buttons) != 2 or set(buttons) != {self.keep, self.discard}
+                or {self.accounts, self.field, self.schedule} & visible):
+            return None
+        return focused[0] if len(focused) == 1 else None, visible
 
     def wait(self, description, predicate):
         deadline = time.monotonic() + 10
@@ -180,7 +195,7 @@ class DirtyClose:
         command("wmctrl", "-i", "-c", self.xid)
         self.wait(
             "localized close dialog with both actions and Keep editing focused",
-            lambda focus, shown: {self.dialog, self.keep, self.discard} <= shown
+            lambda focus, shown: {self.dialog, self.content, self.keep, self.discard} <= shown
             and focus == self.keep,
         )
         self.unchanged()

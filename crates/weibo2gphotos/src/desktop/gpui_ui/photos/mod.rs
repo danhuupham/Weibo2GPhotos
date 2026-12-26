@@ -37,7 +37,7 @@ use w2g_sync::maint::photo_actions::{
 };
 use w2g_sync::maint::set_covers::ExactCoverScope;
 
-use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, Notices};
+use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText};
 use super::thumbnails::{cdn_fetcher, load_thumbnail};
 use crate::desktop::dashboard_cache::DashboardState;
 use crate::desktop::runtime::DesktopRuntime;
@@ -195,7 +195,6 @@ pub(crate) struct PhotosPane {
     action_gate: Option<async_channel::Receiver<()>>,
     cleanup_id: u64,
     busy: bool,
-    notices: Option<Entity<Notices>>,
     loupe: Loupe,
     preview_active: bool,
     preview_pending: Option<(String, String, u64)>,
@@ -299,7 +298,6 @@ impl PhotosPane {
             action_gate: None,
             cleanup_id: 0,
             busy: false,
-            notices: None,
             loupe: Loupe::default(),
             preview_active: false,
             preview_pending: None,
@@ -684,11 +682,6 @@ impl PhotosPane {
             .detail
             .as_ref()
             .is_some_and(|detail| detail.item.uid == uid && detail.item.pid == pid)
-    }
-
-    pub(super) fn with_notices(mut self, notices: Entity<Notices>) -> Self {
-        self.notices = Some(notices);
-        self
     }
 
     pub(super) const fn dialog_is_open(&self) -> bool {
@@ -2417,6 +2410,7 @@ mod gpui_tests {
         cx.update(|window, app| {
             let mut style = Style::current(app);
             style.size = 18;
+            style.reduce_motion = true;
             theme::update(app, style, window.appearance());
         });
         cx.run_until_parked();
@@ -2466,9 +2460,11 @@ mod gpui_tests {
         pane: &Entity<PhotosPane>,
         fixture: &PhotoItem,
     ) -> Option<()> {
+        use gpui::px;
+
         // The compact pager check leaves its photo notice showing at 960×560.
         // Emit an older Sync result, then replace the photo result with a
-        // longer one so the real older Dismiss button is below the viewport.
+        // longer one so the scrollable receipt and an older dismissal coexist.
         let (dashboard, notices) = studio.read_with(cx, |studio, _| {
             (studio.dashboard.clone(), studio.notices.clone())
         });
@@ -2493,58 +2489,42 @@ mod gpui_tests {
             cx.notify();
             Some(pane.body_scroll.clone())
         })?;
-        let scroll = notices.read_with(cx, |notices, _| notices.test_scroll_handle());
-        cx.run_until_parked();
-        scroll_to_older_notice(cx, &scroll, &body)
-    }
-
-    #[cfg(debug_assertions)]
-    fn scroll_to_older_notice(
-        cx: &mut gpui::VisualTestContext,
-        scroll: &ScrollHandle,
-        body: &ScrollHandle,
-    ) -> Option<()> {
-        use gpui::{point, px};
-
-        let host = cx.debug_bounds("studio-notices")?;
-        let photos = cx.debug_bounds("studio-notice-photos")?;
-        let position = host.center();
-        assert!(photos.top() <= position.y && photos.bottom() >= position.y);
-        let max_scroll = scroll.max_offset().y;
-        assert!(max_scroll > px(0.), "the stacked cards must overflow");
-        assert_eq!(scroll.offset().y, px(0.));
-        assert!(
-            body.max_offset().y > px(0.),
-            "the Photos body can also scroll"
-        );
-        let old_body_offset = body.offset();
-        assert!(
-            cx.debug_bounds("dismiss-studio-notice-sync")
-                .is_none_or(|button| button.center().y >= host.bottom()),
-            "the old button starts below the visible stack"
-        );
+        settle_gallery_layout(cx);
+        let scroll = notices.read_with(cx, |notices, _| {
+            notices.test_message_scroll(NoticeSource::Photos)
+        })?;
+        let position = cx.debug_bounds("studio-notice-message-photos")?.center();
         cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+        settle_gallery_layout(cx);
+        let position = cx.debug_bounds("studio-notice-message-photos")?.center();
+        let max_scroll = scroll.max_offset().y;
+        assert!(max_scroll > px(0.), "the full receipt exceeds its viewport");
+        assert_eq!(scroll.offset().y, px(0.));
+        assert!(body.max_offset().y > px(0.), "Photos can also scroll");
+        let old_body_offset = body.offset();
         cx.simulate_event(gpui::ScrollEvent {
             position,
-            delta: gpui::ScrollDelta::Pixels(point(px(0.), -max_scroll)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -max_scroll)),
             modifiers: gpui::Modifiers::none(),
             touch_phase: gpui::TouchPhase::Moved,
             source: gpui::ScrollSource::Pointer,
         });
-        cx.run_until_parked();
-        assert!(
-            scroll.offset().y < px(0.),
-            "the notice stack took the wheel"
+        settle_gallery_layout(cx);
+        assert_eq!(
+            scroll.offset().y,
+            -max_scroll,
+            "the final line is reachable"
         );
         assert_eq!(
             body.offset(),
             old_body_offset,
             "Photos did not take the wheel"
         );
+
         let dismiss = cx.debug_bounds("dismiss-studio-notice-sync")?.center();
-        assert!(dismiss.y >= host.top() && dismiss.y < host.bottom());
+        assert!(cx.update(|window, _| window.fully_visible_bounds().contains(&dismiss)));
         cx.simulate_click(dismiss, gpui::Modifiers::none());
-        cx.run_until_parked();
+        settle_gallery_layout(cx);
         assert!(cx.debug_bounds("studio-notice-sync").is_none());
         assert!(cx.debug_bounds("studio-notice-photos").is_some());
         Some(())

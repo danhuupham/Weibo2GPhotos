@@ -38,8 +38,9 @@ def timer(value):
 def modal(focus=visual.KEEP):
     keep = node(visual.KEEP, focus == visual.KEEP, rect=(430, 310, 124, 34))
     discard = node(visual.DISCARD, focus == visual.DISCARD, rect=(570, 310, 155, 34))
-    return guard.state(node(visual.DIALOG, rect=(210, 200, 540, 160)), keep, discard,
-                       inside=(keep.copy(), discard.copy()))
+    content = node(visual.CONTENT, rect=(227, 229, 506, 130))
+    return guard.state(node(visual.DIALOG, rect=CLIENT), content, keep, discard,
+                       inside=(content.copy(), keep.copy(), discard.copy()))
 
 
 class CaptureDesktop(guard.Desktop):
@@ -93,18 +94,20 @@ class CaptureDesktop(guard.Desktop):
 
 class VisualGuardTests(unittest.TestCase):
     def test_fixed_protocol_and_only_synthetic_timer_value(self):
-        records = ["UIA_ROW|A|4|50032|1|1|0|42:1|-1|210|200|540|160",
+        records = ["UIA_ROW|A|4|50032|1|1|0|42:1|-1|0|0|960|560",
+                   "UIA_ROW|A|8|50026|1|1|0|42:4|-1|227|229|506|130",
+                   "UIA_ROW|D|8|50026|1|1|0|42:4|-1|227|229|506|130",
                    "UIA_ROW|A|5|50000|1|1|1|42:2|-1|430|310|124|34",
                    "UIA_ROW|A|6|50000|1|1|0|42:3|-1|570|310|155|34",
                    "UIA_ROW|D|5|50000|1|1|1|42:2|-1|430|310|124|34",
                    "UIA_ROW|D|6|50000|1|1|0|42:3|-1|570|310|155|34"]
         response = lambda rows: ("\n".join(rows + ["UIA_OK"]) + "\n").encode()
-        self.assertTrue(visual.modal_ready(visual.parse_rows(response(records)), visual.KEEP, CLIENT))
+        self.assertTrue(visual.modal_ready(visual.parse_rows(response(records)), visual.KEEP, CLIENT, 96))
         field = "UIA_ROW|A|2|50004|1|1|1|42:8|2|0|0|0|0"
         self.assertTrue(visual.timer_ready(visual.parse_rows(response([field])), 2))
         for rows in (records + records[:1], [field.replace("|2|0|0|0|0", "|99|0|0|0|0")],
-                     [records[0].replace("|210|", "|nan|")],
-                     [records[0].replace("|-1|210|", "|1|210|")],
+                     [records[1].replace("|227|", "|nan|")],
+                     [records[1].replace("|-1|227|", "|1|227|")],
                      [field.replace("|50004|", "|50000|")],
                      [field.replace("42:8", "raw-provider-text")]):
             with self.assertRaises((RuntimeError, UnicodeError)):
@@ -120,20 +123,37 @@ class VisualGuardTests(unittest.TestCase):
         self.assertEqual(visual_mode.env["W2G_UIA_VISUAL"], "discard")
 
     def test_modal_requires_exact_scope_focus_and_centered_geometry(self):
-        self.assertTrue(visual.modal_ready(modal(), visual.KEEP, CLIENT))
-        self.assertTrue(visual.modal_ready(modal(visual.DISCARD), visual.DISCARD, CLIENT))
+        self.assertTrue(visual.modal_ready(modal(), visual.KEEP, CLIENT, 96))
+        self.assertTrue(visual.modal_ready(modal(visual.DISCARD), visual.DISCARD, CLIENT, 96))
         for label, change in (
                 ("off center", lambda s: s["all"][0].update(rect=(10, 10, 540, 160))),
                 ("off client", lambda s: s["inside"][0].update(rect=(1000, 310, 124, 34))),
                 ("wrong scope", lambda s: s["inside"][0].update(id="other")),
                 ("background", lambda s: s["all"].append(node(visual.TIMER))),
+                ("background Accounts", lambda s: s["all"].append(node(visual.ACCOUNTS))),
+                ("foreign content", lambda s: s["inside"].pop(0)),
+                ("duplicate content", lambda s: s["all"].append(s["all"][1].copy())),
                 ("duplicate", lambda s: s["all"].append(node(visual.DISCARD)))):
             with self.subTest(label=label):
                 state = modal()
                 change(state)
-                self.assertFalse(visual.modal_ready(state, visual.KEEP, CLIENT))
-        self.assertFalse(visual.modal_ready(modal(), visual.DISCARD, CLIENT))
-        self.assertFalse(visual.modal_ready(modal(), visual.KEEP, (950, 0, 960, 560)))
+                self.assertFalse(visual.modal_ready(state, visual.KEEP, CLIENT, 96))
+        # Move the Group and both actions together in both scopes: a centered
+        # viewport-sized dialog host alone cannot prove the popup is centered.
+        for dx, dy in ((48, 0), (0, 48), (-3, 0), (3, 0), (0, -3), (0, 3)):
+            state = modal()
+            for item in [*state["all"][1:], *state["inside"]]:
+                x, y, w, h = item["rect"]
+                item["rect"] = (x + dx, y + dy, w, h)
+            with self.subTest(offset=(dx, dy)):
+                self.assertFalse(visual.modal_ready(state, visual.KEEP, CLIENT, 96))
+        state = modal()
+        for item in (state["all"][3], state["inside"][2]):
+            item["rect"] = state["all"][2]["rect"]
+        self.assertFalse(visual.modal_ready(state, visual.KEEP, CLIENT, 96))
+        self.assertFalse(visual.modal_ready(modal(), visual.KEEP, CLIENT, 120))
+        self.assertFalse(visual.modal_ready(modal(), visual.DISCARD, CLIENT, 96))
+        self.assertFalse(visual.modal_ready(modal(), visual.KEEP, (950, 0, 960, 560), 96))
 
     def test_only_named_focused_synthetic_inputs_and_modal_actions_are_allowed(self):
         with patch.object(visual, "client_box", return_value=CLIENT):

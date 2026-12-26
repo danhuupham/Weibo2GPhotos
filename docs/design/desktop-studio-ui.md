@@ -41,8 +41,8 @@ fullscreen state, and selections are not saved. Select a workspace from the left
 rail, or use the shortcuts below. The expanded rail shows number shortcuts and
 local connection status. It collapses to icons in narrow windows. The rail
 waits for valid native window bounds during hidden startup so its navigation
-rows are available when Studio is shown. The top bar
-shows the workspace name, Quick Launcher, appearance, refresh, Activity and sync
+rows are available when Studio is shown. A GPUI Kit toolbar groups
+the workspace name, Quick Launcher, appearance, refresh, Activity and sync
 controls, followed by the **Studio menu** (**Menu** in compact windows).
 The menu groups the six workspaces, Refresh Studio, Activity and Quick Launcher
 using the same actions as their shortcuts. At compact widths, the Quick Launcher
@@ -72,15 +72,18 @@ also cover a queued resize that has not been sampled by a frame.
 | `Ctrl+S` | Save the active workspace's eligible edits |
 
 Unsaved album or settings edits prompt before a workspace change discards
-them. The centered discard dialog shows dimmed, noninteractive workspace
-context while the live controls are unmounted. **Keep editing** has visible
+them. A centered GPUI Kit dialog shows dimmed, noninteractive workspace
+context without exposing background controls to keyboard or accessibility input. **Keep editing** has visible
 initial focus; Escape keeps the draft and restores the previous input when
 available. Tab moves only between the two dialog actions, and clicking the
-backdrop does not discard. Quick Launcher routes to the selected workspace or
+backdrop does not dismiss the dialog. Holding Enter cannot carry a discard
+into the next confirmation. Quick Launcher hosts command search in a separate
+Kit dialog and routes to the selected workspace or
 album; its sync actions use the same runtime as the visible controls. If you Tab
 to the top-bar launcher button and press Enter, Escape returns focus to that
 button. Press Enter to reopen it or use a workspace shortcut to move on. The
-Activity toolbar button likewise retains keyboard focus after Escape or Ctrl+J.
+Activity opens in a right-hand Kit sheet. If you open it from the toolbar,
+Escape or Ctrl+J returns focus to the Activity button.
 
 #### Active jobs
 
@@ -282,8 +285,13 @@ without editing it. Quit Studio before editing the configuration file.
 holds visual preferences. Each page marks its own unsaved edits. Ctrl/Cmd+S
 saves only the displayed page. Empty results and **Accounts** never submit a
 draft. Credential fields stay masked and require explicit per-service actions.
-Notifications scroll below the workspace so they leave the page controls
-available even while a preview is pending.
+Notifications use the Kit window stack, not a row below the page. They do
+not change the workspace layout or send system notifications. A newer
+receipt from the same source replaces its predecessor. Read longer messages
+by scrolling the message body; use **Dismiss** to clear a receipt. Settings
+receipts appear only in Settings, and photo receipts are hidden immediately
+upon leaving Photos. While a dialog or sheet is open, receipts stay hidden
+from both the screen and the accessibility tree.
 
 If no command or saved album matches, Quick Launcher also searches Settings
 pages. Enter **cleanup mode** and select **Settings · Sync & schedules** to
@@ -412,9 +420,10 @@ A separate production Studio trial runs the existing disposable Settings
 dirty-Close keyboard/clipboard journey in English and Vietnamese at both
 fractional scales. It requires the actual compositor mode and scale, the
 original focused compact native client, and window-local AT-SPI device bounds
-for the unique dialog and both actions. The 540-logical-pixel dialog must
-measure 675 or 810 device pixels (within one pixel of rounding) respectively;
-both actions must fit inside it without overlap. Keep editing must preserve
+for the unique dialog host, content group and both actions. Inside the
+540-logical-pixel surface, the 506-logical-pixel content group must measure
+632.5 or 759 device pixels respectively (within one pixel of rounding).
+Both actions must fit inside it without overlap, and the popup must be centered. Keep editing must preserve
 the draft and field focus, and explicit Discard must close without changing
 the fixture. This is actual accessibility geometry and focus evidence,
 not a direct scale getter from the production child, screenshot/presented
@@ -459,7 +468,9 @@ demo home. This keyboard journey captures no images.
 
 The same job runs a fresh offline demo to edit one synthetic timer, request
 native Close and check the centered discard dialog and initial **Keep editing**
-focus under the owned window. It attempts one bounded client-only PrintWindow
+focus under the owned window. The named content group, not the full-client Kit
+dialog host, supplies the popup geometry; the two actions must belong to
+that group. It attempts one bounded client-only PrintWindow
 capture with composed content requested, with no desktop capture or fallback.
 Escape must restore the timer draft and focus; explicit Discard must close
 without saving. Only after the journey succeeds is

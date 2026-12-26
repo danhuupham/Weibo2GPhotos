@@ -34,6 +34,9 @@ class Desktop(base.Desktop):
         self.title = smoke.TITLE
         self.title_reads = 0
 
+    def GetDpiForWindow(self, hwnd):
+        return 96
+
     def GetWindowTextW(self, hwnd, title, size):
         self.title_reads += 1
         title.value = self.title

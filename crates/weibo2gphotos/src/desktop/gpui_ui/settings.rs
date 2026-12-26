@@ -38,7 +38,7 @@ use super::google_auth::{
     GoogleAuthDialogPhase, GoogleAuthDriver, GoogleDialogActions, GoogleSignInFlow,
     LiveGoogleAuthDriver, render_google_auth_dialog,
 };
-use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText, Notices};
+use super::notices::{NoticeEvent, NoticeLevel, NoticeSource, NoticeText};
 use super::preferences::{Edit, FontCatalog, Language, Style, Typeface};
 use super::theme::Preference;
 use super::weibo_qr::{
@@ -1049,7 +1049,6 @@ pub(crate) struct SettingsPane {
     watch_error: Option<String>,
     watch_status_scroll: gpui::ScrollHandle,
     watch_status_focus: gpui::FocusHandle,
-    notices: Option<Entity<Notices>>,
     refreshing: bool,
     refresh_again: bool,
     save_generation: u64,
@@ -1169,7 +1168,6 @@ impl SettingsPane {
             watch_error: None,
             watch_status_scroll,
             watch_status_focus,
-            notices: None,
             refreshing: false,
             refresh_again: false,
             save_generation: 0,
@@ -1218,11 +1216,6 @@ impl SettingsPane {
             },
         ));
         (cleanup_mode_select, cleanup_mode_language)
-    }
-
-    pub(super) fn with_notices(mut self, notices: Entity<Notices>) -> Self {
-        self.notices = Some(notices);
-        self
     }
 
     pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -3765,7 +3758,6 @@ impl Render for SettingsPane {
                         ),
                 )
             })
-            .children(self.notices.clone())
     }
 }
 
@@ -4672,7 +4664,7 @@ mod tests {
         use w2g_core::credentials::MemoryCredentialStore;
 
         use super::*;
-        use crate::desktop::gpui_ui::StudioRoot;
+        use crate::desktop::gpui_ui::{StudioRoot, notices::Notices};
 
         const SCHEDULE: (&str, &str) = ("studio-notice-schedule", "dismiss-studio-notice-schedule");
         const CREDENTIALS: (&str, &str) = (
@@ -4764,7 +4756,7 @@ mod tests {
         fn settings_notice_overflow_keeps_the_form_available(cx: &mut TestAppContext) {
             assert!(
                 check_overflow(cx).is_some(),
-                "scroll and dismiss five notices without blocking Copy"
+                "scroll and dismiss five notices without blocking Reset"
             );
         }
 
@@ -6270,10 +6262,8 @@ mod tests {
             assert_notice(cx, SCHEDULE.0, EARLY, true)?;
             assert_notice(cx, CREDENTIALS.0, SAVED, true)?;
             assert!(!tree(cx)?.contains(CANARY));
-            // The Settings rail has one more group. Reach the older notice
-            // through the existing scroll viewport before clicking Dismiss.
-            let host = cx.debug_bounds("studio-notices")?;
-            scroll_at(cx, host.center(), -1_500.);
+            // Hover the front receipt to expand Kit's stack before clicking the older one.
+            expand_stack(cx, CREDENTIALS.0)?;
             dismiss(cx, SCHEDULE)?;
             assert_notice(cx, CREDENTIALS.0, SAVED, true)?;
 
@@ -6344,7 +6334,7 @@ mod tests {
         }
 
         fn check_overflow(cx: &mut TestAppContext) -> Option<()> {
-            const SYNC_ERROR: &str = "The sync job could not be cancelled because the current request timed out. Wait for the job to stop before trying again.";
+            let sync_error = "The sync job could not be cancelled because the current request timed out. Wait for the job to stop before trying again. ".repeat(8);
             let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             pane.update_in(cx, |pane, window, cx| {
@@ -6370,16 +6360,15 @@ mod tests {
             assert!(form.contains(&reset.center()));
 
             let notices = studio.read_with(cx, |studio, _| studio.notices.clone());
-            seed_overflow_notices(&notices, SYNC_ERROR, cx);
+            seed_overflow_notices(&notices, &sync_error, cx);
             redraw(cx);
             check_compact_page_navigation(cx);
 
-            let host = cx.debug_bounds("studio-notices")?;
             let form = cx.debug_bounds("settings-form-viewport")?;
-            assert!(host.top() >= form.bottom());
-            let scroll = notices.read_with(cx, |notices, _| notices.test_scroll_handle());
-            check_priority_text(cx, &scroll, SYNC_ERROR)?;
-
+            let scroll = notices.read_with(cx, |notices, _| {
+                notices.test_message_scroll(NoticeSource::Sync)
+            })?;
+            check_priority_text(cx, &notices, &scroll, &sync_error)?;
             scroll_at(cx, form.center(), -1500.);
             click(cx, "reset-style")?;
             assert_eq!(
@@ -6393,44 +6382,30 @@ mod tests {
             // dismissal still prove the form does not move.
             let reset = cx.debug_bounds("reset-style")?;
             assert!(form.contains(&reset.center()));
-            notices.update(cx, |notices, cx| {
-                notices.update(&NoticeEvent::Show(
-                    NoticeSource::Appearance,
-                    NoticeLevel::Success,
-                    "Appearance reset fixture".into(),
-                ));
-                cx.notify();
-            });
-            redraw(cx);
-            // The long priority error can occupy the first viewport. Reveal the next
-            // card before checking the announcement, without moving the form.
-            let priority = cx.debug_bounds(SYNC.0)?;
-            scroll_at(cx, host.center(), -f32::from(priority.size.height));
-            let appearance_notice = cx.debug_bounds("studio-notice-message-appearance")?;
-            assert!(scroll.bounds().contains(&appearance_notice.center()));
-            assert_notice(cx, APPEARANCE.0, "Appearance reset fixture", true)?;
-
-            scroll_at(cx, host.center(), 1_500.);
-            assert!(
-                !cx.debug_bounds(SCHEDULE.1)
-                    .is_some_and(|oldest| scroll.bounds().contains(&oldest.center()))
+            project_notice(
+                &notices,
+                NoticeSource::Appearance,
+                NoticeLevel::Success,
+                "Appearance reset fixture",
+                cx,
             );
-            reach_oldest_by_keyboard(cx, &scroll)?;
-            let reset = cx.debug_bounds("reset-style")?;
-            for _ in 0..5 {
-                if scroll.offset().y == px(0.) {
-                    break;
-                }
-                cx.simulate_keystrokes("pageup");
-                redraw(cx);
-            }
-            assert_eq!(scroll.offset().y, px(0.));
-            scroll_at(cx, host.center(), -1_500.);
-            assert!(scroll.offset().y < px(0.));
+            assert_notice(cx, APPEARANCE.0, "Appearance reset fixture", true)?;
+            expand_stack(cx, APPEARANCE.0)?;
+            let oldest = notices.read_with(cx, |notices, _| {
+                notices.test_dismiss_focus(NoticeSource::Schedule)
+            })?;
+            focus_by_tab(cx, &oldest);
             assert_eq!(cx.debug_bounds("reset-style"), Some(reset));
-            dismiss_oldest_by_keyboard(cx)?;
-            dismiss_remaining_notices(cx, [SYNC, APPEARANCE, WATCH, CREDENTIALS])?;
-            assert!(cx.debug_bounds("studio-notices").is_none());
+            press_enter(cx)?;
+            assert!(cx.debug_bounds(SCHEDULE.0).is_none());
+            assert!(cx.update(|window, app| window.focused(app).is_some() && !oldest.is_focused(window)));
+            assert_notice(cx, APPEARANCE.0, "Appearance reset fixture", true)?;
+            for ids in [SYNC, APPEARANCE, WATCH, CREDENTIALS] {
+                dismiss(cx, ids)?;
+            }
+            for ids in [SCHEDULE, SYNC, APPEARANCE, WATCH, CREDENTIALS] {
+                assert!(cx.debug_bounds(ids.0).is_none());
+            }
             assert!(
                 cx.debug_bounds("settings-form-viewport")?
                     .contains(&cx.debug_bounds("reset-style")?.center())
@@ -6457,139 +6432,105 @@ mod tests {
             sync_error: &str,
             cx: &mut VisualTestContext,
         ) {
-            notices.update(cx, |notices, cx| {
-                // Make the global failure older than all four Settings successes.
-                notices.update(&NoticeEvent::Show(
-                    NoticeSource::Sync,
-                    NoticeLevel::Error,
-                    sync_error.into(),
-                ));
-                for (source, label) in [
-                    (NoticeSource::Schedule, "Schedule completion fixture"),
-                    (NoticeSource::Credentials, "Credentials completion fixture"),
-                    (NoticeSource::Watch, "Watch completion fixture"),
-                    (NoticeSource::Appearance, "Appearance completion fixture"),
-                ] {
-                    notices.update(&NoticeEvent::Show(
-                        source,
-                        NoticeLevel::Success,
-                        label.into(),
-                    ));
-                }
-                cx.notify();
-            });
+            // The oldest (global) error keeps its separate anchor while the newer
+            // Settings successes share a Kit stack and retain independent actions.
+            project_notice(
+                notices,
+                NoticeSource::Sync,
+                NoticeLevel::Error,
+                sync_error,
+                cx,
+            );
+            for (source, label) in [
+                (NoticeSource::Schedule, "Schedule completion fixture"),
+                (NoticeSource::Credentials, "Credentials completion fixture"),
+                (NoticeSource::Watch, "Watch completion fixture"),
+                (NoticeSource::Appearance, "Appearance completion fixture"),
+            ] {
+                project_notice(notices, source, NoticeLevel::Success, label, cx);
+            }
         }
 
-        fn dismiss_remaining_notices(
+        fn project_notice(
+            notices: &Entity<Notices>,
+            source: NoticeSource,
+            level: NoticeLevel,
+            text: &str,
             cx: &mut VisualTestContext,
-            notices: [(&'static str, &'static str); 4],
-        ) -> Option<()> {
-            for ids in notices {
-                let host = cx.debug_bounds("studio-notices")?;
-                scroll_at(cx, host.center(), 1_500.);
-                dismiss(cx, ids)?;
-            }
-            Some(())
+        ) {
+            cx.update(|window, app| {
+                notices.update(app, |notices, cx| {
+                    notices.update(&NoticeEvent::Show(source, level, text.into()), window, cx);
+                })
+            });
+            redraw(cx);
         }
 
         fn check_priority_text(
             cx: &mut VisualTestContext,
+            notices: &Entity<Notices>,
             scroll: &gpui::ScrollHandle,
             label: &str,
         ) -> Option<()> {
-            let viewport = scroll.bounds();
-            let error = cx.debug_bounds(SYNC.0)?;
+            let message = cx.debug_bounds("studio-notice-message-sync")?;
             let dismiss = cx.debug_bounds(SYNC.1)?;
-            let text = cx.debug_bounds("studio-notice-message-sync")?;
+            let viewport = cx.update(|window, _| window.fully_visible_bounds());
             assert!(
-                f32::from(error.top() - viewport.top()).abs() <= 2.,
-                "priority error must start at the viewport head: {error:?}, {viewport:?}"
+                viewport.contains(&message.origin) && viewport.contains(&message.bottom_right())
             );
             assert!(
                 viewport.contains(&dismiss.center()),
-                "priority Dismiss must be immediately reachable: {dismiss:?}, {viewport:?}"
-            );
-            assert!(
-                error.left() >= viewport.left()
-                    && error.right() <= viewport.right()
-                    && text.left() >= error.left()
-                    && text.right() <= error.right(),
-                "no horizontal overflow: card={error:?}, text={text:?}, viewport={viewport:?}"
-            );
-            assert!(
-                text.top() >= viewport.top()
-                    && text.top() < viewport.bottom()
-                    && text.size.height > dismiss.size.height,
-                "the wrapped error must start visibly: text={text:?}, button={dismiss:?}, viewport={viewport:?}"
+                "priority Dismiss stays reachable"
             );
             assert!(tree(cx)?.contains(label));
-
-            // Clipping the tail is expected when a long error exceeds the notice viewport.
-            let overflow = text.bottom() - viewport.bottom();
-            if overflow > px(0.) {
-                scroll_at(cx, viewport.center(), -f32::from(overflow + px(2.)));
-                let tail = cx.debug_bounds("studio-notice-message-sync")?;
-                assert!(scroll.offset().y < px(0.));
-                assert!(
-                    tail.bottom() > viewport.top() && tail.bottom() <= viewport.bottom(),
-                    "the same error's final line must be reachable: {tail:?}, {viewport:?}"
-                );
-                scroll_at(cx, viewport.center(), 1_500.);
-            }
-            assert_eq!(scroll.offset().y, px(0.));
-            Some(())
-        }
-
-        fn reach_oldest_by_keyboard(
-            cx: &mut VisualTestContext,
-            scroll: &gpui::ScrollHandle,
-        ) -> Option<()> {
-            focus_search(cx);
-            for _ in 0..20 {
-                let snapshot: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
-                if snapshot["nodes"][snapshot["gpui_focus"].as_str()?]["aria"]["label"]
-                    == "Thông báo cài đặt"
-                {
-                    break;
-                }
-                cx.simulate_keystrokes("tab");
+            let max = scroll.max_offset().y;
+            assert!(max > px(0.), "the fixture must exceed the message viewport");
+            scroll_at(cx, message.center(), -f32::from(max + px(1.)));
+            assert_eq!(
+                scroll.offset().y,
+                -max,
+                "the final line is reachable by wheel"
+            );
+            // Tab back from the real Dismiss control to the receipt body; a
+            // keyboard-only user can page in both directions without moving the form.
+            let button = notices.read_with(cx, |notices, _| {
+                notices.test_dismiss_focus(NoticeSource::Sync)
+            })?;
+            focus_by_tab(cx, &button);
+            cx.simulate_keystrokes("shift-tab");
+            for _ in 0..(f32::from(max) / f32::from(message.size.height)).ceil() as usize + 1 {
+                cx.simulate_keystrokes("pageup");
                 redraw(cx);
             }
             assert_eq!(scroll.offset().y, px(0.));
             cx.simulate_keystrokes("pagedown");
             redraw(cx);
-            assert!(tree(cx)?.contains("Thông báo cài đặt"));
             assert!(
                 scroll.offset().y < px(0.),
-                "Page Down must scroll the focused notice viewport: bounds={:?}, max={:?}",
-                scroll.bounds(),
-                scroll.max_offset()
-            );
-            for _ in 0..5 {
-                if cx
-                    .debug_bounds(SCHEDULE.1)
-                    .is_some_and(|oldest| scroll.bounds().contains(&oldest.center()))
-                {
-                    return Some(());
-                }
-                cx.simulate_keystrokes("pagedown");
-                redraw(cx);
-            }
-            assert!(
-                cx.debug_bounds(SCHEDULE.1)
-                    .is_some_and(|oldest| scroll.bounds().contains(&oldest.center())),
-                "keyboard scrolling must reveal Dismiss even when the stack spans several pages"
+                "the focused message takes Page Down"
             );
             Some(())
         }
 
-        fn dismiss_oldest_by_keyboard(cx: &mut VisualTestContext) -> Option<()> {
-            // From the viewport, Tab through the five independent Dismiss buttons.
-            for _ in 0..5 {
+        fn expand_stack(cx: &mut VisualTestContext, front: &'static str) -> Option<()> {
+            let bounds = cx.debug_bounds(front)?;
+            cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+            redraw(cx);
+            Some(())
+        }
+
+        fn focus_by_tab(cx: &mut VisualTestContext, target: &gpui::FocusHandle) {
+            for _ in 0..100 {
+                if cx.update(|window, _| target.is_focused(window)) {
+                    return;
+                }
                 cx.simulate_keystrokes("tab");
                 redraw(cx);
             }
-            let focused = cx.update(|window, app| window.focused(app))?;
+            panic!("The mounted Kit dismissal must be reachable by Tab");
+        }
+
+        fn press_enter(cx: &mut VisualTestContext) -> Option<()> {
             let enter = gpui::Keystroke::parse("enter").ok()?;
             cx.simulate_event(gpui::KeyDownEvent {
                 keystroke: enter.clone(),
@@ -6598,12 +6539,6 @@ mod tests {
             });
             cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
             redraw(cx);
-            assert!(cx.debug_bounds(SCHEDULE.0).is_none());
-            assert!(
-                cx.update(
-                    |window, app| window.focused(app).is_some() && !focused.is_focused(window)
-                )
-            );
             Some(())
         }
 
@@ -6622,8 +6557,8 @@ mod tests {
             cx: &mut VisualTestContext,
             (id, button): (&'static str, &'static str),
         ) -> Option<()> {
-            let host = cx.debug_bounds("studio-notices")?;
             let control = cx.debug_bounds(button)?;
+            let host = cx.update(|window, _| window.fully_visible_bounds());
             assert!(
                 host.contains(&control.center()),
                 "{button} must be reachable"

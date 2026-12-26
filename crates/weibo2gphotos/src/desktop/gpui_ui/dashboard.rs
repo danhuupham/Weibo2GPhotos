@@ -2384,10 +2384,11 @@ mod tests {
         assert!(cx.debug_bounds("studio-controls-loading").is_some());
         assert!(cx.debug_bounds(ALL_ALBUMS_SYNC_LABEL).is_none());
 
-        studio.update(cx, |studio, cx| {
-            // Open the real panel before any asynchronous snapshot can settle.
-            studio.activity_open = true;
-            cx.notify();
+        cx.update(|window, app| {
+            studio.update(app, |studio, cx| {
+                // Open the real Sheet, preserving the pending loader fixture.
+                studio.toggle_activity(window, cx);
+            });
         });
         let activity = studio_loader_labels(cx).expect("read the pending Activity panel");
         assert!(activity.contains("Checking Studio status…"));
@@ -2403,9 +2404,8 @@ mod tests {
         assert!(cx.debug_bounds("activity-status-loading").is_none());
         assert!(cx.debug_bounds("copy-diagnostics").is_some());
 
-        studio.update(cx, |studio, cx| {
-            studio.activity_open = false;
-            cx.notify();
+        cx.update(|window, app| {
+            studio.update(app, |studio, cx| studio.close_activity(window, cx));
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("dashboard-chart-3D").is_some());

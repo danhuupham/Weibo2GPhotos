@@ -144,29 +144,38 @@ class FractionalTests(unittest.TestCase):
     def test_fractional_dialog_geometry_requires_real_owned_focus_and_scale(self):
         for percent, scale in (("125", 1.25), ("150", 1.5)):
             with self.subTest(percent=percent):
-                width = int(540 * scale)
-                dialog = (250, 180, width, 300)
-                keep = (300, 400, 100, 40)
-                discard = (440, 400, 230, 40)
+                host = (0, 0, int(960 * scale), int(560 * scale))
+                width = int(506 * scale)
+                x = round((host[2] - width) / 2)
+                y = round(host[3] / 2 + 0.875 * 18 * scale - 150)
+                content = (x, y, width, 300)
+                keep = (x + 55, y + 200, 100, 40)
+                discard = (x + 195, y + 200, 230, 40)
                 view = tree(focused=True)
-                valid = (dialog, keep, discard)
+                valid = (host, content, keep, discard)
                 self.assertEqual(driver.verify_fractional_dialog(percent, view, 7, 42, valid),
                                  (960, 560, width))
                 # AccessKit truncates floating-point bounds to integer device pixels.
                 self.assertEqual(driver.verify_fractional_dialog(
-                    percent, view, 7, 42, ((250, 180, width - 1, 300), keep, discard)),
-                    (960, 560, width - 1))
+                    percent, view, 7, 42, (host, (x, y, int(506 * scale + 1), 300), keep, discard)),
+                    (960, 560, int(506 * scale + 1)))
                 for bad in (
-                        ((250, 180, 540, 300), keep, discard),  # integer-scale fallback
-                        ((100, 180, 1080, 300), keep, discard),
-                        ((250, 180, width + 2, 300), keep, discard),
-                        ((-1, 180, width, 300), keep, discard),
-                        ((1000, 180, width, 300), keep, discard),
-                        (dialog, (300, 400, 0, 40), discard),
-                        (dialog, (300, 400, True, 40), discard),
-                        (dialog, (300, 400, 100, 40), (350, 400, 230, 40)),
-                        (dialog, keep, (250 + width, 400, 230, 40))):
+                        valid[1:], (*valid, keep), (host, content[:3], keep, discard),
+                        (host, (x, y, 506, 300), keep, discard),  # integer-scale fallback
+                        (host, (x, y, 1080, 300), keep, discard),
+                        (host, (x, y, width + 3, 300), keep, discard),
+                        (content, host, keep, discard), (content, content, keep, discard),
+                        (host, (-1, y, width, 300), keep, discard),
+                        (host, (1000, y, width, 300), keep, discard),
+                        (host, content, (x, y, 0, 40), discard),
+                        (host, content, (x, y, True, 40), discard),
+                        (host, content, keep, keep),
+                        (host, content, keep, (x + width, y, 230, 40))):
                     with self.subTest(bounds=bad), self.assertRaises(driver.FixtureError):
+                        driver.verify_fractional_dialog(percent, view, 7, 42, bad)
+                for dx, dy in ((-3, 0), (3, 0), (0, -3), (0, 3), (48, 0), (0, 48)):
+                    bad = (host, *((a + dx, b + dy, w, h) for a, b, w, h in valid[1:]))
+                    with self.subTest(offset=(dx, dy)), self.assertRaises(driver.FixtureError):
                         driver.verify_fractional_dialog(percent, view, 7, 42, bad)
                 for changes in (dict(pid=8), dict(id=43), dict(visible=False),
                                 dict(shell="xwayland"), dict(focused=False),
@@ -175,7 +184,7 @@ class FractionalTests(unittest.TestCase):
                         driver.verify_fractional_dialog(percent, tree(**({"focused": True} | changes)), 7, 42, valid)
 
     def test_fractional_dialog_bounds_require_unique_scoped_components(self):
-        scope = ("dialog", "keep", "discard")
+        scope = ("host", "content", "keep", "discard")
         atspi = Mock()
         nodes = [Mock() for _ in scope]
         visible, showing = atspi.StateType.VISIBLE, atspi.StateType.SHOWING
@@ -184,12 +193,12 @@ class FractionalTests(unittest.TestCase):
             node.get_component_iface.return_value.get_extents.return_value = Mock(x=1, y=2, width=3, height=4)
         matching = [(label, True, node) for label, node in zip(scope, nodes, strict=True)]
         self.assertEqual(driver.fractional_dialog_bounds(scope, matching, atspi),
-                         ((1, 2, 3, 4),) * 3)
+                         ((1, 2, 3, 4),) * 4)
         for node in nodes:
             node.get_component_iface.return_value.get_extents.assert_called_once_with(atspi.CoordType.WINDOW)
         for invalid in (matching[:-1], [*matching, matching[0]],
-                        [*matching, ("keep", False, nodes[1])],
-                        [*matching[:-1], ("discard", False, nodes[2])]):
+                        [*matching, ("content", False, nodes[1])],
+                        [*matching[:-1], ("discard", False, nodes[3])]):
             with self.subTest(matches=len(invalid)), self.assertRaises(driver.FixtureError):
                 driver.fractional_dialog_bounds(scope, invalid, atspi)
         nodes[2].get_component_iface.return_value.get_extents.return_value = None
@@ -200,7 +209,7 @@ class FractionalTests(unittest.TestCase):
             driver.fractional_dialog_bounds(scope, matching, atspi)
 
     def test_fractional_dialog_bounds_require_visible_and_showing(self):
-        scope = ("dialog", "keep", "discard")
+        scope = ("host", "content", "keep", "discard")
         atspi = Mock()
         nodes = [Mock() for _ in scope]
         visible, showing = atspi.StateType.VISIBLE, atspi.StateType.SHOWING

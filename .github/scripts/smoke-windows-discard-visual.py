@@ -30,7 +30,8 @@ DIRTY = (50024, "• Sync & schedules · Unsaved changes")
 DIALOG = (50032, "Discard unsaved changes?")
 KEEP = (50000, "Keep editing")
 DISCARD = (50000, "Discard changes and close")
-TARGETS = (DASHBOARD, SCHEDULE, TIMER, DIRTY, DIALOG, KEEP, DISCARD, ACCOUNTS)
+CONTENT = (50026, "Your edits in this work area have not been saved.")
+TARGETS = (DASHBOARD, SCHEDULE, TIMER, DIRTY, DIALOG, KEEP, DISCARD, ACCOUNTS, CONTENT)
 NAMES = tuple(name for _, name in TARGETS)
 KEYS = {"settings": 0x36, "tab": 9, "down": 0x28, "enter": 13, "end": 0x23,
         "backspace": 8, "one": 0x31, "escape": 27}
@@ -61,7 +62,7 @@ def parse_rows(output):
                 box = tuple(float(x) for x in coords)
             except ValueError:
                 raise RuntimeError("invalid dialog UIA rectangle") from None
-            geometric = node["visible"] and target in (DIALOG, KEEP, DISCARD)
+            geometric = node["visible"] and target in (DIALOG, CONTENT, KEEP, DISCARD)
             require(all(math.isfinite(x) for x in box) and
                     (box[2] > 0 and box[3] > 0 if geometric else box == (0., 0., 0., 0.)),
                     "invalid dialog UIA rectangle")
@@ -80,7 +81,7 @@ def contains(outer, inner):
     return a >= x and b >= y and a + c_ <= x + w and b + d <= y + h
 
 
-def modal_ready(state, focus, client):
+def modal_ready(state, focus, client, dpi):
     nodes, inside = state["all"], state["inside"]
     if focus not in (KEEP, DISCARD) or not (
             stage.present(nodes, DIALOG) and stage.focused(nodes, focus)
@@ -90,17 +91,24 @@ def modal_ready(state, focus, client):
                     and stage.matches(inside, target)[0]["enabled"]
                     and stage.matches(nodes, target)[0]["id"] == stage.matches(inside, target)[0]["id"]
                     and stage.matches(nodes, target)[0]["rect"] == stage.matches(inside, target)[0]["rect"]
-                    for target in (KEEP, DISCARD))
+                    for target in (CONTENT, KEEP, DISCARD))
             and not any(stage.matches(nodes, target) for target in (TIMER, SCHEDULE, DIRTY, DASHBOARD, ACCOUNTS))):
         return False
-    card = stage.matches(nodes, DIALOG)[0]["rect"]
+    host = stage.matches(nodes, DIALOG)[0]["rect"]
+    card = stage.matches(inside, CONTENT)[0]["rect"]
     x, y, w, h = client
     a, b, cw, ch = card
     keep, discard = (stage.matches(inside, target)[0]["rect"] for target in (KEEP, DISCARD))
     separate = (keep[0] + keep[2] <= discard[0] or discard[0] + discard[2] <= keep[0]
                 or keep[1] + keep[3] <= discard[1] or discard[1] + discard[3] <= keep[1])
-    return (contains(client, card) and abs(a + cw / 2 - x - w / 2) <= 2
-            and abs(b + ch / 2 - y - h / 2) <= 2
+    # Kit's 540px surface has 1px borders and 16px side padding. The
+    # content starts below the title (1.25rem) and its 0.5rem gap; the
+    # symmetric border/padding cancel when reconstructing the popup center.
+    scale = dpi / 96
+    return (dpi > 0 and host == client and contains(host, card)
+            and abs(cw - 506 * scale) <= 1
+            and abs(a + cw / 2 - x - w / 2) <= 2
+            and abs(b + ch / 2 - 0.875 * 16 * scale - y - h / 2) <= 2
             and contains(card, keep) and contains(card, discard) and separate)
 
 
@@ -128,20 +136,24 @@ def send_key(api, hwnd, pid, key, state, target=None):
     require(key in KEYS, "unapproved discard-visual key")
     nodes = state["all"]
     dialog = bool(stage.matches(nodes, DIALOG))
+
+    def ready(action):
+        return modal_ready(state, action, client_box(api, hwnd), api.GetDpiForWindow(hwnd))
+
     if key == "settings":
         require(not dialog and stage.present(nodes, DASHBOARD), "Settings entry requires Dashboard")
     elif key == "tab":
-        require(not dialog or modal_ready(state, KEEP, client_box(api, hwnd)),
+        require(not dialog or ready(KEEP),
                 "dialog Tab requires focused Keep editing")
     elif key == "down":
         require(not dialog and stage.focused(nodes, ACCOUNTS) and stage.present(nodes, SCHEDULE),
                 "Down requires focused Accounts and visible Sync & schedules")
     elif key == "enter":
         require((target == SCHEDULE and not dialog and stage.focused(nodes, SCHEDULE)) or
-                (target == DISCARD and dialog and modal_ready(state, DISCARD, client_box(api, hwnd))),
+                (target == DISCARD and dialog and ready(DISCARD)),
                 "Enter requires exact intended synthetic control")
     elif key == "escape":
-        require(dialog and modal_ready(state, KEEP, client_box(api, hwnd)),
+        require(dialog and ready(KEEP),
                 "Escape requires exact dirty-close confirmation")
     else:
         expected = {"end": 0, "backspace": 0, "one": 1}[key]
@@ -305,6 +317,9 @@ class DiscardJourney(stage.Journey):
     def key(self, key, target=None):
         send_key(self.api, self.hwnd, self.process.pid, key, self.state(), target)
 
+    def ready(self, state, focus, box=None):
+        return modal_ready(state, focus, box or self.box(), self.api.GetDpiForWindow(self.hwnd))
+
     def box(self):
         return client_box(self.api, self.hwnd)
 
@@ -316,7 +331,7 @@ class DiscardJourney(stage.Journey):
         stage.foreground(self.api, self.hwnd, self.process.pid)
         require(self.api.PostMessageW(self.hwnd, 0x10, 0, 0), "owned Close request failed")
         self.wait("centered discard confirmation with Keep editing focused",
-                  lambda s: modal_ready(s, KEEP, self.box()))
+                  lambda s: self.ready(s, KEEP))
 
     def run(self):
         before = stage.snapshot(self.home)
@@ -339,10 +354,10 @@ class DiscardJourney(stage.Journey):
         # after the one owned client capture; no artifact from unverified state.
         box = self.box()
         state = self.state()
-        require(self.box() == box and modal_ready(state, KEEP, box)
+        require(self.box() == box and self.ready(state, KEEP, box)
                 and stage.snapshot(self.home) == before, "discard confirmation not ready for capture")
         png = bounded_capture(self.home, self.env, self.hwnd, self.process.pid, box, self.deadline)
-        require(self.box() == box and modal_ready(self.state(), KEEP, box)
+        require(self.box() == box and self.ready(self.state(), KEEP, box)
                 and self.box() == box and stage.snapshot(self.home) == before,
                 "discard confirmation changed during capture")
         print(f"Candidate native discard client PNG {box[2]}x{box[3]}, DPI {self.api.GetDpiForWindow(self.hwnd)}; live UIA Keep editing focus verified. Inspect image pixels separately.", flush=True)
@@ -352,7 +367,7 @@ class DiscardJourney(stage.Journey):
         require(stage.snapshot(self.home) == before, "Escape changed saved fixture")
         self.close_dirty()
         self.key("tab")
-        self.wait("explicit Discard focused", lambda s: modal_ready(s, DISCARD, self.box()))
+        self.wait("explicit Discard focused", lambda s: self.ready(s, DISCARD))
         require(stage.snapshot(self.home) == before, "Tab changed saved fixture")
         self.key("enter", DISCARD)
         remaining = self.deadline - time.monotonic()

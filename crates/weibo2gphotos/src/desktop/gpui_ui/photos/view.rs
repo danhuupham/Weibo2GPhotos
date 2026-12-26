@@ -1083,7 +1083,7 @@ impl PhotosPane {
                 div().w_full().flex_none().child(content)
             } else {
                 // Kit's vertical scrollbar hides itself when the grid fits without overflow,
-                // and appears only if transient notices or wrapped filters shrink the gallery.
+                // and appears only if wrapped filters shrink the gallery.
                 div()
                     .relative()
                     .w_full()
@@ -2298,10 +2298,7 @@ impl Render for PhotosPane {
                             })
                             .child(content),
                     )
-                    .when(compact, |wrap| wrap.vertical_scrollbar(&self.body_scroll))
-                    .when(!self.dialog_is_open(), |body| {
-                        body.children(self.notices.clone())
-                    }),
+                    .when(compact, |wrap| wrap.vertical_scrollbar(&self.body_scroll)),
             )
             .child(self.footer(window, cx))
             // Closed overlays must not contribute to the parent's flex gaps.

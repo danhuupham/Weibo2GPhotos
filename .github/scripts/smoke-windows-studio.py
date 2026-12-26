@@ -65,7 +65,8 @@ Mark-Stage 'conditions'
 [string[]]$names = $env:W2G_UIA_NAMES.Split([char]'|')
 $visual = $env:W2G_UIA_VISUAL -eq 'discard'
 if ((-not $visual -and $names.Length -ne 18) -or
-        ($visual -and ($names.Length -ne 8 -or $names[7] -ne 'Accounts' -or $names[2] -ne 'Live Feed Watch interval in minutes'))) {
+        ($visual -and ($names.Length -ne 9 -or $names[7] -ne 'Accounts' -or
+            $names[8] -ne 'Your edits in this work area have not been saved.' -or $names[2] -ne 'Live Feed Watch interval in minutes'))) {
     throw 'Unexpected fixture name set'
 }
 $conditions = @($P::new($A::HasKeyboardFocusProperty, $true))
@@ -110,7 +111,8 @@ function Read-Nodes($element, [string]$tag) {
             }
             [double[]]$box = @(0., 0., 0., 0.)
             if ($visible -eq 1 -and (($index -eq 4 -and $kind -eq 50032) -or
-                    ($index -ge 5 -and $kind -eq 50000))) {
+                    (($index -eq 5 -or $index -eq 6) -and $kind -eq 50000) -or
+                    ($index -eq 8 -and $kind -eq 50026))) {
                 $rect = $current.BoundingRectangle
                 $box = @($rect.X, $rect.Y, $rect.Width, $rect.Height)
             }
@@ -138,7 +140,23 @@ if (-not $visual) {
 }
 Mark-Stage 'find_all'
 $overlays = $root.FindAll($scope, $overlayCondition)
-if ($overlays.Count -eq 1) { Read-Nodes ($overlays[0]) 'D' }
+if ($overlays.Count -eq 1) {
+    if ($visual) {
+        # The Kit dialog host spans the client. Only the named content Group
+        # and its two buttons belong to the drawable confirmation.
+        $groupCondition = [System.Windows.Automation.AndCondition]::new(
+            $P::new($A::NameProperty, $names[8]),
+            $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Group))
+        $groups = $overlays[0].FindAll($scope, $groupCondition)
+        $buttons = $P::new($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+        if ($groups.Count -eq 1 -and $overlays[0].FindAll($scope, $buttons).Count -eq 2 -and
+                $groups[0].FindAll($scope, $buttons).Count -eq 2) {
+            Read-Nodes ($overlays[0]) 'D'
+        }
+    } else {
+        Read-Nodes ($overlays[0]) 'D'
+    }
+}
 Mark-Stage 'serialize'
 foreach ($record in $records) { [Console]::Out.WriteLine($record) }
 [Console]::Out.WriteLine('UIA_OK')

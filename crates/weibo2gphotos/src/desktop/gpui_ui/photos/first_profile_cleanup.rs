@@ -204,7 +204,7 @@ fn review_archive_and_trash(
     open_activity(studio, pane, cx);
     cx.update(|window, app| {
         require(
-            studio.read(app).focus.is_focused(window),
+            studio.read(app).activity_panel_focus.is_focused(window),
             "Activity owns focus while Archive is pending",
         )
     })?;
@@ -213,7 +213,7 @@ fn review_archive_and_trash(
     cx.update(|window, app| {
         let root = studio.read(app);
         require(
-            root.activity_open && root.focus.is_focused(window),
+            root.activity_open && root.activity_panel_focus.is_focused(window),
             "Archive completion must not steal Activity focus",
         )?;
         require(
