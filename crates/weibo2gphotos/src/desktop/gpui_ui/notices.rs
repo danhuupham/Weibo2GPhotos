@@ -295,7 +295,7 @@ impl Render for Notices {
         let _palette = paint_scope(cx);
         let focus_accent = cx.theme().primary;
         // Kit window notifications paint above dialogs. Mount this host within
-        // Studio instead: above the Photos pager, or in the Settings menu lane.
+        // Studio instead: above the Photos pager, or below the Settings pane.
         let host = v_flex()
             .id("studio-notices")
             .debug_selector(|| "studio-notices".to_owned())
@@ -334,11 +334,12 @@ impl Render for Notices {
         if in_settings {
             // The scrollbar is a sibling, outside of the scrolled content.
             div()
-                .size_full()
+                .w_full()
+                .h_16()
+                .flex_none()
                 .relative()
                 .flex()
                 .flex_col()
-                .justify_end()
                 .child(host)
                 .vertical_scrollbar(&self.scroll)
                 .into_any_element()

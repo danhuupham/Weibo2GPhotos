@@ -1764,11 +1764,7 @@ mod interaction_tests {
         cx.simulate_click(connections.center(), Modifiers::default());
         cx.run_until_parked();
         assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Settings));
-        let appearance = cx
-            .debug_bounds("settings-Appearance")
-            .expect("another Settings section");
-        cx.simulate_click(appearance.center(), Modifiers::default());
-        cx.run_until_parked();
+        settings::select_page(cx, settings::Section::Appearance);
         assert!(cx.debug_bounds("settings-connections-content").is_none());
 
         cx.simulate_keystrokes("alt-1");
@@ -2150,7 +2146,7 @@ mod interaction_tests {
 
         // Ordinary navigation does not replace a dirty Settings draft silently.
         cx.simulate_keystrokes("alt-6");
-        click(cx, "settings-Schedule");
+        settings::select_page(cx, settings::Section::Schedule);
         click(cx, "timer-1");
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("12:34");
@@ -2657,7 +2653,7 @@ mod interaction_tests {
             "ctrl-s"
         };
         let saved = || Style::parse(&std::fs::read(&path).unwrap()).unwrap();
-        click(cx, "settings-Appearance");
+        settings::select_page(cx, settings::Section::Appearance);
         assert!(cx.debug_bounds("style-language-picker").is_none());
         // The toolbar and Launcher share this command. Cycling from System
         // back to the saved Dark scheme clears the draft without writing.
@@ -2673,7 +2669,7 @@ mod interaction_tests {
         assert!(!path.exists());
         click(cx, "style-color-scheme");
         click(cx, "style-option-Light");
-        click(cx, "settings-Language");
+        settings::select_page(cx, settings::Section::Language);
         assert!(cx.debug_bounds("style-color-scheme").is_none());
         // Saving an unchanged visible group never creates a file for the hidden draft.
         cx.simulate_keystrokes(save);
@@ -2700,7 +2696,7 @@ mod interaction_tests {
         // determines which part of a fresh two-group preview Ctrl+S saves.
         click(cx, "style-language-picker");
         click(cx, "style-option-English");
-        click(cx, "settings-search");
+        settings::focus_search(cx);
         cx.simulate_input("color scheme");
         cx.run_until_parked();
         assert!(cx.debug_bounds("style-language-picker").is_none());
@@ -2714,8 +2710,11 @@ mod interaction_tests {
             cx.update(|_, app| Style::current(app).language),
             Language::En
         );
+        settings::focus_search(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         assert!(screen(cx).is_some_and(|tree| tree.contains("Language · Unsaved changes")));
-        click(cx, "settings-Appearance");
+        settings::select_page(cx, settings::Section::Appearance);
         click_reset_appearance_defaults(cx);
         assert_eq!(
             cx.update(|_, app| Style::current(app).language),
@@ -2747,7 +2746,7 @@ mod interaction_tests {
         cx.simulate_resize(size(px(960.), px(560.)));
         cx.run_until_parked();
         cx.simulate_keystrokes("6");
-        click(cx, "settings-Language");
+        settings::select_page(cx, settings::Section::Language);
         pick_appearance_by_keyboard(
             cx,
             "style-language-picker",
@@ -2761,12 +2760,12 @@ mod interaction_tests {
         click(cx, "style-language-picker");
         assert_picker_search_prompt(cx, "Tìm tùy chọn");
         cx.simulate_keystrokes("escape");
-        click(cx, "settings-Appearance");
+        settings::select_page(cx, settings::Section::Appearance);
         click(cx, "style-color-scheme");
         click(cx, "style-option-Sáng");
         click(cx, "cancel-style");
         assert_eq!(&*gpui_component::locale(), "en");
-        click(cx, "settings-Language");
+        settings::select_page(cx, settings::Section::Language);
         click(cx, "style-language-picker");
         assert_picker_search_prompt(cx, "Search options");
         click(cx, "style-option-System");
@@ -2780,10 +2779,10 @@ mod interaction_tests {
         assert!(!path.exists());
         for (width, height) in [(960., 560.), (1440., 900.), (1600., 900.)] {
             cx.simulate_resize(size(px(width), px(height)));
-            click(cx, "settings-Language");
+            settings::select_page(cx, settings::Section::Language);
             click(cx, "style-language-picker");
             click(cx, "style-option-Tiếng Việt");
-            click(cx, "settings-Appearance");
+            settings::select_page(cx, settings::Section::Appearance);
             click(cx, "style-color-scheme");
             click(cx, "style-option-Sáng");
             pick_appearance_by_keyboard(
@@ -2848,7 +2847,7 @@ mod interaction_tests {
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.run_until_parked();
         cx.simulate_keystrokes("6");
-        click(cx, "settings-Appearance");
+        settings::select_page(cx, settings::Section::Appearance);
         let original = cx.update(|_, cx| (Style::current(cx), cx.theme().background));
         let select_font = |cx: &mut gpui::VisualTestContext| {
             click(cx, "style-font-picker");
@@ -2893,7 +2892,7 @@ mod interaction_tests {
         cx.simulate_resize(size(px(1440.), px(900.)));
         cx.run_until_parked();
         cx.simulate_keystrokes("6");
-        click(cx, "settings-Appearance");
+        settings::select_page(cx, settings::Section::Appearance);
         assert!(cx.debug_bounds("style-Accent-0").is_none());
         let color = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| (cx.theme().background, Style::current(cx)))
@@ -2987,12 +2986,12 @@ mod interaction_tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         cx.simulate_keystrokes("6");
-        click(cx, "settings-search");
+        settings::focus_search(cx);
         cx.simulate_input("dong bo");
         assert!(screen(cx).is_some_and(
             |tree| tree.contains("Daily sync times") && !tree.contains("Paste GP_AUTH_DATA")
         ));
-        click(cx, "settings-Schedule");
+        settings::select_page(cx, settings::Section::Schedule);
         click(cx, "timer-1");
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("12:3");
@@ -3050,7 +3049,7 @@ mod interaction_tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         cx.simulate_keystrokes("6");
-        click(cx, "settings-Schedule");
+        settings::select_page(cx, settings::Section::Schedule);
         click(cx, "timer-1");
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("12:34");
@@ -3111,7 +3110,7 @@ mod interaction_tests {
                 cx.simulate_accessibility_activation();
                 cx.run_until_parked();
                 cx.simulate_keystrokes("6");
-                click(cx, "settings-Schedule");
+                settings::select_page(cx, settings::Section::Schedule);
                 click(cx, "timer-1");
                 cx.simulate_keystrokes("ctrl-a");
                 cx.simulate_input("12:34");
@@ -3154,7 +3153,7 @@ mod interaction_tests {
                 // Return to dirty Settings and explicitly confirm Close.
                 cx.simulate_resize(size(px(1440.), px(900.)));
                 cx.simulate_keystrokes("6");
-                click(cx, "settings-Schedule");
+                settings::select_page(cx, settings::Section::Schedule);
                 click(cx, "timer-1");
                 cx.simulate_keystrokes("ctrl-a");
                 cx.simulate_input("12:34");
@@ -3337,7 +3336,7 @@ mod interaction_tests {
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         cx.simulate_keystrokes("6");
-        click(cx, "settings-Schedule");
+        settings::select_page(cx, settings::Section::Schedule);
         click(cx, "timer-1");
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("12:34");

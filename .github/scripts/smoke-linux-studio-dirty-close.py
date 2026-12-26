@@ -75,7 +75,8 @@ class DirtyClose:
         self.preferences = home / "studio-preferences.json"
         self.original_preferences = (home / "preferences.before").read_bytes()
         schedule, field, dialog, keep, discard = LABELS[language]
-        self.schedule = (Atspi.Role.TOGGLE_BUTTON, schedule)
+        self.accounts = (Atspi.Role.TREE_ITEM, "Tài khoản" if language == "vi" else "Accounts")
+        self.schedule = (Atspi.Role.TREE_ITEM, schedule)
         self.field = (Atspi.Role.ENTRY, field)
         self.dialog = (Atspi.Role.DIALOG, dialog)
         self.keep = (Atspi.Role.PUSH_BUTTON, keep)
@@ -236,7 +237,9 @@ class DirtyClose:
         command("xdotool", "windowactivate", "--sync", str(int(self.xid, 16)))
         self.cancel_profile_removal()
         self.keys("alt+6")
-        self.tab_to(self.schedule)
+        self.tab_to(self.accounts)
+        self.keys("Down")
+        self.wait("focused schedule page", lambda focus, _: focus == self.schedule)
         self.keys("Return")
         self.tab_to(self.field)
         self.read_times(SEED)

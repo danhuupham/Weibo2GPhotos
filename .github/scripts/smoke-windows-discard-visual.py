@@ -23,15 +23,16 @@ spec.loader.exec_module(stage)
 probe, uia, require = stage.probe, stage.uia, stage.require
 
 DASHBOARD = stage.DASHBOARD
-SCHEDULE = (50000, "Sync & schedules")
+ACCOUNTS = (50024, "Accounts")  # UIA_TreeItemControlTypeId
+SCHEDULE = (50024, "Sync & schedules")
 TIMER = (50004, "Live Feed Watch interval in minutes")
-DIRTY = (50000, "Sync & schedules · Unsaved changes")
+DIRTY = (50024, "Sync & schedules · Unsaved changes")
 DIALOG = (50032, "Discard unsaved changes?")
 KEEP = (50000, "Keep editing")
 DISCARD = (50000, "Discard changes and close")
-TARGETS = (DASHBOARD, SCHEDULE, TIMER, DIRTY, DIALOG, KEEP, DISCARD)
+TARGETS = (DASHBOARD, SCHEDULE, TIMER, DIRTY, DIALOG, KEEP, DISCARD, ACCOUNTS)
 NAMES = tuple(name for _, name in TARGETS)
-KEYS = {"settings": 0x36, "tab": 9, "enter": 13, "end": 0x23,
+KEYS = {"settings": 0x36, "tab": 9, "down": 0x28, "enter": 13, "end": 0x23,
         "backspace": 8, "one": 0x31, "escape": 27}
 CAPTURE = "w2g-discard-dialog-proof.png"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -90,7 +91,7 @@ def modal_ready(state, focus, client):
                     and stage.matches(nodes, target)[0]["id"] == stage.matches(inside, target)[0]["id"]
                     and stage.matches(nodes, target)[0]["rect"] == stage.matches(inside, target)[0]["rect"]
                     for target in (KEEP, DISCARD))
-            and not any(stage.matches(nodes, target) for target in (TIMER, SCHEDULE, DIRTY, DASHBOARD))):
+            and not any(stage.matches(nodes, target) for target in (TIMER, SCHEDULE, DIRTY, DASHBOARD, ACCOUNTS))):
         return False
     card = stage.matches(nodes, DIALOG)[0]["rect"]
     x, y, w, h = client
@@ -132,6 +133,9 @@ def send_key(api, hwnd, pid, key, state, target=None):
     elif key == "tab":
         require(not dialog or modal_ready(state, KEEP, client_box(api, hwnd)),
                 "dialog Tab requires focused Keep editing")
+    elif key == "down":
+        require(not dialog and stage.focused(nodes, ACCOUNTS) and stage.present(nodes, SCHEDULE),
+                "Down requires focused Accounts and visible Sync & schedules")
     elif key == "enter":
         require((target == SCHEDULE and not dialog and stage.focused(nodes, SCHEDULE)) or
                 (target == DISCARD and dialog and modal_ready(state, DISCARD, client_box(api, hwnd))),
@@ -318,7 +322,9 @@ class DiscardJourney(stage.Journey):
         before = stage.snapshot(self.home)
         self.wait("owned Dashboard", lambda s: stage.present(s["all"], DASHBOARD), limit=30)
         self.key("settings")
-        self.tab_to(SCHEDULE)
+        self.tab_to(ACCOUNTS)
+        self.key("down")
+        self.wait("focused schedule page", lambda s: stage.focused(s["all"], SCHEDULE))
         self.key("enter", SCHEDULE)
         self.tab_to(TIMER)
         self.wait("exact focused synthetic timer", lambda s: timer_ready(s, 0))

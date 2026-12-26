@@ -247,6 +247,15 @@ the new read completes.
 
 #### Settings
 
+[SettingsPane](../../crates/weibo2gphotos/src/desktop/gpui_ui/settings.rs)
+keeps the drafts and passes a single `SettingsState` to GPUI Kit's `Settings`.
+Each `SettingPage` groups related controls in a `SettingGroup`. Items in one
+draft share English, Vietnamese and unaccented `SettingItem::keywords` so a
+search for **dong bo** or **cleanup mode** keeps the schedule, its warnings
+and its actions together. Kit filters the sidebar, shows one matching page
+and resets the list when the query changes. Escape in the search box clears
+the query and keeps the current page selected.
+
 **Accounts** checks status without fetching account data from either service.
 Windows uses the OS keyring for editing credentials, offering **Sign in with
 QR…**
@@ -268,16 +277,17 @@ separate drafts, Save and Revert controls, and scoped Ctrl/Cmd+S.
 **Storage & diagnostics** shows the local database path and offers the same
 sanitized report as Activity. **Advanced** shows the configuration file path
 without editing it. Quit Studio before editing the configuration file.
-Search matches groups in English and Vietnamese, including unaccented input.
-Changing the matching groups or clearing the search returns the form to the top.
-Refining a search with the same matching groups retains the scroll position.
-**Language** has its own searchable picker;
-**Appearance & accessibility** holds visual preferences. Each group marks its
-own unsaved edits.
+
+**Language** has its own searchable picker. **Appearance & accessibility**
+holds visual preferences. Each page marks its own unsaved edits. Ctrl/Cmd+S
+saves only the displayed page. Empty results and **Accounts** never submit a
+draft. Credential fields stay masked and require explicit per-service actions.
+Notifications scroll below the workspace so they leave the page controls
+available even while a preview is pending.
+
 If no command or saved album matches, Quick Launcher also searches Settings
-groups. For example, enter **cleanup mode** and select **Settings · Sync &
-schedules** to open that group without saving or discarding other Settings
-drafts.
+pages. Enter **cleanup mode** and select **Settings · Sync & schedules** to
+clear the Settings query and open that page without changing other drafts.
 
 #### Appearance and language
 
@@ -294,9 +304,9 @@ tabular digits in the active font when native shaping confirms equal advances;
 otherwise they try the bundled monospace face or GPUI Kit's monospace family.
 Textual cells inherit the active font.
 Select **Apply appearance and language** to save both previews, or **Cancel
-preview** to return both groups to their last saved values. When only
-**Language** or **Appearance & accessibility** is visible, Ctrl/Cmd+S saves
-just that group; other drafts remain unsaved.
+preview** to restore both saved values. On **Language** or **Appearance &
+accessibility**, Ctrl/Cmd+S saves the current page and leaves the other
+preview pending.
 Resetting appearance defaults does not reset the selected language.
 
 ```json

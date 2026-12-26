@@ -3,21 +3,29 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::desktop::gpui_ui::locale::{message, tr};
-use crate::desktop::gpui_ui::theme::{card, paint_scope};
+use crate::desktop::gpui_ui::theme::paint_scope;
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+use gpui::Focusable;
 use gpui::{
     App, ClickEvent, Context, Div, Entity, IntoElement, Render, Subscription, Window, div,
     prelude::*, px,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, IconName, InteractiveElementExt as _, WindowExt as _,
+    ActiveTheme, Disableable, IconName, WindowExt as _,
     button::{Button, ButtonVariants},
     dialog::DialogId,
-    empty::{Empty, EmptyDescription, EmptyHeader},
+    form::{Field, Form},
+    h_flex,
     input::{InputEvent, InputState},
+    live_region::LiveRegion,
     scroll::{ScrollableElement as _, ScrollableMask},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+    setting::{
+        SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, Settings, SettingsState,
+    },
     skeleton::Skeleton,
     switch::Switch,
+    v_flex,
 };
 use w2g_core::config_profiles::{
     MAX_INTERVAL_HOURS, MAX_WATCH_INTERVAL_MINUTES, MIN_WATCH_INTERVAL_MINUTES,
@@ -215,18 +223,6 @@ impl FontPicker {
                 state.set_selected_value(current, window, cx);
             });
         }
-    }
-
-    fn row(&self, label: &'static str, id: &'static str) -> Div {
-        picker_row(
-            label,
-            id,
-            Select::new(&self.state)
-                .id(id)
-                .w_full()
-                .accessibility_label(tr(label))
-                .search_placeholder(tr("Search fonts")),
-        )
     }
 }
 
@@ -469,21 +465,6 @@ impl AppearancePickers {
     }
 }
 
-fn picker_row(label: &'static str, id: &'static str, select: impl IntoElement) -> Div {
-    row()
-        .w_full()
-        .justify_between()
-        .flex_wrap()
-        .child(tr(label))
-        .child(
-            div()
-                .w_48()
-                .max_w_full()
-                .debug_selector(move || id.to_owned())
-                .child(select),
-        )
-}
-
 #[derive(Clone, Copy)]
 enum TimerField {
     WatchMinutes = 0,
@@ -523,8 +504,8 @@ impl TimerField {
 
     const fn input_width(self) -> f32 {
         match self {
-            Self::SyncTimes | Self::CleanupTimes => 226.,
-            Self::WatchMinutes | Self::SyncHours | Self::CleanupHours => 108.,
+            Self::SyncTimes | Self::CleanupTimes => 14.,
+            Self::WatchMinutes | Self::SyncHours | Self::CleanupHours => 7.,
         }
     }
 }
@@ -815,14 +796,12 @@ struct CleanupView {
     state: String,
     state_warning: bool,
     archive_warning: bool,
-    unsaved: bool,
 }
 
 fn cleanup_view(
     app: Option<&AppStateDto>,
     selected_mode: ScheduledCleanup,
     draft_enabled: bool,
-    unsaved: bool,
     draft_authorizes_archive: bool,
 ) -> CleanupView {
     let Some(app) = app else {
@@ -830,7 +809,6 @@ fn cleanup_view(
             state: tr("Checking saved cleanup scope…").to_owned(),
             state_warning: false,
             archive_warning: false,
-            unsaved,
         };
     };
     let Some(scope) = app.schedule.cleanup_scope else {
@@ -843,7 +821,6 @@ fn cleanup_view(
             .to_owned(),
             state_warning: true,
             archive_warning: selected_mode.includes_archive(),
-            unsaved,
         };
     };
     let archive_warning = selected_mode.includes_archive();
@@ -878,7 +855,6 @@ fn cleanup_view(
         state,
         state_warning: state_warning || archive_blocked,
         archive_warning,
-        unsaved,
     }
 }
 
@@ -1038,11 +1014,9 @@ fn schedule_status_slot(
 
 /// All data access uses the current typed runtime API on a background task.
 pub(crate) struct SettingsPane {
-    search: Entity<InputState>,
+    settings: Entity<SettingsState>,
     pickers: AppearancePickers,
-    section: Section,
-    last_visible_sections: Vec<Section>,
-    section_focus: [gpui::FocusHandle; Section::ALL.len()],
+    visible_page: Rc<std::cell::Cell<Option<Section>>>,
     original: Option<Style>,
     runtime: DesktopRuntime,
     app: Option<AppStateDto>,
@@ -1058,7 +1032,6 @@ pub(crate) struct SettingsPane {
     general_error: Option<String>,
     last_valid_tray: Option<bool>,
     schedule_error: Option<ScheduleProblem>,
-    form_scroll: gpui::ScrollHandle,
     schedule_status_scroll: gpui::ScrollHandle,
     schedule_status_focus: gpui::FocusHandle,
     credentials: Option<CredentialsForm>,
@@ -1112,12 +1085,11 @@ impl SettingsPane {
                 })
             })
             .collect::<Vec<_>>();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search settings")));
-        subscriptions.push(cx.subscribe(&search, |pane, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                pane.search_changed(cx);
-            }
-        }));
+        let settings = cx.new(|cx| SettingsState::new(window, cx));
+        settings.update(cx, |state, cx| {
+            state.set_selected_index(Section::Connections.index(), cx);
+        });
+        subscriptions.push(cx.observe(&settings, |_, _, cx| cx.notify()));
         let pickers = AppearancePickers::new(window, cx, &mut subscriptions);
         let (cleanup_mode_select, cleanup_mode_language) =
             Self::new_cleanup_mode_picker(window, cx, &mut subscriptions);
@@ -1152,21 +1124,19 @@ impl SettingsPane {
         let schedule_status_focus = cx.focus_handle().tab_stop(true);
         let watch_status_scroll = gpui::ScrollHandle::default();
         let watch_status_focus = cx.focus_handle().tab_stop(true);
-        for (focus, scroll) in [
-            (&schedule_status_focus, &schedule_status_scroll),
-            (&watch_status_focus, &watch_status_scroll),
+        for (focus, id) in [
+            (&schedule_status_focus, "schedule-actions"),
+            (&watch_status_focus, "watch"),
         ] {
-            let scroll = scroll.clone();
-            subscriptions.push(cx.on_focus(focus, window, move |pane, window, cx| {
-                pane.reveal_schedule_status(&scroll, window, cx);
+            subscriptions.push(cx.on_focus(focus, window, move |pane, _, cx| {
+                pane.settings
+                    .update(cx, |state, cx| state.reveal_item(id, cx));
             }));
         }
         let mut pane = Self {
-            search,
+            settings,
             pickers,
-            section: Section::Connections,
-            last_visible_sections: vec![Section::Connections],
-            section_focus: std::array::from_fn(|_| cx.focus_handle()),
+            visible_page: Rc::default(),
             original: None,
             runtime,
             app: None,
@@ -1182,7 +1152,6 @@ impl SettingsPane {
             general_error: None,
             last_valid_tray: None,
             schedule_error: None,
-            form_scroll: gpui::ScrollHandle::default(),
             schedule_status_scroll,
             schedule_status_focus,
             credentials,
@@ -1249,33 +1218,6 @@ impl SettingsPane {
             },
         ));
         (cleanup_mode_select, cleanup_mode_language)
-    }
-
-    fn reveal_schedule_status(
-        &self,
-        status: &gpui::ScrollHandle,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) {
-        let viewport = self.form_scroll.bounds();
-        let target = status.bounds();
-        if viewport.size.height <= px(0.) || target.size.height <= px(0.) {
-            return;
-        }
-        let dy = if target.top() < viewport.top() || target.size.height > viewport.size.height {
-            viewport.top() - target.top()
-        } else {
-            (viewport.bottom() - target.bottom()).min(px(0.))
-        };
-        let previous = self.form_scroll.offset();
-        let y = (previous.y + dy).clamp(-self.form_scroll.max_offset().y, px(0.));
-        if y != previous.y {
-            self.form_scroll.set_offset(gpui::point(previous.x, y));
-            // Focus listeners run after prepaint. Display the adjusted form
-            // on the next frame, even when there is no further keyboard input.
-            let pane = cx.entity_id();
-            window.on_next_frame(move |_, app| app.notify(pane));
-        }
     }
 
     pub(super) fn with_notices(mut self, notices: Entity<Notices>) -> Self {
@@ -1536,13 +1478,13 @@ impl SettingsPane {
     }
 
     pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let mut sections = self.visible_sections(cx);
-        // The shortcut only submits an unambiguous visible form. Accounts
-        // always uses its explicit per-service Save buttons.
-        match (sections.next(), sections.next()) {
-            (Some(Section::Schedule), None) => self.save_schedule(window, cx),
-            (Some(Section::General), None) => self.save_general(window, cx),
-            (Some(section), None) => {
+        let Some(section) = self.visible_page.get() else {
+            return;
+        };
+        match section {
+            Section::Schedule => self.save_schedule(window, cx),
+            Section::General => self.save_general(window, cx),
+            Section::Appearance | Section::Language => {
                 if let Some(saved) = self
                     .original
                     .as_ref()
@@ -1553,36 +1495,6 @@ impl SettingsPane {
             }
             _ => {}
         }
-    }
-
-    fn visible_sections(&self, cx: &App) -> impl Iterator<Item = Section> + use<> {
-        let query = vietnamese_fold(self.search.read(cx).value().trim());
-        query
-            .is_empty()
-            .then_some(self.section)
-            .into_iter()
-            .chain(search_sections(&query))
-    }
-
-    fn search_changed(&mut self, cx: &mut Context<'_, Self>) {
-        let sections = self.visible_sections(cx).collect::<Vec<_>>();
-        // A different result set has a different form. Do not carry its prior
-        // scroll offset into the new content, or disturb scrolling within an
-        // unchanged set when a query is refined.
-        if sections != self.last_visible_sections {
-            self.form_scroll.set_offset(gpui::Point::default());
-            self.last_visible_sections = sections;
-        }
-        cx.notify();
-    }
-
-    fn reset_search(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // Programmatic set_value does not emit InputEvent::Change.
-        self.search
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.last_visible_sections.clear();
-        self.last_visible_sections.push(self.section);
-        self.form_scroll.set_offset(gpui::Point::default());
     }
 
     fn reset_secret(
@@ -2582,12 +2494,13 @@ impl SettingsPane {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.section = section;
-        self.reset_search(window, cx);
-        cx.notify();
+        self.settings.update(cx, |state, cx| {
+            state.set_query("", window, cx);
+            state.set_selected_index(section.index(), cx);
+        });
     }
 
-    fn connections(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+    fn account_description(&self) -> String {
         let auth = self.app.as_ref().map(|app| &app.auth);
         let backend = auth
             .map(|a| a.keyring_backend.as_str())
@@ -2597,46 +2510,29 @@ impl SettingsPane {
             } else {
                 tr("Mounted credentials")
             });
-        let subtitle = if self.runtime.is_demo() {
+        if self.runtime.is_demo() {
             tr("Offline demo. Credentials and online actions are disabled.").to_owned()
         } else {
             message("{} · Credential readiness checked locally", &[&backend])
-        };
-        let mut content = section_card(
-            IconName::Network,
-            Section::Connections.label(),
-            &subtitle,
-            cx,
-        )
-        .debug_selector(|| "settings-connections-content".to_owned());
-        if self.credentials.is_none() && !self.runtime.is_demo() {
-            content = content.child(note(tr(READ_ONLY), cx));
         }
-        for service in Service::ALL {
-            content = content.child(self.service_connection_block(service, auth, window, cx));
-        }
-        if let Some(form) = self.credentials.as_ref() {
-            if form.saving {
-                content = content.child(note(tr("Saving credentials…"), cx));
-            }
-            if let Some(error) = &form.error {
-                content = content.child(warning(error.clone(), cx));
-            }
-        }
-        content
     }
 
-    fn service_connection_block(
-        &self,
-        service: Service,
-        auth: Option<&AuthStatusDto>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Div {
+    fn connection(&self, service: Service, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+        let auth = self.app.as_ref().map(|app| &app.auth);
         let status = service.state(auth);
-        let mut section = block(cx)
+        let mut section = v_flex()
+            .gap_2()
+            .when(matches!(service, Service::Weibo), |section| {
+                section
+                    .debug_selector(|| "settings-connections-content".to_owned())
+                    .when(
+                        self.credentials.is_none() && !self.runtime.is_demo(),
+                        |section| section.child(note(tr(READ_ONLY), cx)),
+                    )
+            })
             .child(
-                row()
+                h_flex()
+                    .gap_2()
                     .justify_between()
                     .flex_wrap()
                     .child(title(service.name()))
@@ -2689,10 +2585,22 @@ impl SettingsPane {
                 window,
                 cx,
             );
-            section = section
-                .child(input)
-                .child(note(service.note(), cx))
-                .child(self.credential_actions(service, status.has_keyring_entry, form, cx));
+            section = section.child(
+                Form::new()
+                    .child(Field::new().child(input).description(service.note()))
+                    .footer(
+                        self.credential_actions(service, status.has_keyring_entry, form, cx)
+                            .w_full(),
+                    ),
+            );
+            if matches!(service, Service::GooglePhotos) {
+                if form.saving {
+                    section = section.child(note(tr("Saving credentials…"), cx));
+                }
+                if let Some(error) = &form.error {
+                    section = section.child(warning(error.clone(), cx));
+                }
+            }
         }
         section
     }
@@ -2705,7 +2613,8 @@ impl SettingsPane {
         cx: &mut Context<'_, Self>,
     ) -> Div {
         let i = service.index();
-        row()
+        h_flex()
+            .gap_2()
             .flex_wrap()
             .when(matches!(service, Service::Weibo), |row| {
                 row.child(
@@ -2766,7 +2675,7 @@ impl SettingsPane {
 
     fn timer_input(
         &self,
-        label: impl IntoElement,
+        label: impl Into<gpui::SharedString>,
         field: TimerField,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -2779,19 +2688,15 @@ impl SettingsPane {
             window,
             cx,
         );
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .max_w_full()
-            .child(note(label, cx))
-            .child(
-                div()
-                    .debug_selector(move || format!("timer-{}", field as usize))
-                    .w(px(field.input_width()))
-                    .max_w_full()
-                    .child(input),
-            )
+        div().w(gpui::rems(field.input_width())).max_w_full().child(
+            Form::new().child(
+                Field::new().label(label.into()).child(
+                    div()
+                        .debug_selector(move || format!("timer-{}", field as usize))
+                        .child(input),
+                ),
+            ),
+        )
     }
 
     fn schedule_flags_editable(&self) -> bool {
@@ -2893,10 +2798,11 @@ impl SettingsPane {
         (lines.join("\n"), color)
     }
 
-    fn watch_card(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+    fn watch_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let watch = self.app.as_ref().map(|a| &a.live_watch);
         let (status, color) = self.watch_status(watch, cx);
-        block(cx)
+        v_flex()
+            .gap_2()
             .child(
                 div()
                     .debug_selector(|| "settings-watch-switch".into())
@@ -2908,10 +2814,10 @@ impl SettingsPane {
                     )),
             )
             .child(
-                row()
+                h_flex()
+                    .gap_3()
                     .flex_wrap()
                     .items_end()
-                    .gap_3()
                     .child(self.timer_input(
                         message(
                             "Poll minutes ({}–{})",
@@ -2996,19 +2902,21 @@ impl SettingsPane {
                 schedule.next_sync_at.as_deref()
             }
         });
-        let mut rule = block(cx)
+        let mut rule = v_flex()
+            .gap_2()
             .child(
-                row()
+                h_flex()
+                    .gap_2()
                     .flex_wrap()
                     .justify_between()
                     .child(self.toggle_control(id, label, toggle, cx))
                     .children(next.map(|s| note(message("Next {}", &[&display_stamp(s)]), cx))),
             )
             .child(
-                row()
+                h_flex()
+                    .gap_3()
                     .flex_wrap()
                     .items_end()
-                    .gap_3()
                     .child(self.timer_input(tr("Times (HH:MM)"), times, window, cx))
                     .child(self.timer_input(
                         message("Interval hours (0–{})", &[&MAX_INTERVAL_HOURS]),
@@ -3028,7 +2936,7 @@ impl SettingsPane {
                     .child(
                         div()
                             .debug_selector(|| "settings-cleanup-mode".into())
-                            .w(px(346.))
+                            .w_80()
                             .max_w_full()
                             .child(
                                 Select::new(&self.cleanup_mode_select)
@@ -3064,35 +2972,19 @@ impl SettingsPane {
         rule
     }
 
-    fn schedule(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
+    fn cleanup(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let cleanup = cleanup_view(
             self.app.as_ref(),
             self.cleanup_mode_choice,
             self.flags.cleanup,
-            self.cleanup_schedule_dirty(cx),
             self.cleanup_mode_edit()
                 .is_some_and(ScheduledCleanup::includes_archive),
         );
-        let cleanup_unsaved = cleanup.unsaved;
-        section_card(
-            IconName::Calendar,
-            tr("Schedule"),
-            tr("Choose when Studio checks your feed, syncs photos and runs cleanup."),
-            cx,
-        )
-        .child(self.watch_card(window, cx))
-        .child(self.schedule_rule(None, window, cx))
-        .child(self.schedule_rule(Some(cleanup), window, cx))
-        .child(self.schedule_actions(cleanup_unsaved, cx))
+        self.schedule_rule(Some(cleanup), window, cx)
     }
 
     fn general(&self, cx: &mut Context<'_, Self>) -> Div {
-        let result = section_card(
-            IconName::Settings,
-            tr("General"),
-            tr("Choose how Studio starts and behaves when its window closes."),
-            cx,
-        );
+        let result = v_flex().gap_3();
         if cfg!(windows) {
             let unavailable = self
                 .app
@@ -3126,9 +3018,7 @@ impl SettingsPane {
                 && self.saving_settings.is_none();
             result
                 .child(
-                    block(cx)
-                        .items_start()
-                        .child(title(tr("Startup and window")))
+                    v_flex().gap_2().items_start()
                         .child(div().debug_selector(|| "settings-at-login".into()).child(
                             self.toggle_control(
                                 "at-login",
@@ -3149,7 +3039,7 @@ impl SettingsPane {
                         ),
                 )
                 .child(
-                    row()
+                    h_flex().gap_2()
                         .flex_wrap()
                         .child(
                             button(
@@ -3194,12 +3084,12 @@ impl SettingsPane {
         }
     }
 
-    fn schedule_actions(&self, cleanup_unsaved: bool, cx: &Context<'_, Self>) -> Div {
+    fn schedule_actions(&self, cx: &Context<'_, Self>) -> Div {
         let (status, color) = if let Some(error) = &self.schedule_error {
             (error.display(), cx.theme().warning)
         } else if self.saving_settings == Some(Section::Schedule) {
             (tr("Saving…").to_owned(), cx.theme().muted_foreground)
-        } else if cleanup_unsaved {
+        } else if self.cleanup_schedule_dirty(cx) {
             (
                 tr("Unsaved cleanup changes. Select Save Schedule to apply.").to_owned(),
                 cx.theme().warning,
@@ -3220,7 +3110,8 @@ impl SettingsPane {
                 cx.theme().muted_foreground,
             )
         };
-        row()
+        h_flex()
+            .gap_2()
             .flex_wrap()
             .border_t_1()
             .border_color(cx.theme().border)
@@ -3259,72 +3150,58 @@ impl SettingsPane {
     }
 
     fn storage_diagnostics(&self, cx: &Context<'_, Self>) -> Div {
-        section_card_with_subtitle(
-            IconName::HardDrive,
-            Section::Storage.label(),
-            gpui::text!(
-                id = "settings-storage-description",
-                tr("Local database for photo history and album profiles.")
-            ),
-            cx,
-        )
-        .debug_selector(|| "settings-storage-content".to_owned())
-        .child(local_path(
-            tr("Local database"),
-            "settings-db-path-pending",
-            self.app.as_ref().map(|app| app.db_path.as_str()),
-            cx,
-        ))
-        .child(
-            block(cx)
-                .child(title(tr("Diagnostics")))
-                .child(note(
-                    gpui::text!(
-                        id = "settings-diagnostics-disclosure",
-                        tr(DIAGNOSTICS_DISCLOSURE)
+        v_flex()
+            .gap_4()
+            .debug_selector(|| "settings-storage-content".to_owned())
+            .child(local_path(
+                tr("Local database"),
+                "settings-db-path-pending",
+                self.app.as_ref().map(|app| app.db_path.as_str()),
+                cx,
+            ))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(title(tr("Diagnostics")))
+                    .child(note(
+                        gpui::text!(
+                            id = "settings-diagnostics-disclosure",
+                            tr(DIAGNOSTICS_DISCLOSURE)
+                        ),
+                        cx,
+                    ))
+                    .child(
+                        h_flex().gap_2().child(
+                            button(
+                                "settings-copy-diagnostics",
+                                tr("Copy diagnostics"),
+                                self.app.is_some(),
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(app) = &this.app {
+                                        cx.write_to_clipboard(diagnostics_clipboard(app));
+                                        show_notice(
+                                            NoticeSource::Diagnostics,
+                                            "Diagnostics copied.",
+                                            cx,
+                                        );
+                                    }
+                                }),
+                            )
+                            .debug_selector(|| "settings-copy-diagnostics".to_owned()),
+                        ),
                     ),
-                    cx,
-                ))
-                .child(
-                    row().child(
-                        button(
-                            "settings-copy-diagnostics",
-                            tr("Copy diagnostics"),
-                            self.app.is_some(),
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(app) = &this.app {
-                                    cx.write_to_clipboard(diagnostics_clipboard(app));
-                                    show_notice(
-                                        NoticeSource::Diagnostics,
-                                        "Diagnostics copied.",
-                                        cx,
-                                    );
-                                }
-                            }),
-                        )
-                        .debug_selector(|| "settings-copy-diagnostics".to_owned()),
-                    ),
-                ),
-        )
+            )
     }
 
     fn advanced(&self, cx: &App) -> Div {
-        section_card_with_subtitle(
-            IconName::FileText,
-            Section::Advanced.label(),
-            gpui::text!(
-                id = "settings-advanced-description",
-                tr("Configuration file used by Studio. Quit Studio before editing it.")
-            ),
-            cx,
-        )
-        .debug_selector(|| "settings-advanced-content".to_owned())
-        .child(local_path(
-            tr("Configuration file"),
-            "settings-config-path-pending",
-            self.app.as_ref().map(|app| app.config_path.as_str()),
-            cx,
-        ))
+        div()
+            .debug_selector(|| "settings-advanced-content".to_owned())
+            .child(local_path(
+                tr("Configuration file"),
+                "settings-config-path-pending",
+                self.app.as_ref().map(|app| app.config_path.as_str()),
+                cx,
+            ))
     }
 }
 
@@ -3377,20 +3254,30 @@ impl Section {
         (saved != *original).then_some(saved)
     }
 
-    fn search_score(self, query: &str) -> Option<(bool, usize, usize)> {
-        let mut words = search_words(query).peekable();
-        words.peek()?;
-        // A complete multi-word destination title is more specific than
-        // matching the same words separately in another group's controls.
-        // Single words still retain the existing broad/partial-match behavior.
-        let exact_title = search_words(query).nth(1).is_some()
-            && Language::CHOICES.iter().any(|&(language, _)| {
-                let label = vietnamese_fold(language.translate(self.label_key()));
-                search_words(&label).eq(search_words(query))
+    fn index(self) -> SelectIndex {
+        SelectIndex {
+            page_ix: self as usize,
+            group_ix: None,
+        }
+    }
+
+    // Keep each draft's controls, warnings and actions together when filtering.
+    fn keywords(self) -> [gpui::SharedString; 2] {
+        static KEYWORDS: std::sync::LazyLock<[[gpui::SharedString; 2]; Section::ALL.len()]> =
+            std::sync::LazyLock::new(|| {
+                Section::ALL.map(|section| {
+                    let terms = section.search_terms();
+                    let folded = vietnamese_fold(&terms);
+                    [terms.into(), folded.into()]
+                })
             });
+        KEYWORDS[self as usize].clone()
+    }
+
+    fn search_terms(self) -> String {
         let terms = match self {
             Self::General => {
-                "General startup window tray sign in close Windows login launch khởi động cửa sổ khay chung"
+                "General startup window tray sign in close to tray Windows login launch khởi động cửa sổ khay chung"
             }
             Self::Connections => {
                 "Accounts Connections Weibo Google Photos account cookie keyring credential login authentication token QR scan Embedded Setup oauth_token \
@@ -3423,8 +3310,16 @@ impl Section {
                 "Keep Studio in the tray when I close the window",
                 "Save General",
             ],
-            Self::Appearance => &[DEFAULT_FONT_LABEL, RESET_STYLE_LABEL],
+            Self::Appearance => &[
+                DEFAULT_FONT_LABEL,
+                RESET_STYLE_LABEL,
+                "Text size",
+                "Reduce motion",
+            ],
             Self::Schedule => &[
+                "Live Feed Watch",
+                "Scheduled Sync",
+                "Scheduled Cleanup",
                 WATCH_CHECK_LABEL,
                 CLEANUP_MODE_LABEL,
                 "Search & Trash",
@@ -3450,13 +3345,29 @@ impl Section {
                     .filter(|_| self == Self::Appearance)
                     .map(|variant| variant.name),
             );
-        let mut titles = String::new();
-        push_search_key(&mut titles, self.label_key());
         let mut terms = terms.to_owned();
-        terms.push_str(&titles);
+        push_search_key(&mut terms, self.label_key());
         for key in keys {
             push_search_key(&mut terms, key);
         }
+        terms
+    }
+
+    // Only Quick Launcher ranks partial word matches. Settings filters its own items.
+    fn search_score(self, query: &str) -> Option<(bool, usize, usize)> {
+        let mut words = search_words(query).peekable();
+        words.peek()?;
+        // A complete multi-word destination title is more specific than
+        // matching the same words separately in another group's controls.
+        // Single words still retain the existing broad/partial-match behavior.
+        let exact_title = search_words(query).nth(1).is_some()
+            && Language::CHOICES.iter().any(|&(language, _)| {
+                let label = vietnamese_fold(language.translate(self.label_key()));
+                search_words(&label).eq(search_words(query))
+            });
+        let mut titles = String::new();
+        push_search_key(&mut titles, self.label_key());
+        let terms = self.search_terms();
         let terms = vietnamese_fold(&terms);
         let titles = vietnamese_fold(&titles);
         let (exact_hits, title_hits) =
@@ -3538,190 +3449,233 @@ impl SettingsPane {
         cx.notify();
     }
 
-    fn language(&self, cx: &App) -> Div {
-        section_card(
-            IconName::Globe,
-            tr("Language"),
-            tr("Preview changes throughout Studio. Apply to keep them on this computer."),
-            cx,
-        )
-        .child(picker_row(
-            "Language",
-            "style-language-picker",
-            Select::new(&self.pickers.interface_language)
-                .id("language-picker")
-                .w_full()
-                .accessibility_label(tr("Language"))
-                .search_placeholder(tr("Search options")),
-        ))
-    }
-
-    fn appearance(&self, cx: &Context<'_, Self>) -> Div {
-        let style = Style::current(cx);
-        let search_options = tr("Search options");
-        let toggle = |label: &'static str, checked, set: fn(&mut Style, bool)| {
-            Switch::new(label)
-                .label(tr(label))
-                .checked(checked)
-                .on_change(cx.listener(move |this, checked, _, cx| {
-                    let mut style = Style::current(cx);
-                    set(&mut style, *checked);
-                    this.preview(style, cx);
-                }))
+    fn page(&self, section: Section, style: &Style, cx: &Context<'_, Self>) -> SettingPage {
+        let dirty = match section {
+            Section::General => self.general_dirty(),
+            Section::Connections => self.credentials.as_ref().is_some_and(|form| form.dirty),
+            Section::Appearance | Section::Language => self
+                .original
+                .as_ref()
+                .is_some_and(|original| section.style_changes(original, style).is_some()),
+            Section::Schedule => self.schedule_dirty,
+            Section::Storage | Section::Advanced => false,
         };
-        section_card(
-            IconName::Palette,
-            tr("Appearance & accessibility"),
-            tr("Preview changes throughout Studio. Apply to keep them on this computer."),
-            cx,
-        )
-        .child(picker_row(
-            "Color scheme",
-            "style-color-scheme",
-            Select::new(&self.pickers.scheme)
-                .id("scheme-picker")
-                .w_full()
-                .accessibility_label(tr("Color scheme")),
-        ))
-        .child(picker_row(
-            "Theme",
-            "style-theme-picker",
-            Select::new(&self.pickers.theme)
-                .id("theme-picker")
-                .w_full()
-                .accessibility_label(tr("Theme"))
-                .search_placeholder(tr("Search themes")),
-        ))
-        .child(
-            note(
-                gpui::text!(
-                    id = "active-palette-text",
-                    message("Active palette: {}", &[&super::theme::active_palette(cx)])
+        let label = section.label();
+        let visible = Rc::clone(&self.visible_page);
+        let page = SettingPage::new(if dirty {
+            message("{} · Unsaved changes", &[&label])
+        } else {
+            label.to_owned()
+        })
+        .title_suffix(move |_, _| {
+            visible.set(Some(section));
+            gpui::Empty
+        });
+        let group = SettingGroup::new();
+        let preview = tr("Preview changes throughout Studio. Apply to keep them on this computer.");
+        let custom =
+            |id: &'static str, render: fn(&Self, &mut Window, &mut Context<'_, Self>) -> Div| {
+                let owner = cx.entity();
+                let settings = self.settings.clone();
+                SettingItem::render(move |_, window, cx| {
+                    let _palette = paint_scope(cx);
+                    let settings = settings.clone();
+                    owner
+                        .update(cx, |this, cx| render(this, window, cx))
+                        .on_children_prepainted(move |_, window, cx| {
+                            // GPUI 0.3's List retries autoscroll in the same frame,
+                            // duplicating accessibility nodes. Let Kit reveal the field.
+                            let Some(target) = window.take_autoscroll() else {
+                                return;
+                            };
+                            let viewport = window.content_mask().bounds;
+                            if target.top() < viewport.top() || target.bottom() > viewport.bottom()
+                            {
+                                let settings = settings.clone();
+                                window.defer(cx, move |_, cx| {
+                                    settings.update(cx, |state, cx| state.reveal_item(id, cx));
+                                });
+                            }
+                        })
+                })
+                .id(id)
+                .keywords(section.keywords())
+            };
+        match section {
+            Section::General => page
+                .icon(IconName::Settings)
+                .description(tr(
+                    "Choose how Studio starts and behaves when its window closes.",
+                ))
+                .group(
+                    (if cfg!(windows) {
+                        group.title(tr("Startup and window"))
+                    } else {
+                        group
+                    })
+                    .item(custom("general", |pane, _, cx| pane.general(cx))),
                 ),
-                cx,
-            )
-            .min_w_0()
-            .truncate(),
-        )
-        .child(
-            self.pickers
-                .font
-                .row(DEFAULT_FONT_LABEL, "style-font-picker"),
-        )
-        .child(picker_row(
-            "Text size",
-            "style-text-size-picker",
-            Select::new(&self.pickers.text_size)
-                .id("text-size-picker")
-                .w_full()
-                .accessibility_label(tr("Text size"))
-                .search_placeholder(search_options),
-        ))
-        .child(block(cx).items_start().child(toggle(
-            "Reduce motion",
-            style.reduce_motion,
-            |s, v| {
-                s.reduce_motion = v;
-            },
-        )))
-        .child(
-            row().flex_wrap().child(
-                button(
-                    "reset-style",
-                    tr(RESET_STYLE_LABEL),
-                    true,
-                    cx.listener(|this, _, _, cx| {
-                        this.preview(
-                            Style::default().with_language(Style::current(cx).language),
-                            cx,
-                        );
-                    }),
-                )
-                .debug_selector(|| "reset-style".into()),
+            Section::Connections => page
+                .icon(IconName::Network)
+                .description(self.account_description())
+                .group(
+                    group
+                        .item(custom("weibo", |pane, window, cx| {
+                            pane.connection(Service::Weibo, window, cx)
+                        }))
+                        .item(custom("google", |pane, window, cx| {
+                            pane.connection(Service::GooglePhotos, window, cx)
+                        })),
+                ),
+            Section::Schedule => page
+                .icon(IconName::Calendar)
+                .description(tr(
+                    "Choose when Studio checks your feed, syncs photos and runs cleanup.",
+                ))
+                .group(
+                    group
+                        .item(custom("watch", Self::watch_settings))
+                        .item(custom("sync", |pane, window, cx| {
+                            pane.schedule_rule(None, window, cx)
+                        }))
+                        .item(custom("cleanup", Self::cleanup))
+                        .item(custom("schedule-actions", |pane, _, cx| {
+                            pane.schedule_actions(cx)
+                        })),
+                ),
+            Section::Appearance => page
+                .icon(IconName::Palette)
+                .description(preview)
+                .group(self.appearance(cx)),
+            Section::Language => page.icon(IconName::Globe).description(preview).group(
+                group.item(
+                    picker(
+                        "Language",
+                        "style-language-picker",
+                        &self.pickers.interface_language,
+                        Some(tr("Search options")),
+                    )
+                    .keywords(section.keywords()),
+                ),
             ),
-        )
+            Section::Storage => page
+                .icon(IconName::HardDrive)
+                .description(tr("Local database for photo history and album profiles."))
+                .group(group.item(custom("diagnostics", |pane, _, cx| {
+                    pane.storage_diagnostics(cx)
+                }))),
+            Section::Advanced => page
+                .icon(IconName::FileText)
+                .description(tr(
+                    "Configuration file used by Studio. Quit Studio before editing it.",
+                ))
+                .group(group.item(custom("config", |pane, _, cx| pane.advanced(cx)))),
+        }
     }
 
-    fn settings_menu(&self, style: &Style, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
-        let searching = !self.search.read(cx).value().is_empty();
-        let search_input = studio_input(
-            &self.search,
-            "Search settings",
-            "Search settings",
-            false,
-            window,
-            cx,
-        );
-        let mut menu = div().flex().flex_col().gap_1().flex_none().child(
-            row()
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .debug_selector(|| "settings-search".into())
-                        .child(search_input),
+    fn appearance(&self, cx: &Context<'_, Self>) -> SettingGroup {
+        let pane = cx.entity();
+        let reset = pane.clone();
+        let items = [
+            picker(
+                "Color scheme",
+                "style-color-scheme",
+                &self.pickers.scheme,
+                None,
+            ),
+            picker(
+                "Theme",
+                "style-theme-picker",
+                &self.pickers.theme,
+                Some(tr("Search themes")),
+            ),
+            SettingItem::render(|_, _, cx| {
+                let _palette = paint_scope(cx);
+                note(
+                    gpui::text!(
+                        id = "active-palette-text",
+                        message("Active palette: {}", &[&super::theme::active_palette(cx)])
+                    ),
+                    cx,
                 )
-                .when(searching, |row| {
-                    row.child(
-                        button(
-                            "clear-setting-search",
-                            tr("Clear"),
-                            true,
-                            cx.listener(|this, _, window, cx| {
-                                this.reset_search(window, cx);
-                                gpui::Focusable::focus_handle(this.search.read(cx), cx)
-                                    .focus(window, cx);
-                                cx.notify();
-                            }),
-                        )
-                        .debug_selector(|| "clear-setting-search".into()),
+                .min_w_0()
+                .truncate()
+            })
+            .id("active-palette"),
+            picker(
+                DEFAULT_FONT_LABEL,
+                "style-font-picker",
+                &self.pickers.font.state,
+                Some(tr("Search fonts")),
+            ),
+            picker(
+                "Text size",
+                "style-text-size-picker",
+                &self.pickers.text_size,
+                Some(tr("Search options")),
+            ),
+            SettingItem::new(
+                tr("Reduce motion"),
+                SettingField::switch(
+                    |cx| Style::current(cx).reduce_motion,
+                    move |checked, cx| {
+                        pane.update(cx, |pane, cx| {
+                            let mut style = Style::current(cx);
+                            style.reduce_motion = checked;
+                            pane.preview(style, cx);
+                        });
+                    },
+                ),
+            )
+            .id("reduce-motion"),
+            SettingItem::render(move |_, _, cx| {
+                let _palette = paint_scope(cx);
+                reset.update(cx, |_, cx| {
+                    button(
+                        "reset-style",
+                        tr(RESET_STYLE_LABEL),
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.preview(
+                                Style::default().with_language(Style::current(cx).language),
+                                cx,
+                            );
+                        }),
                     )
-                }),
-        );
-        for (index, section) in Section::ALL.into_iter().enumerate() {
-            let dirty = match section {
-                Section::General => self.general_dirty(),
-                Section::Connections => self.credentials.as_ref().is_some_and(|form| form.dirty),
-                Section::Appearance | Section::Language => self
-                    .original
-                    .as_ref()
-                    .is_some_and(|original| section.style_changes(original, style).is_some()),
-                Section::Schedule => self.schedule_dirty,
-                Section::Storage | Section::Advanced => false,
-            };
-            let label = section.label();
-            let selected = !searching && self.section == section;
-            menu = menu.child(
-                Button::new(label)
-                    .track_focus(&self.section_focus[index])
-                    .when_else(
-                        selected,
-                        |b| b.primary().icon(IconName::Check),
-                        Button::outline,
-                    )
-                    .w_full()
-                    .label(if dirty {
-                        format!("{label} •")
-                    } else {
-                        label.to_owned()
-                    })
-                    .when(dirty, |b| {
-                        b.accessibility_label(message("{} · Unsaved changes", &[&label]))
-                    })
-                    .toggled(selected)
-                    .debug_selector(move || format!("settings-{section:?}"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_section(section, window, cx);
-                        // Kit Buttons intentionally do not focus on mouse down.
-                        // The former form control may have just been unmounted.
-                        this.section_focus[index].focus(window, cx);
-                    })),
-            );
-        }
-        menu.when(self.is_dirty(), |menu| {
-            menu.child(note(tr("• Unsaved changes"), cx))
-        })
+                    .debug_selector(|| "reset-style".into())
+                })
+            })
+            .id("reset"),
+        ];
+        SettingGroup::new().items(items.map(|item| item.keywords(Section::Appearance.keywords())))
     }
+}
+
+fn picker<D: gpui_component::select::SelectDelegate + 'static>(
+    label: &'static str,
+    id: &'static str,
+    state: &Entity<SelectState<D>>,
+    search: Option<&'static str>,
+) -> SettingItem {
+    let state = state.clone();
+    let title = tr(label);
+    SettingItem::new(
+        title,
+        SettingField::render(move |_, _, _| {
+            div()
+                .w_48()
+                .max_w_full()
+                .debug_selector(move || id.to_owned())
+                .child(
+                    Select::new(&state)
+                        .id(id)
+                        .w_full()
+                        .accessibility_label(title)
+                        .when_some(search, Select::search_placeholder),
+                )
+        }),
+    )
+    .id(id)
 }
 
 impl Render for SettingsPane {
@@ -3730,174 +3684,79 @@ impl Render for SettingsPane {
         let style = Style::current(cx);
         self.pickers.sync(&style, window, cx);
         self.sync_cleanup_mode_picker(&style, window, cx);
-        let mut body = div().w_full().min_w_0().flex().flex_col().gap_4();
-        let mut found = false;
-        for section in self.visible_sections(cx) {
-            found = true;
-            body = body.child(match section {
-                Section::General => self.general(cx),
-                Section::Appearance => self.appearance(cx),
-                Section::Language => self.language(cx),
-                Section::Connections => self.connections(window, cx),
-                Section::Schedule => self.schedule(window, cx),
-                Section::Storage => self.storage_diagnostics(cx),
-                Section::Advanced => self.advanced(cx),
-            });
-        }
-        if !found {
-            body = body.child(
-                Empty::new().flex_none().header(
-                    EmptyHeader::new().description(
-                        EmptyDescription::new().child(
-                            div()
-                                .id("settings-search-empty")
-                                .debug_selector(|| "settings-search-empty".into())
-                                .child(gpui::text!(
-                                    id = "settings-search-empty-message",
-                                    tr("No settings found. Try another term or clear the search.")
-                                )),
-                        ),
-                    ),
-                ),
-            );
-        }
-        // Own the form handle so the raw status regions can reveal themselves
-        // on focus. The Kit scrollbar still handles stock controls' reveals.
-        let content = div()
-            .relative()
-            .size_full()
-            .overflow_y_hidden()
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .debug_selector(|| "settings-scroll".into())
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .overflow_y_scroll()
-                    .lock_scroll_axis()
-                    .track_scroll(&self.form_scroll)
-                    .child(body.min_h_full().flex_none().pb_5()),
-            )
-            .vertical_scrollbar(&self.form_scroll);
-        div()
+        // Kit keeps its last selection for an empty search. Only a rendered
+        // page header can enable Save or clear the no-results announcement.
+        let visible = Rc::clone(&self.visible_page);
+        visible.set(None);
+        let settings = Settings::new("studio-settings")
+            .state(&self.settings)
+            .pages(Section::ALL.map(|section| self.page(section, &style, cx)));
+        v_flex()
             .debug_selector(|| "settings-workspace".into())
             .size_full()
-            .flex()
-            .gap_4()
-            .px_5()
-            .pt_1()
             .child(
                 div()
-                    .w(px(238.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .debug_selector(|| "settings-menu".into())
-                    .child(self.settings_menu(&style, window, cx))
-                    .when_some(self.notices.clone(), |menu, notices| {
-                        // The spare rail space is independent of the Settings
-                        // scroll area and cannot cover the form or its actions.
-                        menu.child(div().mt_3().mb_3().flex_1().min_h_0().child(notices))
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
                     .flex_1()
-                    .min_w_0()
                     .min_h_0()
+                    .debug_selector(|| "settings-form-viewport".into())
+                    .child(settings)
                     .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .debug_selector(|| "settings-form-viewport".into())
-                            .child(content),
-                    )
-                    .when(self.previewing(), |panel| {
-                        panel.child(
-                            row()
-                                .flex_none()
-                                .flex_wrap()
-                                .py_3()
-                                .child(
-                                    button(
-                                        "apply-style",
-                                        tr("Apply appearance and language"),
-                                        true,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.apply_style(Style::current(cx), cx);
-                                        }),
-                                    )
-                                    .primary()
-                                    .debug_selector(|| "apply-style".into()),
+                        gpui::container_query(move |_, _, _| {
+                            // Kit draws the empty state as plain text outside the accessibility tree.
+                            let status = if visible.get().is_none() {
+                                gpui_component::_rust_i18n_translate(
+                                    &gpui_component::locale(),
+                                    "Settings.no_results",
                                 )
-                                .child(
-                                    button(
-                                        "cancel-style",
-                                        tr("Cancel preview"),
-                                        true,
-                                        cx.listener(|this, _, _, cx| this.cancel_style(cx)),
-                                    )
-                                    .debug_selector(|| "cancel-style".into()),
-                                ),
-                        )
-                    }),
+                                .into_owned()
+                            } else {
+                                String::new()
+                            };
+                            LiveRegion::new("settings-search-status", status)
+                                .size_0()
+                                .overflow_hidden()
+                        })
+                        .absolute()
+                        .size_0(),
+                    ),
             )
+            .when(self.previewing(), |pane| {
+                pane.child(
+                    h_flex()
+                        .flex_none()
+                        .flex_wrap()
+                        .gap_2()
+                        .p_3()
+                        .child(
+                            button(
+                                "apply-style",
+                                tr("Apply appearance and language"),
+                                true,
+                                cx.listener(|this, _, _, cx| {
+                                    this.apply_style(Style::current(cx), cx);
+                                }),
+                            )
+                            .primary()
+                            .debug_selector(|| "apply-style".into()),
+                        )
+                        .child(
+                            button(
+                                "cancel-style",
+                                tr("Cancel preview"),
+                                true,
+                                cx.listener(|this, _, _, cx| this.cancel_style(cx)),
+                            )
+                            .debug_selector(|| "cancel-style".into()),
+                        ),
+                )
+            })
+            .children(self.notices.clone())
     }
 }
 
 fn display_stamp(raw: &str) -> String {
     let text = raw.replace('T', " ");
     text.get(..16).map_or_else(|| text.clone(), str::to_owned)
-}
-
-fn section_card(icon: IconName, heading: &str, subtitle: &str, cx: &App) -> Div {
-    section_card_with_subtitle(icon, heading, subtitle.to_owned(), cx)
-}
-
-fn section_card_with_subtitle(
-    icon: IconName,
-    heading: &str,
-    subtitle: impl IntoElement,
-    cx: &App,
-) -> Div {
-    let heading_element = title(heading).text_lg();
-    #[cfg(all(test, debug_assertions, feature = "gpui-ui-test"))]
-    let heading_element = if heading == tr("Appearance & accessibility") {
-        heading_element.debug_selector(|| "settings-appearance-heading".to_owned())
-    } else if heading == tr("Schedule") {
-        heading_element.debug_selector(|| "settings-schedule-heading".to_owned())
-    } else {
-        heading_element
-    };
-    card(cx).min_w_0().child(
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                row()
-                    .child(Icon::new(icon).size_5().text_color(cx.theme().primary))
-                    .child(heading_element),
-            )
-            .child(note(subtitle, cx)),
-    )
-}
-
-fn block(cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .pt_3()
-}
-
-fn row() -> Div {
-    div().flex().items_center().gap_2()
 }
 
 fn title(text: &str) -> gpui::Stateful<Div> {
@@ -3910,7 +3769,7 @@ fn title(text: &str) -> gpui::Stateful<Div> {
 }
 
 fn local_path(label: &str, id: &'static str, path: Option<&str>, cx: &App) -> Div {
-    let row = block(cx).child(title(label));
+    let row = v_flex().gap_2().child(title(label));
     if let Some(path) = path {
         row.child(
             note(gpui::text!(id = id, path.to_owned()), cx)
@@ -4000,6 +3859,31 @@ fn button(
         .outline()
         .disabled(!enabled)
         .on_click(on_click)
+}
+
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+pub(super) fn focus_search(cx: &mut gpui::VisualTestContext) {
+    cx.run_until_parked();
+    let focused = cx.update(|window, app| {
+        let root = window.root::<gpui_component::Root>().flatten()?;
+        let studio = super::StudioRoot::entity(root.read(app))?;
+        let pane = studio.read(app).settings.as_ref()?.read(app);
+        pane.settings.focus_handle(app).focus(window, app);
+        Some(())
+    });
+    assert_eq!(focused, Some(()), "Settings should be mounted");
+    cx.run_until_parked();
+}
+
+#[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
+pub(super) fn select_page(cx: &mut gpui::VisualTestContext, section: Section) {
+    focus_search(cx);
+    cx.simulate_keystrokes("ctrl-a backspace tab home");
+    for _ in 0..section.index().page_ix {
+        cx.simulate_keystrokes("down");
+    }
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
 }
 
 #[cfg(test)]
@@ -4178,12 +4062,12 @@ mod tests {
             restricted_albums: false,
             archive_allowed: true,
         });
-        let off = cleanup_view(Some(&app), ScheduledCleanup::Both, false, true, false);
+        let off = cleanup_view(Some(&app), ScheduledCleanup::Both, false, false);
         assert_eq!(off.state, "Saved schedule: Off");
-        assert!(!off.state_warning && off.archive_warning && off.unsaved);
+        assert!(!off.state_warning && off.archive_warning);
 
         app.schedule.auto_trash_enabled = true;
-        let all_excluded = cleanup_view(Some(&app), ScheduledCleanup::Both, true, false, false);
+        let all_excluded = cleanup_view(Some(&app), ScheduledCleanup::Both, true, false);
         assert!(all_excluded.state.contains("Archive to Trash only"));
         assert!(all_excluded.state_warning && all_excluded.archive_warning);
 
@@ -4197,13 +4081,7 @@ mod tests {
             restricted_albums: true,
             archive_allowed: false,
         });
-        let partial = cleanup_view(
-            Some(&app),
-            ScheduledCleanup::SearchAndTrash,
-            true,
-            false,
-            false,
-        );
+        let partial = cleanup_view(Some(&app), ScheduledCleanup::SearchAndTrash, true, false);
         assert!(partial.state.contains("16 of 17 search sources active"));
         assert!(partial.state_warning && !partial.archive_warning);
 
@@ -4217,13 +4095,7 @@ mod tests {
             restricted_albums: false,
             archive_allowed: false,
         });
-        let all_active = cleanup_view(
-            Some(&app),
-            ScheduledCleanup::SearchAndTrash,
-            true,
-            false,
-            false,
-        );
+        let all_active = cleanup_view(Some(&app), ScheduledCleanup::SearchAndTrash, true, false);
         assert_eq!(
             all_active.state,
             "17 search sources active across all tracked albums."
@@ -4234,13 +4106,7 @@ mod tests {
             scope.restricted_albums = true;
             scope.unrestricted_search_sources = 5;
         }
-        let mixed = cleanup_view(
-            Some(&app),
-            ScheduledCleanup::SearchAndTrash,
-            true,
-            false,
-            false,
-        );
+        let mixed = cleanup_view(Some(&app), ScheduledCleanup::SearchAndTrash, true, false);
         assert!(mixed.state.contains("5 span all tracked albums"));
         assert!(mixed.state_warning);
         let scope = app.schedule.cleanup_scope.as_mut().unwrap();
@@ -4253,29 +4119,17 @@ mod tests {
             scope.archive_allowed = false;
             scope.allowed_mode = None;
         }
-        let blocked = cleanup_view(
-            Some(&app),
-            ScheduledCleanup::ArchiveToTrash,
-            true,
-            false,
-            false,
-        );
+        let blocked = cleanup_view(Some(&app), ScheduledCleanup::ArchiveToTrash, true, false);
         assert!(blocked.state.contains("Archive to Trash is blocked."));
         assert!(!blocked.state.contains("Sweeps"));
         assert!(blocked.state_warning);
-        let preview = cleanup_view(
-            Some(&app),
-            ScheduledCleanup::ArchiveToTrash,
-            true,
-            true,
-            true,
-        );
+        let preview = cleanup_view(Some(&app), ScheduledCleanup::ArchiveToTrash, true, true);
         assert!(preview.state.contains("Sweeps"));
         assert!(!preview.state.contains("blocked"));
 
         app.db_exists = false;
         assert!(
-            cleanup_view(Some(&app), ScheduledCleanup::Both, true, false, false)
+            cleanup_view(Some(&app), ScheduledCleanup::Both, true, false)
                 .state
                 .contains("no local library")
         );
@@ -4437,7 +4291,9 @@ mod tests {
             ),
         ] {
             settings.update(cx, |pane, cx| {
-                pane.section = section;
+                pane.settings.update(cx, |state, cx| {
+                    state.set_selected_index(section.index(), cx);
+                });
                 pane.app = None;
                 pane.refreshing = true;
                 cx.notify();
@@ -4576,7 +4432,9 @@ mod tests {
             cx.simulate_accessibility_activation();
             cx.run_until_parked();
             pane.update(cx, |pane, cx| {
-                pane.section = Section::Schedule;
+                pane.settings.update(cx, |state, cx| {
+                    state.set_selected_index(Section::Schedule.index(), cx);
+                });
                 cx.notify();
             });
 
@@ -4716,7 +4574,7 @@ mod tests {
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
     #[gpui::test]
-    fn settings_spans_the_workspace_with_a_fixed_sidebar_at_wide_and_compact_sizes(
+    fn settings_spans_the_workspace_and_keeps_search_focus_when_resized(
         cx: &mut gpui::TestAppContext,
     ) {
         use super::super::{
@@ -4742,19 +4600,16 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("6");
         cx.run_until_parked();
-        let search = cx
-            .debug_bounds("settings-search")
-            .expect("find Settings search");
-        cx.simulate_click(search.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
-        let focus = studio
-            .read_with(cx, |studio, cx| {
-                studio
-                    .settings
-                    .as_ref()
-                    .map(|pane| gpui::Focusable::focus_handle(pane.read(cx).search.read(cx), cx))
-            })
-            .expect("read the Settings search focus handle");
+        focus_search(cx);
+        let focus = studio.read_with(cx, |studio, cx| {
+            studio
+                .settings
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .settings
+                .focus_handle(cx)
+        });
         cx.update(|window, _| assert!(focus.is_focused(window)));
 
         for (width, height, size) in [(1602., 932., 14), (960., 560., 18), (1602., 932., 18)] {
@@ -4768,54 +4623,29 @@ mod tests {
                 });
             });
             cx.run_until_parked();
-            let (workspace_left, workspace_width, gutter) = cx.update(|window, app| {
+            let workspace_width = cx.update(|window, app| {
                 window.refresh();
                 window.draw(app).clear(app);
                 assert!(focus.is_focused(window));
                 let viewport = content_viewport(window);
-                let rail = if viewport.width < px(COMPACT_RAIL_BREAKPOINT) {
-                    gpui_component::sidebar::COLLAPSED_WIDTH
-                } else {
-                    px(STUDIO_RAIL_WIDTH)
-                };
-                let left_inset = match window.window_decorations() {
-                    gpui::Decorations::Client { tiling } => {
-                        let border = if tiling.left { px(0.) } else { px(1.) };
-                        gpui_component::window_paddings(window).left + border
+                viewport.width
+                    - if viewport.width < px(COMPACT_RAIL_BREAKPOINT) {
+                        gpui_component::sidebar::COLLAPSED_WIDTH
+                    } else {
+                        px(STUDIO_RAIL_WIDTH)
                     }
-                    gpui::Decorations::Server => px(0.),
-                };
-                // The Settings/Dashboard px_5 gutter is 1.25rem at the current font scale.
-                (
-                    left_inset + rail,
-                    viewport.width - rail,
-                    window.rem_size() * 1.25,
-                )
             });
             let layout = cx
                 .debug_bounds("settings-workspace")
                 .expect("measure Settings");
-            let menu = cx
-                .debug_bounds("settings-menu")
-                .expect("measure Settings menu");
-            let scroll = cx
-                .debug_bounds("settings-scroll")
-                .expect("measure Settings scroll");
             assert!(
                 f32::from(layout.size.width - workspace_width).abs() <= 2.,
                 "{width}px Settings should span {workspace_width:?}, got {:?}",
                 layout.size.width
             );
-            assert_eq!(menu.size.width, px(238.));
-            assert!(
-                f32::from(menu.left() - (workspace_left + gutter)).abs() <= 2.,
-                "Search settings starts one gutter from the main navigation rail"
-            );
-            assert!(
-                f32::from(scroll.right() - (workspace_left + workspace_width - gutter)).abs() <= 2.,
-                "Settings content ends one gutter from the usable right edge"
-            );
-            assert!(menu.right() < scroll.left() && scroll.size.width > px(200.));
+            let accounts = cx.debug_bounds("settings-connections-content").unwrap();
+            assert!(accounts.left() > layout.left() && accounts.right() <= layout.right());
+            assert!(accounts.size.width > layout.size.width / 2.);
         }
     }
 
@@ -4842,195 +4672,48 @@ mod tests {
         const SYNC: (&str, &str) = ("studio-notice-sync", "dismiss-studio-notice-sync");
 
         #[gpui::test]
-        fn settings_search_scroll_resets_only_when_visible_groups_change(cx: &mut TestAppContext) {
+        fn settings_search_keeps_drafts_and_resets_the_kit_list_when_the_query_changes(
+            cx: &mut TestAppContext,
+        ) {
             for scale in [1.25, 1.5] {
                 assert_eq!(check_search_scroll(cx, scale), Some(()));
             }
         }
 
         fn check_search_scroll(cx: &mut TestAppContext, scale: f32) -> Option<()> {
-            const CONFIG: &str = "[desktop]\nlive_watch_interval_minutes = 60\n";
-            let (studio, cx, temp) = scaled_compact_settings(cx, Language::En, scale)?;
+            let (studio, cx, temp) =
+                scaled_compact_settings(cx, Language::En, scale).expect("scaled fixture");
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            let config = temp.path().join("config.toml");
-            std::fs::write(&config, CONFIG).ok()?;
-            pane.update_in(cx, |pane, window, cx| {
-                let mut app = fixture();
-                app.schedule.live_watch_interval_minutes = 60;
-                pane.flags
-                    .bind_general(GeneralSettings::from(&app.schedule));
-                pane.bind_schedule(&app.schedule, window, cx);
-                pane.app = Some(app);
-                pane.timers[TimerField::WatchMinutes as usize]
-                    .update(cx, |input, cx| input.set_value("73", window, cx));
-                pane.refresh_dirty(cx);
-                cx.notify();
-            });
+            select_page(cx, Section::Schedule);
+            click(cx, "timer-0").expect("click watch interval");
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("73");
             redraw(cx);
-            click(cx, "settings-Schedule")?;
-            let scroll = pane.read_with(cx, |pane, _| pane.form_scroll.clone());
-            let focus = pane.read_with(cx, |pane, app| {
-                gpui::Focusable::focus_handle(pane.search.read(app), app)
-            });
-            // A small genuine wheel step can clip just the top of the next heading.
-            scroll_settings_form(cx, &scroll, -24.)?;
-            click(cx, "settings-search")?;
-            cx.simulate_input("appearance accessibility");
-            redraw(cx);
-            assert!(pane.read_with(cx, |pane, app| {
-                pane.visible_sections(app).eq([Section::Appearance])
-            }));
-            assert_heading_at_top(
-                cx,
-                &scroll,
-                "settings-appearance-heading",
-                "new Search result",
-            )?;
-            assert!(cx.update(|window, _| focus.is_focused(window)));
-            check_same_result_scroll(&pane, cx, &scroll, &focus)?;
-            assert!(pane.read_with(cx, |pane, app| {
-                pane.schedule_dirty
-                    && pane.timers[TimerField::WatchMinutes as usize]
-                        .read(app)
-                        .value()
-                        == "73"
-            }));
-            assert_eq!(std::fs::read(&config).ok()?.as_slice(), CONFIG.as_bytes());
-            assert!(!temp.path().join("studio-preferences.json").exists());
-            Some(())
-        }
-
-        fn check_same_result_scroll(
-            pane: &Entity<SettingsPane>,
-            cx: &mut VisualTestContext,
-            scroll: &gpui::ScrollHandle,
-            focus: &gpui::FocusHandle,
-        ) -> Option<()> {
-            cx.update(|_, app| {
-                app.write_to_clipboard(gpui::ClipboardItem::new_string("live feed".into()));
-            });
-            cx.simulate_keystrokes("ctrl-a ctrl-v");
-            redraw(cx);
-            assert!(pane.read_with(cx, |pane, app| {
-                pane.visible_sections(app).eq([Section::Schedule])
-            }));
-            scroll_settings_form(cx, scroll, -80.)?;
-            let previous = scroll.offset().y;
-            cx.update(|_, app| {
-                app.write_to_clipboard(gpui::ClipboardItem::new_string("cleanup".into()));
-            });
-            // Replace the query in one input edit: the matched group is unchanged.
-            cx.simulate_keystrokes("ctrl-a ctrl-v");
-            redraw(cx);
-            assert!(pane.read_with(cx, |pane, app| {
-                pane.visible_sections(app).eq([Section::Schedule])
-            }));
-            assert_eq!(
-                scroll.offset().y,
-                previous,
-                "refining to the same group must not reset intentional scrolling"
+            let top = cx.debug_bounds("timer-0").expect("first timer");
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            scroll_at(cx, form.center(), -1500.);
+            assert!(
+                cx.debug_bounds("timer-0")
+                    .expect("timer after scrolling")
+                    .top()
+                    < top.top()
             );
-            assert!(cx.update(|window, _| focus.is_focused(window)));
-
-            cx.simulate_keystrokes(if cfg!(target_os = "macos") {
-                "cmd-r"
-            } else {
-                "ctrl-r"
-            });
+            focus_search(cx);
+            cx.simulate_input("dong bo");
             redraw(cx);
-            assert_eq!(
-                scroll.offset().y,
-                previous,
-                "passive status refresh must not reset scrolling"
-            );
-            pane.update(cx, |pane, cx| {
-                let mut style = Style::current(cx);
-                style.reduce_motion = !style.reduce_motion;
-                pane.preview(style, cx);
-            });
+            assert_eq!(cx.debug_bounds("timer-0"), Some(top));
+            cx.simulate_keystrokes("ctrl-a");
+            cx.simulate_input("no-such-setting");
             redraw(cx);
-            assert_eq!(
-                scroll.offset().y,
-                previous,
-                "style preview must not reset scrolling"
-            );
-            assert!(pane.read_with(cx, |pane, _| pane.previewing()));
-            assert!(cx.update(|window, _| focus.is_focused(window)));
-            Some(())
-        }
-
-        #[gpui::test]
-        fn settings_clear_scroll_reveals_original_group_heading(cx: &mut TestAppContext) {
-            for scale in [1.25, 1.5] {
-                assert_eq!(check_clear_scroll(cx, scale), Some(()));
-            }
-        }
-
-        fn check_clear_scroll(cx: &mut TestAppContext, scale: f32) -> Option<()> {
-            let (studio, cx, temp) = scaled_compact_settings(cx, Language::Vi, scale)?;
-            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            let scroll = pane.read_with(cx, |pane, _| pane.form_scroll.clone());
-            let focus = pane.read_with(cx, |pane, app| {
-                gpui::Focusable::focus_handle(pane.search.read(app), app)
-            });
-            click(cx, "settings-Appearance")?;
-            pane.update(cx, |pane, cx| {
-                let mut style = Style::current(cx);
-                style.reduce_motion = !style.reduce_motion;
-                pane.preview(style, cx);
-            });
+            assert!(cx.debug_bounds("settings-no-results").is_some());
+            cx.simulate_keystrokes("ctrl-s");
             redraw(cx);
-            let preview = cx.update(|_, app| Style::current(app));
-            click(cx, "settings-search")?;
-            cx.simulate_input("theo doi bang tin");
-            redraw(cx);
-            assert!(pane.read_with(cx, |pane, app| {
-                pane.visible_sections(app).eq([Section::Schedule])
-            }));
-            scroll_settings_form(cx, &scroll, -24.)?;
-            click(cx, "clear-setting-search")?;
-            assert!(pane.read_with(cx, |pane, app| {
-                pane.visible_sections(app).eq([Section::Appearance])
-            }));
-            assert_heading_at_top(
-                cx,
-                &scroll,
-                "settings-appearance-heading",
-                "Clear from scrolled Watch result",
-            )?;
-            assert!(cx.update(|window, _| focus.is_focused(window)));
-
-            // Explicit Clear is an intentional return to the top even if search
-            // results already show the underlying group.
-            click(cx, "settings-Schedule")?;
-            click(cx, "settings-search")?;
-            cx.simulate_input("theo doi bang tin");
-            redraw(cx);
-            assert!(pane.read_with(cx, |pane, app| {
-                pane.visible_sections(app).eq([Section::Schedule])
-            }));
-            scroll_settings_form(cx, &scroll, -80.)?;
-            click(cx, "clear-setting-search")?;
-            assert_heading_at_top(
-                cx,
-                &scroll,
-                "settings-schedule-heading",
-                "Clear with same group",
-            )?;
-            assert!(cx.update(|window, _| focus.is_focused(window)));
-            scroll_settings_form(cx, &scroll, -80.)?;
-            click(cx, "settings-Appearance")?;
-            click(cx, "settings-Schedule")?;
-            assert_heading_at_top(
-                cx,
-                &scroll,
-                "settings-schedule-heading",
-                "direct section navigation",
-            )?;
-            assert!(pane.read_with(cx, |pane, _| pane.previewing()));
-            assert_eq!(cx.update(|_, app| Style::current(app)), preview);
-            assert!(!temp.path().join("studio-preferences.json").exists());
             assert!(!temp.path().join("config.toml").exists());
+            cx.simulate_keystrokes("escape");
+            redraw(cx);
+            assert_eq!(cx.debug_bounds("timer-0"), Some(top));
+            assert!(pane.read_with(cx, |pane, app| pane.schedule_dirty
+                && pane.timers[0].read(app).value() == "73"));
             Some(())
         }
 
@@ -5054,40 +4737,6 @@ mod tests {
             Some((studio, cx, temp))
         }
 
-        fn scroll_settings_form(
-            cx: &mut VisualTestContext,
-            scroll: &gpui::ScrollHandle,
-            amount: f32,
-        ) -> Option<()> {
-            let form = cx.debug_bounds("settings-form-viewport")?;
-            scroll_at(cx, form.center(), amount);
-            assert!(scroll.offset().y < px(0.));
-            Some(())
-        }
-
-        fn assert_heading_at_top(
-            cx: &mut VisualTestContext,
-            scroll: &gpui::ScrollHandle,
-            selector: &'static str,
-            scenario: &str,
-        ) -> Option<()> {
-            let form = cx.debug_bounds("settings-form-viewport")?;
-            let viewport = scroll.bounds();
-            let heading = cx.debug_bounds(selector)?;
-            assert_eq!(form, viewport);
-            assert!(
-                heading.top() >= viewport.top() && heading.bottom() <= viewport.bottom(),
-                "{scenario}: {selector} outside viewport: heading={heading:?}, viewport={viewport:?}, offset={:?}",
-                scroll.offset()
-            );
-            assert_eq!(
-                scroll.offset().y,
-                px(0.),
-                "{scenario}: expected new result at top"
-            );
-            Some(())
-        }
-
         #[gpui::test]
         fn settings_notices_park_and_redact_a_late_credential_completion(cx: &mut TestAppContext) {
             assert!(
@@ -5097,7 +4746,7 @@ mod tests {
         }
 
         #[gpui::test]
-        fn settings_notice_overflow_does_not_move_or_block_the_form(cx: &mut TestAppContext) {
+        fn settings_notice_overflow_keeps_the_form_available(cx: &mut TestAppContext) {
             assert!(
                 check_overflow(cx).is_some(),
                 "scroll and dismiss five notices without blocking Copy"
@@ -5150,7 +4799,7 @@ mod tests {
             assert_notice(cx, "studio-notice-diagnostics", "Diagnostics copied.", true)?;
             assert!(!studio.read_with(cx, |studio, _| studio.copied_activity));
 
-            click(cx, "settings-Advanced")?;
+            select_page(cx, Section::Advanced);
             let advanced = tree(cx)?;
             assert!(advanced.contains(DIAGNOSTICS_CONFIG) && !advanced.contains(DIAGNOSTICS_DB));
             assert!(advanced.contains("Quit Studio before editing it."));
@@ -5161,28 +4810,15 @@ mod tests {
         }
 
         fn check_storage_menu(cx: &mut VisualTestContext) -> Option<()> {
-            assert!(
-                cx.debug_bounds("settings-Storage").is_some(),
-                "Storage & diagnostics needs a distinct destination"
-            );
-            let menu = cx.debug_bounds("settings-menu")?;
-            let mut previous = None;
-            for id in [
-                "settings-General",
-                "settings-Appearance",
-                "settings-Language",
-                "settings-Connections",
-                "settings-Schedule",
-                "settings-Storage",
-                "settings-Advanced",
-            ] {
-                let bounds = cx.debug_bounds(id)?;
-                assert!(menu.contains(&bounds.center()));
+            let rendered: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
+            for section in Section::ALL {
                 assert!(
-                    previous.is_none_or(|bottom| bounds.top() >= bottom),
-                    "{id} is out of order"
+                    rendered["nodes"].as_object()?.values().any(|node| {
+                        node["aria"]["role"] == "TreeItem"
+                            && node["aria"]["label"] == section.label_key()
+                    }),
+                    "missing {section:?} in native Settings navigation"
                 );
-                previous = Some(bounds.bottom());
             }
             Some(())
         }
@@ -5197,7 +4833,7 @@ mod tests {
                 cx.notify();
             });
             redraw(cx);
-            click(cx, "settings-Storage")?;
+            select_page(cx, Section::Storage);
             assert!(cx.debug_bounds("settings-db-path-pending").is_some());
             assert!(cx.debug_bounds("settings-config-path-pending").is_none());
             let pending = tree(cx)?;
@@ -5317,7 +4953,7 @@ mod tests {
             });
             redraw(cx);
             let preview = cx.update(|_, app| Style::current(app));
-            click(cx, "settings-search")?;
+            focus_search(cx);
             cx.simulate_input("chan doan");
             redraw(cx);
             assert!(cx.debug_bounds("settings-storage-content").is_some());
@@ -5369,7 +5005,7 @@ mod tests {
                     pane.general_dirty()
                         && pane.schedule_dirty
                         && pane.previewing()
-                        && pane.search.read(app).value().is_empty()
+                        && pane.settings.read(app).query(app).is_empty()
                         && pane.timers[TimerField::WatchMinutes as usize]
                             .read(app)
                             .value()
@@ -5381,25 +5017,27 @@ mod tests {
         }
 
         #[gpui::test]
-        fn clearing_settings_search_restores_focus_from_a_removed_switch(cx: &mut TestAppContext) {
+        fn clearing_settings_search_keeps_the_matching_page_and_search_focus(
+            cx: &mut TestAppContext,
+        ) {
             assert_eq!(check_clear_result_focus(cx), Some(()));
         }
 
         fn check_clear_result_focus(cx: &mut TestAppContext) -> Option<()> {
             let (studio, cx, _temp) = compact_settings(cx, Language::En)?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            let focus = pane.read_with(cx, |pane, app| {
-                gpui::Focusable::focus_handle(pane.search.read(app), app)
-            });
-            click(cx, "settings-General")?;
-            click(cx, "settings-search")?;
+            let focus = pane.read_with(cx, |pane, app| pane.settings.focus_handle(app));
+            select_page(cx, Section::General);
+            focus_search(cx);
             cx.simulate_input("watch");
             redraw(cx);
             click(cx, "settings-watch-switch")?;
             click(cx, "settings-watch-switch")?;
             assert!(!cx.update(|window, _| focus.is_focused(window)));
-            click(cx, "clear-setting-search")?;
-            assert!(cx.debug_bounds("settings-watch-switch").is_none());
+            focus_search(cx);
+            cx.simulate_keystrokes("escape");
+            redraw(cx);
+            assert!(cx.debug_bounds("settings-watch-switch").is_some());
             assert!(
                 cx.update(|window, _| focus.is_focused(window)),
                 "clearing search must focus the persistent search input"
@@ -5423,7 +5061,7 @@ mod tests {
             )
             .ok()?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            click(cx, "settings-Schedule")?;
+            select_page(cx, Section::Schedule);
             pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
                 app.schedule.live_watch_enabled = false;
@@ -5443,12 +5081,18 @@ mod tests {
             click(cx, "settings-watch-switch")?;
             assert!(!pane.read_with(cx, |pane, _| pane.flags.watch));
             let switch = cx.update(|window, app| window.focused(app))?;
-            click(cx, "settings-General")?;
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            cx.simulate_click(form.origin + point(px(80.), px(80.)), Modifiers::default());
+            redraw(cx);
+            assert!(
+                pane.read_with(cx, |pane, app| pane.settings.read(app).selected_index()
+                    == Section::General.index())
+            );
             assert!(
                 cx.update(|window, app| window.focused(app).is_some() && !switch.is_focused(window)),
                 "section navigation must replace the unmounted switch focus"
             );
-            click(cx, "settings-Schedule")?;
+            select_page(cx, Section::Schedule);
             cx.simulate_keystrokes(if cfg!(target_os = "macos") {
                 "cmd-s"
             } else {
@@ -5558,6 +5202,42 @@ mod tests {
         }
 
         #[gpui::test]
+        fn discard_smoke_reaches_both_timers_from_the_settings_tree(cx: &mut TestAppContext) {
+            assert_eq!(check_discard_navigation(cx), Some(()));
+        }
+
+        fn check_discard_navigation(cx: &mut TestAppContext) -> Option<()> {
+            let (studio, cx, _temp) = compact_settings(cx, Language::En)?;
+            let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
+            pane.update_in(cx, |pane, window, cx| {
+                let app = fixture();
+                pane.bind_schedule(&app.schedule, window, cx);
+                pane.app = Some(app);
+                cx.notify();
+            });
+            // The native Windows and Linux discard journeys follow this tree focus.
+            focus_search(cx);
+            for (key, title) in [("tab", "Accounts"), ("down", "Sync & schedules")] {
+                cx.simulate_keystrokes(key);
+                let view: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
+                let active = &view["nodes"][view["active_descendant_focus"].as_str()?]["aria"];
+                assert_eq!(active["role"], "TreeItem");
+                assert_eq!(active["label"], title);
+            }
+            cx.simulate_keystrokes("enter");
+            for field in [TimerField::WatchMinutes, TimerField::SyncTimes] {
+                let focus = pane.read_with(cx, |pane, app| {
+                    pane.timers[field as usize].focus_handle(app)
+                });
+                tab_to_focus(cx, &focus, "tab")?;
+                let view: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
+                let active = &view["nodes"][view["gpui_focus"].as_str()?]["aria"];
+                assert_eq!(active["label"], field.name());
+            }
+            Some(())
+        }
+
+        #[gpui::test]
         fn general_settings_is_separate_from_the_schedule_draft(cx: &mut TestAppContext) {
             assert_eq!(check_general_settings(cx), Some(()));
         }
@@ -5568,7 +5248,7 @@ mod tests {
             let original = "[desktop]\nlive_watch_enabled = false\nlive_watch_interval_minutes = 60\nclose_to_tray = false\n";
             std::fs::write(&config, original).ok()?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            click(cx, "settings-Schedule")?;
+            select_page(cx, Section::Schedule);
             pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
                 app.schedule.live_watch_enabled = false;
@@ -5585,12 +5265,9 @@ mod tests {
             });
             redraw(cx);
             assert!(pane.read_with(cx, |pane, _| pane.schedule_dirty));
+            assert!(tree(cx)?.contains("Sync & schedules · Unsaved changes"));
             assert!(cx.debug_bounds("settings-close-to-tray").is_none());
-            assert!(
-                cx.debug_bounds("settings-General").is_some(),
-                "General destination missing"
-            );
-            click(cx, "settings-General")?;
+            select_page(cx, Section::General);
             assert!(cx.debug_bounds("timer-0").is_none());
             let save = if cfg!(target_os = "macos") {
                 "cmd-s"
@@ -5600,7 +5277,7 @@ mod tests {
             cx.simulate_keystrokes(save);
             redraw(cx);
             assert_eq!(std::fs::read_to_string(&config).ok()?, original);
-            click(cx, "settings-Schedule")?;
+            select_page(cx, Section::Schedule);
             assert!(pane.read_with(cx, |pane, app| {
                 pane.schedule_dirty
                     && pane.timers[TimerField::WatchMinutes as usize]
@@ -5611,7 +5288,7 @@ mod tests {
             // Dirty General and Schedule must each survive saving the other.
             // Only Windows exposes the real startup/window form; never alter
             // a real startup registration during the test.
-            click(cx, "settings-General")?;
+            select_page(cx, Section::General);
             if cfg!(windows) {
                 check_windows_general_draft(cx, &pane, &config, save)?;
             } else {
@@ -5621,7 +5298,7 @@ mod tests {
                 // platform's hidden setting remains unavailable.
                 let updated = original.replace("close_to_tray = false", "close_to_tray = true");
                 std::fs::write(&config, updated).ok()?;
-                click(cx, "settings-Schedule")?;
+                select_page(cx, Section::Schedule);
                 cx.simulate_keystrokes(save);
                 redraw(cx);
                 let saved = w2g_core::config::load_config_doc(&config).ok()?.desktop;
@@ -5652,10 +5329,10 @@ mod tests {
         ) -> Option<()> {
             click(cx, "settings-close-to-tray")?;
             assert!(pane.read_with(cx, |pane, _| pane.general_dirty()));
-            click(cx, "settings-Schedule")?;
+            select_page(cx, Section::Schedule);
             assert!(
                 pane.read_with(cx, |pane, app| {
-                    pane.section == Section::Schedule
+                    pane.settings.read(app).selected_index() == Section::Schedule.index()
                         && pane.schedule_dirty
                         && pane
                             .schedule_request(app)
@@ -5663,17 +5340,7 @@ mod tests {
                 }),
                 "the visible Schedule draft must still be ready"
             );
-            let focus = pane.read_with(cx, |pane, _| {
-                pane.section_focus[Section::ALL
-                    .iter()
-                    .position(|section| *section == Section::Schedule)
-                    .unwrap()]
-                .clone()
-            });
-            assert!(
-                cx.update(|window, _| focus.is_focused(window)),
-                "the Schedule navigation button must own focus"
-            );
+            assert!(cx.update(|window, app| window.focused(app).is_some()));
             cx.simulate_keystrokes(save);
             redraw(cx);
             assert!(
@@ -5693,7 +5360,7 @@ mod tests {
                 pane.refresh_dirty(cx);
                 cx.notify();
             });
-            click(cx, "settings-General")?;
+            select_page(cx, Section::General);
             cx.simulate_keystrokes(save);
             redraw(cx);
             let saved = w2g_core::config::load_config_doc(config).ok()?.desktop;
@@ -5733,7 +5400,7 @@ mod tests {
             let (studio, cx, temp) = compact_settings(cx, Language::En)?;
             let path = temp.path().join("config.toml");
             std::fs::write(&path, ORIGINAL).ok()?;
-            click(cx, "settings-Schedule")?;
+            select_page(cx, Section::Schedule);
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
@@ -5754,7 +5421,7 @@ mod tests {
             } else {
                 "ctrl-s"
             };
-            click(cx, "settings-Appearance")?;
+            select_page(cx, Section::Appearance);
             assert!(cx.debug_bounds("style-color-scheme").is_some());
             assert!(cx.debug_bounds("timer-0").is_none());
             cx.simulate_keystrokes(save);
@@ -5770,7 +5437,7 @@ mod tests {
 
             // A unique visible result, not the underlying Appearance tab,
             // determines the handler while Settings search is active.
-            click(cx, "settings-search")?;
+            focus_search(cx);
             cx.simulate_input("watch");
             redraw(cx);
             assert!(cx.debug_bounds("timer-0").is_some());
@@ -5799,7 +5466,7 @@ mod tests {
 
         fn check_unedited_cleanup_refresh(cx: &mut TestAppContext) -> Option<()> {
             let (studio, cx, _temp) = compact_settings(cx, Language::En)?;
-            click(cx, "settings-Schedule")?;
+            select_page(cx, Section::Schedule);
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
@@ -5869,7 +5536,7 @@ mod tests {
                 "[desktop]\nauto_trash_enabled = true\nauto_trash_interval_hours = 1\n[search_trash]\nscheduled_cleanup = \"archive_to_trash\"\n",
             ).ok()?;
             w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).ok()?;
-            click(cx, "settings-Schedule")?;
+            select_page(cx, Section::Schedule);
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             pane.update_in(cx, SettingsPane::refresh);
             redraw(cx);
@@ -5944,7 +5611,7 @@ mod tests {
             .ok()?;
             w2g_db::SyncDatabase::open(temp.path().join("state.sqlite3")).ok()?;
 
-            click(cx, "settings-Schedule")?;
+            select_page(cx, Section::Schedule);
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             pane.update_in(cx, SettingsPane::refresh);
             redraw(cx);
@@ -6026,7 +5693,7 @@ mod tests {
             cx.update(|window, _| window.activate_window());
             cx.run_until_parked();
             assert!(cx.update(|window, _| window.is_window_active()));
-            click(cx, "settings-Schedule")?;
+            select_page(cx, Section::Schedule);
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             pane.update_in(cx, |pane, window, cx| {
                 let mut app = fixture();
@@ -6059,7 +5726,7 @@ mod tests {
             assert!(form.contains(&cx.debug_bounds(INTERVAL)?.center()));
             click(cx, INTERVAL)?;
             let focus = pane.read_with(cx, |pane, app| {
-                gpui::Focusable::focus_handle(
+                Focusable::focus_handle(
                     pane.timers[TimerField::CleanupHours as usize].read(app),
                     app,
                 )
@@ -6181,29 +5848,16 @@ mod tests {
             redraw(cx);
             // Leave the actual focused cleanup interval; do not directly focus
             // either status region. Shift-Tab exercises the reverse route.
-            let form_scroll = pane.read_with(cx, |pane, _| pane.form_scroll.clone());
-            tab_to_status(cx, &schedule_focus, "tab")?;
-            assert_status_reveal(
-                cx,
-                "settings-schedule-status",
-                &schedule_focus,
-                &form_scroll,
-                "tab",
-            )?;
+            tab_to_focus(cx, &schedule_focus, "tab")?;
+            assert_status_reveal(cx, "settings-schedule-status", &schedule_focus, "tab")?;
             assert_status_paging(cx, "settings-schedule-status", &schedule_scroll)?;
-            tab_to_status(cx, &watch_focus, "shift-tab")?;
-            assert_status_reveal(
-                cx,
-                "settings-watch-status",
-                &watch_focus,
-                &form_scroll,
-                "shift-tab",
-            )?;
+            tab_to_focus(cx, &watch_focus, "shift-tab")?;
+            assert_status_reveal(cx, "settings-watch-status", &watch_focus, "shift-tab")?;
             assert_status_paging(cx, "settings-watch-status", &watch_scroll)?;
             Some(())
         }
 
-        fn tab_to_status(
+        fn tab_to_focus(
             cx: &mut VisualTestContext,
             target: &gpui::FocusHandle,
             key: &str,
@@ -6224,17 +5878,9 @@ mod tests {
             cx: &mut VisualTestContext,
             id: &'static str,
             focus: &gpui::FocusHandle,
-            form_scroll: &gpui::ScrollHandle,
             navigation: &str,
         ) -> Option<()> {
             let forward = navigation == "tab";
-            let edge = |bounds: gpui::Bounds<Pixels>| {
-                if forward {
-                    bounds.bottom()
-                } else {
-                    bounds.top()
-                }
-            };
             cx.simulate_keystrokes(if forward { "shift-tab" } else { "tab" });
             redraw(cx);
             assert!(!cx.update(|window, _| focus.is_focused(window)));
@@ -6242,11 +5888,7 @@ mod tests {
             // Deliberately put the next tab stop entirely outside the scroll
             // viewport without changing the current focus.
             let form = cx.debug_bounds("settings-form-viewport")?;
-            scroll_at(
-                cx,
-                point(form.left() + px(1.), form.center().y),
-                if forward { 1_500. } else { -1_500. },
-            );
+            scroll_at(cx, form.center(), if forward { 1_500. } else { -1_500. });
             let hidden = cx.debug_bounds(id)?;
             assert!(
                 if forward {
@@ -6257,30 +5899,14 @@ mod tests {
                 "{id} was not offscreen before {navigation}: {hidden:?} in {form:?}"
             );
 
-            let original_offset = form_scroll.offset().y;
             cx.simulate_keystrokes(navigation);
-            // GPUI exposes callbacks and drawing as separate test operations.
-            cx.run_until_parked();
-            assert!(
-                cx.update(Window::simulate_next_frame) > 0,
-                "{navigation} should schedule a frame to reveal {id}"
-            );
-            cx.run_until_parked();
+            redraw(cx);
             assert!(cx.update(|window, _| focus.is_focused(window)));
-            let expected_offset = original_offset + edge(form) - edge(hidden);
-            let revealed_offset = form_scroll.offset().y;
-            assert!(
-                f32::from(revealed_offset - expected_offset).abs() <= 1.,
-                "{navigation} must adjust the form to reveal {id}: {revealed_offset:?} vs {expected_offset:?}"
-            );
-            // Paint the scheduled change without refreshing the view, sending
-            // another key, or changing the production scroll offset.
-            cx.update(|window, app| window.draw(app).clear(app));
             let shown = cx.debug_bounds(id)?;
             assert_eq!(cx.debug_bounds("settings-form-viewport"), Some(form));
             assert!(
-                f32::from(edge(shown) - edge(form)).abs() <= 1.,
-                "{navigation} must minimally reveal {id}: {shown:?} in {form:?}"
+                shown.top() >= form.top() && shown.bottom() <= form.bottom(),
+                "{navigation} must reveal {id}: {shown:?} in {form:?}"
             );
             Some(())
         }
@@ -6361,11 +5987,11 @@ mod tests {
         fn check_localized_settings_search(cx: &mut TestAppContext) -> Option<()> {
             let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            let focus = pane.read_with(cx, |pane, app| {
-                gpui::Focusable::focus_handle(pane.search.read(app), app)
-            });
-            click(cx, "settings-search")?;
+            let focus = pane.read_with(cx, |pane, app| pane.settings.focus_handle(app));
+            focus_search(cx);
             for (query, schedule) in [
+                ("dong bo", true),
+                ("Đồng bộ", true),
                 ("syn", true),
                 ("sch", true),
                 ("Check Now", true),
@@ -6408,17 +6034,19 @@ mod tests {
         fn check_launcher_settings_route(cx: &mut TestAppContext) -> Option<()> {
             let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            click(cx, "settings-Appearance")?;
+            select_page(cx, Section::Appearance);
             click(cx, "style-color-scheme")?;
             click(cx, "style-option-Sáng")?;
-            click(cx, "settings-search")?;
+            focus_search(cx);
             cx.simulate_input("theme");
             redraw(cx);
             assert!(cx.debug_bounds("style-theme-picker").is_some());
-            let scroll = pane.read_with(cx, |pane, _| pane.form_scroll.clone());
             let center = cx.debug_bounds("settings-form-viewport")?.center();
             scroll_at(cx, center, -1_500.);
-            assert!(scroll.offset().y < px(0.));
+            assert!(
+                cx.debug_bounds("settings-form-viewport")?
+                    .contains(&cx.debug_bounds("reset-style")?.center())
+            );
 
             cx.simulate_keystrokes(if cfg!(target_os = "macos") {
                 "cmd-k"
@@ -6433,9 +6061,12 @@ mod tests {
             assert!(cx.debug_bounds("studio-launcher").is_none());
             assert!(cx.debug_bounds("timer-0").is_some());
             assert!(cx.debug_bounds("style-color-scheme").is_none());
-            assert_eq!(scroll.offset().y, px(0.));
+            assert!(
+                cx.debug_bounds("settings-form-viewport")?
+                    .contains(&cx.debug_bounds("timer-0")?.center())
+            );
             assert!(pane.read_with(cx, |pane, app| {
-                pane.previewing() && pane.search.read(app).value().is_empty()
+                pane.previewing() && pane.settings.read(app).query(app).is_empty()
             }));
 
             cx.simulate_keystrokes(if cfg!(target_os = "macos") {
@@ -6464,56 +6095,43 @@ mod tests {
         }
 
         fn check_empty_settings_search(cx: &mut TestAppContext) -> Option<()> {
+            let _locale = crate::desktop::gpui_ui::locale::lock_component_locale_for_test();
             let (studio, cx, _temp) = compact_settings(cx, Language::Vi)?;
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
-            let focus = pane.read_with(cx, |pane, app| {
-                gpui::Focusable::focus_handle(pane.search.read(app), app)
-            });
+            let focus = pane.read_with(cx, |pane, app| pane.settings.focus_handle(app));
             let original = cx.update(|_, app| Style::current(app).theme);
-            click(cx, "settings-Appearance")?;
+            select_page(cx, Section::Appearance);
             click(cx, "style-color-scheme")?;
             click(cx, "style-option-Sáng")?;
             let apply = cx.debug_bounds("apply-style")?;
             let cancel = cx.debug_bounds("cancel-style")?;
-            assert!(cx.debug_bounds("settings-search-empty").is_none());
+            assert!(cx.debug_bounds("settings-no-results").is_none());
 
-            click(cx, "settings-search")?;
+            focus_search(cx);
             cx.simulate_input("qzxqzx");
-            let tree = tree(cx)?;
-            let empty = cx.debug_bounds("settings-search-empty")?;
+            let results = tree(cx)?;
+            let empty = cx.debug_bounds("settings-no-results")?;
             let viewport = cx.debug_bounds("settings-form-viewport")?;
             assert!(viewport.contains(&empty.center()));
-            let rendered: serde_json::Value = serde_json::from_str(&tree).ok()?;
-            let label_id = format!(
-                "{:?}",
-                gpui::ElementId::from("settings-search-empty-message")
-            );
-            let expected =
-                Language::Vi.translate("No settings found. Try another term or clear the search.");
-            assert!(
-                rendered["nodes"].as_object()?.values().any(|node| {
-                    let aria = &node["aria"];
-                    node["element_id"].as_str() == Some(label_id.as_str())
-                        && aria["role"].as_str() == Some("Label")
-                        && aria["value"].as_str() == Some(expected)
-                }),
-                "the Empty message must expose its full translated text: {expected}"
-            );
+            assert!(results.contains("Tìm kiếm…"));
+            assert!(results.contains("Không có cài đặt phù hợp"));
             assert!(cx.update(|window, _| focus.is_focused(window)));
             assert_eq!(cx.debug_bounds("apply-style"), Some(apply));
             assert_eq!(cx.debug_bounds("cancel-style"), Some(cancel));
 
-            click(cx, "clear-setting-search")?;
-            assert!(cx.debug_bounds("settings-search-empty").is_none());
+            cx.simulate_keystrokes("escape");
+            redraw(cx);
+            assert!(cx.debug_bounds("settings-no-results").is_none());
+            assert!(!tree(cx)?.contains("Không có cài đặt phù hợp"));
             assert!(cx.update(|window, _| focus.is_focused(window)));
             cx.simulate_input("cỡ chữ");
             redraw(cx);
             assert_eq!(
-                pane.read_with(cx, |pane, app| pane.search.read(app).value()),
+                pane.read_with(cx, |pane, app| pane.settings.read(app).query(app)),
                 "cỡ chữ"
             );
             assert!(cx.debug_bounds("style-theme-picker").is_some());
-            assert!(cx.debug_bounds("settings-search-empty").is_none());
+            assert!(cx.debug_bounds("settings-no-results").is_none());
             assert_eq!(cx.debug_bounds("apply-style"), Some(apply));
             assert_eq!(cx.debug_bounds("cancel-style"), Some(cancel));
             assert_eq!(
@@ -6652,7 +6270,7 @@ mod tests {
             const SAVED: &str = "Schedule saved.";
             const WATCH_SENT: &str = "Live Feed Watch check requested.";
             let (studio, cx, temp) = compact_settings(cx, Language::En)?;
-            click(cx, "settings-Schedule")?;
+            select_page(cx, Section::Schedule);
             let pane = studio.read_with(cx, |studio, _| studio.settings.clone())?;
             pane.update_in(cx, |pane, window, cx| {
                 let app = fixture();
@@ -6705,7 +6323,7 @@ mod tests {
                 assert!(pane.schedule_dirty);
                 cx.notify();
             });
-            click(cx, "settings-Appearance")?;
+            select_page(cx, Section::Appearance);
             pane.update(cx, |pane, cx| {
                 let mut style = Style::current(cx);
                 style.palette = Choice::AyuDark;
@@ -6720,14 +6338,15 @@ mod tests {
             let notices = studio.read_with(cx, |studio, _| studio.notices.clone());
             seed_overflow_notices(&notices, SYNC_ERROR, cx);
             redraw(cx);
+            check_compact_page_navigation(cx);
 
             let host = cx.debug_bounds("studio-notices")?;
-            let menu = cx.debug_bounds("settings-Advanced")?;
-            assert!(host.right() < form.left() && host.top() >= menu.bottom());
+            let form = cx.debug_bounds("settings-form-viewport")?;
+            assert!(host.top() >= form.bottom());
             let scroll = notices.read_with(cx, |notices, _| notices.test_scroll_handle());
             check_priority_text(cx, &scroll, SYNC_ERROR)?;
 
-            assert_eq!(cx.debug_bounds("reset-style"), Some(reset));
+            scroll_at(cx, form.center(), -1500.);
             click(cx, "reset-style")?;
             assert_eq!(
                 cx.update(|_, app| Style::current(app).palette),
@@ -6763,6 +6382,7 @@ mod tests {
                     .is_some_and(|oldest| scroll.bounds().contains(&oldest.center()))
             );
             reach_oldest_by_keyboard(cx, &scroll)?;
+            let reset = cx.debug_bounds("reset-style")?;
             for _ in 0..5 {
                 if scroll.offset().y == px(0.) {
                     break;
@@ -6777,8 +6397,25 @@ mod tests {
             dismiss_oldest_by_keyboard(cx)?;
             dismiss_remaining_notices(cx, [SYNC, APPEARANCE, WATCH, CREDENTIALS])?;
             assert!(cx.debug_bounds("studio-notices").is_none());
-            assert_eq!(cx.debug_bounds("reset-style"), Some(reset));
+            assert!(
+                cx.debug_bounds("settings-form-viewport")?
+                    .contains(&cx.debug_bounds("reset-style")?.center())
+            );
             Some(())
+        }
+
+        // A preview and notices must leave the whole page tree reachable.
+        fn check_compact_page_navigation(cx: &mut VisualTestContext) {
+            focus_search(cx);
+            cx.simulate_keystrokes("tab end enter");
+            redraw(cx);
+            assert!(cx.debug_bounds("settings-advanced-content").is_some());
+            cx.simulate_keystrokes("ctrl-j");
+            redraw(cx);
+            cx.simulate_keystrokes("ctrl-j");
+            redraw(cx);
+            assert!(cx.debug_bounds("settings-advanced-content").is_some());
+            select_page(cx, Section::Appearance);
         }
 
         fn seed_overflow_notices(
@@ -6853,7 +6490,7 @@ mod tests {
             );
             assert!(tree(cx)?.contains(label));
 
-            // Clipping the tail is expected when a long error exceeds the spare rail.
+            // Clipping the tail is expected when a long error exceeds the notice viewport.
             let overflow = text.bottom() - viewport.bottom();
             if overflow > px(0.) {
                 scroll_at(cx, viewport.center(), -f32::from(overflow + px(2.)));
@@ -6873,9 +6510,14 @@ mod tests {
             cx: &mut VisualTestContext,
             scroll: &gpui::ScrollHandle,
         ) -> Option<()> {
-            click(cx, "settings-search")?;
-            // Tab through every section and once more into the notice viewport.
-            for _ in 0..=Section::ALL.len() {
+            focus_search(cx);
+            for _ in 0..20 {
+                let snapshot: serde_json::Value = serde_json::from_str(&tree(cx)?).ok()?;
+                if snapshot["nodes"][snapshot["gpui_focus"].as_str()?]["aria"]["label"]
+                    == "Thông báo cài đặt"
+                {
+                    break;
+                }
                 cx.simulate_keystrokes("tab");
                 redraw(cx);
             }

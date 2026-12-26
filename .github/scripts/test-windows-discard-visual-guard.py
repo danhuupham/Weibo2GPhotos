@@ -141,6 +141,7 @@ class VisualGuardTests(unittest.TestCase):
             for key, state, target in (
                     ("settings", guard.state(node(visual.DASHBOARD)), None),
                     ("tab", guard.state(node(visual.SCHEDULE)), None),
+                    ("down", guard.state(node(visual.ACCOUNTS, True), node(visual.SCHEDULE)), None),
                     ("enter", guard.state(node(visual.SCHEDULE, True)), visual.SCHEDULE),
                     ("end", timer(0), None), ("backspace", timer(0), None), ("one", timer(1), None),
                     ("escape", modal(), None), ("tab", modal(), None),
@@ -149,6 +150,8 @@ class VisualGuardTests(unittest.TestCase):
                 vk = visual.KEYS[key]
                 self.assertEqual(api.sent[-1], [(1, vk, 0, 0), (1, vk, 2, 0)])
             for key, state, target in (
+                    ("down", guard.state(node(visual.ACCOUNTS, True)), None),
+                    ("down", guard.state(node(visual.SCHEDULE, True)), None),
                     ("one", timer(0), None), ("end", timer(2), None),
                     ("backspace", guard.state(node(visual.SCHEDULE, True)), None),
                     ("settings", modal(), None), ("tab", modal(visual.DISCARD), None),

@@ -1010,15 +1010,19 @@ mod tests {
         });
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
-        cx.simulate_keystrokes("6");
-        for control in ["settings-Schedule", "timer-1"] {
-            cx.run_until_parked();
-            let bounds = cx
-                .debug_bounds(control)
-                .expect("render the fixture control");
-            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
-            cx.run_until_parked();
-        }
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        });
+        cx.run_until_parked();
+        cx.simulate_input("cleanup mode");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let times = cx.debug_bounds("timer-1").expect("daily sync times");
+        cx.simulate_click(times.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("12:34");
         let handle = cx.update(|window, _| window.window_handle());

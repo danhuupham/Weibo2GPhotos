@@ -488,7 +488,7 @@ mod gpui_tests {
 
         // A shortcut or pointer click from an input must still restore that input.
         cx.simulate_keystrokes("alt-6");
-        click_activity(cx, "settings-search").expect("focus Settings search");
+        crate::desktop::gpui_ui::settings::focus_search(cx);
         let input = cx.update(|window, app| window.focused(app).expect("focused search"));
         for pointer in [false, true] {
             if pointer {
