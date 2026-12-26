@@ -30,7 +30,8 @@ fn load_with_overrides(dir: &Path, config_toml: &str) -> Result<Settings, String
         uids: Some("12345".to_owned()),
         ..Default::default()
     };
-    load_settings_with_albums(&args, dir, &[]).map_err(|e| e.to_string())
+    load_settings_with_albums_and_store(&args, dir, &[], &MemoryCredentialStore::new())
+        .map_err(|e| e.to_string())
 }
 
 fn load_with_configured_albums(
@@ -521,6 +522,19 @@ fn test_album_profiles_bom_and_validation() {
     )
     .unwrap_err();
     assert!(dup_same.contains("Duplicate Weibo UID '12'"), "{dup_same}");
+}
+
+#[test]
+fn screening_receives_each_configured_aspect_ratio() {
+    let dir = TempDir::new().unwrap();
+    let settings = load_with_overrides(
+        dir.path(),
+        r#"[screening]
+aspect_ratios = [" 3:2, 4:3 ", "", "1:1"]
+"#,
+    )
+    .unwrap();
+    assert_eq!(settings.screening.aspect_ratios, ["3:2", "4:3", "1:1"]);
 }
 
 #[test]

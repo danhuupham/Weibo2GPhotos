@@ -202,6 +202,30 @@ so allow several GB of free temporary disk space. Tests can pass a fixed UTC
 time to the [generator](crates/w2g-db/src/demo.rs) to reproduce dates.
 The launcher anchors activity to the current time to populate recent charts.
 
+## Opt-in mutation audit
+
+The [mutation audit](.github/workflows/mutation-audit.yml) runs each package's
+tests against changes to selected retry, queue, binding, screening, deduplication
+and database code. It is a focused campaign, not a score for every line.
+Run it manually on `main`. For the same-repository `test/mutation-coverage`
+PR, its repository owner can edit the description to add `<!-- mutation-audit:FULL_HEAD_SHA -->`
+with the exact commit SHA. For a before run, include
+`<!-- mutation-audit-use-base -->` in the same edit to check the current PR
+base with the identical harness. Remove both markers, then re-add just the
+head marker to test the candidate. Normal PR updates do not start it.
+
+The 16 disjoint package/shard jobs use at most four standard Linux runners at
+once. Each shard checks an unmutated baseline; its seven-day artifact records
+the revision, candidate list and actual outcomes. A completed audit can contain
+missed or timed-out mutants. Compare identical candidates before and after a
+test change; never count an unexecuted candidate as a survivor.
+
+From a clean, disposable checkout without credentials or a real library,
+preview one shard locally with cargo-mutants 27.1.0:
+`bash .github/scripts/mutation-focus.sh w2g-core 0/4 /tmp/w2g-audit --list`.
+Omit `--list` to execute in a disposable source copy. For media and sync, use
+the same hash-verified YuNet and Linux ONNX Runtime setup as in the workflow.
+
 ## Publish a pull request
 
 1. Review `git diff --cached` before each commit. Follow
