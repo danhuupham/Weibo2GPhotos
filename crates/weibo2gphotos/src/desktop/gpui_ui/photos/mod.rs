@@ -889,19 +889,25 @@ impl PhotosPane {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> bool {
-        // Shell overlays keep this route active. GPUI may still dispatch a
-        // pointer release from the previous frame after a native modal opens.
+        // Shell overlays keep this route active. Invalidate each transition
+        // as well as checking active layers: a native surface may open and
+        // close before a previous frame's held pointer is released.
         self.workspace_active
             && self.workspace_generation == generation
             && !window.has_active_dialog(cx)
             && !window.has_active_sheet(cx)
     }
 
+    pub(super) fn invalidate_workspace_actions(&mut self, cx: &mut Context<'_, Self>) {
+        self.workspace_generation = self.workspace_generation.wrapping_add(1);
+        cx.notify();
+    }
+
     pub(super) fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         // Pointer dispatch can still use the previous frame after navigation.
         // Re-entering before a paint must not revive one of those listeners.
         self.workspace_active = false;
-        self.workspace_generation = self.workspace_generation.wrapping_add(1);
+        self.invalidate_workspace_actions(cx);
         self.close_review(window, cx);
         self.dismiss_loupe(window, cx);
     }

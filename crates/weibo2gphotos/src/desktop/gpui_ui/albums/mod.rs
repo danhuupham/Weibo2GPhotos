@@ -3928,8 +3928,8 @@ mod gpui_tests {
 
     // Deliver the real List action without parking the app between the
     // keyboard event and a route/overlay transition.
-    fn dispatch_roster_enter(window: &mut Window, app: &mut gpui::App) {
-        let keystroke = gpui::Keystroke::parse("enter").expect("valid Enter");
+    fn dispatch_roster_enter(window: &mut Window, app: &mut gpui::App) -> Option<()> {
+        let keystroke = gpui::Keystroke::parse("enter").ok()?;
         let down = window.dispatch_event(
             gpui::PlatformInput::KeyDown(KeyDownEvent {
                 keystroke: keystroke.clone(),
@@ -3946,6 +3946,7 @@ mod gpui_tests {
             !down.propagate || !up.propagate,
             "actual roster confirmation was dispatched"
         );
+        Some(())
     }
 
     #[gpui::test]
@@ -4016,7 +4017,7 @@ mod gpui_tests {
 
         focus_second_roster_row(&pane, cx);
         cx.update(|window, app| {
-            dispatch_roster_enter(window, app);
+            dispatch_roster_enter(window, app).expect("actual roster confirmation");
             assert!(
                 pane.read(app).confirmation.is_none(),
                 "activation is deferred"
@@ -4033,7 +4034,7 @@ mod gpui_tests {
         focus_second_roster_row(&pane, cx);
         let before_review = pane.read_with(cx, |pane, _| pane.review_id);
         let overlay = cx.update(|window, app| {
-            dispatch_roster_enter(window, app);
+            dispatch_roster_enter(window, app).expect("actual roster confirmation");
             assert!(
                 pane.read(app).confirmation.is_none(),
                 "activation is deferred"

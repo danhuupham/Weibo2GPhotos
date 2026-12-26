@@ -571,7 +571,7 @@ impl StudioRoot {
         let job = self.dashboard.read(cx).launcher_job();
         let loader = self.runtime.clone();
         self.return_focus = self.capture_return_focus(window, cx);
-        self.invalidate_album_actions(cx);
+        self.invalidate_workspace_actions(cx);
         let launcher = cx.new(|cx| Launcher::new(loader, job, window, cx));
         let subscription = cx.subscribe_in(&launcher, window, |root, _, action, window, cx| {
             let previous = root.return_focus.clone();
@@ -652,7 +652,7 @@ impl StudioRoot {
         if let Some(id) = self.launcher_dialog.take() {
             window.close_dialog_by_id(id, cx);
         }
-        self.invalidate_album_actions(cx);
+        self.invalidate_workspace_actions(cx);
         let previous_focus = self.return_focus.take();
         self.restore_return_focus(previous_focus, window, cx);
         cx.notify();
@@ -704,13 +704,19 @@ impl StudioRoot {
         })
     }
 
-    fn invalidate_album_actions(&self, cx: &mut Context<'_, Self>) {
-        if self.page == Workspace::Albums {
-            refresh(
+    fn invalidate_workspace_actions(&self, cx: &mut Context<'_, Self>) {
+        match self.page {
+            Workspace::Albums => refresh(
                 self.albums.as_ref(),
                 cx,
                 AlbumsPane::invalidate_workspace_actions,
-            );
+            ),
+            Workspace::Photos => refresh(
+                self.photos.as_ref(),
+                cx,
+                PhotosPane::invalidate_workspace_actions,
+            ),
+            _ => {}
         }
     }
 
@@ -821,7 +827,7 @@ impl StudioRoot {
     }
 
     fn open_discard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.invalidate_album_actions(cx);
+        self.invalidate_workspace_actions(cx);
         let owner = cx.weak_entity();
         let keep = self.discard_keep_focus.clone();
         let discard = self.discard_action_focus.clone();
@@ -912,7 +918,7 @@ impl StudioRoot {
     fn close_discard(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if let Some(id) = self.discard_dialog.take() {
             window.close_dialog_by_id(id, cx);
-            self.invalidate_album_actions(cx);
+            self.invalidate_workspace_actions(cx);
         }
     }
 

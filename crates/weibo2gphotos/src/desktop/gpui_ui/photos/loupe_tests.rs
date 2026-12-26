@@ -1789,8 +1789,38 @@ fn dispatch_departed_photos_click(
     })
 }
 
-// Shell overlays can open with Photos still mounted and its workspace
-// generation unchanged. Deliver the stale pointer release before another draw.
+fn dispatch_shell_shortcut(
+    window: &mut gpui::Window,
+    app: &mut gpui::App,
+    studio: &Entity<StudioRoot>,
+    keystroke: gpui::Keystroke,
+) -> Result<(), String> {
+    // Dispatch the real Shell shortcut from the mounted Studio scope,
+    // independently of whether this particular Kit action takes focus.
+    // The previous frame's pointer press remains outstanding.
+    let focus = studio.read(app).focus.clone();
+    focus.focus(window, app);
+    require(focus.is_focused(window), "Studio shortcut scope owns focus")?;
+    let down = window.dispatch_event(
+        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        }),
+        app,
+    );
+    let up = window.dispatch_event(
+        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+        app,
+    );
+    require(
+        !down.propagate || !up.propagate,
+        "actual Shell shortcut was dispatched",
+    )
+}
+
+// Shell overlays keep Photos mounted. Deliver the stale pointer release
+// before another draw, including when the new surface is already closed.
 fn dispatch_covered_photos_click(
     cx: &mut VisualTestContext,
     studio: &Entity<StudioRoot>,
@@ -1798,12 +1828,14 @@ fn dispatch_covered_photos_click(
     position: gpui::Point<gpui::Pixels>,
     shortcut: &'static str,
     sheet: bool,
+    close_before_release: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use gpui::{Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
     use gpui_component::WindowExt as _;
 
-    let shortcut = Keystroke::parse(shortcut)?;
+    let keystroke = Keystroke::parse(shortcut)?;
     let modifiers = Modifiers::none();
+    cx.simulate_mouse_move(position, None, modifiers);
     cx.update(|window, app| {
         let generation = pane.read(app).workspace_generation;
         window.dispatch_event(
@@ -1820,15 +1852,38 @@ fn dispatch_covered_photos_click(
             !pane.read(app).dialog_is_open(),
             "press alone must not open a dialog",
         )?;
-        window.dispatch_keystroke(shortcut, app);
+        dispatch_shell_shortcut(window, app, studio, keystroke)?;
         require_equal(&studio.read(app).page, &Workspace::Photos)?;
         require(
             pane.read(app).workspace_active,
             "Photos is still the workspace",
         )?;
-        require_equal(&pane.read(app).workspace_generation, &generation)?;
+        require(
+            pane.read(app).workspace_generation != generation,
+            "entering a Shell surface invalidated the pressed frame",
+        )?;
         require_equal(&window.has_active_sheet(app), &sheet)?;
         require_equal(&window.has_active_dialog(app), &!sheet)?;
+        if close_before_release {
+            let covered_generation = pane.read(app).workspace_generation;
+            // Explicitly close the owned native surface before its next paint,
+            // so the still-outstanding press uses the same underlying frame.
+            studio.update(app, |root, cx| {
+                if sheet {
+                    root.close_activity(window, cx);
+                } else {
+                    root.close_launcher(window, cx);
+                }
+            });
+            require(
+                pane.read(app).workspace_generation != covered_generation,
+                "leaving a Shell surface invalidated its frame",
+            )?;
+        }
+        let expected_sheet = sheet && !close_before_release;
+        let expected_dialog = !sheet && !close_before_release;
+        require_equal(&window.has_active_sheet(app), &expected_sheet)?;
+        require_equal(&window.has_active_dialog(app), &expected_dialog)?;
         let release = gpui::point(position.x + px(1.), position.y);
         let expected_focus = window.focused(app);
         window.dispatch_event(
@@ -1856,8 +1911,8 @@ fn dispatch_covered_photos_click(
             !pane.read(app).busy,
             "covered stale click dispatched a photo action",
         )?;
-        require_equal(&window.has_active_sheet(app), &sheet)?;
-        require_equal(&window.has_active_dialog(app), &!sheet)?;
+        require_equal(&window.has_active_sheet(app), &expected_sheet)?;
+        require_equal(&window.has_active_dialog(app), &expected_dialog)?;
         require_equal(&window.focused(app), &expected_focus)?;
         Ok(())
     })
@@ -1893,19 +1948,39 @@ fn shell_overlay_blocks_stale_rendered_photo_actions(cx: &mut TestAppContext) {
             .debug_bounds(selector)
             .expect("rendered photo action")
             .center();
-        dispatch_covered_photos_click(cx, &studio, &pane, position, shortcut, sheet).unwrap();
-        cx.run_until_parked();
-        pane.read_with(cx, |pane, _| {
-            assert_eq!(pane.selection.selected, selection);
-            assert!(!pane.busy);
-        });
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert!(studio.read_with(cx, |root, _| {
-            root.page == Workspace::Photos && !root.activity_open && root.launcher.is_none()
-        }));
-        assert_eq!(w2g_db::db_version_token(&db_path), before);
+        for close_before_release in [false, true] {
+            dispatch_covered_photos_click(
+                cx,
+                &studio,
+                &pane,
+                position,
+                shortcut,
+                sheet,
+                close_before_release,
+            )
+            .expect(selector);
+            cx.run_until_parked();
+            pane.read_with(cx, |pane, _| {
+                assert_eq!(pane.selection.selected, selection);
+                assert!(!pane.busy);
+            });
+            if !close_before_release {
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+            }
+            assert!(studio.read_with(cx, |root, _| {
+                root.page == Workspace::Photos && !root.activity_open && root.launcher.is_none()
+            }));
+            assert_eq!(w2g_db::db_version_token(&db_path), before);
+        }
     }
+    // A freshly rendered tile remains actionable after both transitions.
+    let key = pane.read_with(cx, |pane, _| photo_key(&pane.page_items()[0]));
+    open_first_tile(cx).unwrap();
+    assert!(pane.read_with(cx, |pane, _| pane.loupe.target.as_ref() == Some(&key)));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(w2g_db::db_version_token(&db_path), before);
 }
 
 #[gpui::test]
