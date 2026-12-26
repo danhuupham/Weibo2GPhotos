@@ -14,12 +14,15 @@ Start with the affected package, test target, and filter. See
 [Git hooks](../../../README.md#run-checks) for the full workflow.
 
 ```powershell
+cargo gate --docs-only
 python -B .github/scripts/dev-check.py check w2g-db
 python -B .github/scripts/dev-check.py test w2g-sync blocked_binding_never_stages --test destination_bindings
 python -B .github/scripts/dev-check.py studio desktop::gpui_ui::albums
 ```
 
-Choose the command matching the current edit; do not run all three by default.
+Choose the command matching the current edit. The first checks Markdown and
+fixture privacy together.
+Use `studio desktop::` to match the Windows Studio job.
 The helper is optional; direct Cargo commands remain supported. Keep the same
 checkout, target directory, toolchain and relevant feature set during an
 editing session. Before pushing, run `cargo gate`, keep the normal hooks

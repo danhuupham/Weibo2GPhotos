@@ -2,7 +2,6 @@
 //! maintained surface; keep its documented defaults equal to the constants.
 
 use std::fs;
-use std::path::Path;
 
 use w2g_gphotos::rpc::client::{ALBUM_BATCH_SIZE, ALBUM_ITEM_LIMIT, COMMIT_BATCH_SIZE};
 use w2g_gphotos::rpc::gate::{PRIORITY_DRAIN_WAIT_SECS, PRIORITY_MUTATION_WAIT_SECS};
@@ -25,8 +24,8 @@ fn documented_value(markdown: &str, name: &str) -> Option<f64> {
 
 #[test]
 fn rpc_limits_table_matches_constants() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/gphotos-rpc.md");
-    let markdown = fs::read_to_string(&path).expect("rpc reference must be readable");
+    let markdown = fs::read_to_string("../../docs/reference/gphotos-rpc.md")
+        .expect("rpc reference must be readable");
     let cases: [(&str, f64); 12] = [
         ("SEARCH_RPC_LIMIT", SEARCH_RPC_LIMIT as f64),
         ("SEARCH_RPC_WINDOW_SEC", SEARCH_RPC_WINDOW_SEC),

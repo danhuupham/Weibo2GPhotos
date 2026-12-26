@@ -38,67 +38,74 @@ echo edited >docs/design/example.md
 echo community >ACCESSIBILITY.md
 echo community >CODE_OF_CONDUCT.md
 docs=$(commit_fixture docs)
-assert_classification true pull_request "$base" "$docs" 'docs-only PR'
-assert_classification true push "$base" "$docs" 'docs-only push'
-assert_classification false workflow_dispatch "$base" "$docs" 'manual run'
-assert_classification false push "$docs" "$docs" 'empty diff'
-assert_classification false pull_request '' "$docs" 'missing base'
-assert_classification false push 0000000000000000000000000000000000000000 "$docs" 'new branch'
+assert_classification docs pull_request "$base" "$docs" 'docs-only PR'
+assert_classification docs push "$base" "$docs" 'docs-only push'
+assert_classification full workflow_dispatch "$base" "$docs" 'manual run'
+assert_classification full push "$docs" "$docs" 'empty diff'
+assert_classification full pull_request '' "$docs" 'missing base'
+assert_classification full push 0000000000000000000000000000000000000000 "$docs" 'new branch'
 
-echo edited >example.rs
+mkdir -p crates/example/src
+echo edited >crates/example/src/lib.rs
 mixed=$(commit_fixture mixed)
-assert_classification false pull_request "$base" "$mixed" 'mixed PR'
-assert_classification false push "$mixed" "$docs" 'non-fast-forward push'
+assert_classification rust pull_request "$base" "$mixed" 'Markdown and Rust PR'
+assert_classification rust push "$docs" "$mixed" 'Rust push'
+echo changed >.github/workflows/example.yml
+tooling=$(commit_fixture tooling)
+assert_classification full pull_request "$base" "$tooling" 'Rust and workflow PR'
+assert_classification full push "$mixed" "$docs" 'non-fast-forward push'
 
 git checkout -q --detach "$base"
 echo base-branch-edit >example.rs
 new_base=$(commit_fixture base-branch-edit)
-assert_classification true pull_request "$new_base" "$docs" 'PR diverged from its base'
+assert_classification docs pull_request "$new_base" "$docs" 'PR diverged from its base'
 
 git checkout -q --detach "$base"
 echo changed >.github/workflows/example.yml
 workflow=$(commit_fixture workflow)
-assert_classification false pull_request "$base" "$workflow" 'workflow edit'
+assert_classification full pull_request "$base" "$workflow" 'workflow edit'
 
 for path in .ruff.toml .oxlintrc.json .github/scripts/check-modern-syntax.sh; do
   git checkout -q --detach "$base"
   mkdir -p "$(dirname -- "$path")"
   echo syntax-policy >"$path"
   policy=$(commit_fixture syntax-policy)
-  assert_classification false pull_request "$base" "$policy" "syntax policy edit: $path"
+  assert_classification full pull_request "$base" "$policy" "syntax policy edit: $path"
 done
 
 git checkout -q --detach "$base"
 echo 'More narrative documentation.' >>README.md
 readme=$(commit_fixture readme)
-assert_classification true pull_request "$base" "$readme" 'README prose edit'
+assert_classification docs pull_request "$base" "$readme" 'README prose edit'
 
 echo 'Tool runs all subcommands directly (`sync`, `watch`).' >README.md
 commands=$(commit_fixture commands)
-assert_classification false pull_request "$base" "$commands" 'README command list edit'
+assert_classification full pull_request "$base" "$commands" 'README command list edit'
 
 echo 'No command list' >README.md
 missing_commands=$(commit_fixture missing-commands)
-assert_classification false pull_request "$base" "$missing_commands" 'README command list missing'
+assert_classification full pull_request "$base" "$missing_commands" 'README command list missing'
 
 git checkout -q --detach "$base"
 git mv docs/design/example.md docs/design/renamed.md
 renamed=$(commit_fixture rename)
-assert_classification false pull_request "$base" "$renamed" 'docs rename'
+assert_classification full pull_request "$base" "$renamed" 'docs rename'
 
 git checkout -q --detach "$base"
 git rm -q docs/design/example.md
 deleted=$(commit_fixture delete)
-assert_classification false push "$base" "$deleted" 'docs deletion'
+assert_classification full push "$base" "$deleted" 'docs deletion'
 
 git checkout -q --detach "$base"
-ln -s ../README.md docs/link.md
-symlink=$(commit_fixture symlink)
-assert_classification false pull_request "$base" "$symlink" 'Markdown symlink'
+link=$(printf '%s' ../README.md | git hash-object -w --stdin)
+git update-index --add --cacheinfo "120000,$link,docs/link.md"
+git commit -qm symlink
+symlink=$(git rev-parse HEAD)
+assert_classification full pull_request "$base" "$symlink" 'Markdown symlink'
 
 git checkout -q --detach "$base"
 echo unknown >docs/example.txt
 unknown=$(commit_fixture unknown)
-assert_classification false pull_request "$base" "$unknown" 'unknown path under docs'
+assert_classification full pull_request "$base" "$unknown" 'unknown path under docs'
 
 echo 'CI classifier fixtures passed'

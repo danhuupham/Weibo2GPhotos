@@ -53,7 +53,7 @@ mod tests {
 
     fn find_offline_yunet_model() -> Option<PathBuf> {
         let model_rel = Path::new(YUNET_DEFAULT_REL_PATH);
-        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let repo_root = Path::new("../..");
         let mut candidates = Vec::new();
         if let Some(env_path) = std::env::var_os("W2G_YUNET_MODEL_PATH")
             && !env_path.is_empty()
@@ -61,7 +61,7 @@ mod tests {
             candidates.push(PathBuf::from(env_path));
         }
         candidates.push(repo_root.join(model_rel));
-        if let Some(common_root) = resolve_git_common_repo_root(&repo_root) {
+        if let Some(common_root) = resolve_git_common_repo_root(repo_root) {
             candidates.push(common_root.join(model_rel));
         }
         candidates.push(std::env::temp_dir().join(model_rel.file_name()?));

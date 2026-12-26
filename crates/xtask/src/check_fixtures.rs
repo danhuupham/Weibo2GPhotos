@@ -22,25 +22,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FixtureIssue {
-    pub(crate) file: String,
-    pub(crate) line: usize,
-    pub(crate) message: String,
-}
-
-#[derive(Debug)]
-pub(crate) struct CheckFixturesReport {
-    pub(crate) files_checked: usize,
-    pub(crate) issues: Vec<FixtureIssue>,
-}
+use crate::{CheckIssue, CheckReport};
 
 const EXEMPT_PATHS: &[&str] = &["crates/xtask/src/check_fixtures.rs"];
 
 const DENYLIST: &[&str] = &[
-    "Album Riêng Tư",
-    "Album Riêng",
-    "Album Rieng",
+    "album riêng tư",
+    "album riêng",
+    "album rieng",
     "private-album",
     "私人相册",
 ];
@@ -66,13 +55,13 @@ const ROOT_FILES: &[&str] = &[
 ];
 const SKIP_DIRS: &[&str] = &["target", ".git", "logs", "node_modules"];
 
-pub(crate) fn run(root: &Path) -> Result<CheckFixturesReport, String> {
+pub(crate) fn run(root: &Path) -> Result<CheckReport, String> {
     let mut files = collect_scanned_files(root)?;
     files.sort();
     let mut issues = Vec::new();
     let mut files_checked = 0usize;
     for abs_path in &files {
-        let rel = rel_string(root, abs_path);
+        let rel = crate::check_docs::display_rel(root, abs_path);
         if is_exempt(&rel) {
             continue;
         }
@@ -81,28 +70,11 @@ pub(crate) fn run(root: &Path) -> Result<CheckFixturesReport, String> {
         files_checked += 1;
         scan_content(&rel, &content, &mut issues);
     }
-    issues.sort_by(|a, b| {
-        a.file
-            .cmp(&b.file)
-            .then_with(|| a.line.cmp(&b.line))
-            .then_with(|| a.message.cmp(&b.message))
-    });
-    Ok(CheckFixturesReport {
-        files_checked,
-        issues,
-    })
+    CheckReport::new(files_checked, issues)
 }
 
 fn is_exempt(rel: &str) -> bool {
     EXEMPT_PATHS.contains(&rel)
-}
-
-fn rel_string(root: &Path, abs_path: &Path) -> String {
-    abs_path
-        .strip_prefix(root)
-        .unwrap_or(abs_path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 fn collect_scanned_files(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -144,32 +116,29 @@ fn is_scannable(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("rs") || ext.eq_ignore_ascii_case("md"))
 }
 
-fn scan_content(rel: &str, content: &str, issues: &mut Vec<FixtureIssue>) {
-    let mut prev2_lower = String::new();
-    let mut prev1_lower = String::new();
+fn scan_content(rel: &str, content: &str, issues: &mut Vec<CheckIssue>) {
+    let mut prev2 = String::new();
+    let mut prev1 = String::new();
     for (idx, line) in content.lines().enumerate() {
         let line_no = idx + 1;
-        let line_lower = line.to_lowercase();
-        scan_denylist(rel, line_no, line, &line_lower, issues);
-        let window_lower = format!("{prev2_lower} {prev1_lower} {line_lower}");
-        scan_uid_runs(rel, line_no, line, &window_lower, issues);
-        scan_opaque_tokens(rel, line_no, line, issues);
-        prev2_lower = prev1_lower;
-        prev1_lower = line_lower;
+        let lower = line.to_lowercase();
+        scan_denylist(rel, line_no, &lower, issues);
+        if line.len() >= 10 && line.as_bytes().iter().any(u8::is_ascii_digit) {
+            scan_uid_runs(rel, line_no, line, &lower, [&prev2, &prev1], issues);
+            if line.len() >= 20 {
+                scan_opaque_tokens(rel, line_no, line, issues);
+            }
+        }
+        prev2 = prev1;
+        prev1 = lower;
     }
 }
 
-fn scan_denylist(
-    rel: &str,
-    line_no: usize,
-    line: &str,
-    line_lower: &str,
-    issues: &mut Vec<FixtureIssue>,
-) {
+fn scan_denylist(rel: &str, line_no: usize, lower: &str, issues: &mut Vec<CheckIssue>) {
     let hits: Vec<&str> = DENYLIST
         .iter()
         .copied()
-        .filter(|entry| line.contains(entry) || line_lower.contains(&entry.to_lowercase()))
+        .filter(|entry| lower.contains(entry))
         .collect();
     for &entry in &hits {
         // One issue per name per line: skip an entry contained in a longer hit.
@@ -179,7 +148,7 @@ fn scan_denylist(
         {
             continue;
         }
-        issues.push(FixtureIssue {
+        issues.push(CheckIssue {
             file: rel.to_owned(),
             line: line_no,
             message:
@@ -195,36 +164,27 @@ fn has_uid_marker(context_lower: &str) -> bool {
     if context_lower.contains("idstr") || context_lower.contains("/u/") {
         return true;
     }
-    let bytes = context_lower.as_bytes();
-    let mut i = 0;
-    while i + 2 < bytes.len() {
-        if bytes[i] == b'u'
-            && bytes[i + 1] == b'i'
-            && bytes[i + 2] == b'd'
-            && (i == 0 || !bytes[i - 1].is_ascii_alphabetic())
-        {
-            return true;
-        }
-        i += 1;
-    }
-    false
+    context_lower
+        .match_indices("uid")
+        .any(|(i, _)| i == 0 || !context_lower.as_bytes()[i - 1].is_ascii_alphabetic())
 }
 
 fn scan_uid_runs(
     rel: &str,
     line_no: usize,
     line: &str,
-    context_lower: &str,
-    issues: &mut Vec<FixtureIssue>,
+    line_lower: &str,
+    previous: [&str; 2],
+    issues: &mut Vec<CheckIssue>,
 ) {
-    for run in bounded_digit_runs(line) {
-        if run.len() != 10 || UID_ALLOWLIST.contains(&run.as_str()) {
+    // Unicode letters beside a number also disqualify it as a standalone UID.
+    for run in line.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')) {
+        if run.len() != 10 || UID_ALLOWLIST.contains(&run) {
             continue;
         }
         let Ok(value) = run.parse::<u64>() else {
             continue;
         };
-        let line_lower = line.to_lowercase();
         let timestamp_field = [
             "created_at",
             "timestamp",
@@ -235,9 +195,10 @@ fn scan_uid_runs(
         ]
         .iter()
         .any(|marker| line_lower.contains(marker));
-        let uid_context = has_uid_marker(context_lower) && !timestamp_field;
+        let uid_context = !timestamp_field
+            && (has_uid_marker(line_lower) || previous.into_iter().any(has_uid_marker));
         if value > 2_100_000_000 || uid_context {
-            issues.push(FixtureIssue {
+            issues.push(CheckIssue {
                 file: rel.to_owned(),
                 line: line_no,
                 message: "non-synthetic 10-digit identifier; use 1000000001/1000000002".to_owned(),
@@ -246,8 +207,8 @@ fn scan_uid_runs(
     }
 }
 
-fn scan_opaque_tokens(rel: &str, line_no: usize, line: &str, issues: &mut Vec<FixtureIssue>) {
-    for token in tokens(line) {
+fn scan_opaque_tokens(rel: &str, line_no: usize, line: &str, issues: &mut Vec<CheckIssue>) {
+    for token in line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
         if token.len() < 20
             || !token.chars().any(|c| c.is_ascii_digit())
             || !token.chars().any(|c| c.is_ascii_alphabetic())
@@ -261,13 +222,13 @@ fn scan_opaque_tokens(rel: &str, line_no: usize, line: &str, issues: &mut Vec<Fi
         let bare = token
             .strip_prefix("0x")
             .or_else(|| token.strip_prefix("0X"))
-            .unwrap_or(token.as_str());
+            .unwrap_or(token);
         let is_hex = bare.len() >= 20 && bare.chars().all(|c| c.is_ascii_hexdigit());
         let digit_leading_alnum = token.starts_with(|c: char| c.is_ascii_digit())
             && token.chars().all(|c| c.is_ascii_alphanumeric());
         let af1qip_shape = token.starts_with("AF1Qip") && token.len() >= 32;
         if (!is_hex && digit_leading_alnum) || af1qip_shape {
-            issues.push(FixtureIssue {
+            issues.push(CheckIssue {
                 file: rel.to_owned(),
                 line: line_no,
                 message: "opaque media-ID-shaped token; use a synthetic placeholder such as 001SyntheticPidExampl… or 1000000000000001"
@@ -277,57 +238,11 @@ fn scan_opaque_tokens(rel: &str, line_no: usize, line: &str, issues: &mut Vec<Fi
     }
 }
 
-/// Maximal `[A-Za-z0-9_-]` runs in the line.
-fn tokens(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for ch in line.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            out.push(std::mem::take(&mut cur));
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
-/// Plain digit runs bounded by non-token characters on both sides.
-/// Underscore-grouped numbers therefore yield only short groups.
-fn bounded_digit_runs(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut start_ok = true;
-    let mut prev: Option<char> = None;
-    for ch in line.chars() {
-        if ch.is_ascii_digit() {
-            if cur.is_empty() {
-                start_ok = prev.is_none_or(|p| !(p.is_alphanumeric() || p == '_' || p == '-'));
-            }
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            let end_ok = !(ch.is_alphanumeric() || ch == '_' || ch == '-');
-            if start_ok && end_ok {
-                out.push(std::mem::take(&mut cur));
-            } else {
-                cur.clear();
-            }
-        }
-        prev = Some(ch);
-    }
-    if !cur.is_empty() && start_ok {
-        out.push(cur);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{EXEMPT_PATHS, FixtureIssue, scan_content};
+    use super::{CheckIssue, EXEMPT_PATHS, scan_content};
 
-    fn scan(content: &str) -> Vec<FixtureIssue> {
+    fn scan(content: &str) -> Vec<CheckIssue> {
         let mut issues = Vec::new();
         scan_content("crates/w2g-core/tests/fixture.rs", content, &mut issues);
         issues
@@ -366,6 +281,16 @@ mod tests {
         assert_clean("let u = \"https://example/?Expires=1795491539\";\n");
         // Known v1 limit: underscore-grouped literals are not plain runs.
         assert_clean("let u = 1_098_765_432_u64;\n");
+    }
+
+    #[test]
+    fn uid_context_expires_after_two_lines_and_respects_token_boundaries() {
+        let hits = scan("UID\n\n1098765432\n1098765432\n");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].line, 3);
+        assert_clean("uid\ncreated_at = 1098765432\n");
+        assert_clean("例8765432109 8765432109à a-8765432109 8765432109_0");
+        assert_eq!(scan("8765432109,8765432109").len(), 2);
     }
 
     #[test]

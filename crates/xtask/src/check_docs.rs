@@ -13,6 +13,7 @@ use crate::check_docs_guards::{
     check_page_tocs, check_schema_version_mentions, check_source_paths, check_tuning_constants,
     check_workspace_crates_in_architecture, current_schema_version, list_crate_dirs,
 };
+use crate::{CheckIssue, CheckReport};
 
 const ROOT_DOC_FILES: &[&str] = &[
     "ACCESSIBILITY.md",
@@ -41,19 +42,6 @@ const STATIC_IGNORED_ROOT_FILES: &[&str] = &[
 ];
 const STATIC_IGNORED_DIRS: &[&str] = &["target", "logs", "models", ".worktrees"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DocIssue {
-    pub(crate) file: String,
-    pub(crate) line: usize,
-    pub(crate) message: String,
-}
-
-#[derive(Debug)]
-pub(crate) struct CheckDocsReport {
-    pub(crate) files_checked: usize,
-    pub(crate) issues: Vec<DocIssue>,
-}
-
 #[derive(Debug)]
 pub(crate) struct PendingLink {
     pub(crate) source_rel: String,
@@ -64,7 +52,7 @@ pub(crate) struct PendingLink {
     pub(crate) anchor: Option<String>,
 }
 
-pub(crate) fn run(root: &Path) -> Result<CheckDocsReport, String> {
+pub(crate) fn run(root: &Path) -> Result<CheckReport, String> {
     let files = collect_doc_files(root)?;
     let crate_dirs = list_crate_dirs(root);
     let schema_version = current_schema_version(root);
@@ -109,17 +97,7 @@ pub(crate) fn run(root: &Path) -> Result<CheckDocsReport, String> {
     check_tuning_constants(root, &crate_dirs, &files, &mut issues);
     check_doc_flags(root, &files, &mut issues);
 
-    issues.sort_by(|a, b| {
-        a.file
-            .cmp(&b.file)
-            .then_with(|| a.line.cmp(&b.line))
-            .then_with(|| a.message.cmp(&b.message))
-    });
-
-    Ok(CheckDocsReport {
-        files_checked: files.len(),
-        issues,
-    })
+    CheckReport::new(files.len(), issues)
 }
 
 fn collect_doc_files(root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -179,7 +157,7 @@ fn scan_markdown_file(
     rel: &str,
     content: &str,
     pending_links: &mut Vec<PendingLink>,
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     let parent_dir = abs_path.parent().unwrap_or(root);
     let mut active_fence: Option<(char, usize)> = None;
@@ -301,7 +279,7 @@ fn check_backtick_paths(
     line_no: usize,
     line: &str,
     spans: &[(usize, usize, usize)],
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     for &(start, end, content_start) in spans {
         let tick_len = content_start - start;
@@ -329,7 +307,7 @@ fn check_backtick_paths(
             continue;
         }
         if !root.join(cleaned).exists() {
-            issues.push(DocIssue {
+            issues.push(CheckIssue {
                 file: rel.to_owned(),
                 line: line_no,
                 message: format!("missing backticked path `{token}`"),
@@ -382,7 +360,7 @@ fn extract_links_on_line(
     code_ranges: &[(usize, usize, usize)],
     link_label_ranges: &mut Vec<(usize, usize)>,
     pending: &mut Vec<PendingLink>,
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -480,7 +458,7 @@ fn process_link_target(
     line_no: usize,
     raw: &str,
     pending: &mut Vec<PendingLink>,
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     let target = extract_destination(raw);
     if target.is_empty() || is_external_scheme(target) {
@@ -505,7 +483,7 @@ fn process_link_target(
 
     let decoded = percent_decode_str(path_part).decode_utf8_lossy();
     if decoded.chars().any(char::is_control) {
-        issues.push(DocIssue {
+        issues.push(CheckIssue {
             file: source_rel.to_owned(),
             line: line_no,
             message: format!("link target contains control characters: `{target}`"),
@@ -518,7 +496,7 @@ fn process_link_target(
         seg.len() >= 2 && seg.as_bytes()[0].is_ascii_alphabetic() && seg.as_bytes()[1] == b':'
     });
     if has_drive_segment {
-        issues.push(DocIssue {
+        issues.push(CheckIssue {
             file: source_rel.to_owned(),
             line: line_no,
             message: format!("link escapes repository root: `{target}`"),
@@ -526,7 +504,7 @@ fn process_link_target(
         return;
     }
     if decoded.contains('\\') {
-        issues.push(DocIssue {
+        issues.push(CheckIssue {
             file: source_rel.to_owned(),
             line: line_no,
             message: format!("use `/` in local link paths: `{target}`"),
@@ -535,7 +513,7 @@ fn process_link_target(
     }
     let joined = parent_dir.join(&*decoded);
     let Some(normalized) = normalize_within_root(root, &joined) else {
-        issues.push(DocIssue {
+        issues.push(CheckIssue {
             file: source_rel.to_owned(),
             line: line_no,
             message: format!("link escapes repository root: `{target}`"),
@@ -658,10 +636,10 @@ fn validate_pending_link(
     link: &PendingLink,
     ignored: &HashSet<String>,
     heading_cache: &mut HashMap<PathBuf, HashSet<String>>,
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     if ignored.contains(&link.resolved_rel) {
-        issues.push(DocIssue {
+        issues.push(CheckIssue {
             file: link.source_rel.clone(),
             line: link.line,
             message: format!(
@@ -673,7 +651,7 @@ fn validate_pending_link(
     }
 
     if !link.resolved_abs.exists() {
-        issues.push(DocIssue {
+        issues.push(CheckIssue {
             file: link.source_rel.clone(),
             line: link.line,
             message: format!(
@@ -708,7 +686,7 @@ fn validate_pending_link(
     let want = anchor.to_lowercase();
     if !slugs.contains(&want) {
         let target_rel = display_rel(root, &link.resolved_abs);
-        issues.push(DocIssue {
+        issues.push(CheckIssue {
             file: link.source_rel.clone(),
             line: link.line,
             message: format!("missing heading anchor `#{anchor}` in `{target_rel}`"),
@@ -814,7 +792,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{DocIssue, extract_heading_slugs, github_heading_slug, process_link_target, run};
+    use super::{CheckIssue, extract_heading_slugs, github_heading_slug, process_link_target, run};
     use crate::check_docs_guards::check_schema_version_mentions;
     use crate::test_support::temp_dir;
 
@@ -842,7 +820,7 @@ mod tests {
 
     #[test]
     fn schema_version_mentions_are_banned_outside_canonical_row() {
-        let mut issues: Vec<DocIssue> = Vec::new();
+        let mut issues: Vec<CheckIssue> = Vec::new();
         check_schema_version_mentions(
             "README.md",
             1,
@@ -866,7 +844,7 @@ mod tests {
             Some(19),
             &mut issues,
         );
-        assert_eq!(issues, Vec::<DocIssue>::new());
+        assert_eq!(issues, Vec::<CheckIssue>::new());
 
         // A version token far from any schema-context word (e.g. "(V2)" for a
         // tool version mentioned later in a long line) is not flagged.
@@ -878,7 +856,7 @@ mod tests {
             Some(19),
             &mut issues,
         );
-        assert_eq!(issues, Vec::<DocIssue>::new());
+        assert_eq!(issues, Vec::<CheckIssue>::new());
 
         // A version token next to "database" is flagged.
         issues.clear();
@@ -900,7 +878,7 @@ mod tests {
             Some(19),
             &mut issues,
         );
-        assert_eq!(issues, Vec::<DocIssue>::new());
+        assert_eq!(issues, Vec::<CheckIssue>::new());
         check_schema_version_mentions(
             "docs/design/storage-and-run-safety.md",
             5,
@@ -1215,6 +1193,7 @@ mod tests {
                 "cargo run --release -p weibo2gphotos -- sync --wall-pages 1\n",
                 "cargo gate --checks-only\n",
                 "cargo gate --tests-only\n",
+                "cargo gate --docs-only\n",
                 "cargo llvm-cov --summary-only --json --output-path target/test.json\n",
                 "git diff --output=changes.diff HEAD\n",
                 "cargo mutants --list --json\n",
@@ -1254,7 +1233,7 @@ mod tests {
 
         let resolve = |parent: &Path, raw: &str| {
             let mut pending = Vec::new();
-            let mut issues: Vec<DocIssue> = Vec::new();
+            let mut issues: Vec<CheckIssue> = Vec::new();
             process_link_target(
                 &root,
                 parent,

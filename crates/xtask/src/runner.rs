@@ -16,11 +16,18 @@ pub(crate) struct StepOutcome {
 }
 
 pub(crate) fn workspace_root() -> Result<PathBuf, String> {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if let Some(root) = manifest_dir.parent().and_then(Path::parent) {
-        return Ok(root.to_path_buf());
-    }
-    env::current_dir().map_err(|err| format!("failed to resolve workspace root: {err}"))
+    // Cargo can reuse a binary built in a different worktree.
+    let start = env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .map_or_else(env::current_dir, Ok)
+        .map_err(|err| format!("failed to resolve workspace root: {err}"))?;
+    start
+        .ancestors()
+        .find(|dir| {
+            dir.join("crates/xtask/Cargo.toml").is_file() && dir.join("Cargo.toml").is_file()
+        })
+        .map(Path::to_owned)
+        .ok_or_else(|| format!("no Weibo2GPhotos workspace found from {}", start.display()))
 }
 
 pub(crate) fn cargo_bin() -> PathBuf {
