@@ -22,7 +22,7 @@ python -B .github/scripts/dev-check.py studio desktop::gpui_ui::albums
 
 Choose the command matching the current edit. The first checks Markdown and
 fixture privacy together.
-Use `studio desktop::` to match the Windows Studio job.
+Use `studio --all` to match the full Windows Studio library test job.
 The helper is optional; direct Cargo commands remain supported. Keep the same
 checkout, target directory, toolchain and relevant feature set during an
 editing session. Before pushing, run `cargo gate`, keep the normal hooks

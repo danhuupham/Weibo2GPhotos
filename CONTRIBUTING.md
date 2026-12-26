@@ -59,6 +59,7 @@ when choosing a library or upgrading Rust and dependencies.
 | Iterating on one package | `python -B .github/scripts/dev-check.py check w2g-db` | Type-check that package and its dependencies, no final app/test binary link or test execution |
 | Focused regression | `python -B .github/scripts/dev-check.py test <package> <filter> --lib` | One explicitly selected test target and filter; fails if no test passes |
 | Studio regression | `python -B .github/scripts/dev-check.py studio <filter>` | Scoped Studio workspace tests with the same features as Windows CI |
+| Full Studio matrix | `python -B .github/scripts/dev-check.py studio --all` | All library tests enabled by the Windows Studio CI feature set |
 | Editing non-Rust scripts or workflow YAML | `bash .github/scripts/check-modern-syntax.sh` | Python, JavaScript, shell, PowerShell and Actions workflow syntax |
 | Broader local check | `cargo gate --fast` | Workspace formatting, Clippy, tests, docs and fixtures |
 | Diagnosing Rust or Cargo versions (optional) | `cargo check-versions` | [Online diagnostic](docs/design/architecture.md#local-version-check) for the stable toolchain, direct dependencies and the lockfile |
@@ -86,9 +87,10 @@ Select exactly one library, named binary, or named integration-test target;
 `python -B .github/scripts/dev-check.py test --help` lists the switches. Narrow
 the filter to the affected module or regression while editing. `check` does not
 execute tests; run the actual regression before considering a behavior change
-verified. Windows CI runs `studio desktop::` with `gpui-ui-test,studio-demo`
-after the workspace tests. The helper requires a Studio-capable build and
-at least one passing Studio workspace test. Choose an actual `#[gpui::test]`
+verified. Windows CI runs `studio --all` with `gpui-ui-test,studio-demo`
+after the workspace tests. It runs all enabled library tests, not just the
+`desktop::` tests, and requires zero filtered-out tests. Both Studio modes
+require at least one passing Studio workspace test. Choose an actual `#[gpui::test]`
 for rendered behavior. For other feature combinations or targets, invoke
 Cargo directly. To verify the helper without compiling Rust, run
 `python -B .github/scripts/test-dev-check.py`; these stand-ins are not evidence

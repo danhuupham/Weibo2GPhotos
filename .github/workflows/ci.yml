@@ -145,7 +145,7 @@ jobs:
         run: cargo clippy --locked -p weibo2gphotos --all-targets --features gpui-ui-test,studio-demo -- -D warnings
 
       - name: Exercise GPUI workspaces with synthetic fixtures
-        run: python -B .github/scripts/dev-check.py studio "desktop::"
+        run: python -B .github/scripts/dev-check.py studio --all
 
   release:
     name: Release (Windows MSVC)

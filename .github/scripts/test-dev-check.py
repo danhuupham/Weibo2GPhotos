@@ -30,13 +30,18 @@ class DevCheckTests(unittest.TestCase):
              ["cargo", "test", "--locked", "-p", "weibo2gphotos", "--color", "never",
               "--features", "gpui-ui-test,studio-demo", "--lib", "--",
               "desktop::gpui_ui::albums", "--format", "pretty", "--color", "never"]),
+            (["studio", "--all"],
+             ["cargo", "test", "--locked", "-p", "weibo2gphotos", "--color", "never",
+              "--features", "gpui-ui-test,studio-demo", "--lib", "--",
+              "--format", "pretty", "--color", "never"]),
         ]
         for argv, expected in cases:
             with self.subTest(argv=argv):
                 self.assertEqual(dev.cargo_command(dev.parse_args(argv)), expected)
 
     def test_ambiguous_or_flag_filters_rejected(self):
-        for argv in (["test", "w2g-db", "query"], ["studio", ""],
+        for argv in (["test", "w2g-db", "query"], ["studio", ""], ["studio"],
+                     ["studio", "--all", "desktop::"], ["studio", "desktop::", "--all"],
                      ["studio", "--", "--ignored"], ["check", "w2g-db", "--studio"],
                      ["test", "w2g-db", "query", "--lib", "--test", "db_tests"]):
             with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -74,6 +79,18 @@ class DevCheckTests(unittest.TestCase):
         argv = ["studio", "albums"]
         self.assertEqual(self.run_stand_in(argv, "test util::albums ... ok\n" + summary, 0), 1)
         self.assertEqual(self.run_stand_in(argv, "test desktop::gpui_ui::albums::retains ... ok\n" + summary, 0), 0)
+
+    def test_full_studio_requires_unfiltered_library_and_workspace_pass(self):
+        argv = ["studio", "--all"]
+        studio = "test desktop::gpui_ui::albums::retains ... ok\n"
+        outside = "test cli::tests::parses_command ... ok\n"
+        summary = "test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
+        self.assertEqual(self.run_stand_in(argv, studio + outside + summary, 0), 0)
+        self.assertEqual(self.run_stand_in(argv, outside + summary, 0), 1)
+        self.assertEqual(self.run_stand_in(argv, studio + summary.replace("0 filtered out", "43 filtered out"), 0), 1)
+        self.assertEqual(self.run_stand_in(argv, studio + "test result: ok. 1 passed;\n", 0), 1)
+        self.assertEqual(self.run_stand_in(argv, studio + summary.replace("2 passed", "0 passed"), 0), 1)
+        self.assertEqual(self.run_stand_in(argv, studio + summary, 101), 101)
 
 
 if __name__ == "__main__":
