@@ -4065,6 +4065,63 @@ mod gpui_tests {
     }
 
     #[gpui::test]
+    fn roster_first_enter_works_after_pointer_release_while_unmounted(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (_home, runtime) =
+            preview_test_runtime(&[("A synthetic", "123456"), ("B synthetic", "987654")])
+                .expect("offline fixture");
+        let observed = runtime.clone();
+        let before = observed.get_config_sync();
+        let (root, cx) =
+            cx.add_window_view(|window, cx| StudioRoot::in_kit(runtime, true, window, cx));
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        cx.run_until_parked();
+        let studio = root
+            .read_with(cx, |root, _| StudioRoot::entity(root))
+            .expect("stock Kit Root contains Studio");
+        cx.simulate_keystrokes("alt-5");
+        cx.run_until_parked();
+        let pane = studio.read_with(cx, |studio, _| studio.albums.clone().expect("Library pane"));
+        pane.update_in(cx, |pane, window, cx| {
+            pane.show_album("A synthetic".to_owned(), window, cx);
+        });
+        focus_second_roster_row(&pane, cx);
+
+        let pressed = cx.debug_bounds("album-roster-row-1").unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: pressed,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        });
+        // Unlike a release over the retained list, a release in another
+        // workspace cannot run the roster's pointer cleanup handlers.
+        cx.simulate_keystrokes("alt-1");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Dashboard));
+        assert!(cx.debug_bounds("album-roster-row-1").is_none());
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: pressed,
+            modifiers: gpui::Modifiers::none(),
+            button: gpui::MouseButton::Left,
+            click_count: 1,
+        });
+        cx.simulate_keystrokes("alt-5");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |studio, _| studio.page == Workspace::Albums));
+        assert!(pane.read_with(cx, |pane, _| {
+            pane.selected.as_deref() == Some("A synthetic") && !pane.is_dirty()
+        }));
+        focus_second_roster_row(&pane, cx);
+        press_keyboard_key(cx, "enter").expect("first roster confirmation");
+        assert!(pane.read_with(cx, |pane, _| {
+            pane.selected.as_deref() == Some("B synthetic") && pane.confirmation.is_none()
+        }));
+        assert_eq!(observed.get_config_sync(), before);
+    }
+
+    #[gpui::test]
     fn buried_same_domain_review_cannot_answer_until_it_owns_focus(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
         let (_home, runtime) =

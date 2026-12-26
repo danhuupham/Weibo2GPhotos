@@ -122,17 +122,16 @@ impl ListDelegate for AlbumRoster {
             return;
         }
         let generation = self.snapshot.workspace_generation;
-        // Mouse-up alone does not change GPUI's keyboard modality.
-        // A pending press is authoritative even after a keyboard event.
-        // A captured pointer release cannot activate without a press.
-        match pressed {
-            Some((title, pressed_generation)) => {
-                if title != name || pressed_generation != generation {
-                    return;
-                }
-            }
-            None if self.pointer_release || !window.last_input_was_keyboard() => return,
-            None => {}
+        // A release while the roster was unmounted can leave an old press.
+        // A genuine keyboard confirm consumes it without losing the key.
+        // Mouse-up alone does not change GPUI's keyboard modality, so a
+        // captured pointer release still requires the exact pressed row.
+        if (self.pointer_release || !window.last_input_was_keyboard())
+            && !pressed.is_some_and(|(title, pressed_generation)| {
+                title == name && pressed_generation == generation
+            })
+        {
+            return;
         }
         let pane = self.pane.clone();
         // Do not mutate the pane while the retained list is being updated.
