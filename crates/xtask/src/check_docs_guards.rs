@@ -6,9 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::CheckIssue;
 use crate::check_docs::{
-    BACKTICK_PREFIXES, DocIssue, PendingLink, display_rel, github_heading_slug,
-    is_placeholder_or_glob, parse_atx_heading_with_level, strip_path_suffixes, update_fence,
+    BACKTICK_PREFIXES, PendingLink, display_rel, github_heading_slug, is_placeholder_or_glob,
+    parse_atx_heading_with_level, strip_path_suffixes, update_fence,
 };
 
 pub(crate) fn list_crate_dirs(root: &Path) -> Vec<String> {
@@ -38,7 +39,7 @@ pub(crate) fn check_source_paths(
     line: &str,
     code_spans: &[(usize, usize, usize)],
     link_label_ranges: &[(usize, usize)],
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     for &(start, end, content_start) in code_spans {
         let tick_len = content_start - start;
@@ -69,7 +70,7 @@ pub(crate) fn check_source_paths(
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
             && !resolves_to_source_file(root, crate_dirs, cleaned)
         {
-            issues.push(DocIssue {
+            issues.push(CheckIssue {
                 file: rel.to_owned(),
                 line: line_no,
                 message: format!(
@@ -141,7 +142,7 @@ pub(crate) fn check_schema_version_mentions(
     line_no: usize,
     line: &str,
     schema_version: Option<i32>,
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     let is_canonical_row =
         rel == "docs/design/storage-and-run-safety.md" && line.contains("| `SCHEMA_VERSION` |");
@@ -151,7 +152,7 @@ pub(crate) fn check_schema_version_mentions(
             && let Ok(found) = cell.trim().trim_matches('`').parse::<i32>()
             && found != current
         {
-            issues.push(DocIssue {
+            issues.push(CheckIssue {
                 file: rel.to_owned(),
                 line: line_no,
                 message: format!(
@@ -162,7 +163,7 @@ pub(crate) fn check_schema_version_mentions(
         return;
     }
     if !schema_version_tokens(line).is_empty() {
-        issues.push(DocIssue {
+        issues.push(CheckIssue {
             file: rel.to_owned(),
             line: line_no,
             message: "schema version restated in prose; reference `SCHEMA_VERSION` instead \
@@ -176,7 +177,7 @@ pub(crate) fn check_workspace_crates_in_architecture(
     root: &Path,
     crate_dirs: &[String],
     pending_links: &[PendingLink],
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     if crate_dirs.is_empty()
         || !root.join("Cargo.toml").is_file()
@@ -193,7 +194,7 @@ pub(crate) fn check_workspace_crates_in_architecture(
     for crate_name in crate_dirs {
         let expected = format!("crates/{crate_name}/Cargo.toml");
         if !linked_manifests.contains(expected.as_str()) {
-            issues.push(DocIssue {
+            issues.push(CheckIssue {
                 file: "docs/design/architecture.md".to_owned(),
                 line: 1,
                 message: format!(
@@ -208,7 +209,7 @@ pub(crate) fn check_docs_readme_index(
     root: &Path,
     files: &[PathBuf],
     pending_links: &[PendingLink],
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     if !root.join("docs/README.md").is_file() {
         return;
@@ -228,7 +229,7 @@ pub(crate) fn check_docs_readme_index(
             continue;
         }
         if !indexed_files.contains(rel.as_str()) {
-            issues.push(DocIssue {
+            issues.push(CheckIssue {
                 file: "docs/README.md".to_owned(),
                 line: 1,
                 message: format!("unindexed doc page `{rel}` (add a link in docs/README.md)"),
@@ -285,7 +286,7 @@ pub(crate) fn check_decision_index(
     root: &Path,
     files: &[PathBuf],
     pending_links: &[PendingLink],
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     if !root.join("docs/README.md").is_file() {
         return;
@@ -306,7 +307,7 @@ pub(crate) fn check_decision_index(
         };
         for (_, slug) in level2_heading_slugs(&content) {
             if !linked.contains(&(rel.clone(), slug.clone())) {
-                issues.push(DocIssue {
+                issues.push(CheckIssue {
                     file: "docs/README.md".to_owned(),
                     line: 1,
                     message: format!(
@@ -324,7 +325,7 @@ pub(crate) fn check_page_tocs(
     root: &Path,
     files: &[PathBuf],
     pending_links: &[PendingLink],
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     for abs_path in design_reference_files(root, files) {
         let rel = display_rel(root, &abs_path);
@@ -344,7 +345,7 @@ pub(crate) fn check_page_tocs(
             .collect();
         for (line_no, slug) in &headings {
             if !toc_anchors.contains(slug) {
-                issues.push(DocIssue {
+                issues.push(CheckIssue {
                     file: rel.clone(),
                     line: *line_no,
                     message: format!(
@@ -363,7 +364,7 @@ pub(crate) fn check_architecture_table_rows(
     root: &Path,
     crate_dirs: &[String],
     pending_links: &[PendingLink],
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     let path = root.join("docs/design/architecture.md");
     let Ok(content) = fs::read_to_string(&path) else {
@@ -392,7 +393,7 @@ pub(crate) fn check_architecture_table_rows(
     }
     for crate_name in crate_dirs {
         if linked_anywhere.contains(crate_name) && !satisfied.contains(crate_name) {
-            issues.push(DocIssue {
+            issues.push(CheckIssue {
                 file: "docs/design/architecture.md".to_owned(),
                 line: 1,
                 message: format!(
@@ -446,7 +447,7 @@ pub(crate) fn check_tuning_constants(
     root: &Path,
     crate_dirs: &[String],
     files: &[PathBuf],
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     let (defs, retries) = collect_const_tables(root, crate_dirs);
     for abs_path in design_reference_files(root, files) {
@@ -466,7 +467,7 @@ fn check_tuning_row(
     line: &str,
     defs: &[ConstDef],
     retries: &[RetryDef],
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     let Some((key_cell, value_cell)) = split_table_row(line) else {
         return;
@@ -492,7 +493,7 @@ fn check_tuning_row(
         return;
     };
     if !literals_match(&doc_literal, code_literal) {
-        issues.push(DocIssue {
+        issues.push(CheckIssue {
             file: rel.to_owned(),
             line: line_no,
             message: format!(
@@ -508,7 +509,7 @@ fn check_retry_row(
     name: &str,
     value_cell: &str,
     retries: &[RetryDef],
-    issues: &mut Vec<DocIssue>,
+    issues: &mut Vec<CheckIssue>,
 ) {
     let Some(doc_spec) = parse_retry_doc(value_cell) else {
         return;
@@ -524,7 +525,7 @@ fn check_retry_row(
         return;
     }
     if !retry_specs_match(&doc_spec, &first.spec) {
-        issues.push(DocIssue {
+        issues.push(CheckIssue {
             file: rel.to_owned(),
             line: line_no,
             message: format!(
@@ -810,7 +811,7 @@ const FLAG_ALLOWLIST: &[&str] = &[
 ];
 
 /// Check flags against host identifiers, common Cargo options and command-specific exceptions.
-pub(crate) fn check_doc_flags(root: &Path, files: &[PathBuf], issues: &mut Vec<DocIssue>) {
+pub(crate) fn check_doc_flags(root: &Path, files: &[PathBuf], issues: &mut Vec<CheckIssue>) {
     let tokens = host_identifier_tokens(root);
     for abs_path in files {
         let rel = display_rel(root, abs_path);
@@ -826,7 +827,7 @@ pub(crate) fn check_doc_flags(root: &Path, files: &[PathBuf], issues: &mut Vec<D
                 if app_or_common_flag || is_developer_command_flag(line, &flag) {
                     continue;
                 }
-                issues.push(DocIssue {
+                issues.push(CheckIssue {
                     file: rel.clone(),
                     line: idx + 1,
                     message: format!(
@@ -845,7 +846,7 @@ fn is_developer_command_flag(line: &str, flag: &str) -> bool {
             !args.contains([';', '&', '|']) && !args.split_ascii_whitespace().any(|arg| arg == "--")
         }),
         "output" => command.starts_with("git diff "),
-        "checks-only" | "tests-only" => command.starts_with("cargo gate "),
+        "checks-only" | "tests-only" | "docs-only" => command.starts_with("cargo gate "),
         "list" => command.starts_with("cargo mutants "),
         "summary-only" | "output-path" => command.starts_with("cargo llvm-cov "),
         _ => false,
@@ -863,16 +864,10 @@ fn host_identifier_tokens(root: &Path) -> HashSet<String> {
         let Ok(text) = fs::read_to_string(&abs_path) else {
             continue;
         };
-        let mut current: Option<String> = None;
-        for ch in text.chars() {
-            if ch.is_ascii_alphanumeric() || ch == '_' {
-                current.get_or_insert_with(String::new).push(ch);
-            } else if let Some(token) = current.take() {
-                tokens.insert(token);
+        for token in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if !token.is_empty() && !tokens.contains(token) {
+                tokens.insert(token.to_owned());
             }
-        }
-        if let Some(token) = current.take() {
-            tokens.insert(token);
         }
     }
     tokens

@@ -2356,9 +2356,7 @@ fn photo_requeue_missing_db_dry_run_is_rejected_without_creating_file() {
 
 #[test]
 fn readme_subcommand_list_matches_clap_cli() {
-    let readme_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
-    let readme = std::fs::read_to_string(&readme_path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", readme_path.display()));
+    let readme = std::fs::read_to_string("../../README.md").expect("read workspace README.md");
     let line = readme
         .lines()
         .find(|line| line.contains("runs all subcommands directly ("))

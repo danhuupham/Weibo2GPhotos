@@ -212,10 +212,18 @@ checks. [`.cargo/config.toml`](../../.cargo/config.toml) sets
 defines the gate, and [`hooks.rs`](../../crates/xtask/src/hooks.rs) defines the
 staged-file checks and commit-message hook.
 
+Pre-commit guards private paths and normalizes line endings. It runs formatting
+for Rust source, manifest and formatter changes, and checks docs and fixtures
+for those changes, Markdown and the example config. Clippy runs in the gate
+and CI.
+
 [CI](../../.github/workflows/ci.yml) always scans Git history with Betterleaks,
 including the new squash commit on `main`. The
 [docs classifier](../../.github/scripts/classify-ci.sh) uses the PR merge base
 or the pre-push commit to verify additions and edits to allowlisted Markdown.
+CI always tests the classifier. Verified Rust changes, including those mixed
+with allowlisted Markdown, skip Node setup, script linting and report tests.
+They still run the native checks.
 Unknown diffs, deletions, renames, and manual runs take the full path. Docs-only
 runs always check Markdown and fixture data; PRs skip binary builds and tests.
 Other PRs and manual runs use the full gate, the Linux CLI job and a separate
@@ -262,7 +270,15 @@ To reproduce a single gate job locally, run the matching command.
 ```powershell
 cargo gate --checks-only   # All gate steps except tests and doctests
 cargo gate --tests-only    # Workspace tests and doctests
+cargo gate --docs-only     # Markdown and fixture checks
 ```
+
+The checks resolve the workspace at runtime so a cached `xtask` binary can
+run in another worktree. Both scans fail if they find no files.
+
+Windows tests, Linux CLI tests and coverage use the same
+[YuNet setup script](../../.github/scripts/ensure-yunet.sh). It verifies the
+pinned SHA-256 digest even on a cache hit.
 
 Nextest does not run doctests, so the gate pairs it with
 `cargo test --workspace --doc`. Without nextest, `cargo test --workspace`

@@ -276,10 +276,8 @@ fn test_payload_shapes_aliases_and_malformed() {
     );
 }
 
-const REPO_ROOT_FROM_MANIFEST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-
-fn repo_root() -> std::path::PathBuf {
-    std::path::PathBuf::from(REPO_ROOT_FROM_MANIFEST)
+fn repo_root() -> &'static std::path::Path {
+    std::path::Path::new("../..")
 }
 
 #[cfg(test)]
@@ -293,7 +291,7 @@ fn run_hooks<T: serde::de::DeserializeOwned>(
     let mut pwsh = Command::new("pwsh");
     pwsh.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
     if payloads.len() > 1 {
-        pwsh.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/run_shims.ps1"));
+        pwsh.arg("tests/run_shims.ps1");
     }
     let mut child = match pwsh
         .arg(script)

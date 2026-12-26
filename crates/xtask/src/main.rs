@@ -25,16 +25,48 @@ use std::time::Instant;
 use crate::hooks::{check_forbidden_staged_files, normalize_working_tree_lf, run_commit_msg_cmd};
 use crate::json::{StepRecord, StepStatus, format_docs_json, format_gate_json};
 use crate::runner::{
-    cargo_bin, command_exists, format_elapsed, run_step_command, workspace_root, write_stderr_line,
-    write_stdout_line,
+    StepOutcome, cargo_bin, command_exists, format_elapsed, run_step_command, workspace_root,
+    write_stderr_line, write_stdout_line,
 };
 use crate::staged::{StagedPlan, classify_staged_files, collect_staged_files};
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+struct CheckIssue {
+    file: String,
+    line: usize,
+    message: String,
+}
+
+impl std::fmt::Display for CheckIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}: {}", self.file, self.line, self.message)
+    }
+}
+
+#[derive(Debug)]
+struct CheckReport {
+    files_checked: usize,
+    issues: Vec<CheckIssue>,
+}
+
+impl CheckReport {
+    fn new(files_checked: usize, mut issues: Vec<CheckIssue>) -> Result<Self, String> {
+        if files_checked == 0 {
+            return Err("no files to check in this workspace".to_owned());
+        }
+        issues.sort_unstable();
+        Ok(Self {
+            files_checked,
+            issues,
+        })
+    }
+}
 
 const HELP_TEXT: &str = "\
 Usage: cargo xtask <command> [options]
 
 Commands:
-  gate [--fast | --checks-only | --tests-only] [--json]
+  gate [--fast | --checks-only | --tests-only | --docs-only] [--json]
                           Run the workspace quality gate or one CI job
   pre-commit              Guard staged paths, normalize LF, and run fast staged checks
   commit-msg <file>       Validate Conventional Commits subject in a git commit-msg file
@@ -98,8 +130,8 @@ fn main() -> ExitCode {
         }
         "gate" => run_gate(&root, &args[1..]),
         "pre-commit" => run_pre_commit(&root),
-        "check-docs" => run_check_docs_cmd(&root, &args[1..]),
-        "check-fixtures" => run_check_fixtures_cmd(&root, &args[1..]),
+        "check-docs" => run_check_cmd(&root, cmd, &args[1..], check_docs::run),
+        "check-fixtures" => run_check_cmd(&root, cmd, &args[1..], check_fixtures::run),
         "check-versions" => {
             if let Some(arg) = args.get(1) {
                 if matches!(arg.as_str(), "-h" | "--help") {
@@ -123,6 +155,8 @@ fn main() -> ExitCode {
     }
 }
 
+type Check = fn(&Path) -> Result<CheckReport, String>;
+
 struct GateStep {
     name: &'static str,
     kind: GateStepKind,
@@ -138,8 +172,7 @@ enum GateStepKind {
         args: Vec<&'static str>,
         missing_hint: &'static str,
     },
-    CheckDocs,
-    CheckFixtures,
+    Check(Check),
 }
 
 impl GateStep {
@@ -248,18 +281,17 @@ impl GateStep {
         )
     }
 
-    const fn check_docs() -> Self {
-        Self {
-            name: "check-docs",
-            kind: GateStepKind::CheckDocs,
-        }
-    }
-
-    const fn check_fixtures() -> Self {
-        Self {
-            name: "check-fixtures",
-            kind: GateStepKind::CheckFixtures,
-        }
+    const fn doc_checks() -> [Self; 2] {
+        [
+            Self {
+                name: "check-docs",
+                kind: GateStepKind::Check(check_docs::run),
+            },
+            Self {
+                name: "check-fixtures",
+                kind: GateStepKind::Check(check_fixtures::run),
+            },
+        ]
     }
 }
 
@@ -273,13 +305,19 @@ enum GateMode {
     Fast,
     ChecksOnly,
     TestsOnly,
+    DocsOnly,
 }
 
 fn build_gate_steps(mode: GateMode) -> Vec<GateStep> {
-    build_gate_steps_with(mode, command_exists("cargo-nextest"), cargo_net_offline())
+    let use_nextest = matches!(mode, GateMode::Full | GateMode::Fast | GateMode::TestsOnly)
+        && command_exists("cargo-nextest");
+    build_gate_steps_with(mode, use_nextest, cargo_net_offline())
 }
 
 fn build_gate_steps_with(mode: GateMode, has_nextest: bool, offline: bool) -> Vec<GateStep> {
+    if mode == GateMode::DocsOnly {
+        return Vec::from(GateStep::doc_checks());
+    }
     let mut steps = Vec::new();
     if mode != GateMode::TestsOnly {
         steps.extend([GateStep::fmt(), GateStep::clippy()]);
@@ -300,7 +338,7 @@ fn build_gate_steps_with(mode: GateMode, has_nextest: bool, offline: bool) -> Ve
     }
 
     if mode != GateMode::TestsOnly {
-        steps.extend([GateStep::check_docs(), GateStep::check_fixtures()]);
+        steps.extend(GateStep::doc_checks());
         if mode != GateMode::Fast {
             steps.push(GateStep::deny(offline));
         }
@@ -309,20 +347,9 @@ fn build_gate_steps_with(mode: GateMode, has_nextest: bool, offline: bool) -> Ve
 }
 
 fn execute_gate_step(root: &Path, step: &GateStep, capture: bool) -> StepRecord {
-    match &step.kind {
+    let outcome = match &step.kind {
         GateStepKind::Cargo { args, extra_env } => {
-            let cargo = cargo_bin();
-            let outcome = run_step_command(root, &cargo, args, extra_env, capture);
-            StepRecord {
-                name: step.name.to_owned(),
-                status: if outcome.ok {
-                    StepStatus::Passed
-                } else {
-                    StepStatus::Failed
-                },
-                elapsed_ms: outcome.elapsed_ms,
-                detail: outcome.detail,
-            }
+            run_step_command(root, &cargo_bin(), args, extra_env, capture)
         }
         GateStepKind::Program {
             program,
@@ -337,149 +364,48 @@ fn execute_gate_step(root: &Path, step: &GateStep, capture: bool) -> StepRecord 
                     detail: Some((*missing_hint).to_owned()),
                 };
             }
-            let outcome = run_step_command(root, Path::new(program), args, &[], capture);
-            StepRecord {
-                name: step.name.to_owned(),
-                status: if outcome.ok {
-                    StepStatus::Passed
-                } else {
-                    StepStatus::Failed
-                },
-                elapsed_ms: outcome.elapsed_ms,
-                detail: outcome.detail,
-            }
+            run_step_command(root, Path::new(program), args, &[], capture)
         }
-        GateStepKind::CheckDocs => run_check_docs_step(root, capture),
-        GateStepKind::CheckFixtures => run_check_fixtures_step(root, capture),
-    }
-}
-
-fn run_check_docs_step(root: &Path, quiet: bool) -> StepRecord {
-    let started = Instant::now();
-    match check_docs::run(root) {
-        Ok(report) => {
+        GateStepKind::Check(check) => {
+            let started = Instant::now();
+            let result = check(root);
             let elapsed_ms = started.elapsed().as_millis();
-            if report.issues.is_empty() {
-                if !quiet {
-                    write_stdout_line(&format!("check-docs: {} files clean", report.files_checked));
-                }
-                StepRecord {
-                    name: "check-docs".to_owned(),
-                    status: StepStatus::Passed,
-                    elapsed_ms,
-                    detail: None,
-                }
-            } else {
-                let mut lines = Vec::with_capacity(report.issues.len());
-                for issue in &report.issues {
-                    let msg = format!("{}:{}: {}", issue.file, issue.line, issue.message);
-                    if !quiet {
-                        write_stderr_line(&msg);
+            let detail = match result {
+                Ok(report) if report.issues.is_empty() => {
+                    if !capture {
+                        write_stdout_line(&format!(
+                            "{}: {} files clean",
+                            step.name, report.files_checked
+                        ));
                     }
-                    lines.push(msg);
+                    None
                 }
-                StepRecord {
-                    name: "check-docs".to_owned(),
-                    status: StepStatus::Failed,
-                    elapsed_ms,
-                    detail: Some(lines.join("\n")),
-                }
+                Ok(report) => Some(
+                    report
+                        .issues
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                Err(err) => Some(err),
+            };
+            StepOutcome {
+                ok: detail.is_none(),
+                elapsed_ms,
+                detail,
             }
         }
-        Err(err) => StepRecord {
-            name: "check-docs".to_owned(),
-            status: StepStatus::Failed,
-            elapsed_ms: started.elapsed().as_millis(),
-            detail: Some(err),
+    };
+    StepRecord {
+        name: step.name.to_owned(),
+        status: if outcome.ok {
+            StepStatus::Passed
+        } else {
+            StepStatus::Failed
         },
-    }
-}
-
-fn run_check_fixtures_step(root: &Path, quiet: bool) -> StepRecord {
-    let started = Instant::now();
-    match check_fixtures::run(root) {
-        Ok(report) => {
-            let elapsed_ms = started.elapsed().as_millis();
-            if report.issues.is_empty() {
-                if !quiet {
-                    write_stdout_line(&format!(
-                        "check-fixtures: {} files clean",
-                        report.files_checked
-                    ));
-                }
-                StepRecord {
-                    name: "check-fixtures".to_owned(),
-                    status: StepStatus::Passed,
-                    elapsed_ms,
-                    detail: None,
-                }
-            } else {
-                let mut lines = Vec::with_capacity(report.issues.len());
-                for issue in &report.issues {
-                    let msg = format!("{}:{}: {}", issue.file, issue.line, issue.message);
-                    if !quiet {
-                        write_stderr_line(&msg);
-                    }
-                    lines.push(msg);
-                }
-                StepRecord {
-                    name: "check-fixtures".to_owned(),
-                    status: StepStatus::Failed,
-                    elapsed_ms,
-                    detail: Some(lines.join("\n")),
-                }
-            }
-        }
-        Err(err) => StepRecord {
-            name: "check-fixtures".to_owned(),
-            status: StepStatus::Failed,
-            elapsed_ms: started.elapsed().as_millis(),
-            detail: Some(err),
-        },
-    }
-}
-
-fn run_check_fixtures_cmd(root: &Path, args: &[String]) -> ExitCode {
-    if let Some(arg) = args.first() {
-        return match arg.as_str() {
-            "-h" | "--help" => {
-                write_stdout_line("Usage: cargo xtask check-fixtures");
-                ExitCode::SUCCESS
-            }
-            other => {
-                write_stderr_line(&format!("xtask check-fixtures: unknown flag `{other}`"));
-                ExitCode::FAILURE
-            }
-        };
-    }
-
-    let started = Instant::now();
-    match check_fixtures::run(root) {
-        Ok(report) => {
-            if report.issues.is_empty() {
-                write_stdout_line(&format!(
-                    "check-fixtures: OK ({} files checked in {})",
-                    report.files_checked,
-                    format_elapsed(started.elapsed().as_millis())
-                ));
-                ExitCode::SUCCESS
-            } else {
-                for issue in &report.issues {
-                    write_stderr_line(&format!("{}:{}: {}", issue.file, issue.line, issue.message));
-                }
-                write_stderr_line(&format!(
-                    "check-fixtures: FAILED ({} issue(s) across {} files checked in {})",
-                    report.issues.len(),
-                    report.files_checked,
-                    format_elapsed(started.elapsed().as_millis())
-                ));
-                ExitCode::FAILURE
-            }
-        }
-        Err(err) => {
-            write_stderr_line(&format!("check-fixtures: {err}"));
-            ExitCode::FAILURE
-        }
+        elapsed_ms: outcome.elapsed_ms,
+        detail: outcome.detail,
     }
 }
 
@@ -491,13 +417,14 @@ fn run_gate(root: &Path, args: &[String]) -> ExitCode {
             "--fast" => GateMode::Fast,
             "--checks-only" => GateMode::ChecksOnly,
             "--tests-only" => GateMode::TestsOnly,
+            "--docs-only" => GateMode::DocsOnly,
             "--json" => {
                 json_mode = true;
                 continue;
             }
             "-h" | "--help" => {
                 write_stdout_line(
-                    "Usage: cargo gate [--fast | --checks-only | --tests-only] [--json]",
+                    "Usage: cargo gate [--fast | --checks-only | --tests-only | --docs-only] [--json]",
                 );
                 return ExitCode::SUCCESS;
             }
@@ -508,7 +435,7 @@ fn run_gate(root: &Path, args: &[String]) -> ExitCode {
         };
         if mode != GateMode::Full && mode != selected {
             write_stderr_line(
-                "xtask gate: choose only one of --fast, --checks-only or --tests-only",
+                "xtask gate: choose only one of --fast, --checks-only, --tests-only or --docs-only",
             );
             return ExitCode::FAILURE;
         }
@@ -576,13 +503,11 @@ fn run_gate(root: &Path, args: &[String]) -> ExitCode {
 
 fn build_pre_commit_steps(plan: &StagedPlan) -> Vec<GateStep> {
     let mut steps = Vec::new();
-    if plan.run_rust_suite() {
+    if plan.has_rust {
         steps.push(GateStep::fmt());
-        steps.push(GateStep::clippy());
     }
-    if plan.has_docs || plan.run_rust_suite() {
-        steps.push(GateStep::check_docs());
-        steps.push(GateStep::check_fixtures());
+    if plan.has_docs || plan.has_rust {
+        steps.extend(GateStep::doc_checks());
     }
     steps
 }
@@ -646,117 +571,90 @@ fn run_pre_commit(root: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn run_check_docs_cmd(root: &Path, args: &[String]) -> ExitCode {
+fn run_check_cmd(root: &Path, name: &str, args: &[String], check: Check) -> ExitCode {
     let mut json_mode = false;
     for arg in args {
         match arg.as_str() {
-            "--json" => json_mode = true,
+            "--json" if name == "check-docs" => json_mode = true,
             "-h" | "--help" => {
-                write_stdout_line("Usage: cargo check-docs [--json]");
+                write_stdout_line(if name == "check-docs" {
+                    "Usage: cargo check-docs [--json]"
+                } else {
+                    "Usage: cargo xtask check-fixtures"
+                });
                 return ExitCode::SUCCESS;
             }
             other => {
-                write_stderr_line(&format!("xtask check-docs: unknown flag `{other}`"));
+                write_stderr_line(&format!("xtask {name}: unknown flag `{other}`"));
                 return ExitCode::FAILURE;
             }
         }
     }
 
     let started = Instant::now();
-    match check_docs::run(root) {
-        Ok(report) => {
-            let elapsed_ms = started.elapsed().as_millis();
-            if json_mode {
-                let rows: Vec<(String, usize, String)> = report
-                    .issues
-                    .iter()
-                    .map(|i| (i.file.clone(), i.line, i.message.clone()))
-                    .collect();
-                write_stdout_line(&format_docs_json(report.files_checked, elapsed_ms, &rows));
-            } else if report.issues.is_empty() {
-                write_stdout_line(&format!(
-                    "check-docs: OK ({} files checked in {})",
-                    report.files_checked,
-                    format_elapsed(elapsed_ms)
-                ));
-            } else {
-                for issue in &report.issues {
-                    write_stderr_line(&format!("{}:{}: {}", issue.file, issue.line, issue.message));
-                }
-                write_stderr_line(&format!(
-                    "check-docs: FAILED ({} issue(s) across {} files in {})",
-                    report.issues.len(),
-                    report.files_checked,
-                    format_elapsed(elapsed_ms)
-                ));
-            }
-            if report.issues.is_empty() {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
-        }
+    let report = match check(root) {
+        Ok(report) => report,
         Err(err) => {
-            write_stderr_line(&format!("check-docs: {err}"));
-            ExitCode::FAILURE
+            write_stderr_line(&format!("{name}: {err}"));
+            return ExitCode::FAILURE;
         }
+    };
+    let elapsed_ms = started.elapsed().as_millis();
+    let files = report.files_checked;
+    if json_mode {
+        write_stdout_line(&format_docs_json(files, elapsed_ms, &report.issues));
+    } else if report.issues.is_empty() {
+        write_stdout_line(&format!(
+            "{name}: OK ({files} files checked in {})",
+            format_elapsed(elapsed_ms)
+        ));
+    } else {
+        for issue in &report.issues {
+            write_stderr_line(&issue.to_string());
+        }
+        write_stderr_line(&format!(
+            "{name}: FAILED ({} issue(s) across {files} files in {})",
+            report.issues.len(),
+            format_elapsed(elapsed_ms)
+        ));
+    }
+    if report.issues.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        GateMode, GateStepKind, build_gate_steps, build_gate_steps_with, build_pre_commit_steps,
-    };
+    use super::{GateMode, GateStepKind, build_gate_steps_with, build_pre_commit_steps};
     use crate::staged::classify_staged_files;
 
     #[test]
-    fn gate_steps_exclude_removed_bun_ui_steps() {
-        for mode in [GateMode::Full, GateMode::Fast] {
-            let names: Vec<&str> = build_gate_steps(mode).iter().map(|s| s.name).collect();
-            assert!(!names.contains(&"ui-typecheck"), "{names:?}");
-            assert!(!names.contains(&"ui-test"), "{names:?}");
-            assert!(names.contains(&"fmt"), "{names:?}");
-            assert!(names.contains(&"clippy"), "{names:?}");
-            assert!(names.contains(&"check-docs"), "{names:?}");
-            assert!(names.contains(&"check-fixtures"), "{names:?}");
-        }
-    }
-
-    #[test]
-    fn pre_commit_runs_check_docs_when_rust_changes_without_markdown() {
-        let rust_plan = classify_staged_files(&["crates/w2g-core/src/lib.rs".to_owned()]);
-        let rust_steps: Vec<&str> = build_pre_commit_steps(&rust_plan)
-            .iter()
-            .map(|s| s.name)
-            .collect();
-        assert!(
-            rust_steps.contains(&"check-docs"),
-            "expected check-docs in {rust_steps:?}"
+    fn pre_commit_only_runs_checks_for_staged_inputs() {
+        let steps = |files: &[&str]| {
+            let paths = files.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+            build_pre_commit_steps(&classify_staged_files(&paths))
+                .into_iter()
+                .map(|step| step.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            steps(&["crates/w2g-core/src/lib.rs"]),
+            ["fmt", "check-docs", "check-fixtures"]
         );
-        assert!(
-            rust_steps.contains(&"check-fixtures"),
-            "expected check-fixtures in {rust_steps:?}"
+        assert_eq!(
+            steps(&["docs/README.md", "config.example.toml"]),
+            ["check-docs", "check-fixtures"]
         );
-        assert!(!rust_steps.contains(&"ui-typecheck"));
-        assert!(!rust_steps.contains(&"ui-test"));
-    }
-
-    #[test]
-    fn pre_commit_runs_fast_checks_without_heavy_gate_steps() {
-        let rust_plan = classify_staged_files(&["crates/w2g-core/src/lib.rs".to_owned()]);
-        let steps: Vec<&str> = build_pre_commit_steps(&rust_plan)
-            .iter()
-            .map(|s| s.name)
-            .collect();
-        assert_eq!(steps, vec!["fmt", "clippy", "check-docs", "check-fixtures"]);
-
-        let docs_plan = classify_staged_files(&["docs/README.md".to_owned()]);
-        let docs_steps: Vec<&str> = build_pre_commit_steps(&docs_plan)
-            .iter()
-            .map(|s| s.name)
-            .collect();
-        assert_eq!(docs_steps, vec!["check-docs", "check-fixtures"]);
+        assert_eq!(
+            steps(&[
+                ".github/workflows/ci.yml",
+                ".githooks/pre-commit",
+                "opencode.json"
+            ]),
+            Vec::<&str>::new()
+        );
     }
 
     #[test]
@@ -768,6 +666,7 @@ mod tests {
                     .map(|step| step.name)
                     .collect::<Vec<_>>()
             };
+            assert_eq!(names(GateMode::DocsOnly), ["check-docs", "check-fixtures"]);
             let mut full = names(GateMode::Full);
             let mut jobs = names(GateMode::TestsOnly);
             assert_eq!(
