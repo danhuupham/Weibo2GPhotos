@@ -5,24 +5,23 @@ use std::cmp::Reverse;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::desktop::gpui_ui::theme::{card, empty_state, eyebrow, paint_scope, section_title};
+use crate::desktop::gpui_ui::theme::{empty_state, eyebrow, paint_scope, section_title};
 use gpui::{
-    AnyWindowHandle, App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
-    IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString, Stateful, Styled, Task,
-    Window, div, prelude::*, px,
+    AnyWindowHandle, App, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, IntoElement,
+    KeyDownEvent, ParentElement, Render, Role, SharedString, Stateful, Styled, Task, Window, div,
+    prelude::*, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, WindowExt as _,
     alert::Alert,
-    button::{Button, ButtonVariants},
-    chart::PieChart,
+    button::{Button, ButtonGroup, ButtonVariants},
+    chart::{AreaChart, PieChart},
     dialog::{DialogFooter, DialogId},
     group_box::{GroupBox, GroupBoxVariants},
     h_flex,
     scroll::ScrollableElement,
     skeleton::Skeleton,
     spinner::Spinner,
-    tooltip::Tooltip,
     v_flex,
 };
 use w2g_core::net::sina_cdn::CdnClient;
@@ -808,26 +807,31 @@ impl Render for DashboardPane {
 }
 
 impl DashboardPane {
-    fn chart(&self, entity: &Entity<Self>, cx: &App) -> Div {
-        let ranges = RANGES.into_iter().enumerate().map(|(ix, range)| {
-            let entity = entity.clone();
-            chart_control(
-                ("chart-range", ix),
-                range.0,
-                range == self.range,
-                move |cx| {
-                    entity.update(cx, |pane, cx| {
+    fn chart(&self, entity: &Entity<Self>, cx: &App) -> GroupBox {
+        let range_pane = entity.clone();
+        let ranges = ButtonGroup::new("dashboard-chart-ranges")
+            .small()
+            .compact()
+            .outline()
+            .children(RANGES.into_iter().enumerate().map(|(ix, range)| {
+                Button::new(("chart-range", ix))
+                    .label(range.0)
+                    .selected(range == self.range)
+                    .aria_selected(range == self.range)
+                    .debug_selector(move || format!("dashboard-chart-{}", range.0))
+            }))
+            .on_click(move |indices, _, cx| {
+                if let Some(range) = indices.first().and_then(|&ix| RANGES.get(ix)).copied() {
+                    range_pane.update(cx, |pane, cx| {
                         if pane.range != range {
                             pane.range = range;
                             pane.overview = None;
                             pane.load_overview(false, cx);
+                            cx.notify();
                         }
                     });
-                },
-            )
-            .when(range == self.range, ButtonVariants::primary)
-            .aria_selected(range == self.range)
-        });
+                }
+            });
         let success_color = cx.theme().success;
         let filtered_color = cx.theme().chart_2;
         let series = [
@@ -858,7 +862,10 @@ impl DashboardPane {
                 }))
             })
         });
-        let mut plot = card(cx)
+        let mut plot = GroupBox::new()
+            .outline()
+            .id("dashboard-upload-activity")
+            .content_style(gpui::StyleRefinement::default().gap_3())
             .child(
                 div()
                     .flex()
@@ -870,15 +877,7 @@ impl DashboardPane {
                         self.overview.is_some() && self.overview_task.is_some(),
                         cx,
                     ))
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_0p5()
-                            .p_1()
-                            .rounded_md()
-                            .bg(cx.theme().muted)
-                            .children(ranges),
-                    ),
+                    .child(ranges),
             )
             .child(h_flex().flex_wrap().gap_2().children(series).when_some(
                 self.overview.as_ref(),
@@ -929,10 +928,11 @@ impl DashboardPane {
     }
 }
 
-fn library_setup(entity: &Entity<DashboardPane>, cx: &App) -> Stateful<Div> {
+fn library_setup(entity: &Entity<DashboardPane>, cx: &App) -> GroupBox {
     let setup = entity.clone();
     let entity = entity.clone();
-    card(cx)
+    GroupBox::new()
+        .outline()
         .id("dashboard-library-setup")
         .child(empty_state(
             IconName::FolderOpen,
@@ -979,9 +979,10 @@ fn upload_activity_heading(refreshing: bool, cx: &App) -> Div {
         )
 }
 
-pub(super) fn render_activity(app: &AppStateDto, wide: bool, cx: &App) -> Stateful<Div> {
-    card(cx)
-        .gap_2()
+pub(super) fn render_activity(app: &AppStateDto, wide: bool, cx: &App) -> GroupBox {
+    GroupBox::new()
+        .outline()
+        .content_style(gpui::StyleRefinement::default().gap_2())
         .id("dashboard-studio-activity")
         .child(
             h_flex()
@@ -1197,32 +1198,36 @@ fn summary_cards(
             StudioRoute::Workspace(Workspace::Albums),
         ),
     ];
-    let cards = metrics
-        .into_iter()
-        .map(|(label, icon, color, value, badge, detail, route)| {
+    let cards = metrics.into_iter().enumerate().map(
+        |(ix, (label, icon, color, value, badge, detail, route))| {
             let detail = detail.unwrap_or_default();
             let (title, value_row) =
                 metric_display(label, value, badge, &detail, color, placeholder);
+            // Keep the entire KPI a single focusable route. The Kit surface
+            // is transparent so the wrapper's hover and focus stay visible.
             route_control(entity, format!("metric-{label}"), title, route, cx)
+                .debug_selector(move || format!("dashboard-metric-{ix}"))
                 .flex_1()
                 .min_w(px(175.))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_3()
                 .rounded_lg()
                 .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().group_box)
-                .child(metric_heading(label, icon, color, cx))
-                .child(value_row)
+                .border_color(cx.theme().border.opacity(0.))
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(detail),
+                    GroupBox::new()
+                        .outline()
+                        .id(("dashboard-kpi", ix))
+                        .content_style(gpui::StyleRefinement::default().gap_2().p_3())
+                        .child(metric_heading(label, icon, color, cx))
+                        .child(value_row)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(detail),
+                        ),
                 )
-        });
+        },
+    );
     div().flex().flex_wrap().gap_3().children(cards)
 }
 
@@ -1315,10 +1320,6 @@ fn route_control(
     cx: &App,
 ) -> Stateful<Div> {
     let entity = entity.clone();
-    let navigate = Rc::new(move |cx: &mut App| {
-        entity.update(cx, |_, cx| cx.emit(route.clone()));
-    });
-    let key_action = Rc::clone(&navigate);
     let hover = cx.theme().list_hover;
     let selected = cx.theme().list_active;
     let accent = cx.theme().primary;
@@ -1329,12 +1330,10 @@ fn route_control(
         .focusable()
         .tab_index(0)
         .cursor_pointer()
-        .on_click(move |_: &ClickEvent, _, cx| navigate(cx))
-        .on_key_down(move |event, _, cx| {
-            if !event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                key_action(cx);
-            }
+        // GPUI maps an unmodified Enter/Space press and release into a click
+        // for a focused control. A separate key-down handler can route twice.
+        .on_click(move |_, _, cx| {
+            entity.update(cx, |_, cx| cx.emit(route.clone()));
         })
         .hover(move |style| style.bg(hover))
         .focus(move |style| style.bg(selected))
@@ -1365,19 +1364,23 @@ fn photo_status(
     entity: &Entity<DashboardPane>,
     cx: &App,
 ) -> Div {
-    let widget = card(cx)
-        .gap_2()
-        .debug_selector(|| "dashboard-photo-status".to_owned())
+    let wrapper = div().debug_selector(|| "dashboard-photo-status".to_owned());
+    let widget = GroupBox::new()
+        .outline()
+        .id("dashboard-status-panel")
+        .content_style(gpui::StyleRefinement::default().gap_2())
         .child(section_title(tr("Photo status")));
     let Some(summary) = summary else {
         if loading {
-            return widget.child(photo_status_placeholder(placeholder));
+            return wrapper.child(widget.child(photo_status_placeholder(placeholder)));
         }
-        return widget.child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(tr("No status data yet.")),
+        return wrapper.child(
+            widget.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr("No status data yet.")),
+            ),
         );
     };
     let mut rows: Vec<_> = summary
@@ -1397,79 +1400,81 @@ fn photo_status(
         .iter()
         .filter(|(_, n)| *n > 0)
         .map(|(key, n)| (*n as f32, status_color(key, cx)));
-    widget
-        .child(
-            v_flex()
-                .relative()
-                .h(PHOTO_STATUS_HEIGHT)
+    wrapper.child(
+        widget
+            .child(
+                v_flex()
+                    .relative()
+                    .h(PHOTO_STATUS_HEIGHT)
+                    .items_center()
+                    .justify_center()
+                    .when(total > 0, |ring| {
+                        ring.child(
+                            div().absolute().inset_0().child(
+                                PieChart::new(slices)
+                                    .value(|(n, _)| *n)
+                                    .color(|(_, color)| *color)
+                                    .appear(false)
+                                    .interactive(false)
+                                    .inner_radius_ratio(0.84)
+                                    .outer_radius(90.),
+                            ),
+                        )
+                    })
+                    .child(display_number(number(total)).when(total >= 10_000_000, Styled::text_lg))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tr("Total photos")),
+                    ),
+            )
+            .child(v_flex().children(rows.into_iter().map(|(key, count)| {
+                let percent = 100.0 * count as f64 / total.max(1) as f64;
+                let share = if count > 0 && percent < 0.1 {
+                    "<0.1%".to_owned()
+                } else {
+                    format!("{percent:.1}%")
+                };
+                let status = super::photos::STATUSES
+                    .iter()
+                    .find(|(id, _)| *id == key)
+                    .map_or(key, |(_, label)| tr(label));
+                let count = number(count);
+                route_control(
+                    entity,
+                    format!("photo-status-{key}"),
+                    format!("{status}: {count} ({share})"),
+                    StudioRoute::PhotosStatus(key.into()),
+                    cx,
+                )
+                .flex()
                 .items_center()
-                .justify_center()
-                .when(total > 0, |ring| {
-                    ring.child(
-                        div().absolute().inset_0().child(
-                            PieChart::new(slices)
-                                .value(|(n, _)| *n)
-                                .color(|(_, color)| *color)
-                                .appear(false)
-                                .interactive(false)
-                                .inner_radius_ratio(0.84)
-                                .outer_radius(90.),
-                        ),
-                    )
-                })
-                .child(display_number(number(total)).when(total >= 10_000_000, Styled::text_lg))
+                .gap_2()
+                .px_1()
+                .min_h(PHOTO_STATUS_ROW_HEIGHT)
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().group_box)
+                .text_sm()
+                .child(div().size_2().rounded_full().bg(status_color(key, cx)))
+                .child(div().flex_1().child(status.to_owned()))
+                .child(div().text_xs().child(count))
                 .child(
                     div()
+                        .text_right()
+                        .w(px(54.))
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(tr("Total photos")),
-                ),
-        )
-        .child(v_flex().children(rows.into_iter().map(|(key, count)| {
-            let percent = 100.0 * count as f64 / total.max(1) as f64;
-            let share = if count > 0 && percent < 0.1 {
-                "<0.1%".to_owned()
-            } else {
-                format!("{percent:.1}%")
-            };
-            let status = super::photos::STATUSES
-                .iter()
-                .find(|(id, _)| *id == key)
-                .map_or(key, |(_, label)| tr(label));
-            let count = number(count);
-            route_control(
-                entity,
-                format!("photo-status-{key}"),
-                format!("{status}: {count} ({share})"),
-                StudioRoute::PhotosStatus(key.into()),
-                cx,
-            )
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_1()
-            .min_h(PHOTO_STATUS_ROW_HEIGHT)
-            .rounded_md()
-            .border_1()
-            .border_color(cx.theme().group_box)
-            .text_sm()
-            .child(div().size_2().rounded_full().bg(status_color(key, cx)))
-            .child(div().flex_1().child(status.to_owned()))
-            .child(div().text_xs().child(count))
-            .child(
-                div()
-                    .text_right()
-                    .w(px(54.))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(share),
-            )
-            .child(
-                Icon::new(IconName::ChevronRight)
-                    .size_3()
-                    .text_color(cx.theme().muted_foreground),
-            )
-        })))
+                        .child(share),
+                )
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .size_3()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            }))),
+    )
 }
 
 fn photo_status_placeholder(fill: gpui::Hsla) -> Stateful<Div> {
@@ -1513,7 +1518,92 @@ fn visible_counts(bucket: &UploadBucket, uploaded: bool, filtered: bool) -> (i64
     )
 }
 
-fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool, cx: &App) -> Div {
+/// Describe every plotted slot without requiring pointer hover. Hidden series
+/// are not advertised as zero: they are absent from the chart.
+fn upload_chart_label(buckets: &[UploadBucket], uploaded: bool, filtered: bool) -> String {
+    let mut label = tr("Upload activity").to_owned();
+    for bucket in buckets {
+        use std::fmt::Write as _;
+        let (kept, skipped) = visible_counts(bucket, uploaded, filtered);
+        let _ = write!(label, "; {}", bucket.day);
+        if uploaded {
+            let _ = write!(label, " · {}: {}", tr("Uploaded"), number(kept));
+        }
+        if filtered {
+            let _ = write!(label, " · {}: {}", tr("Filtered"), number(skipped));
+        }
+    }
+    label
+}
+
+fn upload_chart(
+    buckets: &[UploadBucket],
+    uploaded: bool,
+    filtered: bool,
+    cx: &App,
+) -> AreaChart<UploadBucket, String, f64> {
+    // These are two independent, overlapping absolute-value areas, not a
+    // stack. Use the largest individual visible series to fit the value axis.
+    let series_peak = buckets
+        .iter()
+        .map(|bucket| {
+            let (kept, skipped) = visible_counts(bucket, uploaded, filtered);
+            kept.max(skipped)
+        })
+        .max()
+        .unwrap_or(0);
+    let ceiling = (series_peak as f64 / 4.).ceil().max(1.) * 4.;
+    let chart = AreaChart::new(buckets.iter().cloned())
+        .id("dashboard-upload-area-chart")
+        .appear(false)
+        .x(|bucket: &UploadBucket| bucket.day.get(5..).unwrap_or(&bucket.day).to_owned())
+        .x_tick_count(3)
+        .y_axis(true)
+        .y_tick_count(5)
+        .y_domain(0., ceiling)
+        .y_tick_format(|value| number(value.round() as i64))
+        .accessibility_label(upload_chart_label(buckets, uploaded, filtered))
+        .tooltip_title(|bucket| bucket.day.clone().into())
+        .tooltip_value(move |bucket, index, _| {
+            let (kept, skipped) = visible_counts(bucket, uploaded, filtered);
+            number(if uploaded && index == 0 {
+                kept
+            } else {
+                skipped
+            })
+            .into()
+        });
+    // Register only visible series, so Kit's crosshair dots and tooltip rows
+    // follow the same selection as the chart.
+    chart
+        .when(uploaded, |chart| {
+            let color = cx.theme().success;
+            chart
+                .y(|bucket| visible_counts(bucket, true, false).0 as f64)
+                .name(tr("Uploaded"))
+                .linear()
+                .stroke(color)
+                .fill(color.opacity(0.2))
+        })
+        .when(filtered, |chart| {
+            let color = cx.theme().chart_2;
+            chart
+                .y(|bucket| visible_counts(bucket, false, true).1 as f64)
+                .name(tr("Filtered"))
+                .linear()
+                .stroke(color)
+                .fill(color.opacity(0.2))
+        })
+}
+
+fn render_uploads(
+    buckets: &[UploadBucket],
+    uploaded: bool,
+    filtered: bool,
+    cx: &App,
+) -> gpui::AnyElement {
+    // Statistics remain totals of the enabled series even though the chart
+    // paints the two series at their respective counts, not accumulated values.
     let peak = buckets
         .iter()
         .map(|bucket| {
@@ -1523,106 +1613,36 @@ fn render_uploads(buckets: &[UploadBucket], uploaded: bool, filtered: bool, cx: 
         .max()
         .unwrap_or(0);
     if peak == 0 {
+        let reason = if uploaded || filtered {
+            tr("No activity in this range.")
+        } else {
+            tr("Select Uploaded or Filtered to show activity.")
+        };
         return div()
+            .id("chart-settled-empty")
             .debug_selector(|| "chart-settled-empty".to_owned())
+            .role(Role::Status)
+            .aria_label(reason)
             .min_h(CHART_PLOT_HEIGHT)
             .rounded_md()
             .bg(cx.theme().muted)
             .p_4()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(if uploaded || filtered {
-                tr("No activity in this range.")
-            } else {
-                tr("Select Uploaded or Filtered to show activity.")
-            });
+            .child(reason)
+            .into_any_element();
     }
-    let step = (peak - 1) / 4 + 1;
-    let scale = |n: i64| gpui::relative(n as f32 / step as f32 / 4.);
-    let hover = cx.theme().list_hover;
-    let filtered_color = cx.theme().chart_2;
-    let success_color = cx.theme().success;
-    let border = cx.theme().border;
-    let bars = buckets.iter().enumerate().map(|(ix, bucket)| {
-        let (stored, removed) = visible_counts(bucket, uploaded, filtered);
-        let label = message(
-            "{} · {} uploaded · {} filtered",
-            &[
-                &bucket.day,
-                &number(bucket.count),
-                &number(bucket.processed.saturating_sub(bucket.count).max(0)),
-            ],
-        );
-        div()
-            .id(("upload-bucket", ix))
-            .role(Role::Image)
-            .aria_label(label.clone())
-            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-            .flex_1()
-            .flex()
-            .flex_col()
-            .justify_end()
-            .h_full()
-            .hover(move |bar| bar.bg(hover))
-            .child(div().h(scale(removed)).bg(filtered_color).rounded_t_sm())
-            .child(
-                div()
-                    .h(scale(stored))
-                    .bg(success_color)
-                    .when(removed == 0, Styled::rounded_t_sm),
-            )
-    });
-    let ticks = (0..=4).rev().map(|ix| {
-        h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .w(px(56.))
-                    .text_right()
-                    .child(number(step.saturating_mul(ix))),
-            )
-            .child(div().flex_1().h_px().bg(border))
-    });
-    let dates = [0, buckets.len() / 2, buckets.len() - 1]
-        .into_iter()
-        .filter_map(|ix| {
-            buckets
-                .get(ix)
-                .map(|bucket| div().child(bucket.day.get(5..).unwrap_or(&bucket.day).to_owned()))
-        });
     v_flex()
-        .flex_1()
         .gap_2()
         .child(
-            v_flex()
-                .flex_1()
-                .min_h(CHART_PLOT_HEIGHT)
-                .relative()
-                .justify_between()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .children(ticks)
-                .child(
-                    div()
-                        .absolute()
-                        .top_2()
-                        .bottom_2()
-                        .left_16()
-                        .right_0()
-                        .flex()
-                        .gap_2()
-                        .children(bars),
-                ),
-        )
-        .child(
-            h_flex()
-                .ml_16()
-                .justify_between()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .children(dates),
+            div()
+                .debug_selector(|| "dashboard-upload-plot".to_owned())
+                .w_full()
+                .h(CHART_PLOT_HEIGHT)
+                .child(upload_chart(buckets, uploaded, filtered, cx)),
         )
         .child(upload_stats(buckets, uploaded, filtered, peak, cx))
+        .into_any_element()
 }
 
 fn upload_stats(
@@ -2614,6 +2634,249 @@ mod tests {
     }
 
     #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn populated_chart_fixture(path: &std::path::Path) -> Arc<OverviewPayload> {
+        let mut data = empty_dashboard_overview(path).expect("synthetic overview");
+        let buckets = &mut Arc::make_mut(&mut data).series.uploads_per_day;
+        *buckets = (1..=24)
+            .map(|day| UploadBucket {
+                day: format!("2026-01-{day:02}"),
+                count: match day {
+                    23 => 8,
+                    24 => 3,
+                    _ => 0,
+                },
+                processed: if day >= 23 { 11 } else { 0 },
+            })
+            .collect();
+        data
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn painted_upload_dots(
+        cx: &mut gpui::VisualTestContext,
+        plot: gpui::Bounds<gpui::Pixels>,
+        fraction: f32,
+    ) -> [Option<gpui::ScaledPixels>; 2] {
+        cx.simulate_mouse_move(
+            gpui::point(plot.left() + plot.size.width * fraction, plot.center().y),
+            None,
+            gpui::Modifiers::default(),
+        );
+        cx.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+            let scale = window.scale_factor();
+            let plot = plot.scale(scale);
+            let quads = window.painted_quads();
+            [app.theme().success, app.theme().chart_2].map(|color| {
+                quads
+                    .iter()
+                    .find(|quad| {
+                        quad.background.as_solid() == Some(color)
+                            && quad.bounds.size.width == px(8.).scale(scale)
+                            && quad.bounds.size.height == px(8.).scale(scale)
+                            && quad.content_mask.bounds.contains(&quad.bounds.center())
+                            // GPUI paints the rounded fill and border as
+                            // separate quads. Match the painted outline at
+                            // the same bounds to exclude tooltip swatches.
+                            && quads.iter().any(|border| {
+                                border.bounds == quad.bounds
+                                    && border.border_color == app.theme().background
+                                    && border.border_widths.left == px(1.).scale(scale)
+                            })
+                            && quad.bounds.left() >= plot.left()
+                            && quad.bounds.left() <= plot.right()
+                            && quad.bounds.center().y >= plot.top()
+                            && quad.bounds.center().y <= plot.bottom()
+                    })
+                    .map(|quad| quad.bounds.center().y)
+            })
+        })
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    fn assert_independent_chart_series(
+        cx: &mut gpui::VisualTestContext,
+        plot: gpui::Bounds<gpui::Pixels>,
+    ) {
+        let labels = studio_loader_labels(cx).expect("render Dashboard accessibility tree");
+        assert!(labels.contains("2026-01-22 · Uploaded: 0 · Filtered: 0"));
+        assert!(labels.contains("2026-01-23 · Uploaded: 8 · Filtered: 3"));
+        assert!(labels.contains("2026-01-24 · Uploaded: 3 · Filtered: 8"));
+        // Hover both asymmetric slots of the actual mounted plot. Its
+        // crosshair paints one solid-colored dot per enabled series.
+        let [Some(uploaded), Some(filtered)] = painted_upload_dots(cx, plot, 0.96) else {
+            panic!("both semantic chart dots must be painted");
+        };
+        assert!(
+            uploaded < filtered,
+            "8 uploaded should lie above 3 filtered"
+        );
+        let [Some(next_uploaded), Some(next_filtered)] = painted_upload_dots(cx, plot, 0.995)
+        else {
+            panic!("both semantic chart dots must be painted");
+        };
+        assert!(
+            next_filtered < next_uploaded,
+            "8 filtered should lie above 3 uploaded"
+        );
+        assert_eq!(
+            uploaded, next_filtered,
+            "the same count must map to the same height"
+        );
+        assert_eq!(
+            filtered, next_uploaded,
+            "the same count must map to the same height"
+        );
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn kit_dashboard_area_chart_shows_independent_values_and_retains_plot(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::Modifiers;
+
+        let (home, _studio, pane, cx) =
+            studio_loader_fixture(cx, gpui::size(px(1440.), px(900.))).unwrap();
+        let overview = populated_chart_fixture(&home.path().join("fixture.sqlite3"));
+        let mut app = hydrated_loader_app();
+        app.album_count = 1;
+        pane.update(cx, |pane, cx| {
+            pane.app = Some(app);
+            pane.overview = Some(Arc::clone(&overview));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let read_plot_label = |cx: &mut gpui::VisualTestContext| {
+            studio_loader_labels(cx).expect("render Dashboard accessibility tree")
+        };
+        let plot = cx
+            .debug_bounds("dashboard-upload-plot")
+            .expect("native Kit plot");
+        assert_eq!(plot.size.height, CHART_PLOT_HEIGHT);
+        assert_independent_chart_series(cx, plot);
+
+        // Queue a background read without polling it. The plot, exact
+        // cached values, and controls must remain mounted throughout refresh.
+        pane.update(cx, |pane, cx| pane.load_overview(true, cx));
+        let labels = read_plot_label(cx);
+        assert!(labels.contains("2026-01-23 · Uploaded: 8 · Filtered: 3"));
+        assert!(cx.debug_bounds("chart-loading").is_none());
+        assert!(cx.debug_bounds("dashboard-refresh-loading").is_some());
+        assert_eq!(cx.debug_bounds("dashboard-upload-plot"), Some(plot));
+        let target = cx.debug_bounds("dashboard-chart-Uploaded").unwrap();
+        dispatch_retry_click(cx, target.center());
+        let labels = read_plot_label(cx);
+        assert!(labels.contains("2026-01-23 · Filtered: 3"));
+        assert!(!labels.contains("2026-01-23 · Uploaded:"));
+        pane.read_with(cx, |pane, _| {
+            assert!(Arc::ptr_eq(pane.overview.as_ref().unwrap(), &overview));
+            assert!(pane.overview_task.is_some());
+            assert_eq!(pane.range, DEFAULT_RANGE);
+            assert!(!pane.show_uploaded && pane.show_filtered);
+        });
+        // Stop the pending fixture-only read before it substitutes the
+        // empty backing database; continue using the displayed synthetic data.
+        pane.update(cx, |pane, cx| {
+            pane.overview_task = None;
+            cx.notify();
+        });
+        assert!(matches!(
+            painted_upload_dots(cx, plot, 0.96),
+            [None, Some(_)]
+        ));
+        // Kit deliberately does not focus buttons on pointer press.
+        cx.simulate_click(target.center(), Modifiers::default());
+        assert!(pane.read_with(cx, |pane, _| pane.show_uploaded));
+        let filtered = cx.debug_bounds("dashboard-chart-Filtered").unwrap();
+        cx.simulate_click(filtered.center(), Modifiers::default());
+        let labels = read_plot_label(cx);
+        assert!(labels.contains("2026-01-24 · Uploaded: 3"));
+        assert!(!labels.contains("2026-01-24 · Uploaded: 3 · Filtered:"));
+        assert!(matches!(
+            painted_upload_dots(cx, plot, 0.96),
+            [Some(_), None]
+        ));
+        let target = cx.debug_bounds("dashboard-chart-Uploaded").unwrap();
+        cx.simulate_click(target.center(), Modifiers::default());
+        assert!(pane.read_with(cx, |pane, _| !pane.show_uploaded && !pane.show_filtered));
+        let labels = read_plot_label(cx);
+        assert!(labels.contains("Select Uploaded or Filtered to show activity."));
+        assert!(cx.debug_bounds("dashboard-upload-plot").is_none());
+        assert_eq!(
+            cx.debug_bounds("chart-settled-empty").unwrap().size.height,
+            CHART_PLOT_HEIGHT
+        );
+        assert!(!home.path().join("config.toml").exists());
+        assert!(!home.path().join("state.sqlite3").exists());
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
+    #[gpui::test]
+    fn dashboard_group_box_kpis_are_keyboard_routes(cx: &mut gpui::TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let runtime = DesktopRuntime::with_credential_store(
+            home.path().to_path_buf(),
+            home.path().join("config.toml"),
+            home.path().join("state.sqlite3"),
+            Arc::new(w2g_core::credentials::MemoryCredentialStore::default()),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        cx.update(gpui_component::init);
+        let (pane, cx) = cx.add_window_view(|_, cx| DashboardPane::new(runtime, cx));
+        cx.simulate_resize(gpui::size(px(1440.), px(900.)));
+        cx.simulate_accessibility_activation();
+        let routes = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = Rc::clone(&routes);
+        let _subscription = cx.update(|_, app| {
+            app.subscribe(&pane, move |_, route: &StudioRoute, _| {
+                recorded.borrow_mut().push(route.clone());
+            })
+        });
+        let mut app = hydrated_loader_app();
+        app.album_count = 1;
+        pane.update(cx, |pane, cx| {
+            pane.overview = Some(populated_chart_fixture(
+                &home.path().join("fixture.sqlite3"),
+            ));
+            pane.app = Some(app);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let expected = [
+            StudioRoute::PhotosStatus("uploaded".into()),
+            StudioRoute::PhotosStatus("pending".into()),
+            StudioRoute::Workspace(Workspace::Issues),
+            StudioRoute::Workspace(Workspace::Albums),
+        ];
+        cx.update(Window::blur);
+        for (ix, route) in expected.into_iter().enumerate() {
+            let selector = [
+                "dashboard-metric-0",
+                "dashboard-metric-1",
+                "dashboard-metric-2",
+                "dashboard-metric-3",
+            ][ix];
+            assert!(cx.debug_bounds(selector).is_some());
+            cx.update(Window::focus_next);
+            press_force_dialog_key(cx, "ctrl-enter").unwrap();
+            assert!(
+                routes.borrow().is_empty(),
+                "modified activation must not route"
+            );
+            press_force_dialog_key(cx, if ix % 2 == 0 { "enter" } else { "space" }).unwrap();
+            assert_eq!(routes.borrow_mut().pop(), Some(route));
+            assert!(
+                routes.borrow().is_empty(),
+                "each keyboard activation routes exactly once"
+            );
+        }
+        assert!(!home.path().join("config.toml").exists());
+    }
+
+    #[cfg(all(debug_assertions, feature = "gpui-ui-test"))]
     #[gpui::test]
     fn kit_dashboard_chart_controls_keep_exact_range_and_independent_series(
         cx: &mut gpui::TestAppContext,
@@ -2664,6 +2927,23 @@ mod tests {
             )),
             (("6D", 6, None), false, true),
         );
+        // Begin from known focus: four KPI routes followed by the five
+        // ranged buttons ending at 12D.
+        cx.update(|window, app| {
+            window.blur(app);
+            for _ in 0..9 {
+                window.focus_next(app);
+            }
+        });
+        press_force_dialog_key(cx, "enter").unwrap();
+        assert_eq!(
+            pane.read_with(cx, |pane, _| (
+                pane.range,
+                pane.show_uploaded,
+                pane.show_filtered
+            )),
+            (("12D", 12, None), false, true),
+        );
         toggle(cx, "dashboard-chart-Filtered");
         assert_eq!(
             pane.read_with(cx, |pane, _| (
@@ -2671,7 +2951,7 @@ mod tests {
                 pane.show_uploaded,
                 pane.show_filtered
             )),
-            (("6D", 6, None), false, false),
+            (("12D", 12, None), false, false),
         );
         assert!(!home.path().join("config.toml").exists());
     }
