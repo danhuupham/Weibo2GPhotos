@@ -1040,7 +1040,13 @@ mod tests {
         cx.simulate_resize(size(px(final_size.width), px(final_size.height)));
         assert!(latest.pending.get());
         assert_eq!(latest.latest.get(), Some(previous));
-        cx.simulate_keystrokes("enter");
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
         assert!(!cx.windows().contains(&handle), "explicit discard closes");
         assert!(latest.pending.get(), "discard did not wait for a frame");
         RememberedSize::save(&path, latest.latest.get());
