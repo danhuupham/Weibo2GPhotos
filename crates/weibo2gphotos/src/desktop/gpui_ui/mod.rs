@@ -740,11 +740,16 @@ impl StudioRoot {
                     ));
                     pane
                 });
-                pane.update(cx, |pane, cx| match route {
-                    StudioRoute::PhotosAlbum(album) => pane.show_album(album, window, cx),
-                    StudioRoute::PhotosStatus(status) => pane.show_status(status, window, cx),
-                    StudioRoute::OpenPhoto { uid, pid } => pane.open_photo(uid, pid, window, cx),
-                    _ => pane.refresh(window, cx),
+                pane.update(cx, |pane, cx| {
+                    pane.enter_workspace();
+                    match route {
+                        StudioRoute::PhotosAlbum(album) => pane.show_album(album, window, cx),
+                        StudioRoute::PhotosStatus(status) => pane.show_status(status, window, cx),
+                        StudioRoute::OpenPhoto { uid, pid } => {
+                            pane.open_photo(uid, pid, window, cx);
+                        }
+                        _ => pane.refresh(window, cx),
+                    }
                 });
             }
             Workspace::Issues => {

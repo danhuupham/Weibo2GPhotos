@@ -198,6 +198,8 @@ pub(crate) struct PhotosPane {
     picker_choices_revision: u64,
     compact_filters_open: bool,
     selection: Selection,
+    workspace_active: bool,
+    workspace_generation: u64,
     cleanup_review: Option<CleanupReview>,
     #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
     cleanup_preview_gate: Option<async_channel::Receiver<Option<String>>>,
@@ -301,6 +303,8 @@ impl PhotosPane {
             picker_choices_revision: 0,
             compact_filters_open: false,
             selection: Selection::default(),
+            workspace_active: true,
+            workspace_generation: 0,
             cleanup_review: None,
             #[cfg(all(test, feature = "gpui-ui-test", debug_assertions))]
             cleanup_preview_gate: None,
@@ -882,7 +886,19 @@ impl PhotosPane {
         };
     }
 
+    pub(super) fn enter_workspace(&mut self) {
+        self.workspace_active = true;
+    }
+
+    const fn accepts_rendered_action(&self, generation: u64) -> bool {
+        self.workspace_active && self.workspace_generation == generation
+    }
+
     pub(super) fn leave_workspace(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Pointer dispatch can still use the previous frame after navigation.
+        // Re-entering before a paint must not revive one of those listeners.
+        self.workspace_active = false;
+        self.workspace_generation = self.workspace_generation.wrapping_add(1);
         self.close_review(window, cx);
         self.dismiss_loupe(window, cx);
     }

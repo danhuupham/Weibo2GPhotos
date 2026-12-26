@@ -1716,6 +1716,163 @@ fn leaving_photos_invalidates_a_pending_cleanup_review(cx: &mut TestAppContext) 
     assert_eq!(w2g_db::db_version_token(&db_path), before);
 }
 
+// Deliver a real press, keyboard route and pointer release within one update:
+// the dirty route has changed, but GPUI still dispatches pointer listeners from
+// the previous rendered frame. Do not park or draw between route and release.
+fn dispatch_departed_photos_click(
+    cx: &mut VisualTestContext,
+    studio: &Entity<StudioRoot>,
+    pane: &Entity<PhotosPane>,
+    position: gpui::Point<gpui::Pixels>,
+    return_before_release: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use gpui::{Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    use gpui_component::WindowExt as _;
+
+    let route = Keystroke::parse("alt-1")?;
+    let modifiers = Modifiers::none();
+    cx.update(|window, app| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            app,
+        );
+        require(
+            !pane.read(app).dialog_is_open(),
+            "press alone must not open a dialog",
+        )?;
+        window.dispatch_keystroke(route, app);
+        require_equal(&studio.read(app).page, &Workspace::Dashboard)?;
+        require(
+            !window.has_active_dialog(app),
+            "route left Photos without a modal",
+        )?;
+        if return_before_release {
+            studio.update(app, |studio, cx| {
+                studio.navigate(StudioRoute::Workspace(Workspace::Photos), window, cx);
+            });
+        }
+        let release = gpui::point(position.x + px(1.), position.y);
+        let expected_focus = window.focused(app);
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: release,
+                pressed_button: Some(MouseButton::Left),
+                modifiers,
+            }),
+            app,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: release,
+                modifiers,
+                click_count: 1,
+            }),
+            app,
+        );
+        require(
+            !pane.read(app).dialog_is_open(),
+            "departed rendered frame opened a Photos dialog",
+        )?;
+        require(
+            !window.has_active_dialog(app),
+            "stale click mounted a window-global dialog",
+        )?;
+        require_equal(&window.focused(app), &expected_focus)?;
+        Ok(())
+    })
+}
+
+#[gpui::test]
+fn departed_photos_tile_release_does_not_open_a_loupe(cx: &mut TestAppContext) {
+    let (temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).unwrap();
+    let db_path = temp.path().join("empty.sqlite3");
+    let targets = super::gpui_tests::seed_cleanup_pages(&db_path, 2).unwrap();
+    install_cleanup_selection(cx, &pane, &targets).unwrap();
+    let before = w2g_db::db_version_token(&db_path);
+    let position = cx.debug_bounds("photos-media-0").unwrap().center();
+    dispatch_departed_photos_click(cx, &studio, &pane, position, false).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        studio.read_with(cx, |studio, _| studio.page),
+        Workspace::Dashboard
+    );
+    assert_eq!(cx.debug_bounds("photos-loupe-close"), None);
+
+    cx.simulate_keystrokes("alt-4");
+    cx.run_until_parked();
+    let key = pane.read_with(cx, |pane, _| photo_key(&pane.page_items()[0]));
+    open_first_tile(cx).unwrap();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.loupe.target.as_ref(), Some(&key));
+    });
+    assert_eq!(w2g_db::db_version_token(&db_path), before);
+}
+
+#[gpui::test]
+fn departed_photos_review_release_does_not_open_a_cleanup(cx: &mut TestAppContext) {
+    let _locale = crate::desktop::gpui_ui::locale::lock_component_locale_for_test();
+    let (temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).unwrap();
+    let db_path = temp.path().join("empty.sqlite3");
+    let targets = super::gpui_tests::seed_cleanup_pages(&db_path, 2).unwrap();
+    install_cleanup_selection(cx, &pane, &targets).unwrap();
+    let before = w2g_db::db_version_token(&db_path);
+    let position = cx.debug_bounds(super::tr("Review Trash")).unwrap().center();
+    dispatch_departed_photos_click(cx, &studio, &pane, position, false).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        studio.read_with(cx, |studio, _| studio.page),
+        Workspace::Dashboard
+    );
+    assert_eq!(cx.debug_bounds("cleanup-modal-card"), None);
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.cleanup_review.is_none());
+        assert!(!pane.busy);
+        assert_eq!(pane.selection.selected.len(), targets.len());
+    });
+
+    cx.simulate_keystrokes("alt-4");
+    cx.run_until_parked();
+    let opener = open_cleanup_layout_review(cx, &pane).unwrap();
+    assert_eq!(
+        focused(cx),
+        Some(pane.read_with(cx, |pane, _| pane.cleanup_cancel.clone()))
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(focused(cx), Some(opener));
+    assert_eq!(w2g_db::db_version_token(&db_path), before);
+}
+
+#[gpui::test]
+fn photos_reentry_invalidates_a_previous_frame_tile_release(cx: &mut TestAppContext) {
+    let (temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).unwrap();
+    let db_path = temp.path().join("empty.sqlite3");
+    let targets = super::gpui_tests::seed_cleanup_pages(&db_path, 2).unwrap();
+    install_cleanup_selection(cx, &pane, &targets).unwrap();
+    let before = w2g_db::db_version_token(&db_path);
+    let position = cx.debug_bounds("photos-media-0").unwrap().center();
+    dispatch_departed_photos_click(cx, &studio, &pane, position, true).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        studio.read_with(cx, |studio, _| studio.page),
+        Workspace::Photos
+    );
+    assert_eq!(cx.debug_bounds("photos-loupe-close"), None);
+    let key = pane.read_with(cx, |pane, _| photo_key(&pane.page_items()[0]));
+    open_first_tile(cx).unwrap();
+    pane.read_with(cx, |pane, _| {
+        assert_eq!(pane.loupe.target.as_ref(), Some(&key));
+    });
+    assert_eq!(w2g_db::db_version_token(&db_path), before);
+}
+
 #[gpui::test]
 fn loupe_close_falls_back_for_a_removed_opener_without_restoring_on_route(cx: &mut TestAppContext) {
     let (_temp, studio, pane, cx) = fixture(cx, WIDE_VIEWPORT).expect("mount Loupe fixture");

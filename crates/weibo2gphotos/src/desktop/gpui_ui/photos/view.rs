@@ -946,6 +946,7 @@ impl PhotosPane {
         cx: &mut Context<'_, Self>,
     ) -> Div {
         let page_ready = !self.results_loading(cx);
+        let generation = self.workspace_generation;
         let actions = [
             (PhotoActionKind::Trash, tr("Review Trash")),
             (PhotoActionKind::Archive, tr("Review Archive")),
@@ -1001,7 +1002,9 @@ impl PhotosPane {
                     })
                     .when(enabled, |el| {
                         el.on_click(cx.listener(move |this, _, window, cx| {
-                            this.request_action(kind, window, cx);
+                            if this.accepts_rendered_action(generation) {
+                                this.request_action(kind, window, cx);
+                            }
                         }))
                     }),
             );
@@ -1190,6 +1193,7 @@ impl PhotosPane {
         let key = photo_key(photo);
         let selected = self.selection.selected.contains_key(&key);
         let enabled = !self.loading && !self.busy;
+        let generation = self.workspace_generation;
         let account = ElementId::from((ElementId::from("photo-tile"), key.0.clone()));
         // Keep both the focus handle and pending input state attached to the same photo.
         let tile_id = ElementId::from((account, key.1.clone()));
@@ -1255,6 +1259,9 @@ impl PhotosPane {
             .when(enabled, |el| {
                 el.cursor_pointer().on_click(cx.listener(
                     move |this, event: &ClickEvent, window, cx| {
+                        if !this.accepts_rendered_action(generation) {
+                            return;
+                        }
                         let modifiers = event.modifiers();
                         if modifiers.shift || modifiers.control || modifiers.platform {
                             this.select_tile(&key, modifiers.shift, cx);
