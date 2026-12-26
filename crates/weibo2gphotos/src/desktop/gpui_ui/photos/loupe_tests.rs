@@ -1793,7 +1793,7 @@ fn dispatch_shell_shortcut(
     window: &mut gpui::Window,
     app: &mut gpui::App,
     studio: &Entity<StudioRoot>,
-    keystroke: gpui::Keystroke,
+    keystroke: &gpui::Keystroke,
 ) -> Result<(), String> {
     // Dispatch the real Shell shortcut from the mounted Studio scope,
     // independently of whether this particular Kit action takes focus.
@@ -1809,14 +1809,9 @@ fn dispatch_shell_shortcut(
         }),
         app,
     );
-    let up = window.dispatch_event(
-        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
-        app,
-    );
-    require(
-        !down.propagate || !up.propagate,
-        "actual Shell shortcut was dispatched",
-    )
+    // KeyUp can force a dirty redraw; send it only after the stale pointer
+    // release so the previous workspace frame remains the dispatch source.
+    require(!down.propagate, "actual Shell shortcut was dispatched")
 }
 
 // Shell overlays keep Photos mounted. Deliver the stale pointer release
@@ -1852,7 +1847,11 @@ fn dispatch_covered_photos_click(
             !pane.read(app).dialog_is_open(),
             "press alone must not open a dialog",
         )?;
-        dispatch_shell_shortcut(window, app, studio, keystroke)?;
+        dispatch_shell_shortcut(window, app, studio, &keystroke)?;
+        require(
+            pane.read(app).focus.is_rendered(window),
+            "covered workspace remains in the previous dispatch frame",
+        )?;
         require_equal(&studio.read(app).page, &Workspace::Photos)?;
         require(
             pane.read(app).workspace_active,
@@ -1914,6 +1913,7 @@ fn dispatch_covered_photos_click(
         require_equal(&window.has_active_sheet(app), &expected_sheet)?;
         require_equal(&window.has_active_dialog(app), &expected_dialog)?;
         require_equal(&window.focused(app), &expected_focus)?;
+        window.dispatch_event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), app);
         Ok(())
     })
 }
