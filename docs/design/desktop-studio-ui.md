@@ -113,7 +113,10 @@ See [job lanes](operations.md#window-tray-and-job-lanes).
 
 Dashboard cards open the corresponding Photos filter, Issues, or Albums.
 Use **Upload activity** to change the chart range or toggle the uploaded and
-filtered series. Average, peak and active slots reflect the visible series.
+filtered series. The area chart overlays the two independent counts rather
+than stacking them. Hover over a slot to compare its counts; assistive
+technology can read all visible series values without hover. Average, peak and
+active slots reflect the combined counts of the visible series.
 Refreshing an already loaded chart range keeps its previous counts and chart
 visible. A small indicator beside the chart title marks the refresh; an
 unchanged status poll does not show it. A range with no cached overview uses
