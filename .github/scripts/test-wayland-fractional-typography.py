@@ -68,6 +68,7 @@ class FractionalTests(unittest.TestCase):
                 "crates/w2g-studio/src/root/chrome.rs",
                 "crates/w2g-studio/src/shell/window.rs",
                 "crates/w2g-studio/Cargo.toml",
+                "crates/w2g-studio-core/Cargo.toml",
                 "crates/w2g-studio-core/src/theme.rs",
                 "crates/w2g-studio-core/src/preferences.rs",
                 "crates/w2g-studio-core/src/input.rs",
@@ -76,15 +77,19 @@ class FractionalTests(unittest.TestCase):
                 "crates/w2g-studio-core/locales/vi.yml",
                 "crates/w2g-studio-core/locales/ui.yml",
                 "crates/w2g-studio-core/assets/fonts/IBMPlexMono-Regular.ttf",
+                "crates/w2g-studio-settings/Cargo.toml",
                 "crates/w2g-studio-settings/src/lib.rs",
                 "crates/w2g-studio-settings/src/view/general.rs",
+                "crates/w2g-desktop/Cargo.toml",
                 "crates/w2g-desktop/src/config_service.rs",
                 "crates/w2g-desktop/src/runtime.rs",
                 "crates/w2g-desktop/src/runtime/schedule.rs",
                 "crates/w2g-desktop/src/types.rs",
                 "crates/w2g-desktop/src/types/settings.rs",
+                "crates/w2g-platform/Cargo.toml",
                 "crates/w2g-platform/src/desktop_config.rs",
                 "crates/weibo2gphotos/Cargo.toml",
+                "Cargo.toml",
                 "Cargo.lock"):
             with self.subTest(path=path):
                 self.assertTrue(any(fnmatchcase(path, pattern) for pattern in patterns))

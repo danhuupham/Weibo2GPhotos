@@ -92,7 +92,7 @@ fn layer_violations(metadata: &Value) -> Vec<String> {
             if matches!(
                 dep_name,
                 "gpui" | "gpui-component" | "gpui_platform" | "gpui-kit-assets"
-            ) && layer_of(src).is_some_and(|layer| !(4..=6).contains(&layer))
+            ) && !matches!(layer_of(src), Some(4..=6))
             {
                 violations.push(format!(
                     "{src} -> {dep_name} (GPUI crates are confined to the Studio layers w2g-studio*)"
@@ -315,6 +315,8 @@ mod tests {
             pkg("w2g-sync", &[("gpui-kit-assets", None)]),
             pkg("w2g-desktop", &[("gpui-component", None)]),
             pkg("weibo2gphotos", &[("gpui", None)]),
+            pkg("xtask", &[("gpui", None)]),
+            pkg("w2g-guard-hook", &[("gpui-component", None)]),
             pkg(
                 "w2g-studio",
                 &[
@@ -326,13 +328,15 @@ mod tests {
             ),
         ]);
         let violations = layer_violations(&meta);
-        assert_eq!(violations.len(), 5, "{violations:?}");
+        assert_eq!(violations.len(), 7, "{violations:?}");
         for edge in [
             "w2g-core -> gpui",
             "w2g-platform -> gpui_platform",
             "w2g-sync -> gpui-kit-assets",
             "w2g-desktop -> gpui-component",
             "weibo2gphotos -> gpui",
+            "xtask -> gpui",
+            "w2g-guard-hook -> gpui-component",
         ] {
             assert!(
                 violations.iter().any(|v| v.contains(edge)),
