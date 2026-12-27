@@ -1422,7 +1422,7 @@ mod gpui_tests {
             requests: AtomicUsize::new(0),
             png: png.into_inner(),
         });
-        runtime.fixture_cdn = Some(cdn.clone());
+        runtime.fixture_cdn = Some(Arc::<SyntheticThumbs>::clone(&cdn));
         cx.update(gpui_component::init);
         let (pane, cx) = mount_photos(cx, |window, cx| PhotosPane::new(runtime, window, cx))
             .expect("mount Photos");

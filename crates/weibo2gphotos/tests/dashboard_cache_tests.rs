@@ -307,12 +307,7 @@ fn dashboard_blocking_methods_handle_missing_db_without_creating_file() {
     assert!(ov.db_size_bytes.is_none());
 
     assert!(state.albums_blocking(false).expect("albums").is_empty());
-    assert!(
-        state
-            .photo_accounts_blocking()
-            .expect("accounts")
-            .is_empty()
-    );
+    assert_eq!(state.photo_accounts_blocking().expect("accounts"), []);
 
     let failures = state.failures_blocking(false).expect("failures");
     assert_eq!(failures.retrying_total, 0);
@@ -559,6 +554,22 @@ fn photos_page_cursor_search_caches_and_ext_fast_path() {
         .expect("search p2");
     assert_eq!(search_p2.items[0].pid, "pid_04");
 
+    assert_note_page_boundaries(&state);
+
+    let (fast_url, fast_ext) = state
+        .resolve_thumb_url_with_ext_blocking("unindexed_pid_fast", Some(".webp"), ThumbSize::Small)
+        .expect("fast ext")
+        .expect("some url");
+    assert!(fast_url.ends_with("/thumb300/unindexed_pid_fast.webp"));
+    assert_eq!(fast_ext, ".webp");
+    assert!(
+        state
+            .resolve_thumb_url_with_ext_blocking("pid_01", Some(".gif"), ThumbSize::Small)
+            .is_err()
+    );
+}
+
+fn assert_note_page_boundaries(state: &DashboardState) {
     // A cached count for a broad query must not leak into a narrow or empty
     // search. Changing sort and page size must retain the *same* scoped total.
     for (note, order, page, per_page, total, pids) in [
@@ -607,16 +618,4 @@ fn photos_page_cursor_search_caches_and_ext_fast_path() {
             pids
         );
     }
-
-    let (fast_url, fast_ext) = state
-        .resolve_thumb_url_with_ext_blocking("unindexed_pid_fast", Some(".webp"), ThumbSize::Small)
-        .expect("fast ext")
-        .expect("some url");
-    assert!(fast_url.ends_with("/thumb300/unindexed_pid_fast.webp"));
-    assert_eq!(fast_ext, ".webp");
-    assert!(
-        state
-            .resolve_thumb_url_with_ext_blocking("pid_01", Some(".gif"), ThumbSize::Small)
-            .is_err()
-    );
 }
