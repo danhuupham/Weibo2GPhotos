@@ -25,6 +25,16 @@ class ScopedPhotosTest(unittest.TestCase):
         self.assertTrue(bench.scoped_photos([region, one], Role, "Bờ biển · 002"))
 
 
+class ThumbnailCountsTest(unittest.TestCase):
+    def test_both_expected_terminal_states_are_counted_separately(self):
+        expected = {"jpg", "gif"}
+        self.assertEqual(bench.settled_thumbnail_counts({"jpg": "", "gif": "Thumbnail unavailable"}, expected),
+                         (1, 1))
+        for transient in ({}, {"jpg": ""}, {"jpg": "", "gif": "Loading thumbnail…"},
+                          {"jpg": "", "gif": "unexpected"}, {"jpg": "", "other": ""}):
+            self.assertIsNone(bench.settled_thumbnail_counts(transient, expected))
+
+
 class PaginationTest(unittest.TestCase):
     def test_requires_a_settled_unambiguous_summary(self):
         for name in ("Loading photos…", "20,000 photos · Page 400 of 800 · Loading photos…",

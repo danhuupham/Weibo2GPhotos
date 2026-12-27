@@ -622,5 +622,11 @@ proves a fresh aggregate query finished. Range, scoped photo navigation and
 repeat workspace timings use real keyboard input and the resulting accessible
 content. Polling and AT-SPI traversal are part of the observed latency. RSS is
 sampled in KiB and includes allocator and software-renderer memory, not just
-retained image bytes. Compare these timings separately from isolated SQL
+retained image bytes. For selected large-library routes, thumbnail completion
+means every expected accessible photo cell has left its loading state.
+Decoded and unavailable thumbnail counts are reported separately.
+A 50 ms foreground timer records its sample count, maximum lateness and number
+of callbacks at least 50 ms late. It does not request frames: this is an
+event-loop service-delay proxy including OS scheduling, not frame time or a
+CPU profiler. Compare these timings separately from isolated SQL
 plans and GPUI's offscreen test renderer.

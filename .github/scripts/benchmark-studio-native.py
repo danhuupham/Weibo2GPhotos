@@ -19,6 +19,18 @@ def scoped_photos(labels, roles, album):
     )
 
 
+def settled_thumbnail_counts(descriptions, expected):
+    # Large fixtures deliberately include unsupported image types. Errors are
+    # terminal and reported, never silently counted as decoded image pixels.
+    if not expected or descriptions.keys() != expected:
+        return None
+    ready = sum(value == "" for value in descriptions.values())
+    failed = sum(value == "Thumbnail unavailable" for value in descriptions.values())
+    if ready + failed != len(expected):
+        return None
+    return ready, failed
+
+
 def pr_base(event_path):
     with event_path.open() as event:
         body = json.load(event)["pull_request"].get("body") or ""
@@ -61,9 +73,34 @@ def prepare(worktree):
     }
     if !path.is_file() { return Err("benchmark requires pre-seeded fixture".into()); }
     let runtime = DesktopRuntime::demo(&home, scenario);'''
-    if source.count(old) != 1 or source.count("    home.close()?;") != 1:
-        raise RuntimeError("demo launch path changed; inspect before measuring")
-    path.write_text(source.replace(old, new).replace("    home.close()?;", ""))
+    # The foreground task sleeps between samples; it neither redraws nor polls
+    # the window. Delay includes the OS scheduler, not just GPUI callback work.
+    seams = {
+        old: new, "    home.close()?;": "",
+        "    let ready = Rc::clone(&opened);": """    let ready = Rc::clone(&opened);
+    let ticks = Rc::new(Cell::new((0_u64, 0_u64, 0_u128)));
+    let observed = Rc::clone(&ticks);""",
+        "        .run(move |cx| {": """        .run(move |cx| {
+            let timer = cx.background_executor().clone();
+            cx.spawn(async move |_| {
+                let period = std::time::Duration::from_millis(50);
+                loop {
+                    let started = std::time::Instant::now();
+                    timer.timer(period).await;
+                    let late = started.elapsed().saturating_sub(period).as_micros();
+                    let (n, delayed, max) = observed.get();
+                    observed.set((n + 1, delayed + u64::from(late >= 50_000), max.max(late)));
+                }
+            }).detach();""",
+        "    if !opened.get() {": """    let (n, delayed, max) = ticks.get();
+    std::fs::write(std::env::temp_dir().join("foreground-ticks"), format!("{n} {delayed} {max}"))?;
+    if !opened.get() {""",
+    }
+    for source_part, replacement in seams.items():
+        if source.count(source_part) != 1:
+            raise RuntimeError("demo measurement seam changed; inspect before measuring")
+        source = source.replace(source_part, replacement)
+    path.write_text(source)
 
 
 def page_summary(names):
@@ -96,7 +133,7 @@ def run(args):
                "launch": args.launch, "metric": name, **values}
         if start is not None:
             row["elapsed_ms"] = round((time.monotonic() - start) * 1000, 2)
-        if app is not None:
+        if app is not None and app.poll() is None:
             row["rss_kib"] = rss_kib(app.pid)
         print(json.dumps(row, ensure_ascii=True), flush=True)
 
@@ -115,6 +152,8 @@ def run(args):
                 os.fsync(fixture.fileno())
                 os.posix_fadvise(fixture.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
 
+        tick_path = root / "foreground-ticks"
+        tick_path.unlink(missing_ok=True)
         # Both samples start a fresh process with no fixture-builder allocator history.
         start = time.monotonic()
         app = subprocess.Popen([str(args.binary), args.scenario, "--size", "1440x900"],
@@ -138,7 +177,7 @@ def run(args):
             begin = time.monotonic()
             action()
             state = helper.wait(name, lambda: (s if (s := journey.state()) and predicate(s) else None),
-                                (app, wm), seconds=60)
+                                (app, wm), seconds=360 if args.scenario == "large" else 60)
             report(name, begin)
             return state
 
@@ -179,7 +218,20 @@ def run(args):
                     lambda: journey.keys("Return"))
             journey.tab_to("View Photos", lambda l: l == (helper.BUTTON, "View Photos"))
             scoped = lambda s: scoped_photos(s.labels, helper.Atspi.Role, second)
-            observe("photos-first-scoped", scoped, lambda: journey.keys("Return"))
+            def thumbnails_settled(label, started, gallery):
+                expected_tiles = {n for r, n in gallery.labels if r == helper.BUTTON and n.startswith("Inspect ")}
+                if not expected_tiles:
+                    raise RuntimeError("cannot measure an empty gallery")
+                def complete():
+                    descriptions = {}
+                    snapshot = journey.state(inspect_descriptions=descriptions)
+                    return snapshot and scoped(snapshot) and settled_thumbnail_counts(descriptions, expected_tiles)
+                ready, failed = helper.wait(label, complete, (app, wm), seconds=60)
+                report(label, started, visible_tiles=len(expected_tiles), ready_tiles=ready, unavailable_tiles=failed)
+
+            started = time.monotonic()
+            gallery = observe("photos-first-scoped", scoped, lambda: journey.keys("Return"))
+            thumbnails_settled("first-scoped-thumbnails-settled", started, gallery)
             journey.tab_to("note search", lambda l: l[1] == "Find by note…")
             # Reference counts come only from this disposable, already warm fixture.
             db = root / "fixture-Large" / "demo.sqlite3"
@@ -233,18 +285,28 @@ def run(args):
                 journey.keys("ctrl+a")
                 helper.command("xdotool", "type", "--clearmodifiers", str(deep))
                 journey.keys("Return")
-            observe(f"scoped deep page {deep}", lambda s: scoped(s) and (settled_page(s) or (0, 0))[:2] == (total, deep),
-                    deep_jump)
+            started = time.monotonic()
+            gallery = observe(f"scoped deep page {deep}", lambda s: scoped(s) and (settled_page(s) or (0, 0))[:2] == (total, deep),
+                              deep_jump)
+            thumbnails_settled("deep-page-thumbnails-settled", started, gallery)
             # Same retained workspace, different real screens. Sample every cycle;
             # do not interpret a plateau from just the process' peak high-water mark.
             for _ in range(10):
                 observe("dashboard-revisit", dash, lambda: journey.keys("alt+1"))
-                observe("photos-revisit", lambda s: scoped(s) and (settled_page(s) or (0, 0))[:2] == (total, deep),
-                        lambda: journey.keys("alt+4"))
+                started = time.monotonic()
+                gallery = observe("photos-revisit",
+                                  lambda s: scoped(s) and (settled_page(s) or (0, 0))[:2] == (total, deep),
+                                  lambda: journey.keys("alt+4"))
+            thumbnails_settled("revisited-deep-page-thumbnails-settled", started, gallery)
             report("navigation-settled")
         journey.keys("alt+F4")
         if app.wait(timeout=25) != 0:
             raise RuntimeError("benchmark demo did not close cleanly")
+        samples, delayed, max_us = map(int, tick_path.read_text().split())
+        if not 0 <= delayed <= samples or max_us < 0:
+            raise RuntimeError("invalid foreground timer counters")
+        report("foreground-timer-delay", samples=samples, at_least_50ms_late=delayed,
+               max_late_us=max_us if samples else None)
     finally:
         for proc in (app, wm):
             if proc is not None:
