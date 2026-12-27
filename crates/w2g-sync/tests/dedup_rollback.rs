@@ -44,6 +44,64 @@ mod tests {
     }
 
     #[test]
+    fn batch_dedup_uses_owner_specific_thresholds_and_keeps_only_the_winners_payload() {
+        use w2g_core::config_profiles::PhashConfig;
+        use w2g_media::quality::PhotoQuality;
+        use w2g_sync::dedup::arbitrate_batch_matches;
+        use w2g_sync::models::ScreenOutcome;
+        use w2g_sync::screen::candidate::ProcessedCandidate;
+
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(dir.path(), vec![]);
+        let thresholds = Arc::new(PhashConfig {
+            same_uid_threshold: 1,
+            cross_uid_threshold: 2,
+            ..PhashConfig::default()
+        });
+        // A shared PID across different owners still denotes distinct photos.
+        for (other_uid, other_pid, distance, is_duplicate) in [
+            ("100", "other", 1, true),
+            ("100", "other", 2, false),
+            ("200", "same", 2, true),
+            ("200", "same", 3, false),
+        ] {
+            let index = AlbumHashIndex::new("Alb", Arc::clone(&thresholds), true, None).unwrap();
+            let make = |uid: &str, pid: &str, hash, width| {
+                let mut result = make_matched_result("post", pid, "photo.jpg", vec![1], None, 0.0);
+                uid.clone_into(&mut result.cand.uid);
+                ProcessedCandidate {
+                    result,
+                    reservation: None,
+                    bytes_downloaded: 1,
+                    quality: Some(PhotoQuality {
+                        uid: uid.to_owned(),
+                        pid: pid.to_owned(),
+                        width: Some(width),
+                        height: Some(100),
+                        ..PhotoQuality::default()
+                    }),
+                    phash_u64: Some(hash),
+                    deferred_matches: vec![],
+                }
+            };
+            let mut batch = [
+                make("100", "same", 0, 100),
+                make(other_uid, other_pid, (1_u64 << distance) - 1, 200),
+            ];
+            arbitrate_batch_matches(&mut batch, &index, "100", "Alb", &[], &db, None);
+            let expected = if is_duplicate {
+                ScreenOutcome::Duplicate
+            } else {
+                ScreenOutcome::Matched
+            };
+            assert_eq!(batch[0].result.status, expected);
+            assert_eq!(batch[0].result.data.is_none(), is_duplicate);
+            assert_eq!(batch[1].result.status, ScreenOutcome::Matched);
+            assert!(batch[1].result.data.is_some());
+        }
+    }
+
+    #[test]
     fn scoped_replacement_and_late_watch_follow_the_same_rules() {
         for (scoped, sibling_selected, late_watch) in [
             (true, false, false),
@@ -311,6 +369,98 @@ mod tests {
             .item
             .caption_status;
         assert_eq!(cap_status, "applied");
+    }
+
+    #[test]
+    fn replacement_retires_only_photos_distinct_from_both_confirmed_keys() {
+        use w2g_gphotos::dedup::{calculate_sha1_hash, sha1_bytes_to_dedup_key};
+        use w2g_media::exif_mutate::mutate_image_for_fresh_upload;
+
+        let dir = TempDir::new().unwrap();
+        let (_, db) = temp_settings_and_db(
+            dir.path(),
+            vec![("Alb".into(), vec!["100".into(), "200".into()])],
+        );
+        db.albums.set_album_id("Alb", "destination").unwrap();
+        let img = make_patterned_jpeg(160, 200, 4);
+        let new_key = sha1_bytes_to_dedup_key(
+            &calculate_sha1_hash(&mutate_image_for_fresh_upload(&img).unwrap()).0,
+        );
+        let mut winner = make_matched_result("post", "winner", "winner.jpg", img, None, 95.0);
+        for (pid, media, key) in [
+            ("media-alias", "shared-media", "old-key"),
+            ("dedup-alias", "other-media", new_key.as_str()),
+            ("distinct", "obsolete-media", "obsolete-key"),
+        ] {
+            let old = make_uploaded_record(pid, pid, media, key, None, None);
+            db.photos
+                .record_batch_sync(
+                    "200",
+                    1,
+                    &[pid],
+                    &[old],
+                    Some("Alb"),
+                    &[PostRecord::new(pid)],
+                )
+                .unwrap();
+            winner.displaced.push(DisplacedPhoto {
+                uid: "200".into(),
+                pid: pid.into(),
+                media_key: media.into(),
+                dedup_key: key.into(),
+            });
+        }
+        let backend = Arc::new(MockMobileBackend::default());
+        *backend.fixed_media_key.lock().unwrap() = Some("shared-media".into());
+        let gp = MockMobileBackend::client(Arc::clone(&backend));
+        let committer = make_committer(&gp, &db, None, None);
+        commit_batch(
+            &committer,
+            &CommitBatchInput {
+                uid: "100",
+                album_name: "Alb",
+                batch_num: 1,
+                seen_posts: &["post".into()],
+                results: &[winner],
+                post_records: &[PostRecord::new("post")],
+                threads: 1,
+                force_upload: true,
+                staged: None,
+                favorite_min_score: None,
+            },
+            &mut SyncStats::default(),
+            &mut [],
+        )
+        .unwrap();
+
+        assert_eq!(backend.committed_items.lock().unwrap().len(), 2);
+        let saved = db.query_photo_detail("100", "winner").unwrap().unwrap();
+        assert_eq!(saved.item.status, "uploaded");
+        assert_eq!(saved.media_key.as_deref(), Some("shared-media"));
+        assert_eq!(saved.dedup_key.as_deref(), Some(new_key.as_str()));
+        for (pid, expected) in [
+            ("media-alias", "uploaded"),
+            ("dedup-alias", "uploaded"),
+            ("distinct", "duplicate"),
+        ] {
+            assert_eq!(
+                db.query_photo_detail("200", pid)
+                    .unwrap()
+                    .unwrap()
+                    .item
+                    .status,
+                expected,
+                "{pid}"
+            );
+        }
+        assert_eq!(
+            backend.trashed_keys.lock().unwrap().as_slice(),
+            ["obsolete-key"]
+        );
+        assert_eq!(
+            db.photos.pending_displaced_trash_targets().unwrap(),
+            Vec::new()
+        );
     }
 
     #[test]

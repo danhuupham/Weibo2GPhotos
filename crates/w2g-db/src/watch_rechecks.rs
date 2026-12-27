@@ -189,3 +189,43 @@ impl Rechecks {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{EXPIRES_AFTER, FIRST_DELAY, MAX_PENDING, Rechecks};
+    use crate::SyncDatabase;
+    use std::collections::HashSet;
+    use tempfile::TempDir;
+    use w2g_core::config_profiles::AlbumEntry;
+
+    #[test]
+    fn saturated_queue_reuses_only_expired_slots() {
+        let dir = TempDir::new().unwrap();
+        let db = SyncDatabase::open(dir.path().join("queue.sqlite3")).unwrap();
+        db.albums
+            .create_album_entry(&AlbumEntry::new("Watch", vec!["owner".into()]))
+            .unwrap();
+        let conn = rusqlite::Connection::open(dir.path().join("queue.sqlite3")).unwrap();
+        let now = 100_000;
+        let mut queue = Rechecks::load(&conn).unwrap();
+        let add = |queue: &mut Rechecks, post: &str, at: i64| {
+            queue.schedule(&conn, "owner", post, Some(at as f64), at)
+        };
+        assert!(add(&mut queue, "first", now).unwrap());
+        for id in 1..MAX_PENDING {
+            assert!(add(&mut queue, &format!("later-{id}"), now + 1).unwrap());
+        }
+
+        let expires = now + EXPIRES_AFTER;
+        assert!(!add(&mut queue, "early", expires - 1).unwrap());
+        assert!(add(&mut queue, "replacement", expires).unwrap());
+        queue.save(&conn).unwrap();
+        let restored = Rechecks::load(&conn).unwrap().due(
+            &HashSet::from(["owner".into()]),
+            expires + FIRST_DELAY,
+            MAX_PENDING,
+        );
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].post_id, "replacement");
+    }
+}

@@ -329,6 +329,7 @@ pub(crate) struct MockRpcBackend {
     pub(crate) archived_keys: Mutex<Vec<(Vec<String>, bool)>>,
     pub(crate) restore_error: Mutex<Option<String>>,
     pub(crate) captioned_items: Mutex<Vec<(String, String)>>,
+    pub(crate) rejected_caption_key: Mutex<Option<String>>,
     pub(crate) committed_timestamps: Mutex<Vec<(String, Option<i64>)>>,
     pub(crate) committed_items: Mutex<Vec<(String, Option<String>)>>,
     pub(crate) favorited_keys: Mutex<Vec<(String, bool)>>,
@@ -679,6 +680,15 @@ impl RpcBackend for MockRpcBackend {
     }
 
     fn set_item_caption(&self, dedup_key: &str, caption: &str) -> Result<(), RpcError> {
+        if self
+            .rejected_caption_key
+            .lock()
+            .expect("caption rejection mutex")
+            .as_deref()
+            == Some(dedup_key)
+        {
+            return Err(RpcError::Other("mock caption refused".into()));
+        }
         self.captioned_items
             .lock()
             .expect("captions mutex")

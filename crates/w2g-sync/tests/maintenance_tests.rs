@@ -6808,6 +6808,99 @@ mod tests {
         }
 
         #[test]
+        fn album_repair_accepts_a_resolved_shard_at_capacity() {
+            use w2g_core::datetime::display_year_start_unix_secs;
+            use w2g_gphotos::rpc::client::ALBUM_ITEM_LIMIT;
+
+            let dir = TempDir::new().unwrap();
+            let album = "Capacity";
+            let uid = "u-capacity";
+            let (_settings, db) =
+                temp_settings_and_db(dir.path(), vec![(album.to_owned(), vec![uid.to_owned()])]);
+            // A single old year fills an entire shard; the newer year stays primary.
+            // Both rows and resolved media keys are distinct, so the execution-time
+            // payload reaches the exact cap instead of merely the planner's count.
+            let old_ts = display_year_start_unix_secs(2023).unwrap() as f64 + 100.0;
+            let new_ts = display_year_start_unix_secs(2025).unwrap() as f64 + 100.0;
+            let mut records = Vec::with_capacity(ALBUM_ITEM_LIMIT + 1);
+            for i in 0..ALBUM_ITEM_LIMIT {
+                let mut rec = PhotoRecord::new(format!("p-{i}"), "old-post", PhotoStatus::Uploaded);
+                rec.taken_ts = Some(old_ts);
+                rec.media_key = Some(format!("mk-{i}"));
+                rec.dedup_key = Some(format!("dk-{i}"));
+                records.push(rec);
+            }
+            let mut newest = PhotoRecord::new("newest", "new-post", PhotoStatus::Uploaded);
+            newest.taken_ts = Some(new_ts);
+            newest.media_key = Some("mk-newest".to_owned());
+            newest.dedup_key = Some("dk-newest".to_owned());
+            records.push(newest);
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    &["old-post", "new-post"],
+                    &records,
+                    Some(album),
+                    &[PostRecord::new("old-post"), PostRecord::new("new-post")],
+                )
+                .unwrap();
+
+            // No saved primary binding: exercise reconstruction against an entirely
+            // in-memory backend without a large historical collection to relist/remove.
+            let backend = Arc::new(SplitMockBackend::new());
+            let gp =
+                GPhotosClient::with_backend("auth=mock", Arc::<SplitMockBackend>::clone(&backend))
+                    .with_retry_sleeps(false);
+            let plan = repair_album_now(
+                &RepairRunCtx {
+                    gp_client: &gp,
+                    db: &db,
+                    owner: "test-capacity",
+                    stop_event: None,
+                    threshold: ALBUM_ITEM_LIMIT,
+                    force_rebalance: false,
+                    force_rebuild: false,
+                },
+                album,
+                "test",
+            )
+            .unwrap()
+            .expect("a full year fits in one shard");
+            assert_eq!(plan.new_shards.len(), 1);
+            assert_eq!(plan.new_shards[0].count, ALBUM_ITEM_LIMIT);
+            assert_eq!(plan.new_primary_uploaded, 1);
+            let shard_id = plan.new_shards[0].album_id.as_deref().unwrap();
+            let primary_id = plan.new_primary_album_id.as_deref().unwrap();
+            let collections = backend.collections.lock().unwrap();
+            assert_eq!(collections[shard_id].len(), ALBUM_ITEM_LIMIT);
+            let keys: std::collections::HashSet<_> = collections[shard_id]
+                .iter()
+                .map(|(_, key)| key.as_str())
+                .collect();
+            assert_eq!(keys.len(), ALBUM_ITEM_LIMIT);
+            assert!(keys.contains("dk-0"));
+            assert!(keys.contains(format!("dk-{}", ALBUM_ITEM_LIMIT - 1).as_str()));
+            assert_eq!(
+                collections[primary_id],
+                vec![mock_collection_entry(primary_id, "mk-newest")]
+            );
+            drop(collections);
+            assert_eq!(
+                db.albums.get_album_id(album).unwrap().as_deref(),
+                Some(primary_id)
+            );
+            assert_eq!(
+                db.albums.get_album_shards(album).unwrap()[0].album_id,
+                shard_id
+            );
+            assert_eq!(
+                db.repair_jobs.physical_state(shard_id).unwrap(),
+                (Some(i64::try_from(ALBUM_ITEM_LIMIT).unwrap()), false)
+            );
+        }
+
+        #[test]
         fn album_split_retries_failing_add_media_chunk_without_creating_orphan_album() {
             use w2g_core::datetime::display_year_start_unix_secs;
 
@@ -7194,6 +7287,25 @@ mod tests {
                 .set_physical_count("orphan-old", 600, false)
                 .unwrap();
 
+            // This other album acquired a shell once referenced by the aborted repair.
+            db.albums
+                .upsert_album_entry(
+                    None,
+                    w2g_core::config_profiles::AlbumEntry::new("OtherBound", vec!["u2".to_owned()]),
+                )
+                .unwrap();
+            db.albums.set_album_id("OtherBound", "now-bound").unwrap();
+            assert!(
+                db.albums
+                    .conflicting_album_binding("now-bound", None)
+                    .unwrap()
+                    .is_some()
+            );
+            backend.collections.lock().unwrap().insert(
+                "now-bound".to_owned(),
+                vec![mock_collection_entry("now-bound", "mk-keep")],
+            );
+
             // Seed an old-format journal (ids only, no range metadata) under a claim.
             let job = db.repair_jobs.enqueue("BigAlbReuse", "test").unwrap();
             let claimed = db
@@ -7207,7 +7319,7 @@ mod tests {
                     "test-owner",
                     claimed.generation,
                     &RepairJournal {
-                        created_shells: vec!["orphan-old".to_owned()],
+                        created_shells: vec!["orphan-old".to_owned(), "now-bound".to_owned()],
                         ..RepairJournal::default()
                     },
                 )
@@ -7232,6 +7344,14 @@ mod tests {
             assert!(
                 removed_flat.contains(&"orphan-old".to_owned()),
                 "old-format journal shells take the delete path; removed={removed_flat:?}"
+            );
+            assert!(
+                !removed_flat.contains(&"now-bound".to_owned()),
+                "repair must not delete a shell now bound to another album; removed={removed_flat:?}"
+            );
+            assert_eq!(
+                db.albums.get_album_id("OtherBound").unwrap().as_deref(),
+                Some("now-bound")
             );
             let created = backend.created.lock().unwrap();
             let titles: Vec<&str> = created.iter().map(|c| c.0.as_str()).collect();
@@ -7816,6 +7936,73 @@ mod tests {
                 .item
                 .last_error,
             None
+        );
+    }
+
+    #[test]
+    fn scoped_photo_action_never_trashes_another_owners_matching_post() {
+        use w2g_db::ReadOnlyDb;
+        use w2g_sync::maint::photo_actions::{
+            PhotoActionKind, PhotoTargetSpec, apply_photo_action_pass_with_sleep,
+        };
+
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("photo_action_scope.sqlite3");
+        let db = SyncDatabase::open(&db_path).unwrap();
+        for (uid, album, pid, key) in [("u1", "Alb1", "pid1", "dk1"), ("u2", "Alb2", "pid2", "dk2")]
+        {
+            db.photos
+                .record_batch_sync(
+                    uid,
+                    1,
+                    &["shared_post"],
+                    &[make_uploaded_dedup_photo(pid, "shared_post", key)],
+                    Some(album),
+                    &[PostRecord::new("shared_post")],
+                )
+                .unwrap();
+        }
+        drop(db);
+
+        let backend = Arc::new(MockFeMaintenanceBackend::default());
+        let dyn_backend: Arc<dyn RpcBackend> = Arc::<MockFeMaintenanceBackend>::clone(&backend);
+        let gp = GPhotosClient::with_backend("auth=mock", dyn_backend).with_retry_sleeps(false);
+        let summary = apply_photo_action_pass_with_sleep(
+            "",
+            &db_path,
+            Some(&gp),
+            PhotoActionKind::Trash,
+            &PhotoTargetSpec {
+                post_ids: vec!["shared_post".to_owned()],
+                uid_filter: Some(" u1 ".to_owned()),
+                ..Default::default()
+            },
+            None,
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+
+        assert!(summary.is_successful());
+        assert_eq!(summary.applied, 1);
+        assert_eq!(backend.trashed.lock().unwrap().as_slice(), &["dk1"]);
+        let ro = ReadOnlyDb::open(&db_path).unwrap();
+        assert_eq!(
+            ro.query_photo_detail("u1", "pid1")
+                .unwrap()
+                .unwrap()
+                .item
+                .status,
+            "trashed"
+        );
+        assert_eq!(
+            ro.query_photo_detail("u2", "pid2")
+                .unwrap()
+                .unwrap()
+                .item
+                .status,
+            "uploaded"
         );
     }
 

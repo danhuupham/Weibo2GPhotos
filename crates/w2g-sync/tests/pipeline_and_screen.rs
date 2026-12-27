@@ -570,6 +570,74 @@ mod tests {
     }
 
     #[test]
+    fn discovery_retry_clears_only_permanent_failures() {
+        let dir = TempDir::new().unwrap();
+        let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
+        db.discovery
+            .record_discovery_page("100", &["known"], &[], None, true, &[])
+            .unwrap();
+        db.discovery
+            .record_discovery_failures(
+                "100",
+                &[
+                    ("temporary", "earlier failure"),
+                    ("deleted", "earlier failure"),
+                    ("restricted", "earlier failure"),
+                ],
+            )
+            .unwrap();
+
+        let weibo = MockWeibo::default();
+        weibo.posts.lock().unwrap().extend([
+            (
+                "temporary".to_owned(),
+                Err(WeiboError::network_with(
+                    "temporary gateway error",
+                    None,
+                    Some(502),
+                )),
+            ),
+            ("deleted".to_owned(), Err(WeiboError::parse("deleted post"))),
+            (
+                "restricted".to_owned(),
+                Err(WeiboError::visitor_restricted("login required for post")),
+            ),
+        ]);
+        let env = DiscoveryEnv {
+            db: &db,
+            weibo: &weibo,
+            stop_event: None,
+            on_page_committed: None,
+            sleep_enabled: false,
+        };
+
+        let mut state = open_discovery_state(&db, "100", "U100").unwrap();
+        retry_discovery_failures(&env, &mut state).unwrap();
+        let mut remaining = db.discovery.get_discovery_failure_ids("100").unwrap();
+        remaining.sort_unstable();
+        assert_eq!(remaining, ["restricted", "temporary"]);
+        assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 0);
+
+        weibo.posts.lock().unwrap().insert(
+            "temporary".to_owned(),
+            Ok(Post {
+                id: "temporary".to_owned(),
+                user_id: "100".to_owned(),
+                is_original: true,
+                pic_urls: vec!["https://example.test/photos/recovered.jpg".to_owned()],
+                ..Post::default()
+            }),
+        );
+        let mut state = open_discovery_state(&db, "100", "U100").unwrap();
+        retry_discovery_failures(&env, &mut state).unwrap();
+        assert_eq!(
+            db.discovery.get_discovery_failure_ids("100").unwrap(),
+            ["restricted"]
+        );
+        assert_eq!(db.discovery.count_pending_photos(Some("100")).unwrap(), 1);
+    }
+
+    #[test]
     fn discovery_defers_visitor_restricted_posts_to_failures_and_recovers_after_login() {
         let dir = TempDir::new().unwrap();
         let (_settings, db) = temp_settings_and_db(dir.path(), vec![]);
@@ -1964,6 +2032,29 @@ mod tests {
     }
 
     #[test]
+    fn watch_recheck_keeps_another_authors_photo_out_of_the_owners_queue() {
+        for (author, expected) in [("u_other", false), ("u_cfg", true)] {
+            let fixture = LateWatchFixture::seeded();
+            let due = fixture.now + 30 * 60;
+            assert_eq!(fixture.due(due).len(), 1);
+            fixture.detail(Ok(Post {
+                id: "500010".into(),
+                user_id: author.into(),
+                is_original: true,
+                pic_urls: vec!["https://fixtures.invalid/large/late_candidate.jpg".into()],
+                ..Post::default()
+            }));
+            assert_eq!(fixture.apply(due).photos_inserted, usize::from(expected));
+            let saved = fixture
+                .db()
+                .query_photo_detail("u_cfg", "late_candidate")
+                .unwrap();
+            assert_eq!(saved.is_some(), expected, "detail author: {author}");
+            assert_eq!(fixture.due(due + 600), Vec::new());
+        }
+    }
+
+    #[test]
     fn live_watch_recheck_cannot_commit_after_its_album_is_removed() {
         use w2g_sync::discovery::watch::{commit_watch_batch, fetch_watch_rechecks};
 
@@ -2994,6 +3085,40 @@ mod tests {
             Some(&[(phash, pid, Some("100"))]),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn equal_quality_margin_requires_the_original_before_rejecting_a_duplicate() {
+        use w2g_sync::dedup::arbitrate::{AlbumCollisionCtx, is_guaranteed_losing_duplicate};
+
+        let dir = TempDir::new().unwrap();
+        let uids = ["100".to_owned(), "200".to_owned()];
+        let (_, db) =
+            temp_settings_and_db(dir.path(), vec![("AlbDedup".to_owned(), uids.to_vec())]);
+        db.albums
+            .ensure_runtime_album_for_uids("AlbDedup", &uids)
+            .unwrap();
+        let hash = 0x1122_3344_5566_7788;
+        let index =
+            seed_uploaded_phash_row(&db, "existing", "existing-post", 1, hash, false, (105, 100));
+        let ctx = AlbumCollisionCtx {
+            db: &db,
+            album_name: "AlbDedup",
+            scoped_run: false,
+            album_uids: &uids,
+            hash_index: &index,
+            batch_qualities: None,
+            batch_in_flight: None,
+            stop_flag: None,
+        };
+        let candidate = Candidate::new("new-post", "new", "synthetic.jpg").with_uid("200", 1);
+        // The 5% margin is inclusive. Only a strictly smaller candidate can skip the fetch.
+        for (width, should_skip) in [(99, true), (100, false), (101, false)] {
+            assert_eq!(
+                is_guaranteed_losing_duplicate(&candidate, "200", hash, (width, 100), &ctx),
+                should_skip
+            );
+        }
     }
 
     // The preview supplies the pHash. Only the original's dimensions and byte size matter.

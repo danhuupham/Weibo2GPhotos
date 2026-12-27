@@ -32,7 +32,7 @@ TEST = "desktop::gpui_ui::albums::keyboard_sync_test::native::keyboard_first_syn
 STEPS = ("cancelled", "bound", "preview", "refused", "pending", "receipt")
 
 
-def run_journey(ui, check):
+def run_journey(ui, check, *, after_refusal=None):
     ui.show("Quick launcher")
     ui.shortcut("albums")
     ui.press_button("New")
@@ -57,6 +57,8 @@ def run_journey(ui, check):
     check("preview")  # takes the same OS lock that the real worker needs
     ui.press_button("Sync Album")
     check("refused")  # requires actual dispatch, no traffic/writes, then unlocks
+    if after_refusal is not None:
+        after_refusal(ui)
     ui.press_button("Sync Album")
     ui.shortcut("activity")
     ui.show(SCOPE, "Activity")
@@ -66,7 +68,7 @@ def run_journey(ui, check):
     check("receipt")
 
 
-def run_fixture(executable, env, attach):
+def run_fixture(executable, env, attach, *, after_refusal=None):
     """Spawn exactly one libtest. Require every acknowledgement AND one test passed."""
     markers = Queue(maxsize=len(STEPS) + 2)
     tail = deque(maxlen=48)
@@ -98,7 +100,7 @@ def run_fixture(executable, env, attach):
                 raise RuntimeError(f"missing or wrong fixture checkpoint: {step!r} ({marker!r})")
 
         try:
-            run_journey(attach(app), checkpoint)
+            run_journey(attach(app), checkpoint, after_refusal=after_refusal)
             app.stdin.close()
             code = app.wait(timeout=15)
             reader.join(timeout=3)

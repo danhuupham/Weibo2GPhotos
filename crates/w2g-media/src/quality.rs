@@ -226,6 +226,53 @@ mod tests {
     }
 
     #[test]
+    fn missing_quality_measurements_do_not_eliminate_the_preferred_source() {
+        let preferred = PhotoQuality {
+            pid: "preferred".into(),
+            width: Some(100),
+            height: Some(100),
+            final_bytes: Some(500),
+            ..Default::default()
+        };
+        let other = PhotoQuality {
+            uid_rank: 1,
+            pid: "other".into(),
+            ..preferred.clone()
+        };
+        for unmeasured in [
+            PhotoQuality {
+                width: None,
+                ..preferred.clone()
+            },
+            PhotoQuality {
+                final_bytes: None,
+                ..preferred
+            },
+        ] {
+            assert_eq!(select_best_copy(&[&other, &unmeasured]), Some(&unmeasured));
+        }
+    }
+
+    #[test]
+    fn live_candidates_compare_total_size_when_one_motion_size_is_unknown() {
+        let larger = PhotoQuality {
+            pid: "larger".into(),
+            live_embedded: true,
+            final_bytes: Some(1_200),
+            live_bytes: Some(1_100),
+            ..Default::default()
+        };
+        let other = PhotoQuality {
+            pid: "other".into(),
+            live_embedded: true,
+            final_bytes: Some(900),
+            live_bytes: None,
+            ..Default::default()
+        };
+        assert_eq!(select_best_copy(&[&other, &larger]), Some(&larger));
+    }
+
+    #[test]
     fn test_order_independence_across_permutations() {
         let a = PhotoQuality {
             uid: "u1".into(),

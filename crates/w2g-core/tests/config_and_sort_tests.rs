@@ -30,7 +30,8 @@ fn load_with_overrides(dir: &Path, config_toml: &str) -> Result<Settings, String
         uids: Some("12345".to_owned()),
         ..Default::default()
     };
-    load_settings_with_albums(&args, dir, &[]).map_err(|e| e.to_string())
+    load_settings_with_albums_and_store(&args, dir, &[], &MemoryCredentialStore::new())
+        .map_err(|e| e.to_string())
 }
 
 fn load_with_configured_albums(
@@ -440,6 +441,31 @@ fn test_album_profiles_bom_and_validation() {
     assert!(!view.screening.solo_only);
     assert_eq!(view.favorites.min_score, 80.5);
 
+    let plain_only = load_settings_with_albums_and_store(
+        &LoadSettingsArgs {
+            config: dir.path().join("config.toml"),
+            db: dir.path().join("state.sqlite3"),
+            album: Some("Plain".to_owned()),
+            ..Default::default()
+        },
+        dir.path(),
+        &configured,
+        &MemoryCredentialStore::new(),
+    )
+    .unwrap();
+    assert!(
+        plain_only
+            .settings_for_album(Some("Solo"))
+            .screening
+            .solo_only
+    );
+    let (normalized, _) = validate_album_entry(&configured[1], &[]).unwrap();
+    assert_eq!(normalized.han.as_deref(), Some("单人"));
+}
+
+#[test]
+fn album_profile_validation_checks_ratios_confidence_and_ownership() {
+    let dir = TempDir::new().unwrap();
     let default_ratios = vec!["3:4".to_owned()];
     assert!(
         validate_album_entry(
@@ -521,6 +547,31 @@ fn test_album_profiles_bom_and_validation() {
     )
     .unwrap_err();
     assert!(dup_same.contains("Duplicate Weibo UID '12'"), "{dup_same}");
+}
+
+#[test]
+fn screening_receives_each_configured_aspect_ratio() {
+    let dir = TempDir::new().unwrap();
+    let settings = load_with_overrides(
+        dir.path(),
+        r#"[screening]
+aspect_ratios = [" 3:2, 4:3 ", "", "1:1"]
+"#,
+    )
+    .unwrap();
+    assert_eq!(settings.screening.aspect_ratios, ["3:2", "4:3", "1:1"]);
+}
+
+#[test]
+fn equal_same_and_cross_owner_phash_limits_are_valid() {
+    let dir = TempDir::new().unwrap();
+    let settings = load_with_overrides(
+        dir.path(),
+        "[phash]\nsame_uid_threshold = 4\ncross_uid_threshold = 4",
+    )
+    .unwrap();
+    assert_eq!(settings.phash.same_uid_threshold, 4);
+    assert_eq!(settings.phash.cross_uid_threshold, 4);
 }
 
 #[test]
@@ -791,6 +842,49 @@ fn scheduled_cleanup_requires_explicit_scope() {
         doc.search_trash.effective_scheduled_cleanup(),
         Some(ScheduledCleanup::ArchiveToTrash)
     );
+}
+
+#[test]
+fn scheduled_cleanup_respects_selected_pass_and_excluded_album() {
+    use w2g_core::config_profiles::ScheduledCleanup;
+
+    let dir = TempDir::new().unwrap();
+    for (mode, excluded, expected) in [
+        ("search_and_trash", "Album A", None),
+        (
+            "search_and_trash",
+            "Album B",
+            Some(ScheduledCleanup::SearchAndTrash),
+        ),
+        (
+            "archive_to_trash",
+            "Album B",
+            Some(ScheduledCleanup::ArchiveToTrash),
+        ),
+    ] {
+        let config = format!(
+            r#"[search_trash]
+scheduled_cleanup = "{mode}"
+scheduled_search_allow_all_albums = true
+scheduled_archive_allow_all_albums = true
+exclude_albums = ["{excluded}"]
+[search_trash.keywords]
+poster = {{ only = ["Album A"] }}
+"#
+        );
+        let settings = load_with_overrides(dir.path(), &config).unwrap();
+        let search = &settings.search_trash;
+        assert_eq!(
+            search.effective_scheduled_cleanup(),
+            expected,
+            "{mode}/{excluded}"
+        );
+        assert_eq!(
+            search.has_scheduled_targets(),
+            expected.is_some(),
+            "{mode}/{excluded}"
+        );
+    }
 }
 
 #[test]

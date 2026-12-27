@@ -97,6 +97,19 @@ class Inputs:
         self.observe("review to dismiss", lambda labels, _c, _f:
                      (title, Atspi.Role.DIALOG, title) not in labels)
 
+    def wait_for_refusal(self):
+        # The Rust checkpoint confirms the refusal, but AT-SPI may still show the
+        # first activation's focused button. Albums deliberately transfers focus
+        # to its pane before disabling Sync; wait for that rendered generation.
+        target = (None, Atspi.Role.PUSH_BUTTON, "Sync Album")
+        def settled(labels, controls, focus):
+            return (target_ready(target, None, labels, controls, focus)
+                    and (focus is None or (focus[0] is None and focus[:3] != target))
+                    and sum(scope is None and role == Atspi.Role.STATUS_BAR
+                            and "Another weibo2gphotos run is already active" in name
+                            for scope, role, name in labels) == 1)
+        self.observe("visible lock refusal and focus departure before retry", settled)
+
     def focus(self, label, role, dialog, review=None):
         target = (dialog, role, label)
         def ready(*tree):
@@ -124,7 +137,12 @@ class Inputs:
                             return True
                         changes.add("path-changed" if last else "focus-reacquired")
                     return False
-                keyboard.wait(f"stable exact focus on {label}", confirmed, self.children, 12)
+                try:
+                    keyboard.wait(f"stable exact focus on {label}", confirmed, self.children, 12)
+                except RuntimeError as error:
+                    # Only fixed categories: never print arbitrary status text or paths.
+                    seen = ", ".join(sorted(changes)) or "no completed snapshot"
+                    raise RuntimeError(f"{error}; observed: {seen}") from error
                 if changes:
                     print(f"Confirmed {label} after: {', '.join(sorted(changes))}", flush=True)
                 return previous
@@ -176,7 +194,8 @@ def main():
     wm = subprocess.Popen(["openbox", "--sm-disable"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         keyboard.wait("private Openbox", lambda: "Name: Openbox" in keyboard.command("wmctrl", "-m"), (wm,))
-        sync.run_fixture(Path(sys.argv[1]), os.environ, lambda app: Inputs(app, wm))
+        sync.run_fixture(Path(sys.argv[1]), os.environ, lambda app: Inputs(app, wm),
+                         after_refusal=Inputs.wait_for_refusal)
     finally:
         keyboard.stop(wm)
 

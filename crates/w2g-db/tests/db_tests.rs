@@ -2206,6 +2206,55 @@ fn test_album_shards_crud_and_primary_count() {
 }
 
 #[test]
+fn cleanup_reports_other_owners_of_the_effective_destination_only() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("destinations.sqlite3")).unwrap();
+    seed_multi_year_shard_album(&db);
+    db.albums
+        .upsert_album_shard("Old Artist", 2019, 2022, "split", false)
+        .unwrap();
+    let view = db.read_view();
+    let targets = [
+        ("u1".to_owned(), "pid_2019".to_owned()),
+        ("u1".to_owned(), "pid_2023".to_owned()),
+    ];
+    let clean = view.query_photo_cleanup_rows(&targets).unwrap();
+    assert_eq!(clean.len(), targets.len());
+    assert!(
+        clean
+            .iter()
+            .all(|row| row.has_saved_destination() && row.conflicting_bindings.is_empty())
+    );
+    assert_eq!(
+        view.conflicting_album_binding("split", Some(("Old Artist", Some(2019))))
+            .unwrap(),
+        None
+    );
+
+    // Retired albums can still own precisely the remote ID we are about to use.
+    db.albums.set_album_id("Retired primary", "split").unwrap();
+    db.albums
+        .set_album_id("Retired split", "other-primary")
+        .unwrap();
+    db.albums
+        .upsert_album_shard("Retired split", 2010, 2011, "gp-primary-0", false)
+        .unwrap();
+    let primary_conflict = "Retired split (shard starting in 2010)";
+    assert_eq!(
+        view.conflicting_album_binding("gp-primary-0", Some(("Old Artist", None)))
+            .unwrap()
+            .as_deref(),
+        Some(primary_conflict)
+    );
+    let rows = view.query_photo_cleanup_rows(&targets).unwrap();
+    for (target, owner) in targets.iter().zip(["Retired primary", primary_conflict]) {
+        let row = rows.iter().find(|row| &row.target == target).unwrap();
+        assert!(row.has_saved_destination());
+        assert_eq!(row.conflicting_bindings, [owner]);
+    }
+}
+
+#[test]
 fn primary_threshold_recounts_aliases_after_a_same_total_backfill() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("backfill.sqlite3");
@@ -2228,10 +2277,63 @@ fn primary_threshold_recounts_aliases_after_a_same_total_backfill() {
     assert_eq!(db.albums.count_primary_uploaded(album).unwrap(), 3);
     for reader in [&db, &other] {
         assert!(!reader.albums.primary_at_threshold(album, 4).unwrap());
+        assert!(reader.albums.primary_at_threshold(album, 2).unwrap());
         let years = reader.albums.count_album_uploaded_years(album).unwrap();
         assert!(!years.contains_key(&2019));
         assert_eq!(years.get(&2022), Some(&1));
     }
+}
+
+#[test]
+fn album_filters_and_backlog_include_every_owner_of_a_shared_media_key() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("album-owners.sqlite3")).unwrap();
+    for (uid, album, pid, media, key) in [
+        ("u1", "Selected", "plain", "media-plain", Some("plain")),
+        ("u1", "Selected", "shared", "media-shared", Some("shared")),
+        ("u2", "Excluded", "alias", "media-shared", None),
+        (
+            "u2",
+            "Excluded",
+            "outside",
+            "media-outside",
+            Some("outside"),
+        ),
+        (
+            "u3",
+            "Unrelated",
+            "unrelated",
+            "media-unrelated",
+            Some("unrelated"),
+        ),
+    ] {
+        let mut photo = PhotoRecord::new(pid, pid, PhotoStatus::Uploaded);
+        photo.media_key = Some(media.into());
+        photo.dedup_key = key.map(str::to_owned);
+        db.photos
+            .record_batch_sync(uid, 1, &[pid], &[photo], Some(album), &[])
+            .unwrap();
+    }
+
+    // Backlog has only the shared key: the media-only alias is an owner, too.
+    assert_eq!(
+        db.photos
+            .dedup_key_owner_albums(&HashSet::from(["shared", "missing"]))
+            .unwrap(),
+        HashSet::from(["Selected".to_owned(), "Excluded".to_owned()])
+    );
+
+    // Even explicit inclusion cannot override an excluded owner. An unrelated
+    // album and a nonexistent key cannot become eligible merely by not being excluded.
+    let keys = HashSet::from(["plain", "shared", "outside", "unrelated", "missing"]);
+    let included = ["Selected".to_owned(), "Excluded".to_owned()];
+    let excluded = ["Excluded".to_owned()];
+    assert_eq!(
+        db.photos
+            .dedup_keys_owned_by_albums(&keys, Some(&included), &excluded)
+            .unwrap(),
+        HashSet::from(["plain".to_owned()])
+    );
 }
 
 #[test]
@@ -4038,6 +4140,218 @@ fn open_existing_never_creates_missing_database() {
 }
 
 #[test]
+fn watch_queue_keeps_account_identity_and_exact_expiry_across_reopen() {
+    const NOW: i64 = 100_000;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("watch.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    let uids: HashSet<_> = ["u1", "u2", "unconfigured"].map(str::to_owned).into();
+    db.albums
+        .upsert_album_entry(
+            None,
+            AlbumEntry::new("Watch", vec!["u1".into(), "u2".into()]),
+        )
+        .unwrap();
+    for (uid, post, posted_at) in [
+        ("u1", "shared", NOW - 7200),
+        ("u2", "shared", NOW),
+        ("u2", "another", NOW),
+        ("u1", "too-old", NOW - 7201),
+        ("u1", "future", NOW + 1),
+        ("unconfigured", "shared", NOW),
+    ] {
+        let mut metadata = PostRecord::new(post);
+        metadata.posted_ts = Some(posted_at as f64);
+        assert_eq!(
+            db.discovery
+                .add_watch_discovery(
+                    uid,
+                    &metadata,
+                    &[PendingPhoto::new(post, post, None, 1, 1)],
+                    NOW
+                )
+                .unwrap(),
+            Some(1)
+        );
+    }
+    drop(db);
+    let db = SyncDatabase::open_existing(&path).unwrap();
+    let due = |now| db.read_view().due_watch_rechecks(&uids, now, 10).unwrap();
+    assert_eq!(due(NOW + 1799), []);
+    let tickets = due(NOW + 1800);
+    let keys: HashSet<_> = tickets
+        .iter()
+        .map(|t| (t.uid.as_str(), t.post_id.as_str()))
+        .collect();
+    assert_eq!(
+        keys,
+        HashSet::from([("u1", "shared"), ("u2", "shared"), ("u2", "another")])
+    );
+    let ticket = tickets.iter().find(|t| t.uid == "u1").unwrap();
+    assert!(db.discovery.wipe_account("u2").unwrap().is_some());
+    assert_eq!(due(NOW + 10_799).as_slice(), std::slice::from_ref(ticket));
+    assert_eq!(due(NOW + 10_800), []);
+    assert!(
+        db.discovery
+            .claim_watch_recheck(ticket, NOW + 10_800)
+            .unwrap()
+            .is_none()
+    );
+    let claimed = db
+        .discovery
+        .claim_watch_recheck(ticket, NOW + 1800)
+        .unwrap()
+        .unwrap();
+    // A retry falling exactly on expiration must never become eligible.
+    db.discovery
+        .commit_watch_recheck(&claimed, &[], NOW + 1800, Some(9000))
+        .unwrap();
+    assert_eq!(due(NOW + 10_799), []);
+    assert!(
+        db.discovery
+            .claim_watch_recheck(&claimed, NOW + 2400)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn watch_recheck_persists_only_new_photos_for_its_claimed_post() {
+    const NOW: i64 = 100_000;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("late-photos.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    db.albums
+        .upsert_album_entry(None, AlbumEntry::new("Watch", vec!["u1".into()]))
+        .unwrap();
+    let mut post = PostRecord::new("watched");
+    post.posted_ts = Some(NOW as f64);
+    let photo = |pid: &str, post_id: &str| PendingPhoto::new(pid, post_id, None, 1, 1);
+    db.discovery
+        .add_watch_discovery("u1", &post, &[photo("original", "watched")], NOW)
+        .unwrap();
+    let now = NOW + 1800;
+    let tickets = db
+        .read_view()
+        .due_watch_rechecks(&HashSet::from(["u1".to_owned()]), now, 1)
+        .unwrap();
+    let claim = db
+        .discovery
+        .claim_watch_recheck(&tickets[0], now)
+        .unwrap()
+        .unwrap();
+    let batch = [
+        photo("foreign", "another-post"),
+        photo("late-a", "watched"),
+        photo("late-a", "watched"),
+        photo("original", "watched"),
+        photo("late-b", "watched"),
+    ];
+    assert_eq!(
+        db.discovery
+            .commit_watch_recheck(&claim, &batch, now, None)
+            .unwrap(),
+        2
+    );
+    drop(db);
+    let db = SyncDatabase::open_existing(&path).unwrap();
+    assert_eq!(
+        db.discovery.get_known_pids("u1").unwrap(),
+        ["original", "late-a", "late-b"].map(str::to_owned).into()
+    );
+}
+
+#[test]
+fn album_batch_persists_attempt_transitions_and_keeps_uploaded_verdicts() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("replay.sqlite3")).unwrap();
+    let commit = |photo: PhotoRecord| {
+        db.photos
+            .record_album_batch_sync(
+                "Fixture",
+                &[w2g_db::UidBatchCommit {
+                    uid: "owner",
+                    post_ids: &[],
+                    photos: &[photo],
+                    failures: &[],
+                    posts: &[],
+                }],
+            )
+            .unwrap()
+    };
+    let read = || db.query_photo_detail("owner", "picture").unwrap().unwrap();
+    let mut first = PhotoRecord::new("picture", "post", PhotoStatus::Failed);
+    first.pic_idx = 0;
+    first.total_pics = 0;
+    assert_eq!(commit(first.clone()), [("owner".to_owned(), 1)]);
+    let initial = read().item;
+    assert_eq!(
+        (initial.attempts, initial.pic_idx, initial.total_pics),
+        (1, 1, 1)
+    );
+    assert_eq!(commit(first.clone()), [("owner".to_owned(), 2)]);
+    assert_eq!(
+        read().item.attempts,
+        1,
+        "replaying a verdict is not another attempt"
+    );
+    commit(PhotoRecord::new("picture", "post", PhotoStatus::Pending));
+    commit(first);
+    assert_eq!(read().item.attempts, 2);
+
+    let mut uploaded = PhotoRecord::new("picture", "post", PhotoStatus::Uploaded);
+    uploaded.caption_status = CaptionStatus::Failed;
+    uploaded.photo_score = 84.0;
+    uploaded.live_embedded = true;
+    uploaded.pic_idx = 2;
+    uploaded.total_pics = 3;
+    commit(uploaded.clone());
+    let item = read().item;
+    assert_eq!(item.caption_status, "failed");
+    assert_eq!((item.pic_idx, item.total_pics), (2, 3));
+    uploaded.caption_status = CaptionStatus::Applied;
+    commit(uploaded);
+    commit(PhotoRecord::new("picture", "post", PhotoStatus::Failed));
+    let item = read().item;
+    assert_eq!(item.status, "uploaded");
+    assert_eq!(item.caption_status, "applied");
+    assert_eq!(item.attempts, 2);
+    assert_eq!(item.live_embedded, 1);
+    assert_eq!(item.photo_score.to_bits(), 84.0_f64.to_bits());
+    assert_eq!(batches_synced(&db, "owner"), 7);
+}
+
+#[test]
+fn pending_chunk_preserves_whole_posts_at_and_across_the_budget() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("chunk.sqlite3")).unwrap();
+    db.albums
+        .upsert_album_entry(None, AlbumEntry::new("Queue", vec!["u".into()]))
+        .unwrap();
+    let num = db.albums.album_num_for_name("Queue").unwrap().unwrap();
+    for (id, count) in [("a", 2), ("b", 2), ("c", 1)] {
+        let photos: Vec<_> = (1..=count)
+            .map(|i| PendingPhoto::new(format!("{id}-{i}"), id, None, i, count))
+            .collect();
+        assert_eq!(
+            db.discovery.add_pending("u", &[id], &photos, &[]).unwrap(),
+            photos.len()
+        );
+    }
+    let chunk = |budget| {
+        db.discovery
+            .collect_album_pending_chunk(num, budget, &[])
+            .unwrap()
+            .into_iter()
+            .map(|(post, photos)| (post.post_id, photos.len()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(chunk(1), [("a".to_owned(), 2)]);
+    assert_eq!(chunk(3), [("a".to_owned(), 2)]);
+    assert_eq!(chunk(4), [("a".to_owned(), 2), ("b".to_owned(), 2)]);
+}
+
+#[test]
 fn reset_accounts_validates_upfront_and_commits_in_one_transaction() {
     let dir = TempDir::new().unwrap();
     let db = SyncDatabase::open(dir.path().join("reset_many.sqlite3")).unwrap();
@@ -4597,6 +4911,93 @@ fn db_version_token_is_stable_and_changes_after_write() {
 }
 
 #[test]
+fn deleted_placeholder_album_number_is_not_reused_after_reopen() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("placeholder.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    db.albums
+        .create_album_entry(&AlbumEntry::new("Old", vec!["source".into()]))
+        .unwrap();
+    let old = db.albums.album_num_for_name("Old").unwrap().unwrap();
+    assert!(db.albums.remove_configured_album("Old").unwrap());
+    assert_eq!(db.albums.album_num_for_name("Old").unwrap(), None);
+    db.close();
+    let db = SyncDatabase::open_existing(&path).unwrap();
+    db.albums
+        .create_album_entry(&AlbumEntry::new("New", vec!["source".into()]))
+        .unwrap();
+    assert!(db.albums.album_num_for_name("New").unwrap().unwrap() > old);
+}
+
+#[test]
+fn lowered_run_counter_preserves_previous_history() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("run-recovery.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    let original = db.runs.start_sync_run(Some("original")).unwrap();
+    db.close();
+    // Simulate a stale allocator checkpoint without modifying the historical run.
+    assert_eq!(
+        raw_sqlite(&path)
+            .execute("UPDATE meta SET value = '1' WHERE key = 'next_run_id'", [])
+            .unwrap(),
+        1
+    );
+    let db = SyncDatabase::open_existing(&path).unwrap();
+    let next = db.runs.start_sync_run(Some("recovery")).unwrap();
+    assert!(next > original);
+    let history = db.runs.get_recent_runs(2).unwrap();
+    assert!(history.iter().any(|run| run.run_id == original
+        && run.mode.as_deref() == Some("original")
+        && run.status == Some(RunStatus::Interrupted)));
+    assert!(history.iter().any(|run| run.run_id == next
+        && run.mode.as_deref() == Some("recovery")
+        && run.status.is_none()));
+}
+
+#[test]
+fn discovery_persists_skipped_text_and_reposts_but_queues_original_photos() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("post-state.sqlite3");
+    let db = SyncDatabase::open(&path).unwrap();
+    let mut repost = PostRecord::new("repost");
+    repost.is_original = false;
+    db.discovery
+        .add_pending(
+            "owner",
+            &["text", "", "text"],
+            &[
+                PendingPhoto::new("source-photo", "original", None, 1, 1),
+                PendingPhoto::new("repost-photo", "repost", None, 1, 1),
+            ],
+            &[repost],
+        )
+        .unwrap();
+    db.close();
+    // Text-only posts have no photo detail view. Read the persisted production
+    // state rather than inferring the result from photo counts.
+    let raw = raw_sqlite(&path);
+    let mut query = raw
+        .prepare("SELECT post_id, status FROM posts WHERE uid='owner' ORDER BY post_id")
+        .unwrap();
+    let rows = query
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("original".to_owned(), "pending".to_owned()),
+            ("repost".to_owned(), "skipped".to_owned()),
+            ("text".to_owned(), "skipped".to_owned()),
+        ]
+    );
+}
+
+#[test]
 fn corrupt_or_lowered_album_counter_never_overwrites_existing_album() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("corrupt_meta.sqlite3");
@@ -5082,6 +5483,42 @@ fn pending_upload_classifies_keys_and_only_reads_pending_rows() {
         db.photos.dedup_keys_for_albums(&["Alb"]).unwrap(),
         HashSet::from(["dk_3".to_owned()])
     );
+}
+
+#[test]
+fn checkpoint_batch_rejects_incomplete_identity_before_persisting_progress() {
+    let dir = TempDir::new().unwrap();
+    let db = SyncDatabase::open(dir.path().join("checkpoints.sqlite3")).unwrap();
+    for (album, uid, pid, post) in [
+        (" ", "owner", "picture", "post"),
+        ("album", " ", "picture", "post"),
+        ("album", "owner", " ", "post"),
+        ("album", "owner", "picture", " "),
+    ] {
+        let mut bad = checkpoint(
+            album,
+            uid,
+            pid,
+            PhotoStatus::Pending,
+            Some("uploaded"),
+            None,
+        );
+        bad.photo.post_id = post.to_owned();
+        let first = checkpoint(
+            "album",
+            "owner",
+            "good",
+            PhotoStatus::Pending,
+            Some("first"),
+            None,
+        );
+        assert!(matches!(
+            db.photos.checkpoint_uploads(&[first, bad]),
+            Err(DbError::InvalidInput(_))
+        ));
+        assert!(db.albums.album_num_for_name("album").unwrap().is_none());
+        assert!(db.query_photo_detail("owner", "good").unwrap().is_none());
+    }
 }
 
 #[test]

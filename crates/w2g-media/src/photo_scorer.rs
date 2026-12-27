@@ -114,6 +114,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn portrait_center_crop_reports_visible_area_and_retention_separately() {
+        // The square begins at y=50, with three pixels of top hair tolerance.
+        // Only 5 of 20 face rows remain: 0.5% of the frame, 25% of the face.
+        let parts = compute_photo_score_breakdown(Some((10.0, 32.0, 20.0, 20.0)), 100, 200);
+        assert_eq!(parts.face_size, 2.25);
+        assert_eq!(parts.crop_retention, 3.13);
+        assert_eq!(parts.total, 5.38);
+        // A 2% face is midway between the 1% (6 points) and 3% (16 points) stops.
+        assert!((size_score(0.02) - 11.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_zero_image_dimension_cannot_produce_nonfinite_score_components() {
+        let face = Some((10.0, 10.0, 20.0, 20.0));
+        for (width, height) in [(100, 0), (0, 100)] {
+            assert_eq!(
+                compute_photo_score_breakdown(face, width, height),
+                ZERO_COMPONENTS
+            );
+        }
+    }
+
+    #[test]
     fn test_photo_score_curves_and_edge_cases() {
         assert_eq!(compute_photo_score(None, 100, 100), 0.0);
         assert_eq!(

@@ -37,7 +37,7 @@ use w2g_core::pacing::{
     AdaptivePacer, MAX_RETRY_AFTER_SECONDS, RETRY_COVER, RETRY_LIVE_CLIP_PACED, RETRY_MEDIA,
     RETRY_MUTATION, RETRY_PREVIEW, RETRY_SEARCH, RETRY_UPLOAD, RETRY_WEIBO_POST, RETRY_WEIBO_WALL,
     RetryErrorInfo, RetryOutcomeError, RetryPolicy, parse_retry_after, parse_retry_after_at, retry,
-    retry_with_sleeper,
+    retry_with_sleeper, sleep_with_stop,
 };
 use w2g_core::paths::{
     resolve_app_home, resolve_app_home_with, write_bytes_atomic, write_json_atomic,
@@ -114,6 +114,7 @@ fn test_pacing_and_retry_policies() {
     let stop = StopEvent::new();
     let mut pacer = AdaptivePacer::new(10.0, Some(stop.clone()));
     assert_eq!(pacer.wait("first"), 0.0);
+    assert!(pacer.last_request_time.is_some());
     stop.set();
     let t0 = Instant::now();
     assert_eq!(pacer.wait("stopped"), 0.0);
@@ -155,6 +156,7 @@ fn test_pacing_and_retry_policies() {
 
 #[test]
 fn test_retry_after_and_retry_execution() {
+    assert_eq!(parse_retry_after("0", MAX_RETRY_AFTER_SECONDS), Some(0.0));
     assert_eq!(parse_retry_after("30", MAX_RETRY_AFTER_SECONDS), Some(30.0));
     assert_eq!(
         parse_retry_after("999", MAX_RETRY_AFTER_SECONDS),
@@ -242,6 +244,83 @@ fn test_retry_after_and_retry_execution() {
     )
     .unwrap();
     assert_eq!(ok, "committed");
+}
+
+#[test]
+fn retry_exhaustion_preserves_budget_and_honors_capped_server_delays() {
+    let mut hints = [None, Some(999.0), Some(1.0), Some(10.0), None].into_iter();
+    let mut delays = Vec::new();
+    let result = retry_with_sleeper(
+        || {
+            Err::<(), _>(TestNetErr {
+                msg: "still unavailable",
+                retry_after: hints.next().expect("retried after exhausting the budget"),
+                status: Some(503),
+                fatal: false,
+            })
+        },
+        RetryPolicy::new(5, 2.0, 2.0, 5.0, 0.0),
+        |e| e.fatal,
+        "",
+        None,
+        false,
+        |delay, _| {
+            delays.push(delay);
+            false
+        },
+    );
+    assert!(matches!(result, Err(RetryOutcomeError::Failed(_))));
+    assert_eq!(hints.len(), 0);
+    assert_eq!(delays, [2.0, MAX_RETRY_AFTER_SECONDS, 5.0, 10.0]);
+}
+
+#[test]
+fn mandatory_first_attempt_does_not_override_stop_on_retry() {
+    let stop = StopEvent::new();
+    stop.set();
+    assert!(sleep_with_stop(0.0, Some(&stop)));
+
+    let mut calls = 0;
+    let result = retry_with_sleeper(
+        || {
+            calls += 1;
+            assert_eq!(calls, 1, "retry ran after shutdown");
+            Err::<(), _>(TestNetErr {
+                msg: "unavailable",
+                retry_after: None,
+                status: None,
+                fatal: false,
+            })
+        },
+        RetryPolicy::new(2, 0.0, 1.0, 0.0, 0.0),
+        |e| e.fatal,
+        "upload",
+        Some(&stop),
+        true,
+        |_, _| false,
+    );
+    assert!(matches!(result, Err(RetryOutcomeError::Aborted(label)) if label == "upload"));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn jitter_keeps_delay_within_fraction_of_capped_backoff() {
+    let policy = RetryPolicy::new(3, 1.0, 4.0, 2.0, 0.125);
+    assert!((1.75..=2.25).contains(&policy.delay_for(2)));
+}
+
+#[test]
+fn pacer_waits_only_for_remaining_interval() {
+    let start = Instant::now();
+    let mut pacer = AdaptivePacer::new(0.001, None);
+    pacer.last_request_time = Some(start);
+    let now = start + Duration::from_micros(200);
+    assert_eq!(pacer.wait_with_target("", 0.0004, now), 0.0002);
+
+    pacer.last_request_time = Some(start);
+    let later = start + Duration::from_millis(2);
+    assert_eq!(pacer.wait_with_target("", 0.001, later), 0.0);
+    assert_eq!(pacer.last_request_time, Some(later));
 }
 
 #[test]
