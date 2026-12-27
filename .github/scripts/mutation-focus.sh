@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Select the same risk-focused cohort for baseline and candidate runs.
+# Select a reproducible cohort across the four audited packages.
 set -euo pipefail
 package=${1:?expected a package}; shard=${2:?expected a zero-based shard such as 0/4}
 output=${3:?expected an output directory outside the checkout}; shift 3
@@ -10,7 +10,13 @@ case $package in
   w2g-sync) focus='(album_bindings|commit/lifecycle|commit/recovery|dedup/arbitrate|scheduler/queue|screen/candidate)\.rs|stage_single_item_with_retry|needs_upload_recovery|exclude_checkpointed_trash' ;;
   *) printf 'Unknown audit package: %s\n' "$package" >&2; exit 1 ;;
 esac
+case ${MUTATION_COHORT:-focus} in
+  focus) selection=(-F "$focus") ;;
+  remaining) selection=(-E "$focus") ;;
+  all) selection=() ;;
+  *) printf 'Unknown mutation cohort\n' >&2; exit 1 ;;
+esac
 # Use a private copy (cargo-mutants default), not the developer's source tree.
-exec cargo mutants -p "$package" -F "$focus" --sharding round-robin --shard "$shard" \
+exec cargo mutants -p "$package" "${selection[@]}" --sharding round-robin --shard "$shard" \
   --test-workspace=false --cap-lints false --jobs 1 --jobserver-tasks 2 \
   --minimum-test-timeout 90 --timeout-multiplier 4 -C --locked -o "$output" "$@"

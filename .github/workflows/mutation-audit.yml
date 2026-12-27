@@ -2,14 +2,35 @@ name: Mutation audit
 
 on:
   workflow_dispatch:
+    inputs:
+      cohort:
+        description: Mutants to exercise
+        type: choice
+        options: [focus, remaining, all]
+        default: focus
   pull_request:
     types: [edited]
 
 permissions:
   contents: read
 
+# One campaign uses the shared eight-runner budget. A skipped PR edit gets
+# its own group so it cannot replace a queued real audit.
+concurrency:
+  group: >-
+    ${{ ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor == github.repository_owner &&
+       github.event.pull_request.head.ref == 'test/mutation-coverage' &&
+       github.event.changes.body != null &&
+       contains(github.event.pull_request.body, format('<!-- mutation-audit:{0} -->', github.event.pull_request.head.sha)) &&
+       !contains(github.event.changes.body.from, format('<!-- mutation-audit:{0} -->', github.event.pull_request.head.sha))))
+        && 'mutation-audit-active' || format('mutation-audit-skipped-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 jobs:
-  audit:
+  plan:
     # A normal push, PR, fork, or unrelated description edit starts no runners.
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
@@ -21,14 +42,47 @@ jobs:
        contains(github.event.pull_request.body, format('<!-- mutation-audit:{0} -->', github.event.pull_request.head.sha)) &&
        !contains(github.event.changes.body.from, format('<!-- mutation-audit:{0} -->', github.event.pull_request.head.sha)))
     runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      cohort: ${{ steps.plan.outputs.cohort }}
+    steps:
+      - id: plan
+        env:
+          INPUT_COHORT: ${{ inputs.cohort }}
+          WANT_ALL: ${{ contains(github.event.pull_request.body, '<!-- mutation-audit-all -->') }}
+          WANT_REMAINING: ${{ contains(github.event.pull_request.body, '<!-- mutation-audit-remaining -->') }}
+        shell: python
+        run: |
+          import json
+          import os
+
+          all_, remaining = (os.environ[key] == "true" for key in ("WANT_ALL", "WANT_REMAINING"))
+          if all_ and remaining:
+              raise SystemExit("Choose only one mutation cohort")
+          cohort = os.environ["INPUT_COHORT"] or ("all" if all_ else "remaining" if remaining else "focus")
+          if cohort not in {"focus", "remaining", "all"}:
+              raise SystemExit("Unknown mutation cohort")
+          # The sync suite is much slower per mutation than the other three.
+          sizes = {"sync": 24, "media": 8, "db": 8, "core": 4}
+          matrix = []
+          for package, broad in sizes.items():
+              size = 4 if cohort == "focus" else broad
+              matrix.extend({"package": f"w2g-{package}", "shard": i, "size": size} for i in range(size))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              print(f"matrix={json.dumps({'include': matrix})}", file=out)
+              print(f"cohort={cohort}", file=out)
+
+  audit:
+    needs: plan
+    runs-on: ubuntu-24.04
     timeout-minutes: 85
     strategy:
       fail-fast: false
-      max-parallel: 4
-      matrix:
-        shard: [0, 1, 2, 3]
-        package: [w2g-core, w2g-db, w2g-media, w2g-sync]
+      max-parallel: 8
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
+      MUTATION_COHORT: ${{ needs.plan.outputs.cohort }}
       CARGO_BUILD_JOBS: 2
       RUST_TEST_THREADS: 2
       CARGO_INCREMENTAL: 1
@@ -49,8 +103,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/audit"
           git rev-parse HEAD > "$RUNNER_TEMP/audit/harness-revision.txt"
           if [[ "$USE_BASE" == true ]]; then
-            git merge-base --is-ancestor "$BASE_SHA" HEAD
-            git switch --detach "$BASE_SHA"
+            base=$(git merge-base "$BASE_SHA" HEAD)
+            git switch --detach "$base"
           fi
           git rev-parse HEAD > "$RUNNER_TEMP/audit/revision.txt"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -77,7 +131,7 @@ jobs:
       - name: Exercise one disjoint shard with the package's complete tests
         env:
           PACKAGE: ${{ matrix.package }}
-          SHARD: ${{ matrix.shard }}
+          SHARD: ${{ matrix.shard }}/${{ matrix.size }}
         run: |
           export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
           export HOME="$RUNNER_TEMP/audit-home" XDG_CONFIG_HOME="$RUNNER_TEMP/audit-home/config"
@@ -87,7 +141,7 @@ jobs:
           cargo mutants --version
           status=0
           timeout --signal=INT --kill-after=30s 65m bash "$RUNNER_TEMP/mutation-focus.sh" \
-            "$PACKAGE" "$SHARD/4" "$RUNNER_TEMP/audit" || status=$?
+            "$PACKAGE" "$SHARD" "$RUNNER_TEMP/audit" || status=$?
           # Misses and individual timeouts are observations, not a green mutation score.
           case $status in 0|2|3) ;; *) exit "$status";; esac
           python3 - "$RUNNER_TEMP/audit/mutants.out" >> "$GITHUB_STEP_SUMMARY" <<'PY'
@@ -105,7 +159,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: mutation-${{ matrix.package }}-${{ matrix.shard }}
+          name: mutation-${{ needs.plan.outputs.cohort }}-${{ matrix.package }}-${{ matrix.shard }}
           retention-days: 7
           if-no-files-found: error
           path: |

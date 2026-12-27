@@ -204,21 +204,29 @@ The launcher anchors activity to the current time to populate recent charts.
 
 ## Opt-in mutation audit
 
-The [mutation audit](.github/workflows/mutation-audit.yml) runs each package's
-tests against changes to selected retry, queue, binding, screening, deduplication
-and database code. It is a focused campaign, not a score for every line.
-Run it manually on `main`. For the same-repository `test/mutation-coverage`
-PR, its repository owner can edit the description to add `<!-- mutation-audit:FULL_HEAD_SHA -->`
-with the exact commit SHA. For a before run, include
-`<!-- mutation-audit-use-base -->` in the same edit to check the current PR
-base with the identical harness. Remove both markers, then re-add just the
-head marker to test the candidate. Normal PR updates do not start it.
+The [mutation audit](.github/workflows/mutation-audit.yml) runs each mutated
+package's complete tests. The default cohort focuses on retry, queue, binding,
+screening, deduplication and database state. Choose `all` on manual dispatch
+to exercise every candidate in the four packages, or `remaining` to exclude
+the focus regex. Compare full mutant names: a struct-field deletion can match
+both regex selections, so do not add their totals without deduplicating.
 
-The 16 disjoint package/shard jobs use at most four standard Linux runners at
-once. Each shard checks an unmutated baseline; its seven-day artifact records
-the revision, candidate list and actual outcomes. A completed audit can contain
-missed or timed-out mutants. Compare identical candidates before and after a
-test change; never count an unexecuted candidate as a survivor.
+On the same-repository `test/mutation-coverage` PR, the repository owner can
+start an audit by adding `<!-- mutation-audit:FULL_HEAD_SHA -->` to the
+description. Add `<!-- mutation-audit-all -->` or
+`<!-- mutation-audit-remaining -->` in the same edit to choose a broad
+cohort. Add `<!-- mutation-audit-use-base -->` to run the head's harness on
+the merge base instead. Remove the markers before requesting another run.
+Normal PR updates start no audit runners.
+
+Wait for an audit to finish before requesting the next; GitHub may replace
+an older pending request. One active campaign uses up to eight standard Linux
+runners to process 16 focused
+or 44 broad package/shard jobs. Each shard checks an unmutated baseline; its
+seven-day artifact records both revisions, the candidate list and actual
+outcomes. A completed audit can contain missed or timed-out mutants. Compare
+identical candidates before and after; never count an unexecuted candidate as
+a survivor.
 
 From a clean, disposable checkout without credentials or a real library,
 preview one shard locally with cargo-mutants 27.1.0:
