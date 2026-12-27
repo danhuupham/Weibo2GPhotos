@@ -341,8 +341,8 @@ and earliest post time to break quality ties.
 - [`screen/candidate.rs`](../../crates/w2g-sync/src/screen/candidate.rs) —
   post-`/large` quality arbitration hand-off.
 - [`commit/batch.rs`](../../crates/w2g-sync/src/commit/batch.rs) — commit order.
-- [`albums.rs`](../../crates/w2g-db/src/albums.rs) — `get_album_phashes` and
-  `find_uploaded_photos_by_phashes`.
+- [`phash.rs`](../../crates/w2g-db/src/albums/phash.rs) — `get_album_phashes`
+  and `find_uploaded_photos_by_phashes`.
 - [`exif_mutate.rs`](../../crates/w2g-media/src/exif_mutate.rs) —
   `mutate_image_for_fresh_upload` and `mutate_jpeg_for_fresh_upload`.
 

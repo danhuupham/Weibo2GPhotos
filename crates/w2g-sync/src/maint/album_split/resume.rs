@@ -12,7 +12,8 @@ use w2g_gphotos::collections::read_album_page;
 use w2g_gphotos::error::google_http_status;
 use w2g_gphotos::rpc::client::GPhotosClient;
 
-use super::exec::{FenceCheck, check_fence, check_stop, cleanup_incomplete_collection};
+use super::cleanup::cleanup_incomplete_collection;
+use super::exec::{FenceCheck, check_fence, check_stop};
 use super::{AlbumShardView, AlbumSplitPlan};
 use crate::maint::error::{MaintError, split_non_auth_rpc};
 

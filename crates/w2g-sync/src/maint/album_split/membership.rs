@@ -9,7 +9,9 @@ use w2g_db::{AlbumUploadedItem, DbAccess, SyncDatabase};
 use w2g_gphotos::retry_mutation_rpc;
 use w2g_gphotos::rpc::client::{ALBUM_BATCH_SIZE, ALBUM_ITEM_LIMIT, GPhotosClient};
 
-use super::exec::{check_repair_bindings, check_stop, collection_members};
+use super::exec::check_stop;
+use super::probe::collection_members;
+use super::repair::check_repair_bindings;
 use crate::maint::MaintError;
 
 #[derive(Debug, Default, Serialize)]

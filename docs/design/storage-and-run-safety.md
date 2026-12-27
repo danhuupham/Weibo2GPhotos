@@ -118,8 +118,8 @@ indexed scans.
   [discovery](../../crates/w2g-sync/src/discovery.rs), which can persist
   posts, pending photos and page cursors. The preview skips Google Photos
   changes and leaves queued photos available for a later live sync.
-- Upload progress is stored on the pending row itself (`media_key`/`dedup_key`,
-  no extra table); see [`photos.rs`](../../crates/w2g-db/src/photos.rs):
+- [Upload checkpoints](../../crates/w2g-db/src/photos/checkpoints.rs) store
+  progress in the pending row's `media_key` and `dedup_key` columns.
 
   | Stored keys | Meaning |
   | :--- | :--- |
@@ -272,8 +272,8 @@ maintenance follows `classify_and_lock_maint_job` in
   holder and lock path. Config OS lock: exit `1`.
 - **Search.** Live Search & Trash and Search & Archive hold both locks through
   target selection and the remote write; previews hold neither.
-- **Search budget.** [`RpcBudget`](../../crates/w2g-gphotos/src/search.rs) uses
-  `File::try_lock()` on `.search_rpc_budget.lock` while reserving a call. It
+- **Search budget.** [`RpcBudget`](../../crates/w2g-gphotos/src/search/budget.rs)
+  uses `File::try_lock()` on `.search_rpc_budget.lock` when reserving a call. It
   saves timestamps atomically in `.search_rpc_budget.json` under `app_home`.
   Search previews share this budget.
 
@@ -393,5 +393,5 @@ not exercise a native window, photo uploads or remote mutations.
   opening `state.sqlite3`.
 - [`search_trash.rs`](../../crates/w2g-sync/src/maint/search_trash.rs) — keyword
   and collection searches that share the
-  [RPC budget](../../crates/w2g-gphotos/src/search.rs). Live searches acquire
-  the DB run lock before the maintenance lock.
+  [RPC budget](../../crates/w2g-gphotos/src/search/budget.rs). Live searches
+  acquire the DB run lock before the maintenance lock.

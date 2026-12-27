@@ -83,9 +83,8 @@ remain saved and take effect again when the mode returns to `portrait`.
 
 ### Override allowlist
 
-- Allowed override fields are defined by `AlbumOverrides` in
-  `config_profiles.rs` (persisted in `StoredAlbum`); that struct is
-  authoritative for the allowlist.
+- [`AlbumOverrides`](../../crates/w2g-core/src/config_profiles/album_profile.rs)
+  defines the allowed overrides persisted in `StoredAlbum`.
 - `validate_album_entry` trims names, normalizes non-empty UIDs, and rejects
   invalid float ranges (`0.0..=1.0` for confidence and face ratio, `0.0..=100.0`
   for `favorite_min_score`) or empty `aspect_ratios` overrides (while
@@ -154,11 +153,12 @@ edit it intentionally and preview with `search-and-trash --dry-run` first.
   [`credentials.rs`](../../crates/w2g-core/src/credentials.rs), and owns atomic
   `save_config_doc`, `load_settings_with_albums`, `[search_trash]` sync helpers,
   and `Settings`.
-- [`config_profiles.rs`](../../crates/w2g-core/src/config_profiles.rs) — defines
-  `ConfigDocument`, global section structs, `DesktopSettings`, `AlbumEntry`,
-  `AlbumOverrides`, `AlbumConfig`, `validate_album_entry`, and
-  `validate_config_doc`.
-- [`albums.rs`](../../crates/w2g-db/src/albums.rs) — `AlbumsStore` CRUD
+- [`ConfigDocument`](../../crates/w2g-core/src/config_profiles.rs) combines
+  [global settings](../../crates/w2g-core/src/config_profiles/schema.rs) and
+  [cleanup settings](../../crates/w2g-core/src/config_profiles/cleanup.rs).
+  [Validation](../../crates/w2g-core/src/config_profiles/validation.rs) covers
+  both the document and individual album entries.
+- [`crud.rs`](../../crates/w2g-db/src/albums/crud.rs) — `AlbumsStore` CRUD
   (`list_configured_albums`, `upsert_album_entry`, `remove_configured_album`,
   `ensure_runtime_album_for_uids`), `1 UID = 1 Album` enforcement, and O(1)
   rename.
@@ -209,8 +209,8 @@ matching (`uploaded_notes_for_dedup_keys`) and album filtering
 Keywords and utility collections share the same Google Photos search quota.
 Collections can be entered by name or as a `/documents/` URL. See the
 [search protocol reference](../reference/gphotos-rpc.md#search-query-schema-and-server-behavior)
-and [search implementation](../../crates/w2g-gphotos/src/search.rs) for wire
-formats.
+and [collection codec](../../crates/w2g-gphotos/src/search/collection_codec.rs)
+for wire formats.
 
 #### Page limits
 

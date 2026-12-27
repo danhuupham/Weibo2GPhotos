@@ -53,17 +53,20 @@ Request independent review for consequential or ambiguous changes.
 
 ### 2. Add a global `config.toml` key or DB-native album override
 
-1. Define defaults and validation in
-   [`config_profiles.rs`](../../../crates/w2g-core/src/config_profiles.rs). For
-   global settings, update [`config.example.toml`](../../../config.example.toml)
+1. Define [defaults](../../../crates/w2g-core/src/config_profiles/schema.rs)
+   and [validation](../../../crates/w2g-core/src/config_profiles/validation.rs).
+   Add overrides in
+   [`album_profile.rs`](../../../crates/w2g-core/src/config_profiles/album_profile.rs).
+   For global settings, update
+   [`config.example.toml`](../../../config.example.toml)
    and load the setting in [`config.rs`](../../../crates/w2g-core/src/config.rs)
    or
    [`desktop_config.rs`](../../../crates/w2g-platform/src/desktop_config.rs)
    for `[desktop]`.
 2. Trace album overrides through
    [`StoredAlbum`](../../../crates/w2g-db/src/rows.rs) and
-   [`albums.rs`](../../../crates/w2g-db/src/albums.rs). The overrides use a JSON
-   column, so a new field alone needs no schema change.
+   [`crud.rs`](../../../crates/w2g-db/src/albums/crud.rs). The overrides use a
+   JSON column, so a new field alone needs no schema change.
 3. For settings editable in Studio, update the
    [album draft](../../../crates/w2g-studio-albums/src/draft.rs),
    [settings editor](../../../crates/w2g-studio-settings/src/lib.rs),
@@ -139,16 +142,19 @@ backend steps below only when the feature needs them.
 
 ### 5. Add a Google Photos first-party RPC
 
-1. Add typed Protobuf or JSPB codecs in
-   [`rpc/protocol.rs`](../../../crates/w2g-gphotos/src/rpc/protocol.rs). Reuse
-   [`proto.rs`](../../../crates/w2g-gphotos/src/proto.rs) for field-driven
-   Protobuf.
+1. Add typed Protobuf or JSPB codecs in the relevant
+   [protocol module](../../../crates/w2g-gphotos/src/rpc/protocol). Export them
+   from [`rpc/protocol.rs`](../../../crates/w2g-gphotos/src/rpc/protocol.rs).
+   Reuse [`proto.rs`](../../../crates/w2g-gphotos/src/proto.rs) for
+   field-driven Protobuf.
 2. Add the endpoint URL constant and transport call in
-   [`rpc/transport.rs`](../../../crates/w2g-gphotos/src/rpc/transport.rs) and
-   [`rpc/backend.rs`](../../../crates/w2g-gphotos/src/rpc/backend.rs), choosing
+   [`endpoints.rs`](../../../crates/w2g-gphotos/src/rpc/transport/endpoints.rs).
+   Re-export the constant from
+   [`transport.rs`](../../../crates/w2g-gphotos/src/rpc/transport.rs) and wire
+   [`rpc/backend.rs`](../../../crates/w2g-gphotos/src/rpc/backend.rs). Choose
    the right `PriorityGate` tier (`rpc/gate.rs`) and retry policy.
 3. Expose the domain helper in
-   [`rpc/client.rs`](../../../crates/w2g-gphotos/src/rpc/client.rs) or the
+   [`rpc/client/`](../../../crates/w2g-gphotos/src/rpc/client) or the
    owning module at the crate root
    ([`collections.rs`](../../../crates/w2g-gphotos/src/collections.rs),
    [`search.rs`](../../../crates/w2g-gphotos/src/search.rs),

@@ -185,7 +185,9 @@ also reject a session earlier.
   `httpdate`-backed `Retry-After` parsing, the `RetryPolicy` presets, and the
   `retry` loop.
 - [`client.rs`](../../crates/w2g-weibo/src/client.rs) owns `WeiboClient`,
-  `genvisitor2` minting and refresh, and `DESKTOP_USER_AGENT` desktop endpoints.
+  with [visitor session refresh](../../crates/w2g-weibo/src/client/visitor.rs),
+  [request throttling](../../crates/w2g-weibo/src/client/throttle.rs) and
+  [desktop requests](../../crates/w2g-weibo/src/client/request.rs).
 - [`cdn.rs`](../../crates/w2g-weibo/src/cdn.rs) owns `ReqwestTransport` and
   media retry policies.
 - [`models.rs`](../../crates/w2g-weibo/src/models.rs) owns
@@ -197,8 +199,10 @@ also reject a session earlier.
   `normalize_weibo_cookie`, `parse_visitor_jsonp`, and
   `.weibo_visitor_cache.json` persistence.
 - [`qr_login.rs`](../../crates/w2g-weibo/src/qr_login.rs) owns `WeiboQrSession`,
-  `QrPollOutcome`, and `QrLoginResult` for isolated first-party Weibo QR
-  sign-in.
+  `QrPollOutcome` and `QrLoginResult`. The session isolates
+  [polling](../../crates/w2g-weibo/src/qr_login/polling.rs),
+  [URL validation](../../crates/w2g-weibo/src/qr_login/url_validation.rs) and
+  [cookie handoff](../../crates/w2g-weibo/src/qr_login/handoff.rs).
 - [`embedded_auth.rs`](../../crates/w2g-gphotos/src/embedded_auth.rs) owns
   unofficial Option 1 Embedded Setup `oauth_token` exchange into canonical
   mobile `GP_AUTH_DATA` and live verification (`VerifiedGooglePhotosAuth`)
@@ -286,9 +290,12 @@ The default level is `INFO`. Each line follows the format
 **Where it lives.**
 
 - [`logging.rs`](../../crates/w2g-core/src/logging.rs) owns `setup_logging`,
-  `LoggerInitOptions`, `DEFAULT_LOG_FILE`, midnight gzip rotation, redaction,
-  `tail_log`, `parse_log_line`, `read_parsed_log_entries`, and
-  `with_log_context`.
+  `LoggerInitOptions` and `DEFAULT_LOG_FILE`. See the
+  [writer](../../crates/w2g-core/src/logging/writer.rs) for `with_log_context`,
+  [rotation](../../crates/w2g-core/src/logging/rotation.rs) for midnight gzip
+  backups, [redaction](../../crates/w2g-core/src/logging/redact.rs) for URL
+  filtering and the [parser](../../crates/w2g-core/src/logging/parser.rs) for
+  `tail_log`, `parse_log_line` and `read_parsed_log_entries`.
 - [`cli.rs`](../../crates/weibo2gphotos/src/cli.rs) and
   [`dispatch.rs`](../../crates/weibo2gphotos/src/cli/dispatch.rs) skip logger
   setup for read-only commands.
@@ -365,7 +372,7 @@ disabled. A lookup failure leaves the hash available for another attempt.
 - [`session.rs`](../../crates/w2g-platform/src/session.rs) owns the
   hidden Windows session-end window and pump thread; Studio and foreground jobs
   install it next to their existing stop paths.
-- [`uploader.rs`](../../crates/w2g-gphotos/src/uploader.rs) owns
+- [`commit.rs`](../../crates/w2g-gphotos/src/uploader/commit.rs) owns
   `upload_batch_to_album`.
 - [`batch.rs`](../../crates/w2g-sync/src/commit/batch.rs) owns `commit_batch`.
 

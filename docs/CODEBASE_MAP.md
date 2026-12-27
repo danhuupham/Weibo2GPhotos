@@ -61,7 +61,7 @@ verification.
 | Task and design | Crates and entry points |
 | :--- | :--- |
 | **Check boundaries, versions, lints and CI**<br>[Architecture](design/architecture.md#rust-first-architecture) · [Version policy](design/architecture.md#technology-and-version-policy) · [Lint policy](design/architecture.md#strict-lint-governance) | `xtask` › [`xtask/main.rs`](../crates/xtask/src/main.rs) · [`check_versions.rs`](../crates/xtask/src/check_versions.rs) · [`check_docs.rs`](../crates/xtask/src/check_docs.rs)<br>Workspace › [`Cargo.toml`](../Cargo.toml) · [`clippy.toml`](../clippy.toml) · [`ci.yml`](../.github/workflows/ci.yml) |
-| **Guard agent actions**<br>[Run safety](design/storage-and-run-safety.md#run-safety) | `w2g-guard-hook` › [`lib.rs`](../crates/w2g-guard-hook/src/lib.rs)<br>[`guard_command.ps1`](../.agents/hooks/guard_command.ps1) |
+| **Guard agent actions**<br>[Run safety](design/storage-and-run-safety.md#run-safety) | `w2g-guard-hook` › [`guard_hook.rs`](../crates/w2g-guard-hook/src/guard_hook.rs) · [`evaluate.rs`](../crates/w2g-guard-hook/src/guard_hook/evaluate.rs)<br>[`guard_command.ps1`](../.agents/hooks/guard_command.ps1) |
 
 Use each library crate's `lib.rs` as its public entry point (`xtask` is
 binary-only, with no `lib.rs`). The task runner starts in
@@ -81,7 +81,9 @@ offline check.
 
 [Prefetched batches](design/discovery-and-queue.md#the-prefetched-batch-pipeline)
 · [`ready_pool.rs`](../crates/w2g-sync/src/scheduler/ready_pool.rs) ·
-[`abort.rs`](../crates/w2g-sync/src/scheduler/abort.rs)
+[`abort.rs`](../crates/w2g-sync/src/scheduler/abort.rs) ·
+[Prefetch admission](../crates/w2g-sync/src/scheduler/streaming_prefetch/admission.rs) ·
+[Upload slots](../crates/w2g-sync/src/scheduler/streaming_upload/slot_gate.rs)
 
 ```powershell
 cargo test -p w2g-sync --test it streaming_ready_pool::
@@ -91,7 +93,8 @@ cargo test -p w2g-sync --test it streaming_ready_pool::
 
 [Upload failures](design/uploading-and-albums.md#upload-failures) ·
 [`commit/lifecycle.rs`](../crates/w2g-sync/src/commit/lifecycle.rs) ·
-[`photos.rs`](../crates/w2g-db/src/photos.rs)
+[`checkpoints.rs`](../crates/w2g-db/src/photos/checkpoints.rs) ·
+[Batch persistence](../crates/w2g-sync/src/commit/batch/persist.rs)
 
 ```powershell
 cargo test -p w2g-sync --test it scheduler_rotation::tests::lost_commit_reply
@@ -108,8 +111,9 @@ span the editor and persistence layers.
   (`AlbumDraft`) and
   [`w2g-studio-albums/lib.rs`](../crates/w2g-studio-albums/src/lib.rs)
 - **Profiles and storage** —
-  [`config_profiles.rs`](../crates/w2g-core/src/config_profiles.rs),
-  [`rows.rs`](../crates/w2g-db/src/rows.rs)
+  [`album_profile.rs`](../crates/w2g-core/src/config_profiles/album_profile.rs),
+  [`rows.rs`](../crates/w2g-db/src/rows.rs),
+  [`crud.rs`](../crates/w2g-db/src/albums/crud.rs)
 - **Screening** — [`sync_run.rs`](../crates/w2g-sync/src/sync_run.rs),
   [`face_filter.rs`](../crates/w2g-media/src/face_filter.rs)
 
@@ -123,7 +127,7 @@ cargo test -p w2g-studio-albums --features gpui-studio --lib draft::
 
 [Year shards](design/uploading-and-albums.md#year-sharded-overflow-albums) ·
 [`album_shards.rs`](../crates/weibo2gphotos/src/cli/album_shards.rs) ·
-[`album_split.rs`](../crates/w2g-sync/src/maint/album_split.rs) ·
+[`repair.rs`](../crates/w2g-sync/src/maint/album_split/repair.rs) ·
 [`repair_jobs.rs`](../crates/w2g-db/src/repair_jobs.rs)
 
 ```powershell
