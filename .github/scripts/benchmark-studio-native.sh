@@ -46,7 +46,7 @@ for side in before after; do
         LANGUAGE="$locale" W2G_CREDENTIALS_DIR="$home/no-credentials" BENCH_ANCHOR="$anchor" \
         VK_DRIVER_FILES="${icd[0]}" xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' \
         dbus-run-session -- timeout --kill-after=5 1800 /usr/bin/python3 "$driver" run \
-        "$root/$side-demo" "$ref" "$scenario" "$locale" "$phase" | tee -a "$output"; then
+        "$root/$side-demo" "$ref" "$scenario" "$locale" "$phase" "$output"; then
         # Preserve independent scenario/revision observations, but never let
         # partial output turn a failed required pair into a passing benchmark.
         failed=1

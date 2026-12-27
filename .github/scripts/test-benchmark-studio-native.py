@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """The benchmark must not report an intermediate or incorrectly scoped result."""
+from contextlib import redirect_stdout
 import importlib.util
+import io
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 
@@ -13,6 +17,19 @@ spec.loader.exec_module(bench)
 class Role:
     LANDMARK = 1
     PUSH_BUTTON = 2
+    TOGGLE_BUTTON = 3
+
+
+class MetricOutputTest(unittest.TestCase):
+    def test_only_observer_records_enter_the_json_lines_artifact(self):
+        rows = [{"metric": "mapped-window", "revision": "before"}, {"metric": "dashboard-content", "locale": "vi"}]
+        with TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as console:
+            artifact = Path(tmp) / "observations.jsonl"
+            for row in rows:
+                print("synthetic desktop diagnostic")
+                bench.emit_metric(artifact, row)
+            self.assertEqual([json.loads(line) for line in artifact.read_text().splitlines()], rows)
+            self.assertIn("synthetic desktop diagnostic", console.getvalue())
 
 
 class DashboardTest(unittest.TestCase):
@@ -51,13 +68,14 @@ class MountedAlbumControlsTest(unittest.TestCase):
             self.assertFalse(bench.roster_titles(empty))
         self.assertNotEqual(bench.roster_titles({1: roster[:-1]}), titles)
 
-    def test_cover_page_rejects_mixed_stale_or_just_a_footer(self):
-        def button(rank):
-            return (Role.PUSH_BUTTON, f"Cover candidate {rank}: pick locally")
-        for transient in (set(), {button(1)}, {button(1), button(19)},
-                          {button(20), button(21)}, {(Role.LANDMARK, "Page 2 of 3")}):
-            self.assertFalse(bench.cover_page(transient, Role.PUSH_BUTTON, 19))
-        self.assertTrue(bench.cover_page({button(19), button(20)}, Role.PUSH_BUTTON, 19))
+    def test_cover_page_requires_exact_native_toggle_controls(self):
+        def toggle(rank):
+            return (Role.TOGGLE_BUTTON, f"Cover candidate {rank}: pick locally")
+        for transient in (set(), {toggle(1)}, {toggle(1), toggle(19)},
+                          {toggle(20), toggle(21)}, {(Role.LANDMARK, "Page 2 of 3")},
+                          {(Role.PUSH_BUTTON, "Cover candidate 19: pick locally")}):
+            self.assertFalse(bench.cover_page(transient, Role, 19))
+        self.assertTrue(bench.cover_page({toggle(19), (Role.TOGGLE_BUTTON, "Cover candidate 20: local pick")}, Role, 19))
 
 
 class ScopedPhotosTest(unittest.TestCase):

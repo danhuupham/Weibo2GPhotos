@@ -69,8 +69,10 @@ def roster_titles(list_rows):
     return mounted[0] if len(mounted) == 1 else set()
 
 
-def cover_page(labels, button, first):
-    ranks = {int(match[1]) for role, name in labels if role == button
+def cover_page(labels, roles, first):
+    # Kit calls .toggled(picked) for both states; AccessKit exports these as
+    # AT-SPI toggle buttons even when unpressed, unlike gallery Inspect.
+    ranks = {int(match[1]) for role, name in labels if role == roles.TOGGLE_BUTTON
              and (match := re.fullmatch(r"Cover candidate ([0-9]+): (?:local pick|pick locally)", name))}
     # The rendered 18-cell page might be clipped, but a stale or mixed page
     # cannot satisfy the exact first rank plus the exclusive range.
@@ -164,6 +166,15 @@ def rss_kib(pid):
     return int(match[1])
 
 
+def emit_metric(path, row):
+    # D-Bus and AT-SPI also write to the hosted session's stdout. Only the
+    # observer owns the results file; console diagnostics remain in job logs.
+    line = json.dumps(row, ensure_ascii=True)
+    with path.open("a", encoding="utf-8") as output:
+        print(line, file=output)
+    print(line, flush=True)
+
+
 def run(args):
     spec = importlib.util.spec_from_file_location("journey", THIS / "smoke-linux-studio-keyboard-journey.py")
     helper = importlib.util.module_from_spec(spec)
@@ -181,7 +192,7 @@ def run(args):
             row["elapsed_ms"] = round((time.monotonic() - start) * 1000, 2)
         if app is not None and app.poll() is None:
             row["rss_kib"] = rss_kib(app.pid)
-        print(json.dumps(row, ensure_ascii=True), flush=True)
+        emit_metric(args.output, row)
 
     try:
         wm = subprocess.Popen(["openbox", "--sm-disable"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -286,8 +297,8 @@ def run(args):
             observe("switch album", lambda s: (heading[0], second) in s.labels, lambda: journey.keys("Return"))
             journey.tab_to("next cover page", lambda l: l == (helper.BUTTON, "Next"))
             helper.wait("first page of cover candidates", lambda: (s := journey.state())
-                        and cover_page(s.labels, helper.BUTTON, 1), (app, wm))
-            observe("next cover page", lambda s: cover_page(s.labels, helper.BUTTON, 19),
+                        and cover_page(s.labels, helper.Atspi.Role, 1), (app, wm))
+            observe("next cover page", lambda s: cover_page(s.labels, helper.Atspi.Role, 19),
                     lambda: journey.keys("Return"))
             journey.tab_to("View Photos", lambda l: l == (helper.BUTTON, "View Photos"))
             scoped = lambda s: scoped_photos(s.labels, helper.Atspi.Role, second)
@@ -323,6 +334,7 @@ def run(args):
                 journey.keys("Return")
             observe("scoped note search", lambda s: scoped(s) and (settled_page(s) or (None,))[0] == matches,
                     type_note)
+            journey.tab_to("note search before clearing", lambda l: l[1] == "Find by note…")
             observe("clear note search", lambda s: scoped(s) and (settled_page(s) or (None,))[0] == total,
                     lambda: journey.keys("ctrl+a", "BackSpace", "Return"))
             def inspect_labels(s):
@@ -401,6 +413,7 @@ def main():
     native.add_argument("scenario", choices=SCENARIOS)
     native.add_argument("locale", choices=["en", "vi"])
     native.add_argument("launch", choices=["cold", "warm"])
+    native.add_argument("output", type=Path, help="append observer JSON records to this private artifact")
     native.set_defaults(handler=run)
     args = parser.parse_args()
     args.handler(args)
