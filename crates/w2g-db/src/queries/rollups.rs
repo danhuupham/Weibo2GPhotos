@@ -262,41 +262,28 @@ pub(crate) fn query_failures_with_cap(
 
 /// List every album with its uploaded count and owning account UIDs.
 pub(crate) fn query_albums(conn: &Connection) -> Result<Vec<AlbumRow>, DbError> {
-    let mut by_album: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    let mut by_album: HashMap<i64, (Vec<String>, i64)> = HashMap::new();
     {
+        // Count each UID's contiguous uploaded index range without passing every
+        // photo through GROUP BY or reading the ordered account roster twice.
         let mut stmt = conn.prepare(
-            "SELECT uid, album_num, uid_rank FROM users WHERE album_num IS NOT NULL \
-             ORDER BY album_num, uid_rank, uid",
+            "SELECT u.uid, u.album_num, (SELECT COUNT(*) FROM photos p \
+             WHERE p.uid = u.uid AND p.status = 'uploaded') \
+             FROM users u WHERE u.album_num IS NOT NULL ORDER BY u.album_num, u.uid_rank, u.uid",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
-            let uid: String = row.get(0)?;
-            let album_num: i64 = row.get(1)?;
-            let rank: i64 = row.get(2)?;
-            by_album.entry(album_num).or_default().push((rank, uid));
+            let group = by_album.entry(row.get(1)?).or_default();
+            group.0.push(row.get(0)?);
+            group.1 += row.get::<_, i64>(2)?;
         }
     }
-    let mut uploaded_by_album: HashMap<i64, i64> = HashMap::new();
-    {
-        let mut stmt = conn.prepare(
-            "SELECT u.album_num, COUNT(*) FROM photos p JOIN users u ON u.uid = p.uid \
-             WHERE u.album_num IS NOT NULL AND p.status = 'uploaded' GROUP BY u.album_num",
-        )?;
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            uploaded_by_album.insert(row.get(0)?, row.get(1)?);
-        }
-    }
-
     let mut stmt = conn.prepare("SELECT album_num, name FROM albums ORDER BY album_num")?;
     let mut rows = stmt.query([])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         let album_num: i64 = row.get(0)?;
-        let uploaded = uploaded_by_album.get(&album_num).copied().unwrap_or(0);
-        let uids: Vec<String> = by_album.get(&album_num).map_or_else(Vec::new, |list| {
-            list.iter().map(|(_, uid)| uid.clone()).collect()
-        });
+        let (uids, uploaded) = by_album.remove(&album_num).unwrap_or_default();
         out.push(AlbumRow {
             album_name: row.get(1)?,
             uploaded,
@@ -497,6 +484,40 @@ mod tests {
         assert_eq!(
             classify_error(Some("HTTP 503 timeout connection refused")),
             "http 503"
+        );
+    }
+}
+
+#[cfg(test)]
+mod album_roster_tests {
+    use super::*;
+
+    #[test]
+    fn album_upload_totals_preserve_ranked_owners_and_empty_historical_albums() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::schema::create_fresh(&db).unwrap();
+        db.execute_batch(
+            "INSERT INTO albums(album_num, name, configured) VALUES
+                (1, 'Alpha', 1), (2, 'Beta', 0), (3, 'Gamma', 1);
+             INSERT INTO users(uid, album_num, uid_rank) VALUES
+                ('z',1,0), ('b',1,1), ('a',1,1), ('n',3,0), ('orphan',NULL,0);
+             INSERT INTO photos(uid,pid,post_id,status) VALUES
+                ('a','1','s','uploaded'), ('a','2','s','uploaded'), ('b','3','s','uploaded'),
+                ('z','4','s','pending'), ('n','5','s','failed'), ('orphan','6','s','uploaded');",
+        )
+        .unwrap();
+        let albums = query_albums(&db).unwrap();
+        let actual: Vec<_> = albums
+            .iter()
+            .map(|row| (row.album_name.as_str(), row.uploaded, row.uids.as_deref()))
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("Alpha", 3, Some("z,a,b")),
+                ("Beta", 0, None),
+                ("Gamma", 0, Some("n"))
+            ]
         );
     }
 }
