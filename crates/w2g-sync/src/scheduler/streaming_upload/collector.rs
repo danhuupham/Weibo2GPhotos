@@ -100,10 +100,6 @@ const PHASE_A_RESULT_CAPACITY: usize = 2;
 /// receives, so workers can never block on a result nobody collects.
 const PHASE_A_INFLIGHT_WINDOW: u64 = 4;
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "owned channel ends must drop to disconnect the collector/workers/settler pipeline"
-)]
 fn run_phase_a_worker(
     ctx: Arc<SyncRunContext>,
     job_rx: Receiver<(u64, PreparedGroup)>,

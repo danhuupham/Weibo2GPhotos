@@ -1,4 +1,4 @@
-# Workspace architecture and lint governance
+# Workspace architecture and verification
 
 [Documentation](../README.md#design-decisions) ·
 [Rust](#rust-first-architecture) · [Upgrades](#technology-and-version-policy) ·
@@ -28,15 +28,8 @@ background sync. Windows DirectML handles inference on the GPU when available.
 
 ### Developer tooling
 
-`crates/xtask` owns the quality gate, Markdown checker and Git hooks
-(`pre-commit` and `commit-msg`). It runs independently of the application
-crates.
-
-- Prefer the standard library. Inherit external dependencies from the workspace
-  and justify them with a correctness benefit or substantial maintenance
-  savings.
-- Document the architectural reason for any new workspace dependency introduced
-  solely for `xtask`.
+`crates/xtask` owns the quality gate, Markdown checker and
+pre-commit checks, independently of the application crates.
 
 **Consequences.**
 
@@ -51,69 +44,22 @@ crates.
 
 ## Technology and version policy
 
-**Decision.** Use current stable Rust and the latest stable releases of direct
-dependencies, including major releases. Adopt a new technology when it clearly
-improves correctness, performance or maintainability.
+Production code is Rust; Studio uses GPUI. Prefer the standard library and
+stable, compatible dependencies. Developer scripts may use Python or
+native shell tools. Use the workspace dependencies in
+[`Cargo.toml`](../../Cargo.toml), commit [`Cargo.lock`](../../Cargo.lock),
+and use the stable toolchain in [`rust-toolchain.toml`](../../rust-toolchain.toml).
 
-**Context.** The app targets Windows x64 MSVC and Linux x86_64, with a headless
-Linux CLI by default. We can adapt callers to new APIs while keeping builds
-reproducible and protecting
-[local state](storage-and-run-safety.md#the-state-database).
+[Dependabot](../../.github/dependabot.yml) proposes routine Cargo and GitHub
+Actions updates. Review actual compatibility, security, and lockfile changes;
+different parent requirements can legitimately select different versions of a
+crate. A prerelease needs a concrete reason, such as the `ort` release
+candidate for DirectML. Upgrade blockers belong next to the requirement.
 
-**Rules.**
-
-- Keep production in Rust and native Studio in GPUI. Use standard-library
-  Python when it simplifies development automation, synthetic fixtures, or
-  measurements. A TypeScript prototype can explore an interface when needed;
-  it is not a production dependency or a substitute for testing the real Studio.
-- Prefer the standard library when it meets the need. Explain what a new
-  dependency improves and keep its feature set small.
-- Track the stable channel in
-  [`rust-toolchain.toml`](../../rust-toolchain.toml). Use workspace version
-  ranges in [`Cargo.toml`](../../Cargo.toml) and commit the resolved versions in
-  [`Cargo.lock`](../../Cargo.lock).
-- Check direct dependencies for newer releases outside those ranges. Keep
-  transitive dependencies at the latest versions Cargo can resolve together.
-  Different parent requirements can legitimately select multiple versions of one
-  crate.
-- Handle breaking changes in the same upgrade. Update callers and tests, replace
-  deprecated APIs and remove obsolete compatibility code.
-- Reject deprecated APIs and future-incompatible Rust code during ordinary
-  Cargo builds, not just CI Clippy checks. The standalone
-  [fuzz workspace](../../fuzz/Cargo.toml) repeats these lints without changing
-  its isolated nightly toolchain.
-- Use a prerelease only when a required capability lacks a stable release.
-  Document the reason and exit condition beside the requirement. The only
-  current exception is the `ort` release candidate for DirectML. It must still
-  track updates and move to stable when available.
-- If an upgrade is blocked, document the blocker and retry condition beside the
-  constraint.
-- Run the full [`cargo gate`](#quality-gate) before pushing.
-
-[Dependabot](../../.github/dependabot.yml) is the primary way to propose routine
-Cargo and GitHub Actions version updates. Its configuration groups minor and
-patch updates by ecosystem and leaves major updates outside the groups. Review
-update PRs with the existing CI, tests and dependency security checks. CI tests
-committed versions, so a new release alone does not block an unrelated pull
-request.
-
-### Local version check
-
-[`cargo check-versions`](../../crates/xtask/src/check_versions.rs) is an
-optional diagnostic for checking a newly installed stable toolchain,
-investigating a direct dependency version, or troubleshooting a stale or blocked
-lockfile. It checks whether rustup can confirm the current stable toolchain,
-whether Cargo can keep the lockfile unchanged, and whether Cargo reports a newer
-direct dependency. It is not required for Dependabot PRs or manual upgrades.
-
-The check needs network access and leaves the lockfile untouched. Keep it
-separate from local offline tests and Git hooks.
-
-If the toolchain is behind, run `rustup update stable`. To investigate
-dependencies, inspect `cargo update --dry-run -v`; if you choose to upgrade,
-adjust workspace requirements as needed, run `cargo update` and review the
-lockfile diff. Then run the full quality gate. An unavailable registry or rustup
-server need not block unrelated work.
+Use `rustup update stable` and `cargo update --dry-run -v` to investigate
+versions. Change version requirements and run `cargo update` when an upgrade
+is justified, then test the result. A newer release by itself need not block
+unrelated work.
 
 ## Crate layer topology
 
@@ -226,29 +172,12 @@ The developer crates sit outside `default-members`.
 
 ### Modules and tests
 
-- All crates use Rust 2024 self-named module files (a parent source file next
-  to its child directory, such as
-  [`cdn.rs`](../../crates/w2g-weibo/src/cdn.rs) and
-  [`album_split.rs`](../../crates/w2g-sync/src/maint/album_split.rs)),
-  enforced workspace-wide by `clippy::mod_module_files` and
-  [`workspace_guards.rs`](../../crates/xtask/src/workspace_guards.rs) with no
-  `mod.rs` files under `crates/*/src` or `crates/*/tests`.
-- Keep public imports stable when splitting a module. For example,
-  [desktop types](../../crates/w2g-desktop/src/types.rs) re-export the job,
-  library, settings and error types. The
-  [CLI router](../../crates/weibo2gphotos/src/cli/dispatch.rs) delegates to
-  [command handlers](../../crates/weibo2gphotos/src/cli/dispatch) that share
-  the same `CliIo` and lock helpers.
-- Keep short unit tests inline (`#[cfg(test)] mod tests { ... }`). Extract a
-  sibling test module (such as
-  [`cdn/tests.rs`](../../crates/w2g-weibo/src/cdn/tests.rs)) only when a test
-  suite grows large or the module already uses a child directory.
-- Consolidate each crate's Cargo integration tests into a single `it` binary
-  (such as [`w2g-sync` integration tests](../../crates/w2g-sync/tests/it/main.rs),
-  plus a feature-gated [`ui` binary](../../crates/w2g-studio/tests/ui/main.rs)
-  for `w2g-studio*` crates) so Cargo links each
-  crate's integration suite once while keeping per-domain submodules filterable
-  (`cargo test -p <crate> --test it <mod>::`).
+Organize Rust modules and tests by responsibility. Keep public interfaces
+stable when moving implementation. Existing integration suites consolidate
+related tests into one binary to reduce linking work (for example
+[`w2g-sync`](../../crates/w2g-sync/tests/it/main.rs) and the
+[Studio UI suite](../../crates/w2g-studio/tests/ui/main.rs)). Cargo can filter
+their individual cases by module or test name.
 
 ### Cross-cutting invariants
 
@@ -273,109 +202,62 @@ The developer crates sit outside `default-members`.
 
 ## Strict lint governance
 
-### Configuration and rules
-
-All crates inherit [workspace lints](../../Cargo.toml).
-[`clippy.toml`](../../clippy.toml) sets thresholds and disallowed methods. Use
-the [shared invariant helpers](../../crates/w2g-core/src/invariants.rs) for
-fatal lock and condition variable failures and static regexes. See
-[`rustfmt.toml`](../../rustfmt.toml) for formatting,
-[workspace tests](../../crates/xtask/src/workspace_guards.rs) for crate policies
-and [dependency tests](../../crates/xtask/src/layer_deps.rs) for layer
-boundaries.
+Crates inherit [workspace lints](../../Cargo.toml). Use
+[`clippy.toml`](../../clippy.toml) and [`rustfmt.toml`](../../rustfmt.toml)
+for configuration. The
+[dependency tests](../../crates/xtask/src/layer_deps.rs) enforce layer
+boundaries; [workspace tests](../../crates/xtask/src/workspace_guards.rs)
+check remaining safety constraints.
 
 ### Quality gate
 
-Run `cargo gate`; see
-[development tools](../../CONTRIBUTING.md#development-tools) for faster local
-checks. [`.cargo/config.toml`](../../.cargo/config.toml) sets
-`RUSTDOCFLAGS = "-D warnings"`. [`xtask`](../../crates/xtask/src/main.rs)
-defines the gate, and [`hooks.rs`](../../crates/xtask/src/hooks.rs) defines the
-staged-file checks and commit-message hook.
+Run `cargo gate` before pushing; see
+[development tools](../../CONTRIBUTING.md#development-tools) for scoped
+checks. The exact steps are defined in
+[`xtask`](../../crates/xtask/src/main.rs). Pre-commit checks staged paths,
+formatting, documentation and synthetic fixtures.
 
-Pre-commit guards private paths and normalizes line endings. It runs formatting
-for Rust source, manifest and formatter changes, and checks docs and fixtures
-for those changes, Markdown and the example config. Clippy runs in the gate
-and CI.
+[CI](../../.github/workflows/ci.yml) scans Git history with Betterleaks,
+including squash commits. The
+[docs classifier](../../.github/scripts/classify-ci.sh) allows verified
+docs-only changes to skip binary builds on pull requests. Substantive changes
+run the required Windows and Linux checks, including the Studio feature
+matrix and native Linux smoke tests. Pushes to `main` build release binaries
+and package the Linux CLI. Keep required GitHub check names aligned with CI.
 
-[CI](../../.github/workflows/ci.yml) always scans Git history with Betterleaks,
-including the new squash commit on `main`. The
-[docs classifier](../../.github/scripts/classify-ci.sh) uses the PR merge base
-or the pre-push commit to verify additions and edits to allowlisted Markdown.
-CI always tests the classifier. Verified Rust changes, including those mixed
-with allowlisted Markdown, skip Node setup, script linting and report tests.
-They still run the native checks.
-Unknown diffs, deletions, renames, and manual runs take the full path. Docs-only
-runs always check Markdown and fixture data; PRs skip binary builds and tests.
-Other PRs and manual runs use the full gate, the Linux CLI job and a separate
-Linux Studio job that checks dependency licenses, runs Clippy and smoke-tests
-the native app under Xvfb with software Vulkan. Windows runs the GPUI
-interaction tests with synthetic state.
-The release job checks the release profile on full PRs and builds on manual
-runs. Windows interaction tests use a test window, not the native tray/login
-startup path. The Linux smoke checks X11, not Wayland or macOS.
+A green launch is not evidence that a sync or maintenance operation works:
 
-Every push to `main` still builds the release binaries and packages the Linux
-CLI. The branch requires an up-to-date pull request with passing checks, so CI
-skips the Windows gate after merging, and docs-only pushes skip Linux lint, test
-and Studio smoke steps. A manual run on `main` can refresh the separate Cargo
-caches.
-
-The [merge workflow](../../CONTRIBUTING.md#review-and-merge) relies on the
-GitHub ruleset for `main`. Keep required check names in sync with the workflow
-when renaming jobs. The `Lints, docs and dependencies (Windows MSVC)` check
-reports the selected validation path, including Linux failures on the full path.
-On PRs, the required Windows test and release checks skip only the docs-only
-path.
-
-A green launch is not evidence that a sync or maintenance workflow behaves
-correctly. Keep these checks distinct:
-
-| Layer | What the fixture must prove |
+| Layer | Evidence |
 | :--- | :--- |
-| CLI and native smoke | The packaged headless CLI runs independently of the GUI. [Native Linux smoke](../../.github/scripts/smoke-linux-studio.sh) shows a mapped X11 window from the launched PID, reads a synthetic album through authenticated IPC, and checks two clean shutdown paths: authenticated IPC and a window-manager Close with no unsaved edits. Both leave the fixture config unchanged. Neither signs in or syncs. |
-| GPUI interaction | Drive a real control (click, key, edit, or confirm) in the test window. Assert the exact request and selected scope or the blocked action, not just a title, a widget, or a success toast. Capture the typed intent at an injected edge; never send it to a live service. |
-| Workflow behavior | Invoke the real CLI command handler or job entry point against temporary SQLite and a stateful fake for external calls. Assert the selected and untouched items, stored database state, number and order of side effects, and the result of a safe retry after a partial failure. [Destination binding](../../crates/w2g-sync/tests/it/destination_bindings.rs) and [repair fencing](../../crates/w2g-sync/tests/it/repair_fencing.rs) are examples of workflow fixtures, not startup checks. |
+| Native smoke | Real OS window, IPC, input or shutdown using a disposable fixture; no live account or remote changes. |
+| GPUI interaction | Actual control dispatch, selected scope, blocked actions and visible result in the test window. |
+| Workflow behavior | Real command or job entry point, temporary SQLite and stateful fake providers; assert untouched items, persisted state, side effects and bounded retry behavior. |
 
-For risky rules, pair the blocked outcome with a valid action that must
-succeed. For example, a conflicting album must send no writes while a valid
-bound album may proceed. A correctly formed negative test fails on the
-wrong behavior, not on a compile error, missing driver, or unrelated setup
-fault. Prove that by temporarily removing the guard or injecting the
-wrong outcome in an isolated test copy, observing the assertion fail, then
-restoring the source and rerunning. Do not retry failed assertions in CI
-to make a flaky result green.
+For risky behavior, use valid and invalid controls; reproduce the defect
+before fixing it when practical. Do not retry failed assertions just to make
+CI green. Report unverified native or live paths separately.
 
-To reproduce a single gate job locally, run the matching command.
+To reproduce a gate job locally:
 
-```powershell
-cargo gate --checks-only   # All gate steps except tests and doctests
-cargo gate --tests-only    # Workspace tests and doctests
-cargo gate --docs-only     # Markdown and fixture checks
+```sh
+cargo gate --checks-only
+cargo gate --tests-only
+cargo gate --docs-only
 ```
 
-The checks resolve the workspace at runtime so a cached `xtask` binary can
-run in another worktree. Both scans fail if they find no files.
+Tests, Linux CLI and coverage use the same
+[YuNet setup script](../../.github/scripts/ensure-yunet.sh) with digest
+verification. Nextest is optional; it runs workspace tests, with doctests run
+separately. Without it, `cargo test --workspace` includes doctests.
 
-Windows tests, Linux CLI tests and coverage use the same
-[YuNet setup script](../../.github/scripts/ensure-yunet.sh). It verifies the
-pinned SHA-256 digest even on a cache hit.
-
-Nextest does not run doctests, so the gate pairs it with
-`cargo test --workspace --doc`. Without nextest, `cargo test --workspace`
-already runs doctests; no second run is needed.
-
-The full gate includes workspace tests and docs, a no-default-feature lint
-for `w2g-core`, Markdown and fixture checks, and dependency checks
+The full gate includes formatting, Clippy, workspace tests, Rustdoc, local
+Markdown and fixture checks, and dependency checks
 (`cargo-machete` and [`cargo-deny`](../../deny.toml)).
-Use `CARGO_NET_OFFLINE=true` to keep the dependency check offline when its
-inputs are already cached.
+Use `CARGO_NET_OFFLINE=true` for cached dependency-check inputs.
 
-The default dependency gate audits Windows MSVC. Linux Studio CI selects the
-Linux x86_64 target with the `gpui-studio` feature and uses the same license
-policy. The approved exception for `tiny-keccak` 2.0.2 is version-specific:
-X11 support depends on `zed-xim`, which enables `ahash`'s compile-time RNG
-through `const-random` and `const-random-macro`. No compatible released update
-removes this CC0-1.0 dependency ([#65](https://github.com/danhuupham/Weibo2GPhotos/issues/65)).
-CC0-1.0 is not globally allowed. The exception is unused in the Windows and
-Linux headless graphs; keep the target-specific warning visible.
+The default dependency gate audits Windows MSVC. Linux Studio CI checks
+licenses with the Linux x86_64 target and `gpui-studio` feature using the same
+license policy. The version-specific `tiny-keccak` 2.0.2 exception covers
+X11's `zed-xim` dependency via `ahash`, `const-random` and
+`const-random-macro` ([#65](https://github.com/danhuupham/Weibo2GPhotos/issues/65)).
+It does not globally allow CC0-1.0.

@@ -3,10 +3,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper requires the compiled CLI to be runnable"
-)]
 fn cli(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_weibo2gphotos"))
         .arg("--home")

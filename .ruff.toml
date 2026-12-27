@@ -3,4 +3,4 @@ target-version = "py312"
 preview = false
 
 [lint]
-select = ["UP"]
+select = ["E4", "E9", "F"]

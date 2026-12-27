@@ -139,7 +139,6 @@ fn run_launcher(args: &[OsString]) -> Result<ExitCode, LauncherError> {
     }
 }
 
-#[expect(clippy::print_stderr, reason = "launcher CLI error output")]
 pub(super) fn run() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match run_launcher(&args) {

@@ -111,11 +111,6 @@ fn test_probe_running_app_retries_partial_holder() {
     shared.lock().unwrap().release();
 }
 
-#[expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "integration test helper asserts desktop runtime responses"
-)]
 fn assert_runtime_config_and_check_db(runtime: &DesktopRuntime) {
     let initial_state = runtime.app_state().unwrap();
     assert!(initial_state.db_exists);
@@ -198,11 +193,6 @@ fn assert_runtime_config_and_check_db(runtime: &DesktopRuntime) {
     assert_eq!(deleted.albums, Vec::<AlbumConfigDto>::new());
 }
 
-#[expect(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "integration test helper waits for background maintenance completion"
-)]
 fn wait_for_maint_idle(runtime: &DesktopRuntime) -> LastJobOutcomeDto {
     for _ in 0..40 {
         if runtime.app_state().unwrap().maintenance_job.is_none() {
@@ -215,10 +205,6 @@ fn wait_for_maint_idle(runtime: &DesktopRuntime) -> LastJobOutcomeDto {
     state.last_outcome.expect("maintenance job outcome")
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "integration test helper asserts concurrent maintenance jobs under sync lock"
-)]
 fn assert_search_mutations_require_run_lock(runtime: &DesktopRuntime, db_path: &Path) {
     let lock_path = db_path.parent().unwrap().join(".weibo2gphotos.lock");
     let mut sync_lock = ProcessLock::new(&lock_path);

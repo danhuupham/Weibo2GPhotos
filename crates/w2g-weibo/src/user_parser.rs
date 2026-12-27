@@ -11,10 +11,6 @@ use w2g_core::compile_regex;
 use crate::models::{User, VerificationKind, WeiboError};
 use crate::parser::{clean_html_text, is_json_truthy, value_as_id_string};
 
-#[expect(
-    clippy::expect_used,
-    reason = "compile-time constant CSS selector must be valid"
-)]
 fn compile_selector(css: &'static str) -> Selector {
     Selector::parse(css).expect("static CSS selector must parse")
 }

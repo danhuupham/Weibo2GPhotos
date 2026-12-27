@@ -106,10 +106,6 @@ pub fn evaluate_hook_json_str(raw: &str) -> Verdict {
 
 /// Read hook payload JSON from stdin and write the decision JSON to stdout.
 #[must_use]
-#[expect(
-    clippy::print_stdout,
-    reason = "guard-hook JSON decision stdout output"
-)]
 pub fn run_guard_hook_stdio() -> i32 {
     let mut raw = String::new();
     let _ = io::stdin().read_to_string(&mut raw);

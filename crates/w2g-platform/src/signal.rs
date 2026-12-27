@@ -66,10 +66,7 @@ pub fn install_signal_handler(shutdown: &Arc<GracefulShutdown>) -> SignalGuard {
             if let Some(shutdown) = target
                 && dispatch_signal(&shutdown, "SIGINT / Ctrl+C") == SignalStage::Force
             {
-                #[expect(
-                    clippy::exit,
-                    reason = "second Ctrl+C immediately terminates the process with SIGINT code 130"
-                )]
+                // A second Ctrl+C exits with SIGINT code 130.
                 std::process::exit(130);
             }
         });

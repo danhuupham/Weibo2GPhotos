@@ -1,8 +1,4 @@
 //! Offline tests for first-party `PhotosFeService` maintenance RPCs: search, collections, trash, covers, and sort order.
-#![expect(
-    clippy::unwrap_used,
-    reason = "test doubles and assertions use unwrap directly"
-)]
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

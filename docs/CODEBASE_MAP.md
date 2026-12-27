@@ -61,7 +61,7 @@ verification.
 
 | Task and design | Crates and entry points |
 | :--- | :--- |
-| **Check boundaries, versions, lints and CI**<br>[Architecture](design/architecture.md#rust-first-architecture) · [Version policy](design/architecture.md#technology-and-version-policy) · [Lint policy](design/architecture.md#strict-lint-governance) | `xtask` › [`xtask/main.rs`](../crates/xtask/src/main.rs) · [`check_versions.rs`](../crates/xtask/src/check_versions.rs) · [`check_docs.rs`](../crates/xtask/src/check_docs.rs)<br>Workspace › [`Cargo.toml`](../Cargo.toml) · [`clippy.toml`](../clippy.toml) · [`ci.yml`](../.github/workflows/ci.yml) |
+| **Check boundaries, versions, lints and CI**<br>[Architecture](design/architecture.md#rust-first-architecture) · [Version policy](design/architecture.md#technology-and-version-policy) · [Lint policy](design/architecture.md#strict-lint-governance) | `xtask` › [`xtask/main.rs`](../crates/xtask/src/main.rs) · [`check_docs.rs`](../crates/xtask/src/check_docs.rs)<br>Workspace › [`Cargo.toml`](../Cargo.toml) · [`clippy.toml`](../clippy.toml) · [`ci.yml`](../.github/workflows/ci.yml) |
 | **Guard agent actions**<br>[Run safety](design/storage-and-run-safety.md#run-safety) | `w2g-guard-hook` › [`guard_hook.rs`](../crates/w2g-guard-hook/src/guard_hook.rs) · [`evaluate.rs`](../crates/w2g-guard-hook/src/guard_hook/evaluate.rs)<br>[`guard_command.ps1`](../.agents/hooks/guard_command.ps1) |
 
 Use each library crate's `lib.rs` as its public entry point (`xtask` is

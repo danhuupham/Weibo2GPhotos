@@ -33,7 +33,7 @@ def literal_assignment(tree, name, known):
 
 def main(output, sources):
     # The developer check itself must report an unsupported runtime.
-    if sys.version_info < (3, 12):  # noqa: UP036
+    if sys.version_info < (3, 12):
         raise SystemExit("Script syntax checks require Python 3.12 or newer.")
     trees = {}
     for source in sources:

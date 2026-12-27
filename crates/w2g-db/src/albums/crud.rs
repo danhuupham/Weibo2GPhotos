@@ -400,10 +400,6 @@ impl AlbumsStore {
     }
 
     /// Create, update, or O(1)-rename a configured album entry atomically.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "preserves owned AlbumEntry public signature"
-    )]
     pub fn upsert_album_entry(
         &self,
         rename_from: Option<&str>,

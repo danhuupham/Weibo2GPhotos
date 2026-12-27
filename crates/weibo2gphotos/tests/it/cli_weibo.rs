@@ -1,8 +1,4 @@
 //! CLI formatting and stdio runner tests for `find-uid` and `weibo-follow`.
-#![expect(
-    clippy::unwrap_used,
-    reason = "mock server and test helpers use direct lock/unwrap"
-)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -140,10 +136,6 @@ fn make_album_map(entries: &[(&str, &[&str])]) -> AlbumUidMap {
     map
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "integration test helper builds local mock clients"
-)]
 fn client_for(server: &MockServer) -> WeiboClient {
     WeiboClient::builder()
         .load_cookies(false)

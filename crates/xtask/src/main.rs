@@ -5,7 +5,6 @@
 mod check_docs;
 mod check_docs_guards;
 mod check_fixtures;
-mod check_versions;
 mod hooks;
 mod json;
 #[cfg(test)]
@@ -22,7 +21,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use crate::hooks::{check_forbidden_staged_files, normalize_working_tree_lf, run_commit_msg_cmd};
+use crate::hooks::check_forbidden_staged_files;
 use crate::json::{StepRecord, StepStatus, format_docs_json, format_gate_json};
 use crate::runner::{
     StepOutcome, cargo_bin, command_exists, format_elapsed, run_step_command, workspace_root,
@@ -68,16 +67,14 @@ Usage: cargo xtask <command> [options]
 Commands:
   gate [--fast | --checks-only | --tests-only | --docs-only] [--json]
                           Run the workspace quality gate or one CI job
-  pre-commit              Guard staged paths, normalize LF, and run fast staged checks
-  commit-msg <file>       Validate Conventional Commits subject in a git commit-msg file
-  check-docs [--json]     Validate links, anchors, source paths, crate table, and index
+  pre-commit              Guard staged paths and run fast staged checks
+  check-docs [--json]     Validate Markdown links, anchors and source paths
   check-fixtures          Flag private album labels/UIDs/media IDs in tests, docs, and skills
   demo [scenario]         Open Studio offline (empty, normal, large, errors, edge)
-  check-versions          Check stable Rust and locked dependencies online
   help                    Show this help message
 
 Cargo aliases (configured in .cargo/config.toml):
-  cargo gate | cargo check-versions | cargo check-docs | cargo nt";
+  cargo gate | cargo check-docs | cargo nt";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -90,10 +87,6 @@ fn main() -> ExitCode {
         write_stdout_line(HELP_TEXT);
         return ExitCode::SUCCESS;
     }
-    if cmd == "commit-msg" {
-        return run_commit_msg_cmd(&args[1..]);
-    }
-
     let root = match workspace_root() {
         Ok(dir) => dir,
         Err(err) => {
@@ -132,22 +125,6 @@ fn main() -> ExitCode {
         "pre-commit" => run_pre_commit(&root),
         "check-docs" => run_check_cmd(&root, cmd, &args[1..], check_docs::run),
         "check-fixtures" => run_check_cmd(&root, cmd, &args[1..], check_fixtures::run),
-        "check-versions" => {
-            if let Some(arg) = args.get(1) {
-                if matches!(arg.as_str(), "-h" | "--help") {
-                    write_stdout_line("Usage: cargo check-versions");
-                    return ExitCode::SUCCESS;
-                }
-                write_stderr_line(&format!("check-versions: unknown flag `{arg}`"));
-                return ExitCode::FAILURE;
-            }
-            if let Err(err) = check_versions::run(&root) {
-                write_stderr_line(&format!("check-versions: {err}"));
-                return ExitCode::FAILURE;
-            }
-            write_stdout_line("check-versions: stable Rust and dependencies are current");
-            ExitCode::SUCCESS
-        }
         other => {
             write_stderr_line(&format!("xtask: unknown command `{other}`\n\n{HELP_TEXT}"));
             ExitCode::FAILURE
@@ -515,12 +492,6 @@ fn build_pre_commit_steps(plan: &StagedPlan) -> Vec<GateStep> {
 fn run_pre_commit(root: &Path) -> ExitCode {
     write_stdout_line("pre-commit: forbidden staged files");
     if let Err(err) = check_forbidden_staged_files(root) {
-        write_stderr_line(&format!("pre-commit: {err}"));
-        return ExitCode::FAILURE;
-    }
-
-    write_stdout_line("pre-commit: eol normalize");
-    if let Err(err) = normalize_working_tree_lf(root) {
         write_stderr_line(&format!("pre-commit: {err}"));
         return ExitCode::FAILURE;
     }

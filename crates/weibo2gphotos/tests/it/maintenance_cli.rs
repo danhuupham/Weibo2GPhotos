@@ -18,10 +18,6 @@ use weibo2gphotos::cli::{Cli, OutputFormat, run_with_args, run_with_args_io};
 
 static LOG_TEST_LOCK: &Mutex<()> = &crate::LOG_TEST_LOCK;
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "integration test helper parses CLI JSON stdout"
-)]
 fn run_json_cli<I, T>(args: I) -> (i32, Value, String)
 where
     I: IntoIterator<Item = T>,
@@ -41,7 +37,6 @@ where
     (code, parsed.unwrap(), stderr)
 }
 
-#[expect(clippy::unwrap_used, reason = "integration test fixture helper")]
 fn seed_two_account_db(db_path: &std::path::Path) -> SyncDatabase {
     let db = SyncDatabase::open(db_path).unwrap();
     let mut post = PostRecord::new("p1");
@@ -774,10 +769,6 @@ const CLI_PARSE_SAMPLES: &[&[&str]] = &[
     ],
 ];
 
-#[expect(
-    clippy::panic,
-    reason = "integration test helper fails fast on invalid CLI sample"
-)]
 fn assert_cli_subcommand_parsing() {
     for argv in CLI_PARSE_SAMPLES {
         let _ = Cli::try_parse_from(*argv).unwrap_or_else(|e| panic!("failed {argv:?}: {e}"));
@@ -809,10 +800,6 @@ fn assert_cli_subcommand_parsing() {
     );
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "integration test helper asserts CLI album CRUD roundtrip"
-)]
 fn assert_album_cli_roundtrip(dir: &std::path::Path) {
     let album_cfg = dir.join("albums.toml");
     let album_db = dir.join("albums.sqlite3");
@@ -832,10 +819,6 @@ fn assert_album_cli_roundtrip(dir: &std::path::Path) {
     assert_album_cli_rename_remove_and_preserve(&album_cfg, &album_db);
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "integration test helper asserts CLI album set and list"
-)]
 fn assert_album_cli_set_and_list(album_cfg: &std::path::Path, album_db: &std::path::Path) {
     let (empty_code, empty_json, _) = run_json_cli([
         "weibo2gphotos",
@@ -964,10 +947,6 @@ fn assert_album_cli_set_and_list(album_cfg: &std::path::Path, album_db: &std::pa
     assert!(text.contains("No albums match the filter."), "{text}");
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "integration test helper asserts CLI album rename, remove, and metadata preservation"
-)]
 fn assert_album_cli_rename_remove_and_preserve(
     album_cfg: &std::path::Path,
     album_db: &std::path::Path,
@@ -1334,7 +1313,6 @@ fn restore_trash_dry_run_succeeds_without_config_toml() {
     assert!(bad_json["error"].as_str().is_some_and(|s| !s.is_empty()));
 }
 
-#[expect(clippy::unwrap_used, reason = "integration test fixture helper")]
 fn seed_operational_json_workspace() -> (TempDir, std::path::PathBuf, std::path::PathBuf) {
     let dir = TempDir::new().unwrap();
     let cfg_path = dir.path().join("config.toml");
@@ -1555,7 +1533,6 @@ fn cli_gphotos_maintenance_subcommands_emit_consistent_json_schemas() {
     );
 }
 
-#[expect(clippy::unwrap_used, reason = "integration test fixture helper")]
 fn seed_multi_year_cli_workspace() -> (TempDir, std::path::PathBuf, std::path::PathBuf) {
     use w2g_core::config_profiles::AlbumEntry;
     use w2g_core::datetime::display_year_start_unix_secs;
@@ -1774,7 +1751,6 @@ fn cli_album_split_rebalance_rebuild_preview_scoped_to_album() {
     assert_eq!(rebuild_json["plans"], json!([]));
 }
 
-#[expect(clippy::unwrap_used, reason = "integration test fixture helper")]
 fn seed_photo_cli_workspace() -> (TempDir, std::path::PathBuf, std::path::PathBuf) {
     let (dir, cfg_path, db_path) = seed_operational_json_workspace();
     let db = SyncDatabase::open(&db_path).unwrap();

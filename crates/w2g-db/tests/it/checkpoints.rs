@@ -30,7 +30,6 @@ fn progress_record(
 }
 
 /// Fresh DB with `seed` committed for uid `u1` in album `Alb` (one batch).
-#[expect(clippy::unwrap_used, reason = "test fixture helper")]
 fn seeded_db(seed: &[ProgressSeed]) -> (TempDir, SyncDatabase) {
     let dir = TempDir::new().unwrap();
     let db = SyncDatabase::open(dir.path().join("state.sqlite3")).unwrap();
@@ -64,7 +63,6 @@ fn checkpoint<'a>(
     }
 }
 
-#[expect(clippy::unwrap_used, reason = "test fixture helper")]
 pub(crate) fn batches_synced(db: &SyncDatabase, uid: &str) -> i64 {
     db.discovery
         .summarize_account(uid)

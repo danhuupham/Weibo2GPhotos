@@ -141,10 +141,6 @@ fn proto_reader_writer_checks_varint_overflow_depth_and_wire_errors() {
     assert_spec_node_order();
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper decodes synthetic wire bytes"
-)]
 fn assert_max_depth_enforced() {
     let mut nested = vec![0x08, 0x01]; // field 1 = 1
     for _ in 0..=MAX_DEPTH {
@@ -165,10 +161,6 @@ fn assert_max_depth_enforced() {
     assert!(matches!(cursor.read_nested(), Err(RpcError::WireDecode(_))));
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper decodes synthetic wire bytes"
-)]
 fn assert_spec_node_order() {
     const SPEC: &[(u32, SpecNode)] = &[
         (5, SpecNode::Int(9)),
@@ -192,10 +184,6 @@ fn assert_spec_node_order() {
     assert!(sr.is_eof());
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper decodes synthetic wire bytes"
-)]
 fn assert_single_commit_wire_layout(ticket: &ScottyTicket, session_blob: &[u8]) {
     let single_item = CommitItem {
         ticket: ticket.clone(),
@@ -230,10 +218,6 @@ fn assert_single_commit_wire_layout(ticket: &ScottyTicket, session_blob: &[u8]) 
     assert!(r.is_eof());
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper decodes synthetic wire bytes"
-)]
 fn assert_single_commit_entry(mut entry: ProtoReader<'_>, session_blob: &[u8]) {
     assert_eq!(entry.read_tag().unwrap(), Some((1, WireKind::Bytes)));
     let mut tk = entry.read_nested().unwrap();
@@ -259,10 +243,6 @@ fn assert_single_commit_entry(mut entry: ProtoReader<'_>, session_blob: &[u8]) {
     assert_eq!(entry.read_str().unwrap(), "Hello 🌸");
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper decodes synthetic wire bytes"
-)]
 fn assert_batch_commit_captions_and_responses(ticket: ScottyTicket) {
     let batch = encode_batch_commit_upload_request(
         &[

@@ -495,10 +495,6 @@ pub fn split_albums_pass(
 }
 
 /// Plan and optionally execute year-sharded album splits using an optional injected [`GPhotosClient`].
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "maintenance pass entry point with injectable client and flags"
-)]
 pub fn split_albums_pass_with_client(
     db_path: &std::path::Path,
     album_filters: &[String],
